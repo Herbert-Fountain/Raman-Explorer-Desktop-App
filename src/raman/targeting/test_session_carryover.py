@@ -57,6 +57,14 @@ _NUC_B = np.zeros((6, 6), dtype=bool); _NUC_B[4:6, 4:6] = True    # incoming ses
 _MAN_A = np.zeros((6, 6), dtype=bool); _MAN_A[0, 0] = True        # previous session's hand-drawn nucleus
 _STATUS_A = {701: "auto", 702: "none"}            # previously-loaded session's per-cell status
 _STATUS_B = {402: "relaxed"}                      # incoming session's per-cell status
+_BPX_A = [(11.0, 12.0), (13.0, 14.0)]             # previous session's blank spots (pixel coords)
+_BPX_B = [(91.0, 92.0)]                           # incoming session's blank spot (elsewhere)
+_GATE_A = {"0": {"thresholds": [111.0],           # previous session's FL gate
+                 "groups": [{"name": "A-live", "exclude": False, "target": True}]}}
+_GATE_B = {"1": {"thresholds": [999.0],           # incoming session's FL gate (other channel/level)
+                 "groups": [{"name": "B-live", "exclude": False, "target": True}]}}
+_PTS_A = [(21.0, 22.0, None)]                     # previous session's acquired-point overlay cache
+_LBL_PTS_A = [(31.0, 32.0, "cytoplasm")]          # ...and its Ask nuc-vs-cyt LABELLED counterpart
 
 
 def _ns(**seed):
@@ -232,6 +240,131 @@ def test_the_ask_nuc_cyt_template_refuses_on_a_cleared_nucleus_mask(_app):
     p.save_btn.setEnabled.assert_called_once_with(False)
     # It returned BEFORE touching the spectra, so no result can have been produced.
     p._explore_source.get_point_spectra.assert_not_called()
+
+
+# --- blank spots, FL gates + rotation, point list, acquired-point caches (found by the guard) ------
+#
+# src/test_no_conditional_state_restore.py walks the restore call graph and flags every
+# `if <payload>: self._state[k] = …`. Beyond the four instances above it found six more, all of the
+# same shape and all reachable, because session_io omits a JSON member entirely when its value is
+# falsy (`if data.get(_jkey):` on the save side) — an empty gate/blank list is therefore
+# indistinguishable from an absent one, and the assign was skipped.
+
+def test_restore_gates_clears_the_previous_sessions_blank_spots_when_absent(_app):
+    ns = _ns(blank_px=_BPX_A, blank_ids=[3, 4], blank_seq=4)
+    SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
+    assert ns._state["blank_px"] == [], (
+        "the previously-loaded session's blank spots survived — they are the acquisition targets for "
+        "the mean blank (the co-primary RAW arm's subtrahend), so THIS session would measure "
+        "'background' wherever the other session's spots happen to land on this coverslip")
+    assert ns._state["blank_ids"] == [], "the spots' ids must go with the spots"
+
+
+def test_restore_gates_keeps_blank_seq_monotonic_when_the_spots_are_cleared(_app):
+    # The counter is deliberately NOT reset (see the restore comment): blank_NNN names must not
+    # restart at 1 and collide with an already-exported id.
+    ns = _ns(blank_px=_BPX_A, blank_ids=[3, 4], blank_seq=4)
+    SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
+    assert ns._state["blank_seq"] == 4
+
+
+def test_restore_gates_takes_the_previous_sessions_blank_markers_off_the_canvas(_app):
+    # State alone is not enough: the orange blank squares are drawn items, and only the overlay
+    # refresh takes them down — the same clearing-counterpart rule the nucleus overlay needed.
+    ns = _ns(blank_px=_BPX_A, blank_ids=[3, 4], blank_seq=4)
+    SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
+    ns._refresh_blank_overlay.assert_called_once()
+
+
+def test_restore_gates_installs_the_incoming_blank_spots_over_the_previous(_app):
+    # The control: clearing must not be indiscriminate.
+    ns = _ns(blank_px=_BPX_A, blank_ids=[3, 4], blank_seq=4)
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"blank_px": _BPX_B, "blank_ids": [9], "blank_seq": 9}, {}, [], "wellB.zip")
+    assert ns._state["blank_px"] == _BPX_B and ns._state["blank_ids"] == [9]
+
+
+def test_restore_gates_clears_the_previous_sessions_fl_gates_when_absent(_app):
+    ns = _ns(fl={"gates": _GATE_A})
+    SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
+    assert ns._state["fl"]["gates"] == {}, (
+        "the previously-loaded session's FL gates survived — a gate decides which cells are included "
+        "or excluded, so THIS session's cells would be selected by the OTHER session's thresholds "
+        "and every downstream statistic would run on the wrong cell set")
+
+
+def test_restore_gates_installs_the_incoming_fl_gates_over_the_previous(_app):
+    ns = _ns(fl={"gates": _GATE_A})
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"gates": _GATE_B, "fl_channel_names": ["Fixable Blue", "Second"]}, {}, [], "wellB.zip")
+    assert list(ns._state["fl"]["gates"]) == ["1"]
+    assert ns._state["fl"]["gates"]["1"]["thresholds"] == [999.0]
+
+
+def test_restore_gates_survives_a_missing_or_empty_fl_slot(_app):
+    """The gate write used to run only for a session that HAD gates; it now runs on every load, so a
+    state whose `fl` slot was never built (or was emptied) must not turn every session open into a
+    crash. `_apply_bf_loaded` already reads that slot defensively, so treat it as genuinely optional."""
+    for _slot in ({}, {"fl": None}, {"fl": {}}):
+        ns = _ns(**_slot)
+        SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
+        assert ns._state["fl"]["gates"] == {}
+
+
+def test_restore_point_list_clears_the_previous_sessions_point_list_path(_app):
+    ns = _ns(point_list_path="/data/wellA_points.csv")
+    SessionMixin._restore_point_list(ns, {}, {}, [], "wellB.zip")
+    assert ns._state["point_list_path"] is None, (
+        "the previously-loaded session's exported point list survived — 'Load scan file' and the "
+        "coverage view parse it against THIS session's labels, mapping measured spectra to cells by "
+        "the OTHER session's point names")
+
+
+def test_restore_point_list_installs_the_incoming_path_over_the_previous(_app):
+    ns = _ns(point_list_path="/data/wellA_points.csv")
+    SessionMixin._restore_point_list(ns, {"point_list_path": "/data/wellB_points.csv"}, {}, [],
+                                     "wellB.zip")
+    assert ns._state["point_list_path"] == "/data/wellB_points.csv"
+
+
+def test_restore_fl_clears_the_previous_sessions_fl_rotation_when_no_image_is_carried(_app):
+    """`fl['rot']` is not inert without an image: the interactive FL load READS it and decodes the new
+    tiff at that rotation. So a session that carries no FL must not leave the previous session's
+    rotation resident, or the next "Add Tiff File" silently lands the overlay 90/180/270° off the
+    brightfield — and the per-cell FL readouts are then sampled at the wrong pixels."""
+    ns = _ns(fl={"rot": 1, "stack": None, "channels": []})
+    SessionMixin._restore_fl(ns, {}, {}, [], "wellB.zip")
+    assert ns._state["fl"]["rot"] == 0
+
+
+def test_restore_fl_restores_the_saved_rotation_when_an_image_is_carried(_app):
+    # The control: a session that DID save a rotated FL still gets its rotation back.
+    ns = _ns(fl={"rot": 1, "stack": None, "channels": []})
+    SessionMixin._restore_fl(ns, {"fl": {"stack": None}, "fl_rot": 3}, {}, [], "wellB.zip")
+    assert ns._state["fl"]["rot"] == 3
+
+
+def test_restore_display_clears_both_acquired_point_caches(_app):
+    # Two caches feed the acquired-Raman-point overlay: the unlabelled reconstruction and the Ask
+    # nuc-vs-cyt labelled list that takes priority over it. Neither is persisted, so a load must null
+    # BOTH — the gate recompute already nulls them as a pair for exactly this reason.
+    ns = _ns(acquired_points_disp=_PTS_A, nucleus_point_disp=_LBL_PTS_A)
+    SessionMixin._restore_display(ns, {}, {}, [], "wellB.zip")
+    assert ns._state["acquired_points_disp"] is None, (
+        "the previously-loaded session's reconstructed acquired points survived a load that carries "
+        "no band results — this session's image would be overlaid with the other session's "
+        "measured-point positions")
+    assert ns._state["nucleus_point_disp"] is None, (
+        "the previously-loaded session's Ask nuclear/cytoplasm point labels survived; they take "
+        "priority over the reconstruction, so the overlay would show the other session's anatomy")
+
+
+def test_restore_display_redraws_the_point_overlay_after_clearing_the_caches(_app):
+    # Same clearing-counterpart rule as the nucleus outlines: nulling the caches leaves the previous
+    # session's dots on the canvas until something redraws from the (now empty) caches.
+    ns = _ns(acquired_points_disp=_PTS_A, nucleus_point_disp=_LBL_PTS_A)
+    SessionMixin._restore_display(ns, {}, {}, [], "wellB.zip")
+    ns._refresh_nucleus_points.assert_called_once()
 
 
 # --- background_spectrum (co-primary RAW arm) ---------------------------------------------------

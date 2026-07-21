@@ -1141,11 +1141,14 @@ def test_restore_point_list_restores_path_and_clears_overlays(_app):
     assert ns._update_dot_sizes.called
 
 
-def test_restore_point_list_skips_an_empty_path_but_still_clears(_app):
+def test_restore_point_list_normalizes_an_empty_path_to_none_and_still_clears(_app):
+    # An empty path used to be left UNWRITTEN, which on the shared long-lived _state meant "keep the
+    # previously-open session's point list" — see test_session_carryover. It is now normalized to the
+    # field's None default; the overlays are cleared either way.
     from unittest.mock import MagicMock
     ns = MagicMock(); ns._state = {}
     targeting_window.TargetingWindow._restore_point_list(ns, {"point_list_path": ""}, {}, [], "sess")  # falsy
-    assert "point_list_path" not in ns._state, "an empty path is not written into state"
+    assert ns._state["point_list_path"] is None, "an empty path is normalized to None, not skipped"
     ns._cells_item.setData.assert_called_once_with([], [])    # overlays cleared regardless of the path branch
 
 

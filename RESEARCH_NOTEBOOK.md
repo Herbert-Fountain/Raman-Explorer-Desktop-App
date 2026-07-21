@@ -326,6 +326,168 @@ makes. (2) The Ask tab relabels its Δ axes with the user's group names on Run, 
 cytoplasm template uses a longer label still; those can exceed the construction-time minimum. That is
 pre-existing behaviour and is not made worse here (those templates hide the two `t` panels, so their
 plots were already taller than this minimum).
+## 2026-07-21 — A structural guard against cross-session state carryover, and the six more instances it found
+
+**Scientific content: yes, indirectly.** The guard itself is infrastructure, but it was written to
+close a bug class that has already corrupted results, and applying it surfaced six further live
+instances — four of which decide which cells, which pixels or which spectra enter an analysis.
+Sessions opened back-to-back in one run of the app before today could, in the circumstances described
+below, have carried the earlier well's FL gates, FL rotation, blank-spot targets or exported point
+list into the later well.
+
+**Motivation.** The application keeps ONE `AppState` for the whole run and mutates it in place on
+every session open. A restore step written as
+
+```python
+if bundle.get("x") is not None:
+    self._state["x"] = bundle["x"]
+```
+
+therefore does not mean "restore x" — it means "keep whatever the PREVIOUSLY-OPEN session left in
+x". The trap is that `session_io` leaves a bundle member `None` in two different situations that the
+restore cannot tell apart: the member was absent from the zip, or its decode raised and was
+swallowed. Worse, the save side writes each JSON member only `if data.get(key):`, so an *empty* gate
+list, blank list or polygon list is not written at all and comes back indistinguishable from a
+missing one. Four instances of exactly this shape were found and fixed on 2026-07-20/21 (the
+segmentation mask, the per-cell list, the nucleus mask, and `nucleus_cell_status`, which feeds the
+Ask tab's Nuclear-vs-Cytoplasm paired Raman test). Finding a fifth by eye was only a matter of time,
+and by construction none of them produce an error — the figure is simply wrong.
+
+**What was implemented — the guard.** `src/test_no_conditional_state_restore.py` is a static
+(AST-based) anti-drift test in the idiom of `src/test_no_dangling_globals.py` and the worker-quiesce
+coverage test: it parses the `raman/targeting` module family and fails on any conditional assignment
+to `self._state[...]` inside a restore path.
+
+The restore paths are identified *structurally*, never by a hand-maintained list that can go stale:
+every `_restore_*` method (the naming convention `_apply_session` dispatches through), plus
+`_apply_session` itself, plus the transitive closure of the `self._apply_*(...)` helpers those
+delegate to. That last rule is what pulls in `_apply_bf_loaded` — which *is* the entire body of
+`_restore_bf`, and which the fourth known instance hid in — without naming it anywhere. A sanity test
+asserts the walk really reaches the methods the four known bugs lived in, so a broken discoverer
+cannot make the guard vacuously green.
+
+"Conditional" is decided by a small taint analysis: a guard counts only if its test mentions a
+REQUIRED positional parameter of the function (`bundle`, `manifest`, `disp`, `res`, …) or a local
+transitively assigned from one. Parameters carrying a default are caller options rather than absent
+payload members — `_apply_fl_loaded(..., clear_readouts=True)` is a deliberate switch, and treating
+it as payload produced a false positive. Both `is not None` and bare-truthiness guards are caught, as
+is the guard-clause form (`if not bundle.get(x): return`, then the assignment). A write is flagged
+only when the same key is not also assigned outside that guarded region in the same function, so the
+"clear first, then restore if present" idiom the fixed restorers use (`band_results`,
+`tsne_gif_store`, `sensor_placement`) passes, as does an if/else that assigns on both branches.
+
+An allow-list carries the legitimate exceptions, each with a written reason, and two further tests
+keep it honest: every entry must still correspond to a real conditional assignment (no stale
+exemptions), and every entry must actually carry prose. Eleven entries were needed. Four are keys
+that `_apply_bf_loaded` resets unconditionally at step 1 of every session open (`measured_ids`,
+`region_polys`, `include_polys`, `stitch`); one is `subtract_background`, whose conditional is
+deliberate and already pinned by `src/test_display_restore.py`; one is `_band_plan_sig`, a memo whose
+stale value fails safe; and the rest are display-only keys with no analysis consumer
+(`layer_display`, `scale_bar`, `tsne_animation`, `avg_cell_diam_px`, and two nested `fl` fields).
+`avg_cell_diam_px` deserves a note because it *sounds* scientific: it is a readout, not an input —
+its only consumers are the on-canvas marker size and the "≈ N% of a cell" suffix on the registration
+RMS label, so it cannot change a mask, an area or a spectrum.
+
+Writing those reasons is where the exercise earned its keep. `fl["rot"]` was drafted as an allow
+entry on the assumption that a rotation is inert without an image; checking the claim before writing
+it down showed the opposite (item 5 below). The rule that an exemption must be *argued* is what
+turned an assumption into a bug report.
+
+**What the guard found — six live instances, all fixed.** These are not hypotheticals; each is the
+literal shape above, on a reachable path.
+
+1. **FL gates (`_state["fl"]["gates"]`) — affects which cells enter an analysis.** A gate is a
+   threshold on per-cell fluorescence intensity that marks cells as targeted or excluded. The
+   per-cell FL readouts a gate is applied to are restored from `mosaic_cells.csv` even when no FL
+   *image* is present, so opening a session that saved no gates left the previous session's
+   thresholds live and applied them to this session's cells. Now assigned unconditionally, falling
+   back to `{}` — the FLState default, and what a genuinely-new FL load already resets gates to.
+2. **Blank spots (`blank_px` / `blank_ids`) — affects the co-primary RAW arm's subtrahend.** Blanks
+   are the acquisition targets for the mean blank spectrum. Their coordinates are pixel positions in
+   *one* well's brightfield, so a carried-over blank measures "background" wherever the other
+   session's coordinate happens to land on this coverslip — plausibly on a cell — and the exported
+   WITec point list carries that coordinate out to the instrument. Now cleared to `[]` when absent,
+   with the overlay refreshed unconditionally so the previous well's orange markers actually leave
+   the canvas. `blank_seq` is deliberately *not* reset: it is the monotonic blank-id high-water mark,
+   and restarting it would let a later blank reuse an already-exported `blank_NNN` name.
+3. **`point_list_path` — affects the mapping from measured spectra to cells.** "Load scan file", the
+   coverage view and the remaining-targets export all parse the exported point-list CSV against
+   `labels`, which *is* cleared per session. An inherited path therefore names this session's spectra
+   by the other session's point names. Now normalised to `None` when the bundle carries none (which
+   includes the case where the exported file has since moved away, since the save only bundles a path
+   that still exists).
+4. **FL rotation (`fl["rot"]`) — affects where every per-cell FL readout is sampled.** This one looked
+   display-only and was nearly allow-listed. It is not: the interactive FL load *reads* the resident
+   rotation and decodes the newly-picked tiff at it. A session carrying no FL therefore left the
+   previous session's rotation live, and the operator's next "Add Tiff File" landed the overlay
+   90/180/270° off the brightfield — putting the per-cell fluorescence readouts, which are the ML
+   target variable, on the wrong pixels. (A non-square image would usually be rejected by the
+   size check against the brightfield; a square one would not.) Now assigned unconditionally from
+   `bundle["fl_rot"]`, which is only written alongside an FL image, so absence correctly means 0.
+5. **Both acquired-point display caches (`acquired_points_disp`, `nucleus_point_disp`).** These are
+   runtime reconstructions of where Raman points were actually measured, and the second holds the Ask
+   tab's nuclear/cytoplasm labels and takes priority over the first. They were nulled only on the
+   branch that had band results, so opening a session with no Raman left the previous session's
+   measured-point positions — and its anatomy labels — drawn over the new image. Display-only, but
+   display of provenance. Both are now nulled unconditionally and the overlay redrawn, matching how
+   the gate recompute already treats them as a pair.
+
+While making the gate write unconditional it stopped being rare: it now runs on every session open,
+so the `fl` slot is hardened with an `isinstance` check rather than `setdefault` (which hands back a
+resident `None` unchanged) so a missing or emptied slot cannot turn every load into a `TypeError`.
+
+**Methodological decisions.**
+- *Clear, do not inherit.* For every fixed key the "absent" value is the one the rest of the app
+  already treats as empty (`[]` for blanks, `{}` for gates, `None` for the caches and the path), so
+  the consumers refuse or no-op rather than answering from stale data. This is the same rule the
+  nucleus-mask fix established: `None` is what the Ask templates already refuse on.
+- *State is not enough; the canvas must follow.* Each clear is paired with its drawing counterpart
+  (`_refresh_blank_overlay`, `_refresh_nucleus_points`), because a value can be correct in state
+  while the previous session's markers are still painted over the new image.
+- *What the guard cannot see, stated in the file.* A **missing reset** has no syntactic shape — the
+  fifth known instance, `background_spectrum`, was one, and so is `nucleus_point_disp` on the bare
+  "Load Bright Field image" path, which is *not* fixed here (only the session path is; it is recorded
+  as a follow-up). Writes through an alias (`_fl = self._state.get("fl"); _fl["stack"] = None`) are
+  also invisible. And "assigned elsewhere in the function" is textual, not ordered.
+- *One remaining hole, reported not fixed.* `_restore_display` calls `_restore_display_settings` only
+  `if _disp:`, so a manifest with no display block at all would never restore `subtract_background`
+  and would inherit the previous session's. Every session this app writes carries a display block
+  (the manifest is a literal dict of fixed keys), so this is unreachable for app-written sessions; it
+  is a conditional *dispatch* rather than a conditional assign and is out of the guard's shape. Noted
+  rather than fixed, because fixing it means changing display-restore semantics that
+  `src/test_display_restore.py` deliberately pins.
+
+**Verification.**
+- TDD throughout: each of the six fixes had its behavioural test written and watched fail first, in
+  `src/raman/targeting/test_session_carryover.py`, probed against the **real `AppState`** (all the
+  keys involved — `blank_px`, `blank_ids`, `blank_seq`, `point_list_path`, `acquired_points_disp`,
+  `nucleus_point_disp` — are routed keys that behave differently from a plain-dict stand-in) and with
+  deliberately DISTINCT session-A and session-B values, so a wrong binding cannot pass by equality.
+  Every clearing test has a complementary control asserting that an incoming value still installs, so
+  "clear everything" cannot pass either.
+- **Acceptance test for the guard: all four previously-fixed bugs were reintroduced one at a time and
+  the guard went red for each**, naming the module, method, line, key and guard expression, and the
+  fix. A fifth mutation added a brand-new `_restore_widget_prefs` method with the bug shape and was
+  flagged with no change to the guard — the anti-drift claim, demonstrated rather than asserted.
+- The guard's own machinery was mutation-tested too: disabling the `_apply_*` delegation closure
+  reddens the discovery sanity test (`_apply_bf_loaded` disappears); reintroducing the taint bug that
+  made `self` payload-derived reddens the control; and emptying the taint set — which would make the
+  main assertion vacuously true — is caught by both the shape sanity test and the allow-list
+  staleness test.
+- Seventeen further mutations, one production statement at a time, each reddening exactly one
+  behavioural test with a specific message, and both directions for every fix ("stopped clearing" and
+  "always clears"). One mutation initially SURVIVED — deleting the second `fl["rot"]` write inside
+  the has-FL branch changed nothing, because the new unconditional write already applied the same
+  normalisation to the same bundle value. That is dead code no test could ever see, so it was
+  removed; the single remaining write site now reddens in both directions (0 and 3, deliberately
+  distinct so a hardcoded default cannot pass).
+- Full targeting + session suites (784 tests) and the codebase-metrics gate green, and the whole
+  `src/raman` tree (2104 tests) green. The blank restore was restructured to resolve into locals and
+  write each key once — matching `_restore_analysis_results` — which kept the `_state[` subscript
+  count *below* its ceiling rather than requiring a ratchet. Note that only the *unconditional*
+  writes were folded into loops: the guard needs a constant key to match a clear against its
+  conditional counterpart, so folding e.g. the `band_results*` clears would blind it. That
+  constraint is recorded at each loop.
 
 ---
 

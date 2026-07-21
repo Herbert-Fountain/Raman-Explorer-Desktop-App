@@ -561,14 +561,27 @@ class SessionMixin(_Base):
         # Snapshot the loaded (prior-round) band results so Discard can revert the in-memory union
         # back to exactly what is on disk (P1-1 draft-then-commit) — set on both branches.
         self._state["_loaded_band_results"] = _res_r
+        # UNCONDITIONAL — null BOTH acquired-point caches, exactly as the gate recompute does. They
+        # are runtime reconstructions of the measured Raman points (the unlabelled one derived from
+        # band_results, which is itself cleared unconditionally above; the labelled one produced by
+        # the Ask nuclear-vs-cytoplasm run and taking priority over it), neither is persisted, and
+        # they were nulled only on the has-band-results branch — so opening a session with no Raman
+        # left the PREVIOUSLY-OPEN session's measured-point positions, and its nuclear/cytoplasm
+        # labels, drawn over this session's image.
+        # (Looped for the same reason _restore_analysis_results is — one state write site — and
+        # because the pair is exactly how the gate recompute already nulls them.)
+        for _pk in ("acquired_points_disp",      # the reconstruction; recomputed lazily
+                    "nucleus_point_disp"):       # ...and the Ask-labelled overlay that overrides it
+            self._state[_pk] = None
         if _res_r is not None:
             self._state["band_results"] = _res_r
             self._state["band_results_token"] = _br_tok
-            self._state["acquired_points_disp"] = None   # restored points → recompute
-            try:
-                self._refresh_nucleus_points()
-            except Exception:
-                _logger.debug("refreshing nucleus point overlay after band-results restore failed", exc_info=True)
+        try:
+            # Also unconditional: the caches are only state — this is what redraws the dots from
+            # them, and without it the previous session's points stay on the canvas.
+            self._refresh_nucleus_points()
+        except Exception:
+            _logger.debug("refreshing nucleus point overlay after band-results restore failed", exc_info=True)
         # Sample-point preview cache: repopulate ONLY if the persisted geometry
         # still matches the loaded segmentation (deserialize guards by signature
         # and returns {} on absence / mismatch / malformed data → lazy recompute,
@@ -722,15 +735,28 @@ class SessionMixin(_Base):
 
     def _restore_gates_and_overlays(self, bundle, manifest, names, path):
         # 11/12/13. Gates / region polys / blanks
-        if bundle.get("gates") is not None:
-            from raman.core import app_state as _app_state
-            from raman.imaging import fl_channels as _flc_mig2
-            self._state.setdefault("fl", _app_state.FLState.new_state_dict())
-            # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
-            # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
-            _gm = _app_state.sanitize_gates(bundle["gates"])
-            self._state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
-                _gm, bundle.get("fl_channel_names") or [])
+        from raman.core import app_state as _app_state
+        from raman.imaging import fl_channels as _flc_mig2
+        # isinstance rather than setdefault: the gate write below now runs on EVERY load, not just on
+        # a session that carries gates, so an `fl` slot that is missing OR None (which setdefault
+        # would hand straight back — `_apply_bf_loaded` reads it defensively for the same reason)
+        # would turn every session open into a TypeError.
+        if not isinstance(self._state.get("fl"), dict):
+            self._state["fl"] = _app_state.FLState.new_state_dict()
+        # UNCONDITIONAL, same carryover reason as the blanks below: session_io omits fl_gates.json
+        # when the session has no gates, so an assign-only-if-present left the PREVIOUSLY-OPEN
+        # session's thresholds resident. A gate decides which cells are targeted or excluded, and the
+        # per-cell FL readouts it is applied to come back from THIS session's mosaic_cells.csv even
+        # when no FL image does — so an inherited gate silently selects this session's cells by the
+        # other session's thresholds, and every downstream statistic runs on the wrong cell set.
+        # `{}` is the established empty value (FLState's default, and what a genuinely-new FL load
+        # resets gates to in _apply_fl_loaded).
+        # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
+        # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
+        _gm = _app_state.sanitize_gates(bundle.get("gates") or {})
+        self._state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
+            _gm, bundle.get("fl_channel_names") or [])
+        if bundle.get("gates"):
             self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
         if bundle.get("region_polys") is not None:
             self._state["region_polys"] = bundle["region_polys"]
@@ -754,24 +780,48 @@ class SessionMixin(_Base):
         # persists blank_seq but no blank_px — still advances it. Otherwise a blank
         # placed after such a restore restarts at id 1 and could, across a
         # clear→save→restart→re-export boundary, collide with an already-exported id.
-        if bundle.get("blank_seq") is not None:
-            self._state["blank_seq"] = max(int(self._state.get("blank_seq", 0)),
-                                      int(bundle["blank_seq"]))
-        if bundle.get("blank_px") is not None:
-            self._state["blank_px"] = bundle["blank_px"]
-            # Restore the stable blank ids (+ monotonic counter) so blank_NNN names
-            # stay fixed across the save/restore. Old sessions without them synth ids
-            # 1..N in the restored order (backward compatible).
+        # The monotonic blank-id high-water mark, folded in INDEPENDENTLY of blank_px (a session saved
+        # with the blanks CLEARED persists blank_seq but no blank_px). Kept via max so a blank placed
+        # after such a restore cannot restart at id 1 and collide, across a clear→save→restart→
+        # re-export boundary, with an already-exported blank_NNN.
+        _seq_prev = max(int(self._state.get("blank_seq", 0) or 0),
+                        int(bundle.get("blank_seq") or 0))
+        # UNCONDITIONAL, for the carryover reason `labels` documents: session_io omits blank_px.json
+        # entirely when the session has no blanks (`if data.get(_jkey):` on the save side), so an
+        # absent member and an empty list are the same thing on the wire and an assign-only-if-present
+        # left the PREVIOUSLY-OPEN session's blank spots resident — at ITS pixel coordinates, over
+        # THIS session's image. Blanks are the acquisition targets for the mean blank, i.e. the
+        # subtrahend of the co-primary RAW arm, so a carried-over spot measures "background" wherever
+        # the other session's coordinate happens to land on this coverslip (plausibly on a cell) and
+        # the exported WITec point list carries it. `[]` is this key's established empty value (what
+        # "Clear blanks" sets, and the field default).
+        _bpx = list(bundle.get("blank_px") or [])
+        self._state["blank_px"] = _bpx
+        # Restore the stable blank ids (+ monotonic counter) so blank_NNN names
+        # stay fixed across the save/restore. Old sessions without them synth ids
+        # 1..N in the restored order (backward compatible).
+        # (Resolved into locals first so each key keeps ONE write site, as _restore_analysis_results
+        # already does — the branches decide the value, not whether the key is written at all.)
+        _rids = bundle.get("blank_ids"); _rseq = bundle.get("blank_seq")
+        if _rids and len(_rids) == len(_bpx):
+            _ids0, _seq0 = [int(v) for v in _rids], (int(_rseq) if _rseq else max(_rids))
+        elif _bpx:
             from raman.core import blank_ids as _bid_r
-            _rids = bundle.get("blank_ids"); _rseq = bundle.get("blank_seq")
-            if _rids and len(_rids) == len(bundle["blank_px"]):
-                self._state["blank_ids"] = [int(v) for v in _rids]
-                self._state["blank_seq"] = int(_rseq) if _rseq else max(_rids)
-            else:
-                _ids0, _seq0 = _bid_r.synced([], len(bundle["blank_px"]), 0)
-                self._state["blank_ids"] = _ids0; self._state["blank_seq"] = _seq0
-            self._refresh_blank_overlay()
-            self._log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
+            _ids0, _seq0 = _bid_r.synced([], len(_bpx), 0)
+        else:
+            # No spots -> no ids, and blank_seq keeps the high-water mark: resetting it would let a
+            # blank placed after this load reuse an already-exported blank_NNN name.
+            _ids0, _seq0 = [], _seq_prev
+        # (Looped to keep the per-key state writes to one site each, as _restore_analysis_results
+        # does. Safe for the carryover guard: neither key has a conditional write elsewhere in this
+        # method that would need a constant-keyed unconditional write to exempt it.)
+        for _bk, _bv in (("blank_ids", _ids0), ("blank_seq", _seq0)):
+            self._state[_bk] = _bv
+        # Also unconditional: the previous session's orange blank markers are still drawn, and only
+        # the overlay refresh (a no-op redraw for an empty list) takes them off the canvas.
+        self._refresh_blank_overlay()
+        if _bpx:
+            self._log(f"  restored {len(_bpx)} blank spot(s)")
 
         if bundle.get("layer_display") is not None:
             from raman.core import layer_display as _lds_a
@@ -1093,16 +1143,27 @@ class SessionMixin(_Base):
 
     def _restore_fl(self, bundle, manifest, names, path):
         # 14. FL image (after cells so restored readouts survive).
-        if bundle.get("fl") is not None:
-            try:
-                from raman.core import app_state as _app_state
+        # The whole body is guarded, as before, so a bad FL record never aborts the rest of the
+        # restore — which also covers the `fl` slot itself (built at window construction and
+        # re-asserted by _restore_gates_and_overlays, which runs earlier in _apply_session).
+        try:
+            from raman.core import app_state as _app_state
+            # UNCONDITIONAL, unlike the two FL fields below (which _apply_bf_loaded already resets at
+            # step 1). The rotation is NOT inert without an image: the interactive FL load reads
+            # the resident fl rotation and decodes the newly-picked tiff at it. So a session
+            # carrying no FL used to leave the PREVIOUSLY-OPEN session's rotation resident, and the
+            # next "Add Tiff File" landed the overlay 90/180/270° off the brightfield — which puts
+            # the per-cell FL readouts, the ML target, on the wrong pixels. `bundle["fl_rot"]` is
+            # only populated alongside an FL image, so absence correctly means the 0 default.
+            self._state["fl"]["rot"] = int(bundle.get("fl_rot") or 0) % 4
+            if bundle.get("fl") is not None:
+                # (No second `rot` write: the unconditional one above already applies exactly the
+                # normalization FLState.from_dict would — `int(… or 0) % 4` — to the same bundle
+                # value, so a copy here would be dead code that a mutation test cannot even see.)
                 _fl_r = _app_state.FLState.from_dict({
-                    "rot": bundle.get("fl_rot", 0),
                     "channel_names": bundle.get("fl_channel_names") or [],
                     "orig_name": bundle.get("fl_orig_name"),
                 })
-                self._state.setdefault("fl", _app_state.FLState.new_state_dict())
-                self._state["fl"]["rot"] = _fl_r.rot
                 # Restore per-channel readout flat-field provenance (empty for older sessions).
                 self._state["fl"]["readout_flatfield"] = (
                     bundle.get("fl_readout_flatfield") or {})
@@ -1115,8 +1176,8 @@ class SessionMixin(_Base):
                     self._state["fl"]["orig_name"] = _fl_r.orig_name
                     self._refresh_fl_status()
                     self._log("  restored fluorescence image")
-            except Exception as _fe:
-                _logger.warning(f"[session] FL image apply skipped: {_fe}")
+        except Exception as _fe:
+            _logger.warning(f"[session] FL image apply skipped: {_fe}")
 
     def _read_session(self, path, progress_cb=None):
         """Thin delegator to session_io.read_session (roadmap E6). Also remembers the session's path:
@@ -1140,8 +1201,13 @@ class SessionMixin(_Base):
 
     def _restore_point_list(self, bundle, manifest, names, path):
         # 6. Point list (path only; no stale overlay — gate workflow draws its own)
-        if bundle.get("point_list_path"):
-            self._state["point_list_path"] = bundle["point_list_path"]
+        # UNCONDITIONAL, same carryover reason as `labels`: a session that exported no point list (or
+        # whose exported file has since moved away — the save only bundles a path that still exists)
+        # must not inherit the PREVIOUSLY-OPEN session's. "Load scan file", the coverage view and the
+        # remaining-targets export all parse this CSV against `labels`, which IS cleared per session,
+        # so an inherited path maps THIS session's measured spectra onto cells by the other session's
+        # point names. `None` is the field default and every reader gates on it being falsy.
+        self._state["point_list_path"] = bundle.get("point_list_path") or None
         self._cells_item.setData([], [])
         self._blanks_item.setData([], [])
         self._update_dot_sizes()
