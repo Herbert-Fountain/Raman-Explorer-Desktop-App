@@ -13,6 +13,153 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Art build made ~2.3x faster (numbers bit-identical), plus arPLS convergence reporting
+
+**Motivation.** Switching to a different well costs about 36 s: roughly 13 s to load the session and
+23 s to rebuild the analysis `art`. The rebuild is the larger half, and it is pure recomputation of
+something the user already waited for once. The standing suspicion (carried in
+`docs/CODEBASE_HEALTH.md` and in the code itself) was that the cost lay in Raman preprocessing —
+specifically that `RamanPreprocessor.transform` constructs a fresh `pybaselines.Baseline` fitter on
+every call, and that `analysis_ingest` calls `transform` once per cell, so a well with ~2,000 cells
+pays ~2,000 constructions. Before changing anything, that suspicion was measured.
+
+**What the profile actually said.** A shape-realistic synthetic well was built to the dimensions of
+Herb's real data — 2,045 cells, 5,255 per-point sub-spectra, 1,024 native detector channels cropped
+to 667 over [370, 3100] cm-1, and a 13,294 x 14,375 int32 label mask (191 megapixels, ~3.3 of them
+foreground) — and driven through the real `build_art_from_merged` via a real `BuildRecipe`. Segmented
+wall clock over the 14.8 s build:
+
+| segment | s | % |
+| --- | --- | --- |
+| `ndi.center_of_mass(np.ones(labels.shape), labels, ids)` | 6.73 | 45.3 |
+| per-point `preprocessor.transform` x 2,044 | 4.41 | 29.7 |
+| `preprocessor.fit_transform` (2,045 per-cell means) | 1.70 | 11.5 |
+| `np.bincount(labels.ravel())` | 0.87 | 5.8 |
+| `np.unique(labels)` (presence set) | 0.74 | 5.0 |
+| `np.ones(labels.shape)` allocation (1.53 GB float64) | 0.31 | 2.1 |
+| everything else | 0.08 | 0.5 |
+
+(An independent pass on the real dataset put preprocessing higher and geometry lower than this
+synthetic does — the synthetic's smooth Gaussian fluorescence backgrounds converge in fewer arPLS
+iterations than real spectra do, and the mask here is Herb's largest. The ranking differs; the
+conclusion that the full-frame geometry is multiple seconds of pure waste does not. These timings are
+steady-state, not cold-start: the first-ever `transform` costs 375 ms because of the lazy
+`pybaselines` import, but that is amortized inside the first of 2,046 calls, and every build was
+repeated three times — the warm per-spectrum figure is 0.86-1.02 ms.)
+
+The suspicion was **wrong**, and quantifiably so. Constructing a `Baseline` costs 7 microseconds, so
+all 2,046 constructions together account for **14 ms — one tenth of one percent** of the build. Nor is
+there per-call overhead worth batching away: the per-cell means (one call, 2,045 spectra) and the
+per-point stacks (2,044 calls, 5,255 spectra) both run at 0.83-0.84 ms per spectrum, so the arPLS
+solves are essentially the entire preprocessing cost and they are inherent to the algorithm. The real
+hot spot was the **label mask**: 8.6 s (58 %) spent computing per-cell centroids and areas, dominated
+by materializing a full-resolution float64 array of ones purely to serve as unit weights for
+`scipy.ndimage.center_of_mass`, then sweeping the whole 191-megapixel frame five more times.
+
+**What was implemented.** `analysis_ingest` now makes exactly one pass over the mask
+(`_foreground_pixels`), collecting the flat raster indices and label values of the non-zero pixels.
+Everything the mask is needed for is a function of that foreground: the set of present ids comes from
+`np.unique` over the foreground labels, and `_label_geometry` recovers each cell's pixel count and
+centroid with three `np.bincount` calls over the same small arrays. The full-frame `np.ones`,
+`center_of_mass`, `np.unique` and `bincount` are all gone, along with the `scipy.ndimage` import.
+`RamanPreprocessor` was left **untouched**: the profile gives no justification for touching the
+scientific preprocessing path, and a change there would carry numerical risk for no measurable gain.
+
+**Methodological decisions — this changes no scientific number, and that is provable.** Cell
+centroids and areas feed the cell map, the spatial displays and every downstream per-cell statistic,
+so the replacement had to be bit-identical, not merely close. It is, by construction rather than by
+luck. With unit weights, `center_of_mass` reduces exactly to the mean row index and mean column index
+over a label's pixels — the same quantity `_label_geometry` computes. Both implementations therefore
+divide the same index sum by the same pixel count, and those sums and counts are **integers** bounded
+by (pixels in a cell) x (frame dimension), of order 1e7 here, against float64's exact-integer range of
+2^53. They are represented exactly regardless of the order in which either implementation accumulates
+them, so summation order — the usual source of last-ULP drift when a reduction is restructured — cannot
+matter here. The single division that follows rounds identical operands identically. The presence set
+is likewise unchanged: `np.unique` over the foreground yields the same ids as `np.unique` over the
+whole frame minus the background label 0, which the old code discarded explicitly anyway. One
+deliberate behavioural addition: because the new centroid recovers (row, column) by dividing the flat
+index by the frame width, a mask of any rank other than 2 would produce plausible but wrong
+coordinates, so a non-2-D mask is now refused with a `ValueError` rather than silently miscentroided
+(the scipy path happened to raise on tuple unpacking; this keeps that a hard error on purpose).
+
+**A second, smaller change — arPLS convergence is no longer silent.** `pybaselines` returns a
+`params` dict alongside every baseline, carrying `tol_history`; `_baseline_one` was discarding it. A
+spectrum that exhausts `max_iter` (50) without meeting `tol` (1e-3) is therefore baselined on a
+**non-converged fit**, and nothing anywhere said so. `_baseline_one` now returns `(baseline, params)`
+and `transform` counts the non-converged fits into a new `last_baseline_nonconverged_` attribute,
+alongside the existing `last_despike_counts_`; the stage-3 CLI prints it when non-zero and records it
+in `preprocess_log.yaml`. The convergence threshold is read from the installed pybaselines method
+signature rather than hardcoded, since we never pass `tol` and the library default IS the criterion
+its `tol_history` must be judged against. This is **reporting only** — `max_iter`, `tol` and the fit
+itself are untouched, and the counter reads a value that was already computed and thrown away. It is
+not hypothetical: of six realistic spectra in the new test, one genuinely exhausts `max_iter`.
+
+**Verification.** Equivalence is pinned by a reference oracle kept in the tests: `_reference_geometry`
+is the *verbatim* pre-optimization code (`np.unique` over the frame, `center_of_mass` weighted by
+`np.ones(labels.shape)`, `bincount` over the frame). On a sparse mask of 180 irregular, ragged,
+non-convex blobs — deliberately not rectangles, so centroids land on ragged fractions that an
+approximate method could not match by luck — the new path reproduces the presence set, `xs`, `ys` and
+the areas under `np.array_equal` (**exact**, not `allclose`); the same equality holds end-to-end
+through `build_art_from_merged`, including two ids absent from the mask. A performance guard
+booby-traps `scipy.ndimage.center_of_mass` and requires the build to succeed, so the full-frame sweep
+cannot creep back. Each guard was mutation-verified separately: reverting to the scipy path, swapping
+the row/column axes, corrupting the column arithmetic, an off-by-one pixel count, dropping one
+foreground pixel, and removing the rank check each turn their specific test RED. Full suite for the
+touched packages (`src/raman/imaging`, `src/raman/analysis`, `src/test_codebase_metrics.py`): 948
+passed (up from 944; the function-length metric gate needed no ratchet).
+`test_build_recipe_purity`'s allowlist gained the two new helpers deliberately — they are pure
+functions of their arguments, and the mask still reaches them from `recipe.labels`, so no build input
+escapes the staleness fingerprint.
+
+The decisive check is end-to-end rather than per-helper: the complete `art` was built from the same
+synthetic well by the pre-change code and by the new code, and compared array by array — `ids`, `wn`,
+`wn_raw`, the 2045 x 667 preprocessed matrix, the 2045 x 1024 raw matrix, `xs`, `ys`, `area`, and every
+preprocessed and raw per-point spectrum concatenated (3,505,085 and 5,381,120 values). **All
+12,354,171 numbers are bit-identical; maximum absolute deviation exactly 0.0.** The convergence
+counter was mutation-verified separately (never counting, counting the wrong side of the comparison,
+leaving the count stale when baselining is disabled, and hardcoding the tolerance to 0 each turned the
+relevant test RED).
+
+**Measured win.** Wall clock for `build_art_from_merged` on the synthetic well went from **16.05 s to
+6.95 s (2.3x)** on the bit-identical head-to-head run above, and from 15.04 s to 7.01 s on a
+best-of-three timing measured back-to-back in a single session (before and after were deliberately not
+compared across machine states). The mask block itself went from 8.64 s to 0.42 s (~20x), and peak
+transient allocation for the geometry from 1.53 GB to roughly 40 MB.
+
+**Two further optimizations were measured and deliberately REJECTED.** Both are recorded because the
+reasons are not obvious and would otherwise be re-proposed.
+
+*Batching the per-cell `transform()` calls into one concatenated matrix changes the numbers.* This was
+the standing suggestion, and it does not survive contact with the Savitzky-Golay stage: edge handling
+fits the first and last half-windows with `scipy.linalg.lstsq`, so the number of rows in the call
+becomes the number of right-hand sides handed to LAPACK, and LAPACK's blocking makes the result depend
+on that count. Measured directly: 93 of 100 three-row sub-blocks differ from the same rows computed
+inside a 600-row batched call, maximum absolute deviation 5.5e-12; a single row against the batch is
+identical, which localizes the effect to multi-RHS blocking. The deviation is small, but it is a change
+to published spectra bought for nothing, because the per-call overhead batching would remove is not
+there to remove: the one 2,045-spectrum call and the 2,044 two-to-three-spectrum calls both run at
+0.83-0.84 ms per spectrum. Two consequences worth flagging for the methods write-up: today's per-point
+values already depend faintly on how many points a cell happens to have, and the current per-cell
+grouping is therefore load-bearing for exact reproducibility.
+
+*Parallelising the per-spectrum baseline loop is real, but it costs an architecture.* Each spectrum is
+fitted independently, so parallelising **across** whole per-cell `transform()` calls — never merging
+them, which keeps every Savitzky-Golay call's row grouping intact — was verified bit-identical.
+Measured on the full 5,255-spectrum per-point workload: 5.69 s serial against 1.09 s with six worker
+processes (5.2x), 0.66 s with twelve (8.6x) and 0.48 s with twenty-four (11.9x). The catch is Windows
+`spawn`: standing the pool up costs 2.0-5.1 s one-off, which for a single build cuts the realized gain
+to about 1.8x and makes a 24-worker pool a wash. It only pays as a **persistent** pool, and that is a
+real architectural commitment inside a Qt app — pool lifetime, plus a `__main__` guard on the app
+entry point, without which spawned children re-execute module-level code (observed for real while
+probing). Deferred deliberately rather than bundled into a change whose entire claim is that no number
+moved.
+
+For the record, the remaining ~7 s is about 6 s of arPLS fitting, and there is no serial fat left in
+it: building the penalized system is ~1% of a solve, the rest being the ~8.7 reweighting iterations the
+algorithm requires. arPLS and `lam=1e6` were not touched.
+
+---
+
 ## 2026-07-20 — Canonical staleness signature (full-purity `BuildRecipe`)
 
 **Motivation.** Persistent caching of expensive derived results (the built `art`, embeddings) — the

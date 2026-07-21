@@ -540,3 +540,117 @@ def test_ingest_empty_match_still_emits_raw_slots():
     assert art["ids"].size == 0
     assert art["spectra_raw"].shape == (0, 2) and art["spectra_raw"].dtype == np.float32
     assert art["point_spectra_raw"] == {}
+
+
+# --------------------------------------------------------------------------- #
+# Label geometry: foreground-only centroids/areas must be BIT-IDENTICAL to the
+# full-resolution scipy path they replaced (2026-07-20 build-speed work).
+# --------------------------------------------------------------------------- #
+def _reference_geometry(labels, ids):
+    """The pre-optimization geometry, verbatim — the equivalence oracle.
+
+    ``np.unique`` over the whole frame for presence, ``ndi.center_of_mass`` weighted by a
+    full-resolution ``np.ones`` array for the centroids, ``np.bincount`` over the whole frame for
+    the areas. Slow and memory-hungry (which is why the build no longer does it), but it is the
+    output these tests hold the fast path to.
+    """
+    from scipy import ndimage as _ndi
+    present = set(int(v) for v in np.unique(labels) if int(v) != 0)
+    xs = np.full(len(ids), np.nan)
+    ys = np.full(len(ids), np.nan)
+    if len(ids):
+        coms = _ndi.center_of_mass(np.ones(labels.shape), labels, list(ids))
+        for k, c in enumerate(coms):
+            r, cc = c
+            if r == r and cc == cc:
+                ys[k] = float(r)
+                xs[k] = float(cc)
+    counts = np.bincount(labels.ravel())
+    area_px = np.array([float(counts[c]) if c < counts.size else 0.0 for c in ids], dtype=float)
+    return present, xs, ys, area_px
+
+
+def _irregular_mask(n_cells=180, shape=(420, 460), seed=7):
+    """Sparse mask of irregular, off-grid blobs — cells whose centroids land on ragged fractions
+    rather than the exact half-integers a rectangle would give, so an approximate centroid cannot
+    pass by luck."""
+    rng = np.random.default_rng(seed)
+    lab = np.zeros(shape, dtype=np.int32)
+    H, W = shape
+    yy, xx = np.ogrid[-9:10, -9:10]
+    for cid in range(1, n_cells + 1):
+        r = int(rng.integers(12, H - 12))
+        c = int(rng.integers(12, W - 12))
+        rad2 = float(rng.uniform(9.0, 64.0))
+        blob = (yy ** 2 + xx ** 2) <= rad2
+        blob &= rng.random(blob.shape) > 0.25          # ragged, non-convex edge
+        sub = lab[r - 9:r + 10, c - 9:c + 10]
+        sub[blob & (sub == 0)] = cid                   # never overwrite an earlier cell
+    return lab
+
+
+def test_label_geometry_bit_identical_to_full_resolution_reference():
+    # The centroid/area helper vs the scipy full-frame path, on a realistic irregular mask.
+    # EXACT equality (np.array_equal), not allclose: with unit weights both compute the same
+    # integer index sums and pixel counts (exactly representable in float64) and perform the
+    # same single division, so any difference would mean a changed quantity, not a changed ULP.
+    labels = _irregular_mask()
+    ids = np.array(sorted(int(v) for v in np.unique(labels) if v != 0), dtype=int)
+    assert ids.size > 150 and (labels != 0).sum() < labels.size // 4    # sparse, as in the app
+
+    ref_present, ref_xs, ref_ys, ref_area = _reference_geometry(labels, ids)
+    fg_idx, fg_lab = ai._foreground_pixels(labels)
+    present = set(int(v) for v in np.unique(fg_lab))
+    xs, ys, area = ai._label_geometry(fg_idx, fg_lab, labels.shape[1], ids)
+
+    assert present == ref_present
+    assert np.array_equal(xs, ref_xs), f"max |dx| = {np.nanmax(np.abs(xs - ref_xs))}"
+    assert np.array_equal(ys, ref_ys), f"max |dy| = {np.nanmax(np.abs(ys - ref_ys))}"
+    assert np.array_equal(area, ref_area)
+
+
+def test_build_art_geometry_bit_identical_to_full_resolution_reference():
+    # Same equivalence, but END-TO-END through build_art_from_merged: the ids that survive the
+    # presence filter and the xs/ys/area they carry must match the reference exactly.
+    labels = _irregular_mask(n_cells=120, shape=(320, 360), seed=11)
+    all_ids = np.array(sorted(int(v) for v in np.unique(labels) if v != 0), dtype=int)
+    cell_ids = np.concatenate([all_ids, [9991, 9992]])          # two ids absent from the mask
+    n_wn = 6
+    wn = np.linspace(600.0, 1800.0, n_wn)
+    spectra = np.tile(np.arange(1.0, n_wn + 1.0), (cell_ids.size, 1))
+    ps = {("cell", int(c)): {0: np.full(n_wn, float(c))} for c in all_ids}
+
+    art = _build(cell_ids, wn, spectra, ps, {}, labels, um_per_px=0.325,
+                 preprocessor=_StubPre())
+
+    _, ref_xs, ref_ys, ref_area = _reference_geometry(labels, art["ids"])
+    assert np.array_equal(art["ids"], all_ids)
+    assert np.array_equal(art["xs"], ref_xs)
+    assert np.array_equal(art["ys"], ref_ys)
+    assert np.array_equal(art["area"], ref_area * 0.325 ** 2)
+
+
+def test_build_never_sweeps_the_full_frame_for_centroids(monkeypatch):
+    # PERFORMANCE GUARD. The old path allocated np.ones(labels.shape) (1.5 GB of float64 on a real
+    # 13294x14375 mosaic mask) and handed it to ndi.center_of_mass — 45% of the whole art build.
+    # Everything the mask is needed for is a function of its FOREGROUND, so the build must not
+    # reach for the full-frame routine at all. Booby-trap it and require the build to succeed.
+    import scipy.ndimage as _ndi
+
+    def _boom(*a, **k):
+        raise AssertionError("build_art_from_merged swept the full frame via center_of_mass")
+
+    monkeypatch.setattr(_ndi, "center_of_mass", _boom)
+    ids, wn, spectra, ps, groups = _merged()
+    art = _build(ids, wn, spectra, ps, groups, _labels(), um_per_px=None,
+                 preprocessor=_StubPre())
+    assert art["xs"].tolist() == [1.5, 4.0] and art["ys"].tolist() == [1.5, 4.0]
+
+
+def test_non_2d_labels_mask_is_refused_not_silently_miscentroided():
+    # The centroid recovers (row, col) from the flat index and the frame WIDTH, so a mask of any
+    # other rank would produce confident, wrong coordinates. Must raise instead.
+    ids, wn, spectra, ps, groups = _merged()
+    with pytest.raises(ValueError, match="2-D mask"):
+        _build(ids, wn, spectra, ps, groups, np.zeros((3, 4, 5), dtype=int),
+               um_per_px=None, preprocessor=_StubPre())

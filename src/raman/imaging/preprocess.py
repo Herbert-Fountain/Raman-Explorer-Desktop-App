@@ -126,6 +126,7 @@ class RamanPreprocessor:
         self.wavenumbers_: Optional[np.ndarray] = None
         self.n_features_in_: Optional[int] = None
         self.last_despike_counts_: Optional[np.ndarray] = None
+        self.last_baseline_nonconverged_: Optional[int] = None
 
         self._validate_params()
 
@@ -182,17 +183,38 @@ class RamanPreprocessor:
         if self.kept_indices_ is None or self.wavenumbers_ is None:
             raise RuntimeError("RamanPreprocessor must be fit() before transform()")
 
-    def _baseline_one(self, fitter, y: np.ndarray) -> np.ndarray:
+    def _baseline_one(self, fitter, y: np.ndarray):
+        """Baseline of ONE spectrum, as ``(baseline, params)``. ``params`` is pybaselines' own
+        diagnostic dict; it carries ``tol_history``, which transform() reads to count spectra whose
+        fit never met the convergence tolerance. Nothing here alters the fit itself."""
         m = self.baseline_method
-        if m == "arpls":     bl, _ = fitter.arpls(y, lam=self.baseline_lam)
-        elif m == "airpls":  bl, _ = fitter.airpls(y, lam=self.baseline_lam)
-        elif m == "asls":    bl, _ = fitter.asls(y, lam=self.baseline_lam, p=self.baseline_asls_p)
-        elif m == "aspls":   bl, _ = fitter.aspls(y, lam=self.baseline_lam)
-        elif m == "imodpoly": bl, _ = fitter.imodpoly(y, poly_order=self.baseline_poly_order)
-        elif m == "modpoly":  bl, _ = fitter.modpoly(y, poly_order=self.baseline_poly_order)
+        if m == "arpls":     bl, p = fitter.arpls(y, lam=self.baseline_lam)
+        elif m == "airpls":  bl, p = fitter.airpls(y, lam=self.baseline_lam)
+        elif m == "asls":    bl, p = fitter.asls(y, lam=self.baseline_lam, p=self.baseline_asls_p)
+        elif m == "aspls":   bl, p = fitter.aspls(y, lam=self.baseline_lam)
+        elif m == "imodpoly": bl, p = fitter.imodpoly(y, poly_order=self.baseline_poly_order)
+        elif m == "modpoly":  bl, p = fitter.modpoly(y, poly_order=self.baseline_poly_order)
         else:
             raise ValueError(self.baseline_method)
-        return bl
+        return bl, p
+
+    def _baseline_tol(self, fitter) -> Optional[float]:
+        """pybaselines' own convergence threshold for the configured method.
+
+        Read from the method signature rather than hardcoded: we never pass ``tol``, so the
+        library default IS the criterion its ``tol_history`` must be compared against, and this
+        cannot drift out of step with the installed pybaselines. ``None`` (method exposes no
+        ``tol``) disables the count rather than guessing.
+        """
+        import inspect
+        fn = getattr(fitter, self.baseline_method, None)
+        try:
+            p = inspect.signature(fn).parameters.get("tol")
+        except (TypeError, ValueError):
+            return None
+        if p is None or p.default is inspect.Parameter.empty:
+            return None
+        return float(p.default)
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         self._check_fitted()
@@ -215,15 +237,28 @@ class RamanPreprocessor:
             Xc = Xc0.copy()
             self.last_despike_counts_ = np.zeros(X.shape[0], dtype=np.int32)
 
-        # 3) baseline (per-spectrum)
+        # 3) baseline (per-spectrum). Each row is fitted INDEPENDENTLY — no information crosses
+        # between spectra — so the loop's results never depend on how the rows were grouped.
         if self.baseline_enabled:
             from pybaselines import Baseline    # lazy import (keeps pickle clean)
             fitter = Baseline(x_data=wn)
+            tol = self._baseline_tol(fitter)
+            n_slow = 0
             Xb = np.empty_like(Xc)
             for i in range(Xc.shape[0]):
-                Xb[i] = Xc[i] - self._baseline_one(fitter, Xc[i])
+                bl, params = self._baseline_one(fitter, Xc[i])
+                Xb[i] = Xc[i] - bl
+                # pybaselines reports the per-iteration tolerance it achieved; a last value still
+                # above `tol` means the fit hit max_iter and the baseline below IS the unconverged
+                # one. Previously discarded, so this failure was silent. Counted, never corrected:
+                # changing max_iter/tol here would change the science.
+                hist = params.get("tol_history") if isinstance(params, dict) else None
+                if tol is not None and hist is not None and len(hist) and hist[-1] > tol:
+                    n_slow += 1
+            self.last_baseline_nonconverged_ = n_slow
         else:
             Xb = Xc
+            self.last_baseline_nonconverged_ = 0
 
         # 4) denoise (Savitzky-Golay)
         if self.denoise_enabled:
@@ -285,7 +320,7 @@ def make_figures(raw, wn_full, pre, processed, fig_dir, *, n_examples=4, seed=42
     if len(picks) == 1: axes = [axes]
     for ax, idx in zip(axes, picks):
         y_raw = cropped[idx]
-        bl = pre._baseline_one(fitter, y_raw)
+        bl, _ = pre._baseline_one(fitter, y_raw)
         y_bl = y_raw - bl
         y_final = processed[idx]
         ax2 = ax.twinx()
@@ -382,6 +417,10 @@ def _process_one(map_cfg: dict, cfg: dict, root: Path, make_figs: bool) -> dict:
     }
     print(f"  despike: replaced {despike_summary['total_points_replaced']} pts across "
           f"{despike_summary['pixels_with_spikes']} px (max {despike_summary['max_per_pixel']}/px)")
+    n_slow = pre.last_baseline_nonconverged_
+    if n_slow:
+        print(f"  baseline: {n_slow}/{raw.shape[0]} px hit max_iter WITHOUT meeting tol "
+              f"(non-converged {pre.baseline_method} fit — inspect before trusting those pixels)")
     print(f"  shapes: raw {raw.shape} -> processed {Xp.shape} "
           f"(axis {pre.wavenumbers_[0]:.1f}..{pre.wavenumbers_[-1]:.1f} cm-1)")
     print(f"  timing: {elapsed:.1f}s")
@@ -417,6 +456,7 @@ def _process_one(map_cfg: dict, cfg: dict, root: Path, make_figs: bool) -> dict:
         "output_axis_cm_1": [float(pre.wavenumbers_[0]), float(pre.wavenumbers_[-1])],
         "n_features_kept": int(pre.wavenumbers_.size),
         "despike": despike_summary,
+        "baseline_nonconverged_pixels": None if n_slow is None else int(n_slow),
         "timing_seconds": round(elapsed, 2),
         "roundtrip_identical": roundtrip_ok,
         "baseline_review_required": True,
