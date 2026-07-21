@@ -127,3 +127,130 @@ def test_group_stats_run_off_thread_completes_and_matches(_app):
         _assert_saved_matches_direct(bridge, spec, ids, 300, alpha)
     finally:
         qt_worker.set_synchronous(prev)
+
+
+# --------------------------------------------------------------------------------------------------
+# The bench explainer — the WIDGET half. The wording itself is pinned Qt-free in
+# test_stats_explainer.py; what is checked here is that the affordance exists, sits where the
+# operator will find it, opens something that does NOT trap the workflow, and stays one window.
+# --------------------------------------------------------------------------------------------------
+from qtpy.QtWidgets import QDialog, QLabel, QComboBox          # noqa: E402  (grouped with the block)
+from qtpy.QtCore import Qt                                     # noqa: E402
+from raman.analysis import stats_explainer as _sx              # noqa: E402
+
+
+def _corr_combo(w):
+    for cb in w.findChildren(QComboBox):
+        if [cb.itemText(i) for i in range(cb.count())] == ["Max-stat FWER", "Permutation-FDR", "Raw p"]:
+            return cb
+    raise AssertionError("correction combo not found")
+
+
+def _explainer_link(w):
+    for lbl in w.findChildren(QLabel):
+        if _sx.EXPLAINER_LINK_TEXT in lbl.text():
+            return lbl
+    raise AssertionError(f"explainer link {_sx.EXPLAINER_LINK_TEXT!r} not found")
+
+
+def _open_dialogs(w):
+    return [d for d in w.findChildren(QDialog) if d.objectName() == "statsExplainerDialog"]
+
+
+def test_explainer_link_sits_immediately_beside_the_correction_dropdown(_app):
+    # "Next to the correction dropdown" is the design requirement, and it is the reason the link is
+    # discoverable at all — so it is pinned by LAYOUT POSITION, not merely by existing somewhere.
+    w, _bridge, _spec, _ids = _make_panel()
+    link = _explainer_link(w)
+    combo = _corr_combo(w)
+    row = combo.parentWidget()
+    assert link.parentWidget() is row, "the link must live in the correction's own row"
+    lay = row.layout()
+    assert lay.indexOf(link) == lay.indexOf(combo) + 1, \
+        "the link must be the widget immediately after the correction dropdown"
+    assert link.toolTip() == _sx.EXPLAINER_LINK_TOOLTIP
+
+
+def test_clicking_the_explainer_opens_a_modeless_window_and_never_stacks(_app):
+    w, _bridge, _spec, _ids = _make_panel()
+    link = _explainer_link(w)
+    assert _open_dialogs(w) == [], "nothing opens until the operator asks"
+    link.linkActivated.emit("#stats-explainer")
+    dlgs = _open_dialogs(w)
+    assert len(dlgs) == 1 and dlgs[0].isVisible()
+    dlg = dlgs[0]
+    # MODELESS: the operator reads it while looking at the plots it describes. A modal window would
+    # block the panel underneath, which is exactly what the brief forbids.
+    assert not dlg.isModal()
+    assert dlg.windowModality() == Qt.WindowModality.NonModal
+    assert dlg.windowTitle() == _sx.EXPLAINER_TITLE
+    # A second click re-raises the SAME window rather than opening another copy.
+    link.linkActivated.emit("#stats-explainer")
+    assert _open_dialogs(w) == [dlg]
+    # Closed and reopened, it comes back (and still does not stack).
+    dlg.close()
+    assert not dlg.isVisible()
+    link.linkActivated.emit("#stats-explainer")
+    assert _open_dialogs(w) == [dlg] and dlg.isVisible()
+
+
+def test_the_explainer_window_actually_carries_the_content(_app):
+    w, _bridge, _spec, _ids = _make_panel()
+    _explainer_link(w).linkActivated.emit("#stats-explainer")
+    dlg = _open_dialogs(w)[0]
+    shown = "\n".join(l.text() for l in dlg.findChildren(QLabel))
+    assert _sx.explainer_html() in shown, "the window renders the pure content, not a paraphrase"
+
+
+def test_every_correction_the_dropdown_offers_is_explained(_app):
+    """Drift guard in the direction the pure test cannot see: if someone adds or renames an entry in
+    the correction combo, the explainer must be updated with it."""
+    w, _bridge, _spec, _ids = _make_panel()
+    combo = _corr_combo(w)
+    leads = {lead for sec in _sx.explainer_sections() for lead, _ in sec.bullets}
+    for i in range(combo.count()):
+        assert combo.itemText(i) in leads, \
+            f"correction option {combo.itemText(i)!r} has no bullet in the explainer"
+
+
+def test_the_explainer_window_is_hidden_under_the_capture_harness(_app):
+    """WA_DontShowOnScreen does not inherit from a parent, so every transient top-level window must
+    be flagged individually or it flashes on the operator's real screen mid-capture (the bug
+    napari_explorer.hide_in_capture exists for). Routed through dialogs.style_dialog; this pins that
+    the routing is actually there."""
+    from unittest import mock
+    from raman.app import napari_explorer as _ne
+    with mock.patch.object(_ne, "_CAPTURE_READY", lambda payload: None):
+        dlg = _sx.build_explainer_dialog()
+    try:
+        assert dlg.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    finally:
+        dlg.deleteLater()
+    # ...and NOT flagged in a normal interactive run, or the operator would never see it.
+    assert _ne._CAPTURE_READY is None
+    plain = _sx.build_explainer_dialog()
+    try:
+        assert not plain.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    finally:
+        plain.deleteLater()
+
+
+def test_the_group_pickers_and_the_test_settings_are_on_separate_rows(_app):
+    """Clipping guard, kept STRUCTURAL on purpose.
+
+    Appending the explainer link to the single combined control row pushed its minimum width from
+    807 px to 956 px against the 798 px the operator's Results pane actually has, so Qt silently
+    shrank the correction dropdown to "Max-sta" and the spin boxes to "N=5" — the same defect class
+    as the clipped studentized-t axis labels fixed in 912183c. Measured by rendering the real app,
+    because the fast suite cannot see layout: a pixel budget asserted here would be meaningless, as
+    the headless offscreen platform reports 681/1033 px for the same two rows that the native
+    platform reports as 466/549. So what is pinned here is the FIX — 'what am I comparing' and 'how
+    is it tested' are two rows — since re-merging them is what re-creates the clipping."""
+    w, _bridge, _spec, _ids = _make_panel()
+    combo = _corr_combo(w)
+    pickers = _explainer_link(w)          # settings row: correction + link + N + alpha
+    assert pickers.parentWidget() is combo.parentWidget()
+    group_by = [l for l in w.findChildren(QLabel) if l.text() == "Group by:"]
+    assert group_by, "the 'Group by:' label must still exist"
+    assert group_by[0].parentWidget() is not combo.parentWidget(), \
+        "the group pickers must not share a row with the test settings"

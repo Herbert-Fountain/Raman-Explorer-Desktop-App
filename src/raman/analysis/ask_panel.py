@@ -1161,6 +1161,15 @@ class _AskPanel:
             var_combo.setCurrentIndex(_vi)
         var_combo.blockSignals(False)
 
+    def _show_explainer(self, *_a):
+        """Open (or re-raise) the MODELESS "How This Test Works" window from the link beside the
+        correction dropdown. The one window is held on self and handed back to show_explainer, so
+        repeated clicks raise it instead of stacking copies; a window Qt has already destroyed is
+        detected there and rebuilt."""
+        from raman.analysis import stats_explainer as _sx
+        self._explainer_dlg = _sx.show_explainer(
+            owner=self, parent=self.root, existing=getattr(self, "_explainer_dlg", None))
+
     def _build(self):
         _ask_refresh = self._ask_refresh
         _ask_save = self._ask_save
@@ -1316,11 +1325,26 @@ class _AskPanel:
         for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
                          ("Raw p", "raw")):
             corr_combo.addItem(_cn, _cd)
+        # "What does this test do?" — a link sitting immediately right of the correction dropdown,
+        # the control whose three entries are hardest to read cold. Opens the MODELESS explainer
+        # window (stats_explainer) so the operator can keep the plots in view while reading about
+        # them. A link rather than a button on purpose: it is a hint, and one more push-button here
+        # would read as another action next to Run.
+        from raman.analysis import stats_explainer as _sx_ask
+        explain_lbl = QLabel(f'<a href="#stats-explainer" style="color:#2f6fdb;">'
+                             f'{_sx_ask.EXPLAINER_LINK_TEXT}</a>')
+        self.explain_lbl = explain_lbl
+        explain_lbl.setToolTip(_sx_ask.EXPLAINER_LINK_TOOLTIP)
+        explain_lbl.setTextFormat(Qt.TextFormat.RichText)
+        explain_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                            | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        explain_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        explain_lbl.linkActivated.connect(self._show_explainer)
         run_btn = QPushButton("Run")
         self.run_btn = run_btn
         save_btn = QPushButton("Save → Session"); save_btn.setEnabled(False)
         self.save_btn = save_btn
-        for _wd in (nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
+        for _wd in (nperm_spin, alpha_spin, corr_combo, explain_lbl, run_btn, save_btn):
             sr.addWidget(_wd)
         sr.addStretch(1); lay.addWidget(srow)
 

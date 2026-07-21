@@ -45,10 +45,34 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
     alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01); alpha_spin.setValue(0.05)
     alpha_spin.setPrefix("α=")
+    # "What does this test do?" — a link sitting immediately right of the correction dropdown, the
+    # control whose three entries are hardest to read cold. Opens the MODELESS explainer window
+    # (stats_explainer), so the operator can keep the plots in view while reading about them. A link
+    # rather than a button on purpose: it is a hint, and one more push-button in this row would read
+    # as another action next to Run.
+    from raman.analysis import stats_explainer as _sx_gs
+    explain_lbl = QLabel(f'<a href="#stats-explainer" style="color:#2f6fdb;">'
+                         f'{_sx_gs.EXPLAINER_LINK_TEXT}</a>')
+    explain_lbl.setToolTip(_sx_gs.EXPLAINER_LINK_TOOLTIP)
+    explain_lbl.setTextFormat(Qt.TextFormat.RichText)
+    explain_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                        | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+    explain_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
     for _wd in (QLabel("Group by:"), grp_combo, QLabel("A (ref):"), ref_combo,
-                QLabel("B:"), oth_combo, corr_combo, nperm_spin, alpha_spin):
+                QLabel("B:"), oth_combo):
         r1.addWidget(_wd)
     r1.addStretch(1); lay.addWidget(row1)
+
+    # The test SETTINGS get their own row: row 1 answers "what am I comparing", this one answers
+    # "how is it tested". Measured, not cosmetic — the Results pane is 798 px wide on the operator's
+    # window, and the single combined row needed 807 px BEFORE the explainer link and 956 px with
+    # it, so Qt was silently shrinking the correction dropdown and both spin boxes below the text
+    # they have to show ("Max-sta", "N=5"). Same class of defect as the clipped studentized-t axis
+    # labels fixed in 912183c. Split, this row needs 484 px of the 798 and nothing is cut.
+    rowt = QWidget(); rt = QHBoxLayout(rowt); rt.setContentsMargins(0, 0, 0, 0)
+    for _wd in (corr_combo, explain_lbl, nperm_spin, alpha_spin):
+        rt.addWidget(_wd)
+    rt.addStretch(1); lay.addWidget(rowt)
 
     row2 = QWidget(); r2 = QHBoxLayout(row2); r2.setContentsMargins(0, 0, 0, 0)
     sens_chk = QCheckBox("Sensitivity across preprocessing variants")
@@ -107,6 +131,14 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     lay.addWidget(means_box)
 
     _last = {"payload": None}
+    # One explainer window per panel, handed back to show_explainer so repeated clicks re-raise it
+    # instead of stacking copies (and so a window Qt has destroyed is rebuilt, not resurrected).
+    _explainer = {"dlg": None}
+
+    def _show_explainer(*_a):
+        _explainer["dlg"] = _sx_gs.show_explainer(owner=w, parent=w,
+                                                  existing=_explainer["dlg"])
+    explain_lbl.linkActivated.connect(_show_explainer)
 
     def _spec_ids_wn():
         spec, ids = ctx.get_data(); wn = ctx.wavenumbers
