@@ -44,7 +44,21 @@ def collapse_single_stain(stack):
     if arr.ndim != 3:
         raise ValueError(
             f"expected a channels-first (N, H, W) stack, got ndim={arr.ndim}")
-    return arr.max(axis=0, keepdims=True).astype(arr.dtype, copy=False)
+    # Chained pairwise np.maximum, NOT arr.max(axis=0): for a channels-LAST tiff
+    # as_channel_stack returns a moveaxis VIEW whose plane axis is the fastest-
+    # varying one, and the axis-0 reduction then runs an N-element inner loop —
+    # ~1.9 s of a session open on a 1 GB stack, vs ~0.25 s here. Identical
+    # output: max is a per-pixel SELECTION (no accumulation order to change).
+    n = arr.shape[0]
+    if n < 2:                            # one plane (and the empty-stack error)
+        return arr.max(axis=0, keepdims=True).astype(arr.dtype, copy=False)
+    out = np.maximum(arr[0], arr[1])     # one fresh (H, W) buffer …
+    for i in range(2, n):
+        np.maximum(out, arr[i], out=out)  # … reused, so no per-plane temporary
+    # astype restores a NON-NATIVE byte order (a big-endian tiff reads back as
+    # '>u2', which the ufunc would return as native): a no-op, same object, for
+    # the native dtypes every real FL tiff has.
+    return out[None, ...].astype(arr.dtype, copy=False)
 
 
 def validate_fl_dims(stack, bf_hw):

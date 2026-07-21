@@ -13,6 +13,79 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-21 — Fluorescence max-projection: ~1.9 s → ~0.26 s, output proven bit-identical
+
+**Motivation.** Opening a session costs ~13 s and is now the dominant half of a ~20 s well swap.
+Profiling put ~1.65–1.72 s of that inside the single-stain fluorescence max-projection
+(`fl_channels.collapse_single_stain`), which runs on the session-open path — `session_io._read_session_impl`
+calls the injected `read_fl_arrays`, i.e. `targeting_display._read_fl_arrays`, which collapses the FL tiff
+before rotation and dimension validation. This is a pure display/readout preprocessing step with no
+scientific content of its own, so paying ~1.7 s for it on every well swap was pure waste.
+
+**What was implemented.** The projection was `arr.max(axis=0, keepdims=True)`. It is now a chained
+pairwise `np.maximum` reduction that seeds on `np.maximum(arr[0], arr[1])` and accumulates any further
+planes in place via `out=`, so exactly one `(H, W)` buffer is allocated regardless of plane count. A
+`n < 2` branch delegates to the original expression, which preserves both the fresh-array return for a
+single-plane stack and the `ValueError` that an empty stack has always raised. The original's trailing
+`.astype(arr.dtype, copy=False)` is retained on the result, for the byte-order reason below.
+
+**Why it was slow — the diagnosis, which was not what the profile suggested.** The cost is a *memory-layout*
+effect, not a reduction-algorithm one. This was confirmed against real data rather than assumed: reading the
+tiff header of the `fluorescence.tif` member of `Save_Session_23_Date_7_20_26.zip` (1131 MB) shows
+**shape `(13294, 14375, 3)`, dtype `uint16`, axes `YXS`, `samplesperpixel=3`, `planarconfig=1`, little-endian**
+— i.e. a channels-**last**, sample-interleaved RGB export of one stain, 191.1 M pixels. `as_channel_stack`
+normalizes that with `np.moveaxis(arr, 2, 0)` — which returns a **view**, not a copy. In that view the plane axis is the *fastest-varying* one (`strides[0] == itemsize`), so reducing over
+axis 0 degrades into an N-element inner loop over a strided gather and numpy's vectorized path is lost.
+Measured on a realistic 1 GB stack (`(3, 13400, 13400)` uint16, warm, min of 3): **1842.7 ms → 247.4 ms, a
+7.4× speedup**. The same stack laid out C-contiguously channels-first costs only 159.5 ms by the old code —
+i.e. the old formulation was never inherently slow, it was slow *on the layout this app actually feeds it*
+(the new form is still modestly faster there too, 112.1 ms). This distinction matters for anyone re-profiling
+later: the win disappears if the input layout changes.
+
+**Methodological decision — byte order.** Checking the awkward inputs turned up one genuine, narrow
+divergence that a values-only comparison hides: for a **big-endian** input (`'>u2'`/`'>f4'`, which a
+big-endian tiff can read back as) the old `arr.max(...).astype(arr.dtype)` preserved the non-native dtype,
+whereas `np.maximum` returns a native-order result. `np.array_equal` compares by *value* and reports True
+across byte orders, so only the dtype assertion catches it. The projection therefore keeps the original
+trailing `.astype(arr.dtype, copy=False)`, which is a genuine no-op returning the *same object* for the
+native dtypes every real FL tiff has (verified: `x.astype(x.dtype, copy=False) is x`), so it costs nothing
+on the hot path while making the dtype contract exactly identical for all inputs.
+
+**Methodological decision — the quantitative output is unchanged, and this was proven, not argued.** A max
+projection is a per-pixel **selection**, not an arithmetic accumulation: there is no summation order to
+perturb, so reassociating it cannot move a single least-significant bit. That is the reason equivalence is
+claimable at all, but it was verified empirically rather than assumed. On the full 1 GB realistic stack the
+old and new formulations were compared with `np.array_equal` over all 179,560,000 pixels: **True**, with dtype
+(`uint16`) and shape `(1, 13400, 13400)` preserved. Per-cell fluorescence readouts are computed downstream
+from this array, so bit-identity here is what guarantees the FL intensities, gate thresholds and every
+derived live/dead label are numerically untouched. The array is also still freshly allocated and
+C-contiguous, so the `rotate_stack` / `validate_fl_dims` steps that take views of it are unaffected.
+
+**Verification.** Test-first: five guards were added to `src/raman/imaging/test_fl_channels.py` *before* the
+production edit, with the pre-change formulation retained in the test file as the equivalence oracle
+(`_axis0_reference`). The four equivalence guards passed against the unchanged code (they pin current
+behaviour); the speed guard failed as intended (10.4 ms vs 10.5 ms — the code *was* the reference), and
+passes after. The equivalence battery covers the awkward inputs: 1 / 2 / 3 / 4 planes, `uint8` / `uint16` /
+`float32`, both memory layouts (C-contiguous and the non-contiguous moveaxis view), non-native byte order,
+dtype extremes, and all-planes-equal, checking values, dtype, shape and contiguity. Real FL tiffs are
+integer-typed, so NaN is impossible in practice, but the function accepts `float32`, so NaN handling is
+pinned separately: both `np.max` and `np.maximum` propagate NaN, and since `np.array_equal` counts NaN as
+unequal that guard compares the NaN **masks** as well as using `equal_nan=True` (masks alone would not catch
+a both-sides-all-NaN degenerate pass, and `equal_nan` alone would not catch a NaN-swallowing change).
+
+Every production change was mutation-verified **separately**, one revert at a time, against the final code:
+reverting to `arr.max(axis=0)` reddens only the speed guard (`10.8 ms vs the axis-0 reduction's 10.6 ms`);
+`np.maximum`→`np.minimum` reddens the value battery (`AssertionError: contig n=2 uint8`); truncating the
+chain to `range(2, n - 1)` reddens it at `contig n=3 uint8`; returning a view from the single-plane branch
+reddens the aliasing guard (`assert not True`, `np.shares_memory`); `n < 2`→`n == 1` reddens the empty-stack
+guard (`IndexError: index 0 is out of bounds for axis 0 with size 0` instead of `ValueError`); dropping the
+byte-order `astype` reddens the battery with `assert dtype('uint16') == dtype('>u2')`; and
+`np.maximum`→`np.fmax` reddens *only* the NaN guard while the value battery stays **green**, proving the NaN
+guard is not redundant with the value battery. Suite: `src/raman/imaging`, `src/raman/analysis`,
+`src/test_codebase_metrics.py` — 963 passed (from 958; the 5 new guards). No metrics ratchet was needed: the change adds no
+`_state[`/`art[` subscripts, and the longest-function ceiling is `napari_explorer.main()`, far above this
+16-line function.
+
 ## 2026-07-21 — A presentation figure catalog, and the evidence gaps an adversarial review of it exposed
 
 **Motivation.** The project has reached the point where it must be explained to other people —

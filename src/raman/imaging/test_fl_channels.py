@@ -323,6 +323,124 @@ def test_collapse_single_stain_all_zero():
     assert np.array_equal(out, np.zeros((1, 6, 6), dtype=np.uint16))
 
 
+# --- max-projection: equivalence to the old formulation + speed (2026-07-21) ---------------------
+# collapse_single_stain used to be a plain `arr.max(axis=0, keepdims=True)`. For the common
+# channels-LAST (H, W, N) RGB tiff, as_channel_stack hands it a np.moveaxis VIEW whose plane axis is
+# the FASTEST-varying one, and numpy's axis-0 reduction then degrades to an N-element inner loop
+# (~8x slower on a real 1 GB stack). The chained np.maximum replacement is the same per-pixel
+# SELECTION — no arithmetic accumulation, so no summation order to change — and these guards pin
+# that: bit-identity to the old formulation on the awkward inputs, plus the speed that motivated it.
+
+def _axis0_reference(a):
+    """The pre-2026-07-21 formulation, kept here as the equivalence oracle."""
+    a = np.asarray(a)
+    return a.max(axis=0, keepdims=True).astype(a.dtype, copy=False)
+
+
+def _equivalence_stacks():
+    """(label, stack) pairs for the awkward inputs: 1 / 2 / 3 / 4 planes, each real dtype, in BOTH
+    memory layouts — C-contiguous channels-first, and the non-contiguous channels-last moveaxis view
+    that as_channel_stack actually produces for an RGB tiff."""
+    rng = np.random.default_rng(7)
+    out = []
+    for dt in (np.uint8, np.uint16, np.float32):
+        name = np.dtype(dt).name
+        for n in (1, 2, 3, 4):
+            # Small range over a small grid, so per-pixel TIES between planes are common.
+            base = rng.integers(0, 12, size=(n, 6, 5)).astype(dt)
+            out.append((f"contig n={n} {name}", base))
+            last = np.ascontiguousarray(np.moveaxis(base, 0, 2))     # (H, W, N) as on disk
+            out.append((f"moveaxis n={n} {name}", np.moveaxis(last, 2, 0)))
+    # dtype extremes and all-planes-equal, which a selection must still reproduce exactly.
+    out.append(("uint16 extremes", np.array([[[0, 65535], [65535, 7]],
+                                             [[65535, 0], [3, 65535]]], dtype=np.uint16)))
+    plane = np.array([[5, 10], [15, 20]], dtype=np.uint16)
+    out.append(("equal planes", np.stack([plane, plane, plane])))
+    # NON-NATIVE byte order: a big-endian tiff reads back as '>u2'/'>f4'. np.maximum returns a
+    # NATIVE-order result, so the projection must restore the input's dtype exactly the way the
+    # old .astype(arr.dtype) did — np.array_equal compares by VALUE and would not catch this.
+    for dt in (">u2", ">f4"):
+        out.append((f"big-endian {dt}",
+                    np.arange(3 * 4 * 5).reshape(3, 4, 5).astype(dt)))
+    return out
+
+
+def test_collapse_single_stain_bit_identical_to_axis0_reference():
+    for label, a in _equivalence_stacks():
+        ref = _axis0_reference(a)
+        out = fl.collapse_single_stain(a)
+        assert out.shape == ref.shape, label
+        assert out.dtype == ref.dtype, label
+        assert np.array_equal(out, ref), label            # integer dtypes: NaN impossible
+        assert out.flags["C_CONTIGUOUS"] == ref.flags["C_CONTIGUOUS"], label
+
+
+def test_collapse_single_stain_nan_matches_axis0_reference():
+    """Real FL tiffs are uint8/uint16, where NaN cannot occur — but the function accepts float32,
+    so pin NaN handling too. `np.maximum` and `np.max` share one inner loop and both PROPAGATE NaN,
+    so the old and new formulations must agree on which pixels come out NaN. `np.array_equal` counts
+    NaN as unequal, so compare with equal_nan=True AND compare the NaN masks (equal_nan alone would
+    also pass if BOTH sides were all-NaN for the wrong reason)."""
+    a = np.arange(3 * 4 * 5, dtype=np.float32).reshape(3, 4, 5)
+    a[0, 0, 0] = np.nan                       # NaN in the first plane (the chain's seed)
+    a[1, 1, 1] = np.nan                       # NaN mid-chain
+    a[2, 2, 2] = np.nan                       # NaN in the last plane
+    a[:, 3, 3] = np.nan                       # NaN in every plane of one pixel
+    for label, arr in (("contig", a),
+                       ("moveaxis", np.moveaxis(np.ascontiguousarray(
+                           np.moveaxis(a, 0, 2)), 2, 0))):
+        ref = _axis0_reference(arr)
+        out = fl.collapse_single_stain(arr)
+        assert np.array_equal(np.isnan(out), np.isnan(ref)), label
+        assert np.array_equal(out, ref, equal_nan=True), label
+
+
+def test_collapse_single_stain_result_does_not_alias_the_input():
+    """`arr.max(...)` always allocated, so the caller could safely mutate the projection (and the
+    rotate/validate steps downstream take views OF it). A chained reduction that seeded on arr[0]
+    and had nothing to chain would hand back a VIEW of the input instead — check every plane count,
+    especially n=1."""
+    for n in (1, 2, 3):
+        a = np.arange(n * 3 * 4, dtype=np.uint16).reshape(n, 3, 4)
+        before = a.copy()
+        out = fl.collapse_single_stain(a)
+        assert not np.shares_memory(out, a), n
+        out[:] = 0
+        assert np.array_equal(a, before), n            # input untouched
+
+
+def test_collapse_single_stain_empty_stack_raises_like_the_reference():
+    a = np.zeros((0, 4, 4), dtype=np.uint16)
+    with pytest.raises(ValueError):                    # same class as the axis-0 reduction's
+        _axis0_reference(a)
+    with pytest.raises(ValueError):
+        fl.collapse_single_stain(a)
+
+
+def test_collapse_single_stain_is_fast_on_a_channels_last_view():
+    """Speed GUARD: on the channels-last moveaxis view (the real FL layout), the projection must be
+    much faster than the axis-0 reduction it replaced. Measured ~11x on a 1024x1024x3 uint16 stack,
+    so a 2x floor is a wide margin; both sides are min-of-3 after a warm-up on the SAME machine, so
+    only the ratio matters and machine load cancels out."""
+    import time
+    last = np.random.default_rng(0).integers(0, 4000, (1024, 1024, 3)).astype(np.uint16)
+    view = np.moveaxis(last, 2, 0)                     # what as_channel_stack returns
+    assert not view.flags["C_CONTIGUOUS"] and view.strides[0] == view.itemsize
+
+    def _best(fn):
+        fn(); fn()                                     # warm up: page-fault the input first
+        ts = []
+        for _ in range(3):
+            t0 = time.perf_counter(); fn(); ts.append(time.perf_counter() - t0)
+        return min(ts)
+
+    naive = _best(lambda: _axis0_reference(view))
+    fast = _best(lambda: fl.collapse_single_stain(view))
+    assert fast < 0.5 * naive, (
+        f"max projection took {fast*1000:.1f} ms vs the axis-0 reduction's {naive*1000:.1f} ms — "
+        "the chained np.maximum formulation is gone or no longer helps.")
+
+
 def test_outlines_to_labels_basic():
     cells = [
         {"id": 5, "outline": [[2, 2], [6, 2], [6, 6], [2, 6]]},
