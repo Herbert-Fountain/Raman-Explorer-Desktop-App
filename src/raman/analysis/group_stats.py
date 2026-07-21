@@ -20,12 +20,32 @@ permutation null is valid under unequal variances too; the same simulation gives
 ``delta`` is still reported, unchanged and in native units, as the EFFECT SIZE — but it
 is no longer what the p-values are computed from.
 
+THE MECHANISM, because the condition is easy to mis-remember: relabelling hands every
+shuffled group the POOLED variance, so a shuffled pair only resembles the real pair when
+the real groups have equal spread — or when the split is 50/50, where the imbalance term
+cancels regardless. Writing p = n_B/N, the true sampling variance is
+``(1/N)[sig_A²/(1-p) + sig_B²/p]`` and the permutation null's is the same two terms with
+p and (1-p) SWAPPED, so their difference factors as ``(sig_A² - sig_B²)(1/(1-p) - 1/p)``
+— a PRODUCT, zero iff the variances match OR p = 1/2. Unequal sizes ALONE are survivable
+and unequal variance ALONE is survivable; only the two together break the test. It is an
+ASYMPTOTIC failure, not a small-n one: more cells at the same ratio do not help. Here the
+SMALL group is the NOISIER one, which is the bad direction — the null comes out ~16% too
+narrow (SD factor 0.837), so a nominal 0.05 is really 0.1007.
+Full write-up, with sources and the measured before/after:
+``docs/methods/unequal-group-sizes-and-studentized-permutation.md``.
+
 Multiple comparisons across the many wavenumbers are handled with **dependence-
 agnostic** corrections computed from the SAME permutation null (so they stay valid
 under L2 normalization, whose ∑x²=1 constraint breaks Benjamini–Hochberg's PRDS
 assumption):
-  * max-statistic FWER — per permutation record max_w |delta|; a wavenumber is
-    significant if |obs delta| exceeds the (1−alpha) quantile of that max-null.
+  * max-statistic FWER — per permutation record max_w |t|; a wavenumber is significant
+    if |obs t| exceeds the (1−alpha) quantile of that max-null. Studentizing is what
+    makes this legitimate across ~668 channels: maxT is BALANCED only when the
+    per-hypothesis statistics are identically distributed (Westfall & Young 1993 p. 50 —
+    subset pivotality for strong control is p. 42; the "unbalanced adjustments" phrasing
+    is Ge, Dudoit & Speed 2003 §3.1 pt 5). On unnormalized counts the maximum was owned
+    by the loud CH-stretch / phosphate bands, whose bar was then imposed on every quiet
+    fingerprint wavenumber.
   * permutation-FDR — expected null rejections vs observed rejections at each
     threshold.
 
@@ -220,6 +240,30 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
     project's real imbalance neither holds and the test is anti-conservative (module docstring).
     REPORTING is unchanged: ``delta`` stays the native-unit mean difference (the effect size),
     with its Cohen's d and its optional bootstrap CI.
+
+    Term by term, per wavenumber: the numerator is the difference in group MEAN intensity (the
+    effect, native units); ``var_A``/``var_B`` are the WITHIN-group sample variances, each from
+    its own group with ddof=1; ``var_B/n_B + var_A/n_A`` is the squared STANDARD ERROR of that
+    difference, with nothing pooled — the Welch / Behrens-Fisher form, which is what makes the
+    ratio pivotal (its limiting distribution stops depending on the two variances and on the
+    size split). Janssen 1997 calls this the permutation version of the Welch test.
+
+    RECOMPUTING BOTH VARIANCES PER RELABELLING IS LOAD-BEARING, not defensive. Freezing the
+    observed denominator would make it a positive constant, and dividing every permuted delta by
+    one constant is a MONOTONE rescaling — permutation p-values are ranks, so ``p_raw`` would come
+    back bit-identical to the unstudentized test. Across wavenumbers it is worse than a no-op: the
+    per-channel constants do spread the max-null out (so the multiplicity symptom LOOKS fixed)
+    while each channel's own null stays exactly the wrong width. Measured on the CI-sized
+    calibration simulation, frozen denominators give FWER 0.12 vs 0.04 recomputed. Chung & Romano's
+    Thm 2.2 needs the variance estimator to be consistent UNDER the permutation distribution, i.e.
+    a function of the permuted sample; a frozen one is a function of the original labelling.
+
+    CALIBRATION IS JUDGED AGAINST A CONTROL FLOOR, not against a bare 0.05. Finite ``n_perm``
+    (p-values live on the grid ``(k+1)/(n_perm+1)``), the max-null threshold being a sampled order
+    statistic, and Monte-Carlo error in the outer loop all mean an EXACT test does not measure
+    0.0500 here. Running this same machinery where exchangeability holds exactly gives 0.051 (raw)
+    and 0.053 (preprocessed); the studentized statistic measures 0.044 / 0.049 — indistinguishable
+    from exact — where the mean difference measured 0.108 / 0.061, i.e. 2.1x its own floor.
 
     Two guards, both needed, both applied identically to the observed and to every permuted
     statistic (so the null stays exchangeable):

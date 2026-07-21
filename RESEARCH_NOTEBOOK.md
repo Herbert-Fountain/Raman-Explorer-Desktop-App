@@ -329,6 +329,114 @@ plots were already taller than this minimum).
 
 ---
 
+## 2026-07-21 — The unequal-group-sizes argument now lives in the repo, with sources
+
+**Motivation.** Earlier today the two-group permutation test was switched to a studentized (Welch)
+statistic because our live/dead comparison is heavily imbalanced *and* heteroscedastic (entry below).
+The change is recorded, but the *reasoning* was scattered across a notebook entry, a module docstring
+and an adversarial review that lives outside the repository — and the reasoning is the part that has
+to survive into a methods section and be defended by someone who is not a statistician. Worse, the
+most load-bearing sentence in it is easy to get subtly wrong: the problem is **not** unequal group
+sizes, and it is **not** unequal variance; it is the two together, and each of them *alone* is
+survivable. A reader who mis-remembers that condition reaches for the wrong fix (subsampling 1,900
+live cells down to 136, or variance-stabilising the spectra) and pays for it in data.
+
+**Where this belongs, and why both places.** A notebook entry and a `docs/` reference do different
+jobs and neither substitutes for the other. The notebook is *dated and narrative* — it says what
+changed on a given day and is read in chronological order; a permanent methodological argument buried
+under a date is unfindable in six months and will be silently contradicted by a later entry. A
+`docs/` methods reference is *durable and citable* — it has one authoritative version, it can be
+linked from code and from a manuscript, and it is edited in place when the method changes rather than
+appended to. So: the argument itself goes in `docs/`, and the notebook carries a short dated pointer
+to it. New file — this is the first entry in a new `docs/methods/` directory intended for exactly
+this kind of standing methodological reference (spectral preprocessing and fluorescence quantification
+should follow it there).
+
+**What was written.**
+[`docs/methods/unequal-group-sizes-and-studentized-permutation.md`](docs/methods/unequal-group-sizes-and-studentized-permutation.md)
+— a self-contained explanation aimed at the bench, covering: why unequal sizes are a problem at all
+(the permutation null hands every shuffled group the *pooled* variance, so the yardstick is the wrong
+length — and this is an **asymptotic** failure, so more cells at the same ratio make the wrong answer
+*more* certain, not less); why unequal sizes alone and unequal variance alone are both survivable and
+only the two together are fatal, derived in three lines so the reader can see the two conditions enter
+as a **product**; the studentized formula with every term named in words; why the permutation null
+must recompute both variances on every relabelling; what the control floor is; and the measured
+before/after numbers. The module docstrings in `src/raman/analysis/group_stats.py` were extended to
+carry the same argument in compressed form and to link the reference, so a reader of the *code* learns
+it too.
+
+**Methodological decision — the algebra was re-derived rather than cited.** The write-up derives the
+condition from scratch (true sampling variance `σ_A²/n_A + σ_B²/n_B` vs the permutation null's
+`σ̄²/(N p(1−p))`; their difference factors as `(σ_A² − σ_B²)(1/(1−p) − 1/p)`, hence zero iff the
+variances match **or** `p = 1/2`) rather than asserting it on the authority of the citation. Two
+reasons. First, it is the only form of the argument a non-statistician can check. Second, it is a real
+verification: instantiated at our numbers (n = 1908 vs 136, SD ratio 1.2278) the derivation returns a
+permutation-null SD **0.8375×** the true SD and a true level of **0.1007** at a nominal 0.05 — matching
+to four figures the `0.837` / `0.1007` that were already recorded, independently, in the calibration
+test's docstring. The theory, the closed form and the simulation all land on the same number.
+
+**Methodological decision — the numbers are split into two provenance classes, explicitly.** This is
+the part that changes what may be claimed. The **calibration** figures (FWER 0.108 → 0.044 raw, 0.061
+→ 0.049 preprocessed, against control floors of 0.051 / 0.053; the H0-true simulations; the strong-FWER
+0.0000 vs 0.0467) are **design properties**: they come from resampling in which the labels are
+assigned at random by construction, so the only real inputs are the group *sizes* and the variance
+structure. Which cell is Dead is irrelevant to them by definition. The **real-data counts** (0 → 616
+of 668 significant; thresholds 30.67 counts vs |t| 2.72; the per-permutation maximum spreading from
+~92 of 668 wavenumbers to ~473–490) are **not** in that class: they depend on which cells are Dead,
+and the session bundle **does not persist the named Dead/Live map** — only the fluorescence gate. That
+split was *reconstructed* by re-applying the stored gate. The reference states which numbers are which
+and says plainly that the counts are indicative and must be re-measured from one pinned split before
+publication.
+
+**A discrepancy found while doing this, and left visible rather than smoothed over.** Two runs in our
+own record report the large group at **1908** cells (the calibration simulation, pinned in
+`test_group_stats.py` and in today's earlier entry) and at **1914** (the reconstructed split behind the
+significance counts), both against the same 136. Six cells — far too few to move any conclusion, since
+every statement here is scale-free in a ~14:1 imbalance — but it is direct evidence that the split is
+being *re-derived* rather than *read*, and that different derivations do not land in the same place.
+Relatedly, the raw-arm counts are sensitive to whether today's point-level cosmic-ray exclusion was
+applied, which is what separates the "0 of 668" figure from the "599 of 668" one two entries below. I
+could not reconcile them from a worktree that tracks code only, so both are recorded as-is with the
+ambiguity named. **Recommended follow-up: persist the named group map in the session bundle alongside
+the gate**, so a reported count is reproducible from the artefact rather than from a rule.
+
+**Methodological decision — one cited claim was found overstated and is corrected in place.** The
+internal note that the Westfall & Young max-statistic procedure is "*defined* on studentized statistics"
+does not survive checking. Westfall & Young define maxT on arbitrary test statistics; minP is their
+scale-invariant alternative, and maxT remains a valid weak-FWER procedure on unstudentized ones. The
+accurate statement — and the one now used — is that **maxT is balanced only when the per-hypothesis
+statistics are identically distributed** (Westfall & Young 1993, p. 50; stated explicitly in Ge,
+Dudoit & Speed 2003 §3.1 point 5, which is where the phrase "unbalanced adjustments" comes from,
+citing Beran 1988). That is a genuine second reason to studentize — it is why our ~668 channels can
+compete fairly for the maximum instead of the CH-stretch and phosphate bands owning it — but it is a
+*consequence* of the change, not its justification. The justification is Janssen and Chung & Romano.
+
+**Verification.**
+- **All three primary references were checked against primary sources, not recalled.** Chung & Romano
+  (2013), *Ann. Statist.* **41**(2) 484–507, DOI 10.1214/13-AOS1090 — the paper text itself was read:
+  Example 2.1 states the `p = 1/2` **or** `σ²(P) = σ²(Q)` condition as an if-and-only-if, and Example
+  2.1 (Continued) gives the studentized statistic with ddof-1 variances and attributes it to Janssen.
+  Janssen (1997), *Statist. Probab. Lett.* **36**(1) 9–21, DOI 10.1016/S0167-7152(97)00043-6 — confirmed
+  via the publisher record, and confirmed as reference [9] in Chung & Romano's own bibliography; it
+  proposes, in its own words, a permutation version of the Welch test. Westfall & Young (1993), Wiley,
+  ISBN 0-471-55761-7 — confirmed, with the subset-pivotality (p. 42) and balance (p. 50) page
+  references corroborated through Ge, Dudoit & Speed (2003), *TEST* **12**(1) 1–77. Every citation
+  carries a one-line statement of exactly what it establishes, so a reader can tell which claim rests
+  on which source.
+- The re-derivation was checked numerically against the two constants already in the repository
+  (0.8375 vs the recorded 0.837; 0.1007 vs the recorded 0.1007).
+- `python -m pytest src/raman/analysis -q` → **653 passed** (11 min), and
+  `src/test_codebase_metrics.py` + `src/test_no_bare_prints.py` → **37 passed**. The metric gates
+  matter here because docstring growth counts toward the function-length ceiling; `permutation_test`
+  is nowhere near the 796-line limit, which `main()` holds.
+- **No logic was changed, and this is proven rather than asserted.** Both versions of
+  `group_stats.py` were parsed, every module/class/function docstring stripped from the tree, and the
+  two ASTs compared: **identical**. So the diff cannot have touched a single executable statement —
+  a stronger check than reading the diff, which is what would be needed to be sure a 48-line change
+  inside a triple-quoted string had not closed it early.
+
+---
+
 ## 2026-07-21 — Group comparison: the permutation test is now STUDENTIZED (a methods change)
 
 **This entry describes a change to a published statistic. Any figure or number produced by the
