@@ -13,6 +13,70 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Two cross-session state carryovers closed on the session LOAD path
+
+**Motivation.** The app keeps ONE `AppState` for the whole run and mutates it in place on every
+session open, so any restore step that writes only when its bundle carries a value silently leaves
+the *previously-open* session's value resident. Two such leaks were found, and both corrupt the
+quantitative result rather than merely the display.
+
+1. **The segmentation mask (and the per-cell list).** `_restore_labels` / `_restore_cells` assigned
+   `labels` / `mosaic_cells` only when the bundle held them. `session_io` reports "no member" and
+   "the member failed to decode and the failure was swallowed" *identically* — both leave
+   `bundle["labels"]` / `bundle["cells"]` as `None` — so opening session B after session A kept A's
+   label mask. The analysis choke-point (`analysis_ingest.build`) derives cell **membership,
+   centroids and per-cell areas** from that mask while taking the spectra from B. The output is a
+   figure built from two different wells, with no error and no warning anywhere.
+2. **The mean blank spectrum.** `background_spectrum` is the vector subtracted from the raw spectra
+   in the co-primary **RAW** arm (read by the Ask, Group Stats and band-assignment panels). It is a
+   runtime-only field — deliberately never serialized — with exactly one writer, the Explore
+   band-build `_apply`. **No load path reset it.** So any route into analysis that does not complete
+   a band build (a session with no band results, a cancelled build, an early-returning one) left the
+   previous session's blank resident, and the panels subtracted one well's blank from another well's
+   raw spectra.
+
+**What was implemented.** In `src/raman/targeting/targeting_session.py`: `_restore_labels` and
+`_restore_cells` now assign **unconditionally**, adopting the idiom the sibling restorers already
+document (`_restore_analysis_results`, `_restore_sensor_placement`, and the `band_results` /
+`tsne_gif_store` clears in `_restore_display` / `_restore_gates_and_overlays`) — a bundle with no
+mask yields `labels = None`, a bundle with no cells yields a fresh empty list. Because clearing the
+cell list to `[]` is as much a replacement of the cell set as installing new cells, the two cache
+invalidations and the canvas redraw that followed the old assignment were moved out of the
+has-cells branch, so a cleared session cannot leave the previous session's sample-point preview
+cache, shape-cluster results, or drawn outlines behind. `_apply_session` now clears
+`background_spectrum` before any `_restore_*` runs; a completed band build re-populates it exactly
+as before.
+
+**Methodological decisions.**
+- *Clear rather than reconstruct.* `labels = None` is a fully supported state everywhere downstream:
+  the Explore band build refuses to build and says so (`"Load a session + band results in Targeting
+  Setup first."`), and the cells build rasterizes a mask from the restored outlines. Refusing to
+  build is the correct response to a missing mask; building on the **wrong** mask was not. Nothing
+  in the load path now guesses a mask on the operator's behalf.
+- *The empty default for cells is a real mutable list*, not `None`, matching
+  `SegmentationState.mosaic_cells` — the manual-cell-draw path appends to whatever the key returns.
+- *The blank reset is placed first, not with the display restore*, so it cannot be skipped by a
+  restore step that raises. It is a data field, not a display field, and the placement mirrors the
+  same lesson already recorded for `subtract_background`.
+- No serialized data changed: this only affects what is *left over* in memory between opens. Any
+  figure produced from a second session opened in the same run before today is suspect; a figure
+  produced from the first session opened in a run is not.
+
+**Verification.** New co-located suite `src/raman/targeting/test_session_carryover.py` (8 tests),
+driven against the **real** `AppState` — `labels`, `mosaic_cells` and `background_spectrum` are all
+routed keys and behave differently from a plain-dict stand-in — and probed with **distinct**
+recognisable values for the "previous" and "incoming" session, so a wrong binding cannot masquerade
+as a right one. It covers the absent member, the swallowed-decode-failure shape, the control case
+(an incoming value still replaces the resident one), the cache/redraw follow-through on the clearing
+path, and an end-to-end `_apply_session` well-A→well-B test with the two carryover-bearing restore
+leaves bound for real. Each of the three production changes was mutation-verified in isolation:
+reverting only that change turns the corresponding tests red with the seeded well-A value in the
+assertion (the previous mask, the previous cell ids, the previous blank vector). Full targeting
+package (470 tests), session package (204) and the codebase-metrics gate pass; `MAX_SUBSCRIPTS` was
+ratcheted 423→424 on purpose for the one new deliberate state write, per that guard's own contract.
+
+---
+
 ## 2026-07-20 — Canonical staleness signature (full-purity `BuildRecipe`)
 
 **Motivation.** Persistent caching of expensive derived results (the built `art`, embeddings) — the

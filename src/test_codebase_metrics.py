@@ -200,7 +200,7 @@ MAX_FN_LINES = 796         # 793→796 (2026-07-20, Phase-2 Experiment tab wirin
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 423       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+MAX_SUBSCRIPTS = 424       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
                            # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
                            # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure;
                            # 420→421 on 2026-07-11: the sticky-exclusion data-integrity FIX (task_68617e91) adds
@@ -221,7 +221,13 @@ MAX_SUBSCRIPTS = 423       # `_state[` / `art[` across src non-test modules (437
                            # NOTE: an earlier version of this comment claimed the labels clear "replaced an
                            # existing subscript" — it did not. The read it replaced was `_state.get("labels")`,
                            # which this counter (matching `_state\[`) never counted. Same class of deliberate
-                           # data-integrity raise as the um_per_px entry above — NOT refactor bloat)
+                           # data-integrity raise as the um_per_px entry above — NOT refactor bloat);
+                           # 423→424 on 2026-07-20: the cross-session background FIX — `background_spectrum`
+                           # (the mean-blank subtrahend of the co-primary RAW arm) is runtime-only, has ONE
+                           # writer (the Explore band-build) and was reset by NO load path, so a session
+                           # reached without completing a band build subtracted the PREVIOUS session's blank
+                           # from its raw spectra. `_apply_session` now clears it before any restore runs.
+                           # One deliberate write; same class as the two entries above — NOT refactor bloat)
 
 
 def _src_modules():
