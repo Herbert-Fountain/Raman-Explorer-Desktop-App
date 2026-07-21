@@ -335,6 +335,37 @@ def read_pointlist_result(path, *, laser_nm: float = 532.0):
     return names_spec, wn
 
 
+def band_results_content_hash(res) -> str:
+    """Canonical content hash of a merged band-results object — the SINGLE source used by both
+    session bundling (copyforward dedup, ``session_io``) and the Explore staleness signature
+    (``build_recipe``). Covers every array ``write_merged_npz`` serializes: per-cell means, axis,
+    ids, gate-group labels, per-point sub-spectra, planned per-point XY (``sample_points``), and
+    round provenance (``round_id``/``cell_round``/``blank_round``). Omitting any would let a re-merge
+    that changed only that field copy a STALE bundle forward / reuse a STALE cached art. Returns a
+    64-char sha256 hex. Byte-compatible with the historical session_io block (pinned by
+    test_pointlist_content_hash)."""
+    import hashlib
+    h = hashlib.sha256()
+    for a in (res.spectra, res.wavenumbers, res.cell_ids):
+        h.update(np.ascontiguousarray(a).tobytes())
+    h.update(repr(sorted((int(k), str(v))
+                         for k, v in (getattr(res, "groups", None) or {}).items())).encode())
+    for (knd, cid), subs in sorted((getattr(res, "point_spectra", None) or {}).items()):
+        for s in sorted(subs):
+            h.update(f"{knd}:{cid}:{s}:".encode())
+            h.update(np.ascontiguousarray(subs[s]).tobytes())
+    for cid, subs in sorted((getattr(res, "sample_points", None) or {}).items()):
+        for s in sorted(subs):
+            x, y = subs[s]
+            h.update(f"xy:{int(cid)}:{int(s)}:{float(x)!r}:{float(y)!r}:".encode())
+    h.update(repr((
+        str(getattr(res, "round_id", None)),
+        sorted((int(c), str(r)) for c, r in (getattr(res, "cell_round", None) or {}).items()),
+        sorted((int(b), str(r)) for b, r in (getattr(res, "blank_round", None) or {}).items()),
+    )).encode())
+    return h.hexdigest()
+
+
 def write_merged_npz(res: MergedResult, path) -> None:
     """Serialize a MergedResult to a ``.npz`` — per-cell means, wavenumbers, ids,
     the gate ``groups``, and the flattened per-point spectra — that

@@ -38,47 +38,22 @@ from raman.core.acquisition_session import fl_gate_applies as _fl_gate_applies
 _STORE_DTYPE = np.float32
 
 
-def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
-                          labels, um_per_px, preprocessor, background=None,
-                          excluded_ids=None, round_of_cell=None, committed=False,
-                          fl_round=None, sessions=None, experiment_id=None, well_id=None):
-    """Build analysis ``art`` arrays from a merged banded result.
+def build_art_from_merged(recipe):
+    """Build analysis ``art`` arrays from a :class:`~raman.analysis.build_recipe.BuildRecipe` — the
+    complete, explicit input set. Reads ONLY the recipe: no module-global data, no ``_state``, no
+    widgets (enforced by ``test_build_recipe_purity``). Anything that can change the built art is
+    therefore a recipe field, hence in ``recipe.signature()`` — the completeness-by-construction that
+    makes the staleness fingerprint safe. Use ``build_recipe.from_parts`` to build a recipe from the
+    historical loose-arg inputs.
 
-    ``background`` (optional, ``(n_wn,)`` on the raw axis) is subtracted from every raw
-    per-cell mean AND per-point spectrum BEFORE preprocessing — a measured-background
-    removal from the collected blanks. ``None`` (default) is exactly the prior behavior.
-
-    ``excluded_ids`` (optional set/iterable of cell ids) are dropped from EVERY output
-    array here — the single analysis choke-point. A cell the user has excluded (a
-    segmented artifact, a bad region, etc.) therefore never reaches any downstream
-    viewer or statistic, even if its Raman was already acquired. ``None`` (default) is
-    exactly the prior behavior. Reason-agnostic: any excluded cell is dropped.
-
-    Parameters
-    ----------
-    cell_ids : (N,) int — merged per-cell ids (== segmentation label ids).
-    wavenumbers : (n_wn,) float — raw spectral axis.
-    spectra : (N, n_wn) float — per-cell MEAN spectra (raw), row i ↔ cell_ids[i].
-    point_spectra : {(kind, cell_id): {sub_idx: raw_spectrum}} — per-point spectra.
-    groups : {cell_id: gate_label} — acquisition FL-gate label per cell (or None).
-    labels : (H, W) int — segmentation label mask.
-    um_per_px : float or None — pixel scale; None → area reported in px².
-    preprocessor : object with ``fit_transform(X, wn)``, ``transform(X)`` and a
-        ``wavenumbers_`` attribute (the app's ``preprocess.RamanPreprocessor``).
-    round_of_cell : {cell_id: session_id} or None — per-cell acquisition-round map. Cells
-        absent from the map (legacy / single-round wells) default to ``"session0"``.
-    committed : bool — True for a committed re-acquisition well (a real acquisition-session list).
-        Turns ``n_unmatched > 0`` from a soft status into a hard :class:`DataModelError` (an orphaned
-        measured cell means the labels were re-segmented after acquisition). Default False = legacy.
-    fl_round : session_id or None — the round whose FL image produced ``groups`` (spec stat-5). Gate
-        labels are then applied ONLY to cells measured in that round; a stale label on a later-round
-        cell is dropped and counted in ``n_gate_out_of_round``. ``None`` (default) is exactly the
-        prior behavior — every label applies, which is correct for legacy single-round wells.
-    sessions : list[AcquisitionSession] or None — the well's acquisition-session list, used ONLY to
-        derive the per-cell ``batch_id`` from each round's ``acq_date`` (plate/experiment spine). ``None``
-        (default) → every cell gets the single legacy batch, which is exactly the prior behavior.
-    experiment_id, well_id : str or None — the dataset-level identity scalars forming the composite
-        ``(experiment, well, cell)`` key. Passed through verbatim; ``None`` (default) for legacy wells.
+    Semantics of the inputs are unchanged from the pre-recipe signature and now live on the recipe:
+    ``background_on`` derives the measured-blank vector HERE from ``recipe.point_spectra`` (via
+    ``mean_blank_spectrum``) and subtracts it from every raw per-cell mean AND per-point spectrum
+    before preprocessing (``False`` = no subtraction). ``excluded_ids`` are dropped from EVERY output
+    array — the single analysis choke-point, so an excluded cell never reaches any viewer/statistic.
+    ``round_of_cell``/``committed``/``fl_round``/``sessions``/``experiment_id``/``well_id`` carry the
+    round-provenance, frozen-labels guard, FL-round scoping, and plate/experiment spine exactly as
+    before. See ``BuildRecipe`` for the per-field contract.
 
     Returns
     -------
@@ -93,6 +68,24 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     crops).
     """
     from scipy import ndimage as _ndi
+    from raman.imaging import background as _bg
+
+    cell_ids = recipe.cell_ids
+    wavenumbers = recipe.wavenumbers
+    spectra = recipe.spectra
+    point_spectra = recipe.point_spectra
+    groups = recipe.groups
+    labels = recipe.labels
+    um_per_px = recipe.um_per_px
+    preprocessor = recipe.preprocessor
+    background = _bg.mean_blank_spectrum(point_spectra) if recipe.background_on else None
+    excluded_ids = recipe.excluded_ids
+    round_of_cell = recipe.round_of_cell
+    committed = recipe.committed
+    fl_round = recipe.fl_round
+    sessions = recipe.sessions
+    experiment_id = recipe.experiment_id
+    well_id = recipe.well_id
 
     cell_ids = np.asarray(cell_ids).reshape(-1)
     spectra = np.asarray(spectra, dtype=float)
@@ -131,9 +124,8 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     batch_id = derive_batch_id(round_id, sessions)
     means_raw = spectra[keep]
     # Measured-background removal (from the collected blanks), on the RAW spectra
-    # before preprocessing. No-op when background is None (default). Applied to the
-    # per-point spectra below with the same vector, so the whole analysis is consistent.
-    from raman.imaging import background as _bg
+    # before preprocessing. No-op when background is None. Applied to the per-point
+    # spectra below with the same vector, so the whole analysis is consistent.
     means_raw = _bg.subtract_background(means_raw, background)
     # First-class RAW per-cell means (A19): the background-subtracted spectra captured BEFORE
     # preprocessing, so the model layer can vary preprocessing independently of the stored means.

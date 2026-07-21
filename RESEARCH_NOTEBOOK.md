@@ -13,6 +13,76 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Canonical staleness signature (full-purity `BuildRecipe`)
+
+**Motivation.** Persistent caching of expensive derived results (the built `art`, embeddings) — the
+"persist + reload, never recompute" plan to make well-switching feel instant (swap-in ≈ 12.6 s today) —
+is only *safe* if a cached result is reused **exactly when its inputs are unchanged** and recomputed
+otherwise. The app's old "what produced this art" fingerprint (`built_from`) was incomplete: the band
+scheme was `f"{band_results_token}|bg=…|rv=…"`, a per-session generation counter that **omitted the
+excluded-cell set, the preprocessing config, per-cell FL/geometry, the labels mask, and `um_per_px`**.
+A cache keyed on it would serve a **stale scientific figure** (e.g. still containing an excluded cell, or
+built with old preprocessing) after an exclude / re-segment / recalibrate / preprocess / FL-recompute
+edit. This change delivers the *safe key* the future cache will use — no caching is built yet.
+
+**What was implemented.** The built art is now a pure function of one explicit, frozen `BuildRecipe`
+object (`src/raman/analysis/build_recipe.py`, Qt-free) holding *every* build input. `build_art_from_merged`
+was refactored to read **only** from the recipe (a single `recipe` parameter). The fingerprint is
+`recipe.signature()` — a canonical, mode-tagged (`band:` / `cells:`), sorted-JSON sha256 composed from
+pre-stored cheap tokens: the band-content hash and labels fingerprint are computed once per *content
+change* and memoized on `_state` (the band hash keyed on the generation counter, the labels hash on the
+mask object identity), so the per-compare signature only recombines cheap scalars — the spectra/labels
+matrices are never re-hashed on an Explore entry. Both `built_from` schemes (band + cells) route through
+the one helper `recipe_from_explore_state(st, cfg)`, called on the MAIN thread by both the setter and the
+autobuild comparer, so they are byte-identical for unchanged inputs (no rebuild storm). The band-content
+hash was extracted into a single-source helper (`pointlist_results.band_results_content_hash`) shared by
+session bundling and the signature, byte-compatible with the prior inline `session_io` block.
+
+**Methodological decisions (affect the scientific data shown).**
+- The fingerprint now **moves on every input that changes the built figure**: band-results content,
+  excluded-cell set, preprocessing config **including crop enable/range**, the background-subtraction
+  flag, round-view scope + per-cell round map, per-cell FL **values** (joined from `mosaic_cells`),
+  per-cell geometry (`area_px`/`x`/`y`) and the labels mask (covers an outline edit that *reshapes* a
+  still-present cell), and `um_per_px` (recalibration rescales area and flips the area label). A reload
+  therefore can **never** show a stale figure — it recomputes after any such change.
+- It is **content-derived**, not the session-local generation counter, so it is valid as a *persistent*
+  cache key across a reload (the counter isn't stable across restart). The counter is used only as the
+  memo-validity key for the expensive hash.
+- FL is keyed by the **stable channel cid**, never the display name, so a pure channel rename does not
+  spuriously invalidate the cache (no needless spectra rebuild).
+- Completeness is guaranteed **by construction**: to make the build consume a new input you must add a
+  `BuildRecipe` field, which automatically enters the fingerprint — a new input cannot be silently
+  forgotten. A `background`-*vector* capability that the app never used (it only ever passed the derived
+  mean blank) was removed in favour of a `background_on` flag; the build derives the blank internally.
+
+**Verification.** TDD throughout. `signature()` MOVES on each input change and is STABLE across
+irrelevant changes (FL reorder, display-only state), NaN-canonical, no band/cells cross-scheme collision,
+setter==comparer, memoized-on-token (`test_build_recipe.py`). An AST/symtable **drift-guard**
+(`test_build_recipe_purity.py`, mirroring `test_no_dangling_globals`) fails if `build_art_from_merged`
+regains a loose input arg or reads a module-global outside a pure-helper allowlist — **mutation-verified**
+that both assertions go RED on the corresponding regression and revert clean. The extracted band-content
+hash is **byte-identical** to the historical `session_io` value (pinned by `test_pointlist_content_hash`).
+Full fast suite (2092 passed) + offscreen `gui_capture` boot-check on the real 2044-cell session
+(`coverage` + `perplexity_live`, both OK — the latter builds the Explore art through the recipe path
+and drives t-SNE end-to-end). No caching, persistence, or reload hook was added; only `built_from`'s
+value/scheme changed (verbatim-string round-trip through `RamanDataset`/`session_zarr` is unaffected).
+
+**Post-implementation adversarial review (5-lens fan-out, findings adversarially refuted before
+surviving) caught three issues, all fixed + mutation-verified:** (1) *important, real correctness bug* —
+the labels-hash memo keyed on `id(labels)`, which CPython's `obmalloc` can alias to a freed array's
+address, so after an outline reshape (which replaces `st['labels']` but triggers **no** rebuild — the
+"explicit rebuild backstop" I'd claimed does not exist for the cell draw/redraw/delete path) the memo
+could return a **stale** fingerprint and the Explore-entry comparer would skip the rebuild, showing
+pre-edit cell geometry. Fixed to hold a strong reference and validate by identity (`is`), which pins the
+address so no alias is possible. (2) *important, guard hole* — the AST drift-guard only scanned the
+function's own symtable scope, but PEP 709 keeps generator-expression/lambda scopes separate (and this
+function's dominant idiom is genexprs), so a future forgotten-input read inside a genexpr would evade it;
+fixed to recurse into child scopes (genexpr + lambda mutations now both go RED). (3) *minor* — a migrated
+static test matched any `.signature()` call in `_maybe_autobuild`, satisfied by the band branch alone;
+tightened to require both comparers.
+
+---
+
 ## 2026-07-20 — Phase-1 M2: active-well swap orchestration (contamination-guarded)
 
 **Motivation.** The multi-well Experiment container needs to switch the *active* well by reusing the

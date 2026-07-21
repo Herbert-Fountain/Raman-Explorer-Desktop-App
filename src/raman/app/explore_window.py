@@ -1356,10 +1356,13 @@ class ExploreWindow:
             self._art["fl_cid"][_nm] = _cid
         self._art["ids"] = ids; self._art["xs"] = xs; self._art["ys"] = ys
         self._art["spectra"] = None; self._art["wn"] = None
-        # Content-hash token (each cell's id + FL readouts) so a cell swap / re-exclude /
-        # readout recompute all re-trigger a rebuild; _maybe_autobuild derives the SAME token
-        # from the SAME non-excluded mosaic_cells list.
-        self._art["built_from"] = _flc_u.cells_content_token(cells)
+        # Canonical staleness signature (cells mode): per-cell id + geometry (area_px/x/y) + FL values
+        # + um_per_px. A cell swap / re-exclude / readout recompute / recalibration all move it and
+        # re-trigger a rebuild; _maybe_autobuild derives the SAME signature via the one helper (setter
+        # ==comparer). Strictly more complete than the old cells_content_token (which omitted geometry
+        # + um_per_px), and mode-tagged so it can't collide with a band signature.
+        from raman.analysis.build_recipe import recipe_from_explore_state as _recipe_from_state
+        self._art["built_from"] = _recipe_from_state(st, self._cfg).signature()
         self._art["point_spectra"] = None; self._art["gate_group"] = None   # no per-point here
         # A cells-only art (BF+FL, no Raman) has NO measured acquisition rounds — clear round_id so a
         # prior band-built well's rounds don't linger in self._art, and point _art_raw at this art so
@@ -1479,7 +1482,6 @@ class ExploreWindow:
         from qtpy.QtCore import QRectF as _QRectF
         import numpy as _np
         from raman.session import raman_dataset as _rds
-        from raman.imaging.preprocess import preprocessor_from_config
         from raman.analysis import analysis_ingest as _ai
         from raman.core import qt_worker as _qw
         st = self._targeting_bridge.state or {}
@@ -1509,20 +1511,16 @@ class ExploreWindow:
         self._build_busy["on"] = True
         self._build_busy["gen"] += 1
         _my_gen = self._build_busy["gen"]
-        # Background subtraction changes the spectra but NOT band_results_token, so
-        # fold it into the build signature — else the Results-reuse / autobuild
-        # caches would serve stale (un-subtracted) data.
-        _bg_on = bool(st.get("subtract_background"))
-        # Fold the round-view selection into the build signature too (see _maybe_autobuild): a round
-        # include/exclude changes which cells the art holds but not band_results_token, so without this
-        # the debounce would serve the stale, unfiltered art and the exclusion would never take effect.
-        _token = f"{st.get('band_results_token')}|bg={int(_bg_on)}|rv={self._round_view_token(st)}"
-        _umpp = st.get("um_per_px")
-        _mcells = st.get("mosaic_cells") or []
-        _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
-        # Cross-session re-acquisition (Task 1.8): snapshot the acquisition-session list on the MAIN
-        # thread; the worker derives the per-cell round map + committed flag from it and the band data.
-        _acq_sessions = st.get("acquisition_sessions") or []
+        # Assemble the COMPLETE BuildRecipe on the MAIN thread — a frozen snapshot of every build
+        # input (band content, labels, exclude, preprocess incl. crop, background flag, round scope,
+        # per-cell FL + geometry, um_per_px, forward spine) — and derive the canonical staleness
+        # signature here. This is the SAME helper the autobuild comparer calls, so setter and comparer
+        # are byte-identical (no rebuild storm). The worker then builds PURELY from `_recipe` and reads
+        # no widget/_state value. See build_recipe.recipe_from_explore_state + BuildRecipe.signature.
+        from raman.analysis.build_recipe import recipe_from_explore_state as _recipe_from_state
+        _recipe = _recipe_from_state(st, self._cfg)
+        _sig = _recipe.signature()
+        _base_levels = st.get("bf_base_levels")   # display overlay snapshot (NOT a build input)
         self._ex_show_busy("Processing Raman spectra…")
 
         def _apply(payload):
@@ -1591,7 +1589,7 @@ class ExploreWindow:
             self._art["spectra_raw"] = out.get("spectra_raw")     # first-class RAW per-cell means (A19)
             self._art["point_spectra_raw"] = out.get("point_spectra_raw")  # first-class RAW per-point
             self._art["wn_raw"] = out.get("wn_raw")               # native/uncropped axis for the raw spectra
-            self._art["built_from"] = _token
+            self._art["built_from"] = _sig
             # Stash the mean-blank vector (or None) so the co-primary RAW path in
             # Group Stats / Ask subtracts the same background when the toggle is on.
             st["background_spectrum"] = payload.get("background")
@@ -1662,33 +1660,10 @@ class ExploreWindow:
             # async). Returns the payload dict, or the Exception on failure.
             try:
                 from raman.imaging import background as _bgm
-                _pre = preprocessor_from_config(self._cfg)
-                # Mean blank (raw) subtracted before preprocessing when the toggle
-                # is on; None (no blanks / off) is unchanged behavior.
-                _bg = (_bgm.mean_blank_spectrum(res.point_spectra)
-                       if _bg_on else None)
-                # Drop user-excluded cells (artifacts, bad regions, etc.) at the
-                # single analysis choke-point, so their Raman never reaches ANY
-                # viewer/statistic — even if it was already acquired.
-                _excl_ids = {int(_c["id"]) for _c in _mcells
-                             if _c.get("excluded") and _c.get("id") is not None}
-                # Per-cell acquisition-round map (crit-1). The band_results' OWN cell_round is the
-                # source of truth — it travels with the merged spectra and is stamped at merge/commit
-                # (pointlist_results.with_round). Fall back to deriving it from the acquisition-session
-                # list when a re-stamp hasn't happened. `committed` marks a real re-acquisition well
-                # (a genuine session list), which turns an orphaned (unmatched) cell into a hard error.
-                from raman.core.acquisition_session import (
-                    round_of_cell as _round_of_cell, sessions_from_jsonable as _sfj)
-                _roc = dict(getattr(res, "cell_round", None) or {})
-                if not _roc and _acq_sessions:
-                    _sess = (_sfj(_acq_sessions) if isinstance(_acq_sessions[0], dict)
-                             else _acq_sessions)          # accept jsonable dicts OR objects
-                    _roc = _round_of_cell(_sess)
-                out = _ai.build_art_from_merged(
-                    res.cell_ids, res.wavenumbers, res.spectra,
-                    res.point_spectra, res.groups, labels, _umpp, _pre,
-                    background=_bg, excluded_ids=_excl_ids,
-                    round_of_cell=_roc, committed=bool(_acq_sessions))
+                # Build PURELY from the frozen recipe (no self._cfg / _state / widget reads). Every
+                # input — preprocessor, exclude set, round map, committed flag, background — is carried
+                # by `_recipe`, so the build's inputs are exactly those the signature hashed.
+                out = _ai.build_art_from_merged(_recipe)
                 H, W = int(bf.shape[0]), int(bf.shape[1])
                 ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
                 ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
@@ -1700,12 +1675,11 @@ class ExploreWindow:
                     hi = float(_np.percentile(ov, 98))
                     if hi <= lo:
                         hi = lo + 1.0
-                # Join per-cell FL readouts (from Targeting Setup) onto the Raman
-                # cells BY CELL ID, aligned to out["ids"], so the Fluorescence
-                # scatter axis works in Raman mode. NaN where a cell has no FL.
-                _fl_by_id = {int(_c["id"]): (_c.get("fl") or {})
-                             for _c in _mcells
-                             if _c.get("id") is not None and _c.get("fl")}
+                # Join per-cell FL readouts onto the Raman cells BY CELL ID, aligned to out["ids"], so
+                # the Fluorescence scatter axis works in Raman mode. Sourced from the recipe (the single
+                # input snapshot), NOT a fresh _state read — keeps the build's inputs pure and symmetric
+                # with the signature. NaN where a cell has no FL.
+                _fl_by_id = _recipe.fl_by_id
                 _ch_fl = sorted({_k for _fl in _fl_by_id.values() for _k in _fl})
                 if _ch_fl:
                     fl = {_ch: _np.array(
@@ -1713,6 +1687,10 @@ class ExploreWindow:
                          for _id in out["ids"]]) for _ch in _ch_fl}
                 else:
                     fl = {}
+                # Mean blank vector for the co-primary RAW path (stashed on _state in _apply); derived
+                # from the recipe's point_spectra exactly as build_art_from_merged derives it internally.
+                _bg = (_bgm.mean_blank_spectrum(_recipe.point_spectra)
+                       if _recipe.background_on else None)
                 return {"out": out, "ov": ov, "lo": lo, "hi": hi, "ds": ds,
                         "H": H, "W": W, "fl": fl, "ch_fl": _ch_fl,
                         "background": _bg}
@@ -1858,13 +1836,14 @@ class ExploreWindow:
         except Exception:
             _logger.debug("syncing the background-subtraction checkbox to loaded state", exc_info=True)
         if st.get("band_results") is not None:     # active source; wins over scan
-            # Composite signature includes the background-subtraction flag AND the round-view selection
-            # so a toggle of either (each changes which cells/spectra the art holds, not the
-            # band_results_token) triggers a rebuild. Omitting round_view here silently fed EVERY round
-            # to analysis no matter what the operator unchecked — the build was skipped as "unchanged".
-            _expect = (f"{st.get('band_results_token')}"
-                       f"|bg={int(bool(st.get('subtract_background')))}"
-                       f"|rv={self._round_view_token(st)}")
+            # The canonical staleness signature — computed by the SAME helper the band setter uses, so
+            # setter==comparer (byte-identical for unchanged inputs → no rebuild storm). It moves on any
+            # input that changes the built art: band content, exclude, preprocess (incl. crop), the
+            # background flag, round-view scope, per-cell FL/geometry, labels, um_per_px. (Previously a
+            # `band_results_token|bg|rv` string that OMITTED exclude/preprocess/FL/labels/um_per_px, so
+            # those edits silently served a stale art.)
+            from raman.analysis.build_recipe import recipe_from_explore_state as _recipe_from_state
+            _expect = _recipe_from_state(st, self._cfg).signature()
             if _expect != self._art.get("built_from"):
                 self._build_from_band_results(sync=sync)
             self._update_counts()
@@ -1877,8 +1856,8 @@ class ExploreWindow:
         # here compared a path against a token: never equal → rebuild every re-entry → gate-wipe.)
         cells = [c for c in (st.get("mosaic_cells") or [])
                  if not c.get("excluded")]
-        from raman.imaging import fl_channels as _flc_t
-        token = _flc_t.cells_content_token(cells)
+        from raman.analysis.build_recipe import recipe_from_explore_state as _recipe_from_state
+        token = _recipe_from_state(st, self._cfg).signature()
         if cells and self._art.get("built_from") != token:
             self._build_cells()
 
