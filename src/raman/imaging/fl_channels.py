@@ -15,7 +15,16 @@ def load_fl_stack(path):
 def as_channel_stack(arr, bf_hw):
     """Normalize `arr` to channels-first (N, H, W). The channel axis is the one
     whose size is not in the BF spatial dims; the other two are (H, W). A 2-D
-    input becomes (1, H, W). Raises if the layout can't be resolved."""
+    input becomes (1, H, W). Raises if the layout can't be resolved.
+
+    Returns a VIEW (np.moveaxis), never a copy — the real FL tiff is ~1 GB, so a
+    contiguous copy here would both stall and double peak memory. PERFORMANCE
+    CONTRACT: for the operator's channels-LAST tiffs (YXS / planarconfig=1) that
+    view's plane axis is the FASTEST-varying one (``strides[0] == itemsize``),
+    which is why :func:`collapse_single_stain` cannot use a plain axis-0 reduce.
+    Do not "tidy" this into ``np.ascontiguousarray`` — see the layout guards
+    ``test_as_channel_stack_channels_last_reduces_over_the_fastest_varying_axis``
+    and ``..._channels_first_keeps_the_plane_axis_slowest``."""
     arr = np.asarray(arr)
     if arr.ndim == 2:
         return arr[None, ...]
@@ -49,6 +58,15 @@ def collapse_single_stain(stack):
     # varying one, and the axis-0 reduction then runs an N-element inner loop —
     # ~1.9 s of a session open on a 1 GB stack, vs ~0.25 s here. Identical
     # output: max is a per-pixel SELECTION (no accumulation order to change).
+    #
+    # LAYOUT-DEPENDENT WIN. The predictor is not contiguity but whether the
+    # REDUCED axis is the fastest-varying one; measured on 8000x8000x3 uint16,
+    # `.max()` over the length-3 axis costs 60 ms channels-FIRST (plane axis
+    # slowest) vs 772 ms on this view vs 697 ms channels-LAST over axis 2. So a
+    # microscope that exported channels-FIRST would make this rewrite pointless
+    # rather than wrong. The assumption is pinned by the layout guards named in
+    # as_channel_stack's docstring; the numbers by
+    # test_collapse_single_stain_bit_identical_through_as_channel_stack_on_both_layouts.
     n = arr.shape[0]
     if n < 2:                            # one plane (and the empty-stack error)
         return arr.max(axis=0, keepdims=True).astype(arr.dtype, copy=False)
@@ -389,7 +407,21 @@ def estimate_flatfield(image, cell_mask=None, method="local", order=2, grid=24,
     import numpy as np
     img = np.asarray(image)
     if img.ndim == 3:
-        img = img.max(axis=2)                 # single-stain: collapse like readouts
+        # Single-stain: collapse like readouts, by per-pixel max over the channel
+        # axis. Chained np.maximum, NOT img.max(axis=2), for the same reason as in
+        # collapse_single_stain: on a channels-LAST image axis 2 is the FASTEST-
+        # varying one, so the reduction degrades to a 3-element inner loop
+        # (697 ms vs 73 ms measured on 8000x8000x3 uint16). Bit-identical — max is
+        # a per-pixel SELECTION. Guarded by
+        # test_estimate_flatfield_rgb_collapse_is_bit_identical_to_the_axis2_max.
+        n = img.shape[2]
+        if n < 2:                             # one plane (and the empty-image error)
+            img = img.max(axis=2)
+        else:
+            acc = np.maximum(img[..., 0], img[..., 1])
+            for k in range(2, n):
+                np.maximum(acc, img[..., k], out=acc)
+            img = acc
     img = img[::stride, ::stride].astype(np.float32)
     H, W = img.shape
     finite = np.isfinite(img)

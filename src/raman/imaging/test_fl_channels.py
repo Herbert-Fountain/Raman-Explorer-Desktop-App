@@ -441,6 +441,151 @@ def test_collapse_single_stain_is_fast_on_a_channels_last_view():
         "the chained np.maximum formulation is gone or no longer helps.")
 
 
+# --- WHY the max projection is written the way it is: the input layout (2026-07-21) -------------
+# The chained-np.maximum projection above is 7.4x faster than `arr.max(axis=0)` (1842.7 -> 247.4 ms
+# on the operator's 1 GB FL tiff) ONLY because of the layout as_channel_stack hands it. Measured on
+# an 8000x8000x3 uint16 array, `.max()` over a length-3 axis:
+#
+#     contiguous channels-FIRST, reduce axis 0   strides (128000000, 16000, 2)    60 ms
+#     moveaxis VIEW,             reduce axis 0   strides (         2, 48000, 6)  772 ms
+#     contiguous channels-LAST,  reduce axis 2   strides (     48000,     6, 2)  697 ms
+#
+# The predictor is NOT contiguity — the channels-last array is perfectly C-contiguous and still 12x
+# slow. It is whether the REDUCED axis is the FASTEST-VARYING one (stride == itemsize): when it is,
+# numpy's inner loop is 3 elements long and cannot vectorise. So the guard below asserts the stride,
+# not just the contiguity flag.
+#
+# The consequence worth pinning: the win exists only for channels-LAST source tiffs (the operator's,
+# YXS/planarconfig=1). Fed channels-FIRST data the old code was already fast, and the optimisation
+# would silently stop mattering. These two tests make that assumption explicit and checkable, so a
+# future "tidy-up" that returns a contiguous COPY from as_channel_stack — which would also blow a
+# 1 GB transient — fails loudly here instead of quietly reintroducing the 1.8 s stall.
+
+def _write_channels_last_tiff(tmp_path, a):
+    """Write `a` (H, W, 3) as a real interleaved RGB tiff — YXS / planarconfig=1, the layout the
+    operator's microscope exports — and read it back through the app's own loader."""
+    p = tmp_path / "fl_last.tif"
+    tifffile.imwrite(str(p), a, photometric="rgb", planarconfig="contig")
+    return fl.load_fl_stack(p)
+
+
+def test_as_channel_stack_channels_last_reduces_over_the_fastest_varying_axis(tmp_path):
+    """LAYOUT GUARD for collapse_single_stain's chained-np.maximum formulation."""
+    a = np.random.default_rng(3).integers(0, 4000, (40, 50, 3)).astype(np.uint16)
+    raw = _write_channels_last_tiff(tmp_path, a)
+    assert raw.shape == (40, 50, 3)                     # tifffile really gave us channels-LAST
+    stack = fl.as_channel_stack(raw, (40, 50))
+
+    assert stack.shape == (3, 40, 50)
+    # A VIEW, not a copy: a contiguous copy of the real 1 GB tiff would be a 1 GB transient.
+    assert np.shares_memory(stack, raw)
+    assert not stack.flags["OWNDATA"]
+    # THE load-bearing assertion: the plane axis is the fastest-varying one, so an axis-0
+    # reduction runs a 3-element inner loop. This is what the chained np.maximum exists to avoid.
+    assert stack.strides[0] == stack.itemsize
+    assert int(np.argmin(stack.strides)) == 0
+    assert not stack.flags["C_CONTIGUOUS"]              # incidental, but true for this input
+
+
+def test_as_channel_stack_channels_first_keeps_the_plane_axis_slowest(tmp_path):
+    """CONTRAST case: channels-FIRST input keeps the plane axis SLOWEST-varying, where the plain
+    axis-0 reduction was already fast. Pinned so the layout dependence is visible from the tests
+    alone — if the microscope ever exports channels-first, this is the test that says the max
+    projection's speedup no longer applies (nothing breaks; it just stops mattering)."""
+    a = np.random.default_rng(4).integers(0, 4000, (3, 40, 50)).astype(np.uint16)
+    p = tmp_path / "fl_first.tif"
+    tifffile.imwrite(str(p), a, photometric="minisblack")
+    raw = fl.load_fl_stack(p)
+    assert raw.shape == (3, 40, 50)
+    stack = fl.as_channel_stack(raw, (40, 50))
+
+    assert stack.shape == (3, 40, 50)
+    assert stack.strides[0] == 40 * 50 * stack.itemsize      # plane axis = SLOWEST-varying
+    assert int(np.argmax(stack.strides)) == 0
+    assert stack.flags["C_CONTIGUOUS"]
+
+
+def test_collapse_single_stain_bit_identical_through_as_channel_stack_on_both_layouts(tmp_path):
+    """End-to-end number pin: load -> as_channel_stack -> collapse must equal a straightforward
+    `arr.max(axis=0)` on the SAME pixels, for a channels-last AND a channels-first source tiff.
+    The piecewise guards above feed collapse_single_stain a hand-built view; this one pins the
+    COMPOSITION the app actually runs, so a future rewrite of either function cannot change a
+    single fluorescence number."""
+    a = np.random.default_rng(5).integers(0, 3000, (40, 50, 3)).astype(np.uint16)
+    # Each plane is the UNIQUE winner in its own columns, so dropping ANY plane changes the
+    # result (a "plane 0 always wins" fixture would hide a lost plane entirely).
+    sel = (np.arange(50) % 3)[None, :]
+    for k in range(3):
+        a[..., k] = np.where(sel == k, a[..., k] + 30000, a[..., k])
+    expected = a.max(axis=2)[None, ...]     # reference computed on the channels-last source
+    for k in range(3):
+        assert not np.array_equal(np.delete(a, k, axis=2).max(axis=2)[None, ...], expected), k
+
+    last = fl.as_channel_stack(_write_channels_last_tiff(tmp_path, a), (40, 50))
+    p = tmp_path / "fl_first.tif"
+    tifffile.imwrite(str(p), np.ascontiguousarray(np.moveaxis(a, 2, 0)),
+                     photometric="minisblack")
+    first = fl.as_channel_stack(fl.load_fl_stack(p), (40, 50))
+    assert last.strides[0] == last.itemsize and first.flags["C_CONTIGUOUS"]   # distinct layouts
+
+    for label, stack in (("channels-last", last), ("channels-first", first)):
+        out = fl.collapse_single_stain(stack)
+        assert out.shape == (1, 40, 50), label
+        assert out.dtype == np.uint16, label
+        assert np.array_equal(out, expected), label
+        assert np.array_equal(out, _axis0_reference(stack)), label
+
+
+def test_estimate_flatfield_rgb_collapse_is_bit_identical_to_the_axis2_max():
+    """`estimate_flatfield` collapses a 3-D image by a per-pixel max over the CHANNEL axis before
+    fitting. That axis is the fastest-varying one on a channels-last image — the same hazard as
+    above (697 ms vs 73 ms measured on 8000x8000x3) — so it is written as a chained np.maximum too.
+    Max is a per-pixel SELECTION, so the collapse is bit-identical to `img.max(axis=2)`: pin that by
+    requiring the model fitted from the RGB image to equal the model fitted from the collapsed
+    plane. Planes carry DISTINCT gradients so a wrong axis or a dropped plane changes the fit."""
+    img, mask, _cells = _gradient_scene()
+    img = img.astype(np.float32)                 # estimate_flatfield works in float32 anyway
+    H, W = img.shape
+    # EVERY plane must be the unique winner somewhere, or dropping one is invisible: carry the
+    # signal in a different plane every third column and leave the others dimmer. The per-pixel
+    # max still recovers `img` exactly, but no plane is redundant.
+    sel = (np.arange(W) % 3)[None, :]
+    rgb = np.stack([np.where(sel == k, img, img * 0.25) for k in range(3)],
+                   axis=2).astype(np.float32)
+    assert np.array_equal(rgb.max(axis=2), img)  # the collapse must recover exactly `img`
+    for k in range(3):                           # …and each plane alone is NOT enough
+        assert not np.array_equal(np.delete(rgb, k, axis=2).max(axis=2), img), k
+
+    for method in ("polynomial", "local"):
+        got = fl.estimate_flatfield(rgb, cell_mask=mask, method=method, order=2,
+                                    grid=12, stride=1, sigma=25)
+        ref = fl.estimate_flatfield(rgb.max(axis=2), cell_mask=mask, method=method,
+                                    order=2, grid=12, stride=1, sigma=25)
+        assert got["ok"] and ref["ok"], method
+        assert got["offset"] == ref["offset"], method
+        assert got["mean"] == ref["mean"], method
+        key = "coeffs" if method == "polynomial" else "map"
+        assert np.array_equal(got[key], ref[key]), method
+
+
+def test_estimate_flatfield_single_plane_3d_matches_the_2d_image():
+    """The chained collapse seeds on planes 0 and 1, so a DEGENERATE 3-D image with a single plane
+    (H, W, 1) needs the n<2 fallback — without it the seed raises IndexError where `img.max(axis=2)`
+    used to succeed. Pin that a (H, W, 1) image fits exactly like the plain 2-D one, and that a
+    zero-plane image still raises the same way the reduction did."""
+    img, mask, _cells = _gradient_scene()
+    img = img.astype(np.float32)
+    ref = fl.estimate_flatfield(img, cell_mask=mask, method="polynomial",
+                                order=2, grid=12, stride=1)
+    got = fl.estimate_flatfield(img[..., None], cell_mask=mask, method="polynomial",
+                                order=2, grid=12, stride=1)
+    assert got["ok"] and ref["ok"]
+    assert np.array_equal(got["coeffs"], ref["coeffs"])
+    assert got["offset"] == ref["offset"] and got["mean"] == ref["mean"]
+    with pytest.raises(ValueError):                    # zero planes: as before the rewrite
+        fl.estimate_flatfield(np.zeros((8, 8, 0), np.float32), method="polynomial")
+
+
 def test_outlines_to_labels_basic():
     cells = [
         {"id": 5, "outline": [[2, 2], [6, 2], [6, 6], [2, 6]]},
