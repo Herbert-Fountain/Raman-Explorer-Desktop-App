@@ -10,16 +10,23 @@ import os
 from types import SimpleNamespace
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
 
-from qtpy.QtWidgets import (QApplication, QPushButton, QSpinBox, QDoubleSpinBox,
-                            QComboBox)
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import (QApplication, QPushButton, QScrollArea, QSpinBox,
+                            QDoubleSpinBox, QComboBox)
 from qtpy.QtTest import QTest
 
 from raman.core import qt_worker
 from raman.analysis import group_stats as _gs
 from raman.analysis.ask_panel import build_ask_widget
+from raman.analysis.group_stats_panel import plot_stack_min_height
 from raman.app.napari_explorer import _gs_sig_mask, _draw_diff_on, _draw_equiv_on
+
+# The label CSS the real app injects (napari_explorer.py) — the font size drives how long the
+# rotated left-axis labels render, so the layout tests must use it.
+_APP_LABEL_CSS = {"font-size": "11pt", "color": "k"}
 
 
 @pytest.fixture(scope="module")
@@ -54,7 +61,7 @@ def _find_button(w, text):
     raise AssertionError(f"button {text!r} not found")
 
 
-def _make_ask():
+def _make_ask(label_css=None):
     spec, ids, wn, groups = _toy()
     ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
     # Mirrors the REAL ExploreDataSource surface: a stand-in that omits an op the panel calls only
@@ -69,7 +76,7 @@ def _make_ask():
     cfg = app_config.load_config(_cfg_path)
     w = build_ask_widget(
         ctx, _explore_source=explore_source, _targeting_bridge=bridge,
-        _targeting_shared={}, cfg=cfg, _label_css={"color": "k"},
+        _targeting_shared={}, cfg=cfg, _label_css=label_css or {"color": "k"},
         _draw_diff_on=_draw_diff_on, _draw_equiv_on=_draw_equiv_on,
         _gs_sig_mask=_gs_sig_mask)
     return w, bridge, spec, ids
@@ -125,6 +132,49 @@ def _drive(w):
     run_btn = _find_button(w, "Run")
     save_btn = _find_button(w, "Save → Session")
     return run_btn, save_btn, alpha
+
+
+# --- plot-stack readability (2026-07-21) ---------------------------------------------------------
+# The Ask tab stacks the SAME five X-linked plots as Group Stats and must get the SAME scroll-area +
+# minimum-height treatment, from the same helper — otherwise the two drift apart and only one of them
+# stops clipping its rotated y-axis labels. (Pixel-level clipping is verified by rendering; see
+# RESEARCH_NOTEBOOK 2026-07-21.)
+
+def _plot_scroll_area(w):
+    for area in w.findChildren(QScrollArea):
+        inner = area.widget()
+        if inner is not None and inner.findChildren(pg.PlotWidget):
+            return area
+    raise AssertionError("the plot stack is not inside a QScrollArea")
+
+
+def test_ask_plot_stack_is_scrollable_with_a_uniform_minimum_height(_app):
+    w, *_ = _make_ask(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    assert area.widgetResizable()
+    assert area.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert area.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    plots = area.widget().findChildren(pg.PlotWidget)
+    assert len(plots) == 5, "mean + Δ preprocessed + t preprocessed + Δ raw + t raw"
+    mins = {p.minimumHeight() for p in plots}
+    assert len(mins) == 1, "the X-linked stack reads as one figure — panel heights stay uniform"
+    need = max(float(p.getAxis("left").label.boundingRect().width()) for p in plots)
+    assert mins.pop() >= need, \
+        "every panel must be tall enough for the longest rotated y-axis label"
+
+
+def test_ask_short_window_scrolls_instead_of_squashing_the_plots(_app):
+    w, *_ = _make_ask(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 420); w.show()
+    QApplication.processEvents()
+    try:
+        plots = area.widget().findChildren(pg.PlotWidget)
+        floor = plot_stack_min_height(plots)
+        assert all(p.height() >= floor for p in plots)
+        assert area.verticalScrollBar().maximum() > 0, "the overflowing stack really scrolls"
+    finally:
+        w.hide()
 
 
 def test_ask_compare_numbers_are_scheduling_invariant(_app):

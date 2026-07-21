@@ -12,15 +12,24 @@ import os
 from types import SimpleNamespace
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
 
-from qtpy.QtWidgets import QApplication, QPushButton, QSpinBox, QDoubleSpinBox
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import (QApplication, QPushButton, QScrollArea, QSpinBox,
+                            QDoubleSpinBox)
 from qtpy.QtTest import QTest
 
 from raman.core import qt_worker
 from raman.analysis import group_stats as _gs
-from raman.analysis.group_stats_panel import build_group_stats_widget
+from raman.analysis.group_stats_panel import (build_group_stats_widget,
+                                              plot_stack_min_height)
 from raman.app.napari_explorer import _gs_sig_mask, _draw_diff_on
+
+# The label CSS the real app injects (napari_explorer.py) — the font size drives how long the
+# rotated left-axis labels render, so the layout tests must use it, not the bare {"color": "k"}
+# the determinism tests pass.
+_APP_LABEL_CSS = {"font-size": "11pt", "color": "k"}
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +68,7 @@ def _find_button(w, text):
     raise AssertionError(f"button {text!r} not found")
 
 
-def _make_panel():
+def _make_panel(label_css=None):
     spec, ids, wn, groups = _toy_dataset()
     ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
     explore_source = SimpleNamespace(get_groups=lambda: dict(groups))
@@ -70,7 +79,8 @@ def _make_panel():
     cfg = app_config.load_config(_cfg_path)
     w = build_group_stats_widget(
         ctx, _explore_source=explore_source, _targeting_bridge=bridge, cfg=cfg,
-        _label_css={"color": "k"}, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
+        _label_css=label_css or {"color": "k"}, _draw_diff_on=_draw_diff_on,
+        _gs_sig_mask=_gs_sig_mask)
     return w, bridge, spec, ids
 
 
@@ -91,6 +101,83 @@ def _assert_saved_matches_direct(bridge, spec, ids, n_perm, alpha):
     assert pay["params"]["fwer_threshold_t"] == ref.fwer_threshold_t
     from raman.core import provenance as _prov
     assert pay["effect_size"] == _prov.jsonsafe_list(ref.effect_size)
+
+
+# --- plot-stack readability (2026-07-21): scroll area + a minimum height per plot ----------------
+# pyqtgraph centres the rotated left-axis label on the axis and lets the view CLIP it, so a stack
+# short enough to squash the panels silently truncates the labels ("Δ preprocessed = B − A" →
+# "Δ preprocessed = B"). These pin the layout decision; only a render can see actual pixels, so the
+# clipping itself is verified with raman.app.gui_capture (see RESEARCH_NOTEBOOK 2026-07-21).
+
+def _plot_scroll_area(w):
+    """The QScrollArea that holds the stacked result plots (PlotWidget is a QGraphicsView, not a
+    QScrollArea, so it is never matched by mistake)."""
+    for area in w.findChildren(QScrollArea):
+        inner = area.widget()
+        if inner is not None and inner.findChildren(pg.PlotWidget):
+            return area
+    raise AssertionError("the plot stack is not inside a QScrollArea")
+
+
+def _longest_left_label_px(plots):
+    """Rendered length of the longest rotated left-axis label, in px (see AxisItem.resizeEvent)."""
+    return max(float(p.getAxis("left").label.boundingRect().width()) for p in plots)
+
+
+def test_plot_stack_min_height_is_driven_by_the_longest_left_axis_label(_app):
+    short = pg.PlotWidget(); short.setLabel("left", "t raw", **_APP_LABEL_CSS)
+    long_ = pg.PlotWidget(); long_.setLabel("left", "Δ preprocessed = B − A", **_APP_LABEL_CSS)
+    need = _longest_left_label_px([long_])
+    assert plot_stack_min_height([short, long_]) >= need, \
+        "the minimum must leave room for the LONGEST label in the stack, not the first one"
+    assert plot_stack_min_height([short, long_]) > plot_stack_min_height([short]), \
+        "a stack carrying a long label must reserve more height than an all-short one"
+
+
+def test_plot_stack_is_scrollable_with_a_uniform_minimum_height(_app):
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    assert area.widgetResizable(), "the stack must track the viewport width, not float at its hint"
+    assert area.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff, \
+        "plots fill the width — a horizontal scrollbar would mean the layout is wrong"
+    assert area.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    plots = area.widget().findChildren(pg.PlotWidget)
+    assert len(plots) == 5, "mean + Δ preprocessed + t preprocessed + Δ raw + t raw"
+    mins = {p.minimumHeight() for p in plots}
+    assert len(mins) == 1, "the X-linked stack reads as one figure — panel heights stay uniform"
+    assert mins.pop() >= _longest_left_label_px(plots), \
+        "every panel must be tall enough for the longest rotated y-axis label"
+
+
+def test_short_window_scrolls_instead_of_squashing_the_plots(_app):
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 420); w.show()
+    QApplication.processEvents()
+    try:
+        plots = area.widget().findChildren(pg.PlotWidget)
+        floor = plot_stack_min_height(plots)
+        assert all(p.height() >= floor for p in plots), \
+            "a short window must scroll, never shrink the panels below the label-fit height"
+        assert area.verticalScrollBar().maximum() > 0, "the overflowing stack really scrolls"
+    finally:
+        w.hide()
+
+
+def test_tall_window_expands_the_plots_beyond_the_minimum(_app):
+    # Minimum height, NOT fixed height: a tall window must not leave dead space under tiny plots.
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 2600); w.show()
+    QApplication.processEvents()
+    try:
+        plots = area.widget().findChildren(pg.PlotWidget)
+        floor = plot_stack_min_height(plots)
+        assert all(p.height() > floor for p in plots), \
+            "with room to spare the plots must EXPAND, not stay pinned at their minimum"
+        assert area.verticalScrollBar().maximum() == 0, "no scrollbar when everything fits"
+    finally:
+        w.hide()
 
 
 def test_group_stats_run_numbers_are_scheduling_invariant(_app):
