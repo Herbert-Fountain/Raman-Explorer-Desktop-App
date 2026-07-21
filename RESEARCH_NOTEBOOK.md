@@ -13,6 +13,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-21 — What "Open well" actually costs: the caching baseline was measuring half the work
+
+**Motivation.** With the Experiment tab and the canonical staleness signature merged to `main`, the next
+planned step was the caching payoff: persist the built `art` keyed by `recipe.signature()` and reload it on a
+well swap, to turn the documented "swap-in ≈ 12.6 s" into something instant. Before building a persistence
+layer over the analysis choke-point — a large correctness surface — I measured where the 12.6 s actually goes.
+It turned out the premise was wrong in a way that changes the plan.
+
+**What was found.** The quoted 12.6 s **contains no rebuild time at all.** `scripts/bench_swap.py` performs a
+*self*-swap (it reloads the same bundle), and the forced rebuild inside the swap is gated on
+`recipe.signature() != art["built_from"]`. Reloading identical content reproduces an identical signature, so
+the rebuild short-circuits — correctly, but it means the benchmark timed the session **load** alone. Measured
+on the real 1.5 GB session by instrumenting the two statements of `WellSwapDriver._materialize_destination`
+separately (a subclass of the *production* driver, so the numbers come from the real path):
+
+| Arm | Load | Rebuild | Total |
+|---|---|---|---|
+| Self-swap (signature unchanged — what was quoted) | 13,070 ms | 11 ms (no-op) | 13,081 ms |
+| Cross-well (signature moved — the real cost) | 13,168 ms | 23,091 ms | **36,258 ms** |
+
+**A real well→well "Open well" costs ≈ 36 s, ~3x the documented figure.** Both halves are large: caching the
+built art removes only the ~23 s build and *structurally cannot* remove the ~13 s load, because the cache key
+is derived from the loaded session state. So neither "cache the art" nor "target the load" was the whole
+answer, and the prior entry's claim has been corrected in place above.
+
+**Methodological decisions.** (1) The measurement drives the plan: the persistence layer is **deferred, not
+cancelled**. The in-swap build (23.1 s) exceeds the uncontended cold build (19.7 s) because a cross-well swap
+runs *two* `build_art_from_merged` passes concurrently — the mid-load async autobuild and the inline sync
+rebuild, which never supersedes the async one, and whose cancel is cooperative-only. Caching a computation
+that is both duplicated and known-inefficient (a fresh `pybaselines.Baseline` fitter constructed per call,
+invoked once per cell for ~7,300 arPLS solves) would benchmark the cache against an inflated baseline and bank
+the inefficiency permanently. Fix the computation first, re-measure, then decide. (2) A reload that returns a
+stored art would skip `build_art_from_merged` and with it two *refuse-rather-than-mislead* guards — the
+committed/frozen-labels refusal and `validate_or_raise` at the analysis choke-point. Any future cache must
+re-run both; the full mandatory guard set is recorded in the spec so the analysis is not repeated.
+
+**Correctness bugs found along the way (pre-existing, not caused by caching).** Reconning the cache surfaced
+six defects in shipped code, two of which touch the scientific data directly and are being fixed independently
+of any caching work: **(B1)** `_restore_labels`/`_restore_cells` assign only when the bundle carries the data,
+so a session whose `labels.npz` is missing *or fails to decode* silently inherits the previously-loaded
+session's segmentation mask — the build then derives cell membership, centroids and areas from the wrong mask
+while using the new session's spectra. **(B2)** `background_spectrum` — the subtrahend for the co-primary RAW
+arm, with one writer and four analysis-panel readers — is a runtime-only field that **no load path resets**, so
+any route to analysis that does not complete a band build leaves the previous session's mean blank resident.
+Also: `built_from` is stamped *before* validation (so a validation-failed art is never rebuilt), the bundled
+embedding cache is clobbered rather than merged on load, and a quiesced embedding precompute is not actually
+stopped and can write well-A's coordinates into well-B's cache. Full list with citations in the spec.
+
+**Verification.** Numbers from n=2 per arm on `Save_Session_21_Date_7_7_26.zip`, native Qt platform with the
+window painted invisibly (`QT_QPA_PLATFORM=offscreen` cannot be used — napari's vispy canvas dies with
+`GLError 1282` before any timing runs; `scripts/bench_swap.py` defaulted to offscreen and therefore crashed on
+its own documented invocation, fixed here). The cross-well arm was produced by invalidating
+`_art["built_from"]` immediately before the swap, which is exactly the condition a different well's data
+creates. Findings cross-checked by two independent adversarial reviews against the source; the "both halves
+are large" correction came from a reviewer catching an over-correction in my own first reading.
+
+---
+
 ## 2026-07-20 — Canonical staleness signature (full-purity `BuildRecipe`)
 
 **Motivation.** Persistent caching of expensive derived results (the built `art`, embeddings) — the
@@ -206,9 +264,18 @@ review caught, both guarded and regression-tested:
 **Verification.** 59 co-located tests, including an *async-mode* test (not just the deterministic inline mode)
 that reproduces the wipe race and proves the restored groups survive — mutation-verified RED when the
 synchronous-rebuild fix is removed. End-to-end on the real 1.6 GB session (`scripts/bench_swap.py`, native
-GL): the swap completes correctly. **Measured cost: swap-in ≈ 12.6 s** (re-load + re-preprocess the whole
-well), swap-out ≈ 0 ms — correct but not yet smooth. That latency is the entire motivation for the next step
-(persistent, staleness-keyed caching of the built art/embeddings so a revisit reloads rather than recomputes).
+GL): the swap completes correctly. **Measured cost: swap-in ≈ 12.6 s**, swap-out ≈ 0 ms — correct but not
+yet smooth. That latency is the motivation for the next step (persistent, staleness-keyed caching of the
+built art/embeddings so a revisit reloads rather than recomputes).
+
+> **CORRECTION (2026-07-21).** The parenthetical originally read "(re-load + re-preprocess the whole well)".
+> **That is wrong: the 12.6 s contains no re-preprocessing at all.** `bench_swap.py` performs a *self*-swap,
+> and the rebuild is gated on `recipe.signature() != art["built_from"]`, so reloading identical content
+> reproduces an identical signature and the rebuild short-circuits (measured: 11 ms). The 12.6 s is the
+> session **load** alone. Re-measured with the two steps timed separately on the same session: a real
+> cross-well swap costs **load ≈ 13.2 s + rebuild ≈ 23.1 s ≈ 36.3 s**, ~3x the figure quoted here. Both
+> halves are large, so neither "cache the art" nor "target the load" is the whole answer. See
+> `docs/superpowers/specs/2026-07-21-m4-swap-cost-measurement-and-rescope.md`.
 
 ---
 

@@ -10,8 +10,11 @@ decision (if swap-in is already acceptable on Herb's ~1.6 GB session, M4 can be 
 Prints only — never asserts. A self-swap is the cleanest apples-to-apples reload timing (identical
 data in and out), and it exercises the full production path (_load_session_path + forced-sync rebuild).
 
+Runs on the NATIVE Qt platform (napari's GL canvas requires it) but paints invisibly via
+``_CAPTURE_READY`` + ``WA_DontShowOnScreen``, so no window appears on the operator's screen.
+
 Usage:
-    python scripts/bench_swap.py /path/to/Save_Session.zip [--repeat N] [--native]
+    python scripts/bench_swap.py /path/to/Save_Session.zip [--repeat N]
 
 If no path is given it falls back to the app's default sessions dir + the newest *.zip there.
 """
@@ -43,9 +46,14 @@ def _fmt(ms):
     return f"{ms:8.1f} ms" if ms < 10000 else f"{ms/1000:7.2f} s "
 
 
-def run_bench(session_path, repeat=1, native=False):
-    if not native:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")   # headless timing (no visible window)
+def run_bench(session_path, repeat=1, native=True):
+    # The NATIVE Qt platform is REQUIRED, exactly as in gui_capture.run_capture: napari's vispy canvas
+    # needs a real GL context, and QT_QPA_PLATFORM=offscreen makes its
+    # glGetIntegerv(GL_MAX_TEXTURE_SIZE) probe die with GLError 1282 ("invalid operation") before any
+    # timing runs. No window appears anyway: setting `_CAPTURE_READY` below flags the main window
+    # WA_DontShowOnScreen. (This script previously defaulted to offscreen, so its own documented
+    # invocation crashed; only `--native` worked.)
+    os.environ.pop("QT_QPA_PLATFORM", None)
 
     import napari
     napari.run = lambda *a, **k: None                            # don't enter the blocking loop
@@ -113,7 +121,9 @@ def main():
     ap = argparse.ArgumentParser(description="Time a self-swap on a real session (swap-out vs swap-in).")
     ap.add_argument("session", nargs="?", default=None, help="path to a Save_Session*.zip")
     ap.add_argument("--repeat", type=int, default=3, help="number of self-swaps to time (default 3)")
-    ap.add_argument("--native", action="store_true", help="use the native Qt platform (default offscreen)")
+    ap.add_argument("--native", action="store_true",
+                    help="accepted for backwards compatibility; the native platform is now always used "
+                         "(napari's GL canvas cannot start under QT_QPA_PLATFORM=offscreen)")
     args = ap.parse_args()
 
     session = args.session or _pick_default_session()
