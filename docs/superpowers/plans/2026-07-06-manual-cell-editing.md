@@ -1,5 +1,7 @@
 # Manual Cell Editing + Provenance (Sub-project B) Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let the user draw a missing cell, redraw a bad boundary, and delete a spurious cell by hand, with an auto/manual provenance record, reusing the existing polygon-draw flow and click-picker.

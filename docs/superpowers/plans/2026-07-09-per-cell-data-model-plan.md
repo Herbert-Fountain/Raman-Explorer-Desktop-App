@@ -1,5 +1,7 @@
 # Implementation plan — per-cell data model + provenance, then targeting_window decomposition
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 **Date:** 2026-07-09 · **Spec:** `docs/superpowers/specs/2026-07-09-per-cell-data-model-design.md` ·
 **Research:** `docs/research/2026-07-09-spatial-encoding-and-ml-architecture.md` · **Tracks:**
 `docs/CODEBASE_HEALTH.md` P0 + P1.

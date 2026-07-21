@@ -1,5 +1,7 @@
 # Typed bridge interfaces (roadmap E12) — implementation plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > Grounded in the adversarially-verified bridge map (workflow `e12-bridge-map`, 2026-07-08; raw map
 > in the session scratchpad). Replaces the two untyped bridge dicts with typed facades the window
 > builders (E13) take in their constructor. TDD; each step always-green.

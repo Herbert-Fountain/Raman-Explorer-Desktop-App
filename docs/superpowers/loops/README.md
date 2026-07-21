@@ -1,5 +1,7 @@
 # Ralph-loop setup — how to run, monitor, and stop the cell-explorer feedback loop
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`. `src/cell_explorer.py` was deleted outright (2026-07-09) and has no current equivalent.*
+
 ## What this is
 
 An autonomous loop that grinds through the cell-explorer UI feedback punchlist

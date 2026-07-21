@@ -1,5 +1,7 @@
 # Embedding-cache extraction (roadmap E3) — implementation plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** characterize-before-refactor. TDD the pure module first, THEN swap the
 > closure to delegate. Steps use `- [ ]` checkboxes.
 

@@ -1,5 +1,7 @@
 # Typed AppState — Slice 3: AnalysisState  (roadmap E11, leaf-first)
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: `superpowers:executing-plans` (inline; launch-verify
 > at Task C). TDD each step. Steps use `- [ ]` checkboxes.
 

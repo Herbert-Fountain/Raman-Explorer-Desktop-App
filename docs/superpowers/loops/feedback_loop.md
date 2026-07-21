@@ -1,5 +1,7 @@
 # Ralph-loop: work the cell-explorer feedback punchlist autonomously
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`. `src/cell_explorer.py` was deleted outright (2026-07-09) and has no current equivalent.*
+
 This is a self-pacing prompt for `/loop`. Each invocation does ONE iteration:
 picks the next `[ ]` item from the punchlist, implements the fix, verifies
 with a fresh subagent, updates state, and reschedules itself — unless the

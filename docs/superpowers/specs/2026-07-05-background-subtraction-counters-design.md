@@ -1,5 +1,7 @@
 # Explore: blank-based background subtraction + session counters — Design
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 **Date:** 2026-07-05
 **Status:** Design approved (Herb, 2026-07-05): whole-analysis scope; counter = cell
 spectra only; the co-primary "raw" is also blank-subtracted.

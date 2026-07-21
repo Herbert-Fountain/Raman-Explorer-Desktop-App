@@ -1,5 +1,7 @@
 # Per-nucleus Manual Editing (Sub-project C part 2) Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let the user delete a bad nucleus, draw a missing one, and redraw one by hand, recording which nuclei were hand-drawn (cyan + persisted).

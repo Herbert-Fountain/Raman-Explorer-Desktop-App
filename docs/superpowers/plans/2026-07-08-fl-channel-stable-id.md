@@ -1,5 +1,7 @@
 # FL channel stable-identity — implementation plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: `superpowers:executing-plans` (inline, launch-verify
 > checkpoints at Phases 2-4). TDD every step. Steps use `- [ ]` checkboxes.
 

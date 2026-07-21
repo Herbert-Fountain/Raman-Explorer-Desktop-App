@@ -1,5 +1,7 @@
 # Wire banded results into the analysis engine — Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: executing-plans / subagent-driven-development. Steps use `- [ ]` tracking.
 
 **Goal:** Make loading band results populate the analysis `art` (active source),

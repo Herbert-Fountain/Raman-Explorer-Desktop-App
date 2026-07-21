@@ -1,5 +1,7 @@
 # Handoff: class-wrap the two closure-heavy panel builders
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 Copy the block below into a fresh session. It is self-contained.
 
 ---

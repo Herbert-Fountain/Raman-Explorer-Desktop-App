@@ -1,5 +1,7 @@
 # Display-layer controls (Sub-project A) — Design
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 **Date:** 2026-07-06
 **Status:** Design approved (Herb, 2026-07-06); refined 2026-07-06.
 **Part of:** the manual mask-editing feature, decomposed into three sub-projects:

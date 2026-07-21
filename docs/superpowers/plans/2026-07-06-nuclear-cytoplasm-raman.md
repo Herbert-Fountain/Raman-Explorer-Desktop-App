@@ -1,5 +1,7 @@
 # Nuclear-vs-Cytoplasm Raman (Phase 2) Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Label each acquired Raman point nuclear/cytoplasm by its reconstructed brightfield position vs the Phase 1 nucleus mask, run a within-cell paired permutation test on the nuclear − cytoplasm difference, and surface it as a new "Nuclear vs cytoplasm" template in the Ask tab plus a point-label overlay on the Targeting Setup brightfield.

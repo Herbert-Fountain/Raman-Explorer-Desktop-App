@@ -1,5 +1,7 @@
 # RamanDataset — the typed analysis data model (E17) — design
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > Origin: roadmap `docs/planning/REFACTORING_PLAN.md` milestone **E17** (Phase 6) + §3.2(a). The analysis
 > `art` dict is the second untyped god-object (after `_state`, now shimmed): a 12-key dict with
 > **hand-maintained row-alignment** across `ids/spectra/xs/ys/area/point_spectra/gate_group/fl` — one

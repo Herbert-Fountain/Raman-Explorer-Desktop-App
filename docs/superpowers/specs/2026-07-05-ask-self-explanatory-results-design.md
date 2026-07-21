@@ -1,5 +1,7 @@
 # Ask tab: self-explanatory results — Design
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 **Date:** 2026-07-05
 **Status:** Design approved (Herb, 2026-07-05): loading indicator; auto plain-language
 header framed as an A→B transition; group-named axes; a wavenumber-window note.

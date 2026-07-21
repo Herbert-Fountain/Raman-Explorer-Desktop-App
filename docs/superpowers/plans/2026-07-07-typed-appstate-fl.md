@@ -1,5 +1,7 @@
 # Typed AppState — Slice 2: FLState  (roadmap E11, leaf-first)
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: use `superpowers:executing-plans` (inline, with a
 > launch-verify checkpoint at Task B) to implement this plan task-by-task. Steps use checkbox
 > (`- [ ]`) syntax for tracking.

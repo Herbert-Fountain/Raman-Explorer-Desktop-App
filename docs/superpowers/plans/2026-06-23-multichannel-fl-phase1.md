@@ -1,5 +1,7 @@
 # Multichannel FL — Phase 1 (intensity gating) Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** Gate the per-cell intensity readouts (from Phase 0) with an interactive histogram threshold into two named groups per channel, mark each group as exclude/target, and export the targeted group(s) to WITec point list(s) — separate or combined.

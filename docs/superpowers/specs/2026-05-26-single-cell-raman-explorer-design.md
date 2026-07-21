@@ -1,5 +1,7 @@
 # Single-Cell Raman Explorer — design
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`. `src/cell_explorer.py` was deleted outright (2026-07-09) and has no current equivalent.*
+
 **Project:** Single Cell Area Scan Raman & Fluorescence Overlay Project
 **Date:** 2026-05-26
 **Author:** Herb + Claude (brainstorming session)

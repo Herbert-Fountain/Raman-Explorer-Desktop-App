@@ -589,7 +589,7 @@ new edits.
   spots.")` is now asserted (`assert_called_once_with`); both clear tests now pin CROSS-INDEPENDENCE (each seeds the
   sibling family's keys and asserts the clear leaves them untouched). Also corrected a doc inaccuracy (button label
   is "Clear all", not "Reset corners"). 3 mutations proved RED (drop `_log`; cross-contaminate each handler).
-  `src/targeting_window.py` byte-identical to HEAD → golden provably unchanged → suite-only. A refuted-but-real
+  `src/raman/targeting/targeting_window.py` byte-identical to HEAD → golden provably unchanged → suite-only. A refuted-but-real
   PRE-EXISTING data-integrity finding (stale `_fit_worst_px`/`um_per_px` after a landmark reset → error-circle drawn
   from a deleted fit) flagged to Herb (task_48230369), out of refactor scope. Suite 956; golden 31 (unchanged).
 
@@ -921,7 +921,7 @@ new edits.
   touch `_state`. Domain impact is real: `_recompute_spatial_gates` reads `include_polys` and excludes cells
   "outside all" of them, so silently clearing them pulls out-of-include cells back into acquisition scope / the
   WITec point list. The gap existed in BOTH twins (B2.98's include test AND B2.105's region test). **FIXED here**
-  (test-only, `src/targeting_window.py` byte-identical → golden unchanged): each test now seeds the OTHER gate as a
+  (test-only, `src/raman/targeting/targeting_window.py` byte-identical → golden unchanged): each test now seeds the OTHER gate as a
   sentinel and asserts it survives the clear; both cross-gate guards mutation-proved (injecting a cross-clear
   reddens the sentinel assert). This is the "data-scientist lens checks the domain invariant, dev lens checks the
   diff" pattern paying off. Suite 913 (2 tests hardened, none added); golden 31 (byte-identity). Synthesis in
@@ -2173,7 +2173,7 @@ new edits.
   per-load dir under a dedicated scratch root, dropped by `commit_session_scratch()` from the *apply* half
   (so a failed load never deletes the live session), at `atexit`, and by a dead-owner sweep that reclaims
   crash leftovers. `_pid_alive()` errs toward "alive" so a wrong guess can never delete a running
-  instance's session. New `src/test_session_scratch.py` (16 tests) pins both directions; the round-trip
+  instance's session. New `src/raman/session/test_session_scratch.py` (16 tests) pins both directions; the round-trip
   guard was mutation-tested against the naive fix. Suite 638→654 passed; golden 16 passed. `open()`
   5330→5335 (+5: the commit call + note — a necessary bugfix, same class as the capture-guard +6).
 

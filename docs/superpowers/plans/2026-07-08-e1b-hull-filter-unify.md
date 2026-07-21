@@ -1,5 +1,7 @@
 # E1b — unify the export hull-filter (point-in-polygon audit) — plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > characterize-before-refactor; TDD the pure helper, then swap the two identical copies. `- [ ]` steps.
 
 **Reframing (investigated 2026-07-08 — the audit's "3 inconsistent sites" is stale):**

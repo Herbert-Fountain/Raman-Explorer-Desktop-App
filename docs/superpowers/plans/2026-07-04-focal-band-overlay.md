@@ -1,5 +1,7 @@
 # Focal Band Overlay + Interactive Collection — Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Render the fitted focus surface as clickable iso-Z contour bands on the bright-field image, export a band's cells by clicking it, and track which bands are collected (out of order) by loading each band's result file.

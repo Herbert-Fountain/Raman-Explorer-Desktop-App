@@ -1,5 +1,7 @@
 # Typed AppState — Slice 1: DisplayState  (roadmap E11, leaf-first)
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **Sub-plan of** `docs/planning/REFACTORING_PLAN.md` milestone **E11**. This migrates the FIRST, lowest-risk
 > concern (display) from the untyped `_state` dict to a dataclass, establishing the pattern +
 > the dict-view shim that every later concern (FL → Analysis → Image/Segmentation) reuses.
