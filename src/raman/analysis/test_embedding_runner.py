@@ -6,8 +6,16 @@ never reads it keeps fitting and then saves its coordinates into whatever cache 
 write time — which, after the swap, is the NEXT well's file. Cross-well contamination of a cache whose
 whole job is to be trusted without recomputation.
 
-These run in synchronous mode (``qt_worker`` runs ``fn`` inline), so the cancel is issued from INSIDE
-the stubbed fit — exactly the real race: the swap lands while a fit is running.
+These run in synchronous mode (``qt_worker`` runs ``fn`` inline), so the cancel can be issued from
+inside the run itself, at the two points the real swap can land: from INSIDE a stubbed fit (the swap
+arrives while UMAP is computing) and from the ``task.report`` dispatch BETWEEN two fits (the swap
+arrives in the save/announce gap after UMAP and before t-SNE). Those are separate windows and each has
+its own ``task.cancelled`` check in ``_fit``; a test that only covers the first leaves the second
+unguarded.
+
+KNOWN LIMITATION: sync mode means ``fn`` runs on the calling thread, so these tests exercise the
+cooperative-cancellation LOGIC, not the genuine threaded race (worker thread fitting while the main
+thread swaps wells). See the module note in ``qt_worker``.
 """
 import numpy as np
 import pytest
@@ -53,6 +61,25 @@ def _stub_fit(emb, fits, *, cancel_on=None):
     return marker
 
 
+def _cancel_from_the_report_path(emb, after):
+    """Cancel the group from the ``task.report`` -> ``dispatch`` -> Clustering-refresh callback, i.e.
+    once `after` has been fitted, SAVED and announced — and before the next method's fit begins.
+
+    This is the second cancel window, distinct from `_stub_fit(cancel_on=...)`: the swap lands BETWEEN
+    two fits rather than inside one. Only the ``task.cancelled`` check at the TOP of the method loop
+    can see it; the post-fit check cannot, because the point is that the next fit must never start.
+    Returns the list of announced methods, so the test can confirm the cancel actually fired here."""
+    reported = []
+
+    def _cb(m):
+        reported.append(m)
+        if m == after:
+            qt_worker.cancel_group("embed-precompute")
+
+    emb.refresh["cb"] = _cb
+    return reported
+
+
 def test_uncancelled_precompute_writes_both_methods(tmp_path, _sync_on):
     """CONTROL for the cancellation tests below: without a cancel, this exact setup DOES reach disk —
     so a later 'nothing was written' assertion means cancellation worked, not that the harness is
@@ -84,6 +111,36 @@ def test_cancelled_precompute_writes_nothing_and_abandons_the_remaining_methods(
 
     assert fits == ["umap"], "a cancelled precompute kept fitting the remaining methods"
     assert not p.exists(), "a cancelled precompute wrote its coordinates into the cache"
+
+
+def test_cancel_between_methods_abandons_the_next_fit(tmp_path, _sync_on):
+    """B5, the BETWEEN-fits window — the half the mid-fit test above cannot reach.
+
+    Here every fit runs to completion and the swap lands in the gap: after UMAP has been saved and
+    announced, before t-SNE is started. The ONLY thing standing between that cancel and a full t-SNE
+    fit-and-write is the ``task.cancelled`` check at the TOP of the method loop; the post-fit check is
+    downstream of a fit that must never begin. Delete the pre-fit check and this goes red on `fits`.
+
+    UMAP's coordinates ARE on disk, and rightly so: that write completed BEFORE the cancel was issued,
+    so it landed in the well we were still on. What must not appear is anything t-SNE-shaped (22.0),
+    which by then would be resolved against the next well's path."""
+    p = tmp_path / "emb.npz"
+    emb = _runner(p)
+    spec = _spec()
+    fits = []
+    _stub_fit(emb, fits)                                # no mid-fit cancel: fits run to completion
+    reported = _cancel_from_the_report_path(emb, "umap")
+
+    emb.precompute(spec)
+
+    assert fits == ["umap"], "the cancel landed between fits and t-SNE was fitted anyway"
+    assert reported == ["umap"], "the cancel never fired from the report path — test is vacuous"
+    # UMAP got through (11.0, unmistakably not t-SNE's 22.0) …
+    assert ec.load_embedding(p, "umap", ec.embedding_params_str("umap", 6), spec)[0, 0] == 11.0
+    # … and no t-SNE entry reached disk, under ANY params string.
+    keys = list(np.load(p, allow_pickle=False).files)
+    assert not [k for k in keys if k.startswith("tsne")], f"a cancelled precompute wrote t-SNE: {keys}"
+    assert emb.state["in_flight"] is False
 
 
 def test_cancelled_precompute_does_not_overwrite_an_existing_cache(tmp_path, _sync_on):

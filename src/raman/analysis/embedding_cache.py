@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import io
 import threading
-from contextlib import nullcontext
 
 import numpy as np
 
@@ -114,13 +113,14 @@ def embedding_fit(method, spec):
 
 
 def load_embedding(path, method, params, spec, *, lock=None):
-    """Return cached coords for (method, params, fingerprint(spec)) or None. Reads under ``lock``
-    (if given) so a read never catches a half-written npz — a partial read would else miss and force
-    a blocking main-thread recompute. ``path`` None/missing -> None."""
+    """Return cached coords for (method, params, fingerprint(spec)) or None. Reads under ``lock`` —
+    the process-wide ``_CACHE_LOCK`` unless a caller passes its own — so a read never catches a
+    half-written npz; a partial read would else miss and force a blocking main-thread recompute.
+    ``path`` None/missing -> None."""
     if path is None or not path.exists():
         return None
     try:
-        with (lock if lock is not None else nullcontext()):
+        with (lock if lock is not None else _CACHE_LOCK):
             npz = np.load(path, allow_pickle=False)
             key = cache_key(method, params, spec)
             if key in npz.files:
@@ -133,13 +133,21 @@ def load_embedding(path, method, params, spec, *, lock=None):
 def save_embedding(path, method, params, spec, coords, *, lock=None):
     """Persist coords to the shared npz cache (keyed by method+params+fingerprint). Existing entries
     are preserved so multiple methods coexist. Downcasts to float32. ``path`` None -> no-op (caching
-    disabled, e.g. a session-scoped targeted scan). Guarded by ``lock`` because the background
-    precompute writes from a worker thread while the on-demand builds may write from the main
-    thread."""
+    disabled, e.g. a session-scoped targeted scan). Guarded by ``lock`` — defaulting to the
+    process-wide ``_CACHE_LOCK`` — because the background precompute writes from a worker thread while
+    the on-demand builds may write from the main thread, and the session-restore merge may be merging.
+
+    The default used to be ``nullcontext()``, i.e. no lock at all unless the caller supplied one. Every
+    production call site does supply ``shared_lock()``, so nothing was actually racing; but a lock whose
+    correctness rests on all callers remembering it is one refactor away from being wrong, and the
+    failure mode is a torn npz rather than an exception. Defaulting to the real lock (as
+    `merge_cache_bytes` already did) makes the safe thing automatic. Safe against deadlock because
+    ``_CACHE_LOCK`` is only ever acquired by these three functions and never held across a call to
+    another of them."""
     if path is None:
         return
     key = cache_key(method, params, spec)
-    with (lock if lock is not None else nullcontext()):
+    with (lock if lock is not None else _CACHE_LOCK):
         existing = {}
         if path.exists():
             try:
