@@ -13,6 +13,176 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-21 — Group comparison: the permutation test is now STUDENTIZED (a methods change)
+
+**This entry describes a change to a published statistic. Any figure or number produced by the
+"Group Stats" tab or the Ask tab's "Compare two groups" template before today was computed with the
+statistic described under *What was wrong* and should be regenerated.**
+
+**Motivation — the test was anti-conservative at our own group sizes.** The per-wavenumber comparison
+of two groups of cells used a plain difference of means, `delta(w) = mean_B(w) − mean_A(w)`, as its
+test statistic, with the null built by shuffling the A/B labels and recomputing `delta`. That is the
+textbook permutation test, and it is exact only when the two groups are fully exchangeable under the
+null — i.e. same distribution, not merely the same mean. When the null is the weaker "equal means"
+hypothesis, the permutation test on an *unstudentized* mean difference is asymptotically valid **only
+if** the group sizes are balanced (`n_A/N = 1/2`) **or** the two variances are equal; if both fail it
+does not control the type-I error rate. This is Janssen's result on the permutation Behrens–Fisher
+problem (Janssen 1997, *Statistics & Probability Letters* 36:9–21) and the general principle in Chung
+& Romano's "Exact and asymptotically robust permutation tests" (2013, *Annals of Statistics*
+41:484–507, Example 2.1 continued): to keep a permutation test valid beyond the strict exchangeability
+null, the statistic must be **asymptotically pivotal** — i.e. studentized.
+
+Our real live/dead comparison sits squarely in the failure regime: **n_A = 1908 vs n_B = 136** (a
+14:1 imbalance) with a between-group **SD ratio of 1.2278**. The direction of the failure is the bad
+one — the smaller group carries the larger variance, so the permutation null is *too narrow* and the
+test **over-rejects**. Measured true family-wise error at a nominal α = 0.05: **0.108 on the raw arm
+and 0.061 on the preprocessed arm** (adversarial review, on the real dataset).
+
+**Verified independently before writing any code**, by H0-true simulation at exactly those group sizes
+and that SD ratio (every wavenumber null; only the sizes and the variance ratio are real):
+
+| statistic | 1 wavenumber (2000 reps × 500 perms) | 8 independent wavenumbers (600 reps × 500 perms) |
+|---|---|---|
+| plain difference of means | **0.1050** | **0.1617** |
+| studentized (Welch) | **0.0575** | **0.0483** |
+
+The single-wavenumber column is the regime real Raman data sits in, because the ~668 tested
+wavenumbers are strongly correlated, so the effective number of independent tests is small and the
+family-wise rate collapses towards the per-test rate — which is why the real-data figure (0.108) lands
+next to the simulated 0.105 rather than the multiplicity-inflated 0.162. The 0.105 also matches the
+closed form: the permutation null's SD is a factor `sqrt(s_p²(1/n_A+1/n_B) / (s_A²/n_A + s_B²/n_B))`
+= 0.837 of the true SD, so a nominal 1.96 threshold sits at a true 1.64 and
+`2(1 − Φ(1.96 × 0.837)) = 0.1007`.
+
+**What was wrong, precisely.** `group_stats.permutation_test` computed `obs = mean_B − mean_A`, built
+the max-statistic FWER null from `max_w |perm delta|`, and derived `p_raw`, `fwer_sig` and `fdr_sig`
+from `|delta|`. Nothing about the *corrections* was wrong — the max-statistic FWER and the
+permutation-FDR remain the right dependence-agnostic choices under L2 normalisation. The defect was in
+the **statistic being permuted**.
+
+**What was implemented.** Inference moved to the studentized (Welch) statistic
+
+    t(w) = (mean_B(w) − mean_A(w)) / sqrt( var_B(w)/n_B + var_A(w)/n_A )      (both var ddof = 1)
+
+`ddof = 1` is what the cited theory assumes and matches the unbiased variance already used by this
+module's Cohen's d, so a single convention runs through the file. **Every permutation recomputes the
+FULL statistic — both means and both variances** — never reusing the observed denominator; a null that
+freezes the observed variances is still liberal (measured: FWER 0.12 in the CI-sized simulation, see
+*Verification*). `p_raw`, the max-statistic FWER threshold and the permutation-FDR are all rebuilt from
+`|t|`. The paired nuclear-vs-cytoplasm test, both equivalence (TOST) templates and the Spearman
+correlation are **deliberately untouched**: sign-flipping is a different exchangeability structure, and
+the TOST margin is pre-registered in raw units, where a unitless statistic would silently redefine it.
+
+**Methodological decision — `delta` keeps its meaning and becomes the reported effect.** `delta` is
+still exactly `mean_B − mean_A` in native units, still carries its Cohen's d and its optional bootstrap
+CI, and is still what the Δ plot draws. It is simply no longer what the p-values come from. The two
+roles are now separated in the API and on screen: `delta` (with its CI) answers *how big*, `t_stat`
+(with its threshold) answers *how sure*. To make the old confusion structurally impossible rather than
+merely documented, the result field `fwer_threshold` was **renamed to `fwer_threshold_t`**, and the old
+name survives only as a property that **raises** on a studentized result. Every historical call site
+paired that threshold with `delta`; on the new statistic that pairing is a category error (a unitless
+threshold drawn on a native-unit axis), and all of them failed loudly and were fixed rather than
+silently drawing the wrong line. The Group Stats tab and the Ask tab's Compare template now stack a
+separate **studentized-t axis** under each Δ axis — preprocessed and raw — and the ±threshold guides
+were moved onto it. The Δ axes no longer draw a threshold at all.
+
+**Methodological decision — two guards, and why one alone is not enough.**
+
+1. *A numerical floor on the squared standard error*, `se² ← max(se², (1e-6)² · median(var(spectra)) ·
+   (1/n_A + 1/n_B))` — 1e-6 of a typical standard error for these group sizes, computed **once** from
+   the label-blind pooled variance (so it is a constant of the data, not of the labelling, and the
+   permutation null stays exact) and applied identically to the observed and to every permuted
+   statistic. This is *not* variance shrinkage: with 135 and 1907 degrees of freedom there is nothing
+   to borrow, so SAM/limma-style moderation was explicitly rejected. It is purely a guard against
+   dividing by an `se²` that has **underflowed to exactly 0.0** while both group variances are still
+   nonzero — which yields NaN or ±inf, and a single NaN in `max|t|` blanks the entire FWER mask.
+   `n_floored` reports how many wavenumbers it touched.
+2. *A separate degenerate-column detector.* A wavenumber whose within-group variance is exactly 0 in
+   **either** group is untestable and is excluded from the statistic, from the max-statistic null, and
+   from both significance masks, and is reported to the caller in `degenerate_wn`. This is **not**
+   redundant with the floor, and the point is worth stating precisely because it is counter-intuitive:
+   the floor bounds the *denominator*, not the *statistic*. A band that is constant within each group
+   but differs between them still studentizes to a floored `|t| ≈ 1e6`. Measured here on a
+   deliberately-constructed column, with the detector removed and the floor in place: `|t| = 1.04e6`,
+   `p_raw = 0.002`, flagged significant under **both** FWER and FDR — a guaranteed false positive that
+   no finite floor prevents.
+
+Both guards are **provably inert on realistic input**: a test on real-shaped spectra asserts
+`n_floored == 0` and zero degenerate wavenumbers, so on actual data neither guard does anything.
+
+**Why the significant-wavenumber counts go UP, and why that is not a loosened threshold.** On the real
+dataset the change takes the significant counts from **599 → 617 (raw)** and **77 → 235
+(preprocessed)**, with **no wavenumber lost** (review measurements on the real session; those numbers
+were not re-measurable here, as the repository tracks code only). A test being *fixed for
+over-rejection* that then reports *more* findings deserves scepticism, so the mechanism was checked
+directly rather than assumed. The two effects are separate and act in opposite places:
+
+- The old test was **anti-conservative overall** (0.108) — that is the calibration failure, and it is
+  what the studentization repairs.
+- The old test was simultaneously **structurally blind in the quiet fingerprint region**. The
+  max-|delta| null is a maximum over wavenumbers of an *unnormalised* quantity, so it is dominated by
+  whichever channels have the largest absolute scale. On the real spectra the per-permutation maximum
+  lands on only ~92–100 of the 668 wavenumbers, concentrated on the CH-stretch band near 2936 cm⁻¹ and
+  the phosphate band near 1093 cm⁻¹. The single threshold this produces is the *loud bands'* bar, and
+  it is then imposed on every quiet fingerprint wavenumber, which can essentially never clear it. The
+  review quantified the cost under strong FWER with real effects injected: the old |delta| statistic
+  scored **0.0000** among 434 true nulls where |t| held **0.0467** — the old test was spending its
+  entire error budget nowhere.
+
+The mechanism was reproduced here synthetically (two "loud" channels among 40, same imbalance):
+the per-permutation `max|delta|` landed on one of the two loud channels in **99.6%** of 3000
+permutations and ever touched only **11 of 40** wavenumbers; `max|t|` spread across **all 40** and hit
+the loud pair **5.07%** of the time — i.e. exactly the uniform 2/40 share. Studentizing puts every
+wavenumber on a common scale, so the max-statistic null is no longer hijacked, and the quiet bands
+compete on their own evidence. The extra significant wavenumbers are therefore **power that was
+structurally unavailable**, recovered at a threshold that is now correctly calibrated — not a
+threshold that was relaxed. Both statements are measured, and they are not in tension: the old test
+was too permissive in aggregate *and* too strict where the signal is quiet.
+
+**Cost.** The permutation loop now computes both group variances per relabelling, so it is **2.39×
+slower** on real-shaped data (2044 × 668: 0.19 s → 0.44 s per 50 permutations; ~19 s → ~44 s at the
+app's default N = 5000, per arm). This runs on a worker thread (`qt_worker.run_task`), so it is a
+longer wait, not a UI freeze. Accepted: a correct statistic is worth 25 s.
+
+**Verification.**
+- New tests in `src/raman/analysis/test_group_stats.py`: `test_t_stat_is_the_welch_statistic_and_delta_
+  keeps_native_units` (pins the formula against an independent implementation, with deliberately
+  DISTINCT per-band scales so a delta/t mix-up cannot pass on equal values);
+  `test_inference_derives_from_the_t_null_not_the_delta_null` (pins `fwer_threshold_t`, `fwer_sig` and
+  `p_raw` against an independently recomputed max-|t| null at the same seed);
+  `test_fwer_threshold_old_name_is_refused_on_a_studentized_result`;
+  `test_studentized_fwer_is_near_nominal_where_the_mean_difference_is_liberal` (the calibration
+  simulation, CI-sized: 6 wavenumbers × 150 replicates × 300 permutations, seed-fixed — measured
+  **0.040 studentized vs 0.113 for the mean difference**; the full-size runs are recorded in the test's
+  docstring); `test_se2_floor_keeps_the_statistic_finite_and_bounded`;
+  `test_degenerate_column_is_untestable_not_significant`;
+  `test_studentized_guards_are_inert_on_real_shaped_data`.
+- **Each production change was mutation-verified separately**, one revert at a time: reverting the
+  statistic to the mean difference → 5 tests red, headline `studentized FWER 0.1133 should be near
+  nominal 0.05`; freezing the observed variances in the null → red at `assert 2.1264 == 2.5216` and
+  `studentized FWER 0.12`; removing the se² floor → `ValueError: studentized statistic is not finite`;
+  doubling the floor coefficient (κ=2) → `assert 0.5 == 1.0 ± 1e-09`; removing the degenerate detector
+  → `assert [] == [2, 3]`, plus the direct measurement of the resulting `|t| = 1.04e6` false positive
+  quoted above. The κ=2 mutation initially passed — the assertion had been written as a difference at
+  magnitudes near 1e-156, below `pytest.approx`'s default absolute tolerance, and was silently vacuous.
+  It was rewritten as a ratio. Mutation testing caught a test bug that a green suite had certified.
+- `python -m pytest src/raman/analysis src/test_codebase_metrics.py -q` → **631 passed**. The
+  structural-metrics guard passes with no ratchet. Both panels are driven end-to-end (build → Run →
+  Save) by their own tests, so the new plot axes are proven to construct.
+
+**Known follow-ups (not fixed here).** (a) The degenerate detector triggers on variance *exactly* zero;
+a *near*-degenerate column (variance ~1e-30 of typical, with a real mean difference) is caught by
+neither guard and would still studentize to a large `|t|`. No such column exists in real spectra — the
+exactly-zero case is the realistic one (a masked or zero-filled channel) — but the gap is real and
+should be closed with a relative-dispersion criterion if the input model ever changes. (b) The saved
+JSON records now carry `fwer_threshold_t` (not `fwer_threshold`), plus `t_stat`, `stat_kind`,
+`degenerate_wn` and `n_floored`; the GUI save-session fingerprint golden will drift on both the key
+name and the values and needs re-blessing. (c) `stat_kind` is set only by the two-group test; the
+paired sign-flip test and the JT trend test leave it `""` because relabelling them would mean editing
+functions this change deliberately did not touch.
+
+---
+
 ## 2026-07-21 — Fluorescence max-projection: ~1.9 s → ~0.26 s, output proven bit-identical
 
 **Motivation.** Opening a session costs ~13 s and is now the dominant half of a ~20 s well swap.

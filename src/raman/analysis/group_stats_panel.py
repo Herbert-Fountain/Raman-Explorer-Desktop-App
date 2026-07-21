@@ -64,6 +64,13 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     diff_plot = pg.PlotWidget(); diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
     diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
     diff_plot.setXLink(mean_plot)
+    # EFFECT and INFERENCE are drawn on SEPARATE axes: Δ (native units, above) is the
+    # interpretable size of the difference; the studentized t (unitless, here) is what the
+    # p-values and the significance threshold are actually computed from. The FWER threshold
+    # belongs on THIS axis only — drawing it over Δ would compare a t to native units.
+    t_plot = pg.PlotWidget(); t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+    t_plot.setLabel("left", "t preprocessed (studentized)", **_label_css)
+    t_plot.setXLink(mean_plot)
     # Co-primary RAW difference spectrum, stacked below the preprocessed one and
     # X-linked. Raw and preprocessed are reported side by side (the Fixable Blue
     # stain is UV-excited, so raw carries no 532 nm stain-fluorescence artifact).
@@ -71,8 +78,14 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
     raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
     raw_diff_plot.setXLink(mean_plot)
+    raw_t_plot = pg.PlotWidget()
+    raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+    raw_t_plot.setLabel("left", "t raw (studentized)", **_label_css)
+    raw_t_plot.setXLink(mean_plot)
     lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
+    lay.addWidget(t_plot, 1)
     lay.addWidget(raw_diff_plot, 1)
+    lay.addWidget(raw_t_plot, 1)
     from raman.analysis import diff_display as _dd_gs
     _diff_legend = QLabel(_dd_gs.legend_html())
     _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
@@ -324,11 +337,16 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         return _gs_sig_mask(res, corr)
 
     def _draw_diff(plot, wn, res, corr):
-        """Draw one difference spectrum (Δ = B − A) via the shared _draw_diff_on
-        helper; FWER draws the ±threshold guide lines."""
-        sig = _gs_sig_mask(res, corr)
-        _draw_diff_on(plot, wn, res.delta, sig,
-                      fwer_threshold=(res.fwer_threshold if corr == "fwer" else None),
+        """Draw one difference spectrum (Δ = B − A, NATIVE units) via the shared
+        _draw_diff_on helper. Deliberately NO threshold guides: since 2026-07-21 the
+        significance threshold is on the studentized |t| scale — see _draw_t."""
+        _draw_diff_on(plot, wn, res.delta, _gs_sig_mask(res, corr), Qt=Qt)
+
+    def _draw_t(plot, wn, res, corr):
+        """Draw the studentized statistic — the quantity the p-values and both
+        significance masks come from; FWER draws its ±threshold guide lines here."""
+        _draw_diff_on(plot, wn, res.t_stat, _gs_sig_mask(res, corr),
+                      fwer_threshold=(res.fwer_threshold_t if corr == "fwer" else None),
                       Qt=Qt)
 
     def _draw(X, mask_b, wn, res, corr, raw_X=None, raw_wn=None, res_raw=None,
@@ -345,9 +363,11 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
             mean_plot.addItem(pg.FillBetweenItem(up, lo, brush=(*_col, 40)))
             mean_plot.plot(wn, m, pen=pg.mkPen(_col, width=2), name=_name)
         _draw_diff(diff_plot, wn, res, corr)
-        raw_diff_plot.clear()
+        _draw_t(t_plot, wn, res, corr)
+        raw_diff_plot.clear(); raw_t_plot.clear()
         if res_raw is not None and raw_wn is not None:
             _draw_diff(raw_diff_plot, raw_wn, res_raw, corr)
+            _draw_t(raw_t_plot, raw_wn, res_raw, corr)
 
     def _save(*_a):
         import datetime as _dt, os as _os_gs
@@ -369,9 +389,17 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         payload = {
             "wavenumbers": np.asarray(pay["wn"]).tolist(),
             "delta": np.asarray(res.delta).tolist(),
+            # The studentized statistic the p-values and both masks are computed from — persisted
+            # alongside `delta` (the native-unit effect) so a saved result can be re-read without
+            # guessing which quantity was tested.
+            "t_stat": _prov.jsonsafe_list(res.t_stat),
+            "stat_kind": res.stat_kind,
             "p_raw": np.asarray(res.p_raw).tolist(),
             "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
             "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+            # Wavenumbers excluded as UNTESTABLE (no within-group dispersion), so a "N significant
+            # of M" figure is read against the number actually testable.
+            "degenerate_wn": np.asarray(res.degenerate_wn).astype(int).tolist(),
             # Standardized per-wavenumber effect size (Cohen's d) — additive reporting so a saved
             # significant band records its MAGNITUDE, not just its p-value (the p-values are unchanged).
             # jsonsafe_list maps any undefined (NaN) band to None so the persisted result is valid JSON.
@@ -382,10 +410,17 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
                        "group_b": pay["group_b"], "correction": pay["corr"],
                        "n_perm": pay["n_perm"], "alpha": pay["alpha"],
                        "n_a": res.n_a, "n_b": res.n_b,
-                       "fwer_threshold": float(res.fwer_threshold),
-                       "test": "two-tailed permutation (without replacement); "
-                               "delta=mean_B-mean_A; empirical (count+1)/(N+1) p; "
-                               "corrections max-stat FWER / permutation-FDR; "
+                       "fwer_threshold_t": float(res.fwer_threshold_t),
+                       "n_floored": int(res.n_floored),
+                       "test": "two-tailed permutation (without replacement) on the "
+                               "STUDENTIZED (Welch) statistic t=(mean_B-mean_A)/"
+                               "sqrt(var_B/n_B+var_A/n_A), both ddof=1, the full statistic "
+                               "recomputed per relabelling (Janssen 1997; Chung & Romano 2013 "
+                               "— the unstudentized mean difference is anti-conservative at "
+                               "unequal n and unequal variance); empirical (count+1)/(N+1) p; "
+                               "corrections max-stat FWER / permutation-FDR; wavenumbers with "
+                               "no within-group dispersion excluded as untestable; "
+                               "delta=mean_B-mean_A reported as the effect size, NOT tested; "
                                "CO-PRIMARY: preprocessed here + raw in the 'raw' block",
                        "git_commit": _commit,
                        "saved_at": _dt.datetime.now().isoformat(timespec="seconds")},
@@ -395,13 +430,17 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
             payload["raw"] = {
                 "wavenumbers": np.asarray(pay["raw_wn"]).tolist(),
                 "delta": np.asarray(_res_raw.delta).tolist(),
+                "t_stat": _prov.jsonsafe_list(_res_raw.t_stat),
+                "stat_kind": _res_raw.stat_kind,
                 "p_raw": np.asarray(_res_raw.p_raw).tolist(),
                 "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
                 "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                "degenerate_wn": np.asarray(_res_raw.degenerate_wn).astype(int).tolist(),
                 "effect_size": _prov.jsonsafe_list(_res_raw.effect_size),
                 "effect_kind": _res_raw.effect_kind,
                 "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
-                "fwer_threshold": float(_res_raw.fwer_threshold),
+                "fwer_threshold_t": float(_res_raw.fwer_threshold_t),
+                "n_floored": int(_res_raw.n_floored),
             }
             payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
         if pay["sens"] is not None:
