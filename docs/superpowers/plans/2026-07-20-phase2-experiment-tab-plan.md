@@ -113,3 +113,23 @@ to ~1–2 `main()` lines. This is the sequencing linchpin — do it before any w
 - **R4 color-by-any-field** → deferred; color by the container's own fields (status + `WellHandle.metadata`)
   for the first milestone (per-cell-column coloring needs the analysis path, owned by the other session).
 - **Golden class names** are load-bearing (a11y tree keys on `__name__`) — keep `_ExperimentPanel`/`_PlateWidget`.
+
+## Future milestones — confirmed UX directions (Herb-approved 2026-07-20)
+
+Approved after a mockup + discussion of metadata entry and multi-plate handling. These realize plate-spec
+§4–§7; they land after M3 persistence (so entered metadata can be saved). Build to these:
+
+- **Metadata entry = a right-hand cascade inspector side panel, NOT per-well typing.** Layered scope
+  (plate default → named well-group → per-well override, most-specific wins); each field shows its effective
+  value + source (`plate`/`group`/`well` badge) and a scope selector for where an edit lands. Typed fields
+  (categorical / number+unit / date / list) so the type drives the analysis op. A timeline event log
+  (seed/treat/fix/stain/wash) derives the time fields (hours in culture / post-treatment) rather than typing them.
+- **Multi-plate = a header plate switcher, ONE plate shown at a time (NOT tiled side-by-side).** Rationale:
+  a 24-well plate is already wide, the lazy memory model materializes one at a time, and it matches the
+  acquire-one-plate workflow. A project overview of small plate thumbnails is the "see all plates" affordance.
+- **"Add plate" = a new blank Experiment linked into the Project index; "remove" = UNLINK, never delete the
+  data file.** CRITICAL: adding a plate is usually a new prep = a new **batch**, so the add-plate flow must
+  capture the batch/prep identity (tied to the Seed event) — this is what unlocks honest leave-one-batch-out
+  for the ML/Stat engine.
+- **The interface should surface confounds** (e.g. "cell type is constant within each plate → confounded with
+  batch") so the metadata a scientist enters is not just present but statistically usable.
