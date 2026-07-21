@@ -14,8 +14,13 @@ import raman.analysis.analysis_ingest as ai
 # per-well data). Everything else it needs is a function-LOCAL import or comes off ``recipe``.
 # _foreground_pixels/_label_geometry (2026-07-20) are pure functions of their arguments — the label
 # mask reaches them from recipe.labels, so no input escapes the fingerprint.
+# spike_excluded_means/_spike_crop_indices (2026-07-21) are pure functions of their arguments —
+# the per-point spectra, the blank and the preprocessor all reach them off the recipe — and
+# SPIKE_POLICY_ID is a code-version constant that ALSO rides in BuildRecipe.spike_policy, so the
+# cosmic-ray policy is in the fingerprint rather than escaping it.
 _ALLOWED_GLOBALS = {"np", "_STORE_DTYPE", "_fl_gate_applies",
-                    "_foreground_pixels", "_label_geometry"}
+                    "_foreground_pixels", "_label_geometry",
+                    "spike_excluded_means", "_spike_crop_indices", "SPIKE_POLICY_ID"}
 _BUILTINS = set(dir(builtins))
 
 

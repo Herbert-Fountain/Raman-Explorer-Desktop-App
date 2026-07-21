@@ -35,6 +35,12 @@ _PLS_METHODS = {"arpls", "airpls", "asls", "aspls"}
 _POLY_METHODS = {"imodpoly", "modpoly"}
 _SUPPORTED_BASELINES = _PLS_METHODS | _POLY_METHODS
 
+# The published Whitaker-Hayes cutoff, named once. The co-primary RAW arm excludes the
+# spectra this detector flags (raman.analysis.analysis_ingest.spike_excluded_means) and has
+# no preprocessor to read the configured value from, so it falls back to this constant —
+# ONE default, so the repair and exclusion policies can never drift onto different rules.
+DESPIKE_THRESHOLD_DEFAULT = 7.0
+
 
 # --------------------------------------------------------------------------- #
 # Whitaker-Hayes despiking
@@ -49,8 +55,37 @@ def _modified_zscore(d: np.ndarray) -> np.ndarray:
     return 0.6745 * (d - med) / mad
 
 
+def _spike_flags_row(y: np.ndarray, threshold: float) -> np.ndarray:
+    """THE Whitaker-Hayes flag rule for ONE spectrum: differentiate, modified-z, threshold.
+
+    Factored out of :func:`whitaker_hayes_despike` so DETECTION can be read without applying
+    the REPAIR — the co-primary RAW arm excludes what this flags instead of repairing it, and
+    the two policies must be driven by one implementation of the rule, not two copies of it.
+    """
+    diff = np.diff(y, prepend=y[0])
+    return np.abs(_modified_zscore(diff)) > threshold
+
+
+def spike_flags(spectra: np.ndarray, *,
+                threshold: float = DESPIKE_THRESHOLD_DEFAULT) -> np.ndarray:
+    """Whitaker-Hayes DETECTION without repair: ``(n_px, n_wn)`` bool, True where flagged.
+
+    Same rule, same threshold, same per-spectrum median/MAD as the despiker
+    (``spike_flags(X).sum(1) == whitaker_hayes_despike(X)[1]``, pinned by
+    ``test_spike_flags_is_the_same_rule_the_despiker_repairs_with``); the input is never
+    modified. Run it on the CROPPED analysis window — see the module note above: the
+    near-zero Rayleigh edge dominates the modified-z statistic and would flag nearly
+    every spectrum.
+    """
+    X = np.asarray(spectra, dtype=np.float64)
+    out = np.empty(X.shape, dtype=bool)
+    for i in range(X.shape[0]):
+        out[i] = _spike_flags_row(X[i], threshold)
+    return out
+
+
 def whitaker_hayes_despike(
-    spectra: np.ndarray, *, threshold: float = 7.0, window: int = 4,
+    spectra: np.ndarray, *, threshold: float = DESPIKE_THRESHOLD_DEFAULT, window: int = 4,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-spectrum cosmic-ray removal. Differentiate, modified-z flag, replace
     flagged points by mean of unflagged neighbours within ±window. Real bands
@@ -61,9 +96,7 @@ def whitaker_hayes_despike(
 
     for i in range(n_px):
         y = X[i]
-        diff = np.diff(y, prepend=y[0])
-        z = _modified_zscore(diff)
-        flags = np.abs(z) > threshold
+        flags = _spike_flags_row(y, threshold)
         if not flags.any():
             continue
         n_flagged[i] = int(flags.sum())
@@ -90,7 +123,7 @@ class RamanPreprocessor:
     def __init__(
         self, *,
         despike_enabled: bool = True,
-        despike_threshold: float = 7.0,
+        despike_threshold: float = DESPIKE_THRESHOLD_DEFAULT,
         despike_window: int = 4,
         crop_enabled: bool = True,
         crop_range: Sequence[float] = (370.0, 3100.0),

@@ -15,6 +15,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from raman.analysis.analysis_ingest import SPIKE_POLICY_ID
 from raman.session.pointlist_results import band_results_content_hash
 
 
@@ -105,6 +106,12 @@ class BuildRecipe:
     band_content_hash: str = ""
     labels_fingerprint: str = ""
     preprocess_config: tuple = ()
+    # Cosmic-ray policy the build applies (analysis_ingest.SPIKE_POLICY_ID). A code-version fact,
+    # not a config value, so it needs its own term: without it an art cached BEFORE point-level
+    # exclusion existed keeps its old fingerprint, compares equal, and the two policies mix
+    # silently in one analysis. The policy's THRESHOLD needs no field — it is already a
+    # preprocessor param, hence already in ``preprocess_config``.
+    spike_policy: str = SPIKE_POLICY_ID
 
     def signature(self) -> str:
         """Canonical staleness fingerprint: ``f"{mode}:{sha256(canonical_json(payload))}"``.
@@ -118,6 +125,7 @@ class BuildRecipe:
                 "labels": self.labels_fingerprint,
                 "excluded": sorted(int(x) for x in (self.excluded_ids or ())),
                 "preprocess": [[str(k), repr(v)] for k, v in (self.preprocess_config or ())],
+                "spike_policy": str(self.spike_policy),
                 "background_on": bool(self.background_on),
                 "round_view": _round_view_token(self.round_view),
                 "round_of_cell": sorted((int(k), str(v))

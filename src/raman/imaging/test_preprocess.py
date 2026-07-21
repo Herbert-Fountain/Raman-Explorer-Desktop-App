@@ -12,7 +12,8 @@ import pytest
 from scipy.signal import savgol_filter
 
 from raman.imaging.preprocess import (RamanPreprocessor, whitaker_hayes_despike,
-                        _modified_zscore, preprocessor_from_config)
+                        _modified_zscore, preprocessor_from_config,
+                        spike_flags, DESPIKE_THRESHOLD_DEFAULT)
 
 
 def _wn(n=30, lo=300.0, step=100.0):
@@ -51,6 +52,51 @@ def test_despike_removes_a_clear_spike_on_noisy_baseline():
     assert n[0] >= 1
     assert out[0, 20] < 1000.0               # replaced by neighbour mean (~500)
     assert out[0, 0] == X[0, 0]              # untouched elsewhere
+
+
+# --- Whitaker-Hayes DETECTION (one rule, two policies) -----------------------
+# The preprocessed co-primary arm REPAIRS a flagged point; the raw arm EXCLUDES the
+# spectrum carrying it (despiking the raw arm would make it not-raw). Both policies must
+# read the SAME detector, so the flag rule is exposed without the repair.
+def test_spike_flags_marks_the_spike_without_repairing_it():
+    rng = np.random.default_rng(0)
+    y = 500.0 + rng.normal(0.0, 5.0, 40)
+    X = y[None, :].copy()
+    X[0, 20] += 5000.0                       # unmistakable cosmic spike
+    before = X.copy()
+    flags = spike_flags(X, threshold=7.0)
+    assert flags.shape == X.shape and flags.dtype == bool
+    assert flags[0, 20]
+    np.testing.assert_array_equal(X, before)   # DETECTION only — the input is never repaired
+
+
+def test_spike_flags_is_the_same_rule_the_despiker_repairs_with():
+    # The exclusion policy is only defensible if it flags EXACTLY what the repair policy
+    # flags — at every threshold, not just the default. The spike amplitudes are GRADED
+    # (none / 30 / 45 / 60 / 4000 counts) precisely so 5.0, 7.0 and 10.0 give three
+    # DIFFERENT flag vectors; with one big spike per row every threshold agrees and the
+    # comparison would pass even for a detector that ignored its threshold argument.
+    rng = np.random.default_rng(3)
+    X = 500.0 + rng.normal(0.0, 5.0, (5, 60))
+    for i, amp in enumerate((0.0, 30.0, 45.0, 60.0, 4000.0)):
+        X[i, 17 + i] += amp
+    seen = []
+    for thr in (5.0, 7.0, 10.0):
+        _, n_flagged = whitaker_hayes_despike(X, threshold=thr, window=4)
+        np.testing.assert_array_equal(spike_flags(X, threshold=thr).sum(axis=1), n_flagged)
+        seen.append(tuple(int(v) for v in n_flagged))
+    assert len(set(seen)) == 3, f"probe is not threshold-discriminating: {seen}"
+
+
+def test_spike_flags_clean_spectrum_flags_nothing():
+    smooth = 500.0 + 50.0 * np.sin(np.linspace(0.0, 1.0, 30))
+    assert not spike_flags(np.vstack([smooth, smooth]), threshold=7.0).any()
+
+
+def test_despike_threshold_default_is_the_one_shared_constant():
+    # The raw arm's exclusion has no preprocessor to read, so it falls back to this
+    # constant; if the two ever drift the two co-primary arms would use different rules.
+    assert RamanPreprocessor().despike_threshold == DESPIKE_THRESHOLD_DEFAULT
 
 
 # --- Param validation --------------------------------------------------------

@@ -37,6 +37,79 @@ from raman.core.acquisition_session import fl_gate_applies as _fl_gate_applies
 # (2026-07-13) and tools/prove_float32_storage.py. Change this one constant to revert.
 _STORE_DTYPE = np.float32
 
+# Identifier of the cosmic-ray POLICY this module implements, folded into BuildRecipe.signature()
+# so a cached art built under a different policy is stale rather than silently mixed. BUMP IT
+# whenever the exclusion rule changes shape (a threshold change already moves the signature via
+# the preprocessor's params). See RESEARCH_NOTEBOOK.md 2026-07-21.
+SPIKE_POLICY_ID = "wh-point-exclusion-v1"
+
+
+def spike_excluded_means(point_spectra, cell_ids, background, kept_indices, threshold):
+    """THE point-level cosmic-ray exclusion — one implementation, used by BOTH co-primary arms.
+
+    The preprocessed arm REPAIRS a Whitaker-Hayes-flagged spectrum; the truly-RAW arm cannot
+    (despiking it would make it not raw), so the affected POINT is excluded and the cell's mean
+    re-formed from the survivors. Exclusion is at the POINT, never the cell: the whole-cell rule
+    is measurably BIASED because its rate scales with points-per-cell, which correlates with FL
+    and area — it would select on the outcome variable. There is deliberately NO minimum-
+    surviving-points floor, for the same reason (see the notebook entry).
+
+    ``point_spectra`` is the MergedResult ``(kind, cell_id) -> {sub: spectrum}`` map;
+    ``kept_indices`` selects the CROPPED analysis window the criterion is defined on (the
+    Rayleigh edge would otherwise dominate the modified-z statistic), and ``background`` is the
+    measured blank subtracted before detection so the detector sees exactly what the
+    preprocessed arm's despiker sees.
+
+    Returns ``(means, excluded, surviving)``:
+
+    ``means``      ``{cell_id: mean of the surviving points}`` for cells with at least one
+                   exclusion AND at least one survivor. RAW (the caller subtracts the background
+                   afterwards, exactly as it does for an untouched cell) and averaged in the SAME
+                   insertion order ``merge_band_results`` uses, so the only difference from the
+                   merged mean is WHICH points are in it — a cell with nothing excluded would
+                   reproduce its merged mean bit-for-bit, and is therefore left untouched.
+    ``excluded``   ``{cell_id: (sub, ...)}`` every flagged sub-point, lost cells included.
+    ``surviving``  ``{cell_id: n}`` surviving points, for every cell that HAS per-point spectra
+                   (a cell with none — a legacy/rehydrated result — is absent, and no exclusion
+                   is possible for it).
+    """
+    from raman.imaging import background as _bg
+    from raman.imaging.preprocess import spike_flags
+
+    wanted = set(int(c) for c in cell_ids)
+    means, excluded, surviving = {}, {}, {}
+    for key, subs in (point_spectra or {}).items():
+        kind, cid = key
+        if kind != "cell" or int(cid) not in wanted or not subs:
+            continue
+        order = list(subs.keys())                      # merge_band_results' own order
+        stack = np.asarray([np.asarray(subs[s], dtype=float) for s in order], dtype=float)
+        det = _bg.subtract_background(stack, background)[:, kept_indices]
+        hit = spike_flags(det, threshold=threshold).any(axis=1)
+        surviving[int(cid)] = int((~hit).sum())
+        if not hit.any():
+            continue                                   # strict no-op: keep the merged mean
+        excluded[int(cid)] = tuple(int(order[j]) for j in np.flatnonzero(hit))
+        if not hit.all():
+            means[int(cid)] = np.mean(np.stack(stack[~hit]), axis=0)
+    return means, excluded, surviving
+
+
+def _spike_crop_indices(preprocessor, X, wavenumbers):
+    """Crop indices of the analysis window the exclusion detector runs on, or ``None`` when the
+    policy does not apply. ``None`` for a preprocessor with despiking OFF (one rule, two policies:
+    no repair means no exclusion either, or the two arms would cover different cells) and for a
+    duck-typed stub without the fit/crop surface — the exclusion then degrades to a strict no-op,
+    the same way ``build_recipe._preprocess_config_of`` degrades."""
+    if not getattr(preprocessor, "despike_enabled", False):
+        return None
+    fit = getattr(preprocessor, "fit", None)
+    if not callable(fit):
+        return None
+    fit(X, wavenumbers)                     # crop indices depend only on the wavenumber axis
+    kept = getattr(preprocessor, "kept_indices_", None)
+    return None if kept is None else np.asarray(kept, dtype=int)
+
 
 def _foreground_pixels(labels):
     """Flat (raster-order) indices and label values of every NON-ZERO pixel of the mask.
@@ -169,6 +242,24 @@ def build_art_from_merged(recipe):
             "— re-segmentation orphaned acquired spectra (analysis_ingest)")
 
     ids = cell_ids[keep].astype(int)
+
+    # Point-level cosmic-ray exclusion, BEFORE the per-cell mean is formed — the placement is the
+    # whole point: forming the mean first would bake the spike into both co-primary arms, and the
+    # raw arm cannot despike it away. A cell is dropped only when EVERY one of its points is
+    # flagged; otherwise its mean is re-formed from the survivors below. Runs off the same
+    # detector the preprocessed arm repairs with (spike_excluded_means).
+    spike_means, spike_excluded, spike_surviving = {}, {}, {}
+    spike_window = (_spike_crop_indices(preprocessor, spectra[keep], wavenumbers)
+                    if ids.size else None)
+    if spike_window is not None:
+        spike_means, spike_excluded, spike_surviving = spike_excluded_means(
+            point_spectra, ids, background, spike_window,
+            float(getattr(preprocessor, "despike_threshold", 0.0)))
+        lost = np.array([spike_surviving.get(int(c), 1) == 0 for c in ids], dtype=bool)
+        if lost.any():
+            keep[np.flatnonzero(keep)[lost]] = False
+            ids = cell_ids[keep].astype(int)
+
     # Per-cell round_id (crit-1), aligned to the kept, ordered `ids`. `round_of_cell` maps
     # {cell_id: session_id}; a cell with no explicit round (legacy / single-round wells) defaults
     # to "session0". session_id strings are the shared keyspace with round_backgrounds.
@@ -179,7 +270,10 @@ def build_art_from_merged(recipe):
     # fresh ingest AND session load. sessions=None (legacy / single-round wells) → all LEGACY_BATCH.
     from raman.analysis.batch_grouping import derive_batch_id
     batch_id = derive_batch_id(round_id, sessions)
-    means_raw = spectra[keep]
+    means_raw = spectra[keep]              # boolean-mask index: already a copy, never aliases input
+    for k, c in enumerate(int(v) for v in ids):
+        if c in spike_means:               # re-averaged from the surviving points only
+            means_raw[k] = spike_means[c]
     # Measured-background removal (from the collected blanks), on the RAW spectra
     # before preprocessing. No-op when background is None. Applied to the per-point
     # spectra below with the same vector, so the whole analysis is consistent.
@@ -188,6 +282,23 @@ def build_art_from_merged(recipe):
     # preprocessing, so the model layer can vary preprocessing independently of the stored means.
     # Stored float32 like the preprocessed matrix (analysis_ingest._STORE_DTYPE).
     spectra_raw = np.asarray(means_raw, dtype=_STORE_DTYPE)
+
+    # Auditable per-point exclusion record (these numbers go in the paper). Deliberately NOT the
+    # operator's exclusions_log.csv: that log is an append-only record of USER decisions (who
+    # excluded which cell, when, and whether it had been measured), while this is a deterministic
+    # function of the data and the policy, recomputed on every build. Writing it there would append
+    # rows on every rebuild, need a user/timestamp for a non-event, and carry no sub-point column.
+    # Derived-and-exposed keeps it incapable of drifting from what the build actually used.
+    spike_audit = {
+        "n_spike_points_excluded": int(sum(len(v) for v in spike_excluded.values())),
+        "n_spike_cells_lost": int(sum(1 for v in spike_surviving.values() if v == 0)),
+        "n_spike_cells_reaveraged": int(len(spike_means)),
+        # lost cells are kept in both maps ON PURPOSE — they are the rows a reader most needs.
+        "spike_excluded_points": {int(k): v for k, v in spike_excluded.items()},
+        "spike_surviving_points": {int(k): int(v) for k, v in spike_surviving.items()},
+        "n_spike_reaveraged_still_flagged": 0,
+        "spike_policy": SPIKE_POLICY_ID,
+    }
 
     if ids.size == 0:                      # nothing matched this segmentation
         wn0 = np.asarray(wavenumbers, dtype=float)
@@ -198,13 +309,26 @@ def build_art_from_merged(recipe):
                 "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
                 "spectra_raw": spectra_raw, "point_spectra_raw": {},
                 "wn_raw": np.asarray(wavenumbers, dtype=float),
-                "n_unmatched": n_unmatched, "n_excluded": n_excluded}
+                "n_unmatched": n_unmatched, "n_excluded": n_excluded, **spike_audit}
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
     # fitted instance to transform per-point spectra so both share crop + params.
     # fit_transform computes in float64; only the STORED array is narrowed to float32.
     proc = np.asarray(preprocessor.fit_transform(means_raw, wavenumbers), dtype=_STORE_DTYPE)
     wn = np.asarray(preprocessor.wavenumbers_, dtype=float)
+
+    # KNOWN RESIDUAL, reported rather than acted on: averaging shrinks the MAD, so a re-formed mean
+    # can trip the detector even though none of its surviving points did. A second pass would be an
+    # unregistered iterative rule whose cell loss scales with points-per-cell — the exact
+    # outcome-correlated bias point-level exclusion exists to avoid — so these are COUNTED, kept,
+    # and reported. (Measured on the real well: 1 such cell.)
+    if spike_means and spike_window is not None:
+        from raman.imaging.preprocess import spike_flags as _spike_flags
+        _re = np.asarray([means_raw[k] for k, c in enumerate(int(v) for v in ids)
+                          if c in spike_means], dtype=float)
+        spike_audit["n_spike_reaveraged_still_flagged"] = int(_spike_flags(
+            _re[:, spike_window],
+            threshold=float(preprocessor.despike_threshold)).any(axis=1).sum())
 
     # Centroids + area from the label mask, aligned to `ids` — bit-identical to the
     # full-resolution scipy path this replaced (see _label_geometry).
@@ -226,7 +350,13 @@ def build_art_from_merged(recipe):
         kind, cid = key
         if kind != "cell" or int(cid) not in kept_ids:
             continue
-        order = sorted(subs.keys())
+        # A cosmic-excluded point leaves the analysis ENTIRELY — the same total-exclusion rule an
+        # excluded CELL gets at this choke-point. Leaving it in these layers would hand a per-point
+        # consumer the very spike the cell mean rejected.
+        dropped = set(spike_excluded.get(int(cid), ()))
+        order = [s for s in sorted(subs.keys()) if int(s) not in dropped]
+        if not order:
+            continue
         stack = np.asarray([np.asarray(subs[s], dtype=float) for s in order],
                            dtype=float)
         stack = _bg.subtract_background(stack, background)   # same raw background
@@ -264,6 +394,7 @@ def build_art_from_merged(recipe):
         "wn_raw": np.asarray(wavenumbers, dtype=float),
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
         "n_gate_out_of_round": n_gate_out_of_round,
+        **spike_audit,
     }
     # Enforce the data-model alignment invariants at the single analysis choke-point: a misaligned
     # dataset (rows != #cells, fl length mismatch, point layer referencing a missing cell) REFUSES to

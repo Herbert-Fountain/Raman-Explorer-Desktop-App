@@ -180,6 +180,125 @@ JSON records now carry `fwer_threshold_t` (not `fwer_threshold`), plus `t_stat`,
 name and the values and needs re-blessing. (c) `stat_kind` is set only by the two-group test; the
 paired sign-flip test and the JT trend test leave it `""` because relabelling them would mean editing
 functions this change deliberately did not touch.
+## 2026-07-21 — METHODS: point-level cosmic-ray exclusion for the co-primary RAW arm
+
+**Motivation.** The methodology reports the RAW and the PREPROCESSED spectra as **co-primary**. The
+preprocessed arm is despiked (Whitaker-Hayes, threshold 7.0, repair window ±4 points); the raw arm was
+not, and `coprimary.raw_coprimary_matrix` fed those undespiked per-cell means straight into a
+difference-of-means permutation test. Cosmic rays are not rare at these integration times: **2.7 % of
+per-cell mean spectra and 1.1 % of per-point spectra carry a spike whose amplitude is a median 68–91 %
+of the entire spectral range of the spectrum it sits in**. A permutation null is computed by reshuffling
+the labels over exactly those spectra, so a single 99.8 %-of-range outlier inflates the null for *every*
+wavenumber at once. The consequence was not a subtle bias but a total loss of power: the RAW arm
+returned **0 of 668 significant wavenumbers**; with the spike-affected points excluded it returns
+**599 of 668**. The raw arm was reporting a null result manufactured by a handful of cosmic rays.
+
+**The decision, and why not the obvious alternative.** The spike-affected spectra are **excluded**, not
+despiked. Despiking the raw arm would repair it into something that is no longer raw, which destroys the
+entire point of having a raw arm: it exists so that a reader can see what the preprocessing did *not*
+do. Exclusion removes data; it does not invent any.
+
+**Methodological decisions.** Four, each of which changes what data reach the statistics:
+
+1. **The unit of exclusion is the POINT, not the cell.** Each cell is measured at several sub-points and
+   its spectrum is their mean; a cosmic ray lands on one exposure. The affected point is dropped and the
+   cell's mean is re-formed from its surviving points. A cell is lost only when *every* one of its points
+   is flagged. This is not merely the cheaper rule — the whole-cell rule is **statistically biased**. Its
+   exclusion probability is `1 − (1 − p)^k` in the number of points `k` per cell, and `k` is not constant:
+   it correlates with FL intensity (Spearman ρ = +0.115) and with cell area, so a whole-cell rule would
+   preferentially delete cells by a variable that is itself the outcome under study. Measured on the well:
+   the whole-cell rule deletes 56 cells; point-level deletes 9 and **rescues the other 47**.
+2. **The identical point-exclusion list is applied to BOTH co-primary arms.** The arms are therefore
+   computed on the same cells *and* the same points, so an arm-vs-arm disagreement is attributable to
+   preprocessing and cannot be confounded with a different sample. This required a real code change and
+   not just an intention: `raw_coprimary_matrix` re-joined `br.spectra` directly, which would have left
+   the raw arm on the un-excluded merged means at the *same n* as the preprocessed arm — a silent
+   divergence with no symptom. Both arms now call one implementation,
+   `analysis_ingest.spike_excluded_means`.
+3. **One detector, two policies.** Detection is the existing Whitaker-Hayes rule (modified z-score of the
+   differentiated spectrum, |z| > 7.0), evaluated on the **cropped analysis window** — the 370–3100 cm⁻¹
+   axis the preprocessed arm tests, ~668 wavenumbers — and after the measured blank is subtracted, i.e.
+   on exactly the data the preprocessed arm's despiker sees. What differs between the arms is only the
+   *policy* applied to a flag: the preprocessed arm repairs the point, the raw arm excludes it. The
+   detector was factored out of the despiker (`preprocess.spike_flags`) rather than reimplemented, so the
+   two policies cannot drift onto different rules. Note that the repair half-width (±4) is a repair
+   parameter only and plays no part in detection.
+4. **There is deliberately NO minimum-surviving-points rule.** A `k ≥ 2` floor is superficially attractive
+   and would delete 731 cells (35.8 %) — but it deletes them by focal band, a covariate correlated with FL
+   and area, reintroducing exactly the outcome-dependent selection that decision 1 exists to avoid. A cell
+   with one surviving point is kept.
+
+**Exact counts on the well.** 60 of 5330 points excluded (**1.13 %**); 9 cells lost entirely (**0.44 %**),
+**all of them single-point cells**, so no cell with a genuine choice of surviving points was discarded;
+49 cells re-averaged from their survivors. On the smaller `band_09` fixture kept in the repo the same rule
+finds 1 spiked point of 37, in 1 cell of 10 (cell 780, sub-point 2).
+
+**Is the exclusion itself informative?** Two checks. (a) *Missingness by group.* The exclusion rate is
+1.13 % in FL-negative cells vs 1.04 % in FL-positive cells (Fisher exact p = 1.0000), and rates against
+area, x, y, focal band and points-per-cell are all null individually and jointly (likelihood-ratio
+χ² = 2.33, 5 df, p = 0.80). This must be stated as a **bound, not a proof**: with 60 exclusions the design
+excludes a rate ratio above roughly **2.5–3×** and no more than that — the evidence is "no evidence of a
+group-dependent exclusion rate", not "the exclusion is provably ignorable". (b) *Threshold sensitivity.*
+The FWER-significant count is flat across the detector threshold — |z| > 5/6/7/8/10 gives 599/595/601/602/602
+significant wavenumbers — so the result does not sit on a tuned cutoff and the rule is genuinely
+pre-registrable rather than chosen after seeing which threshold produced significance.
+
+**Known residual, accepted and reported.** Averaging shrinks the MAD, so a mean re-formed from fewer
+points can trip the detector even when none of its surviving points did; one re-averaged cell on the well
+does. It is **kept, counted and reported** (`n_spike_reaveraged_still_flagged`) rather than excluded by a
+second pass. A second pass would be an unregistered iterative rule, applied to a derived quantity rather
+than a measurement, whose probability of firing rises as the surviving-point count falls — i.e. its cell
+loss would again scale with points-per-cell, the very outcome-correlated selection the point-level rule
+was chosen to avoid. Reporting it costs nothing and preserves the pre-registrability in the paragraph above.
+
+**A measurement that corrected the brief.** The plan recorded that re-averaging reproduces the stored
+per-cell means bit-exactly on clean cells ("max diff 0.0"). Measured on the real `band_09` export, the max
+difference is **4.5 × 10⁻¹³**, not 0 — because `merge_band_results` sums each cell's points in dict
+**insertion** order (`list(subs.values())`), and for 7 of those 10 cells the sub-points did not arrive in
+sorted order. The difference is pure floating-point summation order and is scientifically irrelevant, but
+"bit-exact" was not true as stated. Two design choices make it true: a cell with nothing flagged is
+**never recomputed at all** (its merged mean is passed through untouched, so the no-op is structural, not
+numerical), and when a cell *is* re-averaged the survivors are summed in the same insertion order the
+merge used, so the exclusion is the only difference between a re-formed mean and an untouched one.
+
+**What was implemented.** `preprocess.spike_flags` exposes the Whitaker-Hayes flag rule without the repair
+(the despiker now calls the same extracted per-row rule), plus `DESPIKE_THRESHOLD_DEFAULT` so the one
+default has one home. `analysis_ingest.spike_excluded_means` is the single exclusion implementation, and
+`build_art_from_merged` applies it **before the per-cell mean is formed** — the placement is the whole
+point, since a mean formed first has the spike baked into both arms irrecoverably. Cells that lose every
+point are dropped from every output array, and an excluded point is removed from `point_spectra` and
+`point_spectra_raw` as well, so a per-point consumer can never be handed the spike the cell mean rejected
+(the same total-exclusion rule an excluded *cell* already gets at this choke-point).
+`coprimary.raw_coprimary_matrix` now re-sources the affected rows through that same function.
+
+**Audit trail.** The counts go in the paper, so the build exposes `n_spike_points_excluded`,
+`n_spike_cells_lost`, `n_spike_cells_reaveraged`, `n_spike_reaveraged_still_flagged`, the per-cell
+`spike_surviving_points`, and `spike_excluded_points` (which sub-point of which cell — lost cells
+included, since those are the rows a reader most needs). This deliberately does **not** reuse the
+operator's `exclusions_log.csv`: that log is an append-only record of *human* decisions (who excluded
+which cell, when, whether it had been measured), whereas this is a deterministic function of the data and
+the policy, recomputed on every build. Writing it there would append rows on every rebuild, demand a user
+and timestamp for a non-event, and has no sub-point column. Derived-and-exposed keeps the record
+structurally incapable of drifting from what the build actually used.
+
+**Staleness.** `BuildRecipe` gained a `spike_policy` term (`"wh-point-exclusion-v1"`), so every band-mode
+signature changes and any art cached before this policy existed is correctly seen as stale rather than
+silently mixed with post-policy results. The threshold needed no field of its own — it is already a
+preprocessor parameter and so already inside `preprocess_config`. The policy follows the preprocessor's
+`despike_enabled` flag: turning the detector off turns off repair *and* exclusion together, because
+turning off only one would put the two arms on different cells.
+
+**Verification.** TDD throughout; every production change was mutation-verified separately (revert one
+edit, confirm the specific test goes red, restore). Two mutations initially *survived* and exposed real
+gaps that were then closed: the threshold-equivalence probe was not threshold-discriminating (fixed with
+graded spike amplitudes at 5.0/7.0/10.0), and no test passed a background to the detector (fixed with a
+shared-instrument-artifact probe, added for both arms, where subtracting the blank is the difference
+between flagging every point and flagging none). The strongest no-op evidence is on the real WITec
+`band_09` export: the art built from the full point set is **bit-identical** to the art built from a point
+set in which the cosmic-affected point was never acquired, for `spectra_raw` and `spectra`, across all 10
+cells. R2 is proved directly — on the same real export, the raw arm's exclusion list and per-cell means
+equal the ingest's exactly, with a control showing the two arms diverge at the spiked cell when the
+exclusion is switched off.
 
 ---
 
