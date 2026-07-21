@@ -34,6 +34,204 @@ def test_delta_is_mean_b_minus_mean_a():
     assert r.delta[3] > 3.0           # B is higher at the planted band
 
 
+# ---- studentized (Welch) inference statistic, 2026-07-21 ---------------------------------------
+# The permutation null of a plain difference of means is valid only when n_A/N = 1/2 or the two
+# variances are equal (Janssen 1997; Chung & Romano 2013). At this project's real group sizes
+# (n_A=1908, n_B=136, SD ratio 1.23) neither holds, so inference moved to the studentized statistic.
+
+def _ref_t(spec, mask_b):
+    """Independent reference for the Welch statistic — written from the formula, not from the
+    implementation: (mean_B - mean_A) / sqrt(var_B/n_B + var_A/n_A), both variances ddof=1."""
+    a = spec[~mask_b]; b = spec[mask_b]
+    return ((b.mean(0) - a.mean(0))
+            / np.sqrt(b.var(0, ddof=1) / b.shape[0] + a.var(0, ddof=1) / a.shape[0]))
+
+
+def _ref_t_null(spec, mask_b, n_perm, seed):
+    """Independent reference for the max-|t| permutation null, recomputing BOTH means and BOTH
+    variances per relabelling, with the same RNG protocol as the implementation."""
+    n = spec.shape[0]
+    rng = np.random.default_rng(seed)
+    out = np.empty(n_perm)
+    for i in range(n_perm):
+        m = mask_b[rng.permutation(n)]
+        out[i] = np.abs(_ref_t(spec, m)).max()
+    return out
+
+
+def test_t_stat_is_the_welch_statistic_and_delta_keeps_native_units():
+    # DISTINCT scales per band so an unnoticed swap of delta and t cannot pass on equal values:
+    # band 0 is loud (SD 10), band 1 quiet (SD 0.1), band 2 mid, and the two groups have
+    # deliberately DIFFERENT SDs (the Behrens-Fisher condition).
+    rng = np.random.default_rng(21)
+    a = rng.normal(0.0, 1.0, size=(90, 3)) * np.array([10.0, 0.1, 1.0])
+    b = rng.normal(0.0, 1.0, size=(30, 3)) * np.array([13.0, 0.13, 1.3]) + np.array([2.0, 0.05, 0.4])
+    spec = np.vstack([a, b]); mask_b = np.array([False] * 90 + [True] * 30)
+    r = gs.permutation_test(spec, mask_b, n_perm=300, seed=0)
+    assert r.stat_kind == "welch_t"
+    assert np.allclose(r.t_stat, _ref_t(spec, mask_b))
+    # delta is UNCHANGED in meaning: native units, not the unitless statistic.
+    assert np.allclose(r.delta, spec[mask_b].mean(0) - spec[~mask_b].mean(0))
+    assert not np.allclose(r.delta, r.t_stat)          # they are genuinely different quantities
+    assert abs(r.delta[0]) > 1.0 and abs(r.t_stat[0]) < 10.0   # native vs unitless scales
+
+
+def test_inference_derives_from_the_t_null_not_the_delta_null():
+    # Pin p_raw, the FWER threshold and both masks against an INDEPENDENTLY recomputed |t| null at
+    # the same seed. A null built from |delta| (or one that froze the observed variances) cannot
+    # reproduce these numbers.
+    rng = np.random.default_rng(22)
+    spec = np.vstack([rng.normal(0.0, 1.0, size=(60, 5)),
+                      rng.normal(0.0, 1.4, size=(20, 5)) + np.array([0, 0, 0.9, 0, 0])])
+    mask_b = np.array([False] * 60 + [True] * 20)
+    n_perm = 400
+    r = gs.permutation_test(spec, mask_b, n_perm=n_perm, alpha=0.05, seed=0)
+    null_max = _ref_t_null(spec, mask_b, n_perm, seed=0)
+    assert r.fwer_threshold_t == float(np.quantile(null_max, 0.95))
+    assert np.array_equal(r.fwer_sig, np.abs(_ref_t(spec, mask_b)) > r.fwer_threshold_t)
+    # p_raw counts |perm t| >= |obs t| per wavenumber, Phipson-Smyth (count+1)/(N+1).
+    obs = np.abs(_ref_t(spec, mask_b))
+    cnt = np.zeros(5)
+    rng2 = np.random.default_rng(0)
+    for _ in range(n_perm):
+        cnt += np.abs(_ref_t(spec, mask_b[rng2.permutation(spec.shape[0])])) >= obs
+    assert np.allclose(r.p_raw, (cnt + 1.0) / (n_perm + 1.0))
+
+
+def test_fwer_threshold_old_name_is_refused_on_a_studentized_result():
+    # The rename is the structural guard: every historical call site plotted/persisted
+    # `fwer_threshold` next to `delta`. On a studentized result that pairing is wrong, so the old
+    # name must RAISE rather than silently hand back a |t| threshold.
+    spec, mask_b = _planted(shift=8.0)
+    r = gs.permutation_test(spec, mask_b, n_perm=300, seed=0)
+    with pytest.raises(AttributeError, match="fwer_threshold_t"):
+        _ = r.fwer_threshold
+    assert isinstance(r.fwer_threshold_t, float)
+    # The paired test's statistic IS the native-unit mean, so its threshold keeps the old name.
+    p = gs.paired_permutation_test(np.random.default_rng(1).normal(0.4, 1.0, size=(20, 4)),
+                                   n_perm=200, seed=0)
+    assert p.stat_kind == "" and p.fwer_threshold == p.fwer_threshold_t
+
+
+def _fwer_reject_mean_diff(X, mask_b, n_perm, alpha, rng):
+    """The PRE-2026-07-21 statistic: max-stat FWER on the plain difference of means."""
+    obs = np.abs(X[mask_b].mean(0) - X[~mask_b].mean(0))
+    null = np.empty(n_perm)
+    for i in range(n_perm):
+        m = mask_b[rng.permutation(X.shape[0])]
+        null[i] = np.abs(X[m].mean(0) - X[~m].mean(0)).max()
+    return bool((obs > np.quantile(null, 1.0 - alpha)).any())
+
+
+def test_studentized_fwer_is_near_nominal_where_the_mean_difference_is_liberal():
+    """H0-TRUE calibration at the REAL group sizes and variance ratio.
+
+    Every wavenumber is null; only the group SIZES (1908 vs 136) and the SD ratio (1.2278) are
+    real. Under a valid test the family-wise rejection rate should be ~alpha=0.05.
+
+    CI-sized run (below): 6 wavenumbers, 150 replicates, 300 permutations, seed-fixed.
+    The FULL run measured while developing this change — 2000 replicates x 500 permutations,
+    one wavenumber (so 'family-wise' = the per-test level, the regime real Raman spectra sit in
+    because the ~668 wavenumbers are strongly correlated) — gave:
+        plain difference of means : 0.1050      studentized : 0.0575
+    and with 8 INDEPENDENT wavenumbers (600 replicates), where multiplicity bites:
+        plain difference of means : 0.1617      studentized : 0.0483
+    The 0.105 figure matches the closed form: the permutation null's SD is a factor
+    sqrt((s_p^2 (1/n_a+1/n_b)) / (s_a^2/n_a + s_b^2/n_b)) = 0.837 of the true SD, so the true
+    two-sided level at a nominal 1.96 is 2*(1-Phi(1.96*0.837)) = 0.1007."""
+    n_a, n_b, sd_ratio = 1908, 136, 1.2278
+    n_wn, n_rep, n_perm, alpha = 6, 150, 300, 0.05
+    rng = np.random.default_rng(2026)
+    rej_t = rej_mean = 0
+    for _ in range(n_rep):
+        X = np.vstack([rng.normal(0.0, 1.0, size=(n_a, n_wn)),
+                       rng.normal(0.0, sd_ratio, size=(n_b, n_wn))])
+        mask_b = np.array([False] * n_a + [True] * n_b)
+        r = gs.permutation_test(X, mask_b, n_perm=n_perm, alpha=alpha, seed=0)
+        rej_t += bool(r.fwer_sig.any())
+        rej_mean += _fwer_reject_mean_diff(X, mask_b, n_perm, alpha,
+                                           np.random.default_rng(0))
+    fwer_t = rej_t / n_rep
+    fwer_mean = rej_mean / n_rep
+    # The old statistic is demonstrably liberal; the studentized one is near nominal.
+    assert fwer_mean > 2.0 * alpha, f"mean-difference FWER {fwer_mean} should be liberal"
+    assert fwer_t < 1.8 * alpha, f"studentized FWER {fwer_t} should be near nominal {alpha}"
+    assert fwer_t < fwer_mean
+
+
+def test_se2_floor_keeps_the_statistic_finite_and_bounded():
+    """The se^2 floor is a NUMERICAL guard, and it is not redundant with the degenerate-column
+    detector: these columns have var > 0 in BOTH groups (so the detector cannot see them) yet
+    var/n UNDERFLOWS to exactly 0.0, which without the floor divides to NaN / inf — and one NaN
+    in max|t| blanks the whole FWER mask."""
+    n = 6
+    tiny = 5e-162                       # var = 5e-324 (> 0) but var/6 underflows to 0.0
+    spec = np.zeros((2 * n, 4))
+    rng = np.random.default_rng(23)
+    spec[:, 0] = rng.normal(0.0, 1.0, size=2 * n)          # ordinary band (sets the floor scale)
+    spec[n:, 0] += 6.0                                      # ... with a REAL planted difference
+    spec[:, 1] = rng.normal(0.0, 1.0, size=2 * n)          # ordinary null band
+    spec[3, 2] = tiny; spec[n + 5, 2] = tiny                # underflow band, delta == 0 (-> 0/0 = NaN)
+    spec[3, 3] = tiny                                       # underflow band, delta != 0 (-> x/0 = inf)
+    spec[n + 2, 3] = tiny; spec[n + 5, 3] = tiny
+    mask_b = np.array([False] * n + [True] * n)
+    a, b = spec[:n], spec[n:]
+    assert (a.var(0, ddof=1)[2:] > 0).all() and (b.var(0, ddof=1)[2:] > 0).all()   # NOT degenerate
+    assert (b.var(0, ddof=1)[2:] / n + a.var(0, ddof=1)[2:] / n == 0.0).all()      # se^2 underflowed
+
+    r = gs.permutation_test(spec, mask_b, n_perm=400, alpha=0.05, seed=0)
+    assert np.all(np.isfinite(r.t_stat)), "the floor must keep every statistic finite"
+    assert np.isfinite(r.fwer_threshold_t), "a non-finite statistic would poison the max-stat null"
+    assert r.fwer_sig[0], "a NaN-poisoned null silently blanks the planted signal"
+    assert r.n_floored == 2, "exactly the two underflowed wavenumbers were floored"
+    # The floor is the documented quantity, not an arbitrary epsilon: the floored |t| is exactly
+    # |delta| / sqrt(floor2). Asserted as a RATIO — these deltas are ~1e-163, so a difference-based
+    # comparison would sit under pytest.approx's default absolute tolerance and pass vacuously.
+    # Doubling the 1e-6 coefficient halves the ratio, so this pins the floor's VALUE, not just
+    # its presence.
+    floor2 = (1e-6 ** 2) * float(np.median(spec.var(0, ddof=1))) * (1.0 / n + 1.0 / n)
+    assert r.t_stat[2] == 0.0                                   # delta == 0 -> 0/floor, not 0/0 = NaN
+    assert (abs(r.t_stat[3]) / (abs(r.delta[3]) / np.sqrt(floor2))
+            == pytest.approx(1.0, rel=1e-9, abs=0.0))
+
+
+def test_degenerate_column_is_untestable_not_significant():
+    """A wavenumber that is CONSTANT within each group carries no within-group dispersion, so it
+    is untestable — and the se^2 floor alone does NOT save it (a floored denominator still gives
+    |t| ~ 1e6, a guaranteed false positive). It must be excluded and reported instead."""
+    n = 8
+    rng = np.random.default_rng(24)
+    spec = rng.normal(0.0, 1.0, size=(2 * n, 4))
+    mask_b = np.array([False] * n + [True] * n)
+    spec[n:, 0] += 7.0                       # band 0: a REAL, detectable difference
+    spec[:n, 2] = 0.5; spec[n:, 2] = 0.9     # band 2: constant within each group, different means
+    spec[:n, 3] = 1.5; spec[n:, 3] = 1.5     # band 3: constant everywhere (delta == 0)
+    r = gs.permutation_test(spec, mask_b, n_perm=500, alpha=0.05, seed=0)
+    assert r.degenerate_wn is not None
+    assert list(np.flatnonzero(r.degenerate_wn)) == [2, 3]
+    assert not r.fwer_sig[2] and not r.fdr_sig[2], \
+        "a constant-within-group band must never be called significant"
+    assert not r.fwer_sig[3] and not r.fdr_sig[3]
+    assert r.t_stat[2] == 0.0 and r.t_stat[3] == 0.0     # excluded from the statistic...
+    assert r.p_raw[2] == 1.0                              # ... and therefore never small
+    assert r.fwer_sig[0], "excluding untestable bands must not cost the real signal"
+    # delta is still REPORTED there (it is descriptive, not inferential).
+    assert r.delta[2] == pytest.approx(0.4)
+
+
+def test_studentized_guards_are_inert_on_real_shaped_data():
+    """On realistically-shaped spectra (no constant bands, no underflow) both guards provably do
+    nothing: nothing is floored and nothing is untestable."""
+    rng = np.random.default_rng(25)
+    n_a, n_b, n_wn = 200, 40, 60
+    X = np.vstack([rng.normal(1.0, 0.2, size=(n_a, n_wn)),
+                   rng.normal(1.0, 0.25, size=(n_b, n_wn))])
+    mask_b = np.array([False] * n_a + [True] * n_b)
+    r = gs.permutation_test(X, mask_b, n_perm=200, seed=0)
+    assert r.n_floored == 0
+    assert int(np.count_nonzero(r.degenerate_wn)) == 0
+
+
 def test_a_nan_cell_is_dropped_not_turned_into_a_false_positive_band():
     """A single cell with a non-finite spectrum value must be filtered out, not left to poison the test.
     Without the finite-row filter a NaN in the observed delta makes ``count_ge`` never increment at that
@@ -77,7 +275,8 @@ def test_deterministic_given_seed():
     a = gs.permutation_test(spec, mask_b, n_perm=1000, seed=42)
     b = gs.permutation_test(spec, mask_b, n_perm=1000, seed=42)
     assert np.array_equal(a.p_raw, b.p_raw)
-    assert a.fwer_threshold == b.fwer_threshold
+    assert a.fwer_threshold_t == b.fwer_threshold_t
+    assert np.array_equal(a.t_stat, b.t_stat)
 
 
 def test_p_raw_bounds_and_estimator():
@@ -162,7 +361,7 @@ def test_effect_size_is_cohens_d_on_a_known_input():
 
 def test_effect_size_is_purely_additive_pvalues_unchanged():
     # The effect size must not perturb any existing output. Recompute the pre-D3 numbers
-    # (delta, p_raw, fwer_threshold, fdr_sig) directly and assert byte-equality — the
+    # (delta, p_raw, fwer_threshold_t, fdr_sig) directly and assert byte-equality — the
     # effect size is computed from group means/vars only, never from the RNG or the null.
     spec, mask_b = _planted(shift=8.0)
     r = gs.permutation_test(spec, mask_b, n_perm=2000, alpha=0.05, seed=0)
@@ -171,7 +370,7 @@ def test_effect_size_is_purely_additive_pvalues_unchanged():
     # determinism holds and effect size doesn't consume RNG draws: a re-run is identical
     r2 = gs.permutation_test(spec, mask_b, n_perm=2000, alpha=0.05, seed=0)
     assert np.array_equal(r.p_raw, r2.p_raw)
-    assert r.fwer_threshold == r2.fwer_threshold
+    assert r.fwer_threshold_t == r2.fwer_threshold_t
     assert np.array_equal(r.fdr_sig, r2.fdr_sig)
     assert np.array_equal(r.effect_size, r2.effect_size)   # effect size is deterministic too
 
@@ -220,7 +419,8 @@ def test_bootstrap_ci_is_opt_in_and_does_not_perturb_the_permutation_output():
     on = gs.permutation_test(spec, mask_b, n_perm=1500, seed=0, n_boot=1000)
     assert off.ci_lo is None and off.ci_hi is None and off.n_boot == 0
     assert on.ci_lo is not None and on.n_boot == 1000
-    for f in ("delta", "p_raw", "fwer_threshold", "fwer_sig", "fdr_sig", "effect_size"):
+    for f in ("delta", "p_raw", "fwer_threshold_t", "fwer_sig", "fdr_sig", "effect_size",
+              "t_stat"):
         a, b = getattr(off, f), getattr(on, f)
         assert (a == b) if np.isscalar(a) else np.array_equal(a, b), f
 

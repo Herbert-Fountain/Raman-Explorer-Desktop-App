@@ -111,6 +111,11 @@ def _assert_saved_matches(bridge, spec, ids, n_perm, alpha):
     assert np.array_equal(pay["p_raw"], ref.p_raw)
     assert np.array_equal(pay["fwer_sig"], ref.fwer_sig.astype(int))
     assert np.array_equal(pay["fdr_sig"], ref.fdr_sig.astype(int))
+    # The record must carry the statistic the p-values actually came from (studentized since
+    # 2026-07-21), on the same run as `delta` — not just the native-unit effect.
+    assert pay["stat_kind"] == "welch_t"
+    assert np.array_equal(pay["t_stat"], ref.t_stat)
+    assert pay["params"]["fwer_threshold_t"] == ref.fwer_threshold_t
 
 
 def _drive(w):

@@ -1,11 +1,24 @@
 """group_stats.py — assumption-free comparison of two groups of per-cell spectra.
 
 Pure logic (numpy only): no Qt, no I/O — unit-testable. A per-wavenumber, two-tailed
-**permutation test**: statistic ``delta(w) = mean_B(w) - mean_A(w)``; the null is
-built by shuffling the A/B labels WITHOUT replacement (a relabeling that preserves
-group sizes), recomputing ``delta`` N times. The empirical two-tailed p-value is
-``(#{|perm delta| >= |obs delta|} + 1) / (N + 1)`` — no assumption about the
-underlying distribution (see Cohen, *Modern Statistics* 2024, Ch. 16).
+**permutation test**: the inference statistic is the STUDENTIZED (Welch) two-sample
+statistic ``t(w) = (mean_B - mean_A) / sqrt(var_B/n_B + var_A/n_A)`` (both variances
+``ddof=1``); the null is built by shuffling the A/B labels WITHOUT replacement (a
+relabeling that preserves group sizes) and recomputing the FULL statistic — both means
+AND both variances — N times. The empirical two-tailed p-value is
+``(#{|perm t| >= |obs t|} + 1) / (N + 1)`` — no assumption about the underlying
+distribution (see Cohen, *Modern Statistics* 2024, Ch. 16).
+
+**Why studentized and not the raw mean difference.** The permutation null of the plain
+difference of means is only asymptotically valid when ``n_A/N = 1/2`` OR the two groups
+have equal variance; when both fail the test is ANTI-CONSERVATIVE (Janssen 1997, *Stat.
+Prob. Lett.* 36:9–21; Chung & Romano 2013, *Ann. Statist.* 41:484–507, Example 2.1
+continued). This project's real comparison is heavily imbalanced (n_A ≈ 1908 vs
+n_B ≈ 136) with an SD ratio ≈ 1.23, i.e. exactly the failure regime — measured true FWER
+0.108 at a nominal 0.05. Studentizing makes the statistic asymptotically pivotal, so the
+permutation null is valid under unequal variances too; the same simulation gives ≈ 0.05.
+``delta`` is still reported, unchanged and in native units, as the EFFECT SIZE — but it
+is no longer what the p-values are computed from.
 
 Multiple comparisons across the many wavenumbers are handled with **dependence-
 agnostic** corrections computed from the SAME permutation null (so they stay valid
@@ -30,13 +43,24 @@ from dataclasses import dataclass
 
 import numpy as np
 
+# Relative floor on the studentized statistic's squared standard error, as a fraction of a
+# TYPICAL standard error for these group sizes (see `permutation_test`). Purely a numerical
+# guard against a division by an underflowed se²; it is NOT a shrinkage estimator and it is
+# provably inert on real spectra (test_studentized_guards_are_inert_on_real_shaped_data).
+_SE2_FLOOR_REL = 1e-6
+
 
 @dataclass
 class PermResult:
-    delta: np.ndarray            # (n_wn,) observed mean_B - mean_A
+    delta: np.ndarray            # (n_wn,) observed mean_B - mean_A — NATIVE units, the EFFECT SIZE.
+                                 # NOT the inference statistic for the two-group test (see t_stat).
     p_raw: np.ndarray            # (n_wn,) two-tailed empirical p (uncorrected)
     fwer_sig: np.ndarray         # (n_wn,) bool — passes max-statistic FWER @ alpha
-    fwer_threshold: float        # |delta| threshold from the max-null
+    fwer_threshold_t: float      # threshold from the max-null, on the scale of the statistic that
+                                 # produced fwer_sig: |t| when stat_kind == "welch_t", else |delta|.
+                                 # RENAMED from `fwer_threshold` (2026-07-21) so a caller cannot
+                                 # silently draw a studentized threshold on a native-unit axis; the
+                                 # old name survives as a property that REFUSES a studentized result.
     fdr_sig: np.ndarray          # (n_wn,) bool — passes permutation-FDR @ alpha
     n_a: int
     n_b: int
@@ -48,6 +72,27 @@ class PermResult:
     ci_lo: np.ndarray | None = None          # (n_wn,) lower bound of the bootstrap 95% CI on delta (None if
     ci_hi: np.ndarray | None = None          # not computed — the CI is opt-in via n_boot>0)
     n_boot: int = 0                          # bootstrap resamples used for the CI (0 = CI not computed)
+    t_stat: np.ndarray | None = None         # (n_wn,) the INFERENCE statistic when it is not `delta`
+                                             # itself — the studentized (Welch) t. None otherwise.
+    stat_kind: str = ""                      # "welch_t" (two-group studentized) | "" (producers whose
+                                             # statistic is `delta` itself and were not relabelled here:
+                                             # the paired sign-flip mean, the JT trend z)
+    degenerate_wn: np.ndarray | None = None  # (n_wn,) bool — UNTESTABLE wavenumbers (a within-group
+                                             # variance is exactly 0), excluded from the statistic, the
+                                             # max-stat null and both significance masks. None if n/a.
+    n_floored: int = 0                       # wavenumbers whose observed se² hit the numerical floor
+
+    @property
+    def fwer_threshold(self):
+        """The pre-2026-07-21 name. REFUSED on a studentized result: its threshold is on the |t|
+        scale, and every historical call site plotted/persisted it next to `delta` (native units).
+        Read ``fwer_threshold_t`` — and plot it against ``t_stat``, never against ``delta``."""
+        if self.stat_kind == "welch_t":
+            raise AttributeError(
+                "PermResult.fwer_threshold is not defined for a studentized (welch_t) result — "
+                "the threshold is on the |t| scale, not the native units of `delta`. "
+                "Use `fwer_threshold_t` and pair it with `t_stat`.")
+        return self.fwer_threshold_t
 
 
 @dataclass
@@ -75,9 +120,11 @@ def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
     """Assemble a PermResult from the accumulated permutation statistics.
 
     obs : (n_wn,) signed observed statistic. count_ge : per-wn #{|perm| >= |obs|}.
-    null_max : (n_perm,) per-perm max |delta| (FWER). null_exceed : per-threshold
+    null_max : (n_perm,) per-perm max |statistic| (FWER). null_exceed : per-threshold
     total #{|perm| >= thr} over all permutations (FDR). Shared by
-    permutation_test and paired_permutation_test.
+    permutation_test and paired_permutation_test — it is statistic-AGNOSTIC (it never
+    inspects what `obs` means), so ``permutation_test`` feeds it the studentized ``t``
+    and re-seats ``delta`` / ``t_stat`` on the result afterwards.
 
     ``effect_size`` / ``effect_kind`` are a pass-through of the standardized
     per-wavenumber effect size, and ``ci_lo`` / ``ci_hi`` / ``n_boot`` a pass-through
@@ -100,7 +147,7 @@ def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
     else:
         fdr_sig = np.zeros(n_wn, dtype=bool)
     return PermResult(delta=obs, p_raw=p_raw, fwer_sig=fwer_sig,
-                      fwer_threshold=fwer_threshold, fdr_sig=fdr_sig,
+                      fwer_threshold_t=fwer_threshold, fdr_sig=fdr_sig,
                       n_a=int(n_a), n_b=int(n_b), n_perm=int(n_perm),
                       alpha=float(alpha),
                       effect_size=(None if effect_size is None
@@ -143,13 +190,55 @@ def _bootstrap_paired_ci(deltas, n_boot, rng, level=0.95):
     return _percentile_ci(boot, level)
 
 
+def _welch_t(diff, var_a, var_b, n_a, n_b, floor2, degenerate):
+    """Studentized (Welch) two-sample statistic ``diff / sqrt(var_b/n_b + var_a/n_a)`` per
+    wavenumber, with the two guards of ``permutation_test`` applied IDENTICALLY to the observed
+    and to every permuted relabelling (see that function for why both are needed).
+
+    ``floor2`` is a numerical floor on se² — the division is deliberately left unguarded so a
+    missing floor surfaces as a non-finite statistic rather than a silent 0. ``degenerate`` is
+    the fixed untestable-wavenumber mask, zeroed out here so such a column can neither be
+    significant nor hijack the max-statistic null."""
+    t = diff / np.sqrt(np.maximum(var_b / n_b + var_a / n_a, floor2))
+    t[degenerate] = 0.0
+    return t
+
+
 def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
                      seed: int = 0, n_boot: int = 0) -> PermResult:
-    """Two-tailed permutation test per wavenumber.
+    """Two-tailed permutation test per wavenumber, on the STUDENTIZED (Welch) statistic.
 
     ``spectra`` is ``(n_cells, n_wn)`` PREPROCESSED per-cell spectra; ``mask_b`` is a
     ``(n_cells,)`` boolean, True for group B (reference group A = the rest). Both
     groups need >= 1 cell. Deterministic given ``seed``.
+
+    INFERENCE is on ``t = (mean_B - mean_A) / sqrt(var_B/n_B + var_A/n_A)`` (both ``ddof=1``,
+    matching the module's Cohen's d): ``p_raw``, ``fwer_sig`` and ``fdr_sig`` all derive from
+    ``|t|`` alone, and every permutation recomputes the FULL statistic — both means AND both
+    variances. With a plain difference of means the permutation null is valid only when
+    ``n_A/N = 1/2`` or the variances are equal (Janssen 1997; Chung & Romano 2013); at this
+    project's real imbalance neither holds and the test is anti-conservative (module docstring).
+    REPORTING is unchanged: ``delta`` stays the native-unit mean difference (the effect size),
+    with its Cohen's d and its optional bootstrap CI.
+
+    Two guards, both needed, both applied identically to the observed and to every permuted
+    statistic (so the null stays exchangeable):
+
+    * ``se2`` is floored at ``(1e-6)^2 * median(var(spectra)) * (1/n_a + 1/n_b)``, i.e. 1e-6 of a
+      TYPICAL standard error for these group sizes, computed ONCE from the label-blind pooled
+      variance. This is a pure numerical guard: without it a wavenumber whose se² underflows to
+      exactly 0 divides to ±inf / NaN, and ONE NaN poisons ``max |t|`` for the whole FWER null.
+      ``n_floored`` reports how many observed wavenumbers it touched (0 on real spectra).
+    * a wavenumber whose within-group variance is exactly 0 in EITHER group is UNTESTABLE — no
+      finite floor rescues it, because the floor bounds the denominator, not the statistic (a
+      constant-within-group band still studentizes to |t| ~ 1e6 and would be a guaranteed false
+      positive). Such wavenumbers are excluded from the statistic, from the max-statistic null
+      and from both significance masks, and are reported in ``degenerate_wn``.
+
+    A group of ONE cell has no within-group variance, so a Welch statistic is undefined and EVERY
+    wavenumber comes back untestable (``degenerate_wn`` all True, nothing significant). That is the
+    honest answer — the old mean-difference test would have reported significance there — and it is
+    visible to the caller rather than silent.
 
     The result also carries a standardized per-wavenumber effect size
     (``effect_kind="cohens_d"``, ``effect_size = delta / pooled within-group SD``) so
@@ -178,30 +267,48 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
         raise ValueError("each group needs at least one cell")
     n_cells, n_wn = spectra.shape
 
-    obs = spectra[mask_b].mean(0) - spectra[~mask_b].mean(0)
-    abs_obs = np.abs(obs)
-    thr = np.unique(abs_obs)                 # ascending candidate thresholds (FDR)
+    delta = spectra[mask_b].mean(0) - spectra[~mask_b].mean(0)   # native units — REPORTED, not tested
+
+    var_a = spectra[~mask_b].var(0, ddof=1) if n_a > 1 else np.zeros(n_wn)
+    var_b = spectra[mask_b].var(0, ddof=1) if n_b > 1 else np.zeros(n_wn)
 
     # Standardized per-wavenumber effect size — Cohen's d = delta / pooled within-group SD (pooled with the
     # classic (n_a-1),(n_b-1) weighting). ADDITIVE reporting: it is NOT used in count_ge / the FWER null /
     # FDR, so the p-values and significance masks are byte-identical with or without it. Undefined (NaN)
     # where the pooled SD is 0 (a band with no within-group variance to standardize against) — reported as
     # NaN rather than a fabricated 0, so "no dispersion" is never mistaken for "no standardized effect".
-    var_a = spectra[~mask_b].var(0, ddof=1) if n_a > 1 else np.zeros(n_wn)
-    var_b = spectra[mask_b].var(0, ddof=1) if n_b > 1 else np.zeros(n_wn)
     _dof = n_a + n_b - 2
     pooled_sd = (np.sqrt(((n_a - 1) * var_a + (n_b - 1) * var_b) / _dof)
                  if _dof > 0 else np.zeros(n_wn))
     effect_size = np.full(n_wn, np.nan)
-    np.divide(obs, pooled_sd, out=effect_size, where=pooled_sd > 0)   # Cohen's d; NaN where pooled SD == 0
+    np.divide(delta, pooled_sd, out=effect_size, where=pooled_sd > 0)  # Cohen's d; NaN where pooled SD == 0
+
+    # The two guards, fixed ONCE here and reused verbatim for every relabelling below (see the
+    # docstring). `spectra.var(0)` is the POOLED, label-blind dispersion, so the floor is a constant
+    # of the data and not of the labelling — the permutation null stays exact.
+    floor2 = (_SE2_FLOOR_REL ** 2) * float(np.median(spectra.var(0, ddof=1))) * (1.0 / n_a + 1.0 / n_b)
+    degenerate = (var_a == 0.0) | (var_b == 0.0)
+    n_floored = int(np.count_nonzero((var_b / n_b + var_a / n_a) < floor2))
+
+    obs = _welch_t(delta, var_a, var_b, n_a, n_b, floor2, degenerate)
+    if not np.all(np.isfinite(obs)):
+        # Unreachable while the se² floor is in place (floor2 > 0 for any data with dispersion).
+        # Loud rather than silent: a non-finite statistic would poison max|t| and silently blank
+        # the whole FWER mask — the exact failure mode the finite-row filter above guards against.
+        raise ValueError("studentized statistic is not finite — degenerate spectra")
+    abs_obs = np.abs(obs)
+    thr = np.unique(abs_obs)                 # ascending candidate thresholds (FDR)
 
     rng = np.random.default_rng(seed)
     count_ge = np.zeros(n_wn)                 # per-wn: #{|perm| >= |obs|}
-    null_max = np.empty(int(n_perm))         # FWER: max_w |perm delta|
+    null_max = np.empty(int(n_perm))         # FWER: max_w |perm t|
     null_exceed = np.zeros(thr.size)         # FDR: total #{|perm| >= thr[k]}
     for i in range(int(n_perm)):
         m = mask_b[rng.permutation(n_cells)]   # relabel (without replacement)
-        d = np.abs(spectra[m].mean(0) - spectra[~m].mean(0))
+        pa = spectra[~m]; pb = spectra[m]      # sliced once: the null recomputes BOTH means and BOTH
+        d = np.abs(_welch_t(pb.mean(0) - pa.mean(0),                      # variances, never reusing
+                            pa.var(0, ddof=1), pb.var(0, ddof=1),         # the observed se²
+                            n_a, n_b, floor2, degenerate))
         count_ge += d >= abs_obs
         null_max[i] = d.max()
         ds = np.sort(d)
@@ -215,10 +322,23 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
         ci_lo, ci_hi = _bootstrap_delta_ci(spectra, mask_b, n_boot,
                                            np.random.default_rng(seed))
 
-    return _finalize(obs, count_ge, null_max, null_exceed, thr,
-                     n_perm, alpha, n_a, n_b,
-                     effect_size=effect_size, effect_kind="cohens_d",
-                     ci_lo=ci_lo, ci_hi=ci_hi, n_boot=(n_boot or 0))
+    res = _finalize(obs, count_ge, null_max, null_exceed, thr,
+                    n_perm, alpha, n_a, n_b,
+                    effect_size=effect_size, effect_kind="cohens_d",
+                    ci_lo=ci_lo, ci_hi=ci_hi, n_boot=(n_boot or 0))
+    # `_finalize` is statistic-agnostic and saw only `t`. Re-seat the reported fields so that
+    # INFERENCE stays on t (p_raw / fwer_sig / fdr_sig / fwer_threshold_t, already computed from
+    # it) while INTERPRETATION stays in native units (`delta`, its Cohen's d and its CI).
+    res.delta = delta
+    res.t_stat = obs
+    res.stat_kind = "welch_t"
+    res.degenerate_wn = degenerate
+    res.n_floored = n_floored
+    # Untestable wavenumbers are excluded from BOTH masks explicitly, so the exclusion is a
+    # stated invariant rather than a side effect of their statistic having been zeroed.
+    res.fwer_sig = res.fwer_sig & ~degenerate
+    res.fdr_sig = res.fdr_sig & ~degenerate
+    return res
 
 
 def equivalence_test(spectra, mask_b, margin, *, margin_kind: str = "cohens_d",
@@ -365,7 +485,9 @@ def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,
     Returns ``{"variants": {name: PermResult}, "agreement": (n_wn,) bool}`` where
     ``agreement`` is significant under EVERY variant (the intersection). The same
     ``seed`` is used for every variant so the label permutations are identical across
-    them — differences are due to preprocessing alone, not RNG."""
+    them — differences are due to preprocessing alone, not RNG. Every mask it reads
+    (``fwer_sig`` / ``fdr_sig`` / ``p_raw``) comes from ``permutation_test``, so the
+    sensitivity arm inherits the studentized statistic without a change here."""
     raw_spectra = np.asarray(raw_spectra, dtype=float)
     wn = np.asarray(wn, dtype=float)
     results = {}

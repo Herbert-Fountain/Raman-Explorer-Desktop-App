@@ -49,6 +49,8 @@ class _AskPanel:
         quest_combo = self.quest_combo
         save_btn = self.save_btn
         status = self.status
+        t_plot = self.t_plot
+        raw_t_plot = self.raw_t_plot
         tmpl_combo = self.tmpl_combo
         wn_note = self.wn_note
         _mode = tmpl_combo.currentData()
@@ -67,6 +69,9 @@ class _AskPanel:
         eqrow.setVisible(is_equiv)             # the equivalence-margin control
         korow.setVisible(is_corr)
         raw_diff_plot.setVisible(not is_nuc and not is_equiv)   # no raw per-point / co-primary axis
+        # The studentized axes belong to the Compare DIFFERENCE test alone (see their construction).
+        t_plot.setVisible(is_cmp and not is_equiv)
+        raw_t_plot.setVisible(is_cmp and not is_equiv)
         # The FWER/FDR/raw dropdown selects a DIFFERENCE-test correction; it is meaningless for the
         # bootstrap-CI equivalence test, so hide it there rather than have it silently do nothing.
         corr_combo.setVisible(not is_equiv)
@@ -192,6 +197,8 @@ class _AskPanel:
         means_lbl = self.means_lbl
         nperm_spin = self.nperm_spin
         raw_diff_plot = self.raw_diff_plot
+        t_plot = self.t_plot
+        raw_t_plot = self.raw_t_plot
         run_btn = self.run_btn
         save_btn = self.save_btn
         status = self.status
@@ -273,19 +280,26 @@ class _AskPanel:
                 dn = mean_plot.plot(wn_a, m - s, pen=None)
                 mean_plot.addItem(pg.FillBetweenItem(up, dn, brush=(*_col, 40)))
                 mean_plot.plot(wn_a, m, pen=pg.mkPen(_col, width=2), name=_name)
-            _draw_diff_on(diff_plot, wn_a, res.delta, _gs_sig_mask(res, corr),
-                          fwer_threshold=(res.fwer_threshold if corr == "fwer"
+            # Δ carries NO threshold guides — since 2026-07-21 the threshold is on the
+            # studentized |t| scale, drawn on its own axis below.
+            _draw_diff_on(diff_plot, wn_a, res.delta, _gs_sig_mask(res, corr), Qt=Qt)
+            _draw_diff_on(t_plot, wn_a, res.t_stat, _gs_sig_mask(res, corr),
+                          fwer_threshold=(res.fwer_threshold_t if corr == "fwer"
                                           else None), Qt=Qt)
-            raw_diff_plot.clear()
+            raw_diff_plot.clear(); raw_t_plot.clear()
             if res_raw is not None and raw_wn is not None:
                 _draw_diff_on(raw_diff_plot, raw_wn, res_raw.delta,
+                              _gs_sig_mask(res_raw, corr), Qt=Qt)
+                _draw_diff_on(raw_t_plot, raw_wn, res_raw.t_stat,
                               _gs_sig_mask(res_raw, corr),
-                              fwer_threshold=(res_raw.fwer_threshold
+                              fwer_threshold=(res_raw.fwer_threshold_t
                                               if corr == "fwer" else None), Qt=Qt)
 
             # Group-named diff-plot axes (clearer than the fixed "B − A").
             diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001)", **_label_css)
+            t_plot.setLabel("left", f"t = ({nameB} − {nameA}) studentized", **_label_css)
             raw_diff_plot.setLabel("left", f"Δ raw = {nameB} − {nameA}", **_label_css)
+            raw_t_plot.setLabel("left", f"t raw = ({nameB} − {nameA}) studentized", **_label_css)
 
             sig = _gs_sig_mask(res, corr)
             msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
@@ -1044,9 +1058,14 @@ class _AskPanel:
             "group_a": pay["group_a"], "group_b": pay["group_b"],
             "wavenumbers": np.asarray(pay["wn"]).tolist(),
             "delta": np.asarray(res.delta).tolist(),
+            # The studentized statistic the p-values and both masks come from, persisted next to the
+            # native-unit effect so a saved record says which quantity was tested.
+            "t_stat": _prov.jsonsafe_list(res.t_stat),
+            "stat_kind": res.stat_kind,
             "p_raw": np.asarray(res.p_raw).tolist(),
             "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
             "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+            "degenerate_wn": np.asarray(res.degenerate_wn).astype(int).tolist(),
             # Standardized per-wavenumber effect size (Cohen's d) — additive; magnitude alongside the p-value.
             # jsonsafe_list maps any undefined (NaN) band to None so the persisted result is valid JSON.
             "effect_size": _prov.jsonsafe_list(res.effect_size),
@@ -1054,10 +1073,17 @@ class _AskPanel:
             "params": {"preprocessing": _prov.preprocessing_params(cfg),
                        "correction": pay["corr"], "n_perm": pay["n_perm"],
                        "alpha": pay["alpha"], "n_a": res.n_a, "n_b": res.n_b,
-                       "fwer_threshold": float(res.fwer_threshold),
-                       "test": "two-tailed permutation (without replacement); "
-                               "delta=mean_B-mean_A; empirical (count+1)/(N+1) p; "
-                               "corrections max-stat FWER / permutation-FDR; "
+                       "fwer_threshold_t": float(res.fwer_threshold_t),
+                       "n_floored": int(res.n_floored),
+                       "test": "two-tailed permutation (without replacement) on the "
+                               "STUDENTIZED (Welch) statistic t=(mean_B-mean_A)/"
+                               "sqrt(var_B/n_B+var_A/n_A), both ddof=1, the full statistic "
+                               "recomputed per relabelling (Janssen 1997; Chung & Romano 2013 "
+                               "— the unstudentized mean difference is anti-conservative at "
+                               "unequal n and unequal variance); empirical (count+1)/(N+1) p; "
+                               "corrections max-stat FWER / permutation-FDR; wavenumbers with "
+                               "no within-group dispersion excluded as untestable; "
+                               "delta=mean_B-mean_A reported as the effect size, NOT tested; "
                                "CO-PRIMARY preprocessed + raw",
                        "git_commit": _commit,
                        "saved_at": _dt.datetime.now().isoformat(
@@ -1068,13 +1094,17 @@ class _AskPanel:
             payload["raw"] = {
                 "wavenumbers": np.asarray(pay["raw_wn"]).tolist(),
                 "delta": np.asarray(_res_raw.delta).tolist(),
+                "t_stat": _prov.jsonsafe_list(_res_raw.t_stat),
+                "stat_kind": _res_raw.stat_kind,
                 "p_raw": np.asarray(_res_raw.p_raw).tolist(),
                 "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
                 "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                "degenerate_wn": np.asarray(_res_raw.degenerate_wn).astype(int).tolist(),
                 "effect_size": _prov.jsonsafe_list(_res_raw.effect_size),
                 "effect_kind": _res_raw.effect_kind,
                 "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
-                "fwer_threshold": float(_res_raw.fwer_threshold),
+                "fwer_threshold_t": float(_res_raw.fwer_threshold_t),
+                "n_floored": int(_res_raw.n_floored),
             }
             payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
         _targeting_shared.setdefault("state", {})
@@ -1323,8 +1353,25 @@ class _AskPanel:
         raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
         raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
         raw_diff_plot.setXLink(mean_plot)
+        # Compare-template only: EFFECT (Δ, native units, above) and INFERENCE (the studentized t,
+        # here) live on SEPARATE axes, because the FWER threshold is on the |t| scale and drawing it
+        # over Δ would compare a unitless statistic to native units. Hidden for the other templates,
+        # whose statistics (Spearman ρ, the paired sign-flip mean) are unchanged and already carry
+        # their own correctly-scaled threshold.
+        t_plot = pg.PlotWidget()
+        self.t_plot = t_plot
+        t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        t_plot.setLabel("left", "t preprocessed (studentized)", **_label_css)
+        t_plot.setXLink(mean_plot)
+        raw_t_plot = pg.PlotWidget()
+        self.raw_t_plot = raw_t_plot
+        raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        raw_t_plot.setLabel("left", "t raw (studentized)", **_label_css)
+        raw_t_plot.setXLink(mean_plot)
         lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
+        lay.addWidget(t_plot, 1)
         lay.addWidget(raw_diff_plot, 1)
+        lay.addWidget(raw_t_plot, 1)
         from raman.analysis import diff_display as _dd_ask
         _diff_legend = QLabel(_dd_ask.legend_html())
         self._diff_legend = _diff_legend   # swapped per-template (_on_template): diff vs equivalence
