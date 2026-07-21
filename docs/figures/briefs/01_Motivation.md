@@ -872,7 +872,7 @@ A 6 × 6 matrix. All facts below were checked against the repo; anything not in 
 **The six rows** (the stains this project itself names — four target families from `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md:147–148`, "live/dead, SA-β-gal, EdU, p16/p21/γH2AX", plus the two further stains named in the wet-lab protocol at `2026-06-29_pHDF_senescence_H2O2_protocol.md:49`):
 
 1. **Live/dead — Thermo Fixable Blue.** UV-excited, ~350 nm ex / ~450 nm em, deliberately spectrally separate from the 532 nm Raman excitation (`ml-tab-design.md` §10.1; notebook 2026-07-05 region, lines 9652 / 10107). The worked example.
-2. **Nuclear counterstain — DAPI / Hoechst.** Real imaged data exists: `fl_dapi_name: "A1_-1_2_1_DAPI_001.tif"` in the registration session folder `260526_092800_A1 20X PL FL` (`configs/config.yaml:84–87`, verified), at `fl_um_per_px: 0.353` (`configs/config.yaml:95`). Named "DAPI" by decision, source tiffs are `*_DAPI_*.tif`, to be flipped to "Hoechst" only on user confirmation (`docs/planning/feedback_punchlist.md:21, 110`).
+2. **Nuclear counterstain — DAPI / Hoechst.** Real imaged data exists: `fl_dapi_name: "A1_-1_2_1_DAPI_001.tif"` in the registration session folder `260526_092800_A1 20X PL FL` (`configs/config.yaml:84–87`, verified), at `fl_um_per_px: 0.353` (`configs/config.yaml:95`). Named "DAPI" by decision, source tiffs are `*_DAPI_*.tif`, to be flipped to "Hoechst" only on user confirmation (`docs/planning/feedback_punchlist.md:27, 116`).
 3. **Senescence — fluorogenic SA-β-gal.** The one stain with a complete written plate design.
 4. **MitoView Blue.** Named in the same protocol, explicitly deferred: "Only Senescence + Live/Dead are used on Plate 1; Hoechst/MitoView are held for a later plate" (`protocol:49`), and "the second plate is also where … Hoechst/MitoView can be added if you want them later" (`protocol:185`).
 5. **Proliferation — EdU.** Named target only.
@@ -994,7 +994,7 @@ Fully schematic — no plots, no micrographs, no raster content. Every string is
 - Platform claim + baseline + trained N + trust vocabulary + transfer status: `docs/superpowers/specs/2026-07-15-ml-tab-design.md:22, :24, :30, :86, :181, :187, :286`
 - Optimism bias of ρ ≈ 0.42: `docs/planning/REVIEW_FINDINGS.md:174`; class balance and controls: `experiments/livedead_ml_experiment.py` module docstring
 - Measured live/dead session: `RESEARCH_NOTEBOOK.md:1843` (`Save_Session_21`, well `HDF7_2D_26`, 2,051 cells, six focal bands), `:4176` (2,044 cells / 5,239 points), `:4233` (737/2,051 single-point cells), `:10860–10872` (no dead-cell control, ~1.2× contrast); `STATUS.md:77` (532 nm, 5 acc × 1 s)
-- DAPI/Hoechst evidence: `configs/config.yaml:16–24, :31, :84–87, :95, :97–108`; `docs/planning/feedback_punchlist.md:21, :110`
+- DAPI/Hoechst evidence: `configs/config.yaml:16–24, :31, :84–87, :95, :97–108`; `docs/planning/feedback_punchlist.md:27, :116`
 - Senescence plate design: `docs/experiments/2026-06-29_pHDF_senescence_H2O2_protocol.md:19–27, :40, :49, :173, :174, :176–185`
 - Stain-agnostic FL model: `src/raman/imaging/fl_channels.py` (`as_channel_stack`, `unique_channel_names`), `src/raman/targeting/targeting_gating.py`, `src/raman/targeting/targeting_session.py`
 - Negative controls verified this session: `grep -rn "unstained" src/` → 0 hits; `src/raman/analysis/ml/` → does not exist; `grep -n -i "senescen" RESEARCH_NOTEBOOK.md` → 2 hits, neither a data entry (so no senescence acquisition has been logged)

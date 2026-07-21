@@ -2,7 +2,7 @@
 
 > **⛔ SUPERSEDED — not a source of truth (2026-07-21).** These items describe the old matplotlib UI in
 > `src/cell_explorer.py`, **deleted 2026-07-09** (commit `e2b4973`). No box was ever ticked, and the
-> autonomous loop that consumed this file (`docs/superpowers/loops/`) is likewise retired. Some items
+> autonomous loop that consumed this file (`docs/superpowers/loops/`) was deleted on 2026-07-21. Some items
 > were later satisfied independently in the napari app (e.g. the Help mode); the rest name widgets that
 > do not exist. **Do not work this list.** Kept for provenance — deletion is the operator's call.
 
