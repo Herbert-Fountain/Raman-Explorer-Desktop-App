@@ -209,7 +209,11 @@ directly above carries both its units and its sign convention (`Δ preprocessed 
   `QWheelEvent`s through the built panel: scroll 0 → 239 → 669 (max) with the x-range held at
   [−114, 3220] throughout, and each stop flush with a panel top.
 - `python -m pytest src/raman/analysis src/test_codebase_metrics.py src/test_no_bare_prints.py -q`
-  → **744 passed**.
+  → **732 passed** (11 min). One earlier run of the same selection reported
+  `test_ask_compare_off_thread_completes_and_matches` failed; it was executing concurrently with a
+  second full pytest session on the same machine, and that test waits on a wall-clock 8 s budget for
+  a real worker thread. Re-run alone it passes 3/3, and 13/13 on the pre-change tree — a contention
+  flake, not a regression. Recorded rather than quietly re-run.
 
 **Not done, deliberately.** The committed GUI goldens were **not** re-blessed. They were last written
 at commit `40a7883` and already predate the Shape Clusters, Field Reconstruction and Band Assignments
