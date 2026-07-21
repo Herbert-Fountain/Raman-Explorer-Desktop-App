@@ -9,6 +9,56 @@ from raman.core import qt_worker as _qw
 
 _logger = _get_logger("group_stats")
 
+# --- stacked result plots: a scroll area with a minimum height per plot --------------------------
+# Shared with the Ask tab (ask_panel imports these), which stacks the SAME five X-linked plots — the
+# fix belongs in one place. pyqtgraph centres the rotated left-axis label on the axis and lets the
+# view clip whatever overflows (AxisItem.resizeEvent), so a label longer than the axis span is
+# silently truncated — "Δ preprocessed = B − A" rendered as "Δ preprocessed = B" once the stack grew
+# from three plots to five and every panel got shorter. Shortening the labels was not an option: the
+# "± std" says what the band is and the "= B − A" carries the sign convention. So each plot now has a
+# MINIMUM height (not a fixed one — they still expand into a tall window) and the user scrolls.
+_PLOT_CHROME_PX = 64       # plot height − left-axis span (the bottom axis with its own label, plus
+                           # the frame). MEASURED live in the running app: 44 px at the app's 11 pt
+                           # label CSS, 50 px with fonts rendered 1.5x larger. 64 keeps headroom for
+                           # a larger system font; over-estimating only costs a few px per panel,
+                           # under-estimating clips the label again.
+_MIN_PLOT_HEIGHT_PX = 160  # floor for a stack of very short labels — a shorter panel is unreadable
+                           # regardless of its label. Never binding for the real labels.
+
+
+def plot_stack_min_height(plots):
+    """Minimum height in px for EVERY plot of a stacked, X-linked group.
+
+    Driven by the longest rotated left-axis label in the stack, so the labels cannot clip. One
+    uniform value rather than a per-plot one: the panels are X-linked and read as a single stacked
+    figure, so unequal heights would distort the visual comparison between them.
+    """
+    longest = 0.0
+    for _p in plots:
+        try:
+            longest = max(longest, float(_p.getAxis("left").label.boundingRect().width()))
+        except Exception:      # a plot without a left label contributes nothing to the minimum
+            _logger.debug("could not measure a left-axis label", exc_info=True)
+    return max(_MIN_PLOT_HEIGHT_PX, int(longest) + _PLOT_CHROME_PX)
+
+
+def scrollable_plot_stack(plots):
+    """Stack `plots` vertically inside a QScrollArea, each at least plot_stack_min_height tall."""
+    from qtpy.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+    _min_h = plot_stack_min_height(plots)
+    inner = QWidget(); inner_lay = QVBoxLayout(inner)
+    inner_lay.setContentsMargins(0, 0, 0, 0); inner_lay.setSpacing(6)
+    for _p in plots:
+        _p.setMinimumHeight(_min_h)
+        inner_lay.addWidget(_p, 1)      # stretch 1 — with room to spare the plots still EXPAND
+    area = QScrollArea()
+    area.setWidgetResizable(True)    # the stack tracks the viewport width, and grows past its height
+    area.setFrameShape(QScrollArea.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    area.setWidget(inner)
+    return area
+
 
 def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
     """Results tab: compare two groups of per-cell spectra with a per-wavenumber
@@ -82,10 +132,8 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
     raw_t_plot.setLabel("left", "t raw", **_label_css)
     raw_t_plot.setXLink(mean_plot)
-    lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
-    lay.addWidget(t_plot, 1)
-    lay.addWidget(raw_diff_plot, 1)
-    lay.addWidget(raw_t_plot, 1)
+    lay.addWidget(scrollable_plot_stack(
+        [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]), 1)
     from raman.analysis import diff_display as _dd_gs
     _diff_legend = QLabel(_dd_gs.legend_html())
     _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")

@@ -13,6 +13,58 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-21 — The stacked result plots are scrollable, with a minimum height per panel (UI only)
+
+**No scientific content.** Nothing about the statistics, the plotted data, or any axis label text
+changed — this entry is here only so the layout decision is on the record. No number moves.
+
+**Motivation — the axis labels were being silently truncated.** Studentizing the permutation test
+added a `t` panel to each of the two arms, taking the Ask and Group Stats result stacks from three
+plots to five. All five shared the panel's height, so every plot got shorter, and pyqtgraph centres a
+rotated left-axis label on its axis and lets the view clip whatever overflows (`AxisItem.resizeEvent`)
+— with no ellipsis and no warning. On the real app window `Group mean ± std` rendered as
+`Group mean ± s` and `Δ preprocessed = B − A` rendered as `Δ preprocessed = B`. The second one is the
+dangerous case: the truncated part is the **sign convention**, so a reader could not tell which
+direction a positive Δ means. Shortening the labels was rejected for the same reason (and `± std`
+says what the shaded band is), so the layout had to give instead.
+
+**What was implemented.** The five X-linked plots now live in a `QScrollArea`
+(`widget_resizable`, horizontal scrollbar off, vertical as needed) with a **minimum** height per
+plot — not a fixed one, so a tall window still expands them rather than leaving dead space. When the
+stack is taller than the panel the operator scrolls instead of every panel shrinking. One helper
+(`group_stats_panel.scrollable_plot_stack` / `plot_stack_min_height`) builds both stacks, so the Ask
+tab and the Group Stats tab cannot drift apart.
+
+**How the minimum height was chosen.** It is *computed at build time*, not hardcoded: the longest
+rotated left-axis label in the stack is measured (`AxisItem.label.boundingRect().width()`, the exact
+quantity pyqtgraph clips against) and the bottom axis + frame allowance is added. Measured live in
+the running app, the longest label (`Δ preprocessed = B − A`) is **169.8 px** and the chrome is
+**44.4 px**, giving a minimum of **233 px** per panel and a left-axis span of 188.6 px — about 19 px
+of headroom on the longest label. Computing it rather than fixing it matters because the font
+metrics are environment-dependent: the same labels measure 252 px under 1.5× font scaling and 405 px
+offscreen, so any constant chosen on one machine would clip on another. One uniform height is used
+for all five panels rather than a per-panel one: they are X-linked and read as a single stacked
+figure, so unequal panel heights would distort the visual comparison between them.
+
+**Verification.** Unit tests pin the structure (the stack is inside a scroll area, `widgetResizable`
+is set, the scrollbar policies, one uniform non-zero minimum height that covers the longest label, a
+short window scrolls instead of squashing, a tall window expands past the minimum), each
+mutation-verified by reverting one change at a time. Clipping itself is invisible to the unit suite,
+so it was verified by **rendering the real app** with `raman.app.gui_capture` on
+`Save_Session_21_Date_7_7_26.zip` and looking at the PNGs before and after: before, `Group mean ± s`
+and `Δ preprocessed = B`; after, all five labels render in full in both tabs (the last two confirmed
+by grabbing the stack scrolled to the bottom). A live in-app probe also confirmed
+`label_width ≤ axis_span` for all five plots in both tabs.
+
+**Known limits, deliberately left alone.** (1) A pyqtgraph plot consumes the mouse wheel for zoom, so
+the scrollbar is the scroll affordance over the plots — the same trade-off the Clustering tab already
+makes. (2) The Ask tab relabels its Δ axes with the user's group names on Run, and the nucleus-vs-
+cytoplasm template uses a longer label still; those can exceed the construction-time minimum. That is
+pre-existing behaviour and is not made worse here (those templates hide the two `t` panels, so their
+plots were already taller than this minimum).
+
+---
+
 ## 2026-07-21 — Group comparison: the permutation test is now STUDENTIZED (a methods change)
 
 **This entry describes a change to a published statistic. Any figure or number produced by the

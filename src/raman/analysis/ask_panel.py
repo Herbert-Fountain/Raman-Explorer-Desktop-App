@@ -1368,10 +1368,11 @@ class _AskPanel:
         raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
         raw_t_plot.setLabel("left", "t raw", **_label_css)
         raw_t_plot.setXLink(mean_plot)
-        lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
-        lay.addWidget(t_plot, 1)
-        lay.addWidget(raw_diff_plot, 1)
-        lay.addWidget(raw_t_plot, 1)
+        # Same five X-linked plots as the Group Stats tab, same scroll-area + minimum-height
+        # treatment, from the SAME helper — so the two stacks cannot drift apart.
+        from raman.analysis.group_stats_panel import scrollable_plot_stack as _plot_stack
+        lay.addWidget(_plot_stack(
+            [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]), 1)
         from raman.analysis import diff_display as _dd_ask
         _diff_legend = QLabel(_dd_ask.legend_html())
         self._diff_legend = _diff_legend   # swapped per-template (_on_template): diff vs equivalence
