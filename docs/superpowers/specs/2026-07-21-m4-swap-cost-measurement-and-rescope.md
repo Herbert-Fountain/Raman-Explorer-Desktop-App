@@ -97,6 +97,21 @@ shipped code.
 - **B6 — the art's key set is not constant.** `build_art_from_merged`'s empty-ids branch omits
   `n_gate_out_of_round` (`analysis_ingest.py:135-144` vs `:211-220`), so a well where zero measured
   cells match the segmentation yields an 18-key art. Any fixed-schema cache writer would `KeyError`.
+- **B7 — the SAME carryover bug on the nucleus mask (found while fixing B1; NOT yet fixed).**
+  `_restore_labels` (~`:845`) still has `if bundle.get("nucleus_mask") is not None:`, and
+  `_restore_gates_and_overlays` has the same shape for `nucleus_cell_status`. Neither has any other
+  load-path reset (`_apply_bf_loaded` does not clear them), so **session B inherits session A's nucleus
+  mask** — which feeds the **Nuclear-vs-Cytoplasm paired Raman test in the Ask tab**, i.e. a scientific
+  result, not just a display. This is deliberately NOT a one-line fix like B1: `_show_nucleus_overlay(None)`
+  raises (`np.asarray(None, dtype=bool)`), so the overlay-clearing path has to be written and tested.
+  **Tracked as its own task.**
+
+### Data-integrity implication of B1/B2/B7 (for the operator)
+
+These are *within-run* carryovers: they require opening a **second or later** session inside one app
+run. A figure produced from the **first** session opened in a run is unaffected, and **nothing written
+to disk was ever wrong** — the bug is in what the in-memory state carries forward, not in any saved
+bundle. Re-opening a session in a fresh app run reproduces the correct result.
 
 ## 4. If/when the persistence layer is built, these guards are mandatory
 
