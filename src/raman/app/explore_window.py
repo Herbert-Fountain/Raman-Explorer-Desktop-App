@@ -1356,13 +1356,6 @@ class ExploreWindow:
             self._art["fl_cid"][_nm] = _cid
         self._art["ids"] = ids; self._art["xs"] = xs; self._art["ys"] = ys
         self._art["spectra"] = None; self._art["wn"] = None
-        # Canonical staleness signature (cells mode): per-cell id + geometry (area_px/x/y) + FL values
-        # + um_per_px. A cell swap / re-exclude / readout recompute / recalibration all move it and
-        # re-trigger a rebuild; _maybe_autobuild derives the SAME signature via the one helper (setter
-        # ==comparer). Strictly more complete than the old cells_content_token (which omitted geometry
-        # + um_per_px), and mode-tagged so it can't collide with a band signature.
-        from raman.analysis.build_recipe import recipe_from_explore_state as _recipe_from_state
-        self._art["built_from"] = _recipe_from_state(st, self._cfg).signature()
         self._art["point_spectra"] = None; self._art["gate_group"] = None   # no per-point here
         # A cells-only art (BF+FL, no Raman) has NO measured acquisition rounds — clear round_id so a
         # prior band-built well's rounds don't linger in self._art, and point _art_raw at this art so
@@ -1386,6 +1379,16 @@ class ExploreWindow:
             self._lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
             self._lbl_status.setStyleSheet("color: #b00;")
             return
+        # Canonical staleness signature (cells mode): per-cell id + geometry (area_px/x/y) + FL values
+        # + um_per_px. A cell swap / re-exclude / readout recompute / recalibration all move it and
+        # re-trigger a rebuild; _maybe_autobuild derives the SAME signature via the one helper (setter
+        # ==comparer). Strictly more complete than the old cells_content_token (which omitted geometry
+        # + um_per_px), and mode-tagged so it can't collide with a band signature.
+        # Stamped ONLY after the validate above passes — the same reason as in the band path: a
+        # DataModelError returns early, so a fingerprint written before it would mark a half-applied,
+        # rejected art as current and _maybe_autobuild would never rebuild it.
+        from raman.analysis.build_recipe import recipe_from_explore_state as _recipe_from_state
+        self._art["built_from"] = _recipe_from_state(st, self._cfg).signature()
         self._sync_fl_combo(list(self._art["fl"].keys()))
         self._axis_state["x"] = "cell_area"
         self._axis_state["y"] = "fluor"
@@ -1589,7 +1592,6 @@ class ExploreWindow:
             self._art["spectra_raw"] = out.get("spectra_raw")     # first-class RAW per-cell means (A19)
             self._art["point_spectra_raw"] = out.get("point_spectra_raw")  # first-class RAW per-point
             self._art["wn_raw"] = out.get("wn_raw")               # native/uncropped axis for the raw spectra
-            self._art["built_from"] = _sig
             # Stash the mean-blank vector (or None) so the co-primary RAW path in
             # Group Stats / Ask subtracts the same background when the toggle is on.
             st["background_spectrum"] = payload.get("background")
@@ -1622,6 +1624,15 @@ class ExploreWindow:
                     self._build_busy["pending"] = False
                     self._build_from_band_results()
                 return
+            # Stamp the staleness fingerprint ONLY now — the art is fully built AND validated, so the
+            # value the autobuild comparer meets always describes an art that was actually applied.
+            # `_sig` is still the signature of the SAME main-thread recipe frozen before the build (the
+            # setter==comparer symmetry is untouched); only the moment it is STORED moved. Stamping it
+            # before the validate above meant a DataModelError — which returns early, leaving _groups /
+            # _gated / _gate un-wiped, the scatter un-redrawn and no _notify_art_rebuilt — still left
+            # `built_from` EQUAL to what _maybe_autobuild computes, so the gate declared the
+            # half-applied art current and never rebuilt it again (sticky failed art).
+            self._art["built_from"] = _sig
             self._sync_fl_combo(list(self._art["fl"].keys()))
             self._sel["cid"] = None
             self._groups.clear(); self._gated.clear(); self._clear_gate()

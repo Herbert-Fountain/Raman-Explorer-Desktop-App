@@ -28,11 +28,17 @@ def _app():
 class _Bridge:
     def __init__(self, state):
         self._state = state
+        self.dirty_marks = 0
     @property
     def state(self):
         return self._state
     def export_targets(self):
         return "ok"
+    def mark_dirty(self):
+        # The real bridge flags unsaved changes on nested writes (e.g. the FL gate config the
+        # cells build writes through _position_threshold). Recorded on the stub, never on
+        # `_state`, so it cannot perturb the build signature derived from that same dict.
+        self.dirty_marks += 1
 
 
 def _mk(state=None):
@@ -754,3 +760,111 @@ def test_ex_show_busy_is_suppressed_during_a_session_load(_app):
     with _um.patch("raman.app.dialogs.Busy") as _B:
         explore_window.ExploreWindow._ex_show_busy(obj2, "Processing…")
         assert _B.called, "with no load in progress the busy dialog IS shown"
+
+
+# --- `built_from` is stamped only by a VALIDATED build (sticky-failed-art regression) --------------
+#
+# Both build paths used to assign the staleness fingerprint BEFORE `validate_or_raise` ran, while the
+# DataModelError branch RETURNS EARLY. So a validation FAILURE left an art that was half-applied
+# (ids/spectra written, groups/gate never wiped, scatter never redrawn, no _notify_art_rebuilt) yet
+# carried a `built_from` EQUAL to what `recipe_from_explore_state(...).signature()` produces — which is
+# exactly the value `_maybe_autobuild` compares against. The gate therefore declared the art current and
+# NEVER rebuilt it again: the failed art became sticky for the rest of the session. Stamping after the
+# successful validation is the fix; these pin both halves of it (failure → the gate still fires; success
+# → the gate still short-circuits, i.e. no rebuild storm).
+
+def _cells_only_state(dup_id=False):
+    """BF+FL-only state (no band_results) → `_build_cells` is the active path. With `dup_id=True` the
+    two cells share id 1, which `RamanDataset.validate()` genuinely rejects ("ids are not unique") —
+    a REAL integrity failure at the cells validate site, not an injected one."""
+    import numpy as np
+    return {
+        "bf_img": np.zeros((4, 4), dtype=float),
+        "labels": np.array([[1, 1, 0, 0], [1, 1, 0, 0], [0, 0, 2, 2], [0, 0, 2, 2]], dtype=np.int32),
+        "um_per_px": 1.0,
+        "mosaic_cells": [
+            {"id": 1, "x": 1.0, "y": 1.0, "area_px": 10.0, "fl": {"c0": 5.0}},
+            {"id": (1 if dup_id else 2), "x": 3.0, "y": 3.0, "area_px": 20.0, "fl": {"c0": 9.0}},
+        ],
+    }
+
+
+def test_failed_cells_validation_leaves_no_built_from_that_satisfies_the_autobuild_gate(_app, monkeypatch):
+    st = _cells_only_state(dup_id=True)
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_cells()
+    # The build reached the validate site (ids were written) and then refused — not an earlier bail-out.
+    assert ew._art.get("ids") is not None
+    assert "integrity" in ew._lbl_status.text().lower()
+    from raman.analysis.build_recipe import recipe_from_explore_state
+    _expect = recipe_from_explore_state(st, ew._cfg).signature()
+    assert ew._art.get("built_from") != _expect, (
+        "a validation-FAILED cells build stamped the current signature — _maybe_autobuild will now "
+        "treat the half-applied art as current and never rebuild it")
+    # ...and the gate proves it: entering Explore again must ATTEMPT the build, not short-circuit.
+    calls = []
+    monkeypatch.setattr(ew, "_build_cells", lambda: calls.append("cells"))
+    ew._maybe_autobuild()
+    assert calls == ["cells"], "after a failed cells build the autobuild gate must still fire"
+
+
+def test_successful_cells_build_stamps_built_from_and_then_short_circuits(_app, monkeypatch):
+    # The regression guard for the fix itself: moving the stamp must not lose it (that would rebuild
+    # on every Explore re-entry — a rebuild storm that also wipes the in-progress FL gate/groups).
+    st = _cells_only_state()
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_cells()
+    from raman.analysis.build_recipe import recipe_from_explore_state
+    assert ew._art.get("built_from") == recipe_from_explore_state(st, ew._cfg).signature()
+    calls = []
+    monkeypatch.setattr(ew, "_build_cells", lambda: calls.append("cells"))
+    ew._maybe_autobuild()
+    assert calls == [], "a validated cells art is current — re-entry must NOT rebuild"
+
+
+def test_failed_band_validation_leaves_no_built_from_that_satisfies_the_autobuild_gate(_app, monkeypatch):
+    # Fault-inject at the FL-JOIN validate site only (context-matched), so the worker-side
+    # `analysis_ingest` validate still passes and the build genuinely reaches `_apply`'s choke-point —
+    # a class-wide raise would abort in `_compute` and exercise the `payload is Exception` branch instead.
+    from raman.session import raman_dataset as rds
+    _real_validate = rds.RamanDataset.validate_or_raise
+
+    def _fail_at_the_fl_join(self, context=""):
+        if context == "explore_window: Raman + FL join":
+            raise rds.DataModelError("injected FL-join integrity failure")
+        return _real_validate(self, context)
+
+    st = _two_round_state()
+    ew, _, _ = _mk(st)
+    ew.open()
+    monkeypatch.setattr(rds.RamanDataset, "validate_or_raise", _fail_at_the_fl_join)
+    ew._build_from_band_results(sync=True)
+    # The build reached the FL-join site (spectra were written) and then refused.
+    assert ew._art.get("spectra") is not None
+    assert "integrity" in ew._lbl_status.text().lower()
+    from raman.analysis.build_recipe import recipe_from_explore_state
+    _expect = recipe_from_explore_state(st, ew._cfg).signature()
+    assert ew._art.get("built_from") != _expect, (
+        "a validation-FAILED band build stamped the current signature — the half-applied art is now "
+        "sticky: _maybe_autobuild short-circuits forever")
+    calls = []
+    monkeypatch.setattr(ew, "_build_from_band_results", lambda sync=False: calls.append(sync))
+    ew._maybe_autobuild()
+    assert calls == [False], "after a failed band build the autobuild gate must still fire"
+
+
+def test_successful_band_build_stamps_built_from_and_then_short_circuits(_app, monkeypatch):
+    # Setter==comparer symmetry: the stamped value must still be the signature of the SAME frozen
+    # snapshot the comparer derives, or Explore re-entry rebuilds forever.
+    st = _two_round_state()
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    from raman.analysis.build_recipe import recipe_from_explore_state
+    assert ew._art.get("built_from") == recipe_from_explore_state(st, ew._cfg).signature()
+    calls = []
+    monkeypatch.setattr(ew, "_build_from_band_results", lambda sync=False: calls.append(sync))
+    ew._maybe_autobuild()
+    assert calls == [], "a validated band art is current — re-entry must NOT rebuild"
