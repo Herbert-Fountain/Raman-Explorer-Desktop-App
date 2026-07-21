@@ -208,16 +208,23 @@ def _band_content_hash_cached(st) -> str:
 
 
 def _labels_fingerprint_cached(st) -> str:
-    """Hash the mask once per labels-object change (memoized on object identity). A mask edit /
-    re-segmentation always REPLACES st['labels'] with a fresh array → new id → re-hash. The tiny
-    id-recycling risk is backstopped: every edit path also triggers an explicit rebuild with the
-    fresh mask, and a cold cache (reload) always recomputes the content-derived value."""
+    """Hash the mask once per labels-object change, memoized by IDENTITY. The cache holds a STRONG
+    reference to the hashed array and validates with ``is`` — deliberately NOT ``id(labels)``. A pure
+    outline reshape (cell draw/redraw/delete → ``_resync_after_cell_edit``) replaces ``st['labels']``
+    with a fresh mask but triggers NO explicit rebuild; the rebuild is deferred to the Explore-entry
+    comparer, so this memo MUST detect the change. With an int-``id`` key, CPython's obmalloc can hand
+    a later mask the freed wrapper address of the memoized array (``id`` reuse), a false cache hit that
+    returns the OLD fingerprint and skips the rebuild → stale cell geometry (and a poison persistent
+    key). Holding a strong ref pins the address so no new array can alias it, and ``is`` is then
+    authoritative. At most one mask is retained (the last hashed), replaced on change — bounded, no
+    leak; a cold cache (reload) recomputes the content-derived value. Since ``labels_fingerprint`` is
+    the ONLY geometry-sensitive term in the band signature, its correctness is load-bearing."""
     labels = st.get("labels")
     cache = st.get("_recipe_labels_fp")
-    if cache is not None and cache[0] == id(labels):
+    if cache is not None and cache[0] is labels:
         return cache[1]
     fp = _labels_fingerprint(labels)
-    st["_recipe_labels_fp"] = (id(labels), fp)
+    st["_recipe_labels_fp"] = (labels, fp)
     return fp
 
 

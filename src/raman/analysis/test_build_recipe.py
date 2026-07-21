@@ -193,3 +193,27 @@ def test_cells_signature_ignores_display_only_state():
     base = recipe_from_explore_state(st, _CFG).signature()
     st["fl_channel_names"] = {"0": "Live/Dead renamed"}
     assert recipe_from_explore_state(st, _CFG).signature() == base
+
+
+def test_labels_memo_keys_on_identity_not_int_id():
+    """The labels memo must hold a STRONG reference to the hashed array and validate with `is`, NOT
+    id(labels): CPython obmalloc can hand a freed ndarray-wrapper's address to a new array, so an
+    int-id key can alias a replaced mask and return a STALE fingerprint — skipping the rebuild after
+    a pure outline reshape (the stale-figure bug labels_fingerprint exists to prevent). Guards the
+    binding, not a value."""
+    st = _st()
+    recipe_from_explore_state(st, _CFG)
+    cached = st.get("_recipe_labels_fp")
+    assert cached is not None
+    assert cached[0] is st["labels"]        # strong ref to the actual array (RED if it stores id(labels))
+
+
+def test_labels_reshape_moves_signature():
+    """A pure outline reshape (new labels array, same ids + band content) must move the band
+    signature — labels_fingerprint is the only geometry-sensitive band term, so if it went stale the
+    reload would show pre-edit cell geometry."""
+    st = _st()
+    sig1 = recipe_from_explore_state(st, _CFG).signature()
+    st["labels"] = np.array([[1, 1], [2, 0]])   # cell 1 reshaped to 2 px; a genuinely different mask
+    sig2 = recipe_from_explore_state(st, _CFG).signature()
+    assert sig2 != sig1

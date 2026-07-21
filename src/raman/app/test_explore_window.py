@@ -514,8 +514,15 @@ def test_maybe_autobuild_guards_the_cell_build_on_the_content_signature():
     sig_calls = [n for n in ast.walk(fn)
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                  and n.func.attr == "signature"]
-    assert sig_calls, ("the non-band autobuild path must guard on "
-                       "recipe_from_explore_state(...).signature(), not a raw path")
+    # BOTH branches must guard on the recipe signature: the band branch computes .signature() and
+    # returns early, and the cells (else) branch computes .signature() too. Requiring >=2 call sites
+    # keeps this test from being vacuously satisfied by the band branch alone — otherwise a cells-branch
+    # regression (e.g. back to a raw band_results_token) would slip through (setter==comparer broken →
+    # rebuild storm / gate-wipe on BF+FL-only wells).
+    assert len(sig_calls) >= 2, (
+        "both the band AND cells autobuild comparers must guard on "
+        f"recipe_from_explore_state(...).signature() — found {len(sig_calls)} .signature() call(s) in "
+        "_maybe_autobuild; the cells (else) branch is unguarded.")
 
 
 # --- the Targeting-Setup round selector feeds Explore + Results (one source of truth) ---

@@ -62,9 +62,24 @@ setter==comparer, memoized-on-token (`test_build_recipe.py`). An AST/symtable **
 regains a loose input arg or reads a module-global outside a pure-helper allowlist — **mutation-verified**
 that both assertions go RED on the corresponding regression and revert clean. The extracted band-content
 hash is **byte-identical** to the historical `session_io` value (pinned by `test_pointlist_content_hash`).
-Full fast suite + offscreen `gui_capture` boot-check green (see below). No caching, persistence, or reload
-hook was added; only `built_from`'s value/scheme changed (verbatim-string round-trip through
-`RamanDataset`/`session_zarr` is unaffected).
+Full fast suite (2092 passed) + offscreen `gui_capture` boot-check on the real 2044-cell session
+(`coverage` + `perplexity_live`, both OK — the latter builds the Explore art through the recipe path
+and drives t-SNE end-to-end). No caching, persistence, or reload hook was added; only `built_from`'s
+value/scheme changed (verbatim-string round-trip through `RamanDataset`/`session_zarr` is unaffected).
+
+**Post-implementation adversarial review (5-lens fan-out, findings adversarially refuted before
+surviving) caught three issues, all fixed + mutation-verified:** (1) *important, real correctness bug* —
+the labels-hash memo keyed on `id(labels)`, which CPython's `obmalloc` can alias to a freed array's
+address, so after an outline reshape (which replaces `st['labels']` but triggers **no** rebuild — the
+"explicit rebuild backstop" I'd claimed does not exist for the cell draw/redraw/delete path) the memo
+could return a **stale** fingerprint and the Explore-entry comparer would skip the rebuild, showing
+pre-edit cell geometry. Fixed to hold a strong reference and validate by identity (`is`), which pins the
+address so no alias is possible. (2) *important, guard hole* — the AST drift-guard only scanned the
+function's own symtable scope, but PEP 709 keeps generator-expression/lambda scopes separate (and this
+function's dominant idiom is genexprs), so a future forgotten-input read inside a genexpr would evade it;
+fixed to recurse into child scopes (genexpr + lambda mutations now both go RED). (3) *minor* — a migrated
+static test matched any `.signature()` call in `_maybe_autobuild`, satisfied by the band branch alone;
+tightened to require both comparers.
 
 ---
 
