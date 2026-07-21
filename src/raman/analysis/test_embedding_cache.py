@@ -138,6 +138,92 @@ def test_a_legacy_v1_entry_can_never_be_served(tmp_path):
     assert ec.load_embedding(p, "umap", "p", spec) is None
 
 
+def _npz_bytes(**entries):
+    """Serialize `entries` to raw npz bytes — stands in for the `results_embeddings.npz` member
+    carried inside a session zip."""
+    import io as _io
+    buf = _io.BytesIO()
+    np.savez(buf, **entries)
+    return buf.getvalue()
+
+
+def test_merge_keeps_the_newer_on_disk_entry_and_adds_the_bundled_ones(tmp_path):
+    """B4 regression. A session load used to write the BUNDLED cache over the live one byte-for-byte,
+    discarding every embedding computed since that session was last saved — the 5-30 s UMAP/t-SNE this
+    cache exists to skip. Merge must keep what is on disk and add what is only in the bundle.
+
+    Distinct values throughout, so a wrong binding cannot hide behind an equal one."""
+    p = tmp_path / "sub" / "emb.npz"          # parent doesn't exist yet -> merge must mkdir
+    spec = _spectra()
+    other = _spectra(seed=1)
+    k_live = ec.cache_key("umap", "p", other)          # computed AFTER the last save -> only on disk
+    k_both = ec.cache_key("tsne", "q", spec)           # present in both -> the on-disk one wins
+    k_bundle = ec.cache_key("umap", "p", spec)         # only in the bundle -> must be restored
+
+    p.parent.mkdir(parents=True)
+    np.savez(p, **{k_live: np.full((40, 2), 11.0, dtype=np.float32),
+                   k_both: np.full((40, 2), 22.0, dtype=np.float32)})
+    blob = _npz_bytes(**{k_both: np.full((40, 2), 33.0, dtype=np.float32),
+                         k_bundle: np.full((40, 2), 44.0, dtype=np.float32)})
+
+    ec.merge_cache_bytes(p, blob)
+
+    got = np.load(p, allow_pickle=False)
+    assert set(got.files) == {k_live, k_both, k_bundle}
+    assert got[k_live][0, 0] == 11.0        # the newer live entry SURVIVES the load
+    assert got[k_both][0, 0] == 22.0        # collision: on-disk (at least as new) wins, not 33.0
+    assert got[k_bundle][0, 0] == 44.0      # and the bundle's own entry is restored
+
+
+def test_merge_writes_the_bundle_when_no_cache_exists(tmp_path):
+    """First load of a session on this machine: nothing on disk -> the bundle is simply restored."""
+    p = tmp_path / "emb.npz"
+    spec = _spectra()
+    k = ec.cache_key("umap", "p", spec)
+    ec.merge_cache_bytes(p, _npz_bytes(**{k: np.full((40, 2), 55.0, dtype=np.float32)}))
+    assert ec.load_embedding(p, "umap", "p", spec)[0, 0] == 55.0
+
+
+def test_merge_drops_legacy_scheme_entries_from_the_bundle(tmp_path):
+    """An old session's zip can carry v1 keys; they can never be hit again, so they must not be
+    re-seeded onto disk (same rule `save_embedding` applies)."""
+    p = tmp_path / "emb.npz"
+    spec = _spectra()
+    k = ec.cache_key("umap", "p", spec)
+    ec.merge_cache_bytes(p, _npz_bytes(**{
+        "umap__p__922abd96af115dd5": np.zeros((40, 2), dtype=np.float32),   # v1 -> drop
+        k: np.full((40, 2), 66.0, dtype=np.float32)}))                      # v2 -> keep
+    assert set(np.load(p, allow_pickle=False).files) == {k}
+
+
+def test_merge_leaves_the_file_untouched_when_the_bundle_adds_nothing(tmp_path, monkeypatch):
+    """Reloading a session whose bundle is already fully on disk must not rewrite the file at all.
+
+    Asserted by intercepting the WRITE, not by comparing bytes: two `np.savez` calls of identical
+    content in the same second produce identical bytes, so a byte compare cannot tell "skipped" from
+    "rewritten"."""
+    p = tmp_path / "emb.npz"
+    spec = _spectra()
+    k = ec.cache_key("umap", "p", spec)
+    entries = {k: np.full((40, 2), 77.0, dtype=np.float32)}
+    np.savez(p, **entries)
+    before = p.read_bytes()
+    blob = _npz_bytes(**entries)          # built BEFORE savez is intercepted
+
+    writes = []
+    monkeypatch.setattr(ec.np, "savez", lambda *a, **kw: writes.append(a[0]))
+
+    assert ec.merge_cache_bytes(p, blob) == 0                    # nothing added
+    assert writes == [], "the merge rewrote a cache file it had nothing to add to"
+    assert p.read_bytes() == before
+
+
+def test_merge_none_path_is_noop(tmp_path):
+    spec = _spectra()
+    ec.merge_cache_bytes(None, _npz_bytes(**{ec.cache_key("umap", "p", spec):
+                                             np.zeros((40, 2), dtype=np.float32)}))
+
+
 def test_save_evicts_legacy_scheme_entries_but_keeps_current_ones(tmp_path):
     p = tmp_path / "emb.npz"
     spec = _spectra()

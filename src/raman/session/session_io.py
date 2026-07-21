@@ -760,13 +760,17 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _ele:
                 _log.warning("exclusions log restore skipped: %s", _ele)
 
-        # Results embedding cache → write straight to disk (no apply).
+        # Results embedding cache → MERGE into the on-disk cache (no apply). NOT a plain overwrite:
+        # the destination is the LIVE working cache for this session, and the bundled copy is only as
+        # new as the last save, so writing it verbatim discarded every UMAP/t-SNE computed since —
+        # the 5-30 s fits this cache exists to skip. The merge (existing entries win, superseded
+        # fingerprint schemes dropped) lives with the cache and holds its single-writer lock, so a
+        # background precompute cannot interleave with this write.
         if "results_embeddings.npz" in names:
             try:
-                _rcp = _results_embcache_path()
-                _rcp.parent.mkdir(parents=True, exist_ok=True)
-                with open(_rcp, "wb") as _rf:
-                    _rf.write(z.read("results_embeddings.npz"))
+                from raman.analysis import embedding_cache as _ec
+                _ec.merge_cache_bytes(_results_embcache_path(),
+                                      z.read("results_embeddings.npz"))
             except Exception as _re:
                 bundle["skipped"].append("results embedding cache")
                 _log.warning("results cache restore skipped: %s", _re)
