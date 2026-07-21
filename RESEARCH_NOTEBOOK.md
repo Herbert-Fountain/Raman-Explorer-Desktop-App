@@ -93,6 +93,193 @@ no scientific output. Fast suite green.
 
 ---
 
+## 2026-07-21 — Figure F03 rendered from real data, and the deck's visual system becomes code
+
+**Motivation.** The figure catalog committed on 2026-07-21 (`docs/figures/`, 130 briefs) is
+art direction, not artwork: nothing in it had been drawn. F03 — *"What one single-cell Raman
+spectrum actually is"* — is the natural first build, because it is the figure that settles, on one
+axis, the question that keeps arriving about the per-wavenumber statistics: *does the test
+subsample the spectrum?* It also has to replace the outside reader's mental image of a Raman
+spectrum ("an anonymous feature vector the model happens to eat") with a chemical inventory. Both
+of those are claims about **this** repo's numbers, so the figure is only worth anything if every
+number on it is re-derived from the repo rather than typed from memory.
+
+**What was implemented.** Two new modules under `tools/figures/`.
+
+`visual_system.py` encodes `docs/figures/VISUAL_SYSTEM.md` — the palette (with its reserved
+semantic hues), the four-step type scale, the canvas grid, and the export spec — as importable
+constants. The document calls itself binding across 113 figures; a prose document cannot bind
+anything, so this makes the reserved-colour rule (§2.6) greppable and gives every later figure one
+place to inherit from. It also owns `rect_from_top()`, which converts a brief's
+inches-from-the-top-left into matplotlib's fractions-from-the-bottom, so a renderer can transcribe
+its brief's coordinates verbatim instead of doing the flip inline — which is where transcription
+errors hide.
+
+`f03_spectrum_anatomy.py` renders F03 itself: three strata sharing one x-scale — the session mean
+± std spectrum, a four-lane rug of the 40 curated band assignments, and a number-line carrying the
+whole 1024-channel detector span with the single crop drawn as a filled segment and bracketed up
+to the plot above. It exports SVG + PDF + PNG in light and dark variants.
+
+**Methodological decisions — the ones that touch the data.**
+
+*The spectrum is real, and it is the app's own number.* The curve is the preprocessed (L2) arm of
+`Save_Session_21_Date_7_7_26.zip`, extracted headlessly by driving the application's actual ingest
+path — `build_recipe.recipe_from_explore_state` → `analysis_ingest.build_art_from_merged` →
+`round_filter.apply_round_view` → the Results float64 widen → `band_assignments_panel._spectrum()`,
+whose preprocessed arm is literally `X.mean(0)`, `X.std(0)` over the `(n_cells, n_wavenumbers)`
+matrix. Every input that could change the result was traced rather than assumed:
+`subtract_background=false` restored from the manifest through `DisplayState` exactly as
+`targeting_session._restore_display_settings` does; `excluded_ids` rebuilt from
+`mosaic_cells.csv` with `session_io._row_to_cell`'s truthy set; `committed=False` because the zip
+carries no `acquisition_sessions.json`; `round_view=None` because that key is not persisted, making
+`apply_round_view` an asserted identity. The 395 MB brightfield and 1.19 GB fluorescence TIFFs were
+never extracted — neither enters the spectrum build.
+
+*n = 2035, and it is deliberately not the number in the saved file.* The mean is over **2035**
+cells: 2051 measured ids, minus 6 with no matching segmentation label, minus 1 user-excluded
+measured cell, minus 9 lost to the point-level cosmic-ray exclusion; a further 49 cells had their
+mean re-formed from surviving points. The Results snapshot stored *inside* this session says 2044,
+because the session predates the point-level spike policy (`wh-point-exclusion-v1`, commits
+`e72c952` / `0216e84`, earlier today). **The figure prints HEAD's number, not the file's.** That is
+the right choice — the slide describes the pipeline as it now stands — but it means anyone
+comparing the slide against an old cached art will see 2044 and should not conclude the figure is
+wrong.
+
+*Measured window.* The realised axis is **373.967–3096.804 cm⁻¹**, 668 of 1024 channels; the
+figure's "374–3097" is that, rounded. This is **not** the same axis as the area-scan map
+`huh7_singlecell_5_26_26` (373.231–3097.402, also 668 channels) — two different acquisitions with
+different detector axes that happen to keep the same count. The briefs previously invited that
+conflation and now say so explicitly.
+
+*Correction to the 2026-07-19 entry.* That entry describes the band asset as having "11
+multi-contributor overlap rows". Re-running the asset's own classifier
+(`band_assignments.biomolecule_classes`) gives **9** rows naming two *distinct* biomolecule classes
+(850, 940, 1080, 1127, 1240, 1265, 1340, 1450, 2935 cm⁻¹) and **10** rows using multi-contributor
+phrasing — the tenth, 785 cm⁻¹ *"nucleic acid (cytosine, thymine, uracil); also DNA/RNA backbone"*,
+names a second contributor inside one class. No counting rule yields 11. The figure prints 9.
+
+*Two deliberate deviations from the app's own display, both documented on the canvas' terms.*
+(i) Biomolecule class is drawn with the deck's neutral value ladder, not the app's Okabe-Ito hues
+(`band_assignments.py:41-48`), because those hues collide with the deck's reserved FL1 blue, FL2
+magenta and SIG purple; this is permitted only because class is carried redundantly by lane
+position and a spelled-out lane name. (ii) Confidence tier is re-encoded as block *height* (core
+fills the lane, extended half of it) rather than the app's fill opacity (0.30 / 0.15), because two
+alphas of the same pale grey are indistinguishable at projection distance.
+
+*Content cut under §7.* The brief asked for a preprocessing-order annotation
+(`crop → despike → baseline → denoise → normalize`). At 13 pt the bottom block wants nine lines and
+only four fit, and the system forbids shrinking type to make text fit (§4). The order line is the
+one item the takeaway does not depend on — crop-first changes which statistic the despiker
+computes, not how many channels survive — so it moved to the speaker notes. The takeaway sentence
+was likewise tightened from 168 to 138 characters so it fits two lines at the mandated 20 pt;
+every element of the claim survives.
+
+*A guard, not a comment.* `_verify_anchors()` re-checks all six printed band callouts and the
+"no curated assignment 1745–2850 cm⁻¹" gap claim against the asset at render time and **aborts**
+on mismatch. The asset is content-fingerprinted precisely so silent edits are catchable; this is
+the figure-side half of that guard, and without it editing `band_assignments.json` would quietly
+turn a slide into a false chemistry claim.
+
+*Typography, honestly reported.* Inter is not installed on this machine, so the system's declared
+fallback chain resolves to Arial. Arial has no U+207B SUPERSCRIPT MINUS and no subscript digits,
+which the units rule (§4) mandates — matplotlib only performs per-glyph fallback when `font.family`
+is handed the whole chain rather than the `"sans-serif"` indirection, so `cm⁻¹` and `CH₂` render
+via DejaVu Sans. Installing Inter would upgrade every figure with no code change.
+
+**Citation drift — a repo-wide fix.** The F03 brief sourced the measured window to
+`RESEARCH_NOTEBOOK.md:1433, 1455`. Those lines are now an unrelated tiled-segmentation entry. The
+pointers were *correct when written* (at `cde1fbc` the facts really were at :1764/:1786) and
+drifted ~693 lines in two weeks — because this notebook is **newest-first**, so every entry
+prepended pushes every earlier target down. Line-number citations into it are structurally doomed.
+Fixed the pointers in `01_Motivation.md` and `04_Methods.md` to cite dated entry headings instead,
+and recorded the rule in `docs/figures/00_START_HERE.md`. (Source-file line numbers are fine —
+source is edited in place.) Also corrected three plain errors: `preprocess.py:95` → `:129` for the
+default crop, `preprocess.py:86` → `:118-120` for the order string with execution at `:252-311`,
+and a "corroborated at :6179" that pointed at a manual-cell-draw entry — replaced with the shipped
+WITec fixture `data/targeting/fixtures/band_09_result.csv` (1024 rows, −330.539…3806.308 cm⁻¹),
+which is instrument evidence rather than prose.
+
+**Verification.** A deterministic script re-derived every claim the brief makes about the asset
+straight from `band_assignments.json` via the app's own loader (fingerprint-verified on load):
+40 rows; class counts 20/10/7/3; tiers 18 core / 22 extended; centres 480–3010 and block edges
+470–3020; the 9 multi-class rows; all six anchor bands' `[lo, hi]`, class, tier and `n_sources`;
+the 1745→2850 gap; `schema_version 1`; the full SHA-256; and `crop_range` at
+`configs/config.yaml:60`. Twenty of twenty-one passed — the single failure was a value *this
+session invented* for band 2935's range (`[2920, 2960]`); the asset says `[2920, 2945]` and the
+brief had never claimed otherwise.
+
+The extraction was then cross-checked against artifacts the real application itself wrote into the
+session: the cropped wavenumber axis is bit-identical (max abs diff 0.0, n=668) to the array stored
+in the manifest's `ask_results` block, and for the 1986 cells untouched by today's spike policy the
+rebuilt `band_a`, `band_b` and `area` are exactly equal (`np.array_equal` True) to `results.npz`.
+The 2044−2035 difference is exactly the 9 spike-lost ids.
+
+Two multi-agent adversarial workflows ran over the work: one re-verifying every code-path and
+document claim in the brief (18 agents, each VERIFIED claim then handed to a refuter), which is
+what surfaced the citation drift above; and one four-lens review of the rendered figure, its
+renderer, the design-system compliance and the data provenance. The fast suite is green.
+
+**What the adversarial review changed — four defects that were printed on the canvas.** The
+four-lens review (43 agents, each finding handed to a refuter) raised 39 findings; most were
+correctly dismissed as either licensed by the brief or over-strict readings of the design system.
+Four survived refutation and were real, and two of those were **self-refuting on the slide**:
+
+1. *The lane counts contradicted the lane contents.* The labels were computed from
+   `primary_class` — 20 / 10 / 7 / 3, summing neatly to 40 — while the rug draws one block per
+   class a band names, i.e. **49 blocks**. So "Lipid (10)" labelled a lane holding 14 marks, and
+   worse, it excluded 1450 and 2935 cm⁻¹ — the two bands the caption directly beneath names as
+   *protein AND lipid*. A figure whose thesis is "overlap is never collapsed" was collapsing it in
+   the only four numbers a viewer can check by counting. Now counted as drawn (22 / 14 / 9 / 4)
+   with the caption reconciling the arithmetic: "9 of 40 bands name two classes, so they appear in
+   two lanes (49 blocks, 40 bands)".
+2. *The gap annotation denied the existence of a band the same slide labels.* It read "no curated
+   assignment 1745–2850 cm⁻¹" — but 1745 (lipid ester C=O) and 2850 (lipid CH₂) are both curated
+   bands, and 2850 is one of the six callouts. Those were the two flanking band **centres**, not
+   the empty span. The annotation is now DERIVED by merging all 40 `[lo, hi]` ranges and taking
+   the largest hole: **1750–2840 cm⁻¹**.
+3. *The mark that demonstrates overlap was invisible.* The cross-lane tie was drawn in `RULE`
+   (#C7CDD6 on the panel = 1.49:1). It is a data mark, not neutral structure, and is now `INK-2`.
+4. *The panel backing pushed the spectrum below the contrast floor.* `RAMAN-532` #17A81A on
+   `PANEL` #F5F7FA is 2.94:1, under §8's 3:1 minimum for graphical strokes — the optional backing
+   was costing contrast on the figure's single most important mark. Dropped; on `PAPER` it is
+   3.16:1. Dropping it also cleared the §5 breach where the backing and arm chip sat inside the
+   TITLE band and the rotated y-axis title overlapped the title text.
+
+Also corrected: the arm chip now reads "Population mean of 2,035 single-cell spectra … shading =
+±1 SD across cells" rather than a bare "mean ± std", because averaging 2,035 rows suppresses noise
+by √N ≈ 45 and the title's phrase *one single-cell Raman spectrum* must not be read as a claim that
+one cell looks that clean; the second caveat now says "Rug-block width", since "shaded" read
+naturally as the green envelope, which is the opposite kind of quantity (empirical spread, not
+epistemic); and the lane names carry their noun ("Lipid (14 bands)") per the §4 units rule.
+
+**A layout guard, because the eye is not a check.** Shortening a caveat to buy back a line *looked*
+like it worked and did not — the block still ran 0.07 in into the takeaway strip. The renderer now
+measures the footnote block and the takeaway and **raises** if either overruns, so this class of
+defect cannot ship silently. It was mutation-tested: adding a fifth footnote line makes it fire.
+
+**Deviations knowingly retained**, so they are decisions rather than oversights: the footnote block
+still crosses the reserved bottom-right locator-inset rectangle (§5 says that space stays empty —
+but F03 is a Motivation figure with no inset, and the constraint set is genuinely over-determined
+at 13 pt); the four rug neutrals sit under the 25 L* separation rule, which §3 permits because lane
+position and a spelled-out lane name carry class redundantly; and the callouts stay at ANNOTATION
+size and the provenance hash/DOIs stay on the canvas because the brief specifies both explicitly.
+
+**One open scientific question for the talk, not a figure defect.** The ±1 SD band mixes
+cell-to-cell biology with per-cell measurement noise, and that noise is not uniform: of the kept
+cells, 731 rest on a single point spectrum, 65 on two, 744 on three, 292 on four and 212 on five
+(only 6 focal-Z bands were collected). The band is therefore wider than true biological spread, by
+a varying amount. Worth deciding before the talk whether to weight rows by point count, restrict to
+multi-point cells, or simply say so.
+
+**Known limitation worth recording.** `preprocess.py`'s crop is a *value-range boolean mask*
+(`mask = (wn >= lo) & (wn <= hi)`), not a contiguous slice, and `fit()` never checks that the
+wavenumber axis is monotonic. On real WITec data the axis is monotonic and the crop is genuinely
+contiguous, so the figure's "one contiguous crop" is true of this data — but it is a property of
+the input, not a guarantee of the code. A non-monotonic axis would silently yield a scattered
+column subset. Not acted on here; flagged for the preprocessing work.
+
+---
+
 ## 2026-07-21 — Group comparison: the permutation test is now STUDENTIZED (a methods change)
 
 **This entry describes a change to a published statistic. Any figure or number produced by the

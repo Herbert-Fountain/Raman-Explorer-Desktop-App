@@ -20,6 +20,8 @@ Each brief has the same nine headings. The two that matter most when handing wor
 - **Data / assets needed** — which repo file to open, script to run, or capture command to invoke. `none, fully schematic` means you can draw it without touching data.
 
 
+**Citing `RESEARCH_NOTEBOOK.md`: use the dated entry heading, never a line number.** The notebook is newest-first, so every entry prepended since a brief was written pushes its targets down — the original F03/F36 pointers had drifted by ~693 lines within two weeks. Source-file line numbers are fine (source is append-in-place); notebook line numbers are not.
+
 Anything the survey could not verify in the repo is written literally as `[PLACEHOLDER — presenter to supply]`. Those are real gaps, not filler — no scientific numbers were invented.
 
 
