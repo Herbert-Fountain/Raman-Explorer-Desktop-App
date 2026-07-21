@@ -10,6 +10,8 @@ The class names `_ExperimentPanel` / `_PlateWidget` are load-bearing: the a11y G
 the widget class ``__name__``, so this test pins them explicitly.
 """
 import pytest
+from qtpy.QtCore import Qt
+from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QWidget
 
 from raman.app import experiment_panel as ep
@@ -45,6 +47,21 @@ def _panel(exp=None, on_open=None):
         on_open_well=(on_open if on_open is not None else (lambda _w: None)),
         cluster_palette=PALETTE,
     )
+
+
+def _plate(on_select=None, on_open=None, status_of=None):
+    """A bare ``_PlateWidget`` shown offscreen at a fixed size so its geometry (well centres) is real —
+    used to exercise click hit-testing directly on the custom-painted widget."""
+    w = ep._PlateWidget(
+        well_ids=plate_well_ids(),
+        status_of=(status_of if status_of is not None else (lambda _wid: "empty")),
+        cluster_palette=PALETTE,
+        on_select=(on_select if on_select is not None else (lambda _w: None)),
+        on_open=on_open,
+    )
+    w.resize(520, 340)
+    w.show()
+    return w
 
 
 def test_root_builds(_app):
@@ -157,10 +174,52 @@ def test_status_legend_is_present(_app):
     assert by_label["Empty"] == tuple(panel._plate.color_for("C3"))
 
 
-def test_plate_background_is_transparent(_app):
-    # setBackground(None) leaves the GraphicsView background transparent so the plate blends into the tab.
-    panel = _panel()
-    assert panel._plate._background is None
+def test_select_sets_selected_and_fires_on_select(_app):
+    # The programmatic/click selection API: .select() marks .selected and notifies on_select.
+    fired = []
+    w = _plate(on_select=fired.append)
+    assert w.selected is None
+    w.select("B2")
+    assert w.selected == "B2"
+    assert fired == ["B2"]
+
+
+def test_well_center_hit_tests_back_to_the_same_well(_app):
+    # The custom widget's geometry helpers agree: the centre pixel of a well hit-tests to that well, and
+    # distinct wells have distinct centres.
+    w = _plate()
+    for wid in ("A1", "B2", "C3", "D6"):
+        assert w._well_at(w._well_center(wid)) == wid
+    assert w._well_center("A1") != w._well_center("D6")
+
+
+def test_click_on_a_well_center_selects_it(_app):
+    # A simulated left-click at a well's centre selects that well (hit-testing in mousePressEvent).
+    fired = []
+    w = _plate(on_select=fired.append)
+    center = w._well_center("C3")
+    QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, center)
+    assert w.selected == "C3"
+    assert fired[-1] == "C3"
+
+
+def test_double_click_on_a_well_opens_it(_app):
+    # A simulated double-click at a well's centre fires on_open with that well id.
+    opened = []
+    w = _plate(on_open=opened.append)
+    center = w._well_center("A1")
+    QTest.mouseDClick(w, Qt.LeftButton, Qt.NoModifier, center)
+    assert opened == ["A1"]
+
+
+def test_click_outside_any_well_does_not_select(_app):
+    # A click in the plate margin (no well circle there) leaves the selection unchanged.
+    from qtpy.QtCore import QPoint
+    fired = []
+    w = _plate(on_select=fired.append)
+    QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, QPoint(1, 1))
+    assert w.selected is None
+    assert fired == []
 
 
 def test_open_button_is_primary_when_enabled_and_helper_text_when_not(_app):
