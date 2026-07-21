@@ -69,7 +69,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     # p-values and the significance threshold are actually computed from. The FWER threshold
     # belongs on THIS axis only — drawing it over Δ would compare a t to native units.
     t_plot = pg.PlotWidget(); t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-    t_plot.setLabel("left", "t preprocessed (studentized)", **_label_css)
+    t_plot.setLabel("left", "t preprocessed", **_label_css)
     t_plot.setXLink(mean_plot)
     # Co-primary RAW difference spectrum, stacked below the preprocessed one and
     # X-linked. Raw and preprocessed are reported side by side (the Fixable Blue
@@ -80,7 +80,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     raw_diff_plot.setXLink(mean_plot)
     raw_t_plot = pg.PlotWidget()
     raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-    raw_t_plot.setLabel("left", "t raw (studentized)", **_label_css)
+    raw_t_plot.setLabel("left", "t raw", **_label_css)
     raw_t_plot.setXLink(mean_plot)
     lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
     lay.addWidget(t_plot, 1)

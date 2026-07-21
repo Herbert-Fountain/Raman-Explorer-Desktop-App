@@ -297,9 +297,9 @@ class _AskPanel:
 
             # Group-named diff-plot axes (clearer than the fixed "B − A").
             diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001)", **_label_css)
-            t_plot.setLabel("left", f"t = ({nameB} − {nameA}) studentized", **_label_css)
+            t_plot.setLabel("left", "t preprocessed", **_label_css)
             raw_diff_plot.setLabel("left", f"Δ raw = {nameB} − {nameA}", **_label_css)
-            raw_t_plot.setLabel("left", f"t raw = ({nameB} − {nameA}) studentized", **_label_css)
+            raw_t_plot.setLabel("left", "t raw", **_label_css)
 
             sig = _gs_sig_mask(res, corr)
             msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
@@ -1361,12 +1361,12 @@ class _AskPanel:
         t_plot = pg.PlotWidget()
         self.t_plot = t_plot
         t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-        t_plot.setLabel("left", "t preprocessed (studentized)", **_label_css)
+        t_plot.setLabel("left", "t preprocessed", **_label_css)
         t_plot.setXLink(mean_plot)
         raw_t_plot = pg.PlotWidget()
         self.raw_t_plot = raw_t_plot
         raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-        raw_t_plot.setLabel("left", "t raw (studentized)", **_label_css)
+        raw_t_plot.setLabel("left", "t raw", **_label_css)
         raw_t_plot.setXLink(mean_plot)
         lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
         lay.addWidget(t_plot, 1)
