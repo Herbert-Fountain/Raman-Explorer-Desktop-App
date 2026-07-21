@@ -38,6 +38,61 @@ from raman.core.acquisition_session import fl_gate_applies as _fl_gate_applies
 _STORE_DTYPE = np.float32
 
 
+def _foreground_pixels(labels):
+    """Flat (raster-order) indices and label values of every NON-ZERO pixel of the mask.
+
+    The single full-frame pass the build makes. Everything the label mask is needed for — which
+    ids are present, each cell's pixel count, each cell's centroid — is a function of the
+    foreground alone, and the foreground of a real mosaic mask is a few million pixels out of
+    ~190 million. Doing the pass once here is what lets the geometry below avoid the frame.
+
+    2-D is enforced here rather than assumed: the geometry recovers (row, column) by dividing the
+    flat index by the frame width, so a mask of any other rank would yield plausible-looking but
+    WRONG centroids instead of failing. The scipy path it replaced happened to raise on unpacking;
+    this keeps that a hard error rather than a silent coordinate corruption.
+    """
+    if np.ndim(labels) != 2:
+        raise ValueError(f"labels must be a 2-D mask, got shape {np.shape(labels)}")
+    flat = np.ravel(labels)
+    idx = np.flatnonzero(flat)
+    return idx, flat[idx]
+
+
+def _label_geometry(fg_idx, fg_lab, width, ids):
+    """Per-``ids`` centroid (``ys`` = row, ``xs`` = column) and pixel area, from the foreground.
+
+    Replaces ``ndi.center_of_mass(np.ones(labels.shape), labels, ids)`` plus
+    ``np.bincount(labels.ravel())``, which allocated a full-resolution float64 weight array
+    (1.5 GB on Herb's 13294x14375 mosaic) and swept the whole frame four more times.
+
+    The results are BIT-IDENTICAL, not merely close, and that is provable rather than incidental:
+    with unit weights the centroid IS the mean row/column index over a label's pixels, so both
+    implementations divide the same index sum by the same pixel count. Those sums and counts are
+    integers bounded by (pixels in a cell) x (frame dimension) — order 1e7 here, against float64's
+    2**53 exact-integer range — so they are represented exactly no matter what order the two
+    implementations accumulate them in, and the single division that follows rounds identical
+    operands identically. Held to ``np.array_equal`` by
+    ``test_label_geometry_bit_identical_to_full_resolution_reference``.
+    """
+    counts = np.bincount(fg_lab)
+    rows = fg_idx // width
+    cols = fg_idx - rows * width
+    n = counts.size
+    row_sum = np.bincount(fg_lab, weights=rows, minlength=n)
+    col_sum = np.bincount(fg_lab, weights=cols, minlength=n)
+
+    xs = np.full(ids.size, np.nan)
+    ys = np.full(ids.size, np.nan)
+    area_px = np.zeros(ids.size, dtype=float)
+    for k, c in enumerate(int(v) for v in ids):
+        if c >= n or counts[c] == 0:               # id carries no pixel in this mask
+            continue
+        area_px[k] = float(counts[c])
+        ys[k] = row_sum[c] / counts[c]
+        xs[k] = col_sum[c] / counts[c]
+    return xs, ys, area_px
+
+
 def build_art_from_merged(recipe):
     """Build analysis ``art`` arrays from a :class:`~raman.analysis.build_recipe.BuildRecipe` — the
     complete, explicit input set. Reads ONLY the recipe: no module-global data, no ``_state``, no
@@ -67,7 +122,6 @@ def build_art_from_merged(recipe):
     spectra live on (``wn`` is the cropped preprocessed axis — the two differ whenever the preprocessor
     crops).
     """
-    from scipy import ndimage as _ndi
     from raman.imaging import background as _bg
 
     cell_ids = recipe.cell_ids
@@ -92,7 +146,10 @@ def build_art_from_merged(recipe):
     wavenumbers = np.asarray(wavenumbers, dtype=float)
     labels = np.asarray(labels)
 
-    present = set(int(v) for v in np.unique(labels) if int(v) != 0)
+    # One pass over the mask; presence AND the geometry below both read the foreground it yields
+    # (np.unique over the full frame cost 0.7 s on a real mosaic mask, for a set of ~2,000 ids).
+    fg_idx, fg_lab = _foreground_pixels(labels)
+    present = set(int(v) for v in np.unique(fg_lab))    # 0 is excluded by construction
     excluded = set(int(x) for x in (excluded_ids or ()))
     in_present = np.array([int(c) in present for c in cell_ids], dtype=bool)
     is_excluded = np.array([int(c) in excluded for c in cell_ids], dtype=bool)
@@ -149,19 +206,9 @@ def build_art_from_merged(recipe):
     proc = np.asarray(preprocessor.fit_transform(means_raw, wavenumbers), dtype=_STORE_DTYPE)
     wn = np.asarray(preprocessor.wavenumbers_, dtype=float)
 
-    # Centroids + area from the label mask, aligned to `ids`.
-    xs = np.full(ids.size, np.nan)
-    ys = np.full(ids.size, np.nan)
-    if ids.size:
-        coms = _ndi.center_of_mass(np.ones(labels.shape), labels, list(ids))
-        for k, c in enumerate(coms):
-            r, cc = c
-            if r == r and cc == cc:                # both finite
-                ys[k] = float(r)
-                xs[k] = float(cc)
-    counts = np.bincount(labels.ravel())
-    area_px = np.array([float(counts[c]) if c < counts.size else 0.0
-                        for c in ids], dtype=float)
+    # Centroids + area from the label mask, aligned to `ids` — bit-identical to the
+    # full-resolution scipy path this replaced (see _label_geometry).
+    xs, ys, area_px = _label_geometry(fg_idx, fg_lab, labels.shape[1], ids)
     if um_per_px:
         area = area_px * float(um_per_px) ** 2
         area_label = "Cell Area (µm²)"

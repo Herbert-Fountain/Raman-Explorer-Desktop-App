@@ -12,7 +12,10 @@ import raman.analysis.analysis_ingest as ai
 
 # Module globals build_art_from_merged may legitimately reference (pure helpers/constants — NOT
 # per-well data). Everything else it needs is a function-LOCAL import or comes off ``recipe``.
-_ALLOWED_GLOBALS = {"np", "_STORE_DTYPE", "_fl_gate_applies"}
+# _foreground_pixels/_label_geometry (2026-07-20) are pure functions of their arguments — the label
+# mask reaches them from recipe.labels, so no input escapes the fingerprint.
+_ALLOWED_GLOBALS = {"np", "_STORE_DTYPE", "_fl_gate_applies",
+                    "_foreground_pixels", "_label_geometry"}
 _BUILTINS = set(dir(builtins))
 
 

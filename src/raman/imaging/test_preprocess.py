@@ -9,6 +9,8 @@ Baseline (pybaselines arPLS) is exercised in one test; the rest disable it for s
 import numpy as np
 import pytest
 
+from scipy.signal import savgol_filter
+
 from raman.imaging.preprocess import (RamanPreprocessor, whitaker_hayes_despike,
                         _modified_zscore, preprocessor_from_config)
 
@@ -168,3 +170,91 @@ def test_fitted_preprocessor_pickles_and_reproduces():
     Y = pre.fit_transform(X, wn)
     pre2 = pickle.loads(pickle.dumps(pre))   # the model-persistence contract
     assert np.array_equal(pre2.transform(X), Y)
+
+
+# --------------------------------------------------------------------------- #
+# arPLS convergence reporting. pybaselines returns a `tol_history` alongside every
+# baseline; it used to be discarded, so a spectrum that exhausted max_iter without
+# meeting tol was baselined on a NON-CONVERGED fit and nothing said so.
+# --------------------------------------------------------------------------- #
+class _FakeBaseline:
+    """Stand-in pybaselines fitter with a scripted convergence history, so the counter can be
+    tested deterministically instead of hunting for real spectra that fail to converge."""
+
+    def __init__(self, tol_histories):
+        self._hist = list(tol_histories)
+        self._i = 0
+
+    def __call__(self, x_data=None, **kw):        # used in place of the Baseline class
+        return self
+
+    def arpls(self, y, lam=None, tol=1e-3):
+        h = self._hist[self._i % len(self._hist)]
+        self._i += 1
+        return np.zeros_like(y), {"tol_history": np.asarray(h)}
+
+
+def _patched_baseline(monkeypatch, fake):
+    import pybaselines
+    monkeypatch.setattr(pybaselines, "Baseline", fake)
+
+
+def test_baseline_nonconvergence_is_counted(monkeypatch):
+    # tol default is 1e-3: histories ending above it did NOT converge.
+    fake = _FakeBaseline([[0.5, 1e-4],      # converged
+                          [0.5, 2e-2],      # ended above tol -> non-converged
+                          [0.5, 9e-4],      # converged
+                          [0.5, 5e-3]])     # non-converged
+    _patched_baseline(monkeypatch, fake)
+    pre = RamanPreprocessor(despike_enabled=False, denoise_enabled=False,
+                            normalize_enabled=False, crop_enabled=False)
+    pre.fit_transform(np.ones((4, 30)), _wn(30))
+    assert pre.last_baseline_nonconverged_ == 2
+
+
+def test_baseline_nonconvergence_zero_when_all_converge(monkeypatch):
+    _patched_baseline(monkeypatch, _FakeBaseline([[0.5, 1e-6]]))
+    pre = RamanPreprocessor(despike_enabled=False, denoise_enabled=False,
+                            normalize_enabled=False, crop_enabled=False)
+    pre.fit_transform(np.ones((3, 30)), _wn(30))
+    assert pre.last_baseline_nonconverged_ == 0
+
+
+def test_baseline_disabled_reports_zero_nonconverged():
+    pre = RamanPreprocessor(baseline_enabled=False, despike_enabled=False,
+                            denoise_enabled=False, normalize_enabled=False)
+    pre.fit_transform(np.ones((3, 30)), _wn(30))
+    assert pre.last_baseline_nonconverged_ == 0
+
+
+def test_convergence_reporting_does_not_change_the_spectra():
+    # The counter only READS a value pybaselines already computed and threw away. Real arPLS,
+    # real data: the transform output must be bit-identical to a run that ignores tol_history.
+    rng = np.random.default_rng(4)
+    wn = np.linspace(300.0, 3200.0, 240)
+    X = (800.0 * np.exp(-((wn - 1500.0) / 700.0) ** 2)
+         + 200.0 * np.exp(-((wn - 1450.0) / 15.0) ** 2)
+         + rng.normal(0, 5, (6, wn.size)))
+    pre = RamanPreprocessor(baseline_method="arpls", baseline_lam=1e6)
+    Y = pre.fit_transform(X, wn)
+
+    from pybaselines import Baseline
+    ref = RamanPreprocessor(baseline_method="arpls", baseline_lam=1e6).fit(X, wn)
+    Xc = X[:, ref.kept_indices_]
+    Xc, _ = whitaker_hayes_despike(Xc, threshold=7.0, window=4)
+    fitter = Baseline(x_data=ref.wavenumbers_)
+    Xb = np.empty_like(Xc)
+    n_slow = 0
+    for i in range(Xc.shape[0]):
+        bl, params = fitter.arpls(Xc[i], lam=1e6)
+        Xb[i] = Xc[i] - bl
+        n_slow += int(params["tol_history"][-1] > 1e-3)
+    Xs = savgol_filter(Xb, window_length=9, polyorder=3, axis=1)
+    norms = np.linalg.norm(Xs, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    assert np.array_equal(Y, np.ascontiguousarray(Xs / norms, dtype=np.float64))
+    # ...and the count it now reports agrees with what pybaselines actually reported. This data
+    # is not contrived: one of these six spectra genuinely exhausts max_iter, which is exactly
+    # the silent failure the counter exists to surface.
+    assert n_slow > 0
+    assert pre.last_baseline_nonconverged_ == n_slow
