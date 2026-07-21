@@ -180,6 +180,134 @@ def test_tall_window_expands_the_plots_beyond_the_minimum(_app):
         w.hide()
 
 
+# --- the stacked figure is not an exploration surface (2026-07-21 UI review) ---------------------
+# MEASURED before the fix: three wheel notches over the top panel left the scrollbar at 0 and instead
+# rescaled the shared x-axis from [0,1] to [-0.71,1.79] on ALL FIVE panels. On real data that crops
+# 370-3100 cm-1 to a plausible-looking sub-range with nothing on screen saying so.
+
+def _wheel(widget, notches=1):
+    """Drive `notches` real wheel notches (downward) at the centre of `widget`."""
+    from qtpy.QtCore import QPoint, QPointF
+    from qtpy.QtGui import QWheelEvent
+    for _ in range(abs(notches)):
+        c = widget.rect().center()
+        dy = -120 if notches > 0 else 120
+        ev = QWheelEvent(QPointF(c), QPointF(widget.mapToGlobal(c)), QPoint(0, dy), QPoint(0, dy),
+                         Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                         Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(widget.viewport(), ev)
+        QApplication.processEvents()
+
+
+def _x_spans(plots):
+    return [abs(p.getViewBox().viewRange()[0][1] - p.getViewBox().viewRange()[0][0]) for p in plots]
+
+
+def test_the_wheel_over_a_plot_scrolls_the_stack_and_never_rescales_the_axes(_app):
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 420); w.show()
+    for _ in range(4):
+        QApplication.processEvents()
+    try:
+        plots = area.widget().findChildren(pg.PlotWidget)
+        before = _x_spans(plots)
+        assert area.verticalScrollBar().maximum() > 0, "the stack must overflow for this to mean much"
+        _wheel(plots[0], notches=1)
+        assert area.verticalScrollBar().value() > 0, \
+            "a wheel notch over a plot must SCROLL the stack, not be swallowed by the plot"
+        after = _x_spans(plots)
+        for i, (b, a) in enumerate(zip(before, after)):
+            assert abs(a / b - 1.0) < 0.01, \
+                (f"plot {i}: the wheel rescaled the shared wavenumber axis ({b:.3f} -> {a:.3f}); "
+                 "an operator would be reading a silently cropped spectrum")
+    finally:
+        w.hide()
+
+
+def test_dragging_a_plot_cannot_pan_the_shared_wavenumber_axis(_app):
+    """The same hazard by the other gesture: a left-drag pans the ViewBox, and setXLink pushes the
+    translated range onto all five panels just as the wheel-zoom did."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    for p in area.widget().findChildren(pg.PlotWidget):
+        assert p.getViewBox().state["mouseEnabled"] == [False, False], \
+            "mouse pan/zoom must be off on a stacked figure panel"
+
+
+def test_scrolling_lands_on_whole_panels_so_no_half_panel_is_ever_shown(_app):
+    """A vertically clipped panel renders a PLAUSIBLE shorter left-axis label — "Δ" is the remnant of
+    "Δ preprocessed = B − A" — and preprocessed-vs-raw is the distinction this stack exists to
+    carry. Landing every increment on a panel boundary keeps the top panel whole."""
+    from raman.analysis.group_stats_panel import (plot_stack_min_height, snap_to_panel,
+                                                  _PLOT_STACK_SPACING_PX)
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 420); w.show()
+    for _ in range(4):
+        QApplication.processEvents()
+    try:
+        plots = area.widget().findChildren(pg.PlotWidget)
+        pitch = plot_stack_min_height(plots) + _PLOT_STACK_SPACING_PX
+        sb = area.verticalScrollBar()
+        for expected in (pitch, 2 * pitch, 3 * pitch):
+            _wheel(plots[0], notches=1)
+            assert sb.value() == expected, "each notch advances the stack by exactly one panel"
+        # Scrolling past the end lands on the true maximum, so the last panel's final pixels are
+        # reachable even though `maximum` is not a multiple of the pitch.
+        _wheel(plots[0], notches=6)
+        assert sb.value() == sb.maximum()
+        assert sb.maximum() % pitch != 0, "this session's geometry exercises the clamped end"
+        # ...and coming back up re-aligns to a boundary rather than inheriting the clamp offset.
+        _wheel(plots[0], notches=-1)
+        assert sb.value() % pitch == 0
+    finally:
+        w.hide()
+    # The pure helper, away from any widget.
+    assert snap_to_panel(0, 100, 450) == 0
+    assert snap_to_panel(140, 100, 450) == 100
+    assert snap_to_panel(160, 100, 450) == 200
+    assert snap_to_panel(450, 100, 450) == 450
+    assert snap_to_panel(9999, 100, 450) == 450
+    assert snap_to_panel(-50, 100, 450) == 0
+
+
+# --- one shared x-axis caption + a self-describing t axis (2026-07-21 UI review) ------------------
+
+def _left_labels(area):
+    return [p.getAxis("left").labelText for p in area.widget().findChildren(pg.PlotWidget)]
+
+
+def _bottom_labels(area):
+    return [p.getAxis("bottom").labelText for p in area.widget().findChildren(pg.PlotWidget)]
+
+
+def test_the_shared_wavenumber_caption_is_printed_once_at_the_bottom_of_the_stack(_app):
+    """Five X-linked panels share ONE wavenumber axis, so five captions are five labels for one axis
+    — 20.8 px of measured chrome per panel, in the stack that needed a scroll area for want of
+    height. The tick NUMBERS stay on every panel; only the caption is deduplicated."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    bottoms = _bottom_labels(area)
+    assert bottoms[-1] == "Raman Shift (cm⁻¹)", "the bottom panel keeps the caption"
+    assert all(b == "" for b in bottoms[:-1]), \
+        f"only the bottom panel captions the shared x-axis; got {bottoms}"
+    for p in area.widget().findChildren(pg.PlotWidget)[:-1]:
+        assert p.getAxis("bottom").style["showValues"], "tick NUMBERS stay on every panel"
+
+
+def test_the_t_axes_say_what_a_t_is(_app):
+    """"t preprocessed" names the panel without saying what the quantity is, directly under a Δ panel
+    whose label carries both its units and its sign convention — so the two read as comparable when
+    one is in counts and the other is unitless. The label spells the statistic out instead."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    lefts = _left_labels(area)
+    assert "t preprocessed = Δ / SE" in lefts
+    assert "t raw = Δ / SE" in lefts
+    assert "Δ preprocessed = B − A" in lefts and "Δ raw = B − A" in lefts
+
+
 def test_group_stats_run_numbers_are_scheduling_invariant(_app):
     # Synchronous mode (conftest default): the compute runs inline, so the callback has completed by
     # the time .click() returns. Proves the run_task wrapper changed no number.

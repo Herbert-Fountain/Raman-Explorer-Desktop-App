@@ -31,8 +31,9 @@ in standard deviation. Measured true error rate at a nominal 5%: **10.8%** on th
 The fix is not to throw away cells and it is not to transform the data. It is to change *what gets
 shuffled* — from a raw difference of means to that difference **divided by its own standard error**
 (a Welch, or Behrens–Fisher, statistic). This is called *studentizing*. It costs no data, it is
-provably the right fix rather than a patch, and after it the measured error rate is **4.4%** against a
-procedural floor of 5.1%.
+provably the right fix rather than a patch, and after it the measured error rate is **4.4%** — against
+5.1% measured on the same machinery where the test is exact by construction, i.e. indistinguishable
+from a correctly calibrated 5% (see §6).
 
 The rest of this document explains why, in the order the argument actually runs.
 
@@ -184,6 +185,25 @@ statistic are on the same scale *by construction*.
    just asymptotically. This is the specific advantage of the permutation route over a bootstrap or a
    parametric Welch test, and it is the headline claim of Chung & Romano's title ("exact **and**
    asymptotically robust").
+
+   Two qualifications, because that sentence is easy to over-read as covering the coloured dots on
+   screen, and it does not:
+
+   - **Which null.** Exactness holds under the *complete* (global) null — every wavenumber's two
+     distributions identical. What the panel reports is per-wavenumber significance *while real
+     effects are present at other wavenumbers*. That is **strong** FWER control, and for maxT it
+     rests on **subset pivotality** (Westfall & Young 1993, pp. 42–43), which is an assumption about
+     the problem, not a theorem. §7a's strong-FWER measurement is one simulation configuration
+     supporting it, not a proof of it.
+   - **Which quantity.** The exactly-level-$\alpha$ object is `p_raw`, whose $(k+1)/(N+1)$ form is
+     the textbook exact randomization p-value. The FWER decision the dots are drawn from is
+     `abs(t) > np.quantile(null_max, 1-alpha)` — a linearly interpolated empirical quantile, with
+     the observed maximum not included in the null, and a strict `>`. That is an **approximate**
+     randomization threshold: accurate to $O(1/\sqrt N)$ at $N=5000$ and measured against §6's
+     reference, but not exact in the finite-sample sense above.
+
+   Neither qualification weakens the case for studentizing — both apply identically to the old
+   statistic. They are here so the word "exact" is not quoted further than it reaches.
 2. **The reported effect size is unchanged.** `delta` is still $\bar x_B - \bar x_A$ in native units,
    with its Cohen's *d* and its optional bootstrap CI. The two roles are now cleanly separated:
    **`delta` answers "how big", `t_stat` answers "how sure".** The result field carrying the FWER
@@ -258,39 +278,51 @@ spectra (`test_studentized_guards_are_inert_on_real_shaped_data`).
 
 ---
 
-## 6. The control floor: why "0.05" is not the right thing to compare against
+## 6. The calibration reference: what a measured 0.05 should be compared against
 
-When you measure a test's true error rate by simulation, **a test that is exact by construction does
-not return 0.0500.** Three things stand between the design and the measurement:
+When you measure a test's true error rate by simulation, the measurement is not the design level.
+Three things sit between them — and only one of them can push a measurement *above* nominal:
 
 1. **Monte-Carlo error in the outer loop.** With $R$ replicates, the measured rejection rate has
    standard error $\approx\sqrt{0.05\times0.95/R}$. At $R=2000$ that is 0.0049 — so ±0.010 at two SEs,
-   before anything else.
-2. **Discreteness of the permutation p-value.** With $N$ relabellings a p-value can only take the
-   values $(k+1)/(N+1)$. The achievable levels come in steps of $1/(N+1)$, and the largest achievable
-   level not exceeding 0.05 is generally strictly below 0.05.
-3. **The max-statistic threshold is itself an order statistic** of $N$ sampled maxima, so its
-   $(1-\alpha)$ quantile is estimated, discrete, and slightly conservative in the same way.
+   in *either* direction. This is the only one of the three that can put a measurement above 0.05.
+2. **Discreteness of the permutation p-value**, and 3. **the max-statistic threshold being a sampled
+   order statistic**, both act in the **conservative** direction, and both are negligible at
+   $N=5000$: the largest achievable level not exceeding 0.05 is $250/5001 = 0.049990$, a 0.02%
+   shortfall. They are recorded for completeness. **They cannot account for a measurement above
+   nominal**, so they are not available as an explanation for one.
 
 None of these are bugs. They are properties of *running a permutation test at finite $N$ and finite
 $R$*, and they apply to any statistic you plug in.
 
-So the honest reference point is the **control floor**: the rejection rate the *identical machinery*
-produces when exchangeability holds **exactly** — same $N$ permutations, same $\alpha$, same
-max-statistic rule, same number of replicates, but on data where the two groups genuinely come from
-one distribution so that the test is exact by construction. Whatever comes back is pure
-procedure-plus-Monte-Carlo, and it is the best any statistic can do in this harness.
+So the honest reference point is not a bare 0.05 but a **measured calibration reference**: the
+rejection rate the *identical machinery* produces when exchangeability holds **exactly** — same $N$
+permutations, same $\alpha$, same max-statistic rule, same number of replicates, but on data where
+the two groups genuinely come from one distribution so that the test is exact by construction.
+Whatever comes back is pure procedure-plus-Monte-Carlo.
 
-**Measured floors: 0.051 (raw arm), 0.053 (preprocessed arm).**
+**Measured reference levels: 0.051 (raw arm), 0.053 (preprocessed arm). Monte-Carlo SE ≈ 0.005.**
+
+Read those first: at 0.2 and 0.6 SE from 0.050, both are **statistically indistinguishable from the
+nominal 0.05**, which is exactly what "exact by construction" should give. An independent
+re-measurement of the same code (200 vs 40 cells, 6 wavenumbers, 500 permutations, $R=800$, exact
+exchangeability) returned max-stat FWER **0.0450 ± 0.0077**, agreeing. There is no structural excess
+here.
 
 This changes how the results in §7 read, in both directions:
 
 - The studentized test's **0.044** is not evidence that the new test is *conservative* — it is within
-  Monte-Carlo error of its own 0.051 floor, i.e. **indistinguishable from exact**.
-- The old test's **0.108** is not "twice nominal" loosely — it is **2.1× its own achievable floor**,
-  measured on the same machinery. There is nowhere left to attribute it except the statistic.
+  one Monte-Carlo SE of nominal, i.e. neither liberal nor conservative.
+- The old test's **0.108** is **2.1× the same reference on the same machinery**, far outside anything
+  Monte-Carlo error at this $R$ can produce. There is nowhere left to attribute it except the
+  statistic.
 
-Quoting either number against a bare 0.05 would be a like-for-unlike comparison.
+> **This is a reference, not a floor.** An earlier draft of this document called 0.051/0.053 a
+> "control floor". That was wrong twice over: a *floor* implies a lower bound the procedure cannot
+> beat, which would license any future measurement in [0.05, 0.053] as "at the floor"; and the two
+> mechanisms offered to justify a floor (items 2 and 3 above) are both **conservative**, so they
+> could never have produced a number *above* 0.05 in the first place. A future measurement materially
+> above 0.05 on this harness is a **defect to investigate**, not a procedural cost to absorb.
 
 ---
 
@@ -300,7 +332,7 @@ Quoting either number against a bare 0.05 would be a like-for-unlike comparison.
 
 Family-wise error rate at nominal $\alpha=0.05$, measured under a true null on the two co-primary arms:
 
-| arm | old: difference of means | new: studentized $|t|$ | control floor |
+| arm | old: difference of means | new: studentized $|t|$ | calibration reference (§6) |
 |---|---|---|---|
 | raw | **0.108** | **0.044** | 0.051 |
 | preprocessed | **0.061** | **0.049** | 0.053 |
@@ -320,8 +352,11 @@ A CI-sized version of this simulation is pinned as a test
 (`test_studentized_fwer_is_near_nominal_where_the_mean_difference_is_liberal`, measuring 0.113 vs
 0.040), so the claim is re-checked on every run of the suite.
 
-**Strong FWER** — the operative regime, since real effects are present at ~92% of wavenumbers. Among
-434 true nulls with real effects injected elsewhere:
+**Strong FWER** — the regime that actually applies, because real effects are present at *many*
+wavenumbers at once rather than none. How many is not known: 616 of 668 came back significant under
+$|t|$ on the real data, but that is a Class B count (§8) and an estimate of *discoveries*, not of
+true non-nulls. The simulation below therefore does not try to match it — it injects effects at
+**234 of 668 wavenumbers (35%)** and measures the error rate among the remaining **434 true nulls**:
 
 | statistic | error rate among true nulls |
 |---|---|

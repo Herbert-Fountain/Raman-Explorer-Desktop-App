@@ -26,6 +26,13 @@ Every number quoted in the text is measured and is traceable to the RESEARCH_NOT
 or to ``group_stats.py`` itself (the formula, the degenerate-column exclusion). Nothing here is
 illustrative or invented — if a figure in this file cannot be pointed at a measurement, it does
 not belong in front of the operator.
+
+AND IT MUST SAY WHAT KIND OF MEASUREMENT IT IS. The 10.8% / 4.4% / 5.1% error rates come from an
+H0-TRUE SIMULATION at the real group sizes and SD ratio, not from the operator's own cells — a
+false-positive rate cannot be measured on real data, which has no ground truth about which
+wavenumbers differ. An earlier draft called them "measured on this dataset", which tells a bench
+scientist the opposite of the truth about a figure he would repeat in a methods section. Keep the
+provenance attached to the number (see test_stats_explainer.py).
 """
 from __future__ import annotations
 
@@ -80,9 +87,15 @@ def _sections():
                 "live/dead comparison is about 1900 cells against 136, and the smaller group is "
                 "roughly 1.2&times; more spread out. With the sizes unequal AND the spreads "
                 "unequal, the shuffled null of a raw mean difference comes out too narrow and the "
-                "test calls significance too often &mdash; measured on this dataset, it fired on "
-                "10.8% of runs at a setting of 5%. Dividing by the standard error makes the "
-                "statistic scale-free, which restores the calibration: measured 4.4%.",
+                "test calls significance too often. Simulated at this experiment's group sizes and "
+                "spread ratio, with no real difference present anywhere, it fired on 10.8% of runs "
+                "at a setting of 5%. Dividing by the standard error makes the statistic scale-free, "
+                "which restores the calibration: 4.4% in the same simulation, against 5.1% for a "
+                "test that is exact by construction.",
+                "That 10.8% is a SIMULATED false-positive rate, not a count of anything on your "
+                "cells. It cannot be measured on the real data at all: there is no ground truth "
+                "there about which wavenumbers really differ, so the labels have to be randomised "
+                "by construction for the question to have an answer.",
             ),
             bullets=(),
         ),
@@ -151,6 +164,13 @@ def _sections():
                 "it belongs on the t axis only &mdash; drawing a unitless threshold across the "
                 "&Delta; axis would be comparing two different things. Permutation-FDR and Raw p "
                 "draw no line, because their cutoffs are on p rather than on t.",
+                "Note the shape of that promise. It is exact when NOTHING in the spectrum really "
+                "differs. When real differences are present elsewhere &mdash; the normal case here "
+                "&mdash; the same guarantee for the remaining wavenumbers rests on a standard "
+                "assumption about how this correction behaves on a subset, not on a proof, and the "
+                "line itself is a quantile estimated from the shuffles rather than an exact one. "
+                "Both are ordinary and both are small here, but they are why the whole-spectrum "
+                "sentence above is the honest one to quote.",
             ),
             bullets=(),
         ),
@@ -203,8 +223,15 @@ def _citations():
             authors="Westfall &amp; Young",
             year=1993,
             source="Resampling-Based Multiple Testing (Wiley)",
-            note="the max-statistic (maxT) procedure, defined on studentized statistics so one "
-                 "high-variance channel cannot set the threshold for all the others",
+            # NOT "defined on studentized statistics". W&Y define maxT on ARBITRARY statistics
+            # (minP is their scale-invariant alternative), and maxT stays a valid weak-FWER
+            # procedure unstudentized. What p. 50 actually gives is the BALANCE requirement: when
+            # the per-hypothesis statistics are not identically distributed they do not contribute
+            # equally and the adjustment is unbalanced. Studentizing is the consequence being
+            # justified here, not the definition. See docs/methods/…-studentized-permutation.md §11.
+            note="the max-statistic (maxT) resampling correction; it is balanced only when the "
+                 "per-hypothesis statistics are on a common scale, which is why it is used here "
+                 "on |t| rather than on raw differences",
         ),
     )
 

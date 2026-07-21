@@ -39,7 +39,9 @@ agnostic** corrections computed from the SAME permutation null (so they stay val
 under L2 normalization, whose ∑x²=1 constraint breaks Benjamini–Hochberg's PRDS
 assumption):
   * max-statistic FWER — per permutation record max_w |t|; a wavenumber is significant
-    if |obs t| exceeds the (1−alpha) quantile of that max-null. Studentizing is what
+    if |obs t| exceeds the (1−alpha) quantile of that max-null (a SAMPLED quantile, so
+    this decision is approximate where ``p_raw`` is exact — see permutation_test).
+    Studentizing is what
     makes this legitimate across ~668 channels: maxT is BALANCED only when the
     per-hypothesis statistics are identically distributed (Westfall & Young 1993 p. 50 —
     subset pivotality for strong control is p. 42; the "unbalanced adjustments" phrasing
@@ -51,7 +53,8 @@ assumption):
 
 The permutation test is valid on ANY per-spectrum representation — raw or preprocessed
 — because per-spectrum preprocessing is blind to the group labels, so the labels stay
-exchangeable and the p-values are exact regardless of normalization. The app reports
+exchangeable and ``p_raw`` keeps its exact (k+1)/(N+1) calibration under the complete
+null regardless of normalization. The app reports
 RAW and PREPROCESSED results as **co-primary** (the Live/Dead stain, Thermo Fixable
 Blue, is UV-excited and does NOT confound the 532 nm Raman, so raw carries no
 stain-fluorescence artifact), and adds a sensitivity analysis across preprocessing
@@ -258,12 +261,25 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
     Thm 2.2 needs the variance estimator to be consistent UNDER the permutation distribution, i.e.
     a function of the permuted sample; a frozen one is a function of the original labelling.
 
-    CALIBRATION IS JUDGED AGAINST A CONTROL FLOOR, not against a bare 0.05. Finite ``n_perm``
-    (p-values live on the grid ``(k+1)/(n_perm+1)``), the max-null threshold being a sampled order
-    statistic, and Monte-Carlo error in the outer loop all mean an EXACT test does not measure
-    0.0500 here. Running this same machinery where exchangeability holds exactly gives 0.051 (raw)
-    and 0.053 (preprocessed); the studentized statistic measures 0.044 / 0.049 — indistinguishable
-    from exact — where the mean difference measured 0.108 / 0.061, i.e. 2.1x its own floor.
+    CALIBRATION IS READ AGAINST A MEASURED REFERENCE, not against a bare 0.05. Running this same
+    machinery where exchangeability holds EXACTLY — so the test is exact by construction — measures
+    0.051 (raw) and 0.053 (preprocessed), at an outer-loop Monte-Carlo SE of ~0.005: 0.2 and 0.6 SE
+    from nominal, i.e. indistinguishable from 0.05. The studentized statistic measures 0.044 / 0.049,
+    also within a Monte-Carlo SE of nominal; the mean difference measured 0.108 / 0.061, 2.1x the
+    same reference on the same machinery. This is a REFERENCE, not a floor: the other two finite-N
+    effects (p-values live on the grid ``(k+1)/(n_perm+1)``; the max-null threshold is a sampled
+    order statistic) are both CONSERVATIVE and negligible at n_perm=5000 — the largest achievable
+    level below 0.05 is 0.04999 — so neither can explain a measurement ABOVE nominal, and one would
+    be a defect to investigate rather than a procedural cost. Full argument:
+    ``docs/methods/unequal-group-sizes-and-studentized-permutation.md`` §6.
+
+    WHAT IS EXACT, AND WHAT IS NOT. ``p_raw``'s ``(k+1)/(N+1)`` form is the exact randomization
+    p-value under the COMPLETE null (both distributions identical everywhere). ``fwer_sig`` is not
+    exact in that sense twice over: the threshold is ``np.quantile(null_max, 1-alpha)``, a linearly
+    interpolated empirical quantile with the observed max excluded, compared with a strict ``>``;
+    and per-wavenumber control while real effects exist elsewhere is STRONG control, which for maxT
+    rests on subset pivotality (Westfall & Young 1993 pp. 42-43) — an assumption, not a theorem.
+    Both caveats apply identically to the unstudentized statistic, so neither weakens the change.
 
     Two guards, both needed, both applied identically to the observed and to every permuted
     statistic (so the null stays exchangeable):

@@ -95,13 +95,30 @@ def test_max_stat_is_justified_by_the_l2_correlation_not_asserted():
 
 
 def test_the_calibration_failure_is_quoted_with_its_measured_numbers():
-    """0.108 vs a nominal 0.05, and 0.044 after studentizing (RESEARCH_NOTEBOOK 2026-07-21). These
-    are measurements on this dataset; a future edit must not soften them into an adjective, and
-    must not quietly substitute different figures."""
+    """0.108 vs a nominal 0.05, and 0.044 after studentizing (RESEARCH_NOTEBOOK 2026-07-21). A future
+    edit must not soften them into an adjective, and must not quietly substitute different figures."""
     text = _all_text()
     assert "10.8%" in text
     assert "4.4%" in text
     assert "5%" in text, "the nominal rate the 10.8% is being compared against"
+
+
+def test_the_calibration_numbers_are_labelled_SIMULATED_not_measured_on_the_real_cells():
+    """A referee correction (2026-07-21). 10.8% is an H0-TRUE simulation at this experiment's group
+    sizes and SD ratio — the labels are random by construction. It cannot be measured on the real
+    live/dead data at all, because there is no ground truth there about which wavenumbers differ.
+    Telling a bench scientist it was "measured on this dataset" says the exact opposite, and the
+    figure is one he would repeat in a methods section."""
+    text = _all_text()
+    lowered = text.lower()
+    assert "measured on this dataset" not in lowered, \
+        "the false-positive rate is SIMULATED; it is not a measurement on the real cells"
+    assert "simulated at this experiment's group sizes" in lowered, \
+        "the simulation framing must be explicit, right where the 10.8% is quoted"
+    assert "no real difference present anywhere" in lowered, \
+        "the reader has to be told the simulation has NO true effects — that is what makes it an FPR"
+    # And the reference the 4.4% is read against (see docs §6) is quoted, not implied.
+    assert "5.1%" in text and "exact by construction" in text
 
 
 def test_it_says_which_questions_it_does_and_does_not_describe():
@@ -127,6 +144,42 @@ def test_the_three_citations_are_present_and_correctly_attributed():
     assert "Resampling-Based Multiple Testing" in cits["Westfall &amp; Young"].source
     for cit in sx.citations():
         assert cit.note.strip(), f"{cit.authors} is cited with no reason given"
+
+
+def test_the_maxT_citation_states_the_BALANCE_requirement_not_a_definition():
+    """A referee correction (2026-07-21), and the sharpest kind of documentation bug: the repo's own
+    methods write-up (docs/methods/…-studentized-permutation.md §11) had already checked the primary
+    source and recorded that this claim is false — while the in-app text, the copy a bench scientist
+    actually reads and would reproduce in a paper, still shipped it.
+
+    Westfall & Young define maxT on ARBITRARY test statistics; minP is their scale-invariant
+    alternative, and maxT does not stop being a valid weak-FWER procedure unstudentized. What p. 50
+    gives is the BALANCE requirement — statistics that are not identically distributed do not
+    contribute equally to the adjustment. Studentizing is the consequence being justified, not the
+    definition."""
+    wy = {c.authors: c for c in sx.citations()}["Westfall &amp; Young"]
+    assert "defined on studentized" not in wy.note, \
+        "maxT is defined on arbitrary statistics — this is the claim the docs already refuted"
+    assert "balanced only when" in wy.note, "state the balance requirement, which is what p. 50 says"
+    assert "common scale" in wy.note
+    # The two artifacts must now agree; the explainer body carries the same argument in prose.
+    body = _all_text()
+    assert "common scale" in body
+
+
+def test_the_threshold_promise_is_scoped_to_the_no_difference_anywhere_case():
+    """Exactness holds under the COMPLETE null. Per-wavenumber control while real effects sit at
+    other wavenumbers is STRONG control, which for maxT rests on subset pivotality — an assumption —
+    and the drawn line is a sampled quantile, not an exact randomization threshold. The panel's
+    coloured dots are the thing a reader will over-read the word 'exact' onto, so the scope is
+    stated on the page in plain words."""
+    text = _all_text()
+    assert "if there were no real difference anywhere" in text.lower(), \
+        "the exact promise must be stated for the no-effect-anywhere case"
+    assert "not on a proof" in text.lower(), \
+        "the strong-control caveat must say it is an assumption, not a theorem"
+    assert "estimated from the shuffles" in text.lower(), \
+        "the threshold line is a sampled quantile, and the page must not imply otherwise"
 
 
 def test_citation_line_is_compact_and_carries_every_field():

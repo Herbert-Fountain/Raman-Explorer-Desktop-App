@@ -177,6 +177,43 @@ def test_ask_short_window_scrolls_instead_of_squashing_the_plots(_app):
         w.hide()
 
 
+def test_the_shared_wavenumber_caption_follows_the_bottom_VISIBLE_panel(_app):
+    """Unlike Group Stats, this stack hides panels per template — Correlate drops both t panels,
+    Equivalence drops those plus the raw arm. A single x-axis caption pinned at construction would
+    disappear with the panel it was pinned to, leaving the stack with no x-axis label at all. It is
+    re-placed by _on_template after every visibility change."""
+    w, *_ = _make_ask(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    plots = area.widget().findChildren(pg.PlotWidget)
+
+    def _caption_state():
+        labelled = [p for p in plots if p.getAxis("bottom").labelText]
+        visible = [p for p in plots if not p.isHidden()]
+        return labelled, visible
+
+    for template in ("compare", "correlate", "nuc_cyt"):
+        _select_template(w, template)
+        QApplication.processEvents()
+        labelled, visible = _caption_state()
+        assert len(labelled) == 1, \
+            f"{template}: exactly one panel captions the shared x-axis, got {len(labelled)}"
+        assert labelled[0] is visible[-1], \
+            f"{template}: the caption must sit on the bottom VISIBLE panel, not a hidden one"
+        assert labelled[0].getAxis("bottom").labelText == "Raman Shift (cm⁻¹)"
+
+
+def test_ask_t_axes_say_what_a_t_is(_app):
+    """Matches the Group Stats stack: "t preprocessed" alone names the panel without saying what the
+    quantity is, next to a Δ panel that carries units and a sign convention."""
+    w, *_ = _make_ask(_APP_LABEL_CSS)
+    _select_template(w, "compare")
+    QApplication.processEvents()
+    area = _plot_scroll_area(w)
+    lefts = [p.getAxis("left").labelText for p in area.widget().findChildren(pg.PlotWidget)]
+    assert "t preprocessed = Δ / SE" in lefts
+    assert "t raw = Δ / SE" in lefts
+
+
 def test_ask_compare_numbers_are_scheduling_invariant(_app):
     w, bridge, spec, ids = _make_ask()          # default template = Compare
     run_btn, save_btn, alpha = _drive(w)

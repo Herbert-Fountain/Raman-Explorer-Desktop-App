@@ -13,6 +13,212 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-21 — Two expert reviews applied: four wrong claims corrected, and the result plots stop silently rescaling themselves
+
+**Motivation.** The studentized permutation test, its methods write-up, its module docstring and the
+new in-app explainer were put in front of two outside reviewers — a non-parametric statistician and a
+UI/UX specialist — with the rendered panels. Both verdicts were the useful kind: *the statistic and
+the permutation machinery are correct and I could not break them; the prose around them ships claims
+that are wrong, and the plot stack has an interaction defect that is a correctness hazard rather than
+a polish item.* This entry records applying both reviews, and the three places I judged the reviewers
+wrong and did something else.
+
+### A. Four written claims that were wrong, and are now right
+
+**A1 — the in-app explainer shipped the exact sentence this repository had already refuted.** The
+Westfall & Young citation read "*the max-statistic (maxT) procedure, defined on studentized
+statistics so one high-variance channel cannot set the threshold for all the others*". The methods
+document's own §11 correction box had already checked the primary source and recorded that this
+overstates it: W&Y define maxT on **arbitrary** test statistics (minP is their scale-invariant
+alternative), and maxT does not stop being a valid *weak* FWER procedure unstudentized. What p. 50
+gives is the **balance** requirement — statistics that are not identically distributed do not
+contribute equally to the adjustment. So the repository was internally contradictory, and the wrong
+copy was the one the operator reads and would reproduce in a paper. The citation note now states the
+balance requirement, and `test_the_maxT_citation_states_the_BALANCE_requirement_not_a_definition`
+pins the two artifacts together.
+
+**A2 — a simulated false-positive rate was labelled as a measurement on Herb's own cells.** The
+explainer said the old test "*fired on 10.8% of runs at a setting of 5%* — **measured on this
+dataset**". It was not: 0.108 comes from an H0-true simulation *at the real group sizes and the real
+SD ratio*, in which the labels are random by construction. **A false-positive rate cannot be measured
+on the real live/dead data at all**, because there is no ground truth there about which wavenumbers
+really differ. The text now says "Simulated at this experiment's group sizes and spread ratio, with
+no real difference present anywhere", quotes the 5.1% reference alongside the 4.4%, and adds a
+short paragraph saying in as many words that the number is not a count of anything on the cells.
+
+**A3 — "control floor" was not a floor, and its own supporting argument pointed the other way.** §6
+of the methods document justified a "floor" of 0.051/0.053 with three mechanisms, two of which
+(p-value discreteness; the max-null threshold being a sampled order statistic) are **conservative** —
+they push a measurement *below* nominal and therefore could never have produced numbers *above* 0.05.
+Only Monte-Carlo error can, and at R=2000 its SE is 0.0049, which puts 0.051 and 0.053 at 0.2 and 0.6
+SE from 0.050: indistinguishable from exact, not a floor. The reviewer's own independent
+re-measurement of the same code (200 vs 40 cells, 6 wavenumbers, 500 permutations, R=800) returned
+0.0450 ± 0.0077, agreeing that there is no structural excess. The section is rewritten as a
+**calibration reference**, the conservative mechanisms are re-signed and quantified (at N=5000 the
+largest achievable level below 0.05 is 0.049990, a 0.02% shortfall), and a boxed correction records
+that *a future measurement materially above 0.05 on this harness is a defect to investigate, not a
+procedural cost to absorb*. The word "floor" is gone from §1, the §7a table header, and the
+`permutation_test` docstring.
+
+**A4 — "exactly level α in finite samples" was quoted further than it reaches.** True of `p_raw`,
+under the **complete** null. It is *not* the guarantee behind the coloured dots, for two separate
+reasons: (i) per-wavenumber control while real effects sit elsewhere is **strong** control, which for
+maxT rests on **subset pivotality** (W&Y pp. 42–43) — an assumption about the problem, not a theorem;
+and (ii) `_finalize` rejects on `abs(t) > np.quantile(null_max, 1-alpha)`, a linearly interpolated
+empirical quantile with the observed maximum excluded, which is an **approximate** randomization
+threshold. §4 now carries both qualifications, the `permutation_test` docstring gained a "WHAT IS
+EXACT, AND WHAT IS NOT" paragraph, and the explainer says it in bench language. Neither caveat
+weakens the case for studentizing — both applied identically to the old statistic.
+
+While there, §7a's strong-FWER framing was corrected: it called ~92% "the operative regime" while the
+simulation it introduces injects effects at **234 of 668 wavenumbers (35%)**. The ~92% was 616/668
+*significant on real data* — an estimate of discoveries, not of true non-nulls, and a Class B number
+besides. The two are no longer conflated.
+
+### B. The plot stack: a wheel gesture was silently rescaling the wavenumber axis
+
+**This is the one finding with a route to a wrong scientific reading.** Reproduced before touching
+anything: three real wheel notches over the top panel left the scrollbar at **0** and instead rescaled
+the shared x-axis from [0, 1] to **[−0.71, 1.79]** on **all five** panels (`setXLink` propagates it),
+plus the y-axis of the panel under the pointer. On real spectra that crops the 370–3100 cm⁻¹ window to
+a *plausible-looking* sub-range with nothing on screen saying so — an operator who scrolls toward the
+raw arm, sees no movement, scrolls harder, then looks at the plots can conclude "nothing significant
+above 2000 cm⁻¹" off an axis that merely stops there. pyqtgraph's only recovery is a hover-revealed
+~10 px "A" button that nothing announces.
+
+**The reviewer's proposed fix does not work here, and testing found that out.** They suggested
+`setMouseEnabled(False)` plus making the ViewBox `ev.ignore()` so the wheel falls through to the
+scroller. Measured: `setMouseEnabled(False)` is necessary but insufficient (pyqtgraph's
+`ViewBox.wheelEvent` calls `ev.accept()` even with scaling disabled), and — the part that matters —
+an ignored wheel event **does not propagate** up to the QScrollArea in this Qt/PySide build. Sending
+a wheel to the inner stack widget leaves the scrollbar at 0 with the event unaccepted. So the wheel is
+now **forwarded explicitly** rather than dropped and hoped for, and the override sits on the
+PlotWidget (a pyqtgraph `GraphicsView`) rather than the ViewBox so it also covers the axes and the
+plot margins. Drag-pan is disabled too, which the review did not mention but is the same hazard by the
+other gesture. Losing interactive zoom on these five panels is the intended trade: they are a stacked
+*figure*, and exploration belongs in the Explore tab.
+
+**Panel-boundary scrolling**, for the second half of the same review point: a vertically clipped panel
+renders a *plausible* shorter rotated label — "Δ" is the remnant of "Δ preprocessed = B − A", and
+preprocessed-vs-raw is the distinction this stack exists to carry. Here the reviewer's literal
+prescription (`setSingleStep(min_h)`) would not have snapped anything: Qt multiplies singleStep by
+`wheelScrollLines` (3), and the stack's pitch is `min_h + 6` px of spacing, not `min_h`. The wheel
+handler instead moves by exactly one **pitch** and quantises to a multiple of it (`snap_to_panel`),
+with the bottom of the range a deliberate exception so the last panel's final pixels stay reachable.
+Rendered check: one notch → the top panel is flush with the viewport top; the residual partial panel
+is now always at the *bottom* edge, where it shows only ticks and no label text at all — the
+ambiguous case (a panel cut at the top, whose centred label starts reading "Δ") is eliminated.
+
+### C. Colour: the direction encoding was hue-only, and the reviewer's replacement only half-fixed it
+
+Verified their measurement independently with a Viénot–Brettel–Mollon (1999) simulation and reproduced
+every figure: under **deuteranopia** (~6% of men) tab10 green (44,160,44) and red (214,39,40) collapse
+to (138,138,50) and (127,127,19) — an sRGB distance of **34.7**, two indistinguishable khaki dots on
+the one channel that says which way a band moved. Blue survives, so *significant vs not* was safe;
+*increase vs decrease* was not.
+
+**Where I did not follow the recommendation.** They proposed canonical Okabe-Ito bluish green
+(0,158,115), and separately flagged that the old green measures **2.87:1** against the panel
+background — below the 3:1 WCAG floor for graphical objects. Measured: (0,158,115) is **2.89:1**. It
+fixes the hue half and leaves the contrast half exactly where it was. `COLOR_UP` is therefore a
+**darkened** bluish green, **(0,140,100)**, which measures **3.59:1** and still separates from
+vermillion by 107.5 (deuteranope) / 96.1 (protanope) — 3.1× the old pair, against their 3.4×. Ten
+units of dichromat separation bought a contrast failure fixed. `COLOR_DOWN` = Okabe-Ito vermillion
+(213,94,0) at 3.27:1 and `COLOR_NS` = Okabe-Ito blue (0,114,178) at 4.38:1 are as recommended.
+
+A side effect worth recording: the darkened value also keeps `COLOR_UP` **distinct from**
+`COLOR_EQUIV`, so `test_equiv_legend_and_colors_distinct_from_difference_palette` — which pins "no
+colour carries two meanings in this app" — passes unchanged. The reviewer's exact constant would have
+made the two identical and forced that contract to be weakened.
+
+The legend also gained **▲ / ▼ / ●** glyphs, so the thing that *teaches* the encoding no longer rests
+on hue alone and survives a greyscale print. On the plots themselves direction was already redundantly
+encoded (up dots above the dashed zero line, down below; non-significant at size 4 / 80 alpha against
+6 / full), which is why the legend was the part that failed hardest.
+
+**Known and deliberately not changed:** `COLOR_EQUIV` (0,158,115) is itself 2.89:1 and fails the same
+floor. Darkening it to (0,140,100) would make it identical to `COLOR_UP` and break the distinctness
+contract above; it is on a different plot with different semantics and was not part of this review.
+Flagged here rather than fixed silently. Likewise the Explore tab's Group A/B red-green outlines and
+the Two-Band Scatter dot colours (`help_panel.py`) are hue-only in the same way — a separate surface,
+a separate pass.
+
+### D. Axis labels
+
+Two smaller review points, both applied. The five X-linked panels share **one** wavenumber axis, so
+five copies of "Raman Shift (cm⁻¹)" were five captions for one axis; measured, the caption costs
+20.8 px of the ~41 px bottom-axis chrome per panel, in the stack that needed a scroll area for want of
+height. The caption is now printed once, on the bottom panel, with tick **numbers** kept on every
+panel (those are read across panels; the caption is read once). The Ask tab needed more than the
+reviewer's "mirror the block": it *hides* panels per template — Correlate drops both `t` panels,
+Equivalence those plus the raw arm — so a caption pinned at construction would vanish with its panel
+and leave the stack with no x-axis label at all. `label_bottom_axis_of_stack` targets the bottom
+**visible** panel and `_on_template` re-runs it after every visibility change. (Gotcha found by the
+test: an *unparented* widget reports `isHidden() == True`, so the helper has to be called after the
+plots are in a layout; it falls back to the last plot rather than captioning none.)
+
+And the `t` axes now say what a `t` is: **"t preprocessed = Δ / SE"**, not "t preprocessed". The panel
+directly above carries both its units and its sign convention (`Δ preprocessed = B − A`); an unlabelled
+"t" next to it reads as a comparable quantity when one is in counts and the other is unitless.
+
+### Methodological decisions
+
+- **No number changed.** Everything in A is prose; everything in B–D is display. `delta`, `t_stat`,
+  `p_raw`, `fwer_sig`, `fdr_sig` and the saved session payload are untouched, and the determinism
+  characterizations in both panel test files still pin the Run→Save path byte-for-byte against a
+  direct `group_stats.permutation_test` call.
+- **The corrections are all in the conservative direction.** Each one narrows a claim (simulated not
+  measured; reference not floor; exact for `p_raw` under the complete null, approximate for the FWER
+  decision; 35% not 92%). None of them changes what the pipeline computes or weakens the case for
+  studentizing — A3 and A4 apply identically to the old mean-difference statistic.
+
+### Verification
+
+- **Each production change mutation-verified SEPARATELY** — one revert at a time, exact RED recorded:
+  - maxT citation → `AssertionError: maxT is defined on arbitrary statistics — this is the claim the
+    docs already refuted`
+  - "measured on this dataset" restored → `AssertionError: the false-positive rate is SIMULATED; it is
+    not a measurement on the real cells`
+  - threshold-scope paragraph removed → `AssertionError: the strong-control caveat must say it is an
+    assumption, not a theorem`
+  - tab10 colours restored → `AssertionError: significant increase vs decrease collapse under
+    deuteranope (tab10 scored 34.7)` / `assert np.float64(35.33395437639281) > 90.0`
+  - canonical (0,158,115) restored → `AssertionError: significant increase swatch (0, 158, 115) is
+    2.89:1 against the panel` / `assert 2.8884383516627197 >= 3.0`
+  - legend glyphs → `AssertionError: the legend must carry directional glyphs, not just dots`
+  - wheel override not installed → `AssertionError: a wheel notch over a plot must SCROLL the stack,
+    not be swallowed by the plot` / `assert 0 > 0`
+  - `setMouseEnabled(True)` → `AssertionError: mouse pan/zoom must be off on a stacked figure panel` /
+    `assert [True, True] == [False, False]`
+  - `snap_to_panel` made a no-op → `assert (1479 % 438) == 0`
+  - caption on every panel → `AssertionError: only the bottom panel captions the shared x-axis; got
+    ['Raman Shift (cm⁻¹)', ... x5]`
+  - `t` label shortened → `assert 't preprocessed = Δ / SE' in [... 't preprocessed' ...]`
+  - Ask caption not re-placed → `AssertionError: correlate: the caption must sit on the bottom VISIBLE
+    panel, not a hidden one`
+- **The control was run before believing the before/after.** The x-ranges of the linked panels shift
+  by ~0.007 during layout settling *with no wheel event at all* — so the axis assertion is on the
+  span RATIO (<1% change) rather than on equality, which the wheel bug moved by 2.4×.
+- **Colour numbers re-derived, not taken on trust.** The Viénot simulation is implemented in
+  `test_diff_display.py` and reproduces the reviewer's 34.7 / 140.0 / 165.5 / 117.5 and 2.87:1 exactly;
+  that is what exposed the 2.89:1 gap in their proposed replacement.
+- **Rendered natively and looked at** (`python -m raman.app.gui_capture`, real session bundle, native
+  platform): the legend reads "▲ significant increase ▼ significant decrease ● not significant" in
+  teal / vermillion / blue; "t preprocessed = Δ / SE" renders unclipped; the top panels carry tick
+  numbers with no x-axis caption and the bottom panel carries it. A second native render drove real
+  `QWheelEvent`s through the built panel: scroll 0 → 239 → 669 (max) with the x-range held at
+  [−114, 3220] throughout, and each stop flush with a panel top.
+- `python -m pytest src/raman/analysis src/test_codebase_metrics.py src/test_no_bare_prints.py -q`
+  → **744 passed**.
+
+**Not done, deliberately.** The committed GUI goldens were **not** re-blessed. They were last written
+at commit `40a7883` and already predate the Shape Clusters, Field Reconstruction and Band Assignments
+tabs — all four tree goldens differ before any change of mine — so blessing them inside this commit
+would silently absorb unrelated drift under a stats/UI review. They need their own bless run against
+a current main.
+
+---
+
 ## 2026-07-21 — The spectral crop now REFUSES an unordered wavenumber axis (an invariant, not an assumption)
 
 **Motivation.** Building figure F03 earlier today surfaced a gap between what the project *states*

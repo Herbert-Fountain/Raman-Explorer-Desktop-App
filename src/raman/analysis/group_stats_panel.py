@@ -24,6 +24,8 @@ _PLOT_CHROME_PX = 64       # plot height − left-axis span (the bottom axis wit
                            # under-estimating clips the label again.
 _MIN_PLOT_HEIGHT_PX = 160  # floor for a stack of very short labels — a shorter panel is unreadable
                            # regardless of its label. Never binding for the real labels.
+_PLOT_STACK_SPACING_PX = 6  # gap between stacked panels. Part of the scroll PITCH below, so it is a
+                            # named constant rather than a literal in the layout call.
 
 
 def plot_stack_min_height(plots):
@@ -42,20 +44,112 @@ def plot_stack_min_height(plots):
     return max(_MIN_PLOT_HEIGHT_PX, int(longest) + _PLOT_CHROME_PX)
 
 
+def label_bottom_axis_of_stack(plots, text, label_css=None):
+    """Put the shared x-axis caption on the LAST VISIBLE plot of an X-linked stack, and nowhere else.
+
+    The panels share ONE wavenumber axis, so five copies of "Raman Shift (cm⁻¹)" are five captions
+    for one axis. MEASURED: the caption costs 20.8 px of the ~41 px bottom-axis chrome per panel, in
+    a stack that already needed a scroll area because it ran out of height. The tick NUMBERS stay on
+    every panel — those are read across panels when comparing a band between arms; the caption is
+    read once.
+
+    "Last VISIBLE" rather than "last", because the Ask tab hides panels per template (the
+    correlation and equivalence questions drop the two ``t`` panels and sometimes the raw arm), so a
+    caption pinned to the bottom panel of the FULL stack would vanish with it. Callers whose stack
+    changes visibility must call this again afterwards.
+
+    CALL THIS AFTER THE PLOTS ARE IN A LAYOUT: an unparented widget reports ``isHidden() == True``,
+    so on a freshly-built, not-yet-parented stack EVERY panel looks hidden. That case falls back to
+    the last plot in the list — captioning the wrong panel is cosmetic, captioning none of them
+    silently drops the stack's only x-axis label.
+    """
+    css = dict(label_css or {})
+    last = None
+    for _p in plots:
+        if not _p.isHidden():
+            last = _p
+    if last is None and plots:
+        last = plots[-1]
+    for _p in plots:
+        _p.setLabel("bottom", text if _p is last else "", **css)
+
+
+def snap_to_panel(value, pitch, maximum):
+    """Nearest WHOLE-PANEL scroll offset to ``value``, clamped to ``[0, maximum]``.
+
+    Panels start at multiples of the pitch, so a snapped offset always puts a panel's TOP flush with
+    the top of the viewport. That is what stops a half-panel being shown there — and a half-panel is
+    not merely ugly: the left-axis label is rotated, so a vertically clipped panel renders a
+    PLAUSIBLE-looking shorter label ("Δ" for "Δ preprocessed = B − A"), and preprocessed-vs-raw is
+    exactly the distinction this stack exists to carry.
+
+    The bottom of the range is the deliberate exception: ``maximum`` is generally not a multiple of
+    the pitch, and rounding down there would leave the last panel's final pixels unreachable.
+    """
+    if pitch <= 0 or value >= maximum:
+        return int(max(0, maximum))
+    return int(max(0, min(maximum, round(value / pitch) * pitch)))
+
+
+def _take_the_mouse_off_the_plot(plot, area, pitch):
+    """Make one stacked plot inert to the mouse, and hand its WHEEL to the surrounding scroller.
+
+    MEASURED on this stack: three wheel notches over the top panel left the scroll position at 0 and
+    instead rescaled the shared x-axis from [0, 1] to [−0.71, 1.79] on ALL FIVE panels (``setXLink``
+    propagates it), plus the y-axis of the panel under the pointer. On real spectra that silently
+    crops the 370–3100 cm⁻¹ window to a plausible-looking sub-range with nothing on screen saying it
+    is no longer the full tested window — an operator can read "nothing significant above
+    2000 cm⁻¹" off an axis that merely stops there. pyqtgraph's recovery affordance is a hover-only
+    ~10 px "A" button in one corner, which nothing announces.
+
+    Two separate things are needed, and the obvious one-liner is not enough:
+
+    * ``setMouseEnabled(x=False, y=False)`` stops drag-pan and drag-zoom, but pyqtgraph's
+      ``ViewBox.wheelEvent`` calls ``ev.accept()`` even when scaling is disabled, so the wheel is
+      still swallowed.
+    * Ignoring the wheel instead does NOT make it fall through: measured here, a wheel event left
+      unaccepted on the plot does not propagate up to the QScrollArea (0 → 0 on the scrollbar). So
+      the event is FORWARDED explicitly rather than dropped and hoped for.
+
+    The override goes on the PlotWidget (a pyqtgraph ``GraphicsView``), not on the ViewBox, so it
+    also covers the axes and the plot margins — every pixel of the panel behaves the same way.
+
+    Losing interactive zoom on these five panels is the intended trade: they are a stacked FIGURE
+    read as one comparison, and exploration belongs in the Explore tab.
+    """
+    try:
+        plot.getViewBox().setMouseEnabled(x=False, y=False)
+    except Exception:          # a plot without a ViewBox still gets the wheel treatment below
+        _logger.debug("could not disable mouse interaction on a stacked plot", exc_info=True)
+
+    def _wheel(ev, _area=area, _pitch=pitch):
+        _dy = ev.angleDelta().y()
+        if _dy:
+            _sb = _area.verticalScrollBar()
+            _step = 1 if _dy < 0 else -1        # wheel DOWN moves the stack DOWN (value increases)
+            _sb.setValue(snap_to_panel(_sb.value() + _step * _pitch, _pitch, _sb.maximum()))
+        ev.accept()
+    plot.wheelEvent = _wheel
+
+
 def scrollable_plot_stack(plots):
     """Stack `plots` vertically inside a QScrollArea, each at least plot_stack_min_height tall."""
     from qtpy.QtWidgets import QScrollArea, QVBoxLayout, QWidget
     _min_h = plot_stack_min_height(plots)
     inner = QWidget(); inner_lay = QVBoxLayout(inner)
-    inner_lay.setContentsMargins(0, 0, 0, 0); inner_lay.setSpacing(6)
-    for _p in plots:
-        _p.setMinimumHeight(_min_h)
-        inner_lay.addWidget(_p, 1)      # stretch 1 — with room to spare the plots still EXPAND
+    inner_lay.setContentsMargins(0, 0, 0, 0)
+    inner_lay.setSpacing(_PLOT_STACK_SPACING_PX)
     area = QScrollArea()
     area.setWidgetResizable(True)    # the stack tracks the viewport width, and grows past its height
     area.setFrameShape(QScrollArea.Shape.NoFrame)
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    # One panel + its gap: the unit every scroll increment moves by (see snap_to_panel).
+    _pitch = _min_h + _PLOT_STACK_SPACING_PX
+    for _p in plots:
+        _p.setMinimumHeight(_min_h)
+        _take_the_mouse_off_the_plot(_p, area, _pitch)
+        inner_lay.addWidget(_p, 1)      # stretch 1 — with room to spare the plots still EXPAND
     area.setWidget(inner)
     return area
 
@@ -132,32 +226,35 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         r2.addWidget(_wd)
     r2.addStretch(1); lay.addWidget(row2)
 
-    mean_plot = pg.PlotWidget(); mean_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+    # ONE x-axis caption for the whole X-linked stack, applied by label_bottom_axis_of_stack below.
+    mean_plot = pg.PlotWidget()
     mean_plot.setLabel("left", "Group mean ± std", **_label_css)
     mean_plot.addLegend()
-    diff_plot = pg.PlotWidget(); diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+    diff_plot = pg.PlotWidget()
     diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
     diff_plot.setXLink(mean_plot)
     # EFFECT and INFERENCE are drawn on SEPARATE axes: Δ (native units, above) is the
     # interpretable size of the difference; the studentized t (unitless, here) is what the
     # p-values and the significance threshold are actually computed from. The FWER threshold
     # belongs on THIS axis only — drawing it over Δ would compare a t to native units.
-    t_plot = pg.PlotWidget(); t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-    t_plot.setLabel("left", "t preprocessed", **_label_css)
+    # The label SPELLS THE STATISTIC OUT ("= Δ / SE"): "t preprocessed" alone names the panel
+    # without saying what a t is, and the Δ panel directly above it carries both its units and its
+    # sign convention — so the two axes read as comparable quantities when they are not.
+    t_plot = pg.PlotWidget()
+    t_plot.setLabel("left", "t preprocessed = Δ / SE", **_label_css)
     t_plot.setXLink(mean_plot)
     # Co-primary RAW difference spectrum, stacked below the preprocessed one and
     # X-linked. Raw and preprocessed are reported side by side (the Fixable Blue
     # stain is UV-excited, so raw carries no 532 nm stain-fluorescence artifact).
     raw_diff_plot = pg.PlotWidget()
-    raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
     raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
     raw_diff_plot.setXLink(mean_plot)
     raw_t_plot = pg.PlotWidget()
-    raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-    raw_t_plot.setLabel("left", "t raw", **_label_css)
+    raw_t_plot.setLabel("left", "t raw = Δ / SE", **_label_css)
     raw_t_plot.setXLink(mean_plot)
-    lay.addWidget(scrollable_plot_stack(
-        [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]), 1)
+    _stack = [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]
+    lay.addWidget(scrollable_plot_stack(_stack), 1)
+    label_bottom_axis_of_stack(_stack, "Raman Shift (cm⁻¹)", _label_css)   # after they are parented
     from raman.analysis import diff_display as _dd_gs
     _diff_legend = QLabel(_dd_gs.legend_html())
     _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
