@@ -1,0 +1,114 @@
+=== MODULE + LOC COUNT PER PACKAGE (non-test) ===
+core        modules= 18  loc=  2501
+session     modules= 11  loc=  2936
+imaging     modules= 25  loc=  6509
+analysis    modules= 41  loc= 12995
+targeting   modules= 20  loc= 12625
+app         modules= 15  loc=  7437
+
+=== PACKAGE -> PACKAGE EDGES (import count) ===
+targeting  -> core        79
+targeting  -> imaging     63
+analysis   -> core        42
+targeting  -> app         26
+app        -> analysis    24
+targeting  -> session     18
+app        -> session     11
+analysis   -> imaging     10
+app        -> core        10
+app        -> imaging     9
+analysis   -> session     8
+targeting  -> analysis    8
+analysis   -> app         7
+imaging    -> core        7
+session    -> core        6
+app        -> targeting   3
+imaging    -> session     3
+session    -> imaging     2
+core       -> imaging     1
+session    -> analysis    1
+
+=== QT/NAPARI-FREE ('pure') MODULE COUNT PER PACKAGE ===
+core        pure= 12/ 18
+session     pure= 11/ 11
+imaging     pure= 23/ 25
+analysis    pure= 24/ 41
+targeting   pure=  8/ 20
+app         pure=  2/ 15
+
+=== TOP 30 MOST-DEPENDED-ON MODULES (fan-in) ===
+  85  core.__init__  (0 loc, pure)
+  59  app.__init__  (0 loc, pure)
+  57  imaging.__init__  (0 loc, pure)
+  44  analysis.__init__  (41 loc, pure)
+  31  core.app_logging  (67 loc, pure)
+  31  session.__init__  (0 loc, pure)
+  18  core.acquisition_session  (301 loc, pure)
+  14  imaging.registration  (209 loc, ui)
+  12  imaging.landmark_fit  (273 loc, pure)
+  11  targeting.__init__  (0 loc, pure)
+   9  targeting.targeting_common  (197 loc, ui)
+   8  core.analysis_seed  (24 loc, ui)
+   7  targeting.targeting  (323 loc, ui)
+   7  targeting.targeting_surface  (315 loc, ui)
+   6  session.gif_store  (110 loc, pure)
+   5  session.raman_dataset  (243 loc, pure)
+   5  targeting.pointlist_export  (155 loc, pure)
+   5  targeting.targeting_export  (417 loc, pure)
+   4  analysis.chem_priors  (? loc, ui)
+   4  session.pointlist_results  (490 loc, pure)
+   4  analysis.round_filter  (225 loc, pure)
+   4  analysis.build_recipe  (271 loc, pure)
+   3  imaging.preprocess  (468 loc, pure)
+   3  imaging.cell_edit  (79 loc, pure)
+   3  analysis.calibration_record  (162 loc, pure)
+   2  analysis.embedding_scatter  (155 loc, ui)
+   2  analysis.perplexity_animation_panel  (1216 loc, ui)
+   2  core.tsne_animation  (115 loc, pure)
+   2  imaging.register_landmarks  (374 loc, pure)
+   2  analysis.diff_display  (94 loc, pure)
+
+=== TOP 25 LARGEST MODULES ===
+ 2490  targeting.targeting_acquisition  (ui)
+ 2468  app.explore_window  (ui)
+ 2088  targeting.targeting_window  (ui)
+ 1622  app.napari_explorer  (ui)
+ 1386  analysis.ask_panel  (ui)
+ 1373  app.gui_capture  (ui)
+ 1256  targeting.targeting_session  (ui)
+ 1216  analysis.perplexity_animation_panel  (ui)
+ 1106  targeting.targeting_segmentation  (ui)
+ 1055  session.session_io  (pure)
+  927  imaging.shape_descriptors  (pure)
+  921  analysis.field_reconstruction  (pure)
+  877  targeting.targeting_display  (ui)
+  834  analysis.shape_clusters_panel  (ui)
+  805  analysis.clustering_panel  (ui)
+  759  targeting.targeting_sensor_placement  (ui)
+  743  analysis.shape_clustering  (pure)
+  697  targeting.targeting_gating  (ui)
+  661  analysis.band_assignments_panel  (ui)
+  607  core.app_state  (ui)
+  587  targeting.targeting_registration  (ui)
+  577  imaging.stitch_montage  (pure)
+  558  app.experiment_panel  (ui)
+  542  targeting.witec_ui_driver  (pure)
+  519  imaging.segment_mosaic  (ui)
+
+=== THIRD-PARTY IMPORT FREQUENCY ===
+ 221  qtpy
+ 132  numpy
+  34  scipy
+  32  skimage
+  27  sklearn
+  27  matplotlib
+   8  zarr
+   5  napari
+   4  yaml
+   4  tifffile
+   3  PIL
+   3  pandas
+   3  torch
+   3  cellpose
+
+TOTAL non-test modules: 130   TOTAL non-test LOC: 45003

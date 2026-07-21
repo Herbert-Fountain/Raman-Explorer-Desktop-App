@@ -13,6 +13,80 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-21 — A presentation figure catalog, and the evidence gaps an adversarial review of it exposed
+
+**Motivation.** The project has reached the point where it must be explained to other people —
+lab meetings, a committee, eventually a paper — and the explaining is currently done from memory
+each time. The goal was a durable catalog of the figures this work needs, specified in enough
+detail that any of them could be handed to a designer (or a graphics model) and built without
+re-deriving the science. A secondary and, as it turned out, more valuable goal: figuring out what
+we *cannot* currently draw is a direct measurement of what we have not yet shown.
+
+**What was produced.** `docs/figures/` now holds 130 art-direction briefs (~348,000 words) built
+by a read-only survey of the application source, the ~100 design and plan documents under
+`docs/superpowers/`, and this notebook. Each brief carries a takeaway sentence, the required
+content with real labels and units traced to the file they came from, a layout, an annotation
+script, an explicit *deliberately omitted* list, and a self-contained prompt for a graphics model.
+Alongside them sit `VISUAL_SYSTEM.md`, a binding design system, and `REVISION_PLAN.md`, which
+reduces the catalog to 79 figures. `measured_import_graph.txt` records the package dependency
+scan the architecture figures are drawn from.
+
+**Methodological decisions.**
+
+*No invented quantities.* Every number in a brief is traceable to a repository file. Values that
+could not be verified are written literally as `[PLACEHOLDER — presenter to supply]` rather than
+filled with a plausible figure. This matters because these briefs are intended to seed methods
+text, and a fabricated axis range that survives into a paper is worse than a blank one.
+
+*Reserved semantic colour.* The design system assigns fixed meanings to colours across all
+figures — `#17A81A` for 532 nm excitation and anything predicted *from* Raman, `#2E74D9` for the
+Fixable Blue emission channel, `#6A3D9A` for statistical significance, distinct hues for the
+human, software and instrument actors. Predictions are always dashed and open; measurements
+always solid and filled, so the predicted/measured distinction survives greyscale printing and
+deuteranopia. This is a data-integrity choice as much as an aesthetic one.
+
+*Target-state figures are labelled as such.* The virtual-stain output figure (G12) depicts the ML
+tab, which is designed but not built. It is marked a target-state mock in the brief itself, not
+merely in a caption, so it cannot be mistaken for a result.
+
+**The finding that outlives the catalog.** Three independent adversarial reviews — a thesis
+committee lens, a software architecture lens, and a design lens — converged on the same verdict:
+of the original 113 figures, **not one showed a measured spectrum, a micrograph, a scatter plot,
+or a screenshot**. The catalog described a *system* well and a *result* not at all. Seventeen
+further figures were commissioned to close that, but four of them cannot be produced today
+because the underlying work does not exist. Stated plainly, the five questions with no answer in
+this repository are:
+
+1. **Dataset inventory.** No single place states preps, cells, points and stains together. The
+   real dataset is one session: 2,044 cells / 5,239 point spectra.
+2. **Is the fluorescence label valid?** There is no autofluorescence control, no known-dead
+   positive control, and no orthogonal viability comparator. Every ML number predicts this
+   scalar and nothing demonstrates the scalar measures viability.
+3. **Are the spectra good?** No spectral QC gate (already flagged high severity in the
+   2026-07-13 external review, still unbuilt) and no wavenumber calibration standard.
+4. **Where is stain #2?** The claim is *many* stains from one spectrum; one has been measured.
+5. **Why Raman rather than a free brightfield image?** Image-based virtual staining is
+   established prior art and Raman costs ~11 h per field. Clearing a cell-area control is not
+   the same as beating the alternative that already exists.
+
+Two items already recorded here were re-classified as **active threats to reported numbers**
+rather than curiosities: flat-field correction changes roughly two-thirds of the top-*k* "dead"
+set, which should bound every ρ/AUC we quote and currently bounds none of them; and the
+unreconciled 2.08× pixel-size discrepancy (4.34× on area) contaminates cell area, which serves
+simultaneously as the gating variable, the size-confound check, and the morphology control.
+
+**Verification.** The catalog is a documentation artifact and changes no application code, so
+there is nothing to unit-test. The import-graph figures were checked against an AST scan of
+`src/raman/` rather than against recollection: 130 non-test modules, 45,003 non-test lines, 20
+package-to-package edge groups of which four invert the intended layering
+(`targeting→app` 26, `analysis→app` 7, `core→imaging` 1, `session→analysis` 1). Acquisition
+parameters quoted in the briefs were read from `configs/config.yaml`. Claims that did not survive
+checking were removed by the revision plan rather than softened — among them the assertion that
+every module computing a scientific number is Qt-free, which is a docstring convention with no CI
+guard behind it while eleven `analysis/*_panel.py` modules import PySide6.
+
+---
+
 ## 2026-07-20 — One segmentation pass per well: locking the manual cell editor once a well has been measured
 
 **Motivation.** The operator fixed a rule for how a well is worked: **a well gets exactly one
