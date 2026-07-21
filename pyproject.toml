@@ -107,6 +107,13 @@ include = ["raman*"]
 # shared sys.path + headless-Qt setup). Coverage stays opt-in so `pytest` runs without pytest-cov:
 #   pytest --cov=src --cov-report=term-missing src
 testpaths = ["src"]
+# Deliberately NO `addopts`: this section is the whole pytest configuration, so adding
+# `-m "not calibration"` here would silently change what EVERY `pytest <path> -q` invocation runs,
+# including the fast suite the project's verification discipline depends on. The calibration tier is
+# kept fast enough to run by default; opt out explicitly with `-m "not calibration"` when you want.
+markers = [
+    "calibration: measures a test's ACHIEVED error rate by simulation (src/raman/analysis/calibration)",
+]
 
 [tool.ruff]
 # Advisory config (a starting point — not yet wired into CI). The GUI code favours long, descriptive

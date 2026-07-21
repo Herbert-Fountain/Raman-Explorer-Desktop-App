@@ -1,0 +1,396 @@
+{
+  "schema_version": 1,
+  "generated_by": "raman.analysis.calibration.harness",
+  "phase": "0 \u2014 measure what ships today",
+  "commit": "52632b6",
+  "measurements": [
+    {
+      "spec_key": "sign_flip_mean|sign_flip|maxstat_fwer|two_sided",
+      "nominal_alpha": 0.05,
+      "achieved_alpha": 0.053,
+      "ci95": [
+        0.03994925236001938,
+        0.06875518328996323
+      ],
+      "monte_carlo_se": 0.00708456067798138,
+      "n_rep": 1000,
+      "n_perm": 500,
+      "seed": 0,
+      "generator": "h0_from_real_shape(sign_flip)",
+      "generator_params": [
+        [
+          "source",
+          "Save_Session_21_Date_7_7_26.zip"
+        ],
+        [
+          "sha256",
+          "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8"
+        ],
+        [
+          "n_cells",
+          258
+        ],
+        [
+          "n_wn",
+          668
+        ],
+        [
+          "power_band_index",
+          355
+        ],
+        [
+          "power_effect_d",
+          0.3
+        ]
+      ],
+      "max_attainment_fraction": 0.1122754491017964,
+      "power_at_planted": 0.0,
+      "power_n_rep": 300,
+      "pinned_ast_hashes": [
+        [
+          "group_stats.paired_permutation_test",
+          "3e72f549c53728fb"
+        ],
+        [
+          "group_stats._finalize",
+          "2c1f48f0d77b2a14"
+        ]
+      ],
+      "measured_at": "2026-07-21T18:47:25",
+      "commit": "52632b6",
+      "runtime_s": 348.45851389993913,
+      "notes": "power at a QUIET fingerprint band (1932 cm-1, paired SD 4.76e-03) vs the SAME standardised effect d=0.3 at the LOUDEST band (2936 cm-1, paired SD 4.52e-02): loud-band power 0.790. Dispersion ratio loud/quiet 9.5."
+    },
+    {
+      "spec_key": "spearman_rho|pairing_permutation|maxstat_fwer|two_sided",
+      "nominal_alpha": 0.05,
+      "achieved_alpha": 0.055,
+      "ci95": [
+        0.04169879507953599,
+        0.07099151554205749
+      ],
+      "monte_carlo_se": 0.00720936890441875,
+      "n_rep": 1000,
+      "n_perm": 500,
+      "seed": 0,
+      "generator": "h0_from_real_shape(pairing_permutation)",
+      "generator_params": [
+        [
+          "source",
+          "Save_Session_21_Date_7_7_26.zip"
+        ],
+        [
+          "sha256",
+          "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8"
+        ],
+        [
+          "n_cells",
+          2035
+        ],
+        [
+          "n_wn",
+          668
+        ],
+        [
+          "x",
+          "per-cell fluorescence"
+        ],
+        [
+          "power_band_index",
+          188
+        ],
+        [
+          "power_effect_d",
+          0.3
+        ]
+      ],
+      "max_attainment_fraction": 0.4491017964071856,
+      "power_at_planted": 1.0,
+      "power_n_rep": 300,
+      "pinned_ast_hashes": [
+        [
+          "correlation.spearman_perm",
+          "2243536c42c2224a"
+        ]
+      ],
+      "measured_at": "2026-07-21T18:54:30",
+      "commit": "52632b6",
+      "runtime_s": 424.5348835999612,
+      "notes": "x is the real per-cell fluorescence, permuted against the rows, so the null is exact by construction and the variable keeps its own tie structure."
+    },
+    {
+      "spec_key": "tost_ci|bootstrap|none|two_one_sided",
+      "nominal_alpha": 0.05,
+      "achieved_alpha": 0.035,
+      "ci95": [
+        0.027383801138442458,
+        0.044015415278486306
+      ],
+      "monte_carlo_se": 0.004109440351191388,
+      "n_rep": 2000,
+      "n_perm": 0,
+      "seed": 0,
+      "generator": "h0_two_group+h1_planted(at the margin)",
+      "generator_params": [
+        [
+          "n_a",
+          1908
+        ],
+        [
+          "n_b",
+          136
+        ],
+        [
+          "sd_ratio",
+          1.2278
+        ],
+        [
+          "n_wn",
+          1
+        ],
+        [
+          "margin_kind",
+          "cohens_d"
+        ],
+        [
+          "margin",
+          0.2
+        ],
+        [
+          "n_boot",
+          2000
+        ]
+      ],
+      "max_attainment_fraction": null,
+      "power_at_planted": 0.222,
+      "power_n_rep": 500,
+      "pinned_ast_hashes": [
+        [
+          "group_stats.equivalence_test",
+          "703f15755c13b687"
+        ],
+        [
+          "group_stats._bootstrap_delta_ci",
+          "7cc8c532ba206bf9"
+        ],
+        [
+          "group_stats._percentile_ci",
+          "162015b5a8475379"
+        ]
+      ],
+      "measured_at": "2026-07-21T18:56:14",
+      "commit": "52632b6",
+      "runtime_s": 104.0493275000481,
+      "notes": "Estimated margin: mean 0.20326, sampling SD 0.00311 over 2000 replicates. power_at_planted is the NON-TRIVIALITY companion: the rate at which a genuinely identical pair (Delta = 0) is correctly declared equivalent. No family maximum is taken (per-wavenumber, uncorrected), hence no max_attainment_fraction."
+    },
+    {
+      "spec_key": "paired_tost_ci|bootstrap|none|two_one_sided",
+      "nominal_alpha": 0.05,
+      "achieved_alpha": 0.0455,
+      "ci95": [
+        0.03678927809881752,
+        0.0555721910065792
+      ],
+      "monte_carlo_se": 0.004659922209651144,
+      "n_rep": 2000,
+      "n_perm": 0,
+      "seed": 0,
+      "generator": "h0_paired+h1_planted(at the margin)",
+      "generator_params": [
+        [
+          "n_cells",
+          258
+        ],
+        [
+          "n_wn",
+          1
+        ],
+        [
+          "margin_kind",
+          "cohens_d"
+        ],
+        [
+          "margin",
+          0.2
+        ],
+        [
+          "n_boot",
+          2000
+        ]
+      ],
+      "max_attainment_fraction": null,
+      "power_at_planted": 0.858,
+      "power_n_rep": 500,
+      "pinned_ast_hashes": [
+        [
+          "group_stats.paired_equivalence_test",
+          "3dcbce68bff0cb40"
+        ],
+        [
+          "group_stats._bootstrap_paired_ci",
+          "46ddc3f4708795b6"
+        ],
+        [
+          "group_stats._percentile_ci",
+          "162015b5a8475379"
+        ]
+      ],
+      "measured_at": "2026-07-21T18:56:51",
+      "commit": "52632b6",
+      "runtime_s": 37.632836399949156,
+      "notes": "Estimated margin: mean 0.19992, sampling SD 0.00867 over 2000 replicates. power_at_planted is the NON-TRIVIALITY companion (Delta = 0, correctly declared equivalent). Per-wavenumber and uncorrected, so no family maximum and no max_attainment_fraction."
+    }
+  ],
+  "measured_elsewhere": [
+    {
+      "spec_key": "welch_t|label_permutation|maxstat_fwer|two_sided",
+      "nominal_alpha": 0.05,
+      "achieved_alpha": 0.0483,
+      "n_rep": 600,
+      "n_perm": 500,
+      "generator": "h0 two-group, 8 independent wavenumbers, n_a=1908 n_b=136 sd_ratio=1.2278",
+      "source": "docs/methods/unequal-group-sizes-and-studentized-permutation.md \u00a77a; the CI-sized version is pinned as src/raman/analysis/test_group_stats.py::test_studentized_fwer_is_near_nominal_where_the_mean_difference_is_liberal",
+      "reason": "Already measured, at the real group sizes and SD ratio, as part of the 2026-07-21 studentization fix. Re-running it would spend the single most expensive combination in the set to reproduce a number that is already recorded and already regression-guarded. Companion figures from the same run: 0.0575 at one wavenumber, and 0.1050 / 0.1617 for the superseded mean difference."
+    }
+  ],
+  "attainment": [
+    {
+      "statistic": "sign_flip_mean",
+      "null": "sign_flip",
+      "gating": true,
+      "max_attainment_fraction": 0.10778443113772455,
+      "n_wn_attained": 72,
+      "n_wn": 668,
+      "n_draws": 500,
+      "seed": 0,
+      "dataset": "real paired nuclear-cytoplasm deltas",
+      "source": "Save_Session_21_Date_7_7_26.zip",
+      "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+      "note": "shipped"
+    },
+    {
+      "statistic": "studentized_sign_flip",
+      "null": "sign_flip",
+      "gating": true,
+      "max_attainment_fraction": 0.46407185628742514,
+      "n_wn_attained": 310,
+      "n_wn": 668,
+      "n_draws": 500,
+      "seed": 0,
+      "dataset": "real paired nuclear-cytoplasm deltas",
+      "source": "Save_Session_21_Date_7_7_26.zip",
+      "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+      "note": "reference \u2014 the Phase-S candidate, NOT shipped"
+    },
+    {
+      "statistic": "spearman_rho",
+      "null": "pairing_permutation",
+      "gating": true,
+      "max_attainment_fraction": 0.4491017964071856,
+      "n_wn_attained": 300,
+      "n_wn": 668,
+      "n_draws": 500,
+      "seed": 0,
+      "dataset": "real preprocessed per-cell spectra",
+      "source": "Save_Session_21_Date_7_7_26.zip",
+      "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+      "note": "shipped"
+    },
+    {
+      "statistic": "welch_t",
+      "null": "label_permutation",
+      "gating": true,
+      "max_attainment_fraction": 0.4505988023952096,
+      "n_wn_attained": 301,
+      "n_wn": 668,
+      "n_draws": 500,
+      "seed": 0,
+      "dataset": "real preprocessed per-cell spectra",
+      "source": "Save_Session_21_Date_7_7_26.zip",
+      "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+      "note": "shipped; its error rate is measured elsewhere"
+    },
+    {
+      "statistic": "mean_diff",
+      "null": "label_permutation",
+      "gating": true,
+      "max_attainment_fraction": 0.10029940119760479,
+      "n_wn_attained": 67,
+      "n_wn": 668,
+      "n_draws": 500,
+      "seed": 0,
+      "dataset": "real preprocessed per-cell spectra",
+      "source": "Save_Session_21_Date_7_7_26.zip",
+      "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+      "note": "reference \u2014 the superseded pre-2026-07-21 two-group statistic"
+    },
+    {
+      "statistic": "tost_ci",
+      "null": "bootstrap",
+      "gating": false,
+      "max_attainment_fraction": 0.04341317365269461,
+      "n_wn_attained": 29,
+      "n_wn": 668,
+      "n_draws": 500,
+      "seed": 0,
+      "dataset": "real preprocessed per-cell spectra",
+      "source": "Save_Session_21_Date_7_7_26.zip",
+      "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+      "note": "descriptive only \u2014 no family maximum enters this test's decision"
+    },
+    {
+      "statistic": "paired_tost_ci",
+      "null": "bootstrap",
+      "gating": false,
+      "max_attainment_fraction": 0.0029940119760479044,
+      "n_wn_attained": 2,
+      "n_wn": 668,
+      "n_draws": 500,
+      "seed": 0,
+      "dataset": "real paired nuclear-cytoplasm deltas",
+      "source": "Save_Session_21_Date_7_7_26.zip",
+      "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+      "note": "descriptive only \u2014 no family maximum enters this test's decision"
+    }
+  ],
+  "real_well": {
+    "source": "Save_Session_21_Date_7_7_26.zip",
+    "sha256": "58cc73c731a10f1eabdfba50e3b39361e79eeea569ab7fdd02a5593a435319d8",
+    "n_cells": 2035,
+    "n_wn": 668,
+    "n_paired_cells": 258,
+    "paired_counts": {
+      "n_paired_cells": 258,
+      "n_excluded_cells": 1777,
+      "n_nuclear_points": 397,
+      "n_cytoplasm_points": 4782
+    },
+    "build_audit": {
+      "n_unmatched": 6,
+      "n_excluded": 1,
+      "n_spike_points_excluded": 60,
+      "n_spike_cells_lost": 9,
+      "n_spike_cells_reaveraged": 49,
+      "spike_policy": "wh-point-exclusion-v1",
+      "n_band_result_cells": 2051,
+      "subtract_background": false
+    },
+    "shared_row_intersection": {
+      "n_rows": 2035,
+      "n_finite_preprocessed": 2035,
+      "n_finite_raw": 2035,
+      "n_intersect": 2035,
+      "dropped_from_preprocessed_ids": [],
+      "dropped_from_raw_ids": [],
+      "n_dropped_by_intersection": 0,
+      "non_finite_in_both_ids": []
+    },
+    "raw_availability": {
+      "has_point_spectra_raw": true,
+      "n_cells_with_raw_points": 2035,
+      "n_raw_points": 5261,
+      "has_spectra_raw": true,
+      "n_wn_raw": 1024
+    }
+  }
+}
