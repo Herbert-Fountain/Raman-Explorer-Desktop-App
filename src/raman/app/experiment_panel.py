@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import os
 
-import pyqtgraph as pg
+from qtpy.QtCore import QPoint, QPointF, QRectF, Qt
+from qtpy.QtGui import QColor, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QFormLayout,
     QGroupBox,
@@ -72,16 +73,36 @@ def _pretty(key: str) -> str:
     return str(key).replace("_", " ").strip().capitalize() or str(key)
 
 
-class _PlateWidget(pg.PlotWidget):
-    """A 24-well (6 cols x 4 rows, A1..D6) clickable plate.
+class _PlateWidget(QWidget):
+    """A custom-painted 24-well microplate (6 cols x 4 rows, A1..D6), drawn to *read as a real plate*.
 
-    Wells are large scatter spots laid out row-major with row A at the top (``y = -row_index``, normal
-    axis so the id text stays upright); each spot's ``data`` is its ``well_id`` and its ``brush`` is the
-    STATUS colour (from the purpose-built status palette, not the injected cluster palette). Clicking a
-    spot selects it (fires ``on_select``); double-clicking opens the selected well (fires ``on_open``).
-    Colours refresh from the injected ``status_of`` callable so a status change upstream is reflected by
-    a ``refresh()``. The plate background is transparent so it blends into the tab (no pasted-in white box).
+    This is a plain ``QWidget`` with a ``paintEvent`` (no pyqtgraph): a rounded off-white plastic **body**
+    with a **chamfered A1 corner** (the top-left orientation notch of a real microplate), muted **row
+    (A-D) / column (1-6) labels** in the margins, and a 6x4 grid of **recessed wells** — each a depression
+    (darker rim + inner shadow) whose base is filled by the well's STATUS colour (empty / configured /
+    acquired) from the purpose-built status palette, NOT the injected cluster palette. A small dark well-id
+    label is centred in each well for legibility.
+
+    The **selected** well gets a high-contrast dark ring; **hover** gets a subtle blue ring (mouse tracking
+    on, so it updates as the pointer moves) — the two are visually distinct. Colours are read LIVE from the
+    injected ``status_of`` on every paint, so an upstream status change is reflected by ``refresh()`` (a
+    repaint). Hit-testing (``_well_at`` / ``_well_center``) maps a click x,y to the well circle that
+    contains it: a single click selects (fires ``on_select``); a double-click opens (fires ``on_open``).
+    The widget keeps a ~3:2 microplate aspect (a centred body inside its rect) so it never looks stretched.
     """
+
+    # --- plate chrome colours (flat-modern, not skeuomorphic-glossy) --------
+    _BODY_FILL = QColor(236, 236, 234)         # ~#ECECEA off-white plastic frame
+    _BODY_BORDER = QColor(178, 178, 174)       # subtle darker border
+    _BODY_BEVEL = QColor(255, 255, 255, 160)   # faint inner highlight bevel
+    _LABEL_COLOR = QColor(120, 120, 120)       # muted row/col headers
+    _WELL_RIM = QColor(150, 150, 147)          # depression rim / drop shadow under the well
+    _WELL_INNER_SHADOW = QColor(0, 0, 0, 55)   # inner-shadow ring -> the "recessed" cue
+    _WELL_ID_COLOR = QColor(45, 45, 50)        # small centred well-id label
+    _SELECT_RING = QColor(22, 22, 27)          # selected: thick high-contrast dark ring
+    _HOVER_RING = QColor(90, 160, 224)         # hover: subtle blue ring (distinct from selection)
+
+    _ASPECT = 3.0 / 2.0                        # a microplate is wider than tall
 
     def __init__(self, *, well_ids, status_of, cluster_palette, on_select, on_open=None, parent=None):
         super().__init__(parent)
@@ -92,42 +113,81 @@ class _PlateWidget(pg.PlotWidget):
         self._on_select = on_select
         self._on_open = on_open
         self._selected = None
+        self._hovered = None
 
-        # Transparent background so the plate blends into the app's tab instead of a white box.
-        self.setBackground(None)
+        # Hover highlight needs move events even with no button pressed.
+        self.setMouseTracking(True)
+        # ~3:2 microplate; kept in the ~360-560 wide band (as before).
+        self.setMinimumSize(360, 240)
+        self.setMaximumSize(540, 360)
 
-        plot = self.getPlotItem()
-        plot.setMenuEnabled(False)
-        plot.hideAxis("left")
-        plot.hideAxis("bottom")
-        plot.setMouseEnabled(x=False, y=False)
-        self.setMinimumSize(360, 260)
-        self.setMaximumSize(560, 380)
-
-        # Row-major positions: x = col index (0..5), y = -row index (0..-3) so A sits at the top.
-        self._pos = {}
+        # (row, col) index per well id — row A at the top, col 1 at the left.
+        self._rc = {}
         for wid in self.well_ids:
             r = PLATE_ROWS.index(wid[0])
             c = int(wid[1:]) - 1
-            self._pos[wid] = (float(c), float(-r))
+            self._rc[wid] = (r, c)
 
-        self._scatter = pg.ScatterPlotItem(size=34, hoverable=True,
-                                           hoverPen=pg.mkPen("cyan", width=2))
-        self._scatter.sigClicked.connect(self._on_spot_clicked)
-        plot.addItem(self._scatter)
+    # --- geometry -----------------------------------------------------------
+    def _plate_rect(self) -> QRectF:
+        """The plate BODY rectangle: a ~3:2 rect centred inside the widget (with a small margin) so the
+        plate keeps its aspect and never stretches when the widget is a different shape."""
+        w = float(self.width())
+        h = float(self.height())
+        m = 6.0
+        avail_w = max(1.0, w - 2 * m)
+        avail_h = max(1.0, h - 2 * m)
+        if avail_w / avail_h > self._ASPECT:
+            body_h = avail_h
+            body_w = body_h * self._ASPECT
+        else:
+            body_w = avail_w
+            body_h = body_w / self._ASPECT
+        x = (w - body_w) / 2.0
+        y = (h - body_h) / 2.0
+        return QRectF(x, y, body_w, body_h)
 
-        # Well-id text labels for readability (purely cosmetic — no effect on selection/tests). Dark text
-        # so the id stays legible on the light "empty" swatch as well as the amber/green filled ones.
-        self._labels = []
-        for wid, (x, y) in self._pos.items():
-            t = pg.TextItem(wid, color=(30, 30, 30), anchor=(0.5, 0.5))
-            t.setPos(x, y)
-            plot.addItem(t)
-            self._labels.append(t)
+    def _layout(self):
+        """Derive the drawing metrics from the current body rect. Returns
+        ``(body, notch, grid_left, grid_top, cell_w, cell_h, radius)`` — shared by ``paintEvent`` and the
+        hit-testing helpers so the picture and the click map always agree."""
+        body = self._plate_rect()
+        notch = min(body.width(), body.height()) * 0.09     # A1 chamfer size
+        pad = body.width() * 0.028                          # body inner padding
+        gutter_left = body.width() * 0.055                  # room for row labels
+        gutter_top = body.height() * 0.09                   # room for column labels
+        grid_left = body.left() + pad + gutter_left
+        grid_top = body.top() + pad + gutter_top
+        grid_right = body.right() - pad
+        grid_bottom = body.bottom() - pad
+        cell_w = (grid_right - grid_left) / 6.0
+        cell_h = (grid_bottom - grid_top) / 4.0
+        radius = min(cell_w, cell_h) * 0.5 * 0.80           # 80% of the smaller cell half-extent
+        return body, notch, grid_left, grid_top, cell_w, cell_h, radius
 
-        plot.setXRange(-0.5, 5.5, padding=0)
-        plot.setYRange(-3.5, 0.5, padding=0)
-        self.refresh()
+    def _center_xy(self, well_id, grid_left, grid_top, cell_w, cell_h):
+        r, c = self._rc[well_id]
+        return grid_left + (c + 0.5) * cell_w, grid_top + (r + 0.5) * cell_h
+
+    def _well_center(self, well_id) -> QPoint:
+        """The centre pixel of a well's circle (widget coordinates) — the point a click must land on. A
+        small read-only surface for tests (feed it to a simulated click / to ``_well_at``)."""
+        _b, _n, gl, gt, cw, ch, _r = self._layout()
+        cx, cy = self._center_xy(well_id, gl, gt, cw, ch)
+        return QPoint(round(cx), round(cy))
+
+    def _well_at(self, pos):
+        """The ``well_id`` whose circle contains ``pos`` (a QPoint/QPointF in widget coordinates), or
+        ``None``. This IS the click hit-test: which well circle did the pointer fall inside."""
+        _b, _n, gl, gt, cw, ch, radius = self._layout()
+        px = float(pos.x())
+        py = float(pos.y())
+        hit_r2 = (radius * 1.05) ** 2                        # a touch of forgiveness around the rim
+        for wid in self.well_ids:
+            cx, cy = self._center_xy(wid, gl, gt, cw, ch)
+            if (px - cx) ** 2 + (py - cy) ** 2 <= hit_r2:
+                return wid
+        return None
 
     # --- selection ----------------------------------------------------------
     @property
@@ -141,43 +201,152 @@ class _PlateWidget(pg.PlotWidget):
 
     def select(self, well_id):
         """Programmatic + click-driven selection: highlight the well and notify via ``on_select``."""
-        if well_id not in self._pos:
+        if well_id not in self._rc:
             return
         self._selected = well_id
-        self.refresh()
+        self.update()
         if self._on_select is not None:
             self._on_select(well_id)
 
     def refresh(self):
-        """(Re)build the spot brushes/pens from the current per-well status + the selection.
+        """Re-read status + repaint. Status is pulled live from ``status_of`` inside ``paintEvent``, so a
+        repaint is all that is needed to reflect an upstream status change."""
+        self.update()
 
-        The SELECTED well gets a thick, high-contrast dark ring (clearly distinct from the cyan HOVER
-        pen), plus a size bump, so the selection reads even on a light "empty" well."""
-        spots = []
+    # --- painting -----------------------------------------------------------
+    @staticmethod
+    def _body_path(rect: QRectF, notch: float) -> QPainterPath:
+        """A rounded-rectangle plate body whose TOP-LEFT corner is a diagonal chamfer of size ``notch``
+        (the A1 orientation cut of a real microplate)."""
+        left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
+        cr = min(rect.width(), rect.height()) * 0.045       # gentle rounding on the other corners
+        path = QPainterPath()
+        path.moveTo(left + notch, top)                       # start just past the A1 chamfer
+        path.lineTo(right - cr, top)
+        path.quadTo(right, top, right, top + cr)             # top-right
+        path.lineTo(right, bottom - cr)
+        path.quadTo(right, bottom, right - cr, bottom)       # bottom-right
+        path.lineTo(left + cr, bottom)
+        path.quadTo(left, bottom, left, bottom - cr)         # bottom-left
+        path.lineTo(left, top + notch)
+        path.lineTo(left + notch, top)                       # the diagonal A1 chamfer
+        path.closeSubpath()
+        return path
+
+    def paintEvent(self, _ev):
+        body, notch, gl, gt, cw, ch, radius = self._layout()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+
+        # Plate body: off-white fill + subtle darker border, with the chamfered A1 corner.
+        p.setPen(QPen(self._BODY_BORDER, 1.5))
+        p.setBrush(self._BODY_FILL)
+        p.drawPath(self._body_path(body, notch))
+
+        # Faint inner bevel: a lighter stroke just inside the body edge (a thin plastic lip).
+        inner = body.adjusted(3.0, 3.0, -3.0, -3.0)
+        p.setPen(QPen(self._BODY_BEVEL, 1.2))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(self._body_path(inner, notch * 0.82))
+
+        # Muted row (A-D, left gutter) + column (1-6, top gutter) labels.
+        p.setPen(self._LABEL_COLOR)
+        font = p.font()
+        font.setPointSizeF(max(6.0, radius * 0.52))
+        p.setFont(font)
+        for c in range(6):
+            cx = gl + (c + 0.5) * cw
+            p.drawText(QRectF(cx - cw / 2.0, body.top(), cw, gt - body.top()),
+                       int(Qt.AlignHCenter | Qt.AlignVCenter), str(c + 1))
+        for r in range(4):
+            cy = gt + (r + 0.5) * ch
+            p.drawText(QRectF(body.left(), cy - ch / 2.0, gl - body.left(), ch),
+                       int(Qt.AlignHCenter | Qt.AlignVCenter), PLATE_ROWS[r])
+
+        # Wells.
         for wid in self.well_ids:
-            x, y = self._pos[wid]
-            status = self._status_of(wid)
-            is_sel = (wid == self._selected)
-            spots.append({
-                "pos": (x, y),
-                "data": wid,
-                "brush": pg.mkBrush(_status_color(status)),
-                # Selected: thick near-black ring (NOT the cyan hover colour). Unselected: thin light grey.
-                "pen": (pg.mkPen((20, 20, 25), width=4) if is_sel else pg.mkPen((120, 120, 120), width=1)),
-                "size": (42 if is_sel else 34),
-            })
-        self._scatter.setData(spots)
+            cx, cy = self._center_xy(wid, gl, gt, cw, ch)
+            self._paint_well(p, wid, cx, cy, radius)
+
+        p.end()
+
+    def _paint_well(self, p: QPainter, wid, cx: float, cy: float, radius: float):
+        """One recessed well: a darker rim/shadow, a status-coloured base, an inner-shadow ring for depth,
+        then the selection/hover ring and a centred id label."""
+        center = QPointF(cx, cy)
+        fill = QColor(*_status_color(self._status_of(wid)))
+
+        # Depression rim / drop shadow: a slightly larger, darker disc under the base.
+        p.setPen(Qt.NoPen)
+        p.setBrush(self._WELL_RIM)
+        p.drawEllipse(center, radius + 1.6, radius + 1.6)
+
+        # Well base: the status colour, with a faintly darker outline.
+        p.setBrush(fill)
+        p.setPen(QPen(self._WELL_RIM.darker(118), 1.0))
+        p.drawEllipse(center, radius, radius)
+
+        # Inner-shadow ring just inside the rim -> reads as a recessed depression, not a flat dot.
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(self._WELL_INNER_SHADOW, max(1.5, radius * 0.12)))
+        p.drawEllipse(center, radius - 1.5, radius - 1.5)
+
+        # Selection (thick dark ring) and hover (subtle blue ring) — clearly distinct.
+        if wid == self._selected:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(self._SELECT_RING, 3.0))
+            p.drawEllipse(center, radius + 3.5, radius + 3.5)
+        elif wid == self._hovered:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(self._HOVER_RING, 2.0))
+            p.drawEllipse(center, radius + 2.5, radius + 2.5)
+
+        # Centred well-id label — dark, so it stays legible on grey/amber/green alike.
+        p.setPen(self._WELL_ID_COLOR)
+        lab = p.font()
+        lab.setPointSizeF(max(5.5, radius * 0.55))
+        lab.setBold(False)
+        p.setFont(lab)
+        p.drawText(QRectF(cx - radius, cy - radius, 2 * radius, 2 * radius), int(Qt.AlignCenter), wid)
 
     # --- events -------------------------------------------------------------
-    def _on_spot_clicked(self, _item, points):
-        if not len(points):
-            return
-        self.select(str(points[0].data()))
+    @staticmethod
+    def _event_pos(ev):
+        """Widget-local click point, tolerant across Qt bindings (Qt6 ``position()`` -> Qt5 ``pos()``)."""
+        if hasattr(ev, "position"):
+            pt = ev.position()
+            return pt.toPoint() if hasattr(pt, "toPoint") else pt
+        return ev.pos()
+
+    def mousePressEvent(self, ev):
+        wid = self._well_at(self._event_pos(ev))
+        if wid is not None:
+            self.select(wid)
+        else:
+            super().mousePressEvent(ev)
 
     def mouseDoubleClickEvent(self, ev):
-        super().mouseDoubleClickEvent(ev)
-        if self._selected is not None and self._on_open is not None:
-            self._on_open(self._selected)
+        wid = self._well_at(self._event_pos(ev))
+        if wid is not None:
+            self.select(wid)
+            if self._on_open is not None:
+                self._on_open(wid)
+        else:
+            super().mouseDoubleClickEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        wid = self._well_at(self._event_pos(ev))
+        if wid != self._hovered:
+            self._hovered = wid
+            self.update()
+        super().mouseMoveEvent(ev)
+
+    def leaveEvent(self, ev):
+        if self._hovered is not None:
+            self._hovered = None
+            self.update()
+        super().leaveEvent(ev)
 
 
 class _ExperimentPanel:
