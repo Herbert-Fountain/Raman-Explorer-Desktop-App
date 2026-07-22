@@ -6,6 +6,7 @@ import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.core import qt_worker as _qw
+from raman.analysis.group_stats_panel import stack_panel_title as _title
 
 _logger = _get_logger("ask")
 
@@ -84,27 +85,27 @@ class _AskPanel:
         means_lbl.setText(""); means_box.setVisible(False)
         # Relabel the plots + status for the active (template × question).
         if is_corr:
-            mean_plot.setLabel("left", "(no group means for correlation)", **_label_css)
-            diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
-            raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+            _title(mean_plot, "(no group means for correlation)", _label_css)
+            _title(diff_plot, "ρ preprocessed", _label_css)
+            _title(raw_diff_plot, "ρ raw", _label_css)
             status.setText("Pick a variable + direction and press Run.")
         elif is_equiv:
             _pair = "nuclear vs cytoplasm" if is_nuc else "the two groups"
-            mean_plot.setLabel("left", ("Region mean (nuclear/cytoplasm)" if is_nuc
-                                        else "Group mean ± std"), **_label_css)
-            diff_plot.setLabel("left", ("Δ = nuclear − cytoplasm with ±equivalence margin" if is_nuc
-                                        else "Δ = B − A with ±equivalence margin"), **_label_css)
+            _title(mean_plot, ("Region mean (nuclear/cytoplasm)" if is_nuc
+                               else "Group mean ± std"), _label_css)
+            _title(diff_plot, ("Δ = nuclear − cytoplasm with ±equivalence margin" if is_nuc
+                               else "Δ = B − A with ±equivalence margin"), _label_css)
             status.setText(f"Set an equivalence margin, then Run to test whether {_pair} are the "
                            "SAME (not just 'no significant difference')."
                            + ("" if is_nuc else " Pick two groups first."))
         elif is_cmp:
-            mean_plot.setLabel("left", "Group mean ± std", **_label_css)
-            diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
-            raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+            _title(mean_plot, "Group mean ± std", _label_css)
+            _title(diff_plot, "Δ preprocessed = B − A", _label_css)
+            _title(raw_diff_plot, "Δ raw = B − A", _label_css)
             status.setText("Pick two groups and press Run.")
         else:  # nuc_cyt difference
-            mean_plot.setLabel("left", "Region mean (nuclear/cytoplasm)", **_label_css)
-            diff_plot.setLabel("left", "Δ = nuclear − cytoplasm", **_label_css)
+            _title(mean_plot, "Region mean (nuclear/cytoplasm)", _label_css)
+            _title(diff_plot, "Δ = nuclear − cytoplasm", _label_css)
             status.setText("Press Run to compare nuclear vs cytoplasm "
                            "(needs a nucleus mask + per-point spectra).")
         # The stack carries ONE shared x-axis caption, on its bottom VISIBLE panel — and which panel
@@ -302,11 +303,13 @@ class _AskPanel:
                               fwer_threshold=(res_raw.fwer_threshold_t
                                               if corr == "fwer" else None), Qt=Qt)
 
-            # Group-named diff-plot axes (clearer than the fixed "B − A").
-            diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001)", **_label_css)
-            t_plot.setLabel("left", "t preprocessed", **_label_css)
-            raw_diff_plot.setLabel("left", f"Δ raw = {nameB} − {nameA}", **_label_css)
-            raw_t_plot.setLabel("left", "t raw", **_label_css)
+            # Group-named diff-plot titles (clearer than the fixed "B − A"). These interpolate a
+            # USER-TYPED name, so they are unbounded — the reason the identity is a horizontal title
+            # and not a rotated axis label, which would truncate into a plausible shorter one.
+            _title(diff_plot, f"Δ = {nameB} − {nameA} (×0.001)", _label_css)
+            _title(t_plot, "t preprocessed", _label_css)
+            _title(raw_diff_plot, f"Δ raw = {nameB} − {nameA}", _label_css)
+            _title(raw_t_plot, "t raw", _label_css)
 
             sig = _gs_sig_mask(res, corr)
             msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
@@ -464,13 +467,13 @@ class _AskPanel:
             _draw_diff_on(diff_plot, wn_a, res.rho, _gs_corr_sig(res, corr),
                           fwer_threshold=(res.fwer_threshold if corr == "fwer"
                                           else None), Qt=Qt)
-            diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
+            _title(diff_plot, "ρ preprocessed", _label_css)
             if res_raw is not None:
                 _draw_diff_on(raw_diff_plot, raw_wn, res_raw.rho,
                               _gs_corr_sig(res_raw, corr),
                               fwer_threshold=(res_raw.fwer_threshold
                                               if corr == "fwer" else None), Qt=Qt)
-                raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+                _title(raw_diff_plot, "ρ raw", _label_css)
             else:
                 raw_diff_plot.clear()
             _msg = (f"{_varname} vs Raman ({d}): "
@@ -844,7 +847,7 @@ class _AskPanel:
             if _draw_equiv_on is not None:
                 _draw_equiv_on(diff_plot, wn_a, res.delta, res.ci_lo, res.ci_hi,
                                res.margin, res.equiv_sig, Qt=Qt)
-            diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001) ± margin", **_label_css)
+            _title(diff_plot, f"Δ = {nameB} − {nameA} (×0.001) ± margin", _label_css)
             n_eq = int(np.asarray(res.equiv_sig).sum())
             header.setText(
                 f"{nameA} vs {nameB}: EQUIVALENT at {n_eq} of {wn_a.size} wavenumbers "
@@ -1371,15 +1374,15 @@ class _AskPanel:
 
         mean_plot = pg.PlotWidget()
         self.mean_plot = mean_plot
-        mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+        _title(mean_plot, "Group mean ± std", _label_css)
         mean_plot.addLegend()
         diff_plot = pg.PlotWidget()
         self.diff_plot = diff_plot
-        diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
+        _title(diff_plot, "Δ preprocessed = B − A", _label_css)
         diff_plot.setXLink(mean_plot)
         raw_diff_plot = pg.PlotWidget()
         self.raw_diff_plot = raw_diff_plot
-        raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+        _title(raw_diff_plot, "Δ raw = B − A", _label_css)
         raw_diff_plot.setXLink(mean_plot)
         # Compare-template only: EFFECT (Δ, native units, above) and INFERENCE (the studentized t,
         # here) live on SEPARATE axes, because the FWER threshold is on the |t| scale and drawing it
@@ -1390,13 +1393,13 @@ class _AskPanel:
         # saying what a t is, next to a Δ panel that carries both its units and its sign convention.
         t_plot = pg.PlotWidget()
         self.t_plot = t_plot
-        t_plot.setLabel("left", "t preprocessed = Δ / SE", **_label_css)
+        _title(t_plot, "t preprocessed = Δ / SE", _label_css)
         t_plot.setXLink(mean_plot)
         raw_t_plot = pg.PlotWidget()
         self.raw_t_plot = raw_t_plot
-        raw_t_plot.setLabel("left", "t raw = Δ / SE", **_label_css)
+        _title(raw_t_plot, "t raw = Δ / SE", _label_css)
         raw_t_plot.setXLink(mean_plot)
-        # Same five X-linked plots as the Group Stats tab, same scroll-area + minimum-height
+        # Same five X-linked plots as the Group Stats tab, same scroll-area + readability-floor
         # treatment + the same single shared x-axis caption, from the SAME helpers — so the two
         # stacks cannot drift apart. Unlike Group Stats this stack hides panels per template, so
         # _on_template re-runs the caption placement after every visibility change.

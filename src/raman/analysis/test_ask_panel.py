@@ -21,11 +21,11 @@ from qtpy.QtTest import QTest
 from raman.core import qt_worker
 from raman.analysis import group_stats as _gs
 from raman.analysis.ask_panel import build_ask_widget
-from raman.analysis.group_stats_panel import plot_stack_min_height
+from raman.analysis.group_stats_panel import _MIN_PLOT_HEIGHT_PX
 from raman.app.napari_explorer import _gs_sig_mask, _draw_diff_on, _draw_equiv_on
 
-# The label CSS the real app injects (napari_explorer.py) — the font size drives how long the
-# rotated left-axis labels render, so the layout tests must use it.
+# The label CSS the real app injects (napari_explorer.py) — the font size drives how the panel
+# titles render, so the layout tests must use it.
 _APP_LABEL_CSS = {"font-size": "11pt", "color": "k"}
 
 
@@ -134,11 +134,15 @@ def _drive(w):
     return run_btn, save_btn, alpha
 
 
-# --- plot-stack readability (2026-07-21) ---------------------------------------------------------
-# The Ask tab stacks the SAME five X-linked plots as Group Stats and must get the SAME scroll-area +
-# minimum-height treatment, from the same helper — otherwise the two drift apart and only one of them
-# stops clipping its rotated y-axis labels. (Pixel-level clipping is verified by rendering; see
-# RESEARCH_NOTEBOOK 2026-07-21.)
+# --- plot-stack readability (2026-07-22) ---------------------------------------------------------
+# The Ask tab stacks the SAME five X-linked plots as Group Stats and must get the SAME treatment from
+# the same helpers, or the two drift apart. This tab is also WHY a reserved height can never make the
+# rotated-label hazard safe: it REWRITES the panel identities at runtime, per template and per Run,
+# interpolating user-typed group names (f"Δ = {nameB} − {nameA}") — unbounded strings that no
+# build-time minimum can size for. MEASURED in the real app: the build-time minimum reserved room for
+# a 169.8 px label, and the Nuclear-vs-Cytoplasm template then installed a 233.7 px one on a panel
+# whose minimum height never moved. So the identity is a horizontal title, which cannot truncate into
+# a plausible shorter identity. (Pixel-level proof is by render; see the commit body.)
 
 def _plot_scroll_area(w):
     for area in w.findChildren(QScrollArea):
@@ -157,10 +161,8 @@ def test_ask_plot_stack_is_scrollable_with_a_uniform_minimum_height(_app):
     plots = area.widget().findChildren(pg.PlotWidget)
     assert len(plots) == 5, "mean + Δ preprocessed + t preprocessed + Δ raw + t raw"
     mins = {p.minimumHeight() for p in plots}
-    assert len(mins) == 1, "the X-linked stack reads as one figure — panel heights stay uniform"
-    need = max(float(p.getAxis("left").label.boundingRect().width()) for p in plots)
-    assert mins.pop() >= need, \
-        "every panel must be tall enough for the longest rotated y-axis label"
+    assert mins == {_MIN_PLOT_HEIGHT_PX}, \
+        "the X-linked stack reads as one figure — one readability floor, applied to every panel"
 
 
 def test_ask_short_window_scrolls_instead_of_squashing_the_plots(_app):
@@ -170,11 +172,27 @@ def test_ask_short_window_scrolls_instead_of_squashing_the_plots(_app):
     QApplication.processEvents()
     try:
         plots = area.widget().findChildren(pg.PlotWidget)
-        floor = plot_stack_min_height(plots)
-        assert all(p.height() >= floor for p in plots)
+        assert all(p.height() >= _MIN_PLOT_HEIGHT_PX for p in plots)
         assert area.verticalScrollBar().maximum() > 0, "the overflowing stack really scrolls"
     finally:
         w.hide()
+
+
+def test_no_ask_panel_identifies_itself_with_a_rotated_left_axis_label(_app):
+    """Across EVERY template — the identities are rewritten per template, and each rewrite is another
+    chance to put an unbounded, truncatable string back on the rotated axis."""
+    w, *_ = _make_ask(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    plots = area.widget().findChildren(pg.PlotWidget)
+    for template in ("compare", "correlate", "nuc_cyt", "equivalence"):
+        _select_template(w, template)
+        QApplication.processEvents()
+        assert [p.getAxis("left").labelText for p in plots] == [""] * len(plots), \
+            f"{template}: a rotated left-axis label truncates into a plausible shorter identity"
+        for p in plots:
+            if not p.isHidden():
+                assert p.getPlotItem().titleLabel.text, \
+                    f"{template}: a visible panel with no title says nothing about which arm it is"
 
 
 def test_the_shared_wavenumber_caption_follows_the_bottom_VISIBLE_panel(_app):
@@ -202,16 +220,16 @@ def test_the_shared_wavenumber_caption_follows_the_bottom_VISIBLE_panel(_app):
         assert labelled[0].getAxis("bottom").labelText == "Raman Shift (cm⁻¹)"
 
 
-def test_ask_t_axes_say_what_a_t_is(_app):
+def test_ask_t_panels_say_what_a_t_is(_app):
     """Matches the Group Stats stack: "t preprocessed" alone names the panel without saying what the
     quantity is, next to a Δ panel that carries units and a sign convention."""
     w, *_ = _make_ask(_APP_LABEL_CSS)
     _select_template(w, "compare")
     QApplication.processEvents()
     area = _plot_scroll_area(w)
-    lefts = [p.getAxis("left").labelText for p in area.widget().findChildren(pg.PlotWidget)]
-    assert "t preprocessed = Δ / SE" in lefts
-    assert "t raw = Δ / SE" in lefts
+    titles = [p.getPlotItem().titleLabel.text for p in area.widget().findChildren(pg.PlotWidget)]
+    assert "t preprocessed = Δ / SE" in titles
+    assert "t raw = Δ / SE" in titles
 
 
 def test_ask_compare_numbers_are_scheduling_invariant(_app):
