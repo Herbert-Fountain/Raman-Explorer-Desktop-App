@@ -812,3 +812,43 @@ def test_readouts_dual_flatfield_no_background_falls_back_to_raw():
         cells, img, flatfield_on=True, cell_mask=cmask)
     assert prov["applied"] is False                         # correction could not be applied
     assert active == raw                                    # raw preserved as the active value
+
+
+# --- blanks must honour the configured minimum clearance from cells ---------- #
+
+def test_pick_blank_pixels_honours_a_minimum_clearance_from_cells():
+    """`blank_min_distance_um` was read only by the CLI; the GUI auto-pick ignored it, and
+    26 of Session 23's 40 blanks sat inside the configured 30 µm (closest 10.9 µm)."""
+    import numpy as np
+    from raman.targeting.targeting import pick_blank_pixels, blank_clearance_px
+    labels = np.zeros((120, 120), int)
+    labels[50:70, 50:70] = 1                       # one cell in the middle
+    roi = np.ones_like(labels, dtype=bool)
+    pts = pick_blank_pixels(labels, roi, 9, edge_margin_px=2, min_clearance_px=25.0)
+    assert pts, "no blank could be placed at all"
+    assert min(blank_clearance_px(pts, labels)) >= 25.0
+
+
+def test_pick_blank_pixels_returns_fewer_rather_than_a_too_close_substitute():
+    """Never relax the clearance silently: an under-cleared blank measures cell, not
+    substrate. Returning fewer points is what lets the caller report a shortfall."""
+    import numpy as np
+    from raman.targeting.targeting import pick_blank_pixels, blank_clearance_px
+    labels = np.zeros((60, 60), int)
+    labels[10:50, 10:50] = 1                       # cell fills most of the field
+    roi = np.ones_like(labels, dtype=bool)
+    loose = pick_blank_pixels(labels, roi, 8, edge_margin_px=1)
+    tight = pick_blank_pixels(labels, roi, 8, edge_margin_px=1, min_clearance_px=40.0)
+    assert len(loose) > len(tight)                 # the control: the loose call fills up
+    assert tight == [] or min(blank_clearance_px(tight, labels)) >= 40.0
+
+
+def test_blank_clearance_px_measures_distance_to_the_nearest_cell():
+    import numpy as np
+    from raman.targeting.targeting import blank_clearance_px
+    labels = np.zeros((40, 40), int)
+    labels[20, 20] = 1
+    # distinct values, so a swapped x/y binding cannot pass
+    assert blank_clearance_px([(20.0, 25.0)], labels) == [5.0]
+    assert blank_clearance_px([(28.0, 20.0)], labels) == [8.0]
+    assert blank_clearance_px([(999.0, 0.0)], labels) == [0.0]

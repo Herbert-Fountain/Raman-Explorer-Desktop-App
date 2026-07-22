@@ -440,3 +440,166 @@ def test_plan_gated_targets_seed_does_not_move_cells_between_focal_tiles():
                                   blanks=[], order_seed=seed)
         return {f.suffix: sorted(t.name for t in f.targets if t.kind == "cell") for f in plan.files}
     assert tile_map(None) == tile_map(5)                 # identical tiles, identical membership
+
+
+# --- blanks are never silently lost by focal tiling -------------------------- #
+
+def test_a_tile_holding_only_blanks_does_not_discard_them():
+    """`_tile_files` used to `continue` past any tile with no cells — and blanks are
+    chosen for MAXIMUM clearance from cells, so they are exactly the points most
+    likely to be alone in a tile. The blank must survive into a written file."""
+    cells = [_cell(1, 20, 20), _cell(2, 24, 22)]
+    # pixel 20 -> stage 1040; tile_um=20 puts the cells in one tile. The blank sits
+    # ~200 µm away in stage space: its own tile, with no cell in it.
+    blanks = [_blank(0, 1240.0, 2040.0)]
+    plan = plan_gated_targets(cells, _HULL, {}, _T(),
+                              npts=1, tile_um=20.0, blanks=blanks)
+    written = [t for t in _all_targets(plan) if t.kind == "blank"]
+    assert [t.name for t in written] == ["blank_000"], (
+        "an acquired background point was dropped by focal tiling")
+    assert plan.summary.n_blanks_written == 1
+    assert plan.summary.n_total_spectra == plan.summary.n_cell_points + 1
+
+
+def test_every_written_file_still_contains_at_least_one_cell_when_tiled():
+    """The control for the fix above: re-homing orphan blanks must not create a
+    cell-free file (nothing to focus on)."""
+    cells = [_cell(1, 20, 20), _cell(2, 60, 70)]
+    blanks = [_blank(0, 1240.0, 2040.0), _blank(1, 900.0, 1900.0)]
+    plan = plan_gated_targets(cells, _HULL, {}, _T(),
+                              npts=1, tile_um=20.0, blanks=blanks)
+    assert plan.files
+    for f in plan.files:
+        assert any(t.kind == "cell" for t in f.targets), f.suffix
+    assert sum(1 for t in _all_targets(plan) if t.kind == "blank") == 2
+
+
+def test_an_orphan_blank_is_rehomed_to_the_NEAREST_written_tile():
+    """Distinct positions, not equal ones: a wrong binding would still "keep" the
+    blank but attach it to the far tile, at a focus a whole field away."""
+    near = _cell(1, 20, 20)          # stage (1040, 2040)
+    far = _cell(2, 80, 80)           # stage (1160, 2160)
+    blanks = [_blank(0, 1045.0, 2045.0)]     # its own tile, but adjacent to `near`
+    plan = plan_gated_targets([near, far], _HULL, {}, _T(),
+                              npts=1, tile_um=4.0, blanks=blanks)
+    host = [f for f in plan.files if any(t.kind == "blank" for t in f.targets)]
+    assert len(host) == 1
+    assert {t.source_label for t in host[0].targets if t.kind == "cell"} == {1}
+
+
+def test_manifest_records_blanks_written_not_only_blanks_placed():
+    """The provenance record must describe the FILE. With per-group files a single
+    placed blank is written into each group's file, so `blanks` (placed) and
+    `blanks_written` legitimately differ — and the manifest must not conflate them."""
+    # TWO target groups -> two files, each of which gets the one placed blank.
+    two_targets = {"0": {"thresholds": [0.5],
+                         "groups": [{"name": "lo", "exclude": False, "target": True},
+                                    {"name": "hi", "exclude": False, "target": True}]}}
+    cells = [_cell(1, 50, 50, fl={"0": 0.9}), _cell(2, 40, 60, fl={"0": 0.2})]
+    plan = plan_gated_targets(cells, _HULL, two_targets, _T(), npts=1,
+                              tile_um=0.0, blanks=[_blank(0, 5000, 6000)],
+                              combine=False)
+    man = build_export_manifest(
+        plan, scope="all cells", gates_meta=[], fiducial_labels=[],
+        output_files=["point_list.csv"], timestamp="t", git_commit="g")
+    n_written = sum(1 for f in plan.files for t in f.targets if t.kind == "blank")
+    assert len(plan.files) == 2 and n_written == 2, (len(plan.files), n_written)
+    assert man["counts"]["blanks"] == 1            # PLACED
+    assert man["counts"]["blanks_written"] == 2    # in the FILES — the two must not be conflated
+
+
+def test_preview_shows_blanks_written_not_only_blanks_placed():
+    """The pre-export readout must expose the number the FILE will hold, so a run that is
+    about to go to the scope with no background is visible before it is written."""
+    plan = plan_gated_targets([_cell(1, 50, 50), _cell(2, 40, 60)], _HULL, {}, _T(),
+                              npts=1, tile_um=0.0,
+                              blanks=[_blank(0, 1000, 2000), _blank(1, 1010, 2010)])
+    lines = format_plan_preview(plan.summary, calibrated=True, rms_um=1.0, rms_max=5.0,
+                                scope="all", gate_desc="no gate", blanks_placed=2)
+    assert any("Blanks written: 2" in ln for ln in lines), lines
+
+
+def test_preview_warns_when_the_export_would_carry_no_blank_at_all():
+    plan = plan_gated_targets([_cell(1, 50, 50)], _HULL, {}, _T(),
+                              npts=1, tile_um=0.0, blanks=[])
+    lines = format_plan_preview(plan.summary, calibrated=True, rms_um=1.0, rms_max=5.0,
+                                scope="all", gate_desc="no gate", blanks_placed=3)
+    assert any("no measured background" in ln for ln in lines), lines
+
+
+# --- the per-band export is the ONLY blank path: it must never be silent ----- #
+
+def _band_export_self(tmp_path, blank_px, band_blanks):
+    """A minimal TargetingWindow stand-in over a REAL AppState for `_export_one_band`."""
+    from unittest.mock import MagicMock
+    from raman.core.app_state import AppState
+    from types import SimpleNamespace
+    st = AppState()
+    st["band_plan"] = {
+        "band_cells": {0: [1, 2]},
+        "cells": [{"id": 1, "x": 10.0, "y": 10.0}, {"id": 2, "x": 20.0, "y": 12.0}],
+        "cell_group": {},
+        "plan": SimpleNamespace(bands=[SimpleNamespace(index=0, set_z_um=1.5)]),
+        "transform": _T(),
+    }
+    st["blank_px"] = list(blank_px)
+    ns = MagicMock()
+    ns._state = st
+    ns._log = MagicMock()
+    ns._pts_per_cell_spin.value = lambda: 1
+    ns._out_csv_edit.text = lambda: str(tmp_path / "out.csv")
+    ns._live_band_blanks = lambda bp: dict(band_blanks)
+    return ns
+
+
+def _run_band_export(ns, band_idx=0):
+    from raman.targeting import targeting_window
+    return targeting_window.TargetingWindow._export_one_band(ns, band_idx)
+
+
+def test_the_per_band_export_states_the_blank_count_even_when_it_is_zero(tmp_path):
+    """`+ N blanks` used to be appended only when N > 0, so a band with none read exactly
+    like a band that had some. Sessions 13-17 placed 30 blanks and exported a band holding 0."""
+    ns = _band_export_self(tmp_path, blank_px=[(5.0, 5.0)] * 30, band_blanks={})
+    msg = _run_band_export(ns)
+    assert "0 blanks" in msg, msg
+    logged = [(c.args[0], c.kwargs.get("color")) for c in ns._log.call_args_list]
+    assert any("0 of 30" in t for t, _c in logged), logged
+    assert any(c == "red" for t, c in logged if "0 of 30" in t), logged
+
+
+def test_the_per_band_export_reports_the_blanks_it_did_write(tmp_path):
+    """The control: a band WITH blanks must say so, and must not raise the alarm."""
+    ns = _band_export_self(tmp_path, blank_px=[(5.0, 5.0)] * 3,
+                           band_blanks={0: [(7, 100.0, 200.0, True),
+                                            (8, 110.0, 210.0, True),
+                                            (9, 120.0, 220.0, True)]})
+    msg = _run_band_export(ns)
+    assert "3 blanks" in msg, msg
+    logged = [c.args[0] for c in ns._log.call_args_list]
+    assert not any("NO background points" in t for t in logged), logged
+
+
+def test_the_per_band_export_warns_about_blanks_that_no_band_will_ever_measure(tmp_path):
+    """Blanks binned into a band with no cells are never exported by any band. Their loss was
+    uncounted and unlogged (focal_bands.bin_blanks_to_bands drops them silently)."""
+    ns = _band_export_self(tmp_path, blank_px=[(5.0, 5.0)] * 10,
+                           band_blanks={0: [(1, 100.0, 200.0, True),
+                                            (2, 110.0, 210.0, True)]})
+    _run_band_export(ns)
+    logged = [c.args[0] for c in ns._log.call_args_list]
+    assert any("8 of 10" in t and "outside every cell-bearing band" in t
+               for t in logged), logged
+
+
+def test_the_per_band_export_writes_blank_names_the_importer_can_classify(tmp_path):
+    """The round trip at the band-export end: whatever this writes must parse back as a blank."""
+    from raman.session.pointlist_results import parse_point_name
+    ns = _band_export_self(tmp_path, blank_px=[(5.0, 5.0)] * 2,
+                           band_blanks={0: [(6, 100.0, 200.0, True),
+                                            (41, 110.0, 210.0, True)]})
+    _run_band_export(ns)
+    written = ns._state["point_list_path"]
+    names = [ln.split(",")[0] for ln in open(written).read().splitlines() if ln.strip()]
+    blanks = [n for n in names if parse_point_name(n).kind == "blank"]
+    assert sorted(parse_point_name(b).cell_id for b in blanks) == [6, 41]

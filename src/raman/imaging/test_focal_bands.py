@@ -250,3 +250,37 @@ def test_collected_review_header_flags_reconstructed():
     # reconstructed flag but no source -> still marked, just without the parenthetical
     assert fb.collected_review_header({"reconstructed": True}) == \
         "Collected focal bands — RECONSTRUCTED — read-only"
+
+
+# --- the per-band export must SAY what happened to the blanks ---------------- #
+
+def test_blank_export_report_is_silent_when_every_placed_blank_is_in_this_band():
+    from raman.imaging.focal_bands import blank_export_report
+    assert blank_export_report(3, 5, 5, 5) == []
+
+
+def test_blank_export_report_shouts_when_this_band_has_none_but_blanks_exist():
+    """The archived failure: sessions 18-23 placed 40 blanks and exported a band that
+    contained 1; sessions 13-17 placed 30 and exported a band that contained 0. A band
+    with none must not export in silence."""
+    from raman.imaging.focal_bands import blank_export_report
+    msgs = blank_export_report(7, 0, 40, 39)
+    assert msgs, "a band exporting zero blanks reported nothing"
+    text = " ".join(m for m, _c in msgs)
+    assert "0 of 40" in text and "NO background points" in text
+    assert any(c == "red" for _m, c in msgs)
+
+
+def test_blank_export_report_flags_blanks_that_land_in_no_exported_band():
+    from raman.imaging.focal_bands import blank_export_report
+    msgs = blank_export_report(2, 3, 40, 31)
+    text = " ".join(m for m, _c in msgs)
+    assert "9 of 40" in text
+    assert "outside every cell-bearing band" in text
+
+
+def test_blank_export_report_says_so_when_no_blank_was_placed_at_all():
+    from raman.imaging.focal_bands import blank_export_report
+    msgs = blank_export_report(0, 0, 0, 0)
+    assert len(msgs) == 1
+    assert "NO blanks are placed" in msgs[0][0]

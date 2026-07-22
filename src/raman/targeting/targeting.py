@@ -28,6 +28,7 @@ from skimage.morphology import disk
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from raman.imaging.registration import Similarity, apply_similarity
+from raman.core.blank_ids import blank_point_name as _blank_name
 
 
 def seeded_shuffle(candidates, seed):
@@ -208,7 +209,7 @@ def build_target_list(
             pixel_xy = np.array([[float(cx), float(cy)]])
             stage_xy = apply_similarity(transform, pixel_xy)[0]
             blanks.append(TargetPoint(
-                name=f"blank_{i:03d}",
+                name=_blank_name(i),
                 x_um=float(stage_xy[0]),
                 y_um=float(stage_xy[1]),
                 kind="blank",
@@ -248,7 +249,26 @@ def _interleave_cells_and_blanks(
     return out
 
 
-def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None):
+def blank_clearance_px(points_xy, labels):
+    """Distance in PIXELS from each ``(x, y)`` to the nearest cell pixel in ``labels``.
+
+    The measurable version of "is this blank actually on bare substrate". Used to report the
+    clearance the auto-picker achieved and to warn on a hand-placed blank: the on-a-cell check
+    alone accepts a point 1 px outside an outline, and half of the one real blank acquisition
+    (June 2026, ``MEASURED-BLANK.md`` §1) landed on cells or debris. A point outside the image
+    reports 0.0 (no clearance can be claimed for it)."""
+    labels = np.asarray(labels)
+    h, w = labels.shape[0], labels.shape[1]
+    dist_cell = distance_transform_edt(labels <= 0)
+    out = []
+    for x, y in (points_xy or ()):
+        xi, yi = int(round(float(x))), int(round(float(y)))
+        out.append(float(dist_cell[yi, xi]) if (0 <= yi < h and 0 <= xi < w) else 0.0)
+    return out
+
+
+def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None,
+                      min_clearance_px=None):
     """Pick up to `blank_count` blank/background pixel positions, spread EVENLY
     across the ROI and kept clear of cells and the image/ROI border. The ROI is
     diced into a grid of ~blank_count cells and the most cell-free spot in each
@@ -257,6 +277,15 @@ def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None):
     blank is never inside a cell (labels > 0) and is at least `edge_margin_px` from
     the ROI edge and the image border. Returns (x_px, y_px) = (col, row) tuples.
     Deterministic. `edge_margin_px` defaults to ~1% of the smaller image dimension.
+
+    ``min_clearance_px`` (optional) is a HARD minimum distance from any cell — the
+    pixel-space form of the config's ``blank_min_distance_um``, which until now was read
+    only by the CLI path and had no effect on the GUI's auto-pick. It is never relaxed:
+    when the field cannot supply ``blank_count`` spots that far from every cell, FEWER
+    points are returned, so the caller reports a shortfall instead of the picker quietly
+    substituting a spot 11 µm from a cell. Measured on Session 23's 40 auto-placed blanks,
+    26 sat inside the configured 30 µm and the closest was 10.9 µm — and 5 of the 10 blanks
+    in the one real acquisition landed on cells or debris.
 
     Used by the mosaic/gated export to add background points; factored out so it
     can be unit-tested."""
@@ -277,6 +306,14 @@ def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None):
     ys, xs = np.where(valid)
     if ys.size == 0:                                      # margin too strict → relax
         ys, xs = np.where(roi & (labels <= 0))
+        if ys.size == 0:
+            return []
+    if min_clearance_px:
+        # Applied AFTER the edge-margin relax and never itself relaxed: an under-cleared
+        # blank measures cell, not substrate, which is the failure this constraint exists
+        # to prevent. Returning fewer points is the honest outcome.
+        _ok = dist_cell[ys, xs] >= float(min_clearance_px)
+        ys, xs = ys[_ok], xs[_ok]
         if ys.size == 0:
             return []
     y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
@@ -316,7 +353,7 @@ def build_blank_targets(blank_px, cal_transform, fac, blank_ids, blank_seq):
     bpix = np.array([[bx / fac, by / fac] for bx, by in blank_px], dtype=float)
     bstg = apply_similarity(cal_transform, bpix)
     ids, seq = _bid.synced(ids, len(blank_px), seq)
-    targets = [TargetPoint(name=f"blank_{int(ids[i]):03d}",
+    targets = [TargetPoint(name=_blank_name(ids[i]),
                            x_um=float(bstg[i, 0]), y_um=float(bstg[i, 1]),
                            kind="blank", source_label=0)
                for i in range(len(blank_px))]

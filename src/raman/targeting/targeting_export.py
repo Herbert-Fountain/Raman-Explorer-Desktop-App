@@ -56,6 +56,11 @@ class PlanSummary:
     n_blanks: int                # blank targets placed (per file)
     n_cell_points: int           # total cell target points across all files
     n_total_spectra: int         # cell points + blanks actually written
+    n_blanks_written: int = 0    # blank target points ACTUALLY in the files. Distinct from
+    # n_blanks (= placed): with per-group files a blank is written once per group, and a
+    # tiled export re-homes blanks between tiles. The manifest must record what the FILE
+    # holds, not what the operator intended, or the provenance record can claim 40 blanks
+    # for a file that contains none.
     groups: dict = field(default_factory=dict)   # display-name -> cell count
 
 
@@ -99,21 +104,40 @@ def _stage_targets_for_cells(items, transform, fac, npts, sampler):
 def _tile_files(cell_tgts, blanks, suffix, tile_um):
     """Split `cell_tgts` (+ `blanks`) into focal-tile files. Mirrors the old
     ``_write_targets``: no tiling -> one file; else one file per non-empty tile,
-    named ``{suffix}_tile_c{cc}_r{rr}``, blanks assigned to tiles by position."""
+    named ``{suffix}_tile_c{cc}_r{rr}``, blanks assigned to tiles by position.
+
+    A tile that holds blanks but NO cells is not written (a file with no cell to
+    focus on is not an acquisition), but its blanks are NOT discarded: they are
+    re-homed into the nearest written tile. Blanks are deliberately placed at
+    maximum clearance from cells, so they are precisely the points most likely to
+    be alone in a tile — silently dropping them meant the operator's background
+    points could vanish between the preview and the file. Re-homing is safe here
+    because a blank's focus tolerance is far looser than a cell's: the coverslip is
+    ~170 µm against an axial probe extent of ~4-15 µm, i.e. optically semi-infinite,
+    so the substrate signal does not depend on hitting one plane the way a 5-10 µm
+    cell does (see docs/evidence/substrate-2026-07-21/MEASURED-BLANK.md §5).
+    """
     if tile_um <= 0 or not cell_tgts:
         return [TargetFile(suffix, tuple(_interleave(cell_tgts, blanks)))]
     allpts = list(cell_tgts) + list(blanks)
     order, tmap = _assign_focal_tiles([(t.x_um, t.y_um) for t in allpts], tile_um)
-    out = []
+    kept, orphan_blanks = [], []
     for c, r in order:
         members = [allpts[i] for i in tmap[(c, r)]]
         cellpts = [m for m in members if m.kind != "blank"]
         blpts = [m for m in members if m.kind == "blank"]
         if not cellpts:
+            orphan_blanks.extend(blpts)
             continue
-        out.append(TargetFile(f"{suffix}_tile_c{c:02d}_r{r:02d}",
-                              tuple(_interleave(cellpts, blpts))))
-    return out
+        kept.append([(c, r), cellpts, blpts])
+    for b in orphan_blanks:                     # nearest written tile, by cell centroid
+        j = min(range(len(kept)),
+                key=lambda k: min((b.x_um - t.x_um) ** 2 + (b.y_um - t.y_um) ** 2
+                                  for t in kept[k][1]))
+        kept[j][2].append(b)
+    return [TargetFile(f"{suffix}_tile_c{c:02d}_r{r:02d}",
+                       tuple(_interleave(cellpts, blpts)))
+            for (c, r), cellpts, blpts in kept]
 
 
 def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
@@ -229,6 +253,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         n_cell_points=n_cell_points,
         n_total_spectra=n_cell_points + n_blank_written,
         groups=groups,
+        n_blanks_written=n_blank_written,
     )
     return TargetPlan(tuple(files), summary)
 
@@ -362,8 +387,15 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
             trust += f", {s.n_gate_excluded} gate-excluded"
         trust += f" → {s.n_cells_exported} exported"
         lines.append(trust)
+    # Both numbers, always. "Blanks placed" is the operator's intent; the export writes a
+    # different number whenever there are per-group files or focal tiles, and a preview that
+    # shows only the intent cannot warn that the file is about to go out with no background.
     lines.append(f"Points/cell: {s.points_per_cell}    "
-                 f"Blanks placed: {blanks_placed}")
+                 f"Blanks placed: {blanks_placed}    "
+                 f"Blanks written: {s.n_blanks_written}")
+    if blanks_placed and not s.n_blanks_written:
+        lines.append("⚠ No blank will be written to this export — the acquisition would have "
+                     "no measured background.")
     if s.n_tiles:
         lines.append(f"Focal tiles: {s.n_tiles}")
     # n_total_spectra is authoritative: the preview probe feeds the planner the
@@ -408,6 +440,10 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
             "cells_exported": s.n_cells_exported,
             "cell_points": s.n_cell_points,
             "blanks": s.n_blanks,
+            # What the FILES hold, alongside what was placed. The two differ (per-group
+            # duplication, tile re-homing), and a manifest that reports only the intent can
+            # certify background points that were never written.
+            "blanks_written": s.n_blanks_written,
             "total_spectra": s.n_total_spectra,
         },
         "groups": dict(s.groups),

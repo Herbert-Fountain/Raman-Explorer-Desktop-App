@@ -556,6 +556,32 @@ class GatingMixin(_Base):
         self._state["blank_ids"] = _nids; self._state["blank_seq"] = _nseq
         self._refresh_blank_overlay(); self._update_blank_count_label()
         self._log(f"Blank {len(bpx)}/{n_target} placed.")
+        self._warn_if_blank_too_close(x, y)
+
+    def _warn_if_blank_too_close(self, x, y):
+        """Warn (never refuse) when a hand-placed blank sits closer to a cell than the
+        configured clearance. The on-a-cell test alone accepts a point one pixel outside an
+        outline — and half of the one real blank acquisition landed on cells or debris. The
+        operator keeps the final say (a crowded field may leave no better spot), but the
+        number is stated so the choice is informed."""
+        _min_um, _min_px = self._blank_min_clearance()
+        if not _min_px:
+            return
+        try:
+            labels = self._ensure_blank_labels()
+            if labels is None:
+                return
+            from raman.targeting.targeting import blank_clearance_px as _bcp
+            _cl_px = _bcp([(x, y)], labels)[0]
+        except Exception:
+            _logger.debug("blank clearance check skipped", exc_info=True)
+            return
+        if _cl_px < _min_px:
+            _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _cl_um = _cl_px * float(self._state.get("um_per_px")) / float(_fac)
+            self._log(f"That blank is only {_cl_um:.1f} µm from the nearest cell "
+                      f"(target ≥ {_min_um:.0f} µm) — it may measure cell rather than bare "
+                      f"substrate. Kept; move it if you have a clearer spot.", color="orange")
 
     def _blank_roi(self, shape):
         """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
@@ -587,14 +613,43 @@ class GatingMixin(_Base):
             self._log("Set the Blanks count (> 0) first.", color="orange")
             return
         from raman.targeting.targeting import pick_blank_pixels as _pbp
-        bpx = _pbp(labels, self._blank_roi(labels.shape), n)
+        _min_um, _min_px = self._blank_min_clearance()
+        bpx = _pbp(labels, self._blank_roi(labels.shape), n,
+                   min_clearance_px=_min_px)
         self._state["blank_px"] = [(float(x), float(y)) for x, y in bpx]
         from raman.core import blank_ids as _bid   # auto-pick REPLACES the set → all-new ids
         _nids, _nseq = _bid.assign_fresh(len(self._state["blank_px"]),
                                          int(self._state.get("blank_seq", 0)))
         self._state["blank_ids"] = _nids; self._state["blank_seq"] = _nseq
         self._refresh_blank_overlay(); self._update_blank_count_label()
-        self._log(f"Auto-picked {len(bpx)} blank spot(s).")
+        self._log(f"Auto-picked {len(bpx)} blank spot(s)"
+                  + (f", each ≥ {_min_um:.0f} µm from any cell." if _min_px else "."))
+        if _min_px and len(bpx) < n:
+            # Never silently substitute a closer spot: an under-cleared blank measures cell,
+            # not substrate, and the operator can only fix it (widen the ROI, lower the
+            # requirement, place by hand) if they are told.
+            self._log(f"Only {len(bpx)} of {n} blanks could be placed ≥ {_min_um:.0f} µm from "
+                      f"a cell (targeting.blank_min_distance_um). Place the rest by hand in a "
+                      f"clear area, or lower the requirement.", color="orange")
+
+    def _blank_min_clearance(self):
+        """``(min_um, min_px)`` for a blank's distance to the nearest cell — the configured
+        ``targeting.blank_min_distance_um`` converted into the BF-pixel space that ``blank_px``
+        and ``labels`` live in. ``min_px`` is None when the well is not calibrated yet (no
+        ``um_per_px``), in which case the constraint is simply not applied rather than guessed.
+
+        ``um_per_px`` is µm per OVERVIEW pixel while ``blank_px``/``labels`` are in
+        overview*``overview_factor`` pixels, so the factor multiplies in."""
+        try:
+            _um = float((self._cfg.get("targeting", {}) or {}).get(
+                "blank_min_distance_um", 0.0) or 0.0)
+        except Exception:
+            _um = 0.0
+        _upp = self._state.get("um_per_px")
+        if _um <= 0 or not _upp:
+            return _um, None
+        _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        return _um, float(_um) * float(_fac) / float(_upp)
 
     def _clear_include_polys(self):
         self._state["include_polys"] = []
