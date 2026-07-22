@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-266 entries across 2 months, newest first — the same order as the notebook itself.
+267 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 259 entries
+### 2026-07 — 260 entries
 
+- 2026-07-21 — [The tallest band in every spectrum is the coverslip, and normalising to it manufactures group differences](#2026-07-21--the-tallest-band-in-every-spectrum-is-the-coverslip-and-normalising-to-it-manufactures-group-differences)
 - 2026-07-21 — [Two expert reviews applied: four wrong claims corrected, and the result plots stop silently rescaling themselves](#2026-07-21--two-expert-reviews-applied-four-wrong-claims-corrected-and-the-result-plots-stop-silently-rescaling-themselves)
 - 2026-07-21 — [Brightfield RGB→grayscale is 2.6–3.4x faster, and bit-identical (the reduced axis must not be the fastest-varying one)](#2026-07-21--brightfield-rgbgrayscale-is-2634x-faster-and-bit-identical-the-reduced-axis-must-not-be-the-fastest-varying-one)
 - 2026-07-21 — [The spectral crop now REFUSES an unordered wavenumber axis (an invariant, not an assumption)](#2026-07-21--the-spectral-crop-now-refuses-an-unordered-wavenumber-axis-an-invariant-not-an-assumption)
@@ -294,6 +295,112 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-21 — The tallest band in every spectrum is the coverslip, and normalising to it manufactures group differences
+
+**Motivation.** Looking at the Nuclear-vs-Cytoplasm band interpretation, Herb said the result "doesn't
+make a whole lot of sense". An audit of that template found the comparison was measuring cell centre
+versus cell edge rather than nucleus versus cytoplasm, and noted in passing something it could not
+confirm: the dominant ~1097 cm⁻¹ feature looked wrong for a cellular phosphodiester band — too broad,
+too tall, and accompanied by no resolvable 1004 cm⁻¹ phenylalanine peak. That inference was flagged as
+the highest-stakes open question in the project, because if the feature is not cellular then every
+L2-normalised spectrum is normalised partly to something that is not the sample. This entry records
+closing that question. It is closed the unwelcome way.
+
+**What was measured.** The analysis is read-only against `Save_Session_23_Date_7_20_26.zip` (2,051
+measured cells, 5,330 points, raw CCD counts), cross-checked against all thirteen sessions that hold
+band results. The full record, with figures and the reproducing code, is in
+`docs/evidence/substrate-2026-07-21/`.
+
+The decisive number is a width. The ~1097 band has **FWHM 115.5 cm⁻¹**, measured against an
+**instrument response of 13.8 cm⁻¹** taken from the Rayleigh line in the same acquisition — roughly
+eight times the instrument width. No molecular band of an ordered species is that broad, so the
+spectrograph cannot be turning a 15–25 cm⁻¹ molecular band into this one. Per-cell the median FWHM is
+110.7; exactly 5 of 2,051 cells show a band narrow enough (< 30 cm⁻¹) to be a real PO₂⁻ feature, while
+1,898 exceed 90. A partner band at ~569 cm⁻¹ tracks it at r = +0.956, so the two are one source, and
+the pair of positions is that of a silicate network — the glass coverslip.
+
+Crucially the band is **fully present before any baseline correction**: arPLS changes the FWHM from
+115.50 to 115.57 and the height from 50.83 to 50.79. That kills the most attractive innocent
+explanation, which was that our own baseline estimator manufactures a broad residual hump.
+
+It also behaves like substrate rather than sample. Across cells it is *anti*-correlated with cell
+material — r(h1097, hCH) = −0.221, where a genuine cell band gives r(h1450, hCH) = +0.818. Within a
+cell, going from the thickest interior point out to ~70% of the way to the edge, the CH signal falls
+43% while the 1097 band is flat at −2.4%. A contribution that is constant no matter how much cell is in
+the beam, and that gets *smaller* as cell material increases, is being displaced by the cell — which
+places its source in the sample plane, not in the optics.
+
+**Twelve rival explanations were tested and refuted**, including the ones most likely to embarrass us
+later: axis jitter broadening a sharp band under pooling (per-cell shift has robust SD 0.43 cm⁻¹
+against a 4.5 cm⁻¹ channel, and `merge_band_results` asserts a single shared axis anyway); the pipeline
+destroying a real peak (synthetic phenylalanine bands injected into 300 real spectra survive the full
+pipeline and are recovered); detector etaloning; and **glycogen**, which deserved a serious look because
+Huh7 is a hepatoma line and glycogen has a band near 1080 — but the low-frequency partner sits at 569
+rather than 480, the widths are wrong, and glycogen is CH-rich so it would have to *co-vary* with CH
+instead of anti-correlating.
+
+**Methodological consequences — these affect the quantitative data.**
+
+*Phenylalanine is present, not absent.* In the data as processed, 1004 is undetectable: median height
+−0.28 counts, and 3σ detection succeeds for 44 of 2,051 cells against 42 of 2,051 for a matched null
+window, which is exactly the false-positive rate. But in a difference spectrum constructed to cancel the
+broad component, it appears at **1004.16 cm⁻¹ (95% CI 1003.72–1004.76), P(>0) = 1.000**, alongside CH₂
+1449 and Amide I 1661.3. The raw material is fine. It is the representation that is contaminated.
+
+*PC1 is the contamination.* Spearman(PC1, raw h(CH)/h(1097)) = **+0.976**. The principal component, the
+k-means-3 clusters and every t-SNE built on them are principally a cell-versus-glass mixing axis rather
+than chemistry.
+
+*Normalisation manufactures significance.* This is the finding with the widest blast radius. The 1097
+band's **raw** amplitude does not differ between the fluorescence-positive and fluorescence-negative
+groups at all (p = 0.613). After L2 normalisation the same band separates the groups at **p = 2.6e-09**
+with rank-biserial −0.305. The structure of the effect gives it away: CH, 1450 and Amide I all shift
+together by +0.26 to +0.28 while 1097 and 570 shift oppositely by −0.27 to −0.31. That is one
+dimension — how much cell was in the beam — not a chemical difference. The mechanism is straightforward
+once the shares are measured: the 1050–1150 window is 22 of 668 channels but carries a median **32.3%
+of the squared L2 norm**, the two broad bands together carry 74.3%, and Amide I carries 0.09%. Dividing
+by a norm that is a third glass converts a difference in how much cell was sampled into an apparent
+difference in composition.
+
+*The blank-subtraction feature has never run.* The app places, IDs and exports blank targets —
+`blank_px.json` holds 40 positions and Session 23 exports `blank_006` — but every `band_results.npz`
+has `point_kinds = {'cell': N}` with zero blank rows, across all four current and twenty archived
+sessions. `mean_blank_spectrum()` has therefore always returned `None`, `subtract_background()` has
+always been a passthrough, and both `BuildRecipe.background_on` and `AppState.subtract_background`
+default to `False`. The blanks are planned and exported; they have never been acquired and merged. In
+the absence of a real blank, the five cells with no detectable CH at all were used as a de-facto
+substrate measurement — their mean carries the broad band at *larger* amplitude than average (68.2
+versus 50.8 counts) with an identical width.
+
+**How it was verified.** Every number above comes from loaded data with the producing script retained;
+band heights are taken above a local linear baseline anchored on two flanking windows. The width was
+measured at three processing stages and per-cell as well as pooled. The falsification battery was run
+as twelve explicit attempts to overturn the hypothesis rather than to support it, and the one prediction
+that **failed** is reported: the hypothesis predicted the band would fall with cell thickness, and
+within cells it is flat-to-slightly-positive (+2.4%, p = 1.1e-16). The signature is decoupling, not
+inversion, and the small positive residual is consistent with a genuine minor nucleic-acid contribution
+sitting on top of the glass band, which could not be separated from it.
+
+**What is still inference.** That the contaminant is *glass specifically* rests on band position and
+behaviour, not on a measured blank. Objective-path Raman is disfavoured rather than excluded — lens
+Raman is strictly constant and cannot be displaced by a cell, whereas what was measured falls as cell
+material rises — but substrate defocus under a thick cell would produce the same signature and leads to
+the same conclusion. A single ~15–20 minute bench measurement closes it: ten or more spots on the glued
+coverslip in a cell-free region of the same well, ≥30 µm from any cell, at identical objective, power,
+integration and accumulations, **focused at the cell plane rather than on the glass surface**, plus five
+spots at ±5 µm to measure the Z-dependence and one clean dry coverslip through the same objective to
+separate substrate from optics. The predicted result is bands at ~569 and ~1097 with FWHM ~90 and ~115,
+a weak ~782, essentially no CH at 2940 and no 1004.
+
+**One band remains unassigned:** a feature at 2446 cm⁻¹ (prominence 9.1 counts, FWHM 72) that sits in
+the substrate endmember and is the fourth-largest feature in the pooled preprocessed mean.
+
+**Corrections to earlier entries.** Session 23 holds 2,051 *measured* cells; the ~5,278 figure quoted
+previously was segmented rows in `mosaic_cells.csv`. The pooled preprocessed maximum is 0.1405 at
+1097.08, not 0.151 at ~1101, and the CH stretch is 0.0989 at 2939.24, not 0.075.
+
+---
 
 ## 2026-07-21 — Two expert reviews applied: four wrong claims corrected, and the result plots stop silently rescaling themselves
 

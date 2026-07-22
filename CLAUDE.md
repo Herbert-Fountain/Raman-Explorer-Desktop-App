@@ -27,11 +27,12 @@ block; `src/test_research_notebook_toc.py` fails if it is stale).
   `from raman.analysis import group_stats`). Pure analysis logic has unit tests co-located as
   `test_*.py` next to each module (run with `pytest`; a few remain at `src/`). The repo backs up
   source code only — raw data and generated outputs are not tracked.
-- **Two documented exceptions to "no data"**, both deliberate, both small, and both kept so a future
+- **Three documented exceptions to "no data"**, all deliberate, all small, and all kept so a future
   session can get oriented without loading a 1.5 GB session — **do not delete them as policy cleanup**:
-  `docs/reference-data/` (20 real cell spectra, raw + preprocessed, ~300 KB) and `docs/screenshots/`
-  (the five app modes, ~1 MB). Each carries a README explaining its provenance and limits. They are
-  reference material, **not** a precedent for committing datasets.
+  `docs/reference-data/` (20 real cell spectra, raw + preprocessed, ~300 KB), `docs/screenshots/`
+  (the five app modes, ~1 MB), and `docs/evidence/` (figures + the reproducing helper for findings that
+  change how the data are interpreted, ~750 KB). Each carries a README explaining its provenance and
+  limits. They are reference material, **not** a precedent for committing datasets.
 - Main module: `src/raman/app/napari_explorer.py` (the napari/PySide6 desktop app). Run it with
   `python src/raman/app/napari_explorer.py --config configs/config.yaml` or `python -m
   raman.app.napari_explorer` (with `src/` on `PYTHONPATH`); other CLIs run the same way
