@@ -25,8 +25,33 @@ def test_shipped_asset_specific_band_counts():
     spec = bs.specific_bands(ba.load_band_assignments())
     assert len(spec["protein"]) == 14
     assert len(spec["lipid"]) == 9
-    assert len(spec["nucleic acid"]) == 7
+    # 8 since the 2026-07-21 curation pass added the 811 cm-1 RNA A-form O-P-O backbone row.
+    assert len(spec["nucleic acid"]) == 8
     assert len(spec.get("carbohydrate", [])) == 1      # why carbohydrate is not an axis (D2)
+
+
+def test_rna_backbone_row_moves_only_the_nucleic_acid_axis():
+    """Adding the 811 cm-1 row MOVES a shipped ML feature, so the blast radius is measured here
+    rather than assumed. It is a nucleic-acid-SPECIFIC row, so ``specific_bands`` routes it to that
+    axis alone: the protein and lipid columns -- and therefore ``lipid_protein_ratio``, the headline
+    number for live/dead and nucleus-vs-cytoplasm -- must come out BIT-IDENTICAL.
+
+    Probed with distinct random spectra rather than a flat one: equal values would hide a wrong
+    binding, and on a flat spectrum every class scores the same by construction (D3)."""
+    wn = np.linspace(370.0, 3100.0, 668)
+    table = ba.load_band_assignments()
+    without = [r for r in table if int(r.center_cm1) != 811]
+    assert len(table) - len(without) == 1
+    X = np.abs(np.random.default_rng(0).normal(size=(50, wn.size))) + 1.0
+
+    s_with, s_without = bs.band_scores(wn, X, table), bs.band_scores(wn, X, without)
+    assert np.array_equal(s_with["protein"], s_without["protein"])
+    assert np.array_equal(s_with["lipid"], s_without["lipid"])
+    r_with, _ = bs.lipid_protein_ratio(s_with)
+    r_without, _ = bs.lipid_protein_ratio(s_without)
+    assert np.array_equal(r_with, r_without)
+    # the nucleic-acid axis DOES move -- that is the point of adding the row
+    assert not np.array_equal(s_with["nucleic acid"], s_without["nucleic acid"])
 
 
 def test_score_matrix_reports_measured_overlap():
