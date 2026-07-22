@@ -136,9 +136,8 @@ def test_a_pca_only_snapshot_still_carries_a_verdict():
     snap = rs.compute_snapshot(art)
     assert "pca" in snap and "cluster_kmeans3" not in snap     # 2 cells: PCA yes, KMeans no
     assert isinstance(snap.get("substrate_confound"), dict)
-    # (the CSV is not rendered here: `snapshot_csv` has a pre-existing 2-cell crash — with n=2
-    #  sklearn returns a single component and the writer indexes `pca[i, 1]`. Unrelated to this
-    #  change; the verdict is what is under test.)
+    # (the 2-cell CSV crash this used to sidestep is fixed — see
+    #  test_a_two_cell_well_renders_a_csv_with_only_the_component_that_exists)
     assert rs._sfx_from(snap, __import__(
         "raman.analysis.substrate_confound", fromlist=["x"]).csv_column_suffix) != ""
 
@@ -270,3 +269,35 @@ def test_a_failing_band_join_is_reported(raman_logs):
     snap = _rs.compute_snapshot(_big_art(n=10, w=8), band_ab=object())   # not unpackable
     assert snap is not None and "band_a" not in snap
     assert any("Band A/B columns omitted" in m for m in raman_logs)
+
+
+def test_a_two_cell_well_renders_a_csv_with_only_the_component_that_exists():
+    """A 2-cell well has ONE principal component, and the CSV must say so rather than crash.
+
+    `compute_snapshot` sets ncomp = min(10, n_cells - 1, n_wn), so two finite cells yield a single
+    component and `snap["pca"]` has shape (2, 1). The writer used to emit a `PC2` header and then
+    index `pca[i, 1]`, raising IndexError. That is worse than a visible crash: `snapshot_csv` is
+    called from `targeting_session._save_session` inside a try that logs "results snapshot skipped",
+    so a 2-cell well silently lost its ENTIRE results.csv from the saved session.
+
+    PC2 is dropped rather than padded because with two points a second principal axis is not missing
+    data, it is not defined — and the header must agree with the row either way, or every column
+    after it is misaligned.
+    """
+    rng = np.random.default_rng(3)
+    art = {"ids": np.array([1, 2]), "spectra": rng.random((2, 40)),
+           "wn": np.linspace(400.0, 3100.0, 40)}
+    snap = rs.compute_snapshot(art)
+    assert snap["pca"].shape == (2, 1), "premise: 2 cells must give exactly one component"
+
+    rows = _rows(rs.snapshot_csv(snap))          # must not raise
+
+    sub = rs._sfx_from(snap, __import__(
+        "raman.analysis.substrate_confound", fromlist=["x"]).csv_column_suffix)
+    assert f"PC1{sub}" in rows[0], rows[0]
+    assert not any(c.startswith("PC2") for c in rows[0]), (
+        f"PC2 was exported for a well that has only one component: {rows[0]}")
+    # Header and body must agree, or a consumer silently reads the wrong column.
+    assert len(rows) == 3 and all(len(r) == len(rows[0]) for r in rows[1:]),         f"header/row width mismatch: header {len(rows[0])}, rows {[len(r) for r in rows[1:]]}"
+    assert float(rows[1][rows[0].index(f"PC1{sub}")]) == pytest.approx(
+        float(snap["pca"][0, 0])), "PC1 value did not survive the render"

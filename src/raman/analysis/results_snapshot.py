@@ -199,8 +199,20 @@ def snapshot_csv(snap) -> str:
         cols.append(snap.get("area_label", "area"))
     if has("group"):
         cols.append("group")
-    if has("pca"):
-        cols += [f"PC1{sub}", f"PC2{sub}"]
+    # Export only the components that EXIST. `compute_snapshot` sets ncomp = min(10, n_cells-1,
+    # n_wn), so a well with exactly 2 finite cells yields a single component and `pca` has shape
+    # (2, 1). This used to emit a `PC2` header and then index `pca[i, 1]`, raising IndexError inside
+    # the try/except in `_save_session` -- so a 2-cell well silently lost its whole results.csv from
+    # the saved session instead of failing visibly.
+    #
+    # Dropping the column rather than padding it with an empty field, for two reasons. With one
+    # component PC2 is not missing DATA, it is not DEFINED -- a second principal axis does not exist
+    # for two points -- and writing a column for a quantity that cannot exist is worse than omitting
+    # it. And it matches this function's stated contract ("a column appears only when its key is
+    # present"), so a consumer asking for PC2 gets a loud KeyError rather than a silent NaN it might
+    # propagate, which is the same reasoning as the substrate rename above.
+    n_pc = 0 if not has("pca") else min(2, int(np.asarray(snap["pca"]).shape[1]))
+    cols += [f"PC{j + 1}{sub}" for j in range(n_pc)]
     if has("cluster_kmeans3"):
         cols.append(f"kmeans3_cluster{sub}")
     w.writerow(cols)
@@ -214,8 +226,7 @@ def snapshot_csv(snap) -> str:
             row.append(float(snap["area"][i]))
         if has("group"):
             row.append(snap["group"][i])
-        if has("pca"):
-            row += [float(snap["pca"][i, 0]), float(snap["pca"][i, 1])]
+        row += [float(snap["pca"][i, j]) for j in range(n_pc)]
         if has("cluster_kmeans3"):
             row.append(int(snap["cluster_kmeans3"][i]))
         w.writerow(row)
