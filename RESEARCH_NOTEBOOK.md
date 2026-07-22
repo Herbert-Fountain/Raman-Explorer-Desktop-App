@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-275 entries across 2 months, newest first — the same order as the notebook itself.
+276 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 268 entries
+### 2026-07 — 269 entries
 
+- 2026-07-22 — [The embeddings now say what they are, and the warning travels with the figure](#2026-07-22--the-embeddings-now-say-what-they-are-and-the-warning-travels-with-the-figure)
 - 2026-07-22 — [Which vibrational modes drive the viability prediction: one, and it is not the one the table would suggest](#2026-07-22--which-vibrational-modes-drive-the-viability-prediction-one-and-it-is-not-the-one-the-table-would-suggest)
 - 2026-07-22 — [Brightfield nucleus segmentation does not work on this data, and no amount of post-processing fixes it](#2026-07-22--brightfield-nucleus-segmentation-does-not-work-on-this-data-and-no-amount-of-post-processing-fixes-it)
 - 2026-07-22 — [The project is headlining the endpoint that fails its own holdout, and burying the one that survives](#2026-07-22--the-project-is-headlining-the-endpoint-that-fails-its-own-holdout-and-burying-the-one-that-survives)
@@ -303,6 +304,96 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The embeddings now say what they are, and the warning travels with the figure
+
+**Motivation.** PC1 of the preprocessed dataset correlates with the glass fraction at ρ ≈ −0.98, so the
+PCA axis, the k-means clusters and every t-SNE built on them are principally a beam-fill axis rather
+than chemistry — yet the app presented them as spectral similarity. A user reading those plots was
+being shown an optical-loading gradient labelled as composition.
+
+**What was built.** A per-session diagnostic measures, on the data actually being embedded, each
+component's coupling to a validated glass proxy, a neighbourhood statistic (do neighbours in the drawn
+plot share glass fraction rather than chemistry), a cluster effect size, and the share of the L2 norm
+falling in the substrate windows. On the real session: PC1 ↔ proxy **ρ = −0.977** and **−0.971** against
+an independent 569 cm⁻¹-only proxy, neighbourhood **+0.995** against a permuted null of 0.037, cluster
+ε² **0.83** with cluster medians spanning 0.66× to 4.44× in glass-to-cell ratio. The proxy itself is
+validated before use, never assumed — pooled 1097 FWHM 116.8, partner-band ρ +0.990, and a 569/1097
+ratio inside the range the two measured substrates bracket.
+
+**Labelling rather than refusal, and why.** The nuclear-vs-cytoplasm template refuses outright because a
+confounded p-value has no residual use. An embedding does: outliers, mis-focused cells and batch
+structure all survive a contaminated axis. So the plot draws and the *interpretation* is withdrawn — a
+banner above the scatter (not below, since a caveat under a plot is read after the plot is believed),
+the axis renamed in place, the silhouette read-out contradicted on its own line, and the exported CSV
+column suffixed so a consumer keyed on the old name raises rather than silently ingesting an
+optical-loading gradient.
+
+**Three defects an adversarial reviewer found, all now fixed, and the first is the important one.**
+
+*The verdict fired on genuinely chemical embeddings, and a green verdict was unreachable.* The check
+scanned all ten retained components with **no variance weighting**, so any one tripping produced the
+global "this is not chemistry" headline. Demonstrated: a well whose **PC1 is a perfect chemical
+separator (AUC 1.000, 57.5% of variance)** with glass confined to PC2 was still declared confounded —
+and so was a case where the contaminated component carried **0.275%** of variance. Worse, one criterion
+depended only on how large the substrate band is rather than on the embedding, and the real coverslip
+puts 57–60% of the norm there in *every* well, so once the proxy validated, that criterion alone forced
+a finding. **There was no path to green on this instrument, and a permanent red banner is a banner
+nobody reads by well three.**
+
+Fixed two ways: the global headline is now gated on a component carrying at least 25% of the retained
+variance — anchored on measurement, since the real session's PC1 is 0.834 of retained variance while the
+two false alarms are 0.116 and 0.003 — and every tripping component still renames its own axis, so a
+contaminated minor component earns a note instead of withdrawing the whole plot. The L2-share criterion
+is demoted to a note unless a coupling criterion also fires, because as written it is a property of the
+coverslip rather than of the embedding.
+
+**Methodologically the root cause was a missing test, not a missing threshold.** The suite's
+`test_clean_metrics_pass` hand-assembled a metrics dictionary rather than building a clean dataset, so
+the verdict logic had never been exercised on data that ought to be green. There is now a test that
+constructs two real chemistries under a coverslip at this instrument's actual amplitude (76% of the L2
+norm) varying 1% per cell; the proxy correctly validates, the neighbourhood statistic falls to ≈0.06,
+cluster ε² to ≈0, and the verdict is **ok** with an empty banner and an unsuffixed column. *Green is
+reachable, and now proven so from data.*
+
+*The exported GIF carried no warning at all.* The banner sat outside the very box whose own comment says
+it exists "so the live view matches the exported GIF", and the perplexity-sweep GIF is rendered from
+title and caption only. That GIF is the artifact most likely to reach a talk. The verdict now sits
+inside the figure box and is prepended to the caption so it is burned into every exported frame —
+verified by rendering a real GIF and decoding frame 0 back out of the file, which also revealed a text
+overlap that only looking at the frame could have caught.
+
+*The session bundle handed out bare names.* `results.npz` kept `pca`, `pca_var` and `cluster_kmeans3`
+unsuffixed and did not carry the verdict, so `np.load(...)["cluster_kmeans3"]` would hand a collaborator
+a beam-fill gradient under a chemical name. Now suffixed through one shared helper serving the CSV
+writer, the bundler and the capture fingerprint, with the verdict JSON bundled alongside.
+
+**Methodological correction — the stated mechanism was wrong, and it contradicted our own evidence.**
+The banner originally said a cell's position is set by *how much coverslip glass was in the laser spot*.
+`MEASURED-BLANK.md` §5 establishes the opposite: the objective is dry, the coverslip is optically
+semi-infinite, the cell sits on top of the glass and displaces none of it, and substrate transmission is
+non-monotonic in cell thickness. Measured on the real session, **72% of the proxy's variance is the CH
+denominator** — how much *cell* was in the beam — with ρ(PC1, log h(CH)) = **+0.766** against
+ρ(PC1, log h1097) = −0.733. The wording now reads:
+
+> *Where a cell sits in this plot is set mainly by how much of the laser spot that cell filled, not by
+> what the cell is made of. Coverslip signal sits under every spectrum and changes little; what varies
+> is how much cell is on top of it, and scaling every spectrum to the same total makes that balance the
+> biggest axis in the data.*
+
+"Cell-versus-glass" survives as the axis *name*; "the glass varied" does not survive as the reason.
+
+**Two things left open, deliberately.** When the coverslip is *perfectly* constant the partner-band
+validation has nothing to correlate and the verdict degrades to "caveat" — honestly *unmeasured* rather
+than confounded, but still a route to a warning on a spotless well. And separately, the reviewer found
+that **`src/gui_golden/save_session_fingerprint.json` is already stale on unmodified HEAD**, including an
+`area` SHA-256 change no work in this branch could cause. They ran the control — stashed the work,
+re-ran, same three fields fail — and **deliberately did not bless it**, on the grounds that blessing
+would absorb an unexplained change to a scientific output. That is the right call and the investigation
+is open; cell area is a measured quantity and an unexplained change to it needs an explanation, not a
+re-baseline.
+
+---
 
 ## 2026-07-22 — Which vibrational modes drive the viability prediction: one, and it is not the one the table would suggest
 
