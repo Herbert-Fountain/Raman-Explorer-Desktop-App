@@ -469,3 +469,328 @@ def test_the_group_pickers_and_the_test_settings_are_on_separate_rows(_app):
     assert group_by, "the 'Group by:' label must still exist"
     assert group_by[0].parentWidget() is not combo.parentWidget(), \
         "the group pickers must not share a row with the test settings"
+
+
+# --------------------------------------------------------------------------------------------------
+# The chemical interpretation under the plots (operator request 2026-07-21): the plots say IF and
+# WHERE; this says WHAT. The reading itself is pinned Qt-free in test_band_interpretation.py; what is
+# checked here is that it is wired to the SAME numbers the plots draw, oriented by the operator's own
+# group names, and that it sits where he was told to look for it.
+# --------------------------------------------------------------------------------------------------
+import re                                                        # noqa: E402
+from qtpy.QtWidgets import QGroupBox                             # noqa: E402
+from raman.analysis import band_interpretation as _bi            # noqa: E402
+from raman.analysis.group_stats_panel import INTERPRETATION_TITLE  # noqa: E402
+
+
+def _named_dataset():
+    """15 vs 15 cells on a 10 cm⁻¹ grid, with a real UP band at 1000-1010 (phenylalanine 1004) and a
+    real DOWN band at 1085-1100 (the DNA/RNA phosphodiester 1094) — so the interpretation has both
+    directions and genuine curated assignments to report. Groups are DISTINCTLY named ("Fresh" /
+    "Stored") so a swapped direction cannot hide behind an "A"/"B" that reads the same either way.
+
+    The Phe band is deliberately built so its LARGEST Δ and its LARGEST studentized t sit at
+    DIFFERENT wavenumbers (its low edge is loud but noisy, its high edge quieter but clean). Without
+    that, Δ and t give the identical reading — direction is the same sign for both and the text
+    reports the peak's LOCATION — so a panel wired to the test statistic instead of the native-unit
+    effect the Δ plot draws would be indistinguishable."""
+    rng = np.random.default_rng(11)
+    wn = np.linspace(900.0, 1500.0, 61)
+    spec = rng.normal(0.0, 1.0, size=(30, 61))
+    _phe = np.flatnonzero((wn >= 1000) & (wn <= 1010))
+    spec[15:, _phe] += 4.0
+    spec[15:, (wn >= 1085) & (wn <= 1100)] -= 3.5
+    spec[:, _phe[0]] *= 3.0                 # loud + noisy  -> the largest |Δ|
+    spec[15:, _phe[0]] += 3.0
+    spec[:, _phe[-1]] *= 0.25               # quiet + clean -> the largest |t|
+    ids = np.arange(30)
+    groups = {int(c): ("Fresh" if c < 15 else "Stored") for c in ids}
+    return spec, ids, wn, groups
+
+
+def _make_named_panel():
+    spec, ids, wn, groups = _named_dataset()
+    ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
+    explore_source = SimpleNamespace(get_groups=lambda: dict(groups))
+    bridge = SimpleNamespace(state={"band_results": None})
+    from raman.core import app_config
+    _cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))), "configs", "config.yaml")
+    w = build_group_stats_widget(
+        ctx, _explore_source=explore_source, _targeting_bridge=bridge,
+        cfg=app_config.load_config(_cfg_path), _label_css={"color": "k"},
+        _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
+    return w, spec, ids, wn
+
+
+def _interpretation(w):
+    """The interpretation box and its CONTENT label.
+
+    The box holds two labels: a permanent plain-text hedge (which is the point of it — the
+    standing caveat is at the very bottom of a block the operator scrolls into and stops), and
+    the rich-text reading itself. Selecting by text format rather than by index so adding
+    another chrome label cannot silently repoint these tests at the wrong one."""
+    from qtpy.QtCore import Qt as _Qt
+    for box in w.findChildren(QGroupBox):
+        if box.title() == INTERPRETATION_TITLE:
+            rich = [x for x in box.findChildren(QLabel)
+                    if x.textFormat() == _Qt.TextFormat.RichText]
+            assert len(rich) == 1, f"expected one rich-text label, found {len(rich)}"
+            return box, rich[0]
+    raise AssertionError(f"no {INTERPRETATION_TITLE!r} box in the panel")
+
+
+def _l2_note(b_lab):
+    """The arm note the panel passes — spelled out here so a silent reword is a RED test.
+
+    It carries a real scientific claim: under L2 normalisation "higher in X" is a larger SHARE of
+    that cell's total Raman signal, not a larger absolute amount, and an operator who reads it the
+    other way has over-claimed."""
+    return ("Read from the preprocessed Δ (baseline-corrected, L2-normalised) and its "
+            "significance mask. Because the spectra are L2-normalised, “higher in "
+            f"{b_lab}” means a larger share of that cell's total Raman signal at this "
+            "shift, not a higher absolute amount.")
+
+
+def _expected_reading(wn, delta, sig, b_lab, a_lab):
+    """What the panel must render: the preprocessed Δ + the FWER mask, labelled with the arm,
+    the correction and α, and with NO raw co-primary mask (this fixture has no band_results)."""
+    return _bi.interpretation_html(_bi.interpret(
+        wn, delta, sig, positive_label=b_lab, negative_label=a_lab,
+        arm_label="Preprocessed arm", correction_label="Max-stat FWER", alpha=0.05,
+        arm_note=_l2_note(b_lab), sig_raw=None))
+
+
+def _group_combos(w):
+    """The A (ref) and B (other) pickers, in that layout order."""
+    out = [cb for cb in w.findChildren(QComboBox)
+           if [cb.itemText(i) for i in range(cb.count())] == ["Fresh", "Stored"]]
+    assert len(out) == 2, f"expected the A and B pickers, found {len(out)}"
+    return out
+
+
+def test_the_interpretation_scrolls_with_the_plots_below_them(_app):
+    """The operator asked for it "below the results" with "the window scrolled down to see it all" —
+    so it must live INSIDE the plot scroll area, after the last panel, not in a separate strip under
+    it that would compete with the plots for the same fixed height."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    inner = area.widget()
+    box, _lbl = _interpretation(w)
+    assert box.parentWidget() is inner, \
+        "the interpretation must scroll WITH the plots, not sit outside the scroll area"
+    lay = inner.layout()
+    assert lay.indexOf(box) > max(lay.indexOf(p) for p in inner.findChildren(pg.PlotWidget)), \
+        "it reads BELOW every plot"
+
+
+def test_the_interpretation_is_hidden_until_a_test_has_run(_app):
+    """SHOWN, not merely constructed. A widget hidden before it is parented can have that explicit
+    hide cleared by the reparent into the scroll area's layout, so it only reappears — empty, as a
+    bare titled frame under the plots — once the window is actually shown. Constructing the panel and
+    asking isHidden() would pass either way."""
+    w, *_ = _make_panel()
+    box, lbl = _interpretation(w)
+    w.resize(900, 700); w.show()
+    QApplication.processEvents()
+    try:
+        assert box.isHidden(), "nothing to interpret before a Run"
+        assert lbl.text() == ""
+    finally:
+        w.hide()
+
+
+def test_run_interprets_the_same_numbers_the_difference_plot_draws(_app):
+    w, spec, ids, wn = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden(), "a finished Run reveals the interpretation"
+    ref = _gs.permutation_test(spec, np.asarray(ids) >= 15, n_perm=300, alpha=0.05, seed=0)
+    assert int(ref.fwer_sig.sum()) > 0, "the fixture must actually produce significant bands"
+    # Δ (native units) with the FWER mask — NOT the studentized t, and not an uncorrected mask.
+    assert lbl.text() == _expected_reading(wn, ref.delta, ref.fwer_sig, "Stored", "Fresh")
+
+
+def test_the_interpretation_names_the_real_bands_and_biomolecules(_app):
+    w, _spec, _ids, _wn = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    _box, lbl = _interpretation(w)
+    txt = lbl.text()
+    assert "phenylalanine" in txt and "1004" in txt, "the 1000-1010 band is Phe ring breathing"
+    assert "nucleic acid" in txt and "1094" in txt, "the 1085-1100 band is the phosphodiester PO2-"
+    assert _bi.INTERPRETATION_CAVEAT in txt, "the standing caveat rides with every reading"
+
+
+def test_which_group_a_band_is_higher_in_does_not_depend_on_which_one_is_called_a(_app):
+    """Swapping the A/B roles flips the SIGN of Δ and the two labels together, so the physical claim
+    — "1004 cm⁻¹ is higher in Stored" — must come back identical. It is the pairing of the two that
+    is fragile: passing the names in the wrong order still reads invariantly, just with both bands
+    attributed to the wrong group, which is why the absolute orientation is pinned against a direct
+    computation in the test above and only the invariance is checked here."""
+    w, spec, ids, wn = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    run = _find_button(w, "Run Permutation Test")
+    run.click()
+    _box, lbl = _interpretation(w)
+    before = re.findall(r"Higher in (\w+)", lbl.text())
+    assert set(before) == {"Fresh", "Stored"}, f"expected both directions, got {before}"
+    a_combo, b_combo = _group_combos(w)
+    a_combo.setCurrentIndex(1)      # A = Stored
+    b_combo.setCurrentIndex(0)      # B = Fresh
+    run.click()
+    assert re.findall(r"Higher in (\w+)", lbl.text()) == before
+    # ...and it is still the direct computation, now with Fresh as the positive (B) group.
+    ref = _gs.permutation_test(spec, np.asarray(ids) < 15, n_perm=300, alpha=0.05, seed=0)
+    assert lbl.text() == _expected_reading(wn, ref.delta, ref.fwer_sig, "Fresh", "Stored")
+
+
+def _summary_box(w):
+    """The ALWAYS-VISIBLE "What this means" box and its label — the part of the result the operator
+    sees without scrolling. (It sits outside the plot scroll area, unlike the interpretation.)"""
+    for box in w.findChildren(QGroupBox):
+        if box.title() == "What this means":
+            return box, box.findChildren(QLabel)[0]
+    raise AssertionError("no 'What this means' box in the panel")
+
+
+def test_the_reading_says_which_arm_correction_and_alpha_it_was_taken_from(_app):
+    """This panel is deliberately CO-PRIMARY: raw and preprocessed difference plots are stacked one
+    above the other, and the interpretation lands directly under the raw pair. Reading one arm
+    without saying which renders a preprocessed-only, composition-under-L2 finding identically to
+    one that also held in raw."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    _box, lbl = _interpretation(w)
+    txt = lbl.text()
+    assert "Preprocessed arm" in txt
+    assert "Max-stat FWER @ α=0.05" in txt
+    # (the apostrophe is HTML-escaped in the rendered note, so match around it)
+    assert "L2-normalised" in txt and "total Raman signal at this shift" in txt
+    assert "not a higher absolute amount" in txt, (
+        "under L2 'higher in X' is a larger SHARE of that cell's signal, not a larger amount")
+
+
+def test_the_correction_named_in_the_reading_follows_the_dropdown(_app):
+    """A label that always said "Max-stat FWER" would be right by luck on the default and wrong on
+    every other setting — and the mask it describes really does change with the dropdown."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    corr = [cb for cb in w.findChildren(QComboBox) if cb.findData("fdr") >= 0][0]
+    corr.setCurrentIndex(corr.findData("fdr"))
+    _find_button(w, "Run Permutation Test").click()
+    _box, lbl = _interpretation(w)
+    assert "Permutation-FDR" in lbl.text() and "Max-stat FWER" not in lbl.text()
+
+
+def test_the_always_visible_summary_points_at_the_reading_below_the_plots(_app):
+    """MEASURED: the interpretation box starts ~2440 px into a ~3500 px stack shown in a ~780 px
+    viewport — three viewport-heights below the fold — and it fills at the same instant this box,
+    which IS in view, fills. Without a pointer the operator has no reason to suspect it exists."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    _sbox, slbl = _summary_box(w)
+    assert "Band-by-band chemical reading below the plots" in slbl.text()
+    assert "spectral region" in slbl.text()
+
+
+def test_a_run_that_cannot_proceed_drops_the_previous_results_chemistry(_app):
+    """The plots go stale on an aborted re-run too, but they carry no group names. This block prints
+    "Higher in Stored" in bold, so leaving it up after the operator has re-pointed a combo attaches a
+    named chemical claim to a comparison that was never made."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    run = _find_button(w, "Run Permutation Test")
+    run.click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden() and "Higher in" in lbl.text()
+    # Point both group pickers at the SAME group: _run bails before computing anything.
+    a_combo, b_combo = _group_combos(w)
+    b_combo.setCurrentIndex(a_combo.currentIndex())
+    run.click()
+    assert box.isHidden(), "an aborted run must not leave the previous run's named bands on screen"
+    assert lbl.text() == ""
+
+
+def test_the_box_names_what_it_is_and_carries_a_hedge_that_cannot_be_scrolled_past(_app):
+    """Two separate claims, both about what the operator sees BEFORE reading any band.
+
+    The title says what the block IS. "Vibrational Modes And Biomolecules" named the two things it
+    lists; it did not say they are an inference from a position, and the frame title renders in muted
+    chrome grey above bold black text.
+
+    The hedge is permanent and plain: the full standing caveat is 11 px, at the very bottom, after up
+    to a dozen stanzas, so an operator who scrolls to his band of interest and stops never reaches
+    "It does not establish which molecule changed"."""
+    from raman.analysis.group_stats_panel import INTERPRETATION_TITLE as _title
+    from raman.analysis import band_interpretation as _bimod
+    assert _title == ("Interpretation — Which Vibrational Modes Are Consistent With The "
+                      "Changed Bands")
+    w, *_ = _make_panel()
+    box, rich = _interpretation(w)
+    plain = [x for x in box.findChildren(QLabel) if x is not rich]
+    assert [x.text() for x in plain] == [_bimod.INTERPRETATION_LEDE], (
+        "one permanent, always-present hedge above the reading")
+    assert "necessary, not sufficient" in _bimod.INTERPRETATION_LEDE
+    assert "not which molecule changed" in _bimod.INTERPRETATION_LEDE
+
+
+def test_the_curated_table_is_read_validated_and_fingerprinted_once_not_once_per_run(_app):
+    """load_band_assignments re-reads the JSON, re-validates all 40 rows against the schema and
+    re-computes a SHA-256 content fingerprint. That is right to do once; doing it on every Run is
+    pure waste, and the asset ships inside the package so it cannot change under a running app."""
+    from raman.analysis import group_stats_panel as _gsp
+    from raman.analysis.chem_priors import band_assignments as _ba
+    _gsp._ASSIGNMENT_ROWS["rows"] = None            # cold cache
+    calls = {"n": 0}
+    real = _ba.load_band_assignments
+
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+    _ba.load_band_assignments = counting
+    try:
+        w, *_ = _make_named_panel()
+        w.findChildren(QSpinBox)[0].setValue(300)
+        run = _find_button(w, "Run Permutation Test")
+        run.click(); run.click(); run.click()
+        _box, lbl = _interpretation(w)
+        assert "phenylalanine" in lbl.text(), "the reading really used the curated table"
+        assert calls["n"] == 1, f"the asset was loaded {calls['n']}x for 3 runs"
+    finally:
+        _ba.load_band_assignments = real
+
+
+def test_a_broken_chemical_reading_is_reported_and_does_not_take_the_result_down(_app):
+    """The chemistry is an ADD-ON to a finished statistical result, and it is now computed BEFORE the
+    always-visible summary is written (the summary quotes it). So a failure here must (a) say so in
+    the box rather than leave an empty frame that reads as "no assignments", and (b) leave the
+    statistics, the plots and the plain-language summary intact."""
+    from raman.analysis import group_stats_panel as _gsp
+    _gsp._ASSIGNMENT_ROWS["rows"] = None
+    real = _gsp._assignment_rows
+
+    def boom():
+        raise RuntimeError("asset unreadable")
+    _gsp._assignment_rows = boom
+    try:
+        w, *_ = _make_named_panel()
+        w.findChildren(QSpinBox)[0].setValue(300)
+        _find_button(w, "Run Permutation Test").click()
+        box, lbl = _interpretation(w)
+        assert not box.isHidden(), "the failure is shown, not hidden behind an empty box"
+        assert "could not be read chemically" in lbl.text()
+        assert "asset unreadable" in lbl.text()
+        assert "statistics above are unaffected" in lbl.text()
+        _sbox, slbl = _summary_box(w)
+        assert "Preprocessed (shape / composition)" in slbl.text(), \
+            "the primary plain-language summary must still be written"
+        assert "Band-by-band chemical reading" not in slbl.text(), \
+            "...and must not point at a reading that does not exist"
+        assert _find_button(w, "Save Result → Session").isEnabled(), "the result is still saveable"
+    finally:
+        _gsp._assignment_rows = real
+        _gsp._ASSIGNMENT_ROWS["rows"] = None

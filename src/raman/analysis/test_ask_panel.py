@@ -459,3 +459,272 @@ def test_ask_explainer_survives_the_run_it_explains(_app):
     run_btn.click()
     assert save_btn.isEnabled(), "Run still completes with the explainer open"
     assert dlg.isVisible(), "the explainer stays readable across a Run"
+
+
+# --------------------------------------------------------------------------------------------------
+# The chemical interpretation under the plots (operator request 2026-07-21), Ask-tab side. The two
+# comparison templates — Compare Two Groups and Nuclear Vs Cytoplasm — each answer "what is it?"
+# below their plots, and so does Correlate — a Spearman ρ against an FL score is precisely where
+# "what is it?" gets asked, so it reads ρ as the signed effect and names the two directions by the
+# variable ("cells with higher/lower Cell Area"). The equivalence question does NOT: its result
+# colours "the same", not "different".
+# The reading itself is pinned Qt-free in test_band_interpretation.py.
+# --------------------------------------------------------------------------------------------------
+import re                                                          # noqa: E402
+from qtpy.QtWidgets import QGroupBox                               # noqa: E402
+from raman.analysis import band_interpretation as _bi              # noqa: E402
+from raman.analysis.group_stats_panel import INTERPRETATION_TITLE  # noqa: E402
+
+
+def _interpretation(w):
+    """The interpretation box and its CONTENT label.
+
+    The box holds two labels: a permanent plain-text hedge (which is the point of it — the
+    standing caveat is at the very bottom of a block the operator scrolls into and stops), and
+    the rich-text reading itself. Selecting by text format rather than by index so adding
+    another chrome label cannot silently repoint these tests at the wrong one."""
+    from qtpy.QtCore import Qt as _Qt
+    for box in w.findChildren(QGroupBox):
+        if box.title() == INTERPRETATION_TITLE:
+            rich = [x for x in box.findChildren(QLabel)
+                    if x.textFormat() == _Qt.TextFormat.RichText]
+            assert len(rich) == 1, f"expected one rich-text label, found {len(rich)}"
+            return box, rich[0]
+    raise AssertionError(f"no {INTERPRETATION_TITLE!r} box in the panel")
+
+
+def _named_toy():
+    """15 vs 15 cells with a real UP band at 1000-1010 (phenylalanine 1004) and a real DOWN band at
+    1085-1100 (the DNA/RNA phosphodiester 1094). DISTINCT group names so a mis-oriented direction
+    cannot hide behind an "A"/"B" that reads the same either way, and a Phe band whose largest |Δ|
+    and largest |t| sit at DIFFERENT wavenumbers (loud-but-noisy low edge, quiet-but-clean high edge)
+    so a panel wired to the test statistic instead of the native-unit Δ the plot draws is
+    distinguishable — see the same construction in test_group_stats_panel."""
+    rng = np.random.default_rng(11)
+    wn = np.linspace(900.0, 1500.0, 61)
+    spec = rng.normal(0.0, 1.0, size=(30, 61))
+    _phe = np.flatnonzero((wn >= 1000) & (wn <= 1010))
+    spec[15:, _phe] += 4.0
+    spec[15:, (wn >= 1085) & (wn <= 1100)] -= 3.5
+    spec[:, _phe[0]] *= 3.0
+    spec[15:, _phe[0]] += 3.0
+    spec[:, _phe[-1]] *= 0.25
+    ids = np.arange(30)
+    groups = {int(c): ("Fresh" if c < 15 else "Stored") for c in ids}
+    return spec, ids, wn, groups
+
+
+def _ask_l2_note(b_lab):
+    """The Compare arm note the panel passes — spelled out so a silent reword is a RED test."""
+    return ("Read from the preprocessed Δ (baseline-corrected, L2-normalised) and its "
+            "significance mask. Because the spectra are L2-normalised, “higher in "
+            f"{b_lab}” means a larger share of that cell's total Raman signal at this "
+            "shift, not a higher absolute amount.")
+
+
+NUC_CYT_NOTE = ("The phosphodiester bands (785, 1094 cm⁻¹) do not distinguish DNA "
+                "from RNA — a nucleic-acid band higher in the nucleus is not "
+                "evidence that DNA specifically is higher.")
+
+
+def _make_named_ask():
+    spec, ids, wn, groups = _named_toy()
+    ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
+    # Per-cell AREAS so the Correlate template has a real continuous variable to correlate against —
+    # area rises monotonically with the cell index, and the second half of the cells carry the
+    # planted Phe/phosphodiester bands, so ρ is genuinely non-zero there.
+    _art = {"ids": np.asarray(ids), "wn": wn, "spectra": spec,
+            "area": np.linspace(50.0, 400.0, len(ids))}
+    explore_source = SimpleNamespace(get_groups=lambda: dict(groups), get_art=lambda: _art,
+                                     get_acquisition_sessions=lambda: [])
+    bridge = SimpleNamespace(state={"band_results": None}, show_nucleus_points=lambda *_a: None)
+    from raman.core import app_config
+    _cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))), "configs", "config.yaml")
+    w = build_ask_widget(ctx, _explore_source=explore_source, _targeting_bridge=bridge,
+                         _targeting_shared={}, cfg=app_config.load_config(_cfg_path),
+                         _label_css={"color": "k"}, _draw_diff_on=_draw_diff_on,
+                         _draw_equiv_on=_draw_equiv_on, _gs_sig_mask=_gs_sig_mask)
+    return w, spec, ids, wn
+
+
+def test_ask_interpretation_scrolls_with_the_plots_below_them(_app):
+    w, *_ = _make_ask(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    inner = area.widget()
+    box, _lbl = _interpretation(w)
+    assert box.parentWidget() is inner, \
+        "the interpretation must scroll WITH the plots, not sit outside the scroll area"
+    lay = inner.layout()
+    assert lay.indexOf(box) > max(lay.indexOf(p) for p in inner.findChildren(pg.PlotWidget))
+    w.resize(900, 700); w.show()
+    QApplication.processEvents()
+    try:
+        assert box.isHidden(), "nothing to interpret before a Run (checked SHOWN — a hide applied "
+        assert not box.isVisible()            # before parenting can be cleared by the reparent)
+    finally:
+        w.hide()
+
+
+def test_ask_compare_interprets_the_same_numbers_the_difference_plot_draws(_app):
+    w, spec, ids, wn = _make_named_ask()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run").click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden()
+    ref = _gs.permutation_test(spec, np.asarray(ids) >= 15, n_perm=300, alpha=0.05, seed=0)
+    assert int(ref.fwer_sig.sum()) > 0, "the fixture must actually produce significant bands"
+    assert lbl.text() == _bi.interpretation_html(_bi.interpret(
+        wn, ref.delta, ref.fwer_sig, positive_label="Stored", negative_label="Fresh",
+        arm_label="Preprocessed arm", correction_label="Max-stat FWER", alpha=0.05,
+        arm_note=_ask_l2_note("Stored"), sig_raw=None))
+    assert "phenylalanine" in lbl.text() and "nucleic acid" in lbl.text()
+    assert re.findall(r"Higher in (\w+)", lbl.text()) == ["Stored", "Fresh"]
+
+
+def test_switching_the_question_drops_the_previous_results_chemistry(_app):
+    """The reading belongs to the result that produced it. Leaving a Compare interpretation under an
+    Equivalence plot would attribute one question's bands to another's answer."""
+    w, _spec, _ids, _wn = _make_named_ask()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run").click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden() and lbl.text()
+    _select_template(w, "equivalence")
+    assert box.isHidden() and lbl.text() == ""
+    _select_template(w, "difference")
+    _select_template(w, "correlate")
+    assert box.isHidden(), "the switch clears it; Correlate fills it on its own Run, not before"
+
+
+# --- Nuclear Vs Cytoplasm -------------------------------------------------------------------------
+
+def _nuc_cyt_panel():
+    """The real Ask panel driven through the paired nuclear-vs-cytoplasm template.
+
+    Eight cells with square outlines; four acquired points each (the sampler returns the centroid
+    first), and a nucleus mask holding one small disc per centroid — so point 0 is nuclear and the
+    rest cytoplasm. The nuclear spectra carry a real bump at 1000-1010 cm⁻¹. EIGHT and not three:
+    the sign-flip null over n cells has only 2ⁿ arrangements, so three paired cells cannot reach
+    p < 0.05 at all (the smallest attainable two-tailed p is ~0.25) and there would be no
+    significant band for the interpretation to read."""
+    from raman.analysis.ask_panel import _AskPanel
+    from raman.core import app_config
+    from raman.imaging import nucleus_points as _ncp
+    wn = np.linspace(900.0, 1500.0, 61)
+    up = (wn >= 1000) & (wn <= 1010)
+    rng = np.random.default_rng(5)
+    cells, psp = [], {}
+    mask = np.zeros((260, 260), dtype=bool)
+    yy, xx = np.mgrid[0:260, 0:260]
+    for k, (cx, cy) in enumerate(((40, 40), (100, 40), (160, 40), (220, 40),
+                                  (40, 100), (100, 100), (160, 100), (220, 100)), start=1):
+        half = 14
+        cells.append({"id": k, "x": float(cx), "y": float(cy),
+                      "outline": [(cx - half, cy - half), (cx + half, cy - half),
+                                  (cx + half, cy + half), (cx - half, cy + half)]})
+        mask |= ((xx - cx) ** 2 + (yy - cy) ** 2) <= 4          # 2 px radius around the centroid
+        subs = {}
+        for s in range(4):
+            sp = rng.normal(0.0, 0.2, size=wn.size)
+            if s == 0:
+                sp[up] += 3.0                                    # nuclear point: a real Phe bump
+            subs[s] = sp
+        psp[k] = subs
+    _ids = np.arange(1, len(cells) + 1)
+    art = {"wn": wn, "ids": _ids}
+    ctx = SimpleNamespace(get_data=lambda: (np.zeros((len(_ids), wn.size)), _ids),
+                          wavenumbers=wn, gate_group=None)
+    explore_source = SimpleNamespace(get_groups=lambda: {}, get_art=lambda: art,
+                                     get_point_spectra=lambda: psp,
+                                     get_acquisition_sessions=lambda: [])
+    bridge = SimpleNamespace(state={"band_results": None, "nucleus_mask": mask,
+                                    "mosaic_cells": cells},
+                             show_nucleus_points=lambda *_a: None)
+    # Fail loudly if the fixture does not actually straddle the mask — otherwise the test would
+    # silently exercise the "not enough paired cells" error path and prove nothing.
+    positions = _ncp.reconstruct_point_positions({int(c["id"]): c for c in cells}, psp)
+    labels = _ncp.label_points(positions, mask)
+    assert set(labels.values()) == {"nuclear", "cytoplasm"}, f"fixture labels: {set(labels.values())}"
+    deltas, cell_ids, _counts = _ncp.paired_cell_deltas(psp, labels)
+    _cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))), "configs", "config.yaml")
+    panel = _AskPanel(ctx, _explore_source=explore_source, _targeting_bridge=bridge,
+                      _targeting_shared={}, cfg=app_config.load_config(_cfg_path),
+                      _label_css={"color": "k"}, _draw_diff_on=_draw_diff_on,
+                      _draw_equiv_on=_draw_equiv_on, _gs_sig_mask=_gs_sig_mask)
+    return panel, wn, deltas
+
+
+def test_nuclear_vs_cytoplasm_interprets_its_paired_bands_by_region(_app):
+    panel, wn, deltas = _nuc_cyt_panel()
+    _select_template(panel.root, "nuc_cyt")
+    panel.root.findChildren(QSpinBox)[0].setValue(300)
+    # 'Raw p' — three paired cells give only 2^3 sign flips, so max-stat FWER cannot resolve
+    # anything; the wiring under test is the same either way.
+    for cb in panel.root.findChildren(QComboBox):
+        i = cb.findData("raw")
+        if i >= 0:
+            cb.setCurrentIndex(i)
+    _find_button(panel.root, "Run").click()
+    box, lbl = _interpretation(panel.root)
+    assert not box.isHidden(), "the paired result gets a chemical reading too"
+    ref = _gs.paired_permutation_test(deltas, n_perm=300, alpha=0.05, seed=0)
+    sig = ref.p_raw < 0.05
+    assert int(sig.sum()) > 0, "the fixture must actually produce significant bands"
+    assert lbl.text() == _bi.interpretation_html(_bi.interpret(
+        wn, ref.delta, sig, positive_label="Nuclear", negative_label="Cytoplasm",
+        arm_label="Paired per-point arm", correction_label="Raw p (uncorrected)", alpha=0.05,
+        arm_note=("Read from the paired per-cell Δ (nuclear − cytoplasm) on the "
+                  "baseline-corrected, L2-normalised point spectra. Because they are "
+                  "L2-normalised, “higher in Nuclear” means a larger share of that "
+                  "point's total Raman signal at this shift, not a higher absolute amount."),
+        template_note=NUC_CYT_NOTE))
+    assert NUC_CYT_NOTE in lbl.text(), (
+        "the one chemistry mistake this template invites: 'nucleic acid up in the nucleus' silently "
+        "becomes 'DNA up' without it")
+    assert "Higher in Nuclear" in lbl.text(), \
+        "a positive paired Δ is nuclear − cytoplasm, so the band is higher in the nucleus"
+
+
+def test_ask_correlate_reads_rho_as_chemistry_named_by_the_variable(_app):
+    """A Spearman ρ against a continuous variable is precisely where "what is it?" gets asked. The
+    machinery is the same, with three wording constraints: ρ is the signed effect (spearman_perm's
+    `direction` only picks the p-value TAIL, so rho keeps its sign either way), the two directions
+    are named by the variable rather than by an experimental group that does not exist here, and the
+    extremum is the STRONGEST CORRELATION — ρ is a rank statistic and its peak is not an intensity
+    change in any units."""
+    w, spec, ids, wn = _make_named_ask()
+    _select_template(w, "correlate")
+    w.findChildren(QSpinBox)[0].setValue(300)
+    var_combo = [cb for cb in w.findChildren(QComboBox)
+                 if "Cell Area" in [cb.itemText(i) for i in range(cb.count())]][0]
+    var_combo.setCurrentIndex([var_combo.itemText(i)
+                               for i in range(var_combo.count())].index("Cell Area"))
+    corr = [cb for cb in w.findChildren(QComboBox) if cb.findData("raw") >= 0][0]
+    corr.setCurrentIndex(corr.findData("raw"))
+    _find_button(w, "Run").click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden(), "the correlation result gets a chemical reading too"
+    txt = lbl.text()
+    assert "strongest correlation at" in txt and "largest change" not in txt
+    assert re.search(r"Higher in cells with (higher|lower) Cell Area", txt)
+    assert "rank" in txt.lower(), "rho says they move together, not by how much"
+
+
+def test_a_run_that_cannot_proceed_drops_the_previous_results_chemistry(_app):
+    """Same reasoning as the Group-Stats guard: the plots go stale on an aborted run too, but they
+    carry no group names — this block prints "Higher in Stored" in bold."""
+    w, *_ = _make_named_ask()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    run = _find_button(w, "Run")
+    run.click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden() and "Higher in" in lbl.text()
+    combos = [cb for cb in w.findChildren(QComboBox)
+              if [cb.itemText(i) for i in range(cb.count())] == ["Fresh", "Stored"]]
+    assert len(combos) == 2, f"expected the A and B pickers, found {len(combos)}"
+    combos[1].setCurrentIndex(combos[0].currentIndex())      # A == B -> _ask_run_compare bails
+    run.click()
+    assert box.isHidden(), "an aborted run must not leave the previous run's named bands on screen"
+    assert lbl.text() == ""
