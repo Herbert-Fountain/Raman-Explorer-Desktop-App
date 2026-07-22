@@ -524,10 +524,41 @@ def _make_named_panel():
 
 
 def _interpretation(w):
+    """The interpretation box and its CONTENT label.
+
+    The box holds two labels: a permanent plain-text hedge (which is the point of it — the
+    standing caveat is at the very bottom of a block the operator scrolls into and stops), and
+    the rich-text reading itself. Selecting by text format rather than by index so adding
+    another chrome label cannot silently repoint these tests at the wrong one."""
+    from qtpy.QtCore import Qt as _Qt
     for box in w.findChildren(QGroupBox):
         if box.title() == INTERPRETATION_TITLE:
-            return box, box.findChildren(QLabel)[0]
+            rich = [x for x in box.findChildren(QLabel)
+                    if x.textFormat() == _Qt.TextFormat.RichText]
+            assert len(rich) == 1, f"expected one rich-text label, found {len(rich)}"
+            return box, rich[0]
     raise AssertionError(f"no {INTERPRETATION_TITLE!r} box in the panel")
+
+
+def _l2_note(b_lab):
+    """The arm note the panel passes — spelled out here so a silent reword is a RED test.
+
+    It carries a real scientific claim: under L2 normalisation "higher in X" is a larger SHARE of
+    that cell's total Raman signal, not a larger absolute amount, and an operator who reads it the
+    other way has over-claimed."""
+    return ("Read from the preprocessed Δ (baseline-corrected, L2-normalised) and its "
+            "significance mask. Because the spectra are L2-normalised, “higher in "
+            f"{b_lab}” means a larger share of that cell's total Raman signal at this "
+            "shift, not a higher absolute amount.")
+
+
+def _expected_reading(wn, delta, sig, b_lab, a_lab):
+    """What the panel must render: the preprocessed Δ + the FWER mask, labelled with the arm,
+    the correction and α, and with NO raw co-primary mask (this fixture has no band_results)."""
+    return _bi.interpretation_html(_bi.interpret(
+        wn, delta, sig, positive_label=b_lab, negative_label=a_lab,
+        arm_label="Preprocessed arm", correction_label="Max-stat FWER", alpha=0.05,
+        arm_note=_l2_note(b_lab), sig_raw=None))
 
 
 def _group_combos(w):
@@ -578,9 +609,7 @@ def test_run_interprets_the_same_numbers_the_difference_plot_draws(_app):
     ref = _gs.permutation_test(spec, np.asarray(ids) >= 15, n_perm=300, alpha=0.05, seed=0)
     assert int(ref.fwer_sig.sum()) > 0, "the fixture must actually produce significant bands"
     # Δ (native units) with the FWER mask — NOT the studentized t, and not an uncorrected mask.
-    expected = _bi.interpretation_html(_bi.interpret(
-        wn, ref.delta, ref.fwer_sig, positive_label="Stored", negative_label="Fresh"))
-    assert lbl.text() == expected
+    assert lbl.text() == _expected_reading(wn, ref.delta, ref.fwer_sig, "Stored", "Fresh")
 
 
 def test_the_interpretation_names_the_real_bands_and_biomolecules(_app):
@@ -614,5 +643,154 @@ def test_which_group_a_band_is_higher_in_does_not_depend_on_which_one_is_called_
     assert re.findall(r"Higher in (\w+)", lbl.text()) == before
     # ...and it is still the direct computation, now with Fresh as the positive (B) group.
     ref = _gs.permutation_test(spec, np.asarray(ids) < 15, n_perm=300, alpha=0.05, seed=0)
-    assert lbl.text() == _bi.interpretation_html(_bi.interpret(
-        wn, ref.delta, ref.fwer_sig, positive_label="Fresh", negative_label="Stored"))
+    assert lbl.text() == _expected_reading(wn, ref.delta, ref.fwer_sig, "Fresh", "Stored")
+
+
+def _summary_box(w):
+    """The ALWAYS-VISIBLE "What this means" box and its label — the part of the result the operator
+    sees without scrolling. (It sits outside the plot scroll area, unlike the interpretation.)"""
+    for box in w.findChildren(QGroupBox):
+        if box.title() == "What this means":
+            return box, box.findChildren(QLabel)[0]
+    raise AssertionError("no 'What this means' box in the panel")
+
+
+def test_the_reading_says_which_arm_correction_and_alpha_it_was_taken_from(_app):
+    """This panel is deliberately CO-PRIMARY: raw and preprocessed difference plots are stacked one
+    above the other, and the interpretation lands directly under the raw pair. Reading one arm
+    without saying which renders a preprocessed-only, composition-under-L2 finding identically to
+    one that also held in raw."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    _box, lbl = _interpretation(w)
+    txt = lbl.text()
+    assert "Preprocessed arm" in txt
+    assert "Max-stat FWER @ α=0.05" in txt
+    # (the apostrophe is HTML-escaped in the rendered note, so match around it)
+    assert "L2-normalised" in txt and "total Raman signal at this shift" in txt
+    assert "not a higher absolute amount" in txt, (
+        "under L2 'higher in X' is a larger SHARE of that cell's signal, not a larger amount")
+
+
+def test_the_correction_named_in_the_reading_follows_the_dropdown(_app):
+    """A label that always said "Max-stat FWER" would be right by luck on the default and wrong on
+    every other setting — and the mask it describes really does change with the dropdown."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    corr = [cb for cb in w.findChildren(QComboBox) if cb.findData("fdr") >= 0][0]
+    corr.setCurrentIndex(corr.findData("fdr"))
+    _find_button(w, "Run Permutation Test").click()
+    _box, lbl = _interpretation(w)
+    assert "Permutation-FDR" in lbl.text() and "Max-stat FWER" not in lbl.text()
+
+
+def test_the_always_visible_summary_points_at_the_reading_below_the_plots(_app):
+    """MEASURED: the interpretation box starts ~2440 px into a ~3500 px stack shown in a ~780 px
+    viewport — three viewport-heights below the fold — and it fills at the same instant this box,
+    which IS in view, fills. Without a pointer the operator has no reason to suspect it exists."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    _sbox, slbl = _summary_box(w)
+    assert "Band-by-band chemical reading below the plots" in slbl.text()
+    assert "spectral region" in slbl.text()
+
+
+def test_a_run_that_cannot_proceed_drops_the_previous_results_chemistry(_app):
+    """The plots go stale on an aborted re-run too, but they carry no group names. This block prints
+    "Higher in Stored" in bold, so leaving it up after the operator has re-pointed a combo attaches a
+    named chemical claim to a comparison that was never made."""
+    w, *_ = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    run = _find_button(w, "Run Permutation Test")
+    run.click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden() and "Higher in" in lbl.text()
+    # Point both group pickers at the SAME group: _run bails before computing anything.
+    a_combo, b_combo = _group_combos(w)
+    b_combo.setCurrentIndex(a_combo.currentIndex())
+    run.click()
+    assert box.isHidden(), "an aborted run must not leave the previous run's named bands on screen"
+    assert lbl.text() == ""
+
+
+def test_the_box_names_what_it_is_and_carries_a_hedge_that_cannot_be_scrolled_past(_app):
+    """Two separate claims, both about what the operator sees BEFORE reading any band.
+
+    The title says what the block IS. "Vibrational Modes And Biomolecules" named the two things it
+    lists; it did not say they are an inference from a position, and the frame title renders in muted
+    chrome grey above bold black text.
+
+    The hedge is permanent and plain: the full standing caveat is 11 px, at the very bottom, after up
+    to a dozen stanzas, so an operator who scrolls to his band of interest and stops never reaches
+    "It does not establish which molecule changed"."""
+    from raman.analysis.group_stats_panel import INTERPRETATION_TITLE as _title
+    from raman.analysis import band_interpretation as _bimod
+    assert _title == ("Interpretation — Which Vibrational Modes Are Consistent With The "
+                      "Changed Bands")
+    w, *_ = _make_panel()
+    box, rich = _interpretation(w)
+    plain = [x for x in box.findChildren(QLabel) if x is not rich]
+    assert [x.text() for x in plain] == [_bimod.INTERPRETATION_LEDE], (
+        "one permanent, always-present hedge above the reading")
+    assert "necessary, not sufficient" in _bimod.INTERPRETATION_LEDE
+    assert "not which molecule changed" in _bimod.INTERPRETATION_LEDE
+
+
+def test_the_curated_table_is_read_validated_and_fingerprinted_once_not_once_per_run(_app):
+    """load_band_assignments re-reads the JSON, re-validates all 40 rows against the schema and
+    re-computes a SHA-256 content fingerprint. That is right to do once; doing it on every Run is
+    pure waste, and the asset ships inside the package so it cannot change under a running app."""
+    from raman.analysis import group_stats_panel as _gsp
+    from raman.analysis.chem_priors import band_assignments as _ba
+    _gsp._ASSIGNMENT_ROWS["rows"] = None            # cold cache
+    calls = {"n": 0}
+    real = _ba.load_band_assignments
+
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+    _ba.load_band_assignments = counting
+    try:
+        w, *_ = _make_named_panel()
+        w.findChildren(QSpinBox)[0].setValue(300)
+        run = _find_button(w, "Run Permutation Test")
+        run.click(); run.click(); run.click()
+        _box, lbl = _interpretation(w)
+        assert "phenylalanine" in lbl.text(), "the reading really used the curated table"
+        assert calls["n"] == 1, f"the asset was loaded {calls['n']}x for 3 runs"
+    finally:
+        _ba.load_band_assignments = real
+
+
+def test_a_broken_chemical_reading_is_reported_and_does_not_take_the_result_down(_app):
+    """The chemistry is an ADD-ON to a finished statistical result, and it is now computed BEFORE the
+    always-visible summary is written (the summary quotes it). So a failure here must (a) say so in
+    the box rather than leave an empty frame that reads as "no assignments", and (b) leave the
+    statistics, the plots and the plain-language summary intact."""
+    from raman.analysis import group_stats_panel as _gsp
+    _gsp._ASSIGNMENT_ROWS["rows"] = None
+    real = _gsp._assignment_rows
+
+    def boom():
+        raise RuntimeError("asset unreadable")
+    _gsp._assignment_rows = boom
+    try:
+        w, *_ = _make_named_panel()
+        w.findChildren(QSpinBox)[0].setValue(300)
+        _find_button(w, "Run Permutation Test").click()
+        box, lbl = _interpretation(w)
+        assert not box.isHidden(), "the failure is shown, not hidden behind an empty box"
+        assert "could not be read chemically" in lbl.text()
+        assert "asset unreadable" in lbl.text()
+        assert "statistics above are unaffected" in lbl.text()
+        _sbox, slbl = _summary_box(w)
+        assert "Preprocessed (shape / composition)" in slbl.text(), \
+            "the primary plain-language summary must still be written"
+        assert "Band-by-band chemical reading" not in slbl.text(), \
+            "...and must not point at a reading that does not exist"
+        assert _find_button(w, "Save Result → Session").isEnabled(), "the result is still saveable"
+    finally:
+        _gsp._assignment_rows = real
+        _gsp._ASSIGNMENT_ROWS["rows"] = None

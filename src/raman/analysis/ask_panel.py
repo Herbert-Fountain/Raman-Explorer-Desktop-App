@@ -149,6 +149,20 @@ class _AskPanel:
                           "biologically negligible, not from the label. Smaller bounds need more cells.")
         sp.blockSignals(False)
 
+    def _drop_interpretation(self):
+        """Invalidate the previous result's chemical reading.
+
+        Called from every Run path that returns WITHOUT producing a new result — a missing input, a
+        degenerate group, a worker error. The plots go stale on those paths too, but they carry no
+        group names; this block prints "Higher in Stored" in bold, so a run abandoned after the
+        operator re-pointed a combo would leave a named chemical claim attached to a comparison that
+        was never made. Tolerant of being called before the box exists (a combo can fire during the
+        build), for the same reason the template switch is."""
+        from raman.analysis.group_stats_panel import clear_interpretation as _clear_interp
+        box = getattr(self, "interp_box", None)
+        if box is not None:
+            _clear_interp(box, self.interp_lbl)
+
     def _gs_corr_sig(self, res, corr):
         """Significant-wavenumber bool for a correlation.CorrResult under `corr`
         ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
@@ -223,7 +237,7 @@ class _AskPanel:
         wn_now = None if ctx is None else getattr(ctx, "wavenumbers", None)
         if spec_now is None or ids_now is None or wn_now is None:
             status.setText("Load band results, then set groups in Explore.")
-            return
+            self._drop_interpretation(); return
         # Re-read groups fresh so the latest Explore gating is reflected.
         grp = _explore_source.get_groups() or {}
         nameA = groupA_combo.currentData() or groupA_combo.currentText()
@@ -231,13 +245,13 @@ class _AskPanel:
         if not nameA or not nameB or str(nameA) == str(nameB):
             status.setText("Pick two DIFFERENT named groups (gate + name them "
                            "in Explore).")
-            return
+            self._drop_interpretation(); return
         a_set = {int(c) for c, L in grp.items() if str(L) == str(nameA)}
         b_set = {int(c) for c, L in grp.items() if str(L) == str(nameB)}
         if not a_set or not b_set:
             status.setText("Each group needs ≥1 named cell — gate + name some "
                            "cells in Explore.")
-            return
+            self._drop_interpretation(); return
         ids_arr = np.asarray(ids_now)
         in_a = np.array([int(c) in a_set for c in ids_arr])
         in_b = np.array([int(c) in b_set for c in ids_arr])
@@ -245,7 +259,7 @@ class _AskPanel:
         if in_a.sum() < 1 or in_b.sum() < 1:
             status.setText("Each group needs ≥1 cell WITH spectra (check the "
                            "gate/name labels).")
-            return
+            self._drop_interpretation(); return
         X = np.asarray(spec_now)[keep]; mask_b = in_b[keep]
         wn_a = np.asarray(wn_now)
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
@@ -280,6 +294,7 @@ class _AskPanel:
         def _err(_e):
             run_btn.setText("Run")            # busy re-enables the button; restore its label
             status.setText(f"Error: {_e}")
+            self._drop_interpretation()   # a failed run must not leave the last one's chemistry
 
         def _disp(_bundle):
             res = _bundle["res"]; res_raw = _bundle["res_raw"]; raw_wn = _bundle["raw_wn"]
@@ -356,10 +371,11 @@ class _AskPanel:
                 "dropped.")
 
             # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
+            _sig_r2 = None; _aligned = False
             if res_raw is not None:
                 _sig_r2 = _gs_sig_mask(res_raw, corr)
-                _aligned = (raw_wn is not None and raw_wn.shape == wn_a.shape
-                            and np.allclose(raw_wn, wn_a))
+                _aligned = bool(raw_wn is not None and raw_wn.shape == wn_a.shape
+                                and np.allclose(raw_wn, wn_a))
                 _n_raw = int(np.sum(_sig_r2))
                 _n_agree = int(np.sum(sig & _sig_r2)) if _aligned else 0
             else:
@@ -381,14 +397,27 @@ class _AskPanel:
                 _parts.append(f"Largest preprocessed change: ~{_h['wn']:.0f} cm⁻¹ "
                               f"({nameA}→{nameB} the signal "
                               f"{'rises' if _h['rises'] else 'falls'} there).")
+            # WHAT the significant bands are. Δ (native units) with the SAME mask the dots above are
+            # coloured by; nameB is the positive direction because Δ = B − A. The raw co-primary mask
+            # rides along only when the two arms are on the same axis (_aligned above), so a
+            # preprocessed-only band is marked as such instead of reading like a two-arm finding.
+            from raman.analysis.group_stats_panel import (fill_interpretation as _fill_interp,
+                                                          interpretation_pointer as _interp_ptr)
+            _cn = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
+                   "raw": "Raw p (uncorrected)"}.get(corr, str(corr))
+            _interp = _fill_interp(
+                self.interp_box, self.interp_lbl, wn_a, res.delta, sig, str(nameB), str(nameA),
+                arm_label="Preprocessed arm", correction_label=_cn, alpha=alpha,
+                arm_note=("Read from the preprocessed Δ (baseline-corrected, L2-normalised) and its "
+                          f"significance mask. Because the spectra are L2-normalised, “higher in "
+                          f"{nameB}” means a larger share of that cell's total Raman signal at this "
+                          "shift, not a higher absolute amount."),
+                sig_raw=(_sig_r2 if (res_raw is not None and _aligned) else None))
+            _p = _interp_ptr(_interp)
+            if _p:
+                _parts.append(_p)
             means_lbl.setText("  ".join(_parts))
             means_box.setVisible(True)
-
-            # WHAT the significant bands are. Δ (native units) with the SAME mask the dots above are
-            # coloured by; nameB is the positive direction because Δ = B − A.
-            from raman.analysis.group_stats_panel import fill_interpretation as _fill_interp
-            _fill_interp(self.interp_box, self.interp_lbl, wn_a, res.delta, sig,
-                         str(nameB), str(nameA))
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-compare",
@@ -424,14 +453,16 @@ class _AskPanel:
         wn_a = np.asarray(ctx.wavenumbers) if (
             ctx is not None and ctx.wavenumbers is not None) else None
         if spec is None or wn_a is None:
-            status.setText("Load band results first."); return
+            status.setText("Load band results first.")
+            self._drop_interpretation(); return
         dir_map = {"increases": "increase", "decreases": "decrease",
                    "changes either way": "either"}
         d = dir_map.get(dir_combo.currentText(), "either")
         _varname = var_combo.currentText()
         xv = _ask_variable_values(_varname)
         if xv is None or np.asarray(xv).size != np.asarray(spec).shape[0]:
-            status.setText("That variable has no values for these cells."); return
+            status.setText("That variable has no values for these cells.")
+            self._drop_interpretation(); return
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
         run_btn.setText("Running")
@@ -469,6 +500,7 @@ class _AskPanel:
         def _err(_e):
             run_btn.setText("Run")            # busy re-enables the button; restore its label
             status.setText(f"Error: {_e}")
+            self._drop_interpretation()   # a failed run must not leave the last one's chemistry
 
         def _disp(_bundle):
             res = _bundle["res"]; res_raw = _bundle["res_raw"]; raw_wn = _bundle["raw_wn"]
@@ -539,11 +571,13 @@ class _AskPanel:
 
             # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
             _n_raw_c = 0; _n_agree_c = 0
+            _sig_rc = None; _aligned_c = False
             if res_raw is not None:
                 _sig_rc = _gs_corr_sig(res_raw, corr)
                 _n_raw_c = int(np.sum(_sig_rc))
-                if raw_wn is not None and raw_wn.shape == wn_a.shape \
-                        and np.allclose(raw_wn, wn_a):
+                _aligned_c = bool(raw_wn is not None and raw_wn.shape == wn_a.shape
+                                  and np.allclose(raw_wn, wn_a))
+                if _aligned_c:
                     _n_agree_c = int(np.sum(_sig_c & _sig_rc))
             _rvp_c = _asum2.raw_vs_preprocessed(int(np.sum(_sig_c)), _n_raw_c,
                                                 _n_agree_c, wn_a.size)
@@ -561,6 +595,33 @@ class _AskPanel:
                 _cparts.append(f"Strongest preprocessed correlation: ~{_hc['wn']:.0f} "
                                f"cm⁻¹ (ρ={_hc['rho']:+.2f}, "
                                f"{'positively' if _hc['positive'] else 'negatively'}).")
+
+            # WHAT the correlated bands are. "A Spearman ρ vs an FL score is precisely where 'what is
+            # it?' is asked", so this template gets the same reading as the two group comparisons —
+            # with three wording changes that keep it from claiming more than a rank correlation can:
+            #   * the SIGNED effect is ρ itself (spearman_perm's `direction` only selects the p-value
+            #     tail; rho keeps its sign either way), so ▲/▼ mean the same thing as the dots above;
+            #   * the direction reads "higher in cells with higher/lower <var>" — a group of cells
+            #     defined by the variable, never a named experimental group that does not exist here;
+            #   * the peak is the STRONGEST CORRELATION, not "the largest change": ρ is a rank
+            #     statistic and its extremum is not an intensity difference in any units.
+            from raman.analysis.group_stats_panel import (fill_interpretation as _fill_interp,
+                                                          interpretation_pointer as _interp_ptr)
+            _cn_c = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
+                     "raw": "Raw p (uncorrected)"}.get(corr, str(corr))
+            _interp_c = _fill_interp(
+                self.interp_box, self.interp_lbl, wn_a, res.rho, _sig_c,
+                f"cells with higher {_var}", f"cells with lower {_var}",
+                arm_label="Preprocessed arm", correction_label=_cn_c, alpha=alpha,
+                peak_phrase="strongest correlation",
+                arm_note=(f"Read from the per-wavenumber Spearman ρ between {_var} and the "
+                          "preprocessed (baseline-corrected, L2-normalised) intensity. ρ is a RANK "
+                          "correlation: it says the two move together, not by how much, and not "
+                          "that one causes the other."),
+                sig_raw=(_sig_rc if (res_raw is not None and _aligned_c) else None))
+            _pc = _interp_ptr(_interp_c)
+            if _pc:
+                _cparts.append(_pc)
             means_lbl.setText("  ".join(_cparts))
             means_box.setVisible(True)
 
@@ -592,11 +653,11 @@ class _AskPanel:
         if mask is None:
             status.setText("Segment nuclei first (Targeting Setup → "
                            "Segment nuclei), then Run.")
-            save_btn.setEnabled(False); return
+            save_btn.setEnabled(False); self._drop_interpretation(); return
         psp = _explore_source.get_point_spectra() or {}
         if not psp:
             status.setText("No per-point spectra — import banded results first.")
-            save_btn.setEnabled(False); return
+            save_btn.setEnabled(False); self._drop_interpretation(); return
         art = _explore_source.get_art() or {}
         wn = np.asarray(art.get("wn"), dtype=float)
         cells = st.get("mosaic_cells") or []
@@ -608,7 +669,7 @@ class _AskPanel:
         if len(cell_ids) < 2:
             status.setText("Not enough cells with BOTH a nuclear and a "
                            f"cytoplasm point (need ≥2; have {len(cell_ids)}).")
-            save_btn.setEnabled(False); return
+            save_btn.setEnabled(False); self._drop_interpretation(); return
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
         # The Run button is SHARED with Compare/Correlate under the same group="ask"; set/restore its
@@ -626,6 +687,7 @@ class _AskPanel:
         def _err(_e):
             run_btn.setText("Run")           # busy re-enables Run; restore its label
             status.setText(f"Error: {_e}")
+            self._drop_interpretation()   # a failed run must not leave the last one's chemistry
 
         def _disp(res):
             run_btn.setText("Run")
@@ -668,9 +730,24 @@ class _AskPanel:
             save_btn.setEnabled(True)
             # WHAT the significant bands are. The paired Δ is nuclear − cytoplasm per cell, so a
             # positive band is higher in the NUCLEUS; the two region names carry that direction.
+            # There is no raw co-primary arm on this template (the per-point spectra are the only
+            # source), so sig_raw stays None — which the reading renders as "not compared", never as
+            # agreement. The template note is the one chemistry mistake this template invites: the
+            # phosphodiester bands are the strongest nuclear signal AND cannot tell DNA from RNA, so
+            # "nucleic acid up in the nucleus" is silently read as "DNA up" without it.
             from raman.analysis.group_stats_panel import fill_interpretation as _fill_interp
-            _fill_interp(self.interp_box, self.interp_lbl, wn, res.delta, sig,
-                         "Nuclear", "Cytoplasm")
+            _cn = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
+                   "raw": "Raw p (uncorrected)"}.get(corr, str(corr))
+            _fill_interp(
+                self.interp_box, self.interp_lbl, wn, res.delta, sig, "Nuclear", "Cytoplasm",
+                arm_label="Paired per-point arm", correction_label=_cn, alpha=alpha,
+                arm_note=("Read from the paired per-cell Δ (nuclear − cytoplasm) on the "
+                          "baseline-corrected, L2-normalised point spectra. Because they are "
+                          "L2-normalised, “higher in Nuclear” means a larger share of that point's "
+                          "total Raman signal at this shift, not a higher absolute amount."),
+                template_note=("The phosphodiester bands (785, 1094 cm⁻¹) do not distinguish DNA "
+                               "from RNA — a nucleic-acid band higher in the nucleus is not "
+                               "evidence that DNA specifically is higher."))
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt",
@@ -701,11 +778,11 @@ class _AskPanel:
         mask = st.get("nucleus_mask")
         if mask is None:
             status.setText("Segment nuclei first (Targeting Setup → Segment nuclei), then Run.")
-            save_btn.setEnabled(False); return
+            save_btn.setEnabled(False); self._drop_interpretation(); return
         psp = _explore_source.get_point_spectra() or {}
         if not psp:
             status.setText("No per-point spectra — import banded results first.")
-            save_btn.setEnabled(False); return
+            save_btn.setEnabled(False); self._drop_interpretation(); return
         art = _explore_source.get_art() or {}
         wn = np.asarray(art.get("wn"), dtype=float)
         cells = st.get("mosaic_cells") or []
@@ -717,7 +794,7 @@ class _AskPanel:
         if len(cell_ids) < 2:
             status.setText("Not enough cells with BOTH a nuclear and a cytoplasm point "
                            f"(need ≥2; have {len(cell_ids)}).")
-            save_btn.setEnabled(False); return
+            save_btn.setEnabled(False); self._drop_interpretation(); return
         n_boot = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         margin = float(eqmargin_spin.value())
         margin_kind = eqkind_combo.currentData()
@@ -734,6 +811,7 @@ class _AskPanel:
         def _err(_e):
             run_btn.setText("Run")
             status.setText(f"Error: {_e}")
+            self._drop_interpretation()   # a failed run must not leave the last one's chemistry
 
         def _disp(res):
             run_btn.setText("Run")
@@ -808,25 +886,25 @@ class _AskPanel:
         wn_now = None if ctx is None else getattr(ctx, "wavenumbers", None)
         if spec_now is None or ids_now is None or wn_now is None:
             status.setText("Load band results, then set groups in Explore.")
-            return
+            self._drop_interpretation(); return
         grp = _explore_source.get_groups() or {}
         nameA = groupA_combo.currentData() or groupA_combo.currentText()
         nameB = groupB_combo.currentData() or groupB_combo.currentText()
         if not nameA or not nameB or str(nameA) == str(nameB):
             status.setText("Pick two DIFFERENT named groups (gate + name them in Explore).")
-            return
+            self._drop_interpretation(); return
         a_set = {int(c) for c, L in grp.items() if str(L) == str(nameA)}
         b_set = {int(c) for c, L in grp.items() if str(L) == str(nameB)}
         if not a_set or not b_set:
             status.setText("Each group needs ≥1 named cell — gate + name some cells in Explore.")
-            return
+            self._drop_interpretation(); return
         ids_arr = np.asarray(ids_now)
         in_a = np.array([int(c) in a_set for c in ids_arr])
         in_b = np.array([int(c) in b_set for c in ids_arr])
         keep = in_a | in_b
         if in_a.sum() < 1 or in_b.sum() < 1:
             status.setText("Each group needs ≥1 cell WITH spectra (check the gate/name labels).")
-            return
+            self._drop_interpretation(); return
         X = np.asarray(spec_now)[keep]; mask_b = in_b[keep]
         wn_a = np.asarray(wn_now)
         # nperm_spin is reused as the bootstrap-resample count here (equivalence uses a bootstrap CI,
@@ -846,6 +924,7 @@ class _AskPanel:
         def _err(_e):
             run_btn.setText("Run")
             status.setText(f"Error: {_e}")
+            self._drop_interpretation()   # a failed run must not leave the last one's chemistry
 
         def _disp(res):
             run_btn.setText("Run")

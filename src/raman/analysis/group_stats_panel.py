@@ -168,7 +168,27 @@ def scrollable_plot_stack(plots, footer=None):
 # which vibrational modes and biomolecules the changed bands are consistent with. The reading itself
 # is computed by the Qt-free band_interpretation module; everything here is a label.
 
-INTERPRETATION_TITLE = "Interpretation — Vibrational Modes And Biomolecules"
+INTERPRETATION_TITLE = ("Interpretation — Which Vibrational Modes Are Consistent With The "
+                        "Changed Bands")
+
+
+def interpretation_pointer(interp) -> str:
+    """One sentence for the ALWAYS-VISIBLE "What this means" box, naming what waits below the plots.
+
+    MEASURED on the real panel: the interpretation box starts ~2440 px into a ~3500 px stack shown in
+    a ~780 px viewport — about three viewport-heights below the fold, at 79% of the scroll range — and
+    it appears silently at the same instant the summary box ABOVE the fold fills. The operator gets
+    his prose summary in view and has no reason to suspect a much richer block three screens down."""
+    if interp is None or not interp.runs:
+        return ""
+    first = interp.runs[0]
+    # No parentheses around the biomolecule: the curated labels already carry their own
+    # ("protein (phenylalanine)"), and nesting them reads as a typo.
+    what = (f" — {first.candidates[0].biomolecule}" if first.candidates else "")
+    n = interp.n_runs
+    return (f"Band-by-band chemical reading below the plots: {n} spectral "
+            f"{'region' if n == 1 else 'regions'}, largest change at "
+            f"{first.peak_cm1:.0f} cm⁻¹{what}.")
 
 
 def make_interpretation_box():
@@ -176,19 +196,33 @@ def make_interpretation_box():
 
     Built here rather than in each panel so the Group Stats and Ask stacks cannot drift apart (the
     same reason ``scrollable_plot_stack`` is shared). Starts HIDDEN — there is nothing to interpret
-    until a test has run — and is filled by :func:`fill_interpretation`."""
+    until a test has run — and is filled by :func:`fill_interpretation`.
+
+    Carries a PERMANENT one-line hedge above the reading. The full standing caveat sits at the bottom
+    of the block, after up to a dozen stanzas; an operator who scrolls to his band of interest and
+    stops never reaches "It does not establish which molecule changed", so the short form rides at
+    the top where it cannot be scrolled past."""
     from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QLabel
+    from raman.analysis import band_interpretation as _bi
     box = QGroupBox(INTERPRETATION_TITLE)
     box.setCheckable(True); box.setChecked(True)
     _l = QVBoxLayout(box); _l.setContentsMargins(8, 4, 8, 6)
+    lede = QLabel(_bi.INTERPRETATION_LEDE); lede.setWordWrap(True)
+    # NO foreground colour anywhere in this box. The app pins napari's LIGHT theme
+    # (napari_explorer.main: `viewer.theme = "light"`, palette window #efebe9 / windowText #3b3a39),
+    # but the theme is a one-line change and the console can flip it at runtime, so a fixed
+    # "color:#222" like the sibling labels use would be a latent grey-on-grey defect rather than a
+    # present one. Inheriting the widget palette is correct under either theme.
+    # (The earlier note here claimed the app runs the DARK theme — it does not. The palette-inheriting
+    # choice is still right; only the stated reason was wrong. Do not "fix" it back to #222.)
+    lede.setStyleSheet("font-size:11px; font-style:italic;")
+    _l.addWidget(lede)
     lbl = QLabel(""); lbl.setWordWrap(True)
     lbl.setTextFormat(Qt.TextFormat.RichText)
-    # NO foreground colour: the app runs napari's DARK theme, and the fixed "color:#222" the sibling
-    # labels use renders this text as near-invisible grey on grey (MEASURED by rendering the panel).
-    # Inheriting the widget palette keeps it readable in whichever theme is active.
     lbl.setStyleSheet("font-size:12px;")
     _l.addWidget(lbl)
-    box.toggled.connect(lbl.setVisible)     # uncheck → collapse the content, keep the header
+    for _w in (lede, lbl):
+        box.toggled.connect(_w.setVisible)  # uncheck → collapse the content, keep the header
     box.setVisible(False)
     return box, lbl
 
@@ -199,7 +233,24 @@ def clear_interpretation(box, lbl):
     box.setVisible(False)
 
 
-def fill_interpretation(box, lbl, wn, effect, sig, positive_label, negative_label):
+_ASSIGNMENT_ROWS = {"rows": None}       # process-wide cache; see _assignment_rows
+
+
+def _assignment_rows():
+    """The curated table, loaded + validated + fingerprinted ONCE per process.
+
+    ``load_band_assignments`` re-reads the JSON, re-validates all 40 rows and re-computes a SHA-256
+    content fingerprint. That is the right thing to do once; doing it on every Run is pure waste, and
+    the asset cannot change under a running app (it ships inside the package)."""
+    if _ASSIGNMENT_ROWS["rows"] is None:
+        from raman.analysis.chem_priors import band_assignments as _ba
+        _ASSIGNMENT_ROWS["rows"] = _ba.load_band_assignments()
+    return _ASSIGNMENT_ROWS["rows"]
+
+
+def fill_interpretation(box, lbl, wn, effect, sig, positive_label, negative_label, *,
+                        arm_label="", correction_label="", alpha=None, arm_note="",
+                        template_note="", sig_raw=None, peak_phrase="largest change"):
     """Render the interpretation of one finished result into ``lbl`` and reveal ``box``.
 
     ``effect`` is the SIGNED native-unit effect the Δ plot draws (never the studentized t — the
@@ -208,23 +259,37 @@ def fill_interpretation(box, lbl, wn, effect, sig, positive_label, negative_labe
     always the same decision. ``positive_label`` / ``negative_label`` are the operator's own group
     names, matching the sign convention of ``effect``.
 
-    A failed band-assignment asset load is REPORTED, not swallowed into an empty box: "no curated
-    assignment" would otherwise be indistinguishable from "the curated table did not load", and the
-    second is a defect, not a coverage gap."""
+    ``arm_label`` / ``correction_label`` / ``alpha`` / ``arm_note`` / ``sig_raw`` say WHICH of the
+    co-primary arms was read and under which decision rule. These panels stack a raw and a
+    preprocessed difference plot; without this the block silently summarises one arm of a two-arm
+    result. ``sig_raw`` must be on the same wavenumber axis as ``sig`` — pass None when it is not.
+
+    A failure anywhere in the reading is REPORTED IN THE BOX, not swallowed into an empty one and not
+    allowed to escape: "no curated assignment" must never be indistinguishable from "the curated
+    table did not load", and the chemistry is an ADD-ON to a finished statistical result — a defect
+    here must not take the result's own summary and plots down with it. The exception is logged with
+    a traceback (RAMAN_LOG_LEVEL=DEBUG is not needed for a warning), so it is not lost either.
+
+    Returns the :class:`band_interpretation.Interpretation`, or None if the reading failed — callers
+    pass that straight to :func:`interpretation_pointer`, which renders nothing for None."""
     from raman.analysis import band_interpretation as _bi
-    from raman.analysis.chem_priors import band_assignments as _ba
     try:
-        rows = _ba.load_band_assignments()
+        interp = _bi.interpret(
+            wn, effect, sig, positive_label=positive_label, negative_label=negative_label,
+            assignments=_assignment_rows(), sig_raw=sig_raw, arm_label=arm_label,
+            correction_label=correction_label, alpha=alpha, arm_note=arm_note,
+            template_note=template_note, peak_phrase=peak_phrase)
+        html = _bi.interpretation_html(interp)
     except Exception as _e:
-        _logger.warning("band-assignment asset could not be loaded", exc_info=True)
-        lbl.setText("The curated band-assignment table could not be loaded, so this result cannot "
-                    f"be read chemically ({_e}). The statistics above are unaffected.")
+        _logger.warning("the band-by-band chemical reading could not be produced", exc_info=True)
+        lbl.setText("This result could not be read chemically — the curated band-assignment table "
+                    f"did not load, or the reading failed ({_e}). The statistics above are "
+                    "unaffected.")
         box.setVisible(True)
-        return
-    lbl.setText(_bi.interpretation_html(_bi.interpret(
-        wn, effect, sig, positive_label=positive_label, negative_label=negative_label,
-        assignments=rows)))
+        return None
+    lbl.setText(html)
     box.setVisible(True)
+    return interp
 
 
 def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
@@ -429,13 +494,25 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
                 _logger.warning("preprocessing sensitivity-analysis variant silently dropped", exc_info=True)
         return ok
 
+    def _stale_guard():
+        """Invalidate everything that belongs to the PREVIOUS result. Called on every path that
+        leaves without producing a new one.
+
+        The plots go stale too, but they carry no group names; the interpretation prints "Higher in
+        Dead" in bold, so a run abandoned after the operator re-pointed B at a different group would
+        leave a named chemical claim about a comparison that was never made. Same reasoning as the
+        stale-Save guard it sits next to."""
+        save_btn.setEnabled(False)
+        clear_interpretation(interp_box, interp_lbl)
+
     def _run(*_a):
         spec, ids, wn = _spec_ids_wn()
         if spec is None or len(spec) == 0:
-            status.setText("No spectra loaded (load band results, then open Results)."); return
+            status.setText("No spectra loaded (load band results, then open Results).")
+            _stale_guard(); return
         gs_ = _group_sets(ids)
         if gs_[0] is None:
-            status.setText(gs_[1]); return
+            status.setText(gs_[1]); _stale_guard(); return
         a_set, b_set = gs_
         # Labels for the status line + plot legend. Gate/named branches carry
         # real names in the combos; the legacy ctx=None A/B path has none.
@@ -450,7 +527,8 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         keep = in_a | in_b
         if in_a.sum() < 1 or in_b.sum() < 1:
             status.setText("Each group needs ≥1 cell with spectra "
-                           "(freeze A/B in Explore, or check the gate labels)."); return
+                           "(freeze A/B in Explore, or check the gate labels).")
+            _stale_guard(); return
         X = np.asarray(spec)[keep]; mask_b = in_b[keep]; wn = np.asarray(wn)
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
@@ -462,9 +540,10 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         _ctx_is_not_none = ctx is not None
         _sens_on = sens_chk.isChecked()
         _grouping = grp_combo.currentText()   # snapshot: read here, not in _display (a later turn)
-        # Stale-Save guard: the previous result's Save is invalidated the moment a new run starts, so a
-        # click during the async recompute can't persist the old payload. _display re-enables it.
-        save_btn.setEnabled(False)
+        # Stale-result guard: the previous result's Save AND its chemical reading are invalidated the
+        # moment a new run starts, so a click during the async recompute can't persist the old
+        # payload and the old band names can't be read as this run's. _display refills both.
+        _stale_guard()
 
         def _compute():
             # Qt-FREE heavy half — pure numpy/stats on the snapshotted locals. seed=0 is unchanged, so
@@ -507,6 +586,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         def _error(_e):
             # busy re-enables run_btn on this terminal callback.
             status.setText(f"Error: {_e}")
+            _stale_guard()      # a failed run must not leave the last run's chemistry on screen
 
         def _display(_bundle):
             # Runs on the MAIN thread (qt_worker delivers on_done there) — verbatim post-compute block.
@@ -535,9 +615,10 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
             # "What this means" — raw vs preprocessed + sensitivity robustness (neutral).
             from raman.analysis import ask_summary as _asg
             _n_pre = int(np.sum(sig))
+            _sig_rg = None; _al = False
             if res_raw is not None:
                 _sig_rg = _sig_mask(res_raw, corr); _wn_g = np.asarray(wn)
-                _al = (raw_wn.shape == _wn_g.shape and np.allclose(raw_wn, _wn_g))
+                _al = bool(raw_wn.shape == _wn_g.shape and np.allclose(raw_wn, _wn_g))
                 _n_raw = int(np.sum(_sig_rg))
                 _n_agree = int(np.sum(sig & _sig_rg)) if _al else 0
             else:
@@ -566,14 +647,29 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
                 _gp.append(f"Robustness: {_rb['n_agree']} of {_rb['n_pre']} significant "
                            f"bands hold under all {_rb['n_variants']} preprocessing "
                            f"variants — {_rb['label']}." + _extra)
-            means_lbl.setText("  ".join(_gp))
-            means_box.setVisible(True)
-
             # WHAT the changed bands are: the preprocessed Δ (native units, the panel the operator
             # reads for direction) with the SAME significance mask the dots above are coloured by.
-            # b_lab is the positive direction because delta = mean_B − mean_A.
-            fill_interpretation(interp_box, interp_lbl, np.asarray(wn), res.delta, sig,
-                                b_lab, a_lab)
+            # b_lab is the positive direction because delta = mean_B − mean_A. The RAW co-primary
+            # mask rides along ONLY when the two arms share a wavenumber axis (_al above) — this
+            # panel is deliberately co-primary and an unlabelled reading of one arm renders a
+            # preprocessed-only, composition-under-L2 finding identically to one significant in both.
+            _cname = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
+                      "raw": "Raw p (uncorrected)"}.get(corr, str(corr))
+            _interp = fill_interpretation(
+                interp_box, interp_lbl, np.asarray(wn), res.delta, sig, b_lab, a_lab,
+                arm_label="Preprocessed arm", correction_label=_cname, alpha=alpha,
+                arm_note=("Read from the preprocessed Δ (baseline-corrected, L2-normalised) and its "
+                          f"significance mask. Because the spectra are L2-normalised, “higher in "
+                          f"{b_lab}” means a larger share of that cell's total Raman signal at this "
+                          "shift, not a higher absolute amount."),
+                sig_raw=(_sig_rg if (res_raw is not None and _al) else None))
+            # ...and SAY SO in the always-visible box, which is the only part of this the operator
+            # can see without scrolling three screens.
+            _ptr = interpretation_pointer(_interp)
+            if _ptr:
+                _gp.append(_ptr)
+            means_lbl.setText("  ".join(_gp))
+            means_box.setVisible(True)
 
             _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
                                 "wn": wn, "corr": corr, "alpha": alpha,
