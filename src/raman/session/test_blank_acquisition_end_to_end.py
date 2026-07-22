@@ -25,6 +25,8 @@ join is the thing that was broken, so it is the thing under test.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -52,9 +54,26 @@ def _axis_nm(n_wn=48):
 
 
 def _write_witec_result(path, names, axis_nm, spectra_by_name):
-    """Write the REAL WITec spectra-export layout: row0 = column labels
+    """Write the WITec spectra-export LAYOUT: row0 = column labels
     ``X-Axis,{name}--Spectrum--NNN--Spec.Data 1``, row1 = units, row2+ numeric with
-    column 0 the X axis. CRLF, latin-1 — exactly what comes off the instrument."""
+    column 0 the X axis.
+
+    The layout is faithful; the BYTES are not, and the earlier claim here that this is
+    "exactly what comes off the instrument" was wrong. Checked against the archives, the two
+    real exporters do not even agree with each other: the whole-population ``scan.csv`` (June
+    2026) is CRLF, while the per-band export (``data/targeting/fixtures/band_09_result.csv``)
+    is bare LF. Both write ``CCD cts`` in the units row, not ``cts``, and both write values as
+    space-padded scientific notation (`` 6.927999878E+02``) rather than the plain ``%.6f``
+    below.
+
+    That is a documentation defect and not a proof defect: ``read_pointlist_result`` splits on
+    ``rstrip("\\r\\n")`` and parses numerics with pandas, so line ending and float formatting
+    are both invisible to it, and only the ``nm`` prefix of the units cell is read. A
+    byte-faithful rebuild of this fixture (real CRLF/LF, ``CCD cts``, padded ``%.9E``) was run
+    through the same assertions and imported identically, so the simpler form is kept for
+    readability. The format that IS load-bearing — the column NAME grammar — is not synthesised
+    here at all: it comes from the real exporter, via ``_exported_point_names``.
+    """
     cols = [np.asarray(spectra_by_name[n], dtype=float) for n in names]
     with open(path, "w", newline="", encoding="latin-1") as f:
         f.write("X-Axis," + ",".join(
@@ -202,7 +221,12 @@ def test_an_unparseable_point_name_raises_instead_of_becoming_a_cell():
 
 
 @pytest.mark.parametrize("bad", ["blank", "blank_", "BLANK_00A", "background_3x",
-                                 "bg_01_extra"])
+                                 "bg_01_extra",
+                                 # Abbreviations an operator types at the scope. `blk_006` and
+                                 # `b_006` are what a hurried rename produces, and both used to
+                                 # raise the GENERIC error — i.e. they read to the loader as an
+                                 # ordinary junk column rather than as a lost background point.
+                                 "blk_006", "BLK-2", "b_006"])
 def test_a_point_that_looks_like_a_blank_but_does_not_parse_says_so(bad):
     """The exact failure that costs a session: a background point whose name the
     importer cannot classify must NOT fall through to 'cell' or be skipped in
@@ -383,3 +407,74 @@ def test_the_band_loader_shouts_about_an_unclassifiable_background_column(tmp_pa
     hit = [t for t, _col in logged if "blank_00X" in t]
     assert hit, logged
     assert any(col == "red" for t, col in logged if "blank_00X" in t), logged
+
+
+# --------------------------------------------------------------------------- #
+# 6. the REAL June 2026 acquisition, through the WHOLE-POPULATION load path     #
+# --------------------------------------------------------------------------- #
+#
+# Everything above is planned, written and replayed by this repo's own code, which proves the
+# two ends agree with each other but cannot prove they agree with the INSTRUMENT. This one
+# does: it feeds the actual bytes WITec wrote in June 2026 — 459 `cell_*` and 10 `blank_*`
+# columns, the only blanks ever acquired — through the loader behind the "Load Raman Scan File"
+# button, together with that session's own point list and label image.
+#
+# That loader is where those 10 blanks died. It read one header line into `scan_measured_cell_ids`,
+# whose entire return type is a set of CELL ids, and never looked at anything else; the log line
+# read "Loaded scan: scan.csv — 459/459 targets measured (100%)" and said nothing about a blank
+# either way. The session was recorded as a success.
+#
+# The zip is real acquisition data and is NOT in the repo (source-only), so this skips where the
+# archive is absent — including CI — and runs on Herb's machine, where the archive lives.
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_JUNE_ZIP = (_REPO_ROOT / "data" / "targeting" / "sessions" / "Old Save Sessions"
+             / "Third Save Session with Covarage.zip")
+
+
+@pytest.mark.skipif(not _JUNE_ZIP.exists(),
+                    reason=f"real June acquisition archive not present at {_JUNE_ZIP}")
+def test_the_real_june_blanks_arrive_through_the_whole_population_loader(tmp_path):
+    """The 10 blanks WITec measured in June 2026 must reach `band_results`, with spectra."""
+    import zipfile
+    from unittest.mock import MagicMock
+    from raman.targeting import targeting_window
+
+    with zipfile.ZipFile(_JUNE_ZIP) as z:
+        for entry in ("scan.csv", "point_list.csv", "labels.npz"):
+            z.extract(entry, tmp_path)
+    labels = np.load(tmp_path / "labels.npz")["labels"]
+
+    ns = MagicMock()
+    ns._state = {"labels": labels, "point_list_path": str(tmp_path / "point_list.csv"),
+                 "band_results_gen": 0}
+    ns._cfg = {"maps": [{"laser_nm": LASER_NM}]}
+    ns._log = MagicMock()
+    ns._feed_analysis_from_scan = (
+        lambda p, c: targeting_window.TargetingWindow._feed_analysis_from_scan(ns, p, c))
+    ns._set_band_results = lambda r: targeting_window.TargetingWindow._set_band_results(ns, r)
+
+    ok = targeting_window.TargetingWindow._apply_scan_from_path(ns, str(tmp_path / "scan.csv"))
+    assert ok is True
+
+    br = ns._state.get("band_results")
+    assert br is not None, "the real June scan left band_results unset"
+    assert br.spectra.shape[0] == 459, f"expected the 459 real cells, got {br.spectra.shape[0]}"
+    blanks = {int(k[1]): v for k, v in br.point_spectra.items() if k[0] == "blank"}
+    assert len(blanks) == 10, f"the 10 real blanks did not arrive: {sorted(blanks)}"
+    assert set(blanks) == set(range(1, 11)), sorted(blanks)   # blank_001 .. blank_010
+
+    # Real measured background, not a placeholder: 1024 detector channels of finite CCD counts.
+    for bid, subs in blanks.items():
+        for _sub, vec in subs.items():
+            assert vec.shape == (1024,), (bid, vec.shape)
+            assert np.isfinite(vec).all() and vec.min() > 0, (bid, vec.min())
+
+    # ...and the operator is TOLD, which is the half that was missing in June.
+    logged = " | ".join(str(c.args[0]) for c in ns._log.call_args_list)
+    assert "10 blank" in logged, logged
+
+    # The payoff: a real background vector now derives from a real acquisition.
+    bg = mean_blank_spectrum(br.point_spectra)
+    assert bg is not None and bg.shape == (1024,) and np.isfinite(bg).all()
+    assert bg.min() > 0, "a real measured background cannot be non-positive CCD counts"

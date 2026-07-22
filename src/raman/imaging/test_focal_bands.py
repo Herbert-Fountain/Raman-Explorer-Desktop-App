@@ -254,9 +254,39 @@ def test_collected_review_header_flags_reconstructed():
 
 # --- the per-band export must SAY what happened to the blanks ---------------- #
 
-def test_blank_export_report_is_silent_when_every_placed_blank_is_in_this_band():
+def test_blank_export_report_is_silent_when_this_band_can_fit_a_substrate_plane():
+    """Silence is earned, not default: every placed blank is in this band AND there are
+    enough of them (>= BLANK_PLANE_TARGET) to fit S0 as a plane. 5 used to qualify."""
+    from raman.imaging.focal_bands import blank_export_report, BLANK_PLANE_TARGET
+    n = BLANK_PLANE_TARGET
+    assert blank_export_report(3, n, n, n) == []
+
+
+def test_blank_export_report_warns_when_one_band_cannot_fit_a_plane():
+    """THE BLOCKER: the report fired only at EXACTLY zero, so 15 placed blanks spread over
+    ~20 bands and one band acquired gave ONE background spectrum, an export line reading
+    '+ 1 blanks', and no flag at all. S0 has CV 8.0% across the field
+    (docs/evidence/substrate-2026-07-21/MEASURED-BLANK.md section 5) — one spot cannot fit a
+    plane, and the export must say so AND state the split."""
     from raman.imaging.focal_bands import blank_export_report
-    assert blank_export_report(3, 5, 5, 5) == []
+    msgs = blank_export_report(5, 1, 15, 15)
+    assert msgs, "a band carrying 1 of 15 placed blanks reported nothing"
+    text = " ".join(m for m, _c in msgs)
+    assert "1 of your 15 placed blanks" in text, text     # the split, stated
+    assert "14" in text, text                             # ...and where the rest are
+    assert any(c == "red" for _m, c in msgs), msgs
+
+
+def test_blank_export_report_warns_below_the_measured_plane_target():
+    """Between the algebraic minimum (3 points determine a plane) and the measured
+    requirement (~10-20 for ~5% S0) the export is usable but thin — warn, not shout."""
+    from raman.imaging.focal_bands import (blank_export_report, BLANK_PLANE_MIN,
+                                           BLANK_PLANE_TARGET)
+    msgs = blank_export_report(5, BLANK_PLANE_MIN, 15, 15)
+    assert msgs, f"{BLANK_PLANE_MIN} blanks in a band is below the target and must warn"
+    text = " ".join(m for m, _c in msgs)
+    assert str(BLANK_PLANE_TARGET) in text, text          # names the requirement
+    assert not any(c == "red" for _m, c in msgs), "a fittable-but-thin band is not an alarm"
 
 
 def test_blank_export_report_shouts_when_this_band_has_none_but_blanks_exist():
