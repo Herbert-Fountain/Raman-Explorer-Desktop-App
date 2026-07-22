@@ -62,14 +62,14 @@ Act on these warnings:
 
 ## Loading the data back — the step that matters
 
-Both buttons now work. Use whichever matches how you acquired:
+**There is one import button: `Load Band Result`.** Press it once per focal band, as each band
+finishes — the same one-at-a-time rhythm as the export. It brings in that band's cells *and* its
+blanks.
 
-- **Acquired everything in one run?** Press **Load Raman Scan File** and pick the WITec export.
-- **Acquired band by band?** Press **Load Band Result** for each band as it finishes (or
-  **Load Band Results** to load several at once).
-
-**This is the step that failed in June.** "Load Raman Scan File" read only the cell names and
-silently discarded every blank. It now imports them.
+The two other loaders ("Load Raman Scan File", "Load Band Results" plural) have been **removed**.
+They were extra routes to the same merge, and the whole-population one is what failed in June: it
+read only the cell names and silently discarded every blank. One button per band means there is no
+wrong button to press.
 
 ---
 

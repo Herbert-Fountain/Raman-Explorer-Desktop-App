@@ -24,6 +24,7 @@ checkout normalisation) is bare LF. Both write ``CCD cts`` in the units row and 
 """
 from __future__ import annotations
 
+import inspect
 import numpy as np
 import pytest
 
@@ -237,3 +238,39 @@ def test_bands_accumulate_rather_than_replace_across_two_sequential_loads(tmp_pa
     assert sorted(int(c) for c in br.cell_ids) == [11, 12, 21, 22], br.cell_ids
     assert sorted(int(k[1]) for k in br.point_spectra if k[0] == "blank") == [7, 8]
     assert br.n_blanks == 2, br.n_blanks
+
+
+def test_loading_a_band_enables_export_remaining_targets():
+    """The coverage IMAGE is not the coverage TALLY, and only the tally enables the export.
+
+    `_refresh_cov_counts` is the sole writer of the "Collection Coverage" label and the sole enabler
+    of "Export Remaining Targets" -- the documented route for collecting cells that were segmented
+    but never measured in an earlier round. It used to be reached on import through
+    `_apply_scan_from_path`, the whole-population loader. When that button was removed, loading every
+    band left the label at its constructor default and the export greyed out forever; it recovered
+    only if the operator happened to exclude a cell, which is an accident rather than a route.
+    """
+    import ast
+    import textwrap
+    from raman.targeting import targeting_acquisition as ta
+
+    # Parse the CALL, do not grep the source. A substring check is satisfied by the explanatory
+    # comment beside the call -- which it was, and the mutation run caught it: deleting the call left
+    # the guard green because the comment still mentions the name. What must be true is that
+    # `_refresh_cov_counts()` is INVOKED, and invoked outside the `labels is not None` guard so a run
+    # with no band plan still gets a tally.
+    tree = ast.parse(textwrap.dedent(inspect.getsource(ta.AcquisitionMixin._load_band_result)))
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "_refresh_cov_counts"]
+    assert calls, (
+        "the surviving per-band loader never CALLS _refresh_cov_counts -- 'Export Remaining Targets' "
+        "will stay greyed out after loading every band, because the coverage image is not the tally")
+
+    # ...and not nested inside the `if labels is not None` branch.
+    guarded = {id(c) for node in ast.walk(tree) if isinstance(node, ast.If)
+               for c in ast.walk(node) if isinstance(c, ast.Call)
+               and isinstance(c.func, ast.Attribute) and c.func.attr == "_refresh_cov_counts"}
+    assert any(id(c) not in guarded for c in calls), (
+        "_refresh_cov_counts is only reached inside a conditional -- a run whose labels or band plan "
+        "are absent would still show no coverage tally")

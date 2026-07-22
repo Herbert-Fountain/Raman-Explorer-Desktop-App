@@ -2103,6 +2103,15 @@ class AcquisitionMixin(_Base):
                 _measured = self._state.get("measured_ids") or set()
                 self._show_coverage_image(_labels, _measured, _target, _present)
                 self._apply_layer_display()   # show the vector fills per the toggle
+            # The IMAGE is not the TALLY, and only the tally enables "Export Remaining Targets" --
+            # the documented route for collecting cells segmented but not measured in an earlier
+            # round. It used to be reached on import via `_apply_scan_from_path`, i.e. the
+            # whole-population button; once that went, loading every band left the label at its
+            # constructor default "(no scan loaded)" and the export permanently greyed out. It came
+            # back only if the operator happened to exclude a cell or edit a nucleus -- accidental
+            # recovery, not a route. Deliberately OUTSIDE the labels/band-plan guard above: a run
+            # without a band plan still has a coverage tally to report.
+            self._refresh_cov_counts()
         except Exception:
             _logger.debug("section-5 coverage image refresh after band load skipped", exc_info=True)
         # Auto-feed the Explore Raman analysis: merge this band's spectra into the

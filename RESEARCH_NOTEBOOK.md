@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-278 entries across 2 months, newest first — the same order as the notebook itself.
+279 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 271 entries
+### 2026-07 — 272 entries
 
+- 2026-07-22 — [One import button per focal band, and the coverage tally that nearly went with the others](#2026-07-22--one-import-button-per-focal-band-and-the-coverage-tally-that-nearly-went-with-the-others)
 - 2026-07-22 — [A substrate correction that does not remove the substrate, and an acceptance test I specified wrongly](#2026-07-22--a-substrate-correction-that-does-not-remove-the-substrate-and-an-acceptance-test-i-specified-wrongly)
 - 2026-07-22 — [The blank acquisition path, traced end to end and repaired before its first real use](#2026-07-22--the-blank-acquisition-path-traced-end-to-end-and-repaired-before-its-first-real-use)
 - 2026-07-22 — [The embeddings now say what they are, and the warning travels with the figure](#2026-07-22--the-embeddings-now-say-what-they-are-and-the-warning-travels-with-the-figure)
@@ -306,6 +307,70 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — One import button per focal band, and the coverage tally that nearly went with the others
+
+**Motivation.** The operator's instruction, and it is a requirement rather than a preference: *"Export
+of bands is done one at a time. Import/loading of bands is done one at a time… Extras beyond this just
+confuse the user and open up the possibility for errors."* The app offered three ways to ingest Raman
+results — a per-band loader, a bulk multi-band loader, and a whole-population one — and the
+whole-population button had, until the day before, **silently discarded every blank**. That is the
+failure that wasted the June acquisition, and it was reached through the button whose name reads like
+the general-purpose choice. Extra entry points to the same merge are not a convenience here; they are
+the hazard.
+
+**What was removed.** `Load Raman Scan File` and its dialog handler, and `Load Band Results` (plural)
+with its multi-select dialog and bulk merge. `Load Band Result` (singular) is now the single import
+entry point, pressed once per focal band in the same rhythm as the export.
+
+**What had to survive, and would have been easy to lose.** `_apply_scan_from_path` is kept as a **code
+path with no button**: session reopen calls it to restore a previously loaded scan, and deleting it
+would have broken opening any session carrying a `scan_path`. Verified live against the June archive —
+reopening still classifies all 459 cells.
+
+More subtly, the sensor-placement sidecar that threads planned per-point XY into the merge — which the
+kriging and field-reconstruction feature reads — existed **only inside the bulk loader being deleted**.
+It was extracted and wired into the surviving per-band merge. Removing it would have degraded field
+reconstruction silently, with no error and no test failure.
+
+**🔴 A regression the review caught, which is the reason this entry exists.** The coverage *image* and
+the coverage *tally* are different things, and only the tally enables **"Export Remaining Targets"** —
+the documented route for collecting cells that were segmented but never measured in an earlier round.
+`_refresh_cov_counts` was reached on import through `_apply_scan_from_path`, i.e. the deleted
+whole-population button; the surviving per-band loader called `_show_coverage_image` but never the
+tally. So after loading every band the label would still have read its constructor default
+*"(no scan loaded)"* and the export would have stayed greyed out permanently — recovering only if the
+operator happened to exclude a cell or edit a nucleus, which is accidental, not a route. Fixed by
+calling the tally on the per-band path, deliberately **outside** the labels/band-plan guard so a run
+without a band plan still reports coverage.
+
+**Two things the golden re-homing turned up.** The scenario that pinned the active merged analysis was
+clicking the bulk button; re-homed onto the singular loader it now drives the committed real
+`band_09_result.csv`, so the parser runs for real rather than against a placeholder it never read.
+And in the course of that: **those two golden tests were already RED on `main`** — the old scenario's
+stub signature `lambda paths, laser_nm=532.0` raised `TypeError` against the `sample_points=` keyword
+added when sensor placement landed, so the click had been silently returning `ERROR: merge failed`.
+The re-home fixed a test that had been broken without anyone noticing.
+
+**Verification.** A new round-trip file exports one band through the real exporter, replies with a
+WITec result in the real byte layout — confirmed against the git blob rather than the CRLF-normalised
+checkout, since the per-band export is bare **LF** while the whole-population `scan.csv` is **CRLF** —
+and loads it back: **5 cells (20 points) + 3 blanks out, 5 cells + 3 blanks back**, blank ids intact,
+band marked complete, blanks not leaked into the cell dataset. Each guard mutation-verified separately.
+
+**A methodological note on what the operator is told.** The loader's status line reported `len(ids)` as
+"cells" when that count was actually points; it now reads `5 cells (20 points)`. That is a change to a
+reported quantity, not a cosmetic one — the old line would have made a 5-cell band look like a 20-cell
+band.
+
+**And a lesson about my own guard.** The first version of the coverage-tally test grepped the function
+source for `_refresh_cov_counts`. Mutation-testing it revealed the guard was satisfied by the
+explanatory *comment* beside the call: deleting the call left the test green. It now parses the AST and
+asserts the name is actually **called**, and that the call is not nested inside the conditional — two
+bindings, each mutation-verified to its own distinct failure. A guard that a comment can satisfy is not
+a guard.
+
+---
 
 ## 2026-07-22 — A substrate correction that does not remove the substrate, and an acceptance test I specified wrongly
 
