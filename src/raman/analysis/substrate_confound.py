@@ -19,8 +19,10 @@ about to embed, is:
    phosphodiester band sits under the broad one. So the glass proxy is only accepted when
    the feature in this session still behaves like the measured substrate: broad (a
    molecular band cannot be), riding with its 569 cm-1 partner, and in the amplitude ratio
-   the two measured substrates showed. Fail any of those and every proxy-based criterion
-   reports "not evaluated" — never "pass".
+   the two measured substrates showed. Fail any of those and no proxy-based criterion may
+   gate on it. Whether that reads as "not evaluated" or as a clean pass depends on WHY it
+   failed — see "THE SUBSTRATE-FREE CASE" below; the one thing it never becomes is a
+   confound verdict.
 2. **Corroborate on a second, independent band.** The whole verdict is computed twice:
    once from 1097 (where PO2- could hide) and once from 569 (where it cannot). A hard
    criterion trips only when BOTH agree, so "the 1097 band is partly cellular" cannot by
@@ -30,10 +32,10 @@ about to embed, is:
    leading one — plus a method-agnostic neighbourhood statistic that works for t-SNE and
    UMAP, where no single axis need correlate with anything. A contaminated component only
    withdraws the WHOLE plot when it is big enough to be what the reader is looking at
-   (``COMPONENT_VARIANCE_MIN``); a contaminated minority direction gets its axis named
-   instead. Testing ten components with no weighting means a well with two real chemistries
-   on PC1 and a little substrate on PC5 reads as "not chemistry", which is false and is how a
-   red banner becomes wallpaper.
+   (``COMPONENT_VARIANCE_MIN``); a contaminated minority direction is reported as a note
+   naming that component instead. Testing ten components with no weighting means a well with
+   two real chemistries on PC1 and a little substrate on PC5 reads as "not chemistry", which
+   is false — and a verdict that fires on wells like that is one nobody reads by the third well.
 
 MECHANISM — and one thing this module used to say that our own measurement refutes. The
 coverslip is optically semi-infinite under a dry objective: a cell sits ON the glass and
@@ -46,13 +48,44 @@ turns that balance into the largest direction in the matrix. Measured on the shi
 rho(PC1, log h(CH)) = +0.766 against rho(PC1, log h(1097)) = -0.733. "Cell-versus-glass" is
 the right name for the axis; "the glass varied" is the wrong story about why.
 
-WHAT THE VERDICT DOES. Unlike ``imaging/nucleus_confound``, this one never blocks. An
-embedding is exploratory: it is still the right tool for spotting a dead outlier or a
-plate-position batch effect, and refusing to draw it would remove a working diagnostic to
-prevent a misreading. What must be prevented is the misreading, so the verdict is carried
-INTO the drawing — a banner over the plot, the offending axis renamed, the cluster
-silhouette line contradicted, and the exported cluster column renamed so a label cannot
-reach a downstream analysis without it.
+WHAT THE VERDICT DOES — AND NO LONGER DOES (2026-07-22). This module used to paint itself into
+the Clustering tab: a red banner over the scatter, the offending axis renamed, the cluster
+silhouette line contradicted, a red sub-caption burned into the exported perplexity GIF, and a
+suffix welded onto every exported embedding column name. **All of that is gone.** It is a
+measurement now, and nothing else: it computes a verdict that a caller may read, and it draws,
+prints, exports and annotates nothing on its own.
+
+The reason is not that the measurement was wrong — on the shipped session it is right, and the
+evidence above still stands. It is that a permanent on-plot caveat is a claim about the
+INSTRUMENT, and this instrument is not fixed. Kerr, Byrne & Hennelly (*Anal. Methods* 7,
+5041-5052, 2015) measured cells on nine substrates at five excitation wavelengths: at 532 nm —
+the only wavelength this project uses — glass scores 0.9822 against a CaF2 benchmark, marginally
+the best non-CaF2 result at that wavelength and above IR-polished CaF2's 0.9817. Glass is
+catastrophic at 785/830 nm, which is where its reputation comes from and which is not this
+instrument. A caveat that says "this axis is glass" is therefore a statement about one well on
+one coverslip, and painting it on every plot forever — including plots of a well acquired on a
+different substrate — is a false statement, not a cautious one. The operator changes substrate;
+the annotation would not.
+
+THE SUBSTRATE-FREE CASE, which is what made that wrong rather than merely annoying. The proxy
+validates by looking for the MEASURED glass signature (a ~117 cm-1 width at 1097, the 569 partner,
+their 0.5 amplitude ratio). On a substrate that does not produce that signature the checks all
+fail — and an earlier version read that failure as "could not verify" and emitted an amber
+"do not read this plot as chemistry". That is exactly backwards: a well with no detectable
+substrate is the GOOD case. :func:`glass_proxy` now separates the two, and the separation is
+measured rather than assumed:
+
+* **the signature is absent** — the bands were measured and are not there (h(1097) does not rise
+  above its own local baseline while the CH stretch does; or the width says molecular; or 1097 and
+  569 do not move together; or their ratio is not the substrate's). ``GlassProxy.absent`` is True,
+  and :func:`assess` returns a clean, silent ``"ok"``.
+* **the measurement could not be made** — no RAW arm, a mismatched axis, a window off the recorded
+  range, a dead CH stretch, too few cells. ``GlassProxy.absent`` stays False and the verdict is
+  ``"caveat"``, which is honest but, since nothing is displayed or exported, is silent too.
+
+"Absent" means the signature THIS module can recognise is absent. A different substrate with a
+different Raman signature is invisible to it, and it says so as a note rather than pretending the
+silence is a clean bill of health for a substrate it never measured.
 
 Everything here is pure numpy/scipy/sklearn on arrays the caller already holds — no Qt, no
 I/O. :func:`assess` is the whole decision and takes a plain metrics dict.
@@ -317,12 +350,27 @@ class GlassProxy:
     quantity read off a band no cellular phosphodiester can occupy. ``valid`` is False when
     the 1097 feature in this session does not behave like the measured substrate, in which
     case both arrays are still returned (for reporting) but no criterion may gate on them.
+
+    ``valid=False`` covers two situations that must not be confused, and keeping them apart is
+    the whole point of the split below:
+
+    * ``absent=True`` — the bands WERE measured and the measured substrate's signature is not in
+      this session. A negative result, and the good case: nothing here is glass-confounded, and
+      :func:`assess` returns a silent ``"ok"``.
+    * ``absent=False`` — the checks could not be run at all (no RAW arm, an axis mismatch, a dead
+      CH stretch, too few cells). Genuinely unknown, and reported as ``"caveat"``.
+
+    ``reasons`` holds the could-not-measure sentences; ``absent_reasons`` holds the measured
+    "this is not that substrate" ones. A proxy is only ``absent`` when ``reasons`` is empty —
+    if any part of the check could not run, we do not get to call the answer negative.
     """
     primary: object = None
     corroborating: object = None
     usable: object = None          # (n,) bool — rows where both proxies are defined
     valid: bool = False
+    absent: bool = False
     reasons: list = field(default_factory=list)
+    absent_reasons: list = field(default_factory=list)
     metrics: dict = field(default_factory=dict)
 
 
@@ -334,9 +382,14 @@ def glass_proxy(spectra_raw, wn_raw):
     L2-normalised matrix the ratio is partly a function of the very closure under test.
 
     Validation, all measured on these spectra, none assumed:
+      * the substrate bands RISE above their own local baseline at all — the first thing that is
+        false on a substrate this module cannot see (see ``absent_reasons`` below);
       * the 1097 band is BROAD (``MIN_BAND_FWHM``) — a molecular band cannot be;
       * it moves with its 569 partner across cells (``PARTNER_BAND_R_MIN``);
       * their amplitude ratio matches the two measured substrates (``PARTNER_RATIO_RANGE``).
+
+    Every failure is filed under ``absent_reasons`` (measured: the signature is not here — the
+    good case) or ``reasons`` (could not measure — genuinely unknown). See :class:`GlassProxy`.
     """
     out = GlassProxy()
     if spectra_raw is None or wn_raw is None:
@@ -354,19 +407,33 @@ def glass_proxy(spectra_raw, wn_raw):
         out.reasons.append("the 1097, 569 or CH-stretch window is outside the recorded axis")
         return out
 
+    def _pos(h):
+        return float(np.mean(np.isfinite(h) & (h > 0)))
+
     usable = np.isfinite(h97) & np.isfinite(h57) & np.isfinite(hch)
     usable &= (h97 > 0) & (h57 > 0) & (hch > 0)
     out.usable = usable
     out.metrics["n_cells"] = int(X.shape[0])
     out.metrics["n_proxy_cells"] = int(usable.sum())
     out.metrics["unusable_fraction"] = float(1.0 - usable.mean())
+    # Per band, not just the intersection. The intersection cannot tell "there is no substrate
+    # band" from "these are not usable cell spectra", and those two need opposite verdicts.
+    out.metrics["positive_fraction_1097"] = _pos(h97)
+    out.metrics["positive_fraction_569"] = _pos(h57)
+    out.metrics["positive_fraction_ch"] = _pos(hch)
     with np.errstate(divide="ignore", invalid="ignore"):
         out.primary = np.where(usable, np.log(np.maximum(h97, 1e-12) / np.maximum(hch, 1e-12)), np.nan)
         out.corroborating = np.where(usable, np.log(np.maximum(h57, 1e-12) / np.maximum(hch, 1e-12)), np.nan)
 
-    fwhm, peak = band_fwhm(X.mean(axis=0), w, BAND_1097, FLANK_1097)
+    mean_spec = X.mean(axis=0)
+    fwhm, peak = band_fwhm(mean_spec, w, BAND_1097, FLANK_1097)
     out.metrics["band_1097_fwhm"] = fwhm
     out.metrics["band_1097_peak"] = peak
+    # The pooled-mean height, kept because it is what disambiguates a None width. `band_fwhm`
+    # returns None both when the band runs off the window edge (unmeasurable) and when there is no
+    # band above the baseline at all (absent), and those are opposite answers.
+    _mh = band_height(mean_spec, w, BAND_1097, FLANK_1097)
+    out.metrics["band_1097_mean_height"] = None if _mh is None else float(_mh[0])
     if usable.sum() >= 3:
         from scipy import stats as _st
         out.metrics["partner_band_r"] = float(_st.spearmanr(h97[usable], h57[usable]).statistic)
@@ -382,32 +449,68 @@ def glass_proxy(spectra_raw, wn_raw):
         vp = float(np.var(out.primary[usable]))
         out.metrics["numerator_variance_share"] = (vg / vp) if vp > 0 else None
 
-    if out.metrics["unusable_fraction"] > MAX_UNUSABLE_FRACTION:
+    _min_pos = 1.0 - MAX_UNUSABLE_FRACTION
+    p97, p57, pch = (out.metrics["positive_fraction_1097"], out.metrics["positive_fraction_569"],
+                     out.metrics["positive_fraction_ch"])
+    if pch < _min_pos:
+        # The CH stretch is the strongest genuinely cellular feature there is. If it does not rise
+        # above its own baseline in most cells, these are not usable cell spectra and nothing can
+        # be concluded from them — including that the substrate is absent.
+        out.reasons.append(
+            f"the CH-stretch denominator is non-positive in {1.0 - pch:.0%} of cells (needs to be "
+            f"positive in > {_min_pos:.0%}), so these spectra cannot carry a band ratio at all")
+    elif min(p97, p57) < _min_pos:
+        # THE substrate-free case, and the reason it is filed as a measured absence rather than as
+        # a failure: the same cells give a good CH stretch, so the spectra are fine — there is
+        # simply no substrate band rising above its own local baseline for the ratio to be about.
+        out.absent_reasons.append(
+            f"the substrate bands do not rise above their own local baseline: h(1097) is positive "
+            f"in {p97:.0%} of cells and h(569) in {p57:.0%} (each needs > {_min_pos:.0%}), while "
+            f"the CH stretch is positive in {pch:.0%} of the same cells. The spectra are fine; "
+            "there is no substrate feature in them")
+    elif out.metrics["unusable_fraction"] > MAX_UNUSABLE_FRACTION:
         out.reasons.append(
             f"{out.metrics['unusable_fraction']:.0%} of cells have a non-positive 1097, 569 or "
             f"CH band height (threshold <= {MAX_UNUSABLE_FRACTION:.0%}), so the ratio would be "
             "measured on a biased subset")
-    if fwhm is None:
+    mh = out.metrics.get("band_1097_mean_height")
+    if fwhm is None and (mh is None or mh <= 0):
+        out.absent_reasons.append(
+            "no 1097 band rises above its local baseline in the pooled mean spectrum"
+            + (f" (peak height {mh:+.3g} counts)" if mh is not None else "")
+            + ", so there is no width to measure and no substrate feature to be confounded by")
+    elif fwhm is None:
         out.reasons.append("the 1097 band width could not be measured (truncated at the window edge)")
     elif fwhm < MIN_BAND_FWHM:
-        out.reasons.append(
+        out.absent_reasons.append(
             f"the 1097 band is only {fwhm:.0f} cm-1 wide (threshold >= {MIN_BAND_FWHM:.0f}); at that "
             "width it is a plausible molecular phosphodiester band, not the 117 cm-1 substrate "
             "feature the evidence identified")
     r_p = out.metrics.get("partner_band_r")
-    if r_p is None:
+    if r_p is None and out.absent_reasons:
+        # THE case that made a permanent on-plot caveat wrong. The partner correlation is
+        # undefined here because there is no band pair to correlate — `usable` is empty precisely
+        # BECAUSE h(1097) never rises above its baseline. That is a consequence of the absence
+        # already measured above, not an independent thing we failed to check, and filing it as
+        # one is what turned "no substrate detected" into an amber warning on a clean well.
+        pass
+    elif r_p is None:
         out.reasons.append("too few cells to check the 1097/569 partner correlation")
     elif r_p < PARTNER_BAND_R_MIN:
-        out.reasons.append(
+        out.absent_reasons.append(
             f"the 1097 and 569 bands do not move together across cells (Spearman {r_p:+.2f}, "
             f"threshold >= {PARTNER_BAND_R_MIN:.2f}), so they are not one source")
     ratio = out.metrics.get("partner_band_ratio")
     if ratio is not None and not (PARTNER_RATIO_RANGE[0] <= ratio <= PARTNER_RATIO_RANGE[1]):
-        out.reasons.append(
+        out.absent_reasons.append(
             f"h(569)/h(1097) = {ratio:.2f} is outside the measured substrate's "
             f"{PARTNER_RATIO_RANGE[0]:.2f}-{PARTNER_RATIO_RANGE[1]:.2f} (blanks 0.50, off-cell "
             "area scan 0.52)")
-    out.valid = not out.reasons
+    out.valid = not out.reasons and not out.absent_reasons
+    # Only a check that RAN in full may return a negative. If any part of it could not be made,
+    # the answer is "unknown", never "absent" — that is the one direction in which being wrong
+    # here would put a clean-looking verdict on a well nobody actually checked.
+    out.absent = bool(out.absent_reasons) and not out.reasons
     return out
 
 
@@ -605,22 +708,17 @@ class SubstrateReport:
     mixing axis and must not be read as chemistry), ``"caveat"`` (a soft criterion tripped
     or something could not be measured) or ``"ok"``. It is NEVER "blocked": the plot is
     still drawn. ``findings`` are finished sentences naming the measured value AND the
-    threshold, so the reason survives being copied out of the app.
+    threshold, so the reason survives being copied out of the report.
 
-    ``axis_notes`` maps a plotted axis index (0 = x, 1 = y) to the short suffix the panel
-    appends to that axis' label, so an axis that is the contamination stops being called
-    "PC1 (79.2%)" and nothing else.
+    NOTHING here is displayed or exported automatically. The report is a return value: a caller
+    that wants the verdict asks for it. See the module docstring for why the banner, the axis
+    renaming, the GIF caption and the exported column suffix were all removed.
     """
     verdict: str = "ok"
     findings: list = field(default_factory=list)
-    #: One compact clause+number per finding, in the same order — what the on-plot banner shows.
-    #: Filled BY ``assess`` alongside each finding rather than re-derived from the metrics, so the
-    #: banner and the findings cannot drift apart when a gate changes.
-    bullets: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     not_evaluated: list = field(default_factory=list)
-    axis_notes: dict = field(default_factory=dict)
     metrics: dict = field(default_factory=dict)
 
     @property
@@ -631,16 +729,8 @@ class SubstrateReport:
     def clean(self):
         return self.verdict == "ok"
 
-    def headline(self):
-        """The one line a user must not be able to miss."""
-        if self.verdict == "confounded":
-            return ("THIS EMBEDDING IS A CELL-versus-GLASS AXIS, NOT CHEMISTRY")
-        if self.verdict == "caveat":
-            return "Substrate-confound check incomplete — do not read this plot as chemistry yet"
-        return "Substrate-confound check passed"
-
     def to_dict(self):
-        """JSON-native record, for the saved session result and the exported CSV header."""
+        """JSON-native record, for a caller that wants to persist the verdict deliberately."""
         def _plain(v):
             if isinstance(v, (np.floating, float)):
                 return None if not np.isfinite(float(v)) else float(v)
@@ -698,9 +788,28 @@ def assess(metrics):
     pushes the verdict to "caveat", because the two easiest checks to lose (everything
     proxy-based needs the RAW arm) are exactly the ones that catch the confound. A
     rehydrated art carrying no ``spectra_raw`` must not print "check passed".
+
+    The ONE exception is ``substrate_absent``: there the proxy-based criteria are unevaluated
+    because the thing they measure is not in the data, which is a negative result rather than a
+    missing one. That returns a clean, silent "ok" — see the module docstring.
     """
     m = dict(metrics or {})
     rep = SubstrateReport(metrics=m)
+
+    if m.get("substrate_absent"):
+        # Measured, and the answer was no. Every proxy-based criterion below is inapplicable
+        # rather than unevaluated, so none of them may push this to "caveat": an amber
+        # "do not read this plot as chemistry" on a well with no detectable substrate is a
+        # false alarm, and it is the false alarm that made a permanent on-plot caveat wrong.
+        for why in (m.get("substrate_absent_reasons") or []):
+            rep.notes.append(
+                f"No substrate signature in this session — {why}. The substrate-confound "
+                "criteria do not apply here. (This looks for the MEASURED coverslip-glass "
+                "signature; a different substrate with a different Raman signature would be "
+                "invisible to it, so this is 'no glass confound', not a survey of every "
+                "substrate that could exist.)")
+        rep.verdict = "ok"
+        return rep
 
     if not m.get("proxy_valid"):
         for why in (m.get("proxy_invalid_reasons") or ["the glass proxy was not measured"]):
@@ -742,10 +851,6 @@ def assess(metrics):
                        if lead.get("variance_share") is not None else "")
                     + ". A ratio measured BEFORE normalisation cannot predict a coordinate computed "
                     "after it unless the coordinate IS that ratio.")
-                rep.bullets.append(
-                    f"Component {lead['component'] + 1} <b>is</b> the glass/cell ratio: "
-                    f"ρ = {lead['r']:+.2f} (and {lead['r_corroborating']:+.2f} on the "
-                    "independent 569 cm⁻¹ substrate band)")
             for c in tripped:
                 if c is lead:
                     continue
@@ -770,9 +875,6 @@ def assess(metrics):
                 f"(threshold < {NEIGHBOURHOOD_R_MAX:.2f}; permuting the proxy gives ~0.02). Points "
                 "that sit together filled the laser spot to the same degree; they are not the same "
                 "chemistry.")
-            rep.bullets.append(
-                f"Neighbours in this plot share beam fill, not chemistry: "
-                f"ρ = {r_nb:+.3f} (chance ≈ 0.02)")
 
         eta2 = m.get("cluster_eta2")
         if eta2 is not None and eta2 >= CLUSTER_PROXY_ETA2_MAX:
@@ -787,9 +889,6 @@ def assess(metrics):
                 f"{eta2:.0%} of the raw glass/cell ratio (epsilon-squared {eta2:.3f}, p = "
                 f"{(m.get('cluster_p') or 0):.1e}; threshold < {CLUSTER_PROXY_ETA2_MAX:.2f})."
                 + spread)
-            rep.bullets.append(
-                f"The cluster overlay is binning beam fill: cluster label explains "
-                f"{eta2:.0%} of it (ε² = {eta2:.2f})")
 
     # Two dependencies, both load-bearing (see L2_SUBSTRATE_SHARE_MAX):
     #  (a) the proxy must have validated these windows as substrate in THIS session — the criterion
@@ -821,10 +920,6 @@ def assess(metrics):
             + f" (threshold < {L2_SUBSTRATE_SHARE_MAX:.0%}). PCA, t-SNE, UMAP and K-means all "
               "consume Euclidean distance between these unit vectors, so most of every distance "
               "drawn here is substrate — which is the mechanism behind the coupling measured above.")
-        rep.bullets.append(
-            f"Substrate windows (1050–1150, 500–650 cm⁻¹) carry {share:.0%} of the L2 "
-            f"norm every distance is computed from"
-            + (f", on {ch:.0%} of the axis" if ch else ""))
     else:
         rep.notes.append(
             _windows.format(s=share, c=ch)
@@ -885,6 +980,11 @@ def embedding_confound_metrics(*, spectra, wn, coords, spectra_raw=None, wn_raw=
     gp = proxy if proxy is not None else glass_proxy(spectra_raw, wn_raw)
     m = {"proxy_valid": bool(gp.valid),
          "proxy_invalid_reasons": list(gp.reasons),
+         # "We looked and it is not there" vs "we could not look". `assess` turns the first into a
+         # silent ok and the second into a caveat; collapsing them is what put an amber warning on
+         # a well acquired on a substrate this proxy cannot see.
+         "substrate_absent": bool(gp.absent),
+         "substrate_absent_reasons": list(gp.absent_reasons),
          # Distinguishes "this embedding has no components" (t-SNE/UMAP — covered by the
          # neighbourhood statistic) from "components were supplied and none could be scored"
          # (a real gap). Collapsing the two would put every nonlinear tab in permanent caveat.
@@ -912,158 +1012,25 @@ def embedding_confound_metrics(*, spectra, wn, coords, spectra_raw=None, wn_raw=
     m.update(l2_substrate_share(spectra, wn))
     return m
 
-
-def banner_bullets(report):
-    """The compact numeric lines the on-plot banner shows, one per finding and in that order.
-
-    Deliberately NOT the ``findings`` sentences: those are the full argument and run three
-    lines each, and a banner nobody reads to the end is a banner that failed. Each bullet is
-    one clause and one number; the full sentences stay in ``findings`` (the panel puts them
-    in the banner's tooltip and the export carries them verbatim).
-
-    They are BUILT BY :func:`assess`, next to the finding each one summarises, rather than
-    re-derived from the metrics here. Re-deriving is how a banner ends up asserting something
-    the verdict no longer claims: the criteria are conditional on each other now, and a second
-    copy of those conditions is a second thing to get wrong.
-    """
-    return list(getattr(report, "bullets", None) or [])
-
-
-#: What the plot is still good for once the chemical reading is withdrawn. Stated
-#: explicitly, because a warning that only forbids invites the reader to ignore it.
-STILL_VALID_USES = ("outliers, acquisition failures, and batch or plate structure")
-
-
-def banner_html(report):
-    """The block painted directly ABOVE the scatter. Returns "" for a clean verdict.
-
-    Pure string building — no Qt — so the exact wording a user sees is unit-testable.
-    """
-    if report is None or report.verdict == "ok":
-        return ""
-    if report.verdict == "confounded":
-        border, bg, fg = "#b00020", "#fdecea", "#7a0016"
-        head = "⚠ THIS EMBEDDING IS A CELL-vs-GLASS AXIS — NOT CHEMISTRY"
-        lead = ("Where a cell sits in this plot is set mainly by how much of the laser spot that "
-                "cell filled, not by what the cell is made of. Coverslip signal sits under every "
-                "spectrum and changes little; what varies is how much cell is on top of it, and "
-                "scaling every spectrum to the same total makes that balance the biggest axis in "
-                "the data.")
-        body = "".join(f"<li>{b}</li>" for b in banner_bullets(report))
-        tail = (f"<b>Still valid here:</b> {STILL_VALID_USES}. "
-                "<b>Not valid:</b> reading clusters, distances or directions in this plot as "
-                "chemical or biological differences between cells.")
-    else:
-        border, bg, fg = "#b26a00", "#fff6e5", "#7a4a00"
-        head = "⚠ SUBSTRATE-CONFOUND CHECK INCOMPLETE — do not read this plot as chemistry"
-        lead = ("The check that would tell you whether this embedding is chemistry or coverslip "
-                "glass could not be completed on this dataset. Unmeasured is not the same as clean.")
-        body = "".join(f"<li>{t}</li>" for t in (report.not_evaluated + report.warnings))
-        tail = (f"<b>Still valid here:</b> {STILL_VALID_USES}.")
-    return (f"<div style='border:2px solid {border}; background:{bg}; color:{fg}; "
-            f"padding:6px;'><div style='font-weight:bold; font-size:11pt;'>{head}</div>"
-            f"<div style='margin-top:3px;'>{lead}</div>"
-            f"<ul style='margin-top:3px; margin-bottom:3px;'>{body}</ul>"
-            f"<div>{tail}</div></div>")
-
-
-def caption_line(report):
-    """ONE line, plain text, for a figure caption — the live plot box and every exported frame.
-
-    The banner above the scatter is a Qt widget: it does not travel. A GIF of the perplexity sweep
-    does, and it is the artifact most likely to end up in a talk, where nobody can hover a tooltip
-    or scroll up to a red box. So the verdict has to be inside the figure itself, in the caption
-    that is burned into every frame. Kept to one sentence and no HTML for exactly that reason.
-
-    Returns "" for a clean verdict. Leads with "⚠" — the renderer keys the red treatment on it.
-    """
-    if report is None or getattr(report, "verdict", "ok") == "ok":
-        return ""
-    if report.verdict == "confounded":
-        why = ""
-        m = getattr(report, "metrics", None) or {}
-        lead = _worst_component(m.get("components") or [], COMPONENT_VARIANCE_MIN)
-        if lead is not None and _component_trips(lead) and lead.get("r") is not None:
-            why = f"  [PC{lead['component'] + 1} ρ = {lead['r']:+.2f} vs the raw glass/cell ratio]"
-        elif m.get("neighbourhood_r") is not None and m["neighbourhood_r"] >= NEIGHBOURHOOD_R_MAX:
-            why = f"  [neighbourhood ρ = {m['neighbourhood_r']:+.2f} vs that ratio]"
-        # Kept under ~200 characters on purpose: `sweep_gif` wraps it to the canvas width, and a
-        # third line for the sake of four trailing characters is what makes a warning look like
-        # boilerplate.
-        return ("⚠ SUBSTRATE CONFOUND — position here is mainly how much of the laser spot the cell "
-                "filled, not chemistry; do not read clusters or distances as biology." + why)
-    return ("⚠ SUBSTRATE-CONFOUND CHECK INCOMPLETE — this plot has not been shown to be chemistry "
-            "rather than coverslip. Unmeasured is not the same as clean.")
-
-
-def cluster_verdict_html(metrics):
-    """The red line appended to the cluster overlay's silhouette read-out.
-
-    The silhouette score answers "are these clusters tight?" and says nothing about what
-    they are tight ON. Left alone next to a 3-colour scatter it reads as a chemical
-    finding, so when the labels partition the cell-to-glass balance the read-out has to say so on
-    the same line. Returns "" when the labels are clean or unmeasured.
-    """
-    eta2 = (metrics or {}).get("cluster_eta2")
-    if eta2 is None or eta2 < CLUSTER_PROXY_ETA2_MAX:
-        return ""
-    meds = [v for v in ((metrics or {}).get("cluster_medians") or {}).values() if v is not None]
-    spread = ""
-    if len(meds) >= 2:
-        spread = (f" — median glass/cell ratio {np.exp(min(meds)):.2f}× to "
-                  f"{np.exp(max(meds)):.2f}× across them")
-    return (f"<br><span style='color:#b00020; font-weight:bold;'>⚠ These clusters are beam-fill "
-            f"bins — they sort cells by how much cell was in the laser spot: cluster label "
-            f"explains {eta2:.0%} of the raw glass/cell ratio (ε² = {eta2:.2f}){spread}. Not a "
-            f"chemical grouping.</span>")
-
-
-def csv_column_suffix(report):
-    """What to append to an EXPORTED column name derived from this embedding.
-
-    Accepts a :class:`SubstrateReport`, anything with a ``.verdict``, or the verdict string
-    itself — the CSV writer only has the persisted dict, not the live report.
-
-    A cluster label that leaves the app in a CSV is the one artifact that can be read months
-    later with no memory of the banner, so the verdict is welded to the column NAME rather
-    than added as a note beside it. Anything keyed on the old name fails loudly instead of
-    silently reading a confounded label as chemistry — which is the whole point.
-    """
-    if report is None:
-        return ""
-    verdict = report if isinstance(report, str) else getattr(report, "verdict", "ok")
-    if verdict == "ok":
-        return ""
-    return "__SUBSTRATE_CONFOUNDED" if verdict == "confounded" else "__substrate_UNCHECKED"
-
-
-def axis_notes(report, axis_components=None, coords=None, proxy=None):
-    """Which plotted axes must be renamed, and to what.
-
-    ``axis_components`` maps plot axis index (0 = x, 1 = y) to the component index it shows
-    — PCA passes ``{0: 0, 1: 1}``. For t-SNE/UMAP there is no component, so the axes are
-    tested directly against the proxy from ``coords``. Returns ``{axis_index: suffix}``;
-    empty when nothing trips, so the panel appends nothing to a clean plot.
-
-    This is NOT gated on the global verdict, and that is the point of the split: a contaminated
-    component too small to withdraw the whole plot still gets its axis named, because the reader
-    of that axis is being misled even when the plot as a whole is fine.
-    """
-    out = {}
-    if report is None or not report.metrics.get("proxy_valid"):
-        return out
-    by_comp = {c["component"]: c for c in (report.metrics.get("components") or [])}
-    if axis_components:
-        for ax, comp in axis_components.items():
-            c = by_comp.get(comp)
-            if c and _component_trips(c):
-                out[ax] = f"⚠ = cell-vs-glass beam fill (ρ={c['r']:+.2f})"
-        return out
-    if coords is None or proxy is None:
-        return out
-    C = np.atleast_2d(np.asarray(coords, dtype=float))
-    for ax in range(min(2, C.shape[1])):
-        r, p = _spearman(C[:, ax], proxy)
-        if r is not None and abs(r) >= COMPONENT_PROXY_R_MAX and p is not None and p < COMPONENT_PROXY_P_MAX:
-            out[ax] = f"⚠ ≈ cell-vs-glass beam fill (ρ={r:+.2f})"
-    return out
+# --------------------------------------------------------------------------
+# There is deliberately NO presentation layer below this line.
+# --------------------------------------------------------------------------
+# `banner_html`, `caption_line`, `cluster_verdict_html`, `banner_bullets`, `axis_notes`,
+# `csv_column_suffix` and `STILL_VALID_USES` were removed on 2026-07-22. They painted the verdict
+# into the Clustering tab (a red banner, a renamed axis, a contradicted silhouette line), burned it
+# into the exported perplexity GIF, and welded a suffix onto every exported embedding column name.
+#
+# Two reasons, and the second is the load-bearing one:
+#
+#   1. The operator asked for it. A permanent on-plot caveat about coverslip glass is not a durable
+#      statement about an instrument whose substrate can change, and at 532 nm glass is not the
+#      problem its 785/830 nm reputation suggests (see the module docstring for the measurement).
+#   2. It was WRONG on the case it most needed to be right about. On a substrate whose signature
+#      this proxy cannot see, every proxy-based check fails, and the old code read that as
+#      "unverified" and showed an amber warning. A well with no detectable substrate is the good
+#      case; it now returns a silent `ok` (see `GlassProxy.absent` and `assess`).
+#
+# The MEASUREMENT is untouched and still exercised by the tests next door. A caller that wants the
+# verdict calls `assess(embedding_confound_metrics(...))` and decides for itself what to do with
+# it. If any of this is ever displayed again it must be something the operator asked for and can
+# turn off — not a fixture of every plot.

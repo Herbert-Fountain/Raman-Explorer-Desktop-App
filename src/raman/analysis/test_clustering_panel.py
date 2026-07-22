@@ -118,14 +118,20 @@ def test_add_perplexity_animation_threads_cbar_host_to_panel(_app):
 
 
 # =================================================================================================
-# Substrate confound: the verdict has to reach the SCREEN, not just the report object.
+# Substrate confound: the verdict is MEASURED and parked, and reaches the screen NOWHERE.
 #
-# The measured defect: on the shipped well PC1 reproduces a raw glass/cell band ratio at
-# Spearman -0.977, the drawn neighbourhoods at +0.995, and a K-means-3 overlay explains 83% of it.
-# These tests build a synthetic well with the same structure (a broad 1097+569 substrate
-# endmember mixed into a cellular one at a varying fraction) and check the four places the verdict
-# is supposed to surface: the banner above the plot, the axis label, the cluster read-out, and the
-# entry the export reads.
+# It briefly did reach the screen. Between 2026-07-21 and 2026-07-22 this tab carried a red banner
+# above the scatter, an axis renamed "PC1 (79.2%)  \u26a0 = cell-vs-glass beam fill", a red verdict
+# line inside the t-SNE white figure box, a sentence contradicting the cluster silhouette read-out,
+# and a suffix on every exported embedding column. The operator asked for all of it to go -- he can
+# change substrate, at which point a permanent "this axis is coverslip glass" caveat is simply false
+# (and at 532 nm, the only excitation here, glass is not the problem its 785/830 nm reputation
+# implies). The diagnostic was also WRONG on a well with no detectable substrate, where it showed an
+# amber "unverified" warning; that now resolves to a silent ok in `substrate_confound`.
+#
+# These tests are the inverted form of the four that used to guard the four display sites. They
+# exist so the annotation cannot come back by accident: each one fails the moment something starts
+# painting the verdict again.
 # =================================================================================================
 def _substrate_ctx(n=90, glass_hi=3.0):
     """A Results-style ctx whose spectra ARE contaminated by construction, with the RAW arm the
@@ -142,65 +148,91 @@ def _substrate_ctx(n=90, glass_hi=3.0):
     )
 
 
-def _banner_labels(widget):
+def _substrate_free_ctx(n=120):
+    """The same shape of ctx for a well with NO substrate contribution at all -- the different-
+    coverslip case. Same fixture the substrate_confound tests use (`_chemical_well(sub_amp=0)`):
+    two real cell chemistries and literally zero substrate endmember."""
+    from raman.analysis.test_substrate_confound import _chemical_well, WN
+    raw, pre, _s, _c, _v, _l = _chemical_well(n=n, sub_amp=0.0)
+    ids = np.arange(n)
+    return types.SimpleNamespace(
+        app_state=AppState(),
+        get_data=lambda: (pre.astype(np.float64), ids),
+        get_raw=lambda: (raw, WN),
+        wavenumbers=WN, ids=ids, area=np.arange(float(n)),
+        selected=set(), selected_colors={}, refresh=lambda: None, scatters=[], print_diag=None,
+    )
+
+
+#: Every string the removed warnings put on screen. Any of these appearing in a built tab means a
+#: display site came back. Kept as one list so all the guards below check the same thing.
+_WARNING_MARKERS = ("SUBSTRATE", "substrate", "NOT CHEMISTRY", "not chemistry", "beam fill",
+                    "beam-fill", "cell-vs-glass", "coverslip", "Unmeasured is not the same",
+                    "INCOMPLETE", "\u26a0")
+
+
+def _visible_text(widget):
+    """Every non-empty label string in a built tab, plus both axis labels of every plot."""
     from qtpy.QtWidgets import QLabel
-    return [w for w in widget.findChildren(QLabel)
-            if w.objectName() == "substrateConfoundBanner"]
-
-
-def test_pca_tab_paints_the_confound_banner_above_the_scatter(_app):
-    """A screenshot of this tab must make the contamination unmissable. The banner is the first
-    widget in the tab's layout — above the plot, because a caveat under a plot is read after the
-    plot has already been believed."""
-    from qtpy.QtWidgets import QLabel
-    ctx = _substrate_ctx()
-    panel = _make_panel(ctx)
-    tab = panel._build_pca(ctx)
-    banners = _banner_labels(tab)
-    assert len(banners) == 1, "the PCA tab must carry exactly one substrate verdict banner"
-    txt = banners[0].text()
-    assert "NOT CHEMISTRY" in txt and "how much of the laser spot" in txt
-    assert "Still valid here" in txt, "the banner says what the plot IS still good for"
-    first = tab.layout().itemAt(0).widget()
-    assert isinstance(first, QLabel) and first.objectName() == "substrateConfoundBanner"
-
-
-def test_pca_tab_renames_the_contaminated_axis(_app):
-    """'PC1 (79.2%)' names a component after its variance and invites the reader to call it
-    chemistry. When PC1 IS the glass fraction, the axis has to say so."""
     import pyqtgraph as pg
+    out = [w.text() for w in widget.findChildren(QLabel) if w.text()]
+    for p in widget.findChildren(pg.PlotWidget):
+        out += [p.getAxis("bottom").labelText or "", p.getAxis("left").labelText or ""]
+    return [t for t in out if t]
+
+
+def _assert_unannotated(widget, where):
+    for text in _visible_text(widget):
+        for marker in _WARNING_MARKERS:
+            assert marker not in text, f"{where} still shows a substrate warning: {text!r}"
+
+
+def test_the_pca_tab_shows_NO_substrate_banner_and_NO_renamed_axis(_app):
+    """The two PCA display sites at once, on the well that trips every criterion.
+
+    This ctx IS confounded -- the report below says so -- which is the point: even here the tab
+    draws a plain scatter with a plain "PC1 (nn.n%)" axis. A guard on a clean well would pass
+    whether or not the banner code was still there.
+    """
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QLabel
     ctx = _substrate_ctx()
     panel = _make_panel(ctx)
     tab = panel._build_pca(ctx)                 # keep the tab alive: its plots die with it
-    plots = tab.findChildren(pg.PlotWidget)
-    labels = [p.getAxis("bottom").labelText or "" for p in plots]
-    scatter_x = [t for t in labels if t.startswith("PC1")]
-    assert scatter_x, f"no PC1 axis found among {labels}"
-    assert "cell-vs-glass beam fill" in scatter_x[0], scatter_x[0]
-    # PC2 is not the contamination and must keep its own name.
-    ys = [p.getAxis("left").labelText or "" for p in plots]
-    assert any(t.startswith("PC2") and "beam fill" not in t for t in ys), ys
+    entry = ctx.scatters[-1]
+    assert entry["_substrate_report"].verdict == "confounded", "premise: this well IS confounded"
+
+    _assert_unannotated(tab, "the PCA tab")
+    # ...and the axis is not merely unmarked, it still carries its own name.
+    xs = [p.getAxis("bottom").labelText or "" for p in tab.findChildren(pg.PlotWidget)]
+    assert any(t.startswith("PC1") for t in xs), xs
+    # The banner was a QLabel with this objectName. Nothing may carry it.
+    assert not [w for w in tab.findChildren(QLabel)
+                if w.objectName() == "substrateConfoundBanner"]
 
 
-def test_tsne_style_tab_gets_a_banner_without_any_components(_app):
-    """UMAP/t-SNE have no components to test — the neighbourhood statistic and the L2 share carry
-    the verdict there, and the banner must still appear."""
+def test_the_tsne_FIGURE_BOX_carries_no_verdict(_app):
+    """`#tsnePlotBox` is the white rectangle the live view shares with the exported GIF. It used to
+    hold a red one-line verdict between the scatter and the caption, specifically so the warning
+    survived being cropped onto a slide. The box now holds the title, the plot and the caption."""
+    from qtpy.QtWidgets import QWidget
+    from sklearn.decomposition import PCA
     ctx = _substrate_ctx()
     panel = _make_panel(ctx)
-    # _build_umap's embedding fit is stubbed out in _make_panel, so drive the report + banner path
-    # the same way it does, on the coordinates a UMAP would have produced.
-    from sklearn.decomposition import PCA
-    spec, _ids = ctx.get_data()
-    coords = PCA(n_components=2, random_state=0).fit_transform(spec)
-    report = panel._substrate_report(ctx, spec, coords)
-    assert report.verdict == "confounded"
-    assert panel._confound_banner(report) is not None
+    # stand in for the real t-SNE fit (slow, and irrelevant to what the box contains)
+    panel._embedding_fit = lambda method, spec: PCA(n_components=2, random_state=0).fit_transform(spec)
+    tab = panel._build_tsne(ctx)
+    box = [w for w in tab.findChildren(QWidget) if w.objectName() == "tsnePlotBox"]
+    assert len(box) == 1, "the t-SNE white figure box"
+    _assert_unannotated(box[0], "the t-SNE figure box")
+    _assert_unannotated(tab, "the t-SNE tab")
 
 
-def test_cluster_readout_contradicts_the_silhouette_score(_app):
-    """Silhouette says the clusters are TIGHT and nothing about what they are tight ON. Next to a
-    3-colour scatter that reads as a chemical finding, so the same line has to carry the verdict —
-    and the verdict has to be parked on the entry the export reads."""
+def test_the_cluster_readout_is_the_silhouette_and_nothing_else(_app):
+    """The silhouette line used to get a red sentence appended to it saying the clusters were
+    beam-fill bins. It is a silhouette read-out again -- but the measurement behind that sentence
+    still runs and is still parked on the entry, because it costs one Kruskal-Wallis and a
+    deliberate caller may want it."""
     from qtpy.QtWidgets import QWidget, QVBoxLayout, QLabel
     import pyqtgraph as pg
     ctx = _substrate_ctx()
@@ -214,7 +246,8 @@ def test_cluster_readout_contradicts_the_silhouette_score(_app):
     panel._add_clustering_overlay(entry, coords, lay, ctx)   # defaults to K-means, so it runs
     sil = [w for w in holder.findChildren(QLabel) if "silhouette" in w.text()]
     assert sil, "the silhouette read-out is present"
-    assert "beam-fill bins" in sil[0].text()
+    _assert_unannotated(holder, "the cluster overlay")
+    # The verdict is measured and parked -- it just is not painted.
     assert entry["_cluster_confound"]["cluster_eta2"] >= 0.25
 
 
@@ -238,41 +271,40 @@ def test_cluster_verdict_does_not_outlive_the_labels_it_was_measured_for(_app):
     assert entry["_cluster_labels"] is None and entry["_cluster_confound"] is None
 
 
-def test_the_tsne_FIGURE_BOX_itself_carries_the_verdict_not_just_the_tab(_app):
-    """The banner lives OUTSIDE the white figure box, and the white box is the figure.
-
-    `#tsnePlotBox` exists so the live view matches the exported GIF, and it is a visually
-    delimited white rectangle — the natural thing to crop out of a screenshot for a slide. A
-    verdict that sits above it does not travel with the plot it is about. So the one-line verdict
-    has to be INSIDE the box, under the scatter, where the caption is.
-    """
-    from qtpy.QtWidgets import QLabel, QWidget
-    from sklearn.decomposition import PCA
-    ctx = _substrate_ctx()
-    panel = _make_panel(ctx)
-    # stand in for the real t-SNE fit (slow, and irrelevant to where the verdict is painted)
-    panel._embedding_fit = lambda method, spec: PCA(n_components=2, random_state=0).fit_transform(spec)
-    tab = panel._build_tsne(ctx)
-    box = [w for w in tab.findChildren(QWidget) if w.objectName() == "tsnePlotBox"]
-    assert len(box) == 1, "the t-SNE white figure box"
-    inside = [w.text() for w in box[0].findChildren(QLabel) if w.text()]
-    assert any("SUBSTRATE CONFOUND" in t for t in inside), inside
-    assert any("not chemistry" in t for t in inside), inside
-    # ...and it is visible, unlike the title/caption hosts which wait for an animation.
-    warn = [w for w in box[0].findChildren(QLabel) if "SUBSTRATE CONFOUND" in w.text()]
-    assert warn[0].isVisibleTo(box[0])
-
-
-def test_a_ctx_without_a_raw_arm_gets_the_amber_incomplete_banner_not_a_clean_plot(_app):
-    """A legacy/rehydrated art carries no `spectra_raw`. That is 'we could not check', which must
-    look different from 'we checked and it is fine' — and must never look like nothing."""
+def test_a_ctx_without_a_raw_arm_draws_a_plain_plot(_app):
+    """A legacy/rehydrated art carries no `spectra_raw`, so the check cannot run. That used to
+    raise an amber "INCOMPLETE -- do not read this plot as chemistry" banner. The verdict is still
+    'caveat' in the report, honestly, but 'we could not check' is not a finding about the data and
+    has no business on the plot."""
     ctx, *_ = _toy_ctx()                       # no get_raw at all
     panel = _make_panel(ctx)
     tab = panel._build_pca(ctx)
-    banners = _banner_labels(tab)
-    assert len(banners) == 1
-    assert "INCOMPLETE" in banners[0].text()
-    assert "Unmeasured is not the same as clean" in banners[0].text()
+    assert ctx.scatters[-1]["_substrate_report"].verdict == "caveat", "premise: unmeasurable"
+    _assert_unannotated(tab, "a PCA tab with no RAW arm")
+
+
+def test_a_SUBSTRATE_FREE_well_is_silent_end_to_end(_app):
+    """The case that made the operator's objection correct, through the real panel.
+
+    On a well acquired on a substrate this proxy cannot see, every glass criterion fails -- and the
+    old code turned that into an amber "do not read this plot as chemistry". A well with no
+    detectable substrate is the GOOD case. The verdict must be a clean `ok` (not merely a quiet
+    caveat), the plot must carry no annotation, and nothing derived from it may pick up a suffix.
+    """
+    ctx = _substrate_free_ctx()
+    panel = _make_panel(ctx)
+    tab = panel._build_pca(ctx)
+    report = ctx.scatters[-1]["_substrate_report"]
+
+    assert report.verdict == "ok", (report.verdict, report.not_evaluated, report.warnings)
+    assert not report.findings and not report.warnings and not report.not_evaluated
+    _assert_unannotated(tab, "a substrate-free PCA tab")
+
+    # ...and unsuffixed: the one seam every export routes its names through stays the identity map.
+    from raman.analysis.results_snapshot import rename_embedding_keys
+    snap = {"pca": None, "pca_var": None, "cluster_kmeans3": None,
+            "substrate_confound": report.to_dict()}
+    assert rename_embedding_keys(snap) == {k: k for k in snap}
 
 
 def test_a_mismatched_raw_arm_is_refused_rather_than_aligned_by_luck(_app):

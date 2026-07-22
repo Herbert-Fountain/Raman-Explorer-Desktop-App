@@ -143,19 +143,24 @@ def test_proxy_is_refused_when_the_1097_band_is_a_narrow_cellular_one():
     raw, pre, _ = _dataset(glass_lo=0.0, glass_hi=0.0, bio_scale=0.8)
     gp = sc.glass_proxy(raw, WN)
     assert not gp.valid
+    # ...and the refusal is filed as a MEASURED absence, not as a failure to measure: every check
+    # ran, and every one of them said "this is not the substrate".
+    assert gp.absent and not gp.reasons, (gp.absent, gp.reasons)
     assert any("wide" in r or "phosphodiester" in r or "not one source" in r
-               or "outside the measured substrate" in r for r in gp.reasons), gp.reasons
+               or "outside the measured substrate" in r for r in gp.absent_reasons), gp.absent_reasons
     scores, comps = _pca(pre)
     rep = sc.assess(sc.embedding_confound_metrics(
         spectra=pre, wn=WN, coords=scores[:, :2], spectra_raw=raw, wn_raw=WN,
         components=comps, scores=scores))
-    assert rep.verdict != "confounded"
+    assert rep.verdict == "ok"
 
 
 def test_proxy_reports_not_evaluated_without_a_raw_arm():
     """A rehydrated art with no RAW layer must land in `not_evaluated`, never in `ok`."""
     gp = sc.glass_proxy(None, None)
     assert not gp.valid and gp.reasons
+    # ...and crucially NOT "absent": nothing was measured, so nothing may be declared negative.
+    assert not gp.absent and not gp.absent_reasons
     rep = sc.assess({"proxy_valid": False, "proxy_invalid_reasons": gp.reasons,
                      "l2_substrate_share": 0.01, "l2_channel_share": 0.08})
     assert rep.verdict == "caveat" and rep.not_evaluated
@@ -184,7 +189,8 @@ def test_the_width_criterion_ALONE_refuses_a_narrow_partnered_band_pair():
             <= sc.PARTNER_RATIO_RANGE[1])
     assert gp.metrics["band_1097_fwhm"] < sc.MIN_BAND_FWHM
     assert not gp.valid
-    assert len(gp.reasons) == 1 and "wide" in gp.reasons[0], gp.reasons
+    assert not gp.reasons, gp.reasons                      # nothing was unmeasurable
+    assert len(gp.absent_reasons) == 1 and "wide" in gp.absent_reasons[0], gp.absent_reasons
 
 
 def _narrow_partnered_dataset(n=60):
@@ -226,7 +232,7 @@ def test_proxy_refuses_a_mismatched_partner_ratio():
            + np.ones((60, 1)) * CELL[None, :])
     gp = sc.glass_proxy(raw, WN)
     assert not gp.valid
-    assert any("h(569)/h(1097)" in r for r in gp.reasons), gp.reasons
+    assert any("h(569)/h(1097)" in r for r in gp.absent_reasons), gp.absent_reasons
 
 
 # --------------------------------------------------------------------------
@@ -404,8 +410,6 @@ def test_a_clean_well_built_END_TO_END_gets_a_GREEN_verdict():
     assert m["cluster_eta2"] < sc.CLUSTER_PROXY_ETA2_MAX
     rep = sc.assess(m)
     assert rep.verdict == "ok" and rep.clean, (rep.findings, rep.not_evaluated, rep.warnings)
-    assert sc.banner_html(rep) == "" and sc.caption_line(rep) == ""
-    assert sc.csv_column_suffix(rep) == ""
 
 
 def test_a_LOW_VARIANCE_contaminated_component_is_a_note_not_the_global_headline():
@@ -417,8 +421,8 @@ def test_a_LOW_VARIANCE_contaminated_component_is_a_note_not_the_global_headline
     EMBEDDING IS A CELL-vs-GLASS AXIS, NOT CHEMISTRY" over a plot whose visible structure is
     chemistry is false, and it is the false alarm that teaches a user to ignore the true one.
 
-    What the user is owed instead is the axis: the component is named, and if it were plotted it
-    would carry the label.
+    What the report owes the reader instead is the component: it is named, with its size, in the
+    notes.
     """
     raw, pre, scores, comps, var, labels = _chemical_well(sub_amp=0.10, sub_cv=0.15, noise=0.001)
     gp = sc.glass_proxy(raw, WN)
@@ -435,8 +439,6 @@ def test_a_LOW_VARIANCE_contaminated_component_is_a_note_not_the_global_headline
     assert not rep.findings
     # ...but the coupling is NOT swallowed: the component is named, with its size.
     assert any("Component 3" in n and "variance" in n for n in rep.notes), rep.notes
-    # ...and were it one of the two drawn axes, that axis would still be renamed.
-    assert 1 in sc.axis_notes(rep, {0: 0, 1: 2})
 
 
 def test_clean_metrics_pass():
@@ -466,103 +468,164 @@ def test_to_dict_is_json_native():
         components=comps, scores=scores))
     json.dumps(rep.to_dict())                      # raises on a numpy scalar
 
+# ==========================================================================================
+# THE SUBSTRATE-FREE WELL - the case that made a permanent on-plot warning wrong.
+#
+# The proxy recognises ONE substrate: the coverslip glass measured in docs/evidence (broad 1097,
+# its 569 partner, their ~0.5 amplitude ratio). Run the same code on a well acquired on anything
+# that does not produce that signature and every proxy-based check fails. An earlier version read
+# those failures as "could not verify" and showed an amber "do not read this plot as chemistry".
+# That is backwards, and it is why the operator was right to want the warning off the plots: no
+# detectable substrate is the GOOD case, and it has to be silent.
+# ==========================================================================================
+def _substrate_free_well(**kw):
+    """A well with NO substrate contribution whatsoever - the CaF2 / different-coverslip case.
 
-# --------------------------------------------------------------------------
-# The user-facing wording (the part a screenshot has to show)
-# --------------------------------------------------------------------------
-def test_banner_states_the_conclusion_not_a_hint():
+    ``_chemical_well(sub_amp=0.0)`` is literally ``0 * SUBSTRATE``: two real cell chemistries, a
+    continuous gradient, noise, and nothing else. The 1020-1180 window holds no band at all.
+    """
+    return _chemical_well(sub_amp=0.0, **kw)
+
+
+def test_a_well_with_NO_SUBSTRATE_AT_ALL_is_a_silent_ok():
+    """THE regression this whole change is for, end to end from spectra to verdict.
+
+    Every proxy criterion here is unevaluated, and for the best possible reason: the thing they
+    measure is not in the data. The proxy must report that as a MEASURED ABSENCE (``absent``), not
+    as a gap (``reasons``), and ``assess`` must turn it into a clean ``ok`` carrying no finding, no
+    warning and no ``not_evaluated`` entry - nothing any caller could render as an alarm.
+    """
+    raw, pre, scores, comps, var, labels = _substrate_free_well()
+    gp = sc.glass_proxy(raw, WN)
+
+    # Premise: the spectra are FINE. The CH stretch - the strongest genuinely cellular feature -
+    # is positive in every cell. What is missing is the substrate, not the data.
+    assert gp.metrics["positive_fraction_ch"] == 1.0
+    assert gp.metrics["positive_fraction_1097"] < 0.5
+
+    assert not gp.valid                       # there is no glass signature to validate against
+    assert gp.absent, "measured absence, not a failed measurement"
+    assert not gp.reasons, f"nothing here was unmeasurable: {gp.reasons}"
+    assert gp.absent_reasons
+
+    rep = sc.assess(sc.embedding_confound_metrics(
+        spectra=pre, wn=WN, coords=scores[:, :2], spectra_raw=raw, wn_raw=WN,
+        components=comps, scores=scores, explained_variance_ratio=var, cluster_labels=labels))
+    assert rep.verdict == "ok" and rep.clean, (rep.findings, rep.not_evaluated, rep.warnings)
+    assert not rep.findings, rep.findings
+    assert not rep.warnings, rep.warnings
+    assert not rep.not_evaluated, rep.not_evaluated
+    # The notes explain the silence rather than warning through it, and they are honest about the
+    # limit of the claim: this proxy sees ONE substrate.
+    assert any("No substrate signature" in n for n in rep.notes), rep.notes
+    assert any("invisible to it" in n for n in rep.notes), rep.notes
+
+
+def test_the_undefined_partner_correlation_does_not_become_a_caveat():
+    """The single line a reviewer flagged as the remaining route to a warning on a clean well.
+
+    With no 1097 band there is no usable cell, so ``partner_band_r`` is None - PARTNER_BAND_R_MIN
+    has nothing to correlate. That None is a CONSEQUENCE of the absence already measured, not an
+    independent unknown, and filing it under ``reasons`` would drag the whole verdict back to
+    "caveat" through the one door this change exists to close.
+    """
+    raw, _pre, _s, _c, _v, _l = _substrate_free_well()
+    gp = sc.glass_proxy(raw, WN)
+    assert gp.metrics["partner_band_r"] is None, "premise: there is no band pair to correlate"
+    assert not any("partner correlation" in r for r in gp.reasons), gp.reasons
+    assert gp.absent
+
+
+def test_a_genuinely_unmeasurable_well_is_NOT_called_absent():
+    """The control for the test above, and the direction in which being wrong would matter.
+
+    Two cells carrying a real, broad substrate band: the partner correlation needs >= 3 cells and
+    cannot be computed. Nothing here says the substrate is missing - it plainly is not - so this
+    must stay "caveat". If ``absent`` were set on any uncomputable check, a well nobody could check
+    would report as a well that was checked and found clean.
+    """
+    raw, pre, _gl = _dataset(n=2, glass_lo=1.0, glass_hi=1.2)
+    gp = sc.glass_proxy(raw, WN)
+    assert not gp.valid
+    assert not gp.absent, "unknown is not absent"
+    assert any("partner correlation" in r for r in gp.reasons), gp.reasons
+    rep = sc.assess(sc.embedding_confound_metrics(
+        spectra=pre, wn=WN, coords=None, spectra_raw=raw, wn_raw=WN))
+    assert rep.verdict == "caveat" and rep.not_evaluated
+
+
+def test_a_dead_CH_stretch_is_unmeasurable_not_absent():
+    """The CH stretch is the cell-amount denominator of both proxies and the strongest genuinely
+    cellular band there is. If it does not rise above its own baseline in most cells these are not
+    usable cell spectra, and nothing may be concluded from them - INCLUDING that the substrate is
+    absent. Unknown, not clean.
+
+    The fixture inverts the CH window rather than emptying it, because an EMPTY window still
+    measures positive: h() is a max over the band, and the max of noise sits above the chord
+    through the flank medians. To drive h(CH) negative the flanks have to sit ABOVE the band, so
+    this builds spectra with structure at 2700 and 3075 and a hole where the CH stretch belongs —
+    which is what a mis-calibrated or wrongly-cropped high-wavenumber arm looks like.
+    """
+    rng = np.random.default_rng(5)
+    broken = _g(2700.0, 80.0, 1.0) + _g(3075.0, 40.0, 1.0) + _g(1004.0, 12.0, 0.1)
+    raw = (rng.lognormal(0.0, 0.2, 40)[:, None] * broken[None, :]
+           + rng.normal(0.0, 1e-4, (40, WN.size)))
+    gp = sc.glass_proxy(raw, WN)
+    assert gp.metrics["positive_fraction_ch"] < 0.5, "premise: the CH denominator is dead"
+    assert not gp.valid and not gp.absent, (gp.absent, gp.absent_reasons)
+    assert any("CH-stretch denominator" in r for r in gp.reasons), gp.reasons
+
+
+def test_absence_does_not_disarm_the_diagnostic_on_a_well_that_IS_contaminated():
+    """The control that stops the silent-ok path being a blanket amnesty: the same code, on the
+    well the module was written against, still reaches "confounded". A fix that silenced
+    everything would pass every other clean-side test in this file."""
     raw, pre, _ = _dataset(glass_lo=0.2, glass_hi=3.0)
+    gp = sc.glass_proxy(raw, WN)
+    assert gp.valid and not gp.absent
     scores, comps = _pca(pre)
     from sklearn.cluster import KMeans
     labels = KMeans(n_clusters=3, random_state=0, n_init=10).fit_predict(scores)
     rep = sc.assess(sc.embedding_confound_metrics(
         spectra=pre, wn=WN, coords=scores[:, :2], spectra_raw=raw, wn_raw=WN,
         components=comps, scores=scores, cluster_labels=labels))
-    html = sc.banner_html(rep)
-    assert "NOT CHEMISTRY" in html
-    assert "Coverslip signal" in html
-    assert "Still valid here" in html and "Not valid" in html
-    assert len(sc.banner_bullets(rep)) >= 3
+    assert rep.verdict == "confounded" and rep.findings
 
 
-def test_the_banner_states_the_MEASURED_mechanism_and_not_the_refuted_one():
-    """The mechanism sentence has to survive our own blank measurement.
+# ==========================================================================================
+# There is no presentation layer, and one must not quietly grow back.
+# ==========================================================================================
+def test_the_module_exposes_NO_rendering_surface():
+    """``banner_html``, ``caption_line``, ``cluster_verdict_html``, ``banner_bullets``,
+    ``axis_notes``, ``csv_column_suffix`` and ``STILL_VALID_USES`` were removed on 2026-07-22 at the
+    operator's instruction: no substrate warning on or around the clustering plots, and none welded
+    onto an exported column name either.
 
-    An earlier wording said a cell's position was set by "how much coverslip glass was in the
-    laser spot", which reads as the cell displacing glass out of the probe volume.
-    `MEASURED-BLANK.md` section 5 refutes that directly: the objective is dry, the coverslip is
-    optically semi-infinite, the cell sits ON the glass and displaces none of it, and measured
-    substrate transmission is NOT monotone in cell thickness (it MINIMISES 1.5 um inside the cell
-    margin, from refraction at the sloping edge). And 72% of the proxy's variance is its
-    CH-stretch denominator — how much CELL was in the spot — not its substrate numerator.
+    This module is a MEASUREMENT. The way that decision gets quietly undone is somebody adding a
+    small helper here that returns a bit of HTML "just for the tooltip", so the absence is pinned
+    rather than left to be noticed. ``to_dict`` stays - it is a record, not a rendering.
     """
+    for name in ("banner_html", "caption_line", "cluster_verdict_html", "banner_bullets",
+                 "axis_notes", "csv_column_suffix", "STILL_VALID_USES"):
+        assert not hasattr(sc, name), (
+            f"substrate_confound.{name} is back - the substrate verdict must not render itself. "
+            "If the operator asked for it, say so here and drop this name from the list.")
+    assert not hasattr(sc.SubstrateReport(), "bullets")     # the banner's bullet list
+
+
+def test_the_report_carries_no_markup():
+    """Findings and notes are prose a human reads, not fragments something paints. A
+    ``<span style='color:#b00020'>`` reaching a caller is the on-plot warning growing back through
+    the report object."""
     raw, pre, _ = _dataset(glass_lo=0.2, glass_hi=3.0)
     scores, comps = _pca(pre)
     rep = sc.assess(sc.embedding_confound_metrics(
         spectra=pre, wn=WN, coords=scores[:, :2], spectra_raw=raw, wn_raw=WN,
         components=comps, scores=scores))
-    text = sc.banner_html(rep) + " " + sc.caption_line(rep) + " " + " ".join(rep.notes)
-    assert "how much of the laser spot" in text
-    assert "how much coverslip glass was in" not in text
-
-
-def test_banner_is_empty_on_a_clean_verdict():
-    """A warning shown on every run is a warning nobody reads."""
-    assert sc.banner_html(sc.assess({"proxy_valid": True, "l2_substrate_share": 0.05,
-                                     "neighbourhood_r": 0.05, "components": [],
-                                     "has_component_scores": False})) == ""
-
-
-def test_caveat_banner_says_unmeasured_is_not_clean():
-    rep = sc.assess({"proxy_valid": False, "proxy_invalid_reasons": ["no RAW arm"],
-                     "l2_substrate_share": 0.05})
-    html = sc.banner_html(rep)
-    assert "INCOMPLETE" in html and "Unmeasured is not the same as clean" in html
-
-
-def test_cluster_verdict_html_contradicts_the_silhouette_line():
-    """Silhouette says the clusters are TIGHT and nothing about what they are tight on. The
-    read-out has to carry the 'on what' on the same line."""
-    html = sc.cluster_verdict_html({"cluster_eta2": 0.83, "cluster_p": 1e-30,
-                                    "cluster_medians": {0: -0.4, 1: 0.2, 2: 1.5}})
-    assert "beam-fill bins" in html and "83%" in html
-    assert sc.cluster_verdict_html({"cluster_eta2": 0.02}) == ""
-    assert sc.cluster_verdict_html({}) == ""
-
-
-def test_axis_notes_rename_only_the_contaminated_axis():
-    raw, pre, _ = _dataset(glass_lo=0.2, glass_hi=3.0)
-    scores, comps = _pca(pre)
-    rep = sc.assess(sc.embedding_confound_metrics(
-        spectra=pre, wn=WN, coords=scores[:, :2], spectra_raw=raw, wn_raw=WN,
-        components=comps, scores=scores))
-    notes = sc.axis_notes(rep, {0: 0, 1: 1})
-    assert 0 in notes and "cell-vs-glass beam fill" in notes[0]
-    assert 1 not in notes, "PC2 is not the contamination and must keep its own name"
-
-
-def test_axis_notes_work_without_components_for_tsne_and_umap():
-    raw, pre, _ = _dataset(glass_lo=0.2, glass_hi=3.0)
-    gp = sc.glass_proxy(raw, WN)
-    scores, comps = _pca(pre)
-    rep = sc.assess(sc.embedding_confound_metrics(
-        spectra=pre, wn=WN, coords=scores[:, :2], spectra_raw=raw, wn_raw=WN,
-        components=comps, scores=scores))
-    notes = sc.axis_notes(rep, None, coords=scores[:, :2], proxy=gp.primary)
-    assert 0 in notes
-
-
-def test_axis_notes_empty_on_a_clean_verdict():
-    rep = sc.assess({"proxy_valid": True, "l2_substrate_share": 0.05, "neighbourhood_r": 0.05,
-                     "components": []})
-    assert sc.axis_notes(rep, {0: 0, 1: 1}) == {}
-
-
-def test_csv_column_suffix_by_verdict():
-    assert sc.csv_column_suffix(sc.SubstrateReport(verdict="confounded")) == "__SUBSTRATE_CONFOUNDED"
-    assert sc.csv_column_suffix(sc.SubstrateReport(verdict="caveat")) == "__substrate_UNCHECKED"
-    assert sc.csv_column_suffix(sc.SubstrateReport(verdict="ok")) == ""
-    assert sc.csv_column_suffix(None) == ""
-    # the CSV writer only has the persisted verdict string, not the live report
-    assert sc.csv_column_suffix("confounded") == "__SUBSTRATE_CONFOUNDED"
-    assert sc.csv_column_suffix("ok") == ""
+    import re
+    assert rep.findings, "premise: this well HAS findings to inspect"
+    # A bare "<" is legitimate \u2014 the findings quote thresholds like "|rho| < 0.50". What must not
+    # appear is a TAG or the warning glyph the removed banner keyed its red treatment on.
+    for text in rep.findings + rep.notes + rep.warnings + rep.not_evaluated:
+        assert not re.search(r"</?[a-zA-Z]", text), text
+        assert "\u26a0" not in text, text

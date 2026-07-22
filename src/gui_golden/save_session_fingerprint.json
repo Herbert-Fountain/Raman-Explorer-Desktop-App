@@ -521,7 +521,7 @@
         2035
       ]
     },
-    "cluster_kmeans3__SUBSTRATE_CONFOUNDED": {
+    "cluster_kmeans3": {
       "dtype": "int32",
       "sha256": "49a226ad5c94b508aba87835ee239ae4",
       "shape": [
@@ -541,7 +541,6 @@
       "shape": [
         2035
       ]
-    },
-    "substrate_verdict": "confounded"
+    }
   }
 }

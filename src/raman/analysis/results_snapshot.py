@@ -29,13 +29,17 @@ _logger = _get_logger("results")
 
 def _substrate_verdict(art, spec_f, finite, coords, components, cluster_labels,
                        variance_ratio=None):
-    """The substrate-confound verdict for the PCA + K-means columns this snapshot exports.
+    """The substrate-confound verdict for this snapshot's PCA + K-means columns.
 
     Measured on the SAME finite rows the snapshot keeps, against the RAW arm sliced by the same
     mask — a raw arm of a different length is refused rather than aligned by luck. Returns the
-    report's dict form, or a "caveat" record when it cannot be measured. It must never return
-    None-for-clean: `snapshot_csv` renames the exported cluster column from this verdict, and a
-    missing verdict silently restores the old, unqualified column name.
+    report's dict form, or a "caveat" record when it cannot be measured.
+
+    It NO LONGER RENAMES ANYTHING. Until 2026-07-22 the exported column names were derived from
+    this verdict; that annotation was removed at the operator's request (see
+    `rename_embedding_keys`). The measurement is kept and still lands on the in-memory snapshot
+    under `substrate_confound`, so a caller that wants it can ask — but it does not leave the app
+    on its own, and nothing downstream keys on it.
     """
     from raman.analysis import substrate_confound as _sc
     try:
@@ -115,10 +119,10 @@ def compute_snapshot(art, band_ab=None, groups=None):
                 # `cluster_kmeans3` is an EXPORTED per-cell label. Its absence changes what the
                 # Results CSV contains, so it must never vanish quietly.
                 _logger.warning(f"[results] K-means cluster labels omitted from the snapshot: {_ke}")
-            # OUTSIDE the K-means try: PC1/PC2 are exported whether or not clustering succeeded,
-            # so they need a verdict either way. Nesting this inside the branch above would export
-            # bare `PC1`/`PC2` — an unqualified embedding column — on every well too small to
-            # cluster, which is precisely the silent pass this mechanism exists to remove.
+            # OUTSIDE the K-means try: PC1/PC2 exist whether or not clustering succeeded, so the
+            # diagnostic is measured for them either way. (It no longer changes what is exported —
+            # see `_substrate_verdict` — but a verdict that is only computed when K-means happens
+            # to succeed is a diagnostic with a silent hole in it.)
             snap["substrate_confound"] = _substrate_verdict(
                 art, spec_f, finite, coords, pca.components_, snap.get("cluster_kmeans3"),
                 variance_ratio=pca.explained_variance_ratio_)
@@ -128,49 +132,26 @@ def compute_snapshot(art, band_ab=None, groups=None):
     return snap
 
 
-def _sfx_from(snap, csv_column_suffix):
-    """The column-name suffix for this snapshot's embedding columns.
-
-    A snapshot that carries PCA columns but NO verdict is treated as unchecked, not clean: the
-    verdict is only absent when `_substrate_verdict` was never reached, and exporting a bare
-    `PC1` in that case is precisely the silent pass this whole change exists to remove.
-    """
-    if not ("pca" in snap or "cluster_kmeans3" in snap):
-        return ""
-    rec = snap.get("substrate_confound")
-    if not isinstance(rec, dict):
-        return "__substrate_UNCHECKED"
-    return csv_column_suffix(rec.get("verdict", "caveat"))
-
-
-#: Snapshot keys DERIVED FROM THE EMBEDDING, and therefore renamed by the substrate verdict
-#: wherever they are exported. `ids`/`band_a`/`band_b`/`area` are measurements, not embedding
-#: products, and keep their names — a suffix on every column would train a reader to strip it.
-EMBEDDING_KEYS = ("pca", "pca_var", "cluster_kmeans3")
-
-
-def snapshot_column_suffix(snap):
-    """The suffix this snapshot's embedding-derived names must carry, out of ANY export.
-
-    ``results.csv`` was not the only way an unqualified `cluster_kmeans3` left the app: the
-    session zip bundles a `results.npz` beside it, and `np.load(...)["cluster_kmeans3"]` handed a
-    collaborator a beam-fill gradient under a chemical name months later, with no banner in sight.
-    One function, so the CSV writer, the session bundler and the capture fingerprint cannot drift
-    into disagreeing about what a column is called.
-    """
-    from raman.analysis.substrate_confound import csv_column_suffix as _sfx
-    return _sfx_from(snap or {}, _sfx)
-
-
 def rename_embedding_keys(snap, keys=None):
-    """``{key: renamed_key}`` for the embedding-derived keys present in ``snap``.
+    """``{key: exported_key}`` for the keys present in ``snap``. Currently the IDENTITY map.
 
-    Identity mapping when the verdict is clean (or there is no embedding), so a clean export is
-    byte-identical to what it always was.
+    THE ONE SEAM FOR EXPORTED NAMES, and it is deliberately kept even though it now does nothing.
+    Between 2026-07-21 and 2026-07-22 this appended the substrate verdict to every embedding-derived
+    name — `cluster_kmeans3__SUBSTRATE_CONFOUNDED`, `PC1__substrate_UNCHECKED` — in three places at
+    once: `snapshot_csv`, the `results.npz` bundled by `session_io`, and the GUI-golden fingerprint.
+    The operator asked for that annotation to go, from the plots and from the exported record alike;
+    a suffix he did not ask for on a column a collaborator opens is the same unwanted claim as a
+    banner, just with a longer half-life.
+
+    It stays as a function rather than being inlined at those three call sites so they cannot drift:
+    if a name-qualifying scheme is ever wanted again it is added HERE, once, and every export moves
+    together. `test_results_snapshot` and `test_session_io` guard that the names stay plain.
+
+    The substrate diagnostic itself still runs (`_substrate_verdict` below) and its verdict is still
+    on the in-memory snapshot under `substrate_confound`, for a caller that deliberately asks. It is
+    simply not welded onto anything's name any more.
     """
-    sub = snapshot_column_suffix(snap)
-    src = list(snap or {}) if keys is None else list(keys)
-    return {k: (f"{k}{sub}" if (sub and k in EMBEDDING_KEYS) else k) for k in src}
+    return {k: k for k in (list(snap or {}) if keys is None else list(keys))}
 
 
 def snapshot_csv(snap) -> str:
@@ -181,15 +162,10 @@ def snapshot_csv(snap) -> str:
     buf = _io.StringIO()
     w = _csv.writer(buf)
     has = lambda k: k in snap
-    # The substrate verdict is welded to the COLUMN NAMES the embedding produced, not added
-    # beside them. results.csv is the one artifact that outlives every banner in the app — it is
-    # read months later, by a script, with no memory of what the Clustering tab said — so the only
-    # place a verdict cannot be dropped is inside the name a consumer keys on. A confounded run
-    # exports `PC1__SUBSTRATE_CONFOUNDED` / `kmeans3_cluster__SUBSTRATE_CONFOUNDED`, and anything
-    # expecting the old names fails loudly instead of quietly reading a beam-fill gradient
-    # as chemistry. Nothing in this repo reads results.csv back, so the rename costs nothing here
-    # and buys exactly the failure it should.
-    sub = snapshot_column_suffix(snap)
+    # Column names are PLAIN, always. For one day they carried the substrate verdict as a suffix
+    # (`PC1__SUBSTRATE_CONFOUNDED`); the operator asked for that annotation removed from the
+    # exported record as well as from the plots. See `rename_embedding_keys` for where a naming
+    # scheme would go if one is ever wanted again, and why it is still a function.
     cols = ["cell_id"]
     if has("band_a"):
         cols.append("band_a_mean")
@@ -210,11 +186,11 @@ def snapshot_csv(snap) -> str:
     # for two points -- and writing a column for a quantity that cannot exist is worse than omitting
     # it. And it matches this function's stated contract ("a column appears only when its key is
     # present"), so a consumer asking for PC2 gets a loud KeyError rather than a silent NaN it might
-    # propagate, which is the same reasoning as the substrate rename above.
+    # propagate.
     n_pc = 0 if not has("pca") else min(2, int(np.asarray(snap["pca"]).shape[1]))
-    cols += [f"PC{j + 1}{sub}" for j in range(n_pc)]
+    cols += [f"PC{j + 1}" for j in range(n_pc)]
     if has("cluster_kmeans3"):
-        cols.append(f"kmeans3_cluster{sub}")
+        cols.append("kmeans3_cluster")
     w.writerow(cols)
     for i in range(n):
         row = [int(ids[i])]

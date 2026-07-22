@@ -628,42 +628,50 @@ def test_status_long_path_does_not_widen_panel(_app):
     assert sa.horizontalScrollBar().maximum() == 0    # the long path wrapped; the panel did not widen
 
 
-def test_figure_texts_burns_the_substrate_verdict_into_the_caption():
-    """`figure_texts` is the ONLY text `sweep_gif` gets. If the verdict is not in here it is not in
-    the exported GIF, and the GIF is what ends up on a slide."""
+def test_figure_texts_NEVER_carries_a_substrate_verdict():
+    """`figure_texts` is the ONLY text `sweep_gif` receives, so it is the only route by which
+    anything can be burned into an exported GIF frame.
+
+    It used to take a ``substrate_note`` and prepend "\u26a0 SUBSTRATE CONFOUND ..." as the caption's
+    first line, which `sweep_gif._split_caption` then painted in red above the plot. Removed on
+    2026-07-22 at the operator's instruction along with the rest of the on-plot warnings: a GIF that
+    ends up in a talk must not assert a substrate caveat he did not ask for and that need not hold
+    on a different coverslip. Checking the parameter is GONE, not merely unused, is the point --
+    an optional kwarg left in place is an invitation to start passing it again.
+    """
+    import inspect
     from raman.analysis.perplexity_animation_panel import figure_texts
-    s = ta.sanitize({"coloring_mode": "fl"})
-    _t, plain = figure_texts(s, 300)
-    assert "SUBSTRATE" not in plain
-    _t, warned = figure_texts(s, 300, substrate_note="⚠ SUBSTRATE CONFOUND - not chemistry")
-    assert warned.startswith("⚠ SUBSTRATE CONFOUND")     # first line -> rendered red, never cropped
-    assert plain in warned                                    # the ordinary caption is not lost
-    assert "\n" in warned
+    assert "substrate_note" not in inspect.signature(figure_texts).parameters
+
+    for mode in ("fl", "area", "band"):
+        _t, cap = figure_texts(ta.sanitize({"coloring_mode": mode}), 300)
+        for marker in ("SUBSTRATE", "substrate", "confound", "beam fill", "coverslip", "\u26a0"):
+            assert marker not in cap, (mode, cap)
+        assert "\n" not in cap, "a lone caption line -- the warning line is what added the break"
+        assert "n = 300 cells" in cap          # ...and the ordinary caption is intact
 
 
-def test_the_animation_panel_reads_the_verdict_off_the_entry(_app):
-    """The t-SNE tab parks its report on `entry["_substrate_report"]` before building this panel.
-    That is the seam the caption note travels through; a panel that ignores it exports a clean GIF
-    for a confounded embedding."""
+def test_the_animation_panel_no_longer_reads_a_verdict_off_the_entry():
+    """`_substrate_note` was the seam: it pulled the t-SNE tab's SubstrateReport off
+    `entry["_substrate_report"]` and turned it into the GIF caption's warning line. It is gone, so
+    the seam is closed at the panel end as well as at `figure_texts`.
+
+    The report is STILL parked on the entry by the t-SNE tab -- it is a measurement a deliberate
+    caller may want -- which is exactly why the guard is on the reader and not on the entry."""
     import pyqtgraph as pg
     from raman.analysis import substrate_confound as sc
-    entry = {"dots": pg.ScatterPlotItem(), "ids": np.arange(4)}
+    entry = {"dots": pg.ScatterPlotItem(), "ids": np.arange(4),
+             "_substrate_report": sc.SubstrateReport(verdict="confounded")}
     panel = pap.PerplexityAnimationPanel.__new__(pap.PerplexityAnimationPanel)
     panel.entry = entry
-    assert panel._substrate_note() is None                      # nothing parked -> nothing added
-    entry["_substrate_report"] = sc.SubstrateReport(verdict="confounded")
-    note = panel._substrate_note()
-    assert note and "SUBSTRATE CONFOUND" in note
+    assert not hasattr(panel, "_substrate_note")
 
 
-def test_the_live_caption_does_not_repeat_the_verdict_the_red_host_already_shows(_app):
-    """One verdict per view.
-
-    The t-SNE tab paints the verdict into a dedicated red label inside the same white figure box.
-    If the live caption ALSO carried it, the box would print the same sentence twice, three lines
-    apart — which reads as a rendering bug and dilutes the thing it is trying to make unmissable.
-    The EXPORT still carries it in the caption, because a GIF has no red host: that asymmetry is
-    the point, and this guards it against being "tidied" into symmetry.
+def test_the_live_caption_and_the_export_caption_are_now_identical(_app):
+    """They used to differ on purpose: the live t-SNE figure box had its own red verdict host, so
+    the caption omitted the verdict there and carried it only in the export. With the verdict gone
+    from both, that asymmetry has no reason to exist -- and a live view that still disagrees with
+    the GIF it is supposed to preview is the bug the shared `figure_texts` was introduced to kill.
     """
     import pyqtgraph as pg
     from qtpy.QtWidgets import QLabel
@@ -676,11 +684,7 @@ def test_the_live_caption_does_not_repeat_the_verdict_the_red_host_already_shows
     panel.entry = entry
     panel._frames = np.zeros((3, 7, 2))
     panel._current_settings = lambda: ta.default_settings()
-    assert panel._substrate_note(), "the verdict IS available to this panel"
     panel._update_live_texts()
-    assert "SUBSTRATE CONFOUND" not in cap_host.text()
-    assert "n = 7 cells" in cap_host.text()
-    # ...and the export path, which has no red host to lean on, still burns it in.
-    _t, exported = pap.figure_texts(ta.default_settings(), 7,
-                                    substrate_note=panel._substrate_note())
-    assert "SUBSTRATE CONFOUND" in exported
+    _t, exported = pap.figure_texts(ta.default_settings(), 7)
+    assert cap_host.text() == exported
+    assert "SUBSTRATE" not in cap_host.text()
