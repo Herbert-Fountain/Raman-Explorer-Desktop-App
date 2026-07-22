@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-274 entries across 2 months, newest first — the same order as the notebook itself.
+275 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 267 entries
+### 2026-07 — 268 entries
 
+- 2026-07-22 — [Which vibrational modes drive the viability prediction: one, and it is not the one the table would suggest](#2026-07-22--which-vibrational-modes-drive-the-viability-prediction-one-and-it-is-not-the-one-the-table-would-suggest)
 - 2026-07-22 — [Brightfield nucleus segmentation does not work on this data, and no amount of post-processing fixes it](#2026-07-22--brightfield-nucleus-segmentation-does-not-work-on-this-data-and-no-amount-of-post-processing-fixes-it)
 - 2026-07-22 — [The project is headlining the endpoint that fails its own holdout, and burying the one that survives](#2026-07-22--the-project-is-headlining-the-endpoint-that-fails-its-own-holdout-and-burying-the-one-that-survives)
 - 2026-07-22 — [How band SNR is referenced, recomputed; and two of my own corrections were themselves wrong](#2026-07-22--how-band-snr-is-referenced-recomputed-and-two-of-my-own-corrections-were-themselves-wrong)
@@ -302,6 +303,81 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — Which vibrational modes drive the viability prediction: one, and it is not the one the table would suggest
+
+**Motivation.** Herb asked directly which vibrational modes and biomolecules the live/dead prediction
+actually uses, and what the numbers mean for accuracy and specificity. The project had established
+*that* chemistry contributes but never *what* chemistry, and plausible band attributions are exactly
+the sort of claim that reads well and does not replicate — so the analysis was built with a grouped
+permutation design, an empty-region null, and a signal-to-noise reality check on every named band.
+An adversarial checker then re-ran it and found the null itself was compromised.
+
+**Methodological finding first, because it changes every number.** The empty-region null had been built
+by keeping silent tiles whose split-half reliability was below 0.20 *and* whose |SNR| was below 2.5. But
+reliability and permutation importance are both increasing functions of how much reproducible per-cell
+variance a region carries, so **filtering the null on low reliability guarantees a low null** — the
+bar was selected on a proxy for the outcome. Against an unselected width-matched null the multipliers
+roughly halve, and "14 of 54 tiles exceed the null" becomes **five**. The shipped L2 arm reduces to a
+single tile rather than five.
+
+**The answer: exactly one band attribution survives, the shape of the C–H stretch envelope — CH₂ ~2850
+against CH₃ ~2935.** It ranks first under all three independent seeds, sits at **7.3× the honest null**,
+is locally resolved (local-contrast SNR 19.1 and 11.2), and as a **single number** recovers ρ 0.325 /
+AUC 0.677 against the full 668-channel model's 0.435 / 0.736.
+
+**It must not be called a lipid-to-protein ratio.** The two are not resolved in these spectra, 2935 is
+protein *and* lipid CH₃, and the CH₂/CH₃ ratio additionally tracks **acyl-chain order** rather than
+composition alone. The defensible name is a CH₂/CH₃ envelope-shape index.
+
+**Everything else fails, and the failures are worth naming.** The lipid ester C=O at 1745 has arPLS-SNR
+0.3, local SNR −0.01 and split-half reliability **0.024** — the band is not in these data, which is
+consistent with the separate finding that it is undetected in 0 of 20 reference cells and 0 of 3538
+area-scan pixels. Amide III / PO₂⁻ at 1240 sits at the noise floor (SNR 1.2, reliability 0.146) and is
+dual-assigned in the curated table, so no molecule can be named from it. The 1450 and amide I 1655 bands
+fall **below their own nulls**. Two regions with no cited assignment at all (1720–1770, 1220–1270)
+survive the honest null while having no measurable band — a fact about the model, not about biology.
+
+**No single band is necessary.** With a size-matched control, dropping the entire 323-channel
+fingerprint costs ρ +0.0285 [+0.0053, +0.0529] — real, at roughly three times the dimensionality-noise
+spread — while dropping the whole CH stretch costs nothing detectable, even though permutation names
+CH₃ the top region. The signal is broadly distributed and redundant, which runs toward *less*
+band-specificity than a permutation table alone would suggest.
+
+**A control that inverted.** The silent 1800–2700 window predicts, and the mechanism is not chemistry:
+the analyst tested the window *mean* (ρ 0.151) and stopped, but its **standard deviation** — per-cell
+noise amplitude — reaches ρ 0.274 / AUC 0.667, and raw σ divided by CH amount reaches 0.252 / **0.684**.
+**A single noise-to-signal scalar beats the 127-channel window model.** Better still, **dropping the
+entire silent window improves the model** (ρ 0.4346 → 0.4440, AUC 0.7362 → **0.7600**, against
+random-233-channel controls of −0.0093…+0.0058). The band-free region is a net liability, and cropping
+it is free performance.
+
+**Which forces a correction to an inherited claim.** "The COMPOSITION representation is amount-free by
+construction, scale-invariance verified" is **false in the informational sense**. Invariance to
+multiplying a *recorded* spectrum by a constant is not invariance to *amount*: real amount variation
+changes signal relative to shot noise, and that ratio survives division by the CH integral. An
+amount-over-noise proxy living inside COMPOSITION reaches AUC 0.684. (The quoted 1.6e-15 invariance also
+does not reproduce — scaling raw spectra and re-running the pipeline gives 5.7e-9, still negligible, but
+the invariance was never the right test.) Under honest partial correlation on {n_points, area, raw σ,
+CH amount}, the CH stretch falls 0.375 → **0.216** and the silent-window model 0.321 → 0.154 —
+**the CH stretch retains the most**, consistent with the independently obtained out-of-block
+morphology-residualised result of +0.256.
+
+**One more caution to carry.** Split-half reliability is computed across points *within* a cell, so a
+shared per-cell amount or background makes everything look reliable: the **glass** tiles have the
+*highest* fingerprint reliability in the dataset (0.41–0.45), above CH₃ 2935 (0.39). **Reliability can
+rule a band out; it cannot rule one in.** Separately and by a different route, a resolved feature at
+~2444 cm⁻¹ correlates with the glass endmember amount at ρ +0.884, independently reproducing the
+conclusion that the 2446 feature is not cellular.
+
+**Seed stability, which had not been checked.** Across three seeds the tile rank correlation is
+0.60–0.75 and the top five are stable, but ranks below sixth are not, and **magnitudes swing ±50%** (the
+headline tile is 0.0297 / 0.0434 / 0.0489). Quoting Δρ to four decimals, or any multiple-of-null built
+from it, is over-precise and should stop.
+
+Full tables: `docs/evidence/substrate-2026-07-21/WHICH-BANDS.md`.
+
+---
 
 ## 2026-07-22 — Brightfield nucleus segmentation does not work on this data, and no amount of post-processing fixes it
 
