@@ -1,38 +1,142 @@
 {
   "schema_version": 1,
-  "fingerprint": "c668d9c9c5fc83455b476cd3f6f81d26508949dc962e452b7492029f57a7f63d",
-  "description": "Curated literature Raman band-assignment table for single-cell biological Raman (532 nm). Route-A soft-membership prior per ML-spec \u00a76.5; here it drives the Results 'Band Assignments' viewer. Every row traces to one of the cited peer-reviewed assignment reviews. Only well-established, non-controversial bands are included; where a source did not clearly list a value, the row was omitted rather than invented.",
+  "fingerprint": "7caa50633f61d1bf3b5e4e26dd19c3c5842c7e6feba246051de4612752838903",
+  "description": "Curated literature Raman band-assignment table for single-cell biological Raman (532 nm). Route-A soft-membership prior per ML-spec \u00a76.5; here it drives the Results 'Band Assignments' viewer. Every row traces to a cited peer-reviewed source in the registry below -- originally four assignment REVIEWS, and since the 2026-07-21 curation pass also PRIMARY papers that measured the band themselves (see the modality and n_sources caveats: measurement outranks compilation, and only sources whose measurement modality transfers to unpolarized single-cell Raman may warrant a row). Only well-established, non-controversial bands are included; where a source did not clearly list a value, the row was omitted rather than invented.",
   "provenance_caveats": [
     "L1 (band positions vs intensities): Raman SHIFT (cm-1) is excitation-independent, so these literature positions transfer to 532 nm. Relative INTENSITIES do NOT transfer (nu^4 + resonance); do not read peak heights here as 532 nm amplitudes.",
     "Assignment RANGE vs intrinsic LINESHAPE (\u00a76.5.4): lo_cm1..hi_cm1 is the cross-study / conformational reporting spread of the CENTER (epistemic), NOT the physical peak width. The true (Voigt) FWHM is usually narrower. The Gaussian membership kernel (sigma=(hi-lo)/4) encodes the range, not the lineshape.",
     "Overlap is real and preserved: a wavenumber region may report several biomolecules. Overlaps appear either as one row whose 'biomolecule' names multiple contributors, or as several rows over the same region. Overlap is never collapsed to a single label.",
-    "n_sources counts how many of the cited reviews below corroborate the assignment. Movasaghi 2007 and Talari 2015 share senior authorship (Rehman group) and a common lineage, so n_sources>=2 that rests only on those two is weaker corroboration than two fully independent groups; 'source_confidence' (core vs extended) reflects textbook-solidity (\u00a76.5.5 L2), not merely the count.",
-    "source_confidence: 'core' = textbook-solid, beyond-dispute assignment (e.g. 1004 Phe ring breathing); 'extended' = well-reported but more variable, less specific, or more overlap-prone."
+    "Measurement MODALITY must transfer to the application: UNPOLARIZED confocal Raman of single fixed cells at 532 nm. Every registry entry therefore records 'source_kind', 'modality' and 'evidence_tier'. tier-1 = unpolarized (confocal) Raman of cells or tissue, i.e. the application itself; tier-2 = unpolarized bulk/solution Raman of the isolated biomolecule, where the position transfers but the cellular environment may shift it slightly; tier-3 = polarized Raman of oriented samples, resonance Raman/UVRR, SERS, or computation. Tier-3 is CORROBORATION ONLY and is never a row's warrant: an oriented fiber enforces a conformation a cell does not have and polarization separates overlapping modes by tensor symmetry, so a quoted centre may be a tensor component rather than the observed maximum, or a mode that is only an unresolved shoulder in an unpolarized cell spectrum; resonance and SERS change the selection rules; computation predicts rather than observes. Every row rests on at least one tier-1 or tier-2 source.",
+    "n_sources counts INDEPENDENT source lineages that report the band at a centre inside this row's lo_cm1..hi_cm1. Since the 2026-07-21 curation pass the registry holds two source kinds -- REVIEW COMPILATIONS, which tabulate positions measured by others, and PRIMARY papers, which measured the band themselves. Both may be counted, and a primary measurement OUTRANKS a compilation that merely lists the same band; but only measurement-grade (tier-1/tier-2) sources increment the count. Tier-3 sources are kept in the registry so the exclusion stays auditable, yet they never increment n_sources, never set lo_cm1/hi_cm1, and are never a row's primary 'source'. Shared authorship is not independence: Movasaghi 2007 and Talari 2015 share senior authorship (Rehman group) and a common lineage, so n_sources>=2 that rests only on those two is weaker corroboration than two fully independent groups. 'source_confidence' (core vs extended) reflects textbook-solidity (\u00a76.5.5 L2), not merely the count.",
+    "source_confidence: 'core' = textbook-solid, beyond-dispute assignment (e.g. 1004 Phe ring breathing); 'extended' = well-reported but more variable, less specific, or more overlap-prone.",
+    "The 'fingerprint' is a SHA-256 over the ASSIGNMENT ROWS only. Edits to the source registry, to these caveats or to the description are NOT covered by it, so a provenance change is caught by review and by the unit tests rather than by the hash. Re-stamp with band_assignments.compute_fingerprint after any row edit or every load raises."
   ],
   "sources": {
     "Movasaghi 2007": {
       "doi": "10.1080/05704920701551530",
       "title": "Raman Spectroscopy of Biological Tissues",
       "journal": "Appl Spectrosc Rev 42(5):493-541",
+      "source_kind": "review compilation",
+      "modality": "secondary compilation - tabulates band positions measured by others across the tissue-Raman literature; no new measurement of its own",
+      "evidence_tier": "n/a (secondary compilation; inherits the modality of whatever it tabulates)",
       "role": "tissue band-assignment compilation (protein/lipid/nucleic-acid/carbohydrate)"
     },
     "Talari 2015": {
       "doi": "10.1080/05704928.2014.923902",
       "title": "Raman Spectroscopy of Biological Tissues",
       "journal": "Appl Spectrosc Rev 50(1):46-111",
+      "source_kind": "review compilation",
+      "modality": "secondary compilation - as Movasaghi 2007, and sharing its senior authorship (Rehman group), so the two are one lineage rather than two independent corroborations",
+      "evidence_tier": "n/a (secondary compilation; inherits the modality of whatever it tabulates)",
       "role": "updated/expanded tissue band-assignment compilation"
     },
     "De Gelder 2007": {
       "doi": "10.1002/jrs.1734",
       "title": "Reference database of Raman spectra of biological molecules",
       "journal": "J Raman Spectrosc 38(9):1133-1147",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized bulk/solution Raman of PURIFIED biomolecules (amino acids, fatty acids, saccharides, nucleic-acid constituents). Structurally cannot source a polymer-backbone mode: its nucleic-acid set is bases/nucleosides/nucleotides, and a phosphodiester backbone vibration does not exist in a monomer",
+      "evidence_tier": "tier-2 (unpolarized Raman of the isolated biomolecule)",
       "role": "measured reference spectra of pure biomolecules (amino acids, fatty acids, saccharides, nucleic-acid constituents)"
     },
     "Czamara 2015": {
       "doi": "10.1002/jrs.4607",
       "title": "Raman spectroscopy of lipids: a review",
       "journal": "J Raman Spectrosc 46(1):4-20",
+      "source_kind": "review compilation",
+      "modality": "secondary compilation of lipid Raman assignments; no new measurement of its own",
+      "evidence_tier": "n/a (secondary compilation; inherits the modality of whatever it tabulates)",
       "role": "lipid-specific Raman assignments"
+    },
+    "Chan 2009": {
+      "doi": "10.1021/ac801665m",
+      "pmid": "19152312",
+      "title": "Label-free separation of human embryonic stem cells and their cardiac derivatives using Raman spectroscopy",
+      "journal": "Anal Chem 81(4):1324-1331",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized, non-resonant confocal micro-Raman, 785 nm, 60x/1.2 NA water immersion, LIVE single human cells (hESC, hESC-derived and fetal cardiomyocytes)",
+      "evidence_tier": "tier-1 (unpolarized confocal Raman of cells)",
+      "role": "primary warrant for the 811 cm-1 RNA A-form O-P-O backbone row: reports the band at 811 read directly off ordinary single-cell spectra, with no unmixing. Independent of every other source counted for that row"
+    },
+    "Ilin 2015": {
+      "doi": "10.1021/acs.analchem.5b02537",
+      "pmid": "26496164",
+      "title": "Identifying states along the hematopoietic stem cell differentiation hierarchy with single cell specificity via Raman spectroscopy",
+      "journal": "Anal Chem 87(22):11317-11324",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized confocal micro-Raman (Horiba LabRAM HR), 785 nm, 60x/1.0 water-dipping, FIXED single hematopoietic cells",
+      "evidence_tier": "tier-1 (unpolarized confocal Raman of cells)",
+      "role": "corroborates the 811 cm-1 row at 811, as a PLS-DA loading read off real single-cell spectra without unmixing - i.e. demonstrates detectability at realistic single-cell SNR on FIXED cells (this project's preparation)"
+    },
+    "Samuel 2022": {
+      "doi": "10.1038/s42003-022-04342-4",
+      "pmid": "36528668",
+      "title": "Direct imaging of intracellular RNA, DNA, and liquid-liquid phase separated membraneless organelles with Raman microspectroscopy",
+      "journal": "Commun Biol 5:1383",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized, non-resonant confocal Raman microspectroscopy, 532 nm, 100x/1.4 NA, 4% PFA-fixed human cells (HeLa, H1650, H1975); pure RNA and DNA components resolved by MCR-ALS",
+      "evidence_tier": "tier-1 (unpolarized confocal Raman of cells)",
+      "role": "corroborates the 811 cm-1 row at 813, at this project's own excitation and fixation. Also supplies the row's load-bearing precondition: its abstract states the cellular DNA is B-form in all cell lines examined, which is WHY an A-form marker reads as RNA rather than DNA in a cell"
+    },
+    "Nowakowska 2025": {
+      "doi": "10.1021/acs.analchem.5c02035",
+      "pmid": "40719438",
+      "title": "The Raman Map of the Human Cell",
+      "journal": "Anal Chem 97(30):16374-16382",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized confocal Raman imaging, WITec alpha300, 532 nm, 60x/1.0 water immersion, live human aortic endothelial cells - the closest published match to this project's instrument and excitation",
+      "evidence_tier": "tier-1 (unpolarized confocal Raman of cells)",
+      "role": "modality-matched corroborator for the 811 cm-1 row: assigns RNA bands to a 810-820 cm-1 WINDOW rather than a centre. Deliberately NOT counted in that row's n_sources and NOT used to set its lo/hi, because a 10 cm-1 window is not a centre estimate"
+    },
+    "Hobro 2007": {
+      "doi": "10.1093/nar/gkm012",
+      "pmid": "17264119",
+      "title": "Raman and Raman optical activity (ROA) analysis of RNA structural motifs in Domain I of the EMCV IRES",
+      "journal": "Nucleic Acids Res 35(4):1169-1177",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized Raman of RNA oligonucleotides in aqueous buffer, 533 nm. The Raman channel of a ChiralRAMAN instrument is the SUM of the two circular components, i.e. equivalent to a conventional unpolarized spectrum; the ROA is a separate observable and is not relied on here",
+      "evidence_tier": "tier-2 (unpolarized Raman of the isolated biomolecule)",
+      "role": "corroborates the 811 cm-1 row at 813, assigned to O-P-O symmetric stretching as an A-form helix marker"
+    },
+    "Chen 2010": {
+      "doi": "10.1021/bi902117w",
+      "pmid": "20225830",
+      "title": "Probing adenine rings and backbone linkages using base specific isotope-edited Raman spectroscopy: application to group II intron ribozyme domain V",
+      "journal": "Biochemistry 49(16):3427-3435",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized, non-resonant Raman DIFFERENCE spectroscopy of a 36-nt group II intron domain 5 RNA in solution. Isotope editing changes the analyte's reduced mass, not the selection rules, so this stays tier-2; the one caveat is that a difference-band maximum need not coincide exactly with the parent-band maximum",
+      "evidence_tier": "tier-2 (unpolarized Raman of the isolated biomolecule)",
+      "role": "corroborates the 811 cm-1 row at 811-812 and supplies the structural assignment (C-O-P-O-C stretch, classical A-form RNA, C3'-endo ribose pucker). The 811 value is confirmed in the PubMed abstract, not only in the full text"
+    },
+    "Ruokola 2014": {
+      "doi": "10.1128/JVI.03398-13",
+      "pmid": "24850734",
+      "title": "Raman spectroscopic signatures of echovirus 1 uncoating",
+      "journal": "J Virol 88(15):8504-8513",
+      "source_kind": "primary measurement",
+      "modality": "unpolarized, non-resonant backscattering Raman, 532 nm, intact echovirus-1 particles (natively assembled genomic RNA) dried on CaF2 and in buffer",
+      "evidence_tier": "tier-2 (unpolarized Raman of the natively assembled biomolecule)",
+      "role": "corroborates the 811 cm-1 row at 811, described as the symmetric phosphate stretch marking the A-form RNA helix"
+    },
+    "Benevides 1997": {
+      "doi": "10.1016/S0006-3495(97)78917-3",
+      "pmid": "9168049",
+      "title": "Polarized Raman spectroscopy of double-stranded RNA from bacteriophage phi6: local Raman tensors of base and backbone vibrations",
+      "journal": "Biophys J 72(6):2748-2762",
+      "source_kind": "primary measurement",
+      "modality": "POLARIZED Raman microspectroscopy, 514.5 nm, ORIENTED dsRNA fibers at fixed relative humidity. The fiber enforces a conformation a cell does not have, and the paper reports no unpolarized or solution dsRNA spectrum",
+      "evidence_tier": "tier-3 (polarized Raman of an oriented sample - corroboration only, never a warrant)",
+      "role": "tier-3 corroborator of the 811 cm-1 row. Its abstract confirms an intense 813 cm-1 phosphodiester (OPO) symmetric stretch as 'the key marker of the A conformation of double-stranded RNA' - which establishes that the mode exists and what it is, but its quoted centre may be a tensor component rather than an unpolarized peak maximum, so it does not set lo/hi and does not count toward n_sources"
+    },
+    "Brown 1975": {
+      "doi": "10.1002/bip.1975.360140614",
+      "pmid": "1164547",
+      "title": "Conformational geometry and vibrational frequencies of nucleic acid chains",
+      "journal": "Biopolymers 14(6):1259-1271",
+      "source_kind": "primary computation",
+      "modality": "normal-coordinate CALCULATION on idealized geometry - predicts frequencies, does not observe them",
+      "evidence_tier": "tier-3 (computation - corroboration only, never a warrant)",
+      "role": "tier-3 corroborator of the 811 cm-1 row, commonly cited for a computed A-form O-P-O value near 807 cm-1 rising from ~787 in B-form. That 807 value could NOT be independently confirmed (PubMed carries no abstract and the full text was not read), so it is recorded here for audit but is deliberately NOT used to widen the row's lo_cm1"
     }
   },
   "assignments": [
@@ -345,6 +449,16 @@
       "source": "Movasaghi 2007",
       "source_confidence": "core",
       "n_sources": 2
+    },
+    {
+      "center_cm1": 811,
+      "lo_cm1": 811,
+      "hi_cm1": 813,
+      "biomolecule": "nucleic acid (RNA backbone)",
+      "mode": "O-P-O phosphodiester symmetric stretch (A-form helix / C3'-endo ribose); reads as RNA in a cell only because cellular DNA is B-form",
+      "source": "Chan 2009",
+      "source_confidence": "extended",
+      "n_sources": 6
     },
     {
       "center_cm1": 1094,

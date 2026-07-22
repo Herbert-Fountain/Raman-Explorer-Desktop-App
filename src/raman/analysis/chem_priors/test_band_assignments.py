@@ -247,6 +247,119 @@ def test_shipped_asset_fingerprint_matches():
     assert asset.fingerprint  # a fingerprint is actually stored
 
 
+# ---- the curated RNA A-form backbone row (2026-07-21 curation pass) ----------------------------
+
+def test_shipped_asset_carries_the_rna_a_form_backbone_row():
+    """The ~811 cm-1 O-P-O phosphodiester symmetric stretch, the A-form (RNA) backbone marker.
+
+    Values are pinned literally because they are the CURATION DECISION, not an implementation
+    detail: centre 811 is the modal centre across six independent measurement-grade lineages and
+    is what both tier-1 sources that read the band directly off unmixed single-cell spectra report
+    (Chan 2009, Ilin 2015); lo..hi = 811..813 is the min..max of those six reported centres. The
+    tier-3 corroborators (polarized oriented fibers; normal-coordinate calculation) deliberately do
+    NOT widen the range -- see docs/planning/band-assignment-curation-requests.md.
+    """
+    rows = {int(r.center_cm1): r for r in ba.load_band_assignments()}
+    assert 811 in rows, "the RNA A-form O-P-O backbone marker is missing from the curated table"
+    r = rows[811]
+    assert (r.lo_cm1, r.hi_cm1) == (811.0, 813.0)
+    assert r.classes == [ba.CLASS_NUCLEIC], f"must be nucleic-acid-only, got {r.classes}"
+    assert r.source_confidence == "extended"      # conformation marker, not a chemical-identity one
+    assert r.n_sources == 6
+    assert "A-form" in r.biomolecule or "A-form" in r.mode
+
+
+def test_rna_backbone_row_sits_in_the_previously_uncovered_785_to_830_gap():
+    """Criterion G (gap value): before this row, a real effect at 811 rendered as 'No curated
+    assignment covers this spectral region'. Probes the ACTUAL coverage, not the row's own numbers:
+    no OTHER curated row's [lo, hi] may reach 811."""
+    rows = ba.load_band_assignments()
+    covering = [r for r in rows if r.lo_cm1 <= 811.0 <= r.hi_cm1]
+    assert [int(r.center_cm1) for r in covering] == [811], \
+        f"811 should be covered by exactly the new row, got {[r.center_cm1 for r in covering]}"
+
+
+def test_narrow_range_rows_are_undersampled_by_the_point_sampled_kernel():
+    """CHARACTERIZATION of a known, PRE-EXISTING limitation, pinned so it cannot drift silently.
+
+    ``membership_kernel`` samples the Gaussian pointwise on the measurement grid. The app's cropped
+    grid is ~4.09 cm-1 per bin, so a row whose sigma is comparable to (or below) the bin width has
+    its peak under-sampled -- the row then contributes less to ``band_scores`` than its kappa
+    suggests, and HOW much less depends on where the grid phase happens to fall relative to the
+    centre. That phase dependence is the defect; the shipped grid is merely one draw from it.
+
+    This is NOT introduced by the 811 row. The shipped 1004 phenylalanine row (sigma 1.5) currently
+    samples at 0.96 of nominal only because a grid point lands near 1004 by luck: shift the grid by
+    half a bin and the same row drops to 0.39. The 811 row (sigma 0.5 -- the honest min..max spread
+    of six independently reported centres) is the extreme case, sampling at 0.12 here and 0.0002 at
+    the worst phase. The fix belongs in how the kernel is sampled/normalised (integrate over the
+    bin, or normalise each row's mass), NOT in inflating a literature range to suit the grid.
+    """
+    wn = np.linspace(370.0, 3100.0, 668)                 # the app's cropped analysis grid
+    dw = float(wn[1] - wn[0])
+    rows = {int(r.center_cm1): r for r in ba.load_band_assignments()}
+
+    def _frac(c, shift=0.0):
+        return float(ba.membership_kernel(wn + shift, rows[c]).max() / rows[c].kappa)
+
+    # as shipped: 1004 is luckily phased, 811 is not
+    assert _frac(1004) == pytest.approx(0.964, abs=0.02)
+    assert _frac(811) == pytest.approx(0.115, abs=0.02)
+    # worst grid phase (centre falls exactly between two samples) -- the honest worst case
+    worst = {c: min(_frac(c, s) for s in np.linspace(0.0, dw, 41)) for c in (1004, 811)}
+    assert worst[1004] == pytest.approx(0.394, abs=0.02)   # pre-existing 2.4x phase swing
+    assert worst[811] < 1e-3                               # sigma below the bin width collapses
+    assert worst[811] < worst[1004]
+
+
+# ---- source registry: modality is recorded so criterion A can be re-applied ---------------------
+
+def test_every_registered_source_records_its_kind_modality_and_tier():
+    """Admitting PRIMARY papers alongside the four review compilations means two source kinds now
+    coexist, and per criterion A different MODALITIES carry different evidential weight. Every
+    registry entry must therefore say what it is, how it was measured, and which tier that puts it
+    in -- otherwise a future reader cannot re-apply criterion A without re-reading the papers."""
+    asset = ba.load_band_assignment_asset()
+    assert len(asset.sources) >= 13
+    for name, meta in asset.sources.items():
+        for key in ("role", "source_kind", "modality", "evidence_tier"):
+            assert isinstance(meta.get(key), str) and meta[key].strip(), \
+                f"source {name!r} is missing a non-empty {key!r}"
+        assert meta["source_kind"] in ("review compilation", "primary measurement",
+                                       "primary computation"), \
+            f"source {name!r} has an unrecognised source_kind {meta['source_kind']!r}"
+
+
+def test_tier3_sources_are_registered_but_excluded_from_n_sources():
+    """Criterion A: polarized-fiber, resonance/UVRR, SERS and computational sources may corroborate
+    but must never be the warrant. They are kept in the registry (so the exclusion is auditable and
+    re-checkable) and are explicitly marked tier-3."""
+    asset = ba.load_band_assignment_asset()
+    tier3 = {n for n, m in asset.sources.items() if m.get("evidence_tier", "").startswith("tier-3")}
+    assert {"Benevides 1997", "Brown 1975"} <= tier3
+    # ... and no row may name a tier-3 source as its PRIMARY citation
+    for r in asset.assignments:
+        assert r.source not in tier3, f"row {r.center_cm1} is warranted by tier-3 source {r.source}"
+
+
+def test_provenance_caveats_document_how_n_sources_treats_primary_papers():
+    """The registry now mixes review compilations and primary papers, so the counting rule is a
+    provenance decision that has to travel WITH the asset, not live only in a planning doc.
+
+    Asserted against the n_sources caveat SPECIFICALLY, and on the load-bearing phrases rather than
+    on a single word: a bare `"primary" in text` check passes even after the two-source-kind rule is
+    deleted, because "primary" also occurs in "never a row's primary 'source'" elsewhere in the same
+    caveat. (Verified by mutation - the loose version of this test survived that edit.)"""
+    caveats = ba.load_band_assignment_asset().provenance_caveats
+    n_caveat = [c for c in caveats if "n_sources counts" in c]
+    assert len(n_caveat) == 1, "expected exactly one caveat defining what n_sources counts"
+    text = n_caveat[0].lower()
+    for phrase in ("review compilations", "primary papers", "outranks", "tier-1/tier-2", "tier-3"):
+        assert phrase in text, f"the n_sources caveat no longer states {phrase!r}"
+    # and the modality tiers are defined in their own caveat
+    assert any("tier-1 = unpolarized" in c and "tier-3 =" in c for c in caveats)
+
+
 def test_tampered_fingerprint_is_rejected(tmp_path):
     import json
     from pathlib import Path
