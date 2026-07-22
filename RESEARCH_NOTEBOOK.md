@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-279 entries across 2 months, newest first — the same order as the notebook itself.
+280 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 272 entries
+### 2026-07 — 273 entries
 
+- 2026-07-22 — [EMSC, tested against the literature: glass at 532 nm is fine, the additive model holds, and the correction still must not ship](#2026-07-22--emsc-tested-against-the-literature-glass-at-532-nm-is-fine-the-additive-model-holds-and-the-correction-still-must-not-ship)
 - 2026-07-22 — [One import button per focal band, and the coverage tally that nearly went with the others](#2026-07-22--one-import-button-per-focal-band-and-the-coverage-tally-that-nearly-went-with-the-others)
 - 2026-07-22 — [A substrate correction that does not remove the substrate, and an acceptance test I specified wrongly](#2026-07-22--a-substrate-correction-that-does-not-remove-the-substrate-and-an-acceptance-test-i-specified-wrongly)
 - 2026-07-22 — [The blank acquisition path, traced end to end and repaired before its first real use](#2026-07-22--the-blank-acquisition-path-traced-end-to-end-and-repaired-before-its-first-real-use)
@@ -307,6 +308,87 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — EMSC, tested against the literature: glass at 532 nm is fine, the additive model holds, and the correction still must not ship
+
+**Motivation.** The operator asked the right question: spectral subtraction is standard practice in
+published work, so why is it not working here, and does the literature offer something better? Two
+in-house attempts had failed — region exclusion (structurally incapable) and a rank-1 substrate
+projection (defeated by construction). This entry records a literature review, an implementation of the
+published methods, and an adversarial pass. **Two claims I had made to the operator were wrong and are
+corrected below.**
+
+**Correction 1 — glass at 532 nm is not the mistake I called it.** I had said CaF₂ is the field standard
+and glass a poor Raman substrate. The one controlled head-to-head study — Kerr, Byrne & Hennelly,
+*Anal. Methods* **7**, 5041–5052 (2015), DOI 10.1039/c5ay00327j — measured cells on nine substrates at
+five excitation wavelengths with everything else fixed. Benchmarked against Raman-grade CaF₂ at 532 nm,
+**glass at 532 scored x_corr 0.9822 — marginally the best non-CaF₂ result at that wavelength, and above
+IR-polished CaF₂ at 0.9817.** Glass is catastrophic at 785/830 nm because of a photoluminescence band
+peaking near 1400 cm⁻¹; at 532 nm that band is absent and only the Si–O Raman modes remain. **The
+operator's substrate choice is defensible and switching would not obviously help.** The caveat that must
+travel with it: Kerr's metric is cross-correlation against a benchmark *after* background subtraction,
+which certifies that a cell-looking spectrum can be recovered — not that the residual is uncorrelated
+with cell content. That is the same class of acceptance test our own rank-1 correction defeated.
+
+**Correction 2 — the measured non-monotonic transmission does not sink an additive model.** I had
+framed `spectrum = cell + a·glass` as physically wrong because substrate transmission is 0.75–1.0 and
+non-monotonic in cell thickness. That is an **optics effect on the glass term's amplitude**, not on its
+shape — and it is published: Everall, *Appl. Spectrosc.* **54**, 773 (2000) gives explicit equations for
+substrate Raman intensity versus nominal focal position when focusing through a coating with a **dry**
+objective, where refraction at the air/sample interface makes both focal position and depth of focus
+grow with depth. EMSC never assumes a fixed amplitude — it fits a per-spectrum scalar. It assumes a
+fixed **shape**, and our own record supplies that test and passes it: 569/1097 is constant across all
+seven source spectra at **CV 3.5%**. Shape-invariant with variable amplitude is precisely the EMSC data
+model. The field's own precedent when optics broke additivity in FTIR was not to abandon EMSC but to put
+the optics inside it (RMieS-EMSC; Bassan 2012, Konevskikh 2016) — and Bassan showed three different
+non-ideal references converged on the same correction, so the method is not hostage to reference choice.
+
+**So the assumptions hold, the method is right for the problem, and it still fails.** Twenty-two arms
+were implemented and measured on session 23 (2,035 cells) and the 5/26 area scan. The harness was
+calibrated first against every documented failure and reproduced all of them (shipped glass
+recoverability 0.950 against the published 0.937; rank-1 projection 0.769 against 0.755; naive
+subtraction over-subtracting by −101%). Four independent blockers:
+
+*The headline metric was a rank-1 readout of an axis that survives at rank 5.* The best arm reported
+|ρ(PC1, glass)| = **0.034** — but the best of PC1–PC5 is **0.589**, and an out-of-fold gradient-boosted
+model on PC1–PC5 reads glass at **0.801**. The glass axis did not go away; it moved to PC2 while a noise
+axis took PC1. For one arm the metric improved while the quantity it stands for got worse
+(ρ(PC1, raw h1097) = −0.794 against the uncorrected −0.745).
+
+*The decisive test failed outright.* Deleting both substrate windows and renormalising — 552 of 668
+channels kept, spatially blocked folds — **no EMSC-family arm reduces the out-of-window glass leak below
+the uncorrected arm** (uncorrected 0.930; EMSC arms 0.839–0.913). The only arm that does is the rank-1
+projection already rejected. After partialling out position, cell content and shape, every arm including
+uncorrected sits at 0.49–0.53 against a position floor of 0.489 and a permuted null of 0.015.
+
+*It ate biology measured entirely outside the glass windows.* The ratio h(1450)/h(CH) touches no channel
+either substrate band reaches, so a correct subtraction must leave it alone. Its correlation with the
+raw ratio falls from **0.941** (uncorrected) to **0.568**. The mechanism is quantified: the in-session
+endmember itself carries h(1450) = 1.72 counts and is fitted at median coefficient 0.812, so it removes
+**26.4% of the median cell's 1450 band** and 15% of amide I. A measured blank removes 8.6%.
+
+*The clustering the operator actually wants is degenerate.* k-means-3 cluster sizes go from
+[844, 484, 707] uncorrected to **[156, 1684, 195]** — a base rate of 0.828, against which the reported
+"chemistry accuracy" of 0.853 is a 2.5-point lift. One arm produced [2033, 1, 1] with silhouette 0.994.
+And the best-scoring arm's PC1 correlates with per-spectrum **noise σ at −0.949** and CH height at
+**+0.901** — beam fill wearing a new name. The chemistry probe is not independent of what it certifies:
+ρ(h1450/hCH, glass fraction) = **−0.820**.
+
+**One genuine positive, and it points somewhere.** Phenylalanine at 1004 goes from SNR **−6.96 to
++4.26** — it genuinely becomes detectable. So this is not indiscriminate destruction; it is *selective*
+destruction that the glass metrics cannot see. A targeted analysis of specific bands may be reachable
+where a whole-spectrum representation is not.
+
+**Methodological decision.** Do not ship. Three independent method families have now failed — region
+exclusion, rank-1 projection, and the EMSC family — and each failed a test that its own headline metric
+had passed. The pattern is consistent enough to state as a rule: **every acceptance metric here must be
+at least as expressive as the correction it judges, and must be evaluated outside the windows the
+correction touches.** The practical route for the operator's stated goal is not a better whole-spectrum
+correction but (i) the CH stretch region, which is 99.7% cell by measurement and needs no correction at
+all, and (ii) more signal per cell, which attacks beam fill — the confound that survives every
+correction attempted so far.
+
+---
 
 ## 2026-07-22 — One import button per focal band, and the coverage tally that nearly went with the others
 
