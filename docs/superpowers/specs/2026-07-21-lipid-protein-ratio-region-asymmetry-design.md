@@ -1,6 +1,49 @@
 # Design — the lipid/protein band ratio divides across incomparable spectral regions
 
-**Status:** design, ready to implement. **Date:** 2026-07-21.
+> ## 🔴 DO NOT IMPLEMENT §3(a)+(b) AS WRITTEN — superseded 2026-07-21 by two expert reviews
+>
+> The **defect this spec identifies is real** and both reviewers reproduced it exactly. The **algebra in
+> §1 is correct and valuable** — keep it verbatim, especially the proof that L2 cancels in the quotient
+> and that per-region renormalisation is a provable no-op. The **structural fix (§5.2)** and the
+> **invalidation machinery (§8)** are the strongest parts of the document and should ship.
+>
+> But the **recommended replacement must not ship**, for three measured reasons:
+>
+> 1. **The proposed fingerprint-only ratio measures protein ÷ protein.** Its three highest-mass lipid
+>    rows are 1745 (detected in **0/20** reference cells), 1300 (**2/20**), and 1660 — which sits inside
+>    the amide I envelope supplying **45%** of the protein denominator. A *pure amide I band alone*
+>    produces an apparent lipid/protein ratio of **0.598**, against the new ratio's measured median of
+>    **1.583**. Its dispersion collapsing 0.789 → 0.180 is an estimator going quiet, not nuisance leaving.
+> 2. **Constraint 1 is false as stated.** "The CH region cannot be made symmetric" is a property of
+>    `specific_bands()`'s single-class routing rule — a policy in the file *this spec owns* — not of the
+>    asset or the literature. The field-standard **CH₂/CH₃ index** (numerator {2850, 2882}, denominator
+>    {2935}) is buildable **today from the shipped asset with no JSON edit**: 100%/100% CH-region, kernel
+>    cosine **0.0000** (vs 0.2511 current, 0.3341 proposed), and it is driven by the only two bands in
+>    these spectra with real SNR (10.7 and 40.9 vs the fingerprint rows' −1.4 and −1.2). The spec
+>    conflated "no protein-*only* row can honestly be added at 2960" (true, correctly declined) with "no
+>    symmetric CH construct exists" (false).
+> 3. **`band_scores` is a weighted MEAN, not a contrast**, so an additive baseline offset never cancels:
+>    `score(s+c) = score(s)+c`, making the ratio `(L+c)/(P+c)`, shrunk toward 1. An offset of +0.002
+>    (~4% of a strong peak, an ordinary arPLS residual) moves log-ratio by −0.040 for **both** the old
+>    and the new definition. The proposed fix removes one nuisance and leaves an equally sized one.
+>
+> **Additional corrections:** report **`log2(lipid/protein)`** — `IQR/|median|` is not inversion-invariant
+> (0.978 vs 0.718 for the same quantity written both ways), so every dispersion number in §2.2 and §12.1
+> must be recomputed on the log scale. Do **not** fold `ratio_policy` into `BuildRecipe.signature()`
+> (§8.3) — the ratio is computed downstream of the art, so this forces a ~36 s rebuild for a change that
+> touches no input and still misses both the asset fingerprint and `FINGERPRINT_HI_CM1`; use a derived
+> digest at the export level. `RATIO_EPS_FRAC` is **session-relative**, so the same cell is finite in one
+> session and NaN in a subset of it — replace with a fixed absolute positivity rule.
+>
+> **Also note:** every number in this spec was computed with the **point-sampled membership kernel**,
+> which under-represents narrow rows — and protein's rows are the narrow ones. **Re-base before
+> implementing.** And see `docs/evidence/substrate-2026-07-21/`: the fingerprint region is the
+> representation *most* exposed to the substrate contamination, since the protein axis has ~zero mass in
+> 1050–1130 while the lipid axis has three rows there.
+>
+> Full reviews: `2026-07-21-lipid-protein-ratio-REVIEWS.md`.
+
+**Status:** design — **defect confirmed, recommendation superseded** (see banner). **Date:** 2026-07-21.
 **Owns:** `src/raman/analysis/chem_priors/band_scores.py` and its re-exports/tests.
 **Does NOT own and must not touch:** `band_assignments.json` (constraint 1 below),
 `RESEARCH_NOTEBOOK.md` (a draft entry is provided in §11 to be lifted by its owner).
