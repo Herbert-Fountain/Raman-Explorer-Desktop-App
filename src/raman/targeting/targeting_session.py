@@ -1193,9 +1193,16 @@ class SessionMixin(_Base):
 
     def _restore_scan(self, bundle, manifest, names, path):
         # 7. Raman scan (re-applies the coverage overlay).
+        #
+        # COVERAGE ONLY on reopen. The live "Load Raman Scan File" button also merges the scan's
+        # spectra (cells + blanks) into band_results, but that must not happen here: this step
+        # runs BEFORE _restore_display, which is where band_results is cleared of the
+        # previously-open session's data and rehydrated from THIS session's bundled npz. Merging
+        # at this point would seed off another well's spectra, and would then be overwritten
+        # moments later anyway. The blanks are not lost by skipping it — they are in the npz.
         if bundle.get("scan_path"):
             try:
-                self._apply_scan_from_path(bundle["scan_path"])
+                self._apply_scan_from_path(bundle["scan_path"], feed_analysis=False)
             except Exception as _sce:
                 _logger.warning(f"[session] scan apply skipped: {_sce}")
 

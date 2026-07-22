@@ -580,6 +580,19 @@ def test_the_per_band_export_reports_the_blanks_it_did_write(tmp_path):
     assert not any("NO background points" in t for t in logged), logged
 
 
+def test_the_per_band_export_states_the_split_between_this_band_and_the_others(tmp_path):
+    """One band is not the acquisition. "+ 4 blanks" reads like the whole background when it
+    is a quarter of it, so the summary states BOTH numbers unconditionally — the operator at
+    the scope has to know that the other 12 only arrive if the other bands are run."""
+    ns = _band_export_self(tmp_path, blank_px=[(5.0, 5.0)] * 16,
+                           band_blanks={0: [(7, 100.0, 200.0, True),
+                                            (8, 110.0, 210.0, True),
+                                            (9, 120.0, 220.0, True),
+                                            (10, 130.0, 230.0, True)]})
+    msg = _run_band_export(ns)
+    assert "4 blanks (of 16 placed)" in msg, msg
+
+
 def test_the_per_band_export_warns_about_blanks_that_no_band_will_ever_measure(tmp_path):
     """Blanks binned into a band with no cells are never exported by any band. Their loss was
     uncounted and unlogged (focal_bands.bin_blanks_to_bands drops them silently)."""

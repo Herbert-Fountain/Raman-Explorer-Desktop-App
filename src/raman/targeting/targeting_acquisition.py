@@ -1693,9 +1693,12 @@ class AcquisitionMixin(_Base):
         self._state["point_list_path"] = path
         self._state.setdefault("bands_exported", set()).add(int(band_idx))
         # The blank count is ALWAYS stated, including "+ 0 blanks": a summary that omits it
-        # when there are none reads exactly like a summary from a band that had some.
+        # when there are none reads exactly like a summary from a band that had some. The
+        # SPLIT is stated with it, because one band is not the acquisition: "+ 1 blanks" out
+        # of 15 placed is a background reference only if the other bands are run too.
         return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
-                f"pts / {len(cids)} cells + {_nbk} blanks"
+                f"pts / {len(cids)} cells + {_nbk} blanks "
+                f"(of {len(self._state.get('blank_px') or [])} placed)"
                 + f" → {_os_b.path.basename(path)}")
 
     def _update_band_sel_edge(self):
@@ -2056,10 +2059,15 @@ class AcquisitionMixin(_Base):
         except Exception as _e:
             return (f"Loaded {res.spectra.shape[0]} cells but npz save "
                     f"failed: {_e}")
+        # The blank count is stated ALWAYS, zero included — the same rule the singular band
+        # loader follows. Appending it only when non-zero made a merge that recovered NO
+        # background read exactly like one that did, which is the shape of the failure that
+        # let 24 sessions reach the analysis with point_kinds == {'cell': N}. Duplicates stay
+        # conditional: a zero there is the uninteresting normal case, not a lost measurement.
         return (f"Merged {len(paths)} band file(s) → {res.spectra.shape[0]} "
                 f"cells × {res.spectra.shape[1]} wn"
                 + (f"; {res.n_duplicates} dup pts" if res.n_duplicates else "")
-                + (f"; {res.n_blanks} blanks" if res.n_blanks else "")
+                + f"; {res.n_blanks} blanks"
                 + " → merged_per_cell_spectra.npz")
 
     def _load_band_result(self, path):
@@ -2157,12 +2165,25 @@ class AcquisitionMixin(_Base):
         return (f"loaded {len(ids)} cells + {_n_blank} blanks{_note}"
                 f" — {_tot_bk} blank spectra in the analysis so far")
 
-    def _apply_scan_from_path(self, path):
-        """Classify + render coverage for the scan file at `path`. Shared by
-        the 'Load Raman scan file' button and session-load. Returns True on
-        success. The file is the full WITec spectra export (all per-cell
-        Raman data); we read only its header here to learn which cells were
-        measured, but the whole file is what gets saved into a session."""
+    def _apply_scan_from_path(self, path, *, feed_analysis=True):
+        """Classify + render coverage for the scan file at `path`, and feed its spectra —
+        cells AND BACKGROUND points — into the Raman analysis. Shared by the 'Load Raman
+        Scan File' button and session-load. Returns True on success.
+
+        `feed_analysis=False` does the coverage half only. Session REOPEN passes it: at that
+        point `band_results` still holds the PREVIOUSLY-OPEN session's data (it is cleared and
+        rehydrated from the bundled npz later, in `_restore_display`), so merging against it as
+        a seed would be merging two different wells.
+
+        This used to read the header, hand it to `scan_measured_cell_ids` — whose entire return
+        type is A SET OF CELL IDS — and stop. Blanks in the file parsed correctly as
+        `kind='blank'` and were then simply never added: no log, no count, no error, and
+        `band_results` was never written at all, so Explore's counter hit `if _br is None` and
+        rendered an EMPTY label. That is what happened to the June 2026 acquisition: its 10
+        measured `blank_*` columns reached this function and died here. The button is also the
+        one whose name reads like the general-purpose choice, so it is the one an operator
+        reaches for after a whole-population run.
+        """
         import numpy as _np
         import os as _os
         from raman.session import pointlist_results as _plr
@@ -2175,22 +2196,37 @@ class AcquisitionMixin(_Base):
                  "compare against.", color="red")
             return False
 
-        # Measured cell IDs come from the spectra file's HEADER row only
-        # (columns like 'c2671_p0--Spectrum--…'); the spectra themselves are not
-        # loaded, so even a huge file is read instantly. Parse with the canonical
-        # `parse_point_name` (via scan_measured_cell_ids), NOT a `cell_{id}`-only
-        # regex — this app exports `c{id}_p{k}` names, so the old inline pattern
-        # found zero cells on a real WITec scan and the coverage view silently failed.
+        # The HEADER row alone says what was measured (columns like 'c2671_p0--Spectrum--…'),
+        # so the coverage decision is instant even on a multi-MB export. Parse with the
+        # canonical `parse_point_name` (via scan_point_census), NOT a `cell_{id}`-only regex —
+        # this app exports `c{id}_p{k}` names, so the old inline pattern found zero cells on a
+        # real WITec scan and the coverage view silently failed.
         try:
             with open(path, encoding="latin-1") as f:   # match read_pointlist_result; any byte decodes
                 header = f.readline()
         except Exception as exc:
             self._log(f"ERROR reading scan file: {exc}", color="red")
             return False
-        measured = _plr.scan_measured_cell_ids(header)
-        if not measured:
-            self._log("ERROR: no cell columns found — is this a WITec "
+        _census = _plr.scan_point_census(header)
+        measured = _census.cell_ids
+        if _census.blankish_unparsed:
+            # A column that advertises itself as background and does not parse is the June
+            # failure in a new costume — name it rather than letting it vanish into the
+            # routine X-Axis skip.
+            self._log(f"{len(_census.blankish_unparsed)} column(s) in this scan look like "
+                      f"BACKGROUND points but their names do not parse "
+                      f"({_census.blankish_unparsed[:4]}) — they are not being imported. "
+                      f"Blanks must be named blank_<number>.", color="red")
+        if not measured and not _census.blank_ids:
+            self._log("ERROR: no cell or blank columns found — is this a WITec "
                  "spectra export?", color="red")
+            return False
+        if feed_analysis:
+            self._feed_analysis_from_scan(path, _census)
+        if not measured:
+            self._log("This scan holds background points but no cell columns, so there is no "
+                      "coverage to draw — the blanks above are still in the analysis.",
+                      color="orange")
             return False
 
         target = _plr.point_list_cell_ids(plp)
@@ -2219,6 +2255,66 @@ class AcquisitionMixin(_Base):
         self._log(f"Loaded scan: {_os.path.basename(path)} — "
              f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%).")
         return True
+
+    def _feed_analysis_from_scan(self, path, census):
+        """Merge a WHOLE-POPULATION scan export into the running Raman analysis, and say what
+        happened to its background points — including when the answer is "there were none".
+
+        Split out of `_apply_scan_from_path` so the retention rule is one readable block: the
+        header census says how many blanks the instrument returned, the merge says how many
+        reached `band_results`, and any gap between those two numbers is reported in red. A
+        blank that is in the file and not in the analysis is the failure this whole path exists
+        to prevent, so it is checked rather than assumed.
+
+        The merge is SEEDED with the current `band_results`, exactly as the per-band loader is,
+        so loading a scan adds to the analysis instead of replacing it — and so the cross-round
+        refusal (a cell measured in two rounds) still fires where it should. A failure is logged,
+        never raised: the coverage view is useful even when the merge is not.
+        """
+        import os as _os
+        from raman.session import pointlist_results as _plr
+        _n_hdr = len(census.blank_ids)
+        try:
+            _laser = float((self._cfg.get("maps") or [{}])[0].get("laser_nm", 532))
+        except Exception:
+            _laser = 532.0
+        try:
+            _res = _plr.merge_band_results([path], laser_nm=_laser,
+                                           seed=self._state.get("band_results"))
+        except Exception as _me:
+            self._log(f"ERROR: this scan's spectra could NOT be added to the analysis ({_me})"
+                      + (f" — including its {_n_hdr} background point(s), which are therefore "
+                         f"not available for background subtraction." if _n_hdr else "."),
+                      color="red")
+            return
+        self._set_band_results(_res)
+        _ps = _res.point_spectra or {}
+        _got = sum(1 for _k in _ps if _k[0] == "blank")
+        _tot = sum(len(_s) for _k, _s in _ps.items() if _k[0] == "blank")
+        if _got < _n_hdr:
+            self._log(f"ERROR: this scan's header lists {_n_hdr} background point(s) but only "
+                      f"{_got} reached the analysis. Do not treat this run as having a "
+                      f"background reference.", color="red")
+        # ALWAYS state the count, zero included. A scan with no background must not read like a
+        # scan with background: that indistinguishability is the whole reason a bench session
+        # was lost, and it costs one line to remove.
+        self._log(f"Scan spectra added to the analysis: {_res.spectra.shape[0]} cells, "
+                  f"{_n_hdr} blank (background) point(s) in this file"
+                  f" — {_tot} blank spectra in the analysis so far."
+                  + ("" if _tot else " Background subtraction will NOT be available."),
+                  color=(None if _tot else "orange"))
+        if _res.n_blank_remapped:
+            self._log(f"[scan] {_res.n_blank_remapped} blank id(s) already used by an earlier "
+                      f"round were re-keyed so this round's background is kept "
+                      f"({_res.blank_id_remap}).", color="orange")
+        try:
+            _npz = _os.path.join(_os.path.dirname(path) or ".", "merged_per_cell_spectra.npz")
+            _plr.write_merged_npz(_res, _npz)
+            self._state["band_results_npz"] = _npz   # session re-hydrates from this
+        except Exception as _we:
+            self._log(f"[scan] spectra are in the analysis but the .npz sidecar could not be "
+                      f"written ({_we}); they will not survive a reopen unless the session is "
+                      f"saved.", color="orange")
 
     def _export_remaining(self):
         from raman.app import dialogs

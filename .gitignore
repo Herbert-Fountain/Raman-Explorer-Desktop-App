@@ -14,6 +14,10 @@ Single Cell Area Scan */
 !/data/targeting/
 /data/targeting/*
 !/data/targeting/fixtures/
+# ...but NOT the merged-spectra sidecar the loaders write beside whatever file they were
+# pointed at. The GUI harness's `coverage` scenario loads the fixture scan, so a harness run
+# drops a multi-MB .npz into this otherwise-tracked directory; it is generated, not fixture.
+/data/targeting/fixtures/merged_per_cell_spectra.npz
 reports/
 output/
 # the GUI harness's documented --out dir (docs/GUI_HARNESS.md writes contact sheets here)

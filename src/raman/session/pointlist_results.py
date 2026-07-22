@@ -27,8 +27,16 @@ _SIMPLE_CELL_RE = re.compile(r"cell_(\d+)$", re.IGNORECASE)
 # reclassified as cell signal is worse than no background at all, and a background silently
 # dropped costs a whole bench session (the June 2026 acquisition, whose 10 blanks reached the
 # instrument, were measured, and were never seen by the analysis).
-_BLANKISH_RE = re.compile(r"(?:^|[^A-Za-z])(blanks?|bkg|backgrounds?|bg)(?:[^A-Za-z]|$)",
-                          re.IGNORECASE)
+# `blk`/`b` are here because they are what an operator types at 1 a.m. at the scope, and the
+# cost of the two errors is wildly asymmetric: a false positive only produces a more specific
+# refusal message for a column that was going to be refused anyway, while a false negative loses
+# a background point behind the generic "unparseable" message that the loaders treat as routine
+# junk (`X-Axis`). The trailing `[^A-Za-z]` boundary keeps the short forms from firing on real
+# words — `Baseline_007` does not match `b`, because a letter follows it — and this pattern is
+# only ever consulted AFTER every parse has already failed, so no valid point name reaches it.
+_BLANKISH_RE = re.compile(
+    r"(?:^|[^A-Za-z])(blanks?|blks?|bkg|backgrounds?|bg|b)(?:[^A-Za-z]|$)",
+    re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -294,35 +302,47 @@ def _point_name_from_label(label: str) -> str:
     return _SPEC_SUFFIX_RE.sub("", str(label)).strip()
 
 
-def scan_measured_cell_ids(header_line: str) -> set:
-    """The cell ids measured in a WITec spectra-export HEADER line.
+@dataclass(frozen=True)
+class ScanCensus:
+    """Everything a WITec spectra-export HEADER says about what was measured."""
+    cell_ids: set = field(default_factory=set)     # cells, by source_label
+    blank_ids: set = field(default_factory=set)    # BACKGROUND points, by blank id
+    unparsed: list = field(default_factory=list)   # column names that classified as nothing
+    blankish_unparsed: list = field(default_factory=list)   # ...of those, the probable blanks
+
+
+def scan_point_census(header_line: str) -> ScanCensus:
+    """Classify EVERY column of a WITec spectra-export header, cells AND blanks.
 
     The header is the comma-separated first row of a spectra export: an ``X-Axis`` column plus one
     column per acquired point, labelled ``{name}--Spectrum--NNN--Spec.Data 1``. This strips that suffix
     and runs the canonical :func:`parse_point_name`, so it recognises the CURRENT export naming
     ``c{cid}_p{k}`` (and gate-prefixed ``{group}c{cid}_p{k}``) as well as the legacy ``cell_{nnnn}``
-    form; blanks and unparseable columns (``X-Axis``) are skipped. Only the header is consumed, so it is
-    instant even on a multi-MB export.
+    form. Only the header is consumed, so it is instant even on a multi-MB export.
 
-    This exists because the coverage/scan path used to inline a ``cell[_]?0*(\\d+)`` regex that matched
-    ONLY the legacy ``cell_{id}`` form — so a real WITec scan whose columns are ``c739_p0--Spectrum--…``
-    (what this app actually exports) yielded zero measured cells and the coverage view silently failed.
+    This returns the blanks rather than dropping them because the whole-population scan loader used to
+    ask only :func:`scan_measured_cell_ids` — a function whose entire return type is a set of CELL ids
+    — and therefore could not have reported a background point even in principle. The June 2026
+    acquisition's 10 ``blank_*`` columns parsed correctly and were discarded at that boundary, in
+    silence. A census makes the blanks representable, which is the precondition for reporting them.
     """
-    out = set()
+    cells, blanks, bad, blankish = set(), set(), [], []
     for label in str(header_line).split(","):
+        _nm = _point_name_from_label(label)
         try:
-            p = parse_point_name(_point_name_from_label(label))
+            p = parse_point_name(_nm)
         except ValueError:
             # Already narrow: parse_point_name raises ONLY ValueError on a non-point column (the
             # ever-present X-Axis column, or a malformed label). Skipping it is correct — but a
             # genuinely malformed CELL column would silently vanish from the measured set, so surface
             # it at DEBUG (routine per-column skip; the common X-Axis non-match stays off at default
-            # level so it can't spam). Behaviour unchanged: still skipped.
-            _nm = _point_name_from_label(label)
+            # level so it can't spam).
+            bad.append(_nm)
             if looks_like_blank(_nm):
                 # Escalated above the routine X-Axis skip: this column ADVERTISES itself as a
                 # background point and could not be classified, so a blank the instrument
                 # actually measured is about to be invisible to the coverage view too.
+                blankish.append(_nm)
                 _logger.warning("a spectra-export column looks like a BACKGROUND point but its "
                                 "name does not parse (%r) — it is not being counted anywhere",
                                 _nm)
@@ -331,8 +351,22 @@ def scan_measured_cell_ids(header_line: str) -> set:
                               label, exc_info=True)
             continue
         if p.kind == "cell":
-            out.add(int(p.cell_id))
-    return out
+            cells.add(int(p.cell_id))
+        elif p.kind == "blank":
+            blanks.add(int(p.cell_id))
+    return ScanCensus(cell_ids=cells, blank_ids=blanks, unparsed=bad,
+                      blankish_unparsed=blankish)
+
+
+def scan_measured_cell_ids(header_line: str) -> set:
+    """The cell ids measured in a WITec spectra-export HEADER line — :func:`scan_point_census`
+    narrowed to its cells, which is all the coverage view needs.
+
+    This exists because the coverage/scan path used to inline a ``cell[_]?0*(\\d+)`` regex that matched
+    ONLY the legacy ``cell_{id}`` form — so a real WITec scan whose columns are ``c739_p0--Spectrum--…``
+    (what this app actually exports) yielded zero measured cells and the coverage view silently failed.
+    """
+    return scan_point_census(header_line).cell_ids
 
 
 def point_list_cell_ids(path) -> set:

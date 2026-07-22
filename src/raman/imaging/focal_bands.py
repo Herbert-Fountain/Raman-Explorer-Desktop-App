@@ -158,9 +158,32 @@ def bin_blanks_to_bands(band_idx, in_hull, band_cells):
     return band_blanks, n_extrap
 
 
+# How many background spectra ONE exported band's file must carry to be usable on its own.
+#
+# The correction being enabled here is for coverslip glass, whose intensity S0 is NOT a
+# constant across the well: measured over a 300x300 um field at fixed Z it has CV 8.0% and a
+# peak-to-peak spread of 22% of the mean, with a quadratic spatial trend explaining R^2 = 0.507
+# (docs/evidence/substrate-2026-07-21/MEASURED-BLANK.md section 5). The correction therefore has
+# to be a SURFACE, and the cheapest adequate one is a plane, S0(x, y) = a + b*x + c*y.
+#
+# BLANK_PLANE_MIN = 3 is algebra: a plane has three free parameters, so fewer than three points
+# cannot determine one. With one or two blanks the best available correction is a single offset,
+# which leaves the 8% field variation entirely uncorrected.
+#
+# BLANK_PLANE_TARGET = 10 is measurement, not taste: held-out prediction of S0 at a new location
+# saturates at ~5% error with 10-20 blanks and does not improve past that (same section). Ten is
+# the bottom of the measured range, so it is the point below which the export is knowingly worse
+# than the method supports. Three-to-nine still fits a plane with residual degrees of freedom, so
+# it warns rather than shouts. Attrition is real and argues for the upper end when placing: 5 of
+# the 10 blanks in the one real acquisition (June 2026) landed on cells or debris and are not
+# usable as background at all.
+BLANK_PLANE_MIN = 3
+BLANK_PLANE_TARGET = 10
+
+
 def blank_export_report(band_idx, n_in_band, n_placed, n_binned_total):
     """Operator-facing warnings for what a per-band export does to the BLANKS —
-    ``[(message, color), ...]``, empty when every placed blank is accounted for.
+    ``[(message, color), ...]``, empty only when this band's file can stand on its own.
 
     The per-band export is the only path that ever writes blanks during a banded
     acquisition, and it used to mention them only when there WERE some (``+ N blanks``
@@ -171,14 +194,25 @@ def blank_export_report(band_idx, n_in_band, n_placed, n_binned_total):
     band holds a handful and several hold none — and if only one band is acquired, that is
     the difference between having a background reference and not having one.
 
-    Two distinct losses are reported: this band has none (nothing to subtract for the cells
-    in it), and some placed blanks land in no exported band at all (they will never be
-    measured however many bands are run). Pure so the wording and the arithmetic are tested
-    away from Qt.
+    Zero is not the only failure. Placing 15 blanks and acquiring one or two bands yields
+    ONE OR TWO background spectra, which is not zero and is not enough: see
+    ``BLANK_PLANE_MIN`` / ``BLANK_PLANE_TARGET`` above for why the threshold is where it is.
+    So the count is judged against what a substrate plane needs, and the SPLIT is stated
+    either way — "this band's file carries 1 of your 15 placed blanks; the other 14 are in
+    other bands" tells the operator, at the scope, that the rest of the background is only
+    an argument for acquiring more bands.
+
+    Three distinct losses are reported: this band has none (nothing to subtract for the cells
+    in it); this band has too few to fit the substrate surface; and some placed blanks land in
+    no exported band at all (they will never be measured however many bands are run). Pure so
+    the wording and the arithmetic are tested away from Qt.
     """
     out = []
     n_in_band = int(n_in_band); n_placed = int(n_placed)
     n_binned_total = int(n_binned_total)
+    _elsewhere = max(n_placed - n_in_band, 0)
+    _split = (f"this band's file carries {n_in_band} of your {n_placed} placed blanks"
+              + (f"; the other {_elsewhere} are in other bands" if _elsewhere else ""))
     if n_placed <= 0:
         out.append((f"band {band_idx}: NO blanks are placed, so this file contains no "
                     f"background points — background subtraction will not be available for "
@@ -188,6 +222,17 @@ def blank_export_report(band_idx, n_in_band, n_placed, n_binned_total):
                     f"focal range, so this file contains NO background points. If this is "
                     f"the only band you acquire, the run has no background reference.",
                     "red"))
+    elif n_in_band < BLANK_PLANE_MIN:
+        out.append((f"band {band_idx}: {_split}. The substrate is not uniform (glass S0 varies "
+                    f"8% across the field), so the correction is fitted as a PLANE — which "
+                    f"needs at least {BLANK_PLANE_MIN} background spectra and cannot be fitted "
+                    f"from {n_in_band}. Acquire the other bands too, or place more blanks "
+                    f"inside this band's focal range and re-export.", "red"))
+    elif n_in_band < BLANK_PLANE_TARGET:
+        out.append((f"band {band_idx}: {_split}. That fits a substrate plane, but "
+                    f"{BLANK_PLANE_TARGET}-20 is what gets S0 to ~5% — and expect attrition "
+                    f"(5 of the 10 blanks in the one real acquisition landed on cells or "
+                    f"debris). Acquire the other bands too, or place more blanks.", "orange"))
     _lost = n_placed - n_binned_total
     if n_placed > 0 and _lost > 0:
         out.append((f"{_lost} of {n_placed} placed blanks fall outside every cell-bearing "

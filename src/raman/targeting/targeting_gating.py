@@ -566,6 +566,17 @@ class GatingMixin(_Base):
         number is stated so the choice is informed."""
         _min_um, _min_px = self._blank_min_clearance()
         if not _min_px:
+            # The clearance is CONFIGURED but cannot be applied — say so instead of returning
+            # in silence. Silence here is indistinguishable from "checked, and it is fine",
+            # which is the worst of the three possible readings. Said once, on the FIRST blank
+            # of the set: the missing calibration is a property of the well, not of each spot,
+            # so repeating it 15 times would train the operator to skip the log.
+            if _min_um > 0 and len(self._state.get("blank_px") or []) <= 1:
+                self._log(f"The ≥ {_min_um:.0f} µm blank clearance is NOT enforced on this "
+                          f"well: distances need a µm-per-pixel scale, which comes from "
+                          f"landmark registration, and none is set yet. Blanks placed now are "
+                          f"only checked for not landing inside a cell outline. Register "
+                          f"landmarks to have the distance measured.", color="orange")
             return
         try:
             labels = self._ensure_blank_labels()
@@ -624,6 +635,18 @@ class GatingMixin(_Base):
         self._refresh_blank_overlay(); self._update_blank_count_label()
         self._log(f"Auto-picked {len(bpx)} blank spot(s)"
                   + (f", each ≥ {_min_um:.0f} µm from any cell." if _min_px else "."))
+        if _min_um > 0 and not _min_px:
+            # The configured hard filter was SKIPPED. Without this the only signal was the
+            # ABSENCE of the "each ≥ 30 µm" phrase above — an operator cannot notice a missing
+            # clause, so the constraint lapsed invisibly on any well whose landmarks are not
+            # yet registered (um_per_px is set only by that fit). 5 of the 10 blanks in the one
+            # real acquisition landed on cells or debris, which is exactly what this filter is
+            # for, so its silent absence has to become a visible one.
+            self._log(f"…but the ≥ {_min_um:.0f} µm minimum clearance from cells was NOT "
+                      f"enforced: it needs a µm-per-pixel scale, which comes from landmark "
+                      f"registration, and this well has none yet. These spots avoid cell "
+                      f"outlines only. Register landmarks and re-run auto-pick, or check each "
+                      f"spot by eye before exporting.", color="orange")
         if _min_px and len(bpx) < n:
             # Never silently substitute a closer spot: an under-cleared blank measures cell,
             # not substrate, and the operator can only fix it (widen the ROI, lower the

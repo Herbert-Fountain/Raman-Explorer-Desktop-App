@@ -767,6 +767,59 @@ def test_auto_pick_blanks_skips_the_clearance_when_the_well_is_not_calibrated(_a
     assert seen["min_clearance_px"] is None
 
 
+def test_auto_pick_blanks_says_out_loud_that_the_clearance_was_not_enforced(_app, monkeypatch):
+    """THE BLOCKER: um_per_px is set only by landmark calibration, so on an uncalibrated well
+    _blank_min_clearance returns min_px=None and the hard 30 µm filter is simply not applied.
+    The picker then enforces nothing but "not inside a cell" — and half of the one real blank
+    acquisition landed on cells or debris. Skipping the constraint is defensible; skipping it
+    SILENTLY is not, because the operator's only clue was the absence of a phrase."""
+    import numpy as np
+    from raman.targeting import targeting
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda labels, roi, n, **kw: [(1, 1), (2, 2)])
+    ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=2, min_um=30.0, um_per_px=None)
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    logged = [(c.args[0], c.kwargs.get("color")) for c in ns._log.call_args_list]
+    hits = [t for t, _c in logged if "NOT enforced" in t]
+    assert hits, f"the unenforced clearance was not reported at all: {logged}"
+    assert any("30" in t for t in hits), hits            # names the constraint that lapsed
+    assert any("landmark" in t.lower() for t in hits), hits   # ...and how to restore it
+    assert any(c == "orange" for t, c in logged if "NOT enforced" in t), logged
+
+
+def test_auto_pick_blanks_does_not_cry_wolf_on_a_calibrated_well(_app, monkeypatch):
+    """The control: with um_per_px present the filter IS applied, so there is nothing to warn
+    about — otherwise the notice would appear on every normal auto-pick and be ignored."""
+    import numpy as np
+    from raman.targeting import targeting
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda labels, roi, n, **kw: [(1, 1), (2, 2)])
+    ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=2, min_um=30.0, um_per_px=0.5)
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    logged = [c.args[0] for c in ns._log.call_args_list]
+    assert not any("NOT enforced" in t for t in logged), logged
+
+
+def test_hand_placed_blank_says_the_clearance_could_not_be_checked(_app):
+    """The same lapse on the manual path: _warn_if_blank_too_close returns early with no
+    message when min_px is None, so a hand-placed blank on an uncalibrated well got neither
+    the distance nor a word that the distance was never measured. Said once, on the first
+    blank of the set — the fact is about the WELL, not about each spot."""
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"blank_px": [(5.0, 5.0)], "um_per_px": None}
+    ns._cfg = {"targeting": {"blank_min_distance_um": 30.0}}
+    ns._blank_min_clearance = lambda: (30.0, None)
+    targeting_window.TargetingWindow._warn_if_blank_too_close(ns, 5.0, 5.0)
+    logged = [(c.args[0], c.kwargs.get("color")) for c in ns._log.call_args_list]
+    assert any("NOT enforced" in t for t, _c in logged), logged
+    # ...and not once per blank thereafter (15 placed blanks must not print 15 notices).
+    ns._log.reset_mock()
+    ns._state["blank_px"] = [(5.0, 5.0), (6.0, 6.0)]
+    targeting_window.TargetingWindow._warn_if_blank_too_close(ns, 6.0, 6.0)
+    assert not [c for c in ns._log.call_args_list], ns._log.call_args_list
+
+
 def test_auto_pick_blanks_reports_a_shortfall_instead_of_placing_closer_spots(_app, monkeypatch):
     """Fewer blanks than requested is a fact the operator must be told, at the scope, while
     they can still place the rest by hand."""
@@ -1159,11 +1212,15 @@ def test_on_compute_bands_computes_and_surfaces_status_on_confirm(_app):
 # _apply_scan_from_path IFF the bundle carries a scan_path. The save_session golden's session has scan_path=None,
 # so the golden never reaches this branch — these pin the conditional the golden misses.
 
-def test_restore_scan_applies_the_bundle_scan_path(_app):
+def test_restore_scan_applies_the_bundle_scan_path_for_coverage_only(_app):
+    """Reopen re-draws the coverage but must NOT re-merge the scan into the analysis: this step
+    runs before _restore_display, so `band_results` at this moment is still the PREVIOUSLY-OPEN
+    session's, and seeding a merge off that would mix two wells. This session's spectra —
+    blanks included — come back from the bundled npz instead."""
     from unittest.mock import MagicMock
     ns = MagicMock()
     targeting_window.TargetingWindow._restore_scan(ns, {"scan_path": "/x/scan.txt"}, {}, [], "sess")
-    ns._apply_scan_from_path.assert_called_once_with("/x/scan.txt")
+    ns._apply_scan_from_path.assert_called_once_with("/x/scan.txt", feed_analysis=False)
 
 
 def test_restore_scan_skips_an_absent_or_empty_scan_path(_app):
@@ -1725,6 +1782,140 @@ def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeyp
 # Guards that cells (labels) + a point list exist before letting a scan be loaded onto the coverage view, then
 # delegates to the golden-covered _apply_scan_from_path. The coverage golden exercises the happy path with cells
 # present; this pins the guard (its blind spot) and the delegation.
+
+
+# --- _apply_scan_from_path: the WHOLE-POPULATION load, and its blanks ---------------------------------
+#
+# THE BLOCKER. This is the path behind the button named "Load Raman Scan File" — the one whose name reads
+# like the general-purpose choice — and it used to read `f.readline()` into `scan_measured_cell_ids`, which
+# returns A SET OF CELL IDS. Blanks parsed perfectly well as kind='blank' and were then simply never added:
+# no log, no count, no error, and `band_results` never written, so Explore's `_update_counts` hit
+# `if _br is None` and showed an EMPTY label. That is the exact shape of the June 2026 acquisition, whose 10
+# measured blanks the pipeline could not see.
+#
+# The fixture below writes the layout the whole-population export REALLY has (verified against the June
+# scan.csv: CRLF, an `nm` + `CCD cts` units row, space-padded scientific notation) rather than a convenient
+# one, because the format is the join under test.
+
+def _write_whole_population_scan(path, names, *, n_wn=8):
+    """A WITec whole-population spectra export, byte-shaped like the real June scan.csv."""
+    import numpy as np
+    axis = np.linspace(522.8, 620.0, n_wn)
+    with open(path, "w", newline="", encoding="latin-1") as f:
+        f.write("X-Axis," + ",".join(
+            f"{n}--Spectrum--{i + 75:03d}--Spec.Data 1" for i, n in enumerate(names)) + "\r\n")
+        f.write("nm," + ",".join("CCD cts" for _ in names) + "\r\n")
+        for r, x in enumerate(axis):
+            # Space-padded %.9E with a leading blank, exactly as the instrument writes it.
+            row = [f" {float(x):.9E}"] + [f" {float(690 + r + j):.9E}" for j in range(len(names))]
+            f.write(",".join(row) + "\r\n")
+
+
+def _scan_loader_self(tmp_path, *, cell_ids=(11, 12), blank_ids=(7, 8)):
+    """(ns, scan_path) for _apply_scan_from_path, with the REAL _set_band_results bound.
+
+    Binding the real _set_band_results (rather than mocking it) is deliberate: the assertion
+    that matters is that the blanks end up in `_state["band_results"]`, which is where Explore
+    reads them — a mock would let a fix that stores them under the wrong key pass.
+    """
+    from unittest.mock import MagicMock
+    import numpy as np
+    names = ([f"c{c}_p0" for c in cell_ids] + [f"blank_{b:03d}" for b in blank_ids])
+    scan = tmp_path / "scan.csv"
+    _write_whole_population_scan(scan, names)
+    plist = tmp_path / "point_list.csv"
+    plist.write_text("".join(f"{n},{100.0 + i},{200.0 + i}\n" for i, n in enumerate(names)),
+                     encoding="latin-1")
+    labels = np.zeros((12, 12), dtype=int)
+    for k, c in enumerate(cell_ids):                    # one blob per cell, ids as in the scan
+        labels[k, :3] = int(c)
+    ns = MagicMock()
+    ns._state = {"labels": labels, "point_list_path": str(plist), "band_results_gen": 0}
+    ns._cfg = {"maps": [{"laser_nm": 532}]}
+    # Bind the REAL merge/report step and the REAL band_results setter (not MagicMocks): the
+    # claim under test is that a blank in the FILE ends up in `_state["band_results"]`, so every
+    # link from the header to that key has to be the production one. A mock anywhere in the
+    # chain would let a fix that reports the count but stores nothing pass.
+    ns._feed_analysis_from_scan = (
+        lambda p, c: targeting_window.TargetingWindow._feed_analysis_from_scan(ns, p, c))
+    ns._set_band_results = lambda res: targeting_window.TargetingWindow._set_band_results(ns, res)
+    return ns, str(scan)
+
+
+def _logged(ns):
+    return [str(c.args[0]) for c in ns._log.call_args_list]
+
+
+def test_whole_population_scan_load_puts_its_blanks_into_the_analysis(_app, tmp_path):
+    """THE BLOCKER, directly: blanks present in the file must reach `band_results`."""
+    ns, scan = _scan_loader_self(tmp_path, cell_ids=(11, 12), blank_ids=(7, 8))
+    assert targeting_window.TargetingWindow._apply_scan_from_path(ns, scan) is True
+    br = ns._state.get("band_results")
+    assert br is not None, "the scan load left band_results unset — Explore shows an empty label"
+    n_blank = sum(len(s) for k, s in (br.point_spectra or {}).items() if k[0] == "blank")
+    assert n_blank == 2, f"the file's 2 blanks did not arrive: {sorted(br.point_spectra)}"
+    assert {int(k[1]) for k in br.point_spectra if k[0] == "blank"} == {7, 8}, "wrong blank ids"
+    # ...with USABLE spectra, not empty placeholders.
+    import numpy as np
+    for k, subs in br.point_spectra.items():
+        if k[0] == "blank":
+            for _s, vec in subs.items():
+                assert np.isfinite(vec).all() and vec.size == 8, (k, vec)
+
+
+def test_whole_population_scan_load_reports_the_blank_count(_app, tmp_path):
+    ns, scan = _scan_loader_self(tmp_path, cell_ids=(11, 12), blank_ids=(7, 8))
+    targeting_window.TargetingWindow._apply_scan_from_path(ns, scan)
+    assert any("2 blank" in m for m in _logged(ns)), _logged(ns)
+
+
+def test_whole_population_scan_load_reports_zero_blanks_out_loud(_app, tmp_path):
+    """Including — especially — zero. A scan with no background must not read like one with
+    background: that indistinguishability is what let the June session be called a success."""
+    ns, scan = _scan_loader_self(tmp_path, cell_ids=(11, 12), blank_ids=())
+    targeting_window.TargetingWindow._apply_scan_from_path(ns, scan)
+    assert any("0 blank" in m for m in _logged(ns)), _logged(ns)
+
+
+def test_whole_population_scan_load_still_reports_cell_coverage(_app, tmp_path):
+    """The control: feeding the analysis must not cost the coverage view this path exists for."""
+    ns, scan = _scan_loader_self(tmp_path, cell_ids=(11, 12), blank_ids=(7,))
+    targeting_window.TargetingWindow._apply_scan_from_path(ns, scan)
+    assert ns._state["measured_ids"] == {11, 12}
+    assert ns._state["scan_path"] == scan
+    assert ns._show_coverage_image.called and ns._refresh_cov_counts.called
+
+
+def test_whole_population_scan_load_shouts_when_a_blank_cannot_reach_the_analysis(_app, tmp_path):
+    """A blank counted in the header but lost before band_results is the original failure wearing
+    a new coat, so the mismatch is checked and reported rather than assumed away."""
+    from raman.session import pointlist_results as plr
+    ns, scan = _scan_loader_self(tmp_path, cell_ids=(11, 12), blank_ids=(7, 8))
+    import raman.session.pointlist_results as _plr_mod
+    _real = _plr_mod.merge_band_results
+    try:                       # simulate a merge that silently drops the blanks
+        def _lossy(paths, **kw):
+            res = _real(paths, **kw)
+            res.point_spectra = {k: v for k, v in res.point_spectra.items() if k[0] != "blank"}
+            return res
+        _plr_mod.merge_band_results = _lossy
+        targeting_window.TargetingWindow._apply_scan_from_path(ns, scan)
+    finally:
+        _plr_mod.merge_band_results = _real
+    reds = [str(c.args[0]) for c in ns._log.call_args_list if c.kwargs.get("color") == "red"]
+    assert any("2 background point(s)" in t and "only 0" in t for t in reds), _logged(ns)
+    assert plr.merge_band_results is _real                # the monkeypatch was undone
+
+
+def test_whole_population_scan_load_can_skip_feeding_the_analysis(_app, tmp_path):
+    """Session REOPEN calls this too, and at that point `band_results` still holds the
+    PREVIOUSLY-OPEN session's data (it is cleared and rehydrated later, in _restore_display).
+    Merging against that seed would be wrong, so reopen asks for coverage only."""
+    ns, scan = _scan_loader_self(tmp_path, cell_ids=(11, 12), blank_ids=(7, 8))
+    targeting_window.TargetingWindow._apply_scan_from_path(ns, scan, feed_analysis=False)
+    assert ns._state.get("band_results") is None
+    assert ns._state["measured_ids"] == {11, 12}, "coverage must still be applied on reopen"
+
 
 # --- _on_scalebar_moved: scale-bar drag handler (B2.89) -----------------------------------------------
 #
@@ -2488,6 +2679,42 @@ def test_on_load_bands_noop_when_cancelled(_app, monkeypatch):
     ns = MagicMock()
     targeting_window.TargetingWindow._on_load_bands(ns)
     assert not ns._load_band_results.called, "cancelling the dialog (no files) loads nothing"
+
+
+# --- _load_band_results: the BULK "Load Band Results" ingest --------------------------------------------
+#
+# The reset/redo path: merge N chosen band files into one analysis source. Its summary line used to append
+# "; N blanks" only when N > 0 — so a merge that recovered NO background read exactly like one that did.
+# The singular loader was fixed and this one was not; both now state the count unconditionally.
+
+def _bulk_load_self(tmp_path, monkeypatch, n_blanks):
+    """A ns whose merge returns a MergedResult carrying `n_blanks`, npz write stubbed."""
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.session import pointlist_results as plr
+    res = plr.MergedResult(spectra=np.zeros((2, 4)), wavenumbers=np.arange(4.0),
+                           cell_ids=np.array([1, 2]), n_blanks=int(n_blanks))
+    monkeypatch.setattr(plr, "merge_band_results", lambda *a, **k: res)
+    monkeypatch.setattr(plr, "write_merged_npz", lambda *a, **k: None)
+    ns = MagicMock()
+    ns._cfg = {"maps": [{"laser_nm": 532}]}
+    ns._state = {}
+    return ns
+
+
+def test_bulk_band_load_states_the_blank_count_even_when_it_is_zero(_app, tmp_path, monkeypatch):
+    """THE BLOCKER: `+ (f"; {res.n_blanks} blanks" if res.n_blanks else "")` made zero blanks
+    and no blanks print identically, which is how a background-free merge passes for a good one."""
+    ns = _bulk_load_self(tmp_path, monkeypatch, n_blanks=0)
+    msg = targeting_window.TargetingWindow._load_band_results(ns, [str(tmp_path / "b1.csv")])
+    assert "0 blanks" in msg, msg
+
+
+def test_bulk_band_load_states_the_blank_count_when_there_are_some(_app, tmp_path, monkeypatch):
+    """The control: a non-zero count must still be reported (and not as zero)."""
+    ns = _bulk_load_self(tmp_path, monkeypatch, n_blanks=7)
+    msg = targeting_window.TargetingWindow._load_band_results(ns, [str(tmp_path / "b1.csv")])
+    assert "7 blanks" in msg, msg
 
 
 # --- _on_load_band_result: the single-file "Load a band result" dialog handler (B2.117) ---------------
