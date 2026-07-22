@@ -98,7 +98,7 @@ def test_score_matrix_reports_measured_overlap():
     i = sm.classes.index("protein")
     j = sm.classes.index("lipid")
     k = sm.classes.index("nucleic acid")
-    assert sm.overlap[i, j] == pytest.approx(0.251, abs=0.02)
+    assert sm.overlap[i, j] == pytest.approx(0.1089, abs=0.001)   # was 0.251 pre-2026-07-21 kernel
     assert sm.overlap[i, k] == pytest.approx(0.0, abs=0.01)
     assert sm.overlap[i, i] == pytest.approx(1.0, abs=1e-6)
 
@@ -1132,7 +1132,7 @@ PYTHONPATH=src python src/raman/app/gui_capture.py \
   --out out/band_scores --scenario band_scores
 ```
 Expected: `1/1 captured`, and `out/band_scores/band_scores_diagnostic.json` containing the kernel
-overlap (~0.251), the empirical correlation, and the undefined-cell counts.
+overlap (0.1089 since the 2026-07-21/22 kernel + closed-form changes; ~0.251 when this plan was written), the empirical correlation, and the undefined-cell counts.
 
 - [ ] **Step 3: Run the positive control in the app**
 
@@ -1148,7 +1148,7 @@ Scores" → Run. Record: Δ per class, n paired cells, and the p-values.
 - [ ] **Step 5: Write the notebook entry**
 
 Append a dated entry to `RESEARCH_NOTEBOOK.md` (newest first) covering: motivation; what was built;
-the methodological decisions D1–D7 with the **measured** protein/lipid overlap of 0.251 and the named
+the methodological decisions D1–D7 with the **measured** protein/lipid overlap of 0.1089 (0.251 when this plan was written; superseded 2026-07-22) and the named
 amide-I/C=C collision; the framing (relative, associated bands, never a quantity); the acquisition
 confounds not corrected for; and the validation numbers from Steps 2–3 including the gate decision.
 

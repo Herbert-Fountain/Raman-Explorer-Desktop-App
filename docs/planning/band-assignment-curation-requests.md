@@ -150,14 +150,14 @@ Two candidate wideners were considered and **rejected**:
   confirmed** (PubMed carries no abstract for it and the full text was not read).
 
 **This choice costs the ML feature and was made anyway.** `sigma = (hi-lo)/4 = 0.5 cm⁻¹` is below the
-app's ~4.09 cm⁻¹ grid spacing, so the point-sampled kernel captures only ~12% of the row's nominal peak.
-A wider range would have been numerically friendlier; it would also have been invented. The consequence
-is measured, disclosed, and pinned by
-`test_narrow_range_rows_are_undersampled_by_the_point_sampled_kernel` rather than hidden.
+app's ~4.09 cm⁻¹ grid spacing, so the then point-sampled kernel captured only ~12% of the row's nominal
+peak. A wider range would have been numerically friendlier; it would also have been invented. ⚠ RESOLVED
+2026-07-21: the kernel is now bin-integrated and unit-mass per row, so this undersampling is gone, and
+`test_narrow_range_rows_are_undersampled_by_the_point_sampled_kernel` was DELETED with its premise.
 
 ### Measured effect on `band_scores` (the shipped ML feature)
 
-Grid: the app's cropped analysis grid, `linspace(370, 3100, 668)`.
+Grid: the app's cropped analysis grid, `linspace(370, 3100, 668)`. ⚠ Measured under the PRE-2026-07-21 point-sampled kernel: the ABSOLUTE mass and overlap figures below are superseded (protein/lipid overlap is now 0.1089, not 0.251102, and is grid-independent). The before/after DELTA this table exists to show is unaffected.
 
 | Quantity | Before (40 rows) | After (41 rows) |
 |---|---|---|
@@ -215,7 +215,7 @@ and the underlying complaint that motivated it turns out to point at a different
   reproduce, because the share depends on the `lo`/`hi` assumed for the hypothetical row, which was
   not stated there — the baseline row and the dual-class result reproduce exactly):
 
-  | variant | protein axis CH-stretch mass share | protein/lipid kernel overlap |
+  | variant | protein axis CH-stretch mass share | protein/lipid kernel overlap (pre-2026-07-21 kernel; the current-asset baseline is now 0.1089, not 0.2511 — compare variants, not absolutes) |
   |---|---|---|
   | current asset | 0.0 % | 0.2511 |
   | 2960 as `"protein and lipid"` (the label the literature supports) | 0.0 % | **0.2511 — bit-identical** |
@@ -269,6 +269,19 @@ notebook entry, and **invalidates saved score artifacts**.
 ---
 
 ## Second defect found during this pass — kernel point-sampling
+
+> **⚠ FIXED 2026-07-21/22 — this section describes the defect as it stood, not current behaviour.**
+> The named fix ("integrate the kernel over each bin or normalise each row's mass") was taken, and
+> both halves of it: `membership_kernel` now integrates the Gaussian over each measurement bin (an
+> erf difference across `band_assignments.grid_bin_edges`) **and** normalises each row to unit mass
+> before applying `kappa`, so a row's total contribution is exactly `kappa` on any grid. The
+> characterization test named at the end of this section,
+> `test_narrow_range_rows_are_undersampled_by_the_point_sampled_kernel`, was **deleted along with
+> the behaviour it pinned** — do not go looking for it. The follow-on defect that fix exposed
+> (`ScoreMatrix.overlap` was still computed from sampled columns, and bin integration made it
+> grid-dependent) was fixed the next day by moving the cosine to the closed-form Gaussian overlap
+> integral: protein↔lipid is now **0.1089**, exact and identical on every axis. See the 2026-07-21
+> and 2026-07-22 entries in `RESEARCH_NOTEBOOK.md`.
 
 `membership_kernel` samples the Gaussian **pointwise** on the measurement grid, so a row whose `sigma`
 approaches the ~4.09 cm⁻¹ bin width is under-represented in `band_scores` by an amount that depends on
