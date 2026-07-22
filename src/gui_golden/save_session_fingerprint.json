@@ -3,6 +3,7 @@
     "acquisition_sessions": [],
     "band_results": {
       "__dataclass__": "MergedResult",
+      "blank_id_remap": {},
       "blank_round": {},
       "cell_ids": {
         "dtype": "int64",
@@ -13,6 +14,7 @@
       },
       "cell_round": {},
       "groups": {},
+      "n_blank_remapped": 0,
       "n_blanks": 0,
       "n_duplicates": 0,
       "point_spectra": {
@@ -20,6 +22,7 @@
         "sha256": "5e564586385a0b78fe1766f7351f6622"
       },
       "round_id": null,
+      "sample_points": {},
       "spectra": {
         "dtype": "float64",
         "sha256": "934823bddc749d05a700e23ccc90ee55",
@@ -463,139 +466,8 @@
       "stored_as": "bright_field.tif"
     },
     "display": {
-      "ask_results": [
-        {
-          "delta": {
-            "n": 668,
-            "sha256": "14d0fb95c4766aff5552f47dd92f31e5"
-          },
-          "fdr_sig": {
-            "n": 668,
-            "sha256": "0003d26e7edc936eabf11dbad2062182"
-          },
-          "fwer_sig": {
-            "n": 668,
-            "sha256": "d9b420e4bc6e5d4f6b0fe99aae067e77"
-          },
-          "group_a": "Dead",
-          "group_b": "Live",
-          "p_raw": {
-            "n": 668,
-            "sha256": "718a97f41da2bf3b27ede275ed9de965"
-          },
-          "params": {
-            "alpha": 0.05,
-            "correction": "fwer",
-            "fwer_threshold": 0.01282817053,
-            "git_commit": "d1e4327",
-            "n_a": 102,
-            "n_b": 1319,
-            "n_perm": 10000,
-            "saved_at": "2026-07-05T15:55:22",
-            "test": "two-tailed permutation (without replacement); delta=mean_B-mean_A; empirical (count+1)/(N+1) p; corrections max-stat FWER / permutation-FDR; CO-PRIMARY preprocessed + raw"
-          },
-          "raw": {
-            "delta": {
-              "n": 668,
-              "sha256": "daa356e0093a5bf7f9596a7f00e53ca3"
-            },
-            "fdr_sig": {
-              "n": 668,
-              "sha256": "8a5b493cdfff7165a633493908b8f753"
-            },
-            "fwer_sig": {
-              "n": 668,
-              "sha256": "f5698b420a69fb86163d3fb9c647681a"
-            },
-            "fwer_threshold": 41.638304801893,
-            "n_a": 102,
-            "n_b": 1319,
-            "p_raw": {
-              "n": 668,
-              "sha256": "4b2ed75afd484c1a3a6c22e43f8ee0d0"
-            },
-            "wavenumbers": {
-              "n": 668,
-              "sha256": "76dfe0e9f7a4b42d38e324c34722f6ea"
-            }
-          },
-          "template": "compare",
-          "wavenumbers": {
-            "n": 668,
-            "sha256": "76dfe0e9f7a4b42d38e324c34722f6ea"
-          }
-        }
-      ],
-      "band_audit": [],
-      "band_npts": {
-        "11": 3,
-        "12": 1,
-        "13": 1,
-        "15": 3,
-        "9": 4
-      },
-      "band_results_npz": null,
-      "band_timestamps": {
-        "11": "2026-07-05T14:03:01",
-        "12": "2026-07-05T19:19:40",
-        "13": "2026-07-05T11:03:22",
-        "15": "2026-07-05T10:01:56",
-        "4": "2026-07-05T08:00:09",
-        "9": "2026-07-05T16:55:47"
-      },
-      "bands_collected": [
-        4,
-        9,
-        11,
-        12,
-        13,
-        15
-      ],
-      "bands_exported": [
-        4,
-        9,
-        11,
-        12,
-        13,
-        15
-      ],
-      "bc": {
-        "bf": [
-          0,
-          0
-        ],
-        "fl": [
-          -30,
-          73
-        ]
-      },
-      "bf_visible": true,
-      "fl_color": "blue",
-      "fl_opacity": 38,
-      "fl_visible": true,
-      "flatfield": true,
-      "flatfield_method": "local",
-      "focal_band_tolerance_um": 2.0,
-      "focal_bands_computed": true,
-      "group_stats_result": null,
-      "measured_ids": {
-        "n": 2051,
-        "sha256": "acfd225dc8891f7b85b4a224c5101daf"
-      },
-      "sample_pts_cache": {
-        "n_values": {
-          "5": {
-            "n": 5278,
-            "sha256": "fa360a6dc49eb2000767c88e8246745c"
-          }
-        },
-        "sig": "d36c524af3a5f395a703f02b543a6dc2c2a834b0"
-      },
-      "show_bands": false,
-      "subtract_background": false,
-      "view_flip_h": true,
-      "view_flip_v": false,
-      "view_rot": 270
+      "n": 27,
+      "sha256": "253784efbe1f64ea10dbb1a6aff41fbf"
     },
     "fluorescence": {
       "channel_names": [
@@ -623,51 +495,53 @@
     "revision": 0,
     "roi_source": "polygon",
     "scan": null,
-    "schema_version": 3
+    "schema_version": 3,
+    "sensor_placement": null
   },
   "results_snapshot_stable": {
     "area": {
       "dtype": "float64",
-      "sha256": "cc7bea045330679efe4fdc8b289d5abb",
+      "sha256": "e3af607f57e236d34bf31424ee7cd9a1",
       "shape": [
-        2044
+        2035
       ]
     },
     "area_label": "Cell Area (\u00b5m\u00b2)",
     "band_a": {
       "dtype": "float64",
-      "sha256": "b5ab365656d5c727b469bc0002876da6",
+      "sha256": "8559265c870594dd1778accef1190355",
       "shape": [
-        2044
+        2035
       ]
     },
     "band_b": {
       "dtype": "float64",
-      "sha256": "0d267a81380118507ed6392dc0fd7420",
+      "sha256": "7ac3743cd9a9c02f6d446102c3088132",
       "shape": [
-        2044
+        2035
       ]
     },
-    "cluster_kmeans3": {
+    "cluster_kmeans3__SUBSTRATE_CONFOUNDED": {
       "dtype": "int32",
-      "sha256": "ffd92618018b9920f55aa70fc5d9b47d",
+      "sha256": "49a226ad5c94b508aba87835ee239ae4",
       "shape": [
-        2044
+        2035
       ]
     },
     "group": {
       "dtype": "object",
-      "sha256": "68a2d536e958db2f6e7e7bef4671c517",
+      "sha256": "45a89677a2baf5bfe1214bf84923c2b8",
       "shape": [
-        2044
+        2035
       ]
     },
     "ids": {
       "dtype": "int64",
-      "sha256": "5fd6789df66378ecb2e3f4b25c30ec5b",
+      "sha256": "a83c5ef0e1a58a00b592b5ad5efa02c1",
       "shape": [
-        2044
+        2035
       ]
-    }
+    },
+    "substrate_verdict": "confounded"
   }
 }
