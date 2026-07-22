@@ -5,8 +5,8 @@ spectra and lets the user overlay K-means / HDBSCAN on the result. On the well t
 module was written against, the first principal component of that matrix reproduces a
 band-ratio measured on the RAW spectra — coverslip glass over cell material — at
 Spearman rho = -0.977, the drawn 2-D neighbourhoods reproduce it at 0.995, and a
-K-means-3 overlay explains 83% of its variance. The embedding is an optical-loading
-gradient. Nothing about it is chemical.
+K-means-3 overlay explains 83% of its variance. The embedding is a beam-fill gradient:
+it sorts cells by how much cell was in the laser spot. Nothing about it is chemical.
 
 The evidence that the ~1097 and ~569 cm-1 bands are substrate rather than cellular is in
 ``docs/evidence/substrate-2026-07-21/`` (README.md and MEASURED-BLANK.md): FWHM 117.2-117.6
@@ -25,10 +25,26 @@ about to embed, is:
    once from 1097 (where PO2- could hide) and once from 569 (where it cannot). A hard
    criterion trips only when BOTH agree, so "the 1097 band is partly cellular" cannot by
    itself produce a confound verdict.
-3. **Look past PC1.** Every retained component is tested, not just the first — on a
-   different well the mixing axis need not be the leading one — plus a method-agnostic
-   neighbourhood statistic that works for t-SNE and UMAP, where no single axis need
-   correlate with anything.
+3. **Look past PC1, but weight by what the plot actually shows.** Every retained component
+   is tested, not just the first — on a different well the mixing axis need not be the
+   leading one — plus a method-agnostic neighbourhood statistic that works for t-SNE and
+   UMAP, where no single axis need correlate with anything. A contaminated component only
+   withdraws the WHOLE plot when it is big enough to be what the reader is looking at
+   (``COMPONENT_VARIANCE_MIN``); a contaminated minority direction gets its axis named
+   instead. Testing ten components with no weighting means a well with two real chemistries
+   on PC1 and a little substrate on PC5 reads as "not chemistry", which is false and is how a
+   red banner becomes wallpaper.
+
+MECHANISM — and one thing this module used to say that our own measurement refutes. The
+coverslip is optically semi-infinite under a dry objective: a cell sits ON the glass and
+displaces none of it, and measured substrate transmission is NOT monotone in cell thickness
+(``MEASURED-BLANK.md`` section 5). So the axis is not "how much glass was in the spot". It is
+**how much CELL was in the spot**: the substrate contribution is there under every spectrum and
+changes little, so what varies is the cell signal riding on top of it, and L2 normalisation
+turns that balance into the largest direction in the matrix. Measured on the shipped session:
+72% of the proxy's variance comes from the CH-stretch (cell-amount) denominator, and
+rho(PC1, log h(CH)) = +0.766 against rho(PC1, log h(1097)) = -0.733. "Cell-versus-glass" is
+the right name for the axis; "the glass varied" is the wrong story about why.
 
 WHAT THE VERDICT DOES. Unlike ``imaging/nucleus_confound``, this one never blocks. An
 embedding is exploratory: it is still the right tool for spotting a dead outlier or a
@@ -90,6 +106,23 @@ SUBSTRATE_WINDOWS = ((1050.0, 1150.0), (500.0, 650.0))
 #: Would have passed at |r| < 0.50.
 COMPONENT_PROXY_R_MAX = 0.50
 
+#: HARD, and it gates the HEADLINE rather than the measurement. Share of the RETAINED variance a
+#: component must carry before ITS contamination is allowed to withdraw the whole plot. Every
+#: component is still tested and every tripping one is still reported and still renames its axis —
+#: this decides only whether the verdict is "this embedding is not chemistry" or "this axis is not
+#: chemistry".
+#:
+#: Why it has to exist: without it the criterion scans all 10 retained components unweighted, so a
+#: well with two genuinely separated chemistries on PC1 (AUC 1.000, 57.5% of the variance) and a
+#: little substrate on PC2 (7.7%) — or on PC5 (0.275%) — is declared "NOT CHEMISTRY" in full. That
+#: is false about the picture the reader is looking at, and a red banner that fires on wells like
+#: that is one nobody reads by the third well.
+#:
+#: 0.25 = a component that is a minority direction of the embedding. Measured: the shipped session's
+#: PC1 carries 0.834 of the retained variance (79.1% of the total) and is far above it; the two
+#: reproduced false alarms sit at 0.116 and 0.003.
+COMPONENT_VARIANCE_MIN = 0.25
+
 #: HARD, and inseparable from the one above. A Spearman over n cells has sd ~ 1/sqrt(n-1),
 #: so at 20 cells an |r| of 0.5 between two independent noise series is unremarkable.
 #: Magnitude alone would refuse small, clean wells. Measured: p < 1e-300.
@@ -98,7 +131,7 @@ COMPONENT_PROXY_P_MAX = 0.01
 #: HARD. The method-agnostic statistic: Spearman between each cell's glass proxy and the
 #: MEAN proxy of its ``NEIGHBOUR_K`` nearest neighbours in the 2-D coordinates actually
 #: drawn. It asks the only question a reader of a t-SNE plot asks — "do points near each
-#: other resemble each other?" — of the glass fraction rather than of chemistry, and it
+#: other resemble each other?" — of the cell-to-glass balance rather than of chemistry, and it
 #: works where no axis is interpretable. Its null is not a guess: permuting the proxy on
 #: this session gives 0.037 (PCA) and 0.011 (t-SNE), so 0.60 sits ~16 sd above chance while
 #: still leaving r^2 = 0.36 of tolerance for genuine, mild structure. The comparison is ONE-SIDED
@@ -111,7 +144,7 @@ NEIGHBOURHOOD_R_MAX = 0.60
 #: HARD, and the one that rides with an exported label. Epsilon-squared: the fraction of
 #: the glass proxy's variance explained by cluster membership (Kruskal-Wallis, so it does
 #: not assume normality and is not wrecked by the raw arm's cosmic-ray tail). Below 0.25
-#: the clusters are majority not glass-fraction bins. Measured: 0.828 for K-means-3 on the
+#: the clusters are majority not beam-fill bins. Measured: 0.828 for K-means-3 on the
 #: PCA representation and 0.699 on the t-SNE coordinates, against -0.0009 for a permuted
 #: proxy. Would have passed at < 0.25.
 CLUSTER_PROXY_ETA2_MAX = 0.25
@@ -127,11 +160,22 @@ CLUSTER_PROXY_ETA2_MAX = 0.25
 #: Measured: 0.575 (1050-1150 alone: 0.323; Amide I, for scale: 0.0009).
 #: Would have passed at < 0.25.
 #:
-#: THIS ONE IS CONDITIONAL ON THE PROXY, and finding that out cost a red test. The criterion is
-#: WINDOW-based and blind to what is in the window: a real, large cellular band at 1095 scores
-#: exactly like glass, and a synthetic well built to have one put 45% of its norm in 1050-1150 and
-#: was duly declared "confounded" by an earlier draft. So it is a FINDING only when the proxy has
-#: validated these windows as substrate in THIS session, and a bare note otherwise.
+#: THIS ONE IS CONDITIONAL, TWICE OVER, and both conditions cost a red test.
+#:
+#: (a) CONDITIONAL ON THE PROXY. The criterion is WINDOW-based and blind to what is in the window:
+#: a real, large cellular band at 1095 scores exactly like glass, and a synthetic well built to
+#: have one put 45% of its norm in 1050-1150 and was duly declared "confounded" by an earlier
+#: draft. So it may only be read as substrate once the proxy has validated these windows in THIS
+#: session.
+#:
+#: (b) CONDITIONAL ON A COUPLING CRITERION ALSO FIRING. This number is a property of the COVERSLIP,
+#: not of the embedding: it says how big the substrate bands are, and nothing whatever about
+#: whether anything drawn is organised by them. On this instrument they are always big — 57.5-60%
+#: in every well measured — so as a standalone hard criterion it fires on every well the proxy
+#: validates, forever, which is a permanent red banner. It becomes a FINDING only alongside a
+#: dominant contaminated component, a substrate-organised neighbourhood, or substrate-binned
+#: clusters; alone it is a NOTE, saying the metric is dominated by the coverslip but that this
+#: embedding is not sorted by it.
 L2_SUBSTRATE_SHARE_MAX = 0.25
 
 #: SOFT. Share of a component's squared loading mass in ``SUBSTRATE_WINDOWS``. Reported,
@@ -385,7 +429,7 @@ def _spearman(a, b):
     return (None, None) if not np.isfinite(r) else (r, float(res.pvalue))
 
 
-def component_coupling(scores, proxy_primary, proxy_corroborating=None):
+def component_coupling(scores, proxy_primary, proxy_corroborating=None, variance_ratio=None):
     """Per-component |Spearman| against the glass proxy, on the components actually retained.
 
     ``scores`` is (n_cells, n_components) — the PCA scores the panel clusters on, not just
@@ -393,10 +437,23 @@ def component_coupling(scores, proxy_primary, proxy_corroborating=None):
     (1097 proxy), ``r_corroborating`` (569 proxy), ``p`` and ``r_min`` = the smaller
     magnitude of the two SIGNED consistently. ``r_min`` is what :func:`assess` gates on, so
     a partly-cellular 1097 band cannot produce a verdict on its own.
+
+    ``variance_ratio`` is the estimator's ``explained_variance_ratio_``. It adds
+    ``variance_share`` — the component's share of the RETAINED variance, i.e. of the thing
+    actually embedded, not of the 668-channel total — which is how much of the picture that
+    component IS. ``None`` when the caller did not supply it, and a None share is treated by
+    :func:`assess` as eligible for the headline: the house rule is that an unmeasured quantity
+    is never a free pass, and here a free pass would silence a real confound.
     """
     S = np.atleast_2d(np.asarray(scores, dtype=float))
     if S.ndim != 2 or S.shape[0] < 3:
         return []
+    shares = None
+    if variance_ratio is not None:
+        v = np.asarray(variance_ratio, dtype=float).ravel()
+        tot = float(np.nansum(v))
+        if v.size >= S.shape[1] and np.isfinite(tot) and tot > 0:
+            shares = v[:S.shape[1]] / tot
     out = []
     for k in range(S.shape[1]):
         r, p = _spearman(S[:, k], proxy_primary)
@@ -405,7 +462,8 @@ def component_coupling(scores, proxy_primary, proxy_corroborating=None):
         if r is not None:
             r_min = abs(r) if rc is None else min(abs(r), abs(rc))
         out.append({"component": k, "r": r, "p": p, "r_corroborating": rc,
-                    "p_corroborating": pc, "r_min": r_min})
+                    "p_corroborating": pc, "r_min": r_min,
+                    "variance_share": None if shares is None else float(shares[k])})
     return out
 
 
@@ -464,12 +522,12 @@ def l2_substrate_share(spectra, wn, windows=SUBSTRATE_WINDOWS):
 
 
 def neighbourhood_coupling(coords, proxy, k=NEIGHBOUR_K):
-    """Does proximity in the DRAWN plot mean similar glass fraction?
+    """Does proximity in the DRAWN plot mean a similar cell-to-glass balance?
 
     Spearman between each cell's proxy and the mean proxy of its ``k`` nearest neighbours in
     ``coords``. Method-agnostic: it is the only one of these statistics that means the same
     thing for a t-SNE map, where no axis is interpretable and a linear correlation with a
-    coordinate can be zero while the layout is entirely a glass-fraction gradient.
+    coordinate can be zero while the layout is entirely a beam-fill gradient.
 
     Returns (r, p, n_used) — (None, None, n) when there are too few finite rows.
     """
@@ -498,7 +556,7 @@ def neighbourhood_coupling(coords, proxy, k=NEIGHBOUR_K):
 
 
 def cluster_coupling(labels, proxy):
-    """Do the cluster labels partition the glass fraction?
+    """Do the cluster labels partition the cell-to-glass balance?
 
     Kruskal-Wallis epsilon-squared over the labelled cells (HDBSCAN's -1 noise label is
     excluded — it is not a cluster), plus the per-cluster median proxy so the direction is
@@ -555,6 +613,10 @@ class SubstrateReport:
     """
     verdict: str = "ok"
     findings: list = field(default_factory=list)
+    #: One compact clause+number per finding, in the same order — what the on-plot banner shows.
+    #: Filled BY ``assess`` alongside each finding rather than re-derived from the metrics, so the
+    #: banner and the findings cannot drift apart when a gate changes.
+    bullets: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     not_evaluated: list = field(default_factory=list)
@@ -595,13 +657,38 @@ class SubstrateReport:
                 "metrics": _plain(self.metrics)}
 
 
-def _worst_component(comps):
-    """The retained component most coupled to the proxy, by the corroborated |r|."""
+def _worst_component(comps, min_variance_share=None):
+    """The retained component most coupled to the proxy, by the corroborated |r|.
+
+    With ``min_variance_share`` only components that carry at least that share of the retained
+    variance are eligible — the "is this big enough to BE the plot?" filter behind
+    ``COMPONENT_VARIANCE_MIN``. A component whose share was never measured stays eligible.
+    """
     best = None
     for c in comps or []:
-        if c.get("r_min") is not None and (best is None or c["r_min"] > best["r_min"]):
+        if c.get("r_min") is None:
+            continue
+        if min_variance_share is not None and not _is_dominant(c, min_variance_share):
+            continue
+        if best is None or c["r_min"] > best["r_min"]:
             best = c
     return best
+
+
+def _is_dominant(comp, min_variance_share=COMPONENT_VARIANCE_MIN):
+    """Does this component carry enough of the embedding to speak for the whole plot?
+
+    An unmeasured share (the caller passed no ``explained_variance_ratio``) counts as dominant:
+    "we did not measure how big it is" must not become "so ignore it".
+    """
+    share = (comp or {}).get("variance_share")
+    return share is None or float(share) >= float(min_variance_share)
+
+
+def _component_trips(comp):
+    """Is this component coupled to the proxy hard enough, and significantly enough, to count?"""
+    return (comp.get("r_min") is not None and comp["r_min"] >= COMPONENT_PROXY_R_MAX
+            and comp.get("p") is not None and comp["p"] < COMPONENT_PROXY_P_MAX)
 
 
 def assess(metrics):
@@ -635,16 +722,42 @@ def assess(metrics):
             rep.not_evaluated.append(
                 "Component-to-proxy coupling: not evaluated (component scores were supplied but "
                 "no component could be scored against the proxy).")
-        elif (worst["r_min"] >= COMPONENT_PROXY_R_MAX
-              and worst.get("p") is not None and worst["p"] < COMPONENT_PROXY_P_MAX):
-            rep.findings.append(
-                f"Component {worst['component'] + 1} is the substrate, not chemistry: its scores "
-                f"track the glass/cell band ratio measured on the RAW spectra at Spearman "
-                f"{worst['r']:+.3f} (p = {worst['p']:.1e}), and {worst['r_corroborating']:+.3f} on "
-                "the independent 569 cm-1 substrate band where no cellular phosphodiester can hide "
-                f"(thresholds |rho| < {COMPONENT_PROXY_R_MAX:.2f} or p >= "
-                f"{COMPONENT_PROXY_P_MAX:g}). A ratio measured BEFORE normalisation cannot predict "
-                "a coordinate computed after it unless the coordinate IS that ratio.")
+        else:
+            # Every tripping component is reported. Only a DOMINANT one may speak for the plot:
+            # withdrawing a picture whose visible structure is chemistry because a 0.3%-of-variance
+            # direction carries the substrate is false, and false alarms are how the real one stops
+            # being read. The rest are named as axis notes, and still rename their axes.
+            tripped = [c for c in comps if _component_trips(c)]
+            lead = _worst_component(tripped, COMPONENT_VARIANCE_MIN)
+            if lead is not None:
+                rep.findings.append(
+                    f"Component {lead['component'] + 1} is the substrate, not chemistry: its scores "
+                    f"track the glass/cell band ratio measured on the RAW spectra at Spearman "
+                    f"{lead['r']:+.3f} (p = {lead['p']:.1e}), and {lead['r_corroborating']:+.3f} on "
+                    "the independent 569 cm-1 substrate band where no cellular phosphodiester can "
+                    f"hide (thresholds |rho| < {COMPONENT_PROXY_R_MAX:.2f} or p >= "
+                    f"{COMPONENT_PROXY_P_MAX:g})"
+                    + (f", and it carries {lead['variance_share']:.0%} of this embedding's variance "
+                       f"(threshold < {COMPONENT_VARIANCE_MIN:.0%} would have made it an axis note)"
+                       if lead.get("variance_share") is not None else "")
+                    + ". A ratio measured BEFORE normalisation cannot predict a coordinate computed "
+                    "after it unless the coordinate IS that ratio.")
+                rep.bullets.append(
+                    f"Component {lead['component'] + 1} <b>is</b> the glass/cell ratio: "
+                    f"ρ = {lead['r']:+.2f} (and {lead['r_corroborating']:+.2f} on the "
+                    "independent 569 cm⁻¹ substrate band)")
+            for c in tripped:
+                if c is lead:
+                    continue
+                rep.notes.append(
+                    f"Component {c['component'] + 1} tracks the glass/cell ratio at Spearman "
+                    f"{c['r']:+.3f}"
+                    + (f", but carries only {c['variance_share']:.1%} of this embedding's retained "
+                       f"variance (a component speaks for the whole plot at "
+                       f"{COMPONENT_VARIANCE_MIN:.0%})" if c.get("variance_share") is not None
+                       else " on a component too small to define the plot")
+                    + ". That axis is substrate; the picture as a whole is not withdrawn, and the "
+                      "axis is labelled if it is drawn.")
 
         r_nb = m.get("neighbourhood_r")
         if r_nb is None:
@@ -652,10 +765,14 @@ def assess(metrics):
                 "Neighbourhood coupling: not evaluated (no drawn coordinates, or too few cells).")
         elif r_nb >= NEIGHBOURHOOD_R_MAX:
             rep.findings.append(
-                f"Position in this plot is glass fraction: a cell's glass/cell ratio matches the "
+                f"Position in this plot is beam fill: a cell's glass/cell ratio matches the "
                 f"mean of its {NEIGHBOUR_K} nearest neighbours here at Spearman {r_nb:+.3f} "
                 f"(threshold < {NEIGHBOURHOOD_R_MAX:.2f}; permuting the proxy gives ~0.02). Points "
-                "that sit together carry the same amount of coverslip, not the same chemistry.")
+                "that sit together filled the laser spot to the same degree; they are not the same "
+                "chemistry.")
+            rep.bullets.append(
+                f"Neighbours in this plot share beam fill, not chemistry: "
+                f"ρ = {r_nb:+.3f} (chance ≈ 0.02)")
 
         eta2 = m.get("cluster_eta2")
         if eta2 is not None and eta2 >= CLUSTER_PROXY_ETA2_MAX:
@@ -666,36 +783,56 @@ def assess(metrics):
                 spread = (f" Median glass/cell ratio runs {np.exp(min(vals)):.2f} to "
                           f"{np.exp(max(vals)):.2f}x across the clusters.")
             rep.findings.append(
-                f"These clusters are glass-fraction bins: cluster membership explains "
+                f"These clusters are beam-fill bins: cluster membership explains "
                 f"{eta2:.0%} of the raw glass/cell ratio (epsilon-squared {eta2:.3f}, p = "
                 f"{(m.get('cluster_p') or 0):.1e}; threshold < {CLUSTER_PROXY_ETA2_MAX:.2f})."
                 + spread)
+            rep.bullets.append(
+                f"The cluster overlay is binning beam fill: cluster label explains "
+                f"{eta2:.0%} of it (ε² = {eta2:.2f})")
 
-    # The L2-share criterion is WINDOW-based and blind to what is in the window: a real, large
-    # cellular band at 1095 would score exactly like glass. So it is a FINDING only once the proxy
-    # has established that these windows hold substrate in THIS session, and a bare note otherwise.
-    # Without that dependency the module would libel a genuine chemical axis whose strongest band
-    # happens to sit at 1097 — the very thing the proxy validation exists to prevent.
+    # Two dependencies, both load-bearing (see L2_SUBSTRATE_SHARE_MAX):
+    #  (a) the proxy must have validated these windows as substrate in THIS session — the criterion
+    #      is window-based and a real, large cellular band at 1095 scores exactly like glass;
+    #  (b) something about THIS embedding must also be substrate-organised. The share measures the
+    #      coverslip, not the plot: it is 57-60% in every well this instrument produces, so on its
+    #      own it would condemn every embedding forever, including the clean ones.
+    coupling_fired = bool(rep.findings)      # the three criteria above are the only ones before this
     share = m.get("l2_substrate_share")
     ch = m.get("l2_channel_share")
+    _windows = ("1050-1150 and 500-650 cm-1 carry a median {s:.0%} of each cell's squared L2 norm"
+                + (" on {c:.0%} of the axis" if ch else ""))
     if share is None:
         rep.not_evaluated.append(
             "Substrate share of the L2 norm: not evaluated (no preprocessed matrix or axis).")
-    elif share >= L2_SUBSTRATE_SHARE_MAX and m.get("proxy_valid"):
+    elif share < L2_SUBSTRATE_SHARE_MAX:
+        pass
+    elif not m.get("proxy_valid"):
+        rep.notes.append(
+            _windows.format(s=share, c=ch)
+            + ", which is where the substrate bands would be — but this session's 1097 feature did "
+              "NOT validate as substrate, so this is a note about where the norm sits and not "
+              "evidence of contamination.")
+    elif coupling_fired:
         rep.findings.append(
             f"The substrate windows own the distance metric: 1050-1150 and 500-650 cm-1 carry a "
             f"median {share:.0%} of each cell's squared L2 norm"
             + (f" while being {ch:.0%} of the axis" if ch else "")
             + f" (threshold < {L2_SUBSTRATE_SHARE_MAX:.0%}). PCA, t-SNE, UMAP and K-means all "
               "consume Euclidean distance between these unit vectors, so most of every distance "
-              "drawn here is substrate.")
-    elif share >= L2_SUBSTRATE_SHARE_MAX:
+              "drawn here is substrate — which is the mechanism behind the coupling measured above.")
+        rep.bullets.append(
+            f"Substrate windows (1050–1150, 500–650 cm⁻¹) carry {share:.0%} of the L2 "
+            f"norm every distance is computed from"
+            + (f", on {ch:.0%} of the axis" if ch else ""))
+    else:
         rep.notes.append(
-            f"1050-1150 and 500-650 cm-1 carry a median {share:.0%} of each cell's squared L2 norm"
-            + (f" on {ch:.0%} of the axis" if ch else "")
-            + ", which is where the substrate bands would be — but this session's 1097 feature did "
-              "NOT validate as substrate, so this is a note about where the norm sits and not "
-              "evidence of contamination.")
+            _windows.format(s=share, c=ch)
+            + f" (threshold {L2_SUBSTRATE_SHARE_MAX:.0%}), so most of every distance drawn here is "
+              "substrate. On its own that is a property of this coverslip rather than of this "
+              "embedding — it is true of every well measured on this instrument — and nothing "
+              "here is sorted by it: no dominant component, neighbourhood or cluster criterion "
+              "tripped. Reported, not a verdict.")
 
     n = m.get("n_proxy_cells")
     if n is not None and n < WARN_MIN_CELLS:
@@ -716,9 +853,12 @@ def assess(metrics):
     if nvs is not None:
         rep.notes.append(
             f"The proxy is a MIXING ratio: {nvs:.0%} of its variance comes from the substrate band "
-            "and the rest from the CH-stretch denominator. Both terms describe the same defect — "
-            "how much cell was in the beam — so this does not weaken the verdict, but the axis is "
-            "'cell-versus-glass', not 'glass alone'.")
+            f"and {1.0 - nvs:.0%} from the CH-stretch denominator — how much CELL was in the spot. "
+            "On the shipped session that split is 28/72, so the axis is driven mostly by the cell "
+            "term. The coverslip is not being displaced (it is optically semi-infinite under a dry "
+            "objective); it is simply always there, and what changes is how much cell sits on top "
+            "of it. This does not weaken the verdict, but the axis is 'cell-versus-glass', not "
+            "'the glass varied'.")
 
     rep.verdict = ("confounded" if rep.findings else
                    "caveat" if (rep.warnings or rep.not_evaluated) else "ok")
@@ -727,14 +867,16 @@ def assess(metrics):
 
 def embedding_confound_metrics(*, spectra, wn, coords, spectra_raw=None, wn_raw=None,
                                components=None, scores=None, cluster_labels=None,
-                               proxy=None):
+                               proxy=None, explained_variance_ratio=None):
     """Every metric :func:`assess` reads, measured on the cells a tab is about to draw.
 
     ``spectra`` / ``wn`` are the preprocessed matrix and axis being embedded; ``coords`` the
     2-D coordinates actually plotted; ``scores`` the full component representation the
     clustering runs on (PCA only — None for t-SNE/UMAP, where the neighbourhood statistic
-    carries the verdict); ``components`` the PCA loadings; ``cluster_labels`` the current
-    overlay labels or None. ``proxy`` lets a caller reuse a :class:`GlassProxy` already
+    carries the verdict); ``components`` the PCA loadings; ``explained_variance_ratio`` the
+    estimator's, which decides whether a contaminated component is big enough to speak for the
+    whole plot (omit it and every component is treated as if it were); ``cluster_labels`` the
+    current overlay labels or None. ``proxy`` lets a caller reuse a :class:`GlassProxy` already
     measured for this dataset instead of re-measuring per tab.
 
     Every array is indexed by the SAME rows in the same order — this function does not
@@ -751,7 +893,8 @@ def embedding_confound_metrics(*, spectra, wn, coords, spectra_raw=None, wn_raw=
 
     comps = []
     if gp.valid and scores is not None:
-        comps = component_coupling(scores, gp.primary, gp.corroborating)
+        comps = component_coupling(scores, gp.primary, gp.corroborating,
+                                   variance_ratio=explained_variance_ratio)
         shares = loading_substrate_share(components, wn)
         for k, c in enumerate(comps):
             c["loading_substrate_share"] = shares[k] if k < len(shares) else None
@@ -771,35 +914,19 @@ def embedding_confound_metrics(*, spectra, wn, coords, spectra_raw=None, wn_raw=
 
 
 def banner_bullets(report):
-    """The compact numeric lines the on-plot banner shows, most damning first.
+    """The compact numeric lines the on-plot banner shows, one per finding and in that order.
 
     Deliberately NOT the ``findings`` sentences: those are the full argument and run three
     lines each, and a banner nobody reads to the end is a banner that failed. Each bullet is
     one clause and one number; the full sentences stay in ``findings`` (the panel puts them
     in the banner's tooltip and the export carries them verbatim).
+
+    They are BUILT BY :func:`assess`, next to the finding each one summarises, rather than
+    re-derived from the metrics here. Re-deriving is how a banner ends up asserting something
+    the verdict no longer claims: the criteria are conditional on each other now, and a second
+    copy of those conditions is a second thing to get wrong.
     """
-    m = report.metrics if report is not None else {}
-    out = []
-    worst = _worst_component(m.get("components") or [])
-    if worst is not None and worst.get("r_min") is not None and worst["r_min"] >= COMPONENT_PROXY_R_MAX:
-        out.append(f"Component {worst['component'] + 1} <b>is</b> the glass/cell ratio: "
-                   f"ρ = {worst['r']:+.2f} (and {worst['r_corroborating']:+.2f} on the "
-                   "independent 569 cm⁻¹ substrate band)")
-    r_nb = m.get("neighbourhood_r")
-    if r_nb is not None and r_nb >= NEIGHBOURHOOD_R_MAX:
-        out.append(f"Neighbours in this plot share glass fraction, not chemistry: "
-                   f"ρ = {r_nb:+.3f} (chance ≈ 0.02)")
-    eta2 = m.get("cluster_eta2")
-    if eta2 is not None and eta2 >= CLUSTER_PROXY_ETA2_MAX:
-        out.append(f"The cluster overlay is binning glass fraction: cluster label explains "
-                   f"{eta2:.0%} of it (ε² = {eta2:.2f})")
-    share = m.get("l2_substrate_share")
-    if share is not None and share >= L2_SUBSTRATE_SHARE_MAX:
-        ch = m.get("l2_channel_share")
-        out.append(f"Substrate windows (1050–1150, 500–650 cm⁻¹) carry {share:.0%} of the L2 "
-                   f"norm every distance is computed from"
-                   + (f", on {ch:.0%} of the axis" if ch else ""))
-    return out
+    return list(getattr(report, "bullets", None) or [])
 
 
 #: What the plot is still good for once the chemical reading is withdrawn. Stated
@@ -817,8 +944,11 @@ def banner_html(report):
     if report.verdict == "confounded":
         border, bg, fg = "#b00020", "#fdecea", "#7a0016"
         head = "⚠ THIS EMBEDDING IS A CELL-vs-GLASS AXIS — NOT CHEMISTRY"
-        lead = ("Where a cell sits in this plot is set mainly by how much coverslip glass was in "
-                "the laser spot, not by what the cell is made of.")
+        lead = ("Where a cell sits in this plot is set mainly by how much of the laser spot that "
+                "cell filled, not by what the cell is made of. Coverslip signal sits under every "
+                "spectrum and changes little; what varies is how much cell is on top of it, and "
+                "scaling every spectrum to the same total makes that balance the biggest axis in "
+                "the data.")
         body = "".join(f"<li>{b}</li>" for b in banner_bullets(report))
         tail = (f"<b>Still valid here:</b> {STILL_VALID_USES}. "
                 "<b>Not valid:</b> reading clusters, distances or directions in this plot as "
@@ -837,12 +967,41 @@ def banner_html(report):
             f"<div>{tail}</div></div>")
 
 
+def caption_line(report):
+    """ONE line, plain text, for a figure caption — the live plot box and every exported frame.
+
+    The banner above the scatter is a Qt widget: it does not travel. A GIF of the perplexity sweep
+    does, and it is the artifact most likely to end up in a talk, where nobody can hover a tooltip
+    or scroll up to a red box. So the verdict has to be inside the figure itself, in the caption
+    that is burned into every frame. Kept to one sentence and no HTML for exactly that reason.
+
+    Returns "" for a clean verdict. Leads with "⚠" — the renderer keys the red treatment on it.
+    """
+    if report is None or getattr(report, "verdict", "ok") == "ok":
+        return ""
+    if report.verdict == "confounded":
+        why = ""
+        m = getattr(report, "metrics", None) or {}
+        lead = _worst_component(m.get("components") or [], COMPONENT_VARIANCE_MIN)
+        if lead is not None and _component_trips(lead) and lead.get("r") is not None:
+            why = f"  [PC{lead['component'] + 1} ρ = {lead['r']:+.2f} vs the raw glass/cell ratio]"
+        elif m.get("neighbourhood_r") is not None and m["neighbourhood_r"] >= NEIGHBOURHOOD_R_MAX:
+            why = f"  [neighbourhood ρ = {m['neighbourhood_r']:+.2f} vs that ratio]"
+        # Kept under ~200 characters on purpose: `sweep_gif` wraps it to the canvas width, and a
+        # third line for the sake of four trailing characters is what makes a warning look like
+        # boilerplate.
+        return ("⚠ SUBSTRATE CONFOUND — position here is mainly how much of the laser spot the cell "
+                "filled, not chemistry; do not read clusters or distances as biology." + why)
+    return ("⚠ SUBSTRATE-CONFOUND CHECK INCOMPLETE — this plot has not been shown to be chemistry "
+            "rather than coverslip. Unmeasured is not the same as clean.")
+
+
 def cluster_verdict_html(metrics):
     """The red line appended to the cluster overlay's silhouette read-out.
 
     The silhouette score answers "are these clusters tight?" and says nothing about what
     they are tight ON. Left alone next to a 3-colour scatter it reads as a chemical
-    finding, so when the labels partition the glass fraction the read-out has to say so on
+    finding, so when the labels partition the cell-to-glass balance the read-out has to say so on
     the same line. Returns "" when the labels are clean or unmeasured.
     """
     eta2 = (metrics or {}).get("cluster_eta2")
@@ -853,9 +1012,10 @@ def cluster_verdict_html(metrics):
     if len(meds) >= 2:
         spread = (f" — median glass/cell ratio {np.exp(min(meds)):.2f}× to "
                   f"{np.exp(max(meds)):.2f}× across them")
-    return (f"<br><span style='color:#b00020; font-weight:bold;'>⚠ These clusters are substrate "
-            f"glass-fraction bins: cluster label explains {eta2:.0%} of the raw glass/cell ratio "
-            f"(ε² = {eta2:.2f}){spread}. Not a chemical grouping.</span>")
+    return (f"<br><span style='color:#b00020; font-weight:bold;'>⚠ These clusters are beam-fill "
+            f"bins — they sort cells by how much cell was in the laser spot: cluster label "
+            f"explains {eta2:.0%} of the raw glass/cell ratio (ε² = {eta2:.2f}){spread}. Not a "
+            f"chemical grouping.</span>")
 
 
 def csv_column_suffix(report):
@@ -884,16 +1044,20 @@ def axis_notes(report, axis_components=None, coords=None, proxy=None):
     — PCA passes ``{0: 0, 1: 1}``. For t-SNE/UMAP there is no component, so the axes are
     tested directly against the proxy from ``coords``. Returns ``{axis_index: suffix}``;
     empty when nothing trips, so the panel appends nothing to a clean plot.
+
+    This is NOT gated on the global verdict, and that is the point of the split: a contaminated
+    component too small to withdraw the whole plot still gets its axis named, because the reader
+    of that axis is being misled even when the plot as a whole is fine.
     """
     out = {}
-    if report is None or report.verdict != "confounded":
+    if report is None or not report.metrics.get("proxy_valid"):
         return out
     by_comp = {c["component"]: c for c in (report.metrics.get("components") or [])}
     if axis_components:
         for ax, comp in axis_components.items():
             c = by_comp.get(comp)
-            if c and c.get("r_min") is not None and c["r_min"] >= COMPONENT_PROXY_R_MAX:
-                out[ax] = f"⚠ = substrate glass fraction (ρ={c['r']:+.2f})"
+            if c and _component_trips(c):
+                out[ax] = f"⚠ = cell-vs-glass beam fill (ρ={c['r']:+.2f})"
         return out
     if coords is None or proxy is None:
         return out
@@ -901,5 +1065,5 @@ def axis_notes(report, axis_components=None, coords=None, proxy=None):
     for ax in range(min(2, C.shape[1])):
         r, p = _spearman(C[:, ax], proxy)
         if r is not None and abs(r) >= COMPONENT_PROXY_R_MAX and p is not None and p < COMPONENT_PROXY_P_MAX:
-            out[ax] = f"⚠ ≈ substrate glass fraction (ρ={r:+.2f})"
+            out[ax] = f"⚠ ≈ cell-vs-glass beam fill (ρ={r:+.2f})"
     return out

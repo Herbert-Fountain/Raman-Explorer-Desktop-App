@@ -124,7 +124,7 @@ class _ClusteringPanel:
         sil_label.setWordWrap(True)
 
         def _cluster_verdict(labels):
-            """Measure whether THESE labels partition the glass fraction, park the verdict on the
+            """Measure whether THESE labels partition the cell-to-glass balance, park the verdict on the
             entry so the export can pick it up, and return the red line for the silhouette
             read-out. Runs on every re-cluster because K and method change the labels — a verdict
             measured for K=3 says nothing about K=7. Never raises: the overlay must keep working
@@ -331,7 +331,7 @@ class _ClusteringPanel:
         return gp
 
     def _substrate_report(self, ctx, spec, coords, scores=None, components=None,
-                          cluster_labels=None):
+                          cluster_labels=None, variance_ratio=None):
         """Measure the substrate confound on the rows this tab is about to draw and assess it.
 
         ``scores``/``components`` are supplied by the PCA tab only; UMAP and t-SNE have neither, so
@@ -343,7 +343,8 @@ class _ClusteringPanel:
             wn = getattr(ctx, "wavenumbers", None)
             m = _sc.embedding_confound_metrics(
                 spectra=spec, wn=wn, coords=coords, components=components, scores=scores,
-                cluster_labels=cluster_labels, proxy=gp)
+                cluster_labels=cluster_labels, proxy=gp,
+                explained_variance_ratio=variance_ratio)
             return _sc.assess(m)
         except Exception:
             _logger.warning("substrate-confound diagnostic failed", exc_info=True)
@@ -463,8 +464,11 @@ class _ClusteringPanel:
         # Measured on the FULL retained representation, not just the two components plotted: the
         # cluster overlay below runs on `coords_all`, and on another well the mixing axis need not
         # be the leading one.
+        # `explained_variance_ratio_` is not decoration: it decides whether a contaminated
+        # component is big enough to withdraw the whole plot or only its own axis.
         report = self._substrate_report(ctx, spec, coords_all[:, :2], scores=coords_all,
-                                        components=pca.components_)
+                                        components=pca.components_,
+                                        variance_ratio=pca.explained_variance_ratio_)
         entry["_substrate_report"] = report
         self._apply_axis_notes(scatter, report, {0: 0, 1: 1})
         scree = _make_scree_widget(var)
@@ -539,6 +543,21 @@ class _ClusteringPanel:
         caption_host = QLabel(); caption_host.setVisible(False); caption_host.setWordWrap(True)
         caption_host.setAlignment(Qt.AlignmentFlag.AlignCenter)
         caption_host.setStyleSheet("background: white; color: gray; font-size: 8pt;")
+        # The substrate verdict as a red SUB-CAPTION inside the figure box. The banner above is a
+        # tab widget: it is not part of the figure, so it is lost the moment anyone crops the white
+        # rectangle out of a screenshot — and it is absent entirely from the exported GIF, which is
+        # the artifact most likely to reach a talk. This line is inside the box, and the same text
+        # rides into every exported frame via figure_texts (see _substrate_note there).
+        verdict_host = QLabel(); verdict_host.setWordWrap(True)
+        verdict_host.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        verdict_host.setStyleSheet(
+            "background: white; color: #b00020; font-size: 8pt; font-weight: bold;")
+        _vtxt = ""
+        try:
+            _vtxt = _sc.caption_line(report)
+        except Exception:
+            _logger.debug("substrate caption line unavailable", exc_info=True)
+        verdict_host.setText(_vtxt); verdict_host.setVisible(bool(_vtxt))
         white_box = QWidget(); white_box.setObjectName("tsnePlotBox")
         white_box.setStyleSheet("#tsnePlotBox { background: white; }")   # scoped so pyqtgraph is untouched
         wb = QVBoxLayout(white_box); wb.setContentsMargins(8, 6, 8, 6); wb.setSpacing(4)
@@ -546,6 +565,7 @@ class _ClusteringPanel:
         _mid = QHBoxLayout(); _mid.setContentsMargins(0, 0, 0, 0); _mid.setSpacing(0)
         _mid.addWidget(scatter); _mid.addWidget(cbar_host)
         wb.addLayout(_mid)
+        wb.addWidget(verdict_host)          # red verdict directly under the scatter, ABOVE the caption
         wb.addWidget(caption_host)
         entry["_perp_title_host"] = title_host
         entry["_perp_caption_host"] = caption_host

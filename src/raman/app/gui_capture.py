@@ -336,8 +336,16 @@ def _save_session_fingerprint(data):
         artifacts[k] = ("<present>" if v else "<absent>") if k in VOLATILE_PATHS else _fp(v)
 
     snap = data.get("results_snapshot") or {}
-    stable = {k: _fp(snap[k]) for k in sorted(snap)
-              if k in ("ids", "band_a", "band_b", "area", "cluster_kmeans3", "group", "area_label")}
+    # Same hole as the bundled `results.npz`: pinning `cluster_kmeans3` under its bare name puts an
+    # unqualified embedding label into a durable artifact. The fingerprint is renamed from the
+    # verdict too, so a run whose verdict CHANGES shows up as a key change rather than as a silent
+    # relabelling of the same numbers.
+    from raman.analysis.results_snapshot import rename_embedding_keys as _ren_emb
+    _keys = [k for k in sorted(snap)
+             if k in ("ids", "band_a", "band_b", "area", "cluster_kmeans3", "group", "area_label")]
+    _ren = _ren_emb(snap, _keys)
+    stable = {_ren[k]: _fp(snap[k]) for k in _keys}
+    stable["substrate_verdict"] = (snap.get("substrate_confound") or {}).get("verdict")
 
     return {"data_keys": sorted(data),
             "manifest": _fp(manifest),

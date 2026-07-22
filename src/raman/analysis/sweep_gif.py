@@ -18,6 +18,38 @@ def _axis_limits(frames: np.ndarray, pad: float = 0.06):
     return (lo[0] - m[0], hi[0] + m[0]), (lo[1] - m[1], hi[1] + m[1])
 
 
+def _split_caption(caption):
+    """Split a leading WARNING line off the caption. Returns (warning, rest), either possibly None.
+
+    A caption whose first line starts with "⚠" is a verdict, not small print — `substrate_confound`
+    puts the embedding's substrate verdict there so it reaches the exported GIF, which carries no
+    Qt banner and is the artifact most likely to be shown to someone who never opened the app.
+    Rendered in the banner's red rather than the caption's grey, because an unmissable warning that
+    is then drawn as 8pt grey small print is a warning that failed.
+    """
+    if not caption:
+        return None, None
+    parts = str(caption).split("\n", 1)
+    if parts[0].lstrip().startswith("⚠"):
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        return parts[0].strip(), (rest or None)
+    return None, str(caption)
+
+
+def _wrap_lines(text, fig_w_in, fontsize):
+    """Wrap `text` to the canvas width and return the lines.
+
+    Done here rather than with matplotlib's ``wrap=True`` because that reflows at DRAW time: the
+    layout code cannot then know how tall the block will be, so it cannot reserve room for it, and
+    a two-line caption under a three-line warning silently overlaps. The 0.55 is an average
+    glyph-width-to-point-size ratio for the default sans face — approximate on purpose, and only
+    ever used to pick a line count.
+    """
+    import textwrap
+    cpl = max(30, int(fig_w_in * 72.0 / (float(fontsize) * 0.55)))
+    return textwrap.wrap(str(text), cpl) or [""]
+
+
 def _draw_scale(fig, cax, colorbar):
     """Draw the top/bottom-percentile THRESHOLD legend onto axes `cax` (swatches + labels), kept
     inside cax's own [0,1] coords so a long label / row never clips the frame. (Continuous scales are
@@ -70,8 +102,16 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
             hi = None            # wrong length or all-one-group -> nothing to reorder; single pass
     # a wider canvas when a scale/legend is shown, so the legend column never crowds the scatter
     w_factor = 1.42 if colorbar else 1.0
+    warn_text, cap_text = _split_caption(caption)     # a leading "⚠ ..." line is a verdict, not small print
+    _fw = size_in * w_factor
+    cap_lines = _wrap_lines(cap_text, _fw, 8) if cap_text else []
+    warn_lines = _wrap_lines(warn_text, _fw, 9) if warn_text else []
+    _lh = 1.38 / (72.0 * size_in)                     # one text line, as a fraction of figure HEIGHT
+    cap_h, warn_h = len(cap_lines) * 8 * _lh, len(warn_lines) * 9 * _lh
     top_pad = 0.09 if title else 0.0        # reserve a top strip for the title / bottom for the caption
-    bot_pad = 0.10 if caption else 0.0
+    # max(0.10, ...) keeps the pre-existing one/two-line caption layout byte-identical and only
+    # grows the reserved strip when a verdict line is actually present.
+    bot_pad = max(0.10, cap_h + warn_h + 0.03) if (cap_lines or warn_lines) else 0.0
     def _inset(rect):
         x, y, w, h = rect
         return [x, y + bot_pad, w, max(0.05, h - top_pad - bot_pad)]
@@ -133,9 +173,16 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                 iax = fig.add_axes(region); iax.imshow(cbar, aspect="auto"); iax.axis("off")
         if title:
             fig.text(0.5, 0.985, str(title), ha="center", va="top", fontsize=13)
-        if caption:
-            fig.text(0.5, 0.012, str(caption), ha="center", va="bottom", fontsize=8,
-                     color="0.35", wrap=True)
+        _y = 0.012
+        if cap_lines:
+            fig.text(0.5, _y, "\n".join(cap_lines), ha="center", va="bottom", fontsize=8,
+                     color="0.35", linespacing=1.35)
+            _y += cap_h + 0.012
+        if warn_lines:
+            # Same red as the on-plot banner (#b00020), sitting directly above the caption so it
+            # reads as part of the figure and cannot be cropped off with the app chrome.
+            fig.text(0.5, _y, "\n".join(warn_lines), ha="center", va="bottom", fontsize=9,
+                     color="#b00020", weight="bold", linespacing=1.35)
         fig.canvas.draw()
         buf = np.asarray(fig.canvas.buffer_rgba()).copy()
         imgs.append(buf)

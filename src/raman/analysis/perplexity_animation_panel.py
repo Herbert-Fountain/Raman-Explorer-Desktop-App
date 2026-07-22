@@ -73,11 +73,17 @@ def colorbar_meta(settings, scalars):
     return {"kind": "continuous", "cmap": settings["cmap"], "vmin": vmin, "vmax": vmax, "label": label}
 
 
-def figure_texts(settings, n_cells):
+def figure_texts(settings, n_cells, substrate_note=None):
     """Auto (title, caption) for the animation figure. Pure — derived from the settings + the cell
     count. The title names the plot; the COLORING variable/band lives on the colorbar (not repeated
     in the title). The caption folds in genuinely useful, non-obvious context: what the continuity
-    mode means (independent = an unbiased per-frame fit) and the standard t-SNE reading caveat."""
+    mode means (independent = an unbiased per-frame fit) and the standard t-SNE reading caveat.
+
+    ``substrate_note`` (``substrate_confound.caption_line``) is prepended as the caption's FIRST
+    line. This is the only text `sweep_gif` receives, so it is the only route by which the
+    substrate verdict reaches an exported GIF — and the GIF is the artifact most likely to be
+    shown to someone who never saw the red banner in the app. First line, not last: it is the one
+    that gets read, and `sweep_gif` paints a leading "⚠" line in the banner's red."""
     title = "Single-Cell Raman t-SNE"          # coloring detail is on the colorbar, not duplicated here
     perps = f"perplexity {int(settings['perp_start'])}–{int(settings['perp_stop'])}"
     cont = "independent inits" if settings.get("continuity") == "independent" else "warm-started"
@@ -87,6 +93,9 @@ def figure_texts(settings, n_cells):
         scale = str(settings.get("cmap", ""))
     caption = (f"n = {int(n_cells)} cells  ·  {perps} ({cont})  ·  {scale}  ·  "
                "t-SNE preserves local neighborhood structure, not global distances or cluster sizes")
+    note = (substrate_note or "").strip()
+    if note:
+        caption = f"{note}\n{caption}"
     return title, caption
 
 
@@ -714,10 +723,32 @@ class PerplexityAnimationPanel:
         except Exception:
             _logger.debug("hide live colorbar failed", exc_info=True)
 
+    def _substrate_note(self):
+        """The one-line substrate verdict for the embedding this animation is drawn on, or None.
+
+        The t-SNE tab parks its :class:`SubstrateReport` on ``entry["_substrate_report"]`` before
+        building this panel; this is the seam by which the verdict reaches the exported GIF, which
+        has no banner of its own. Never raises — a missing note must not cost the user an export,
+        but note that "" and None both mean CLEAN here, so the seam is guarded rather than
+        swallowed silently: a diagnostic that cannot be read leaves the report's own "caveat"
+        wording in place upstream."""
+        try:
+            from raman.analysis import substrate_confound as _sc
+            return _sc.caption_line(self.entry.get("_substrate_report")) or None
+        except Exception:
+            _logger.debug("substrate caption note unavailable", exc_info=True)
+            return None
+
     def _update_live_texts(self):
         """Set the live title + caption (from the SAME figure_texts as the export) into the hosts the
         t-SNE tab provides, so the live view carries them too — no more live/GIF discrepancy. No-op
-        when the hosts are absent (bare/test ctx) or no animation is generated."""
+        when the hosts are absent (bare/test ctx) or no animation is generated.
+
+        NO ``substrate_note`` here, deliberately: the t-SNE tab paints the verdict permanently into
+        its own red host inside the same white figure box, so adding it to the caption as well
+        prints it twice, three lines apart, in the live view. The export paths DO pass it — the GIF
+        has no such host, and the caption is its only way in. Both views end up carrying the verdict
+        exactly once."""
         th = self.entry.get("_perp_title_host"); ch = self.entry.get("_perp_caption_host")
         if (th is None and ch is None) or self._frames is None:
             return
@@ -844,7 +875,8 @@ class PerplexityAnimationPanel:
         colorbar = self._colorbar
         highlight = self._highlight
         fps, dpi = int(settings["fps"]), int(settings["dpi"])
-        title, caption = figure_texts(settings, int(self._frames.shape[1]))   # auto title + caption
+        title, caption = figure_texts(settings, int(self._frames.shape[1]),   # auto title + caption
+                                      substrate_note=self._substrate_note())  # ...+ the verdict
         from qtpy.QtWidgets import QApplication as _QA
         fam = _QA.instance().font().family() if _QA.instance() else None   # match the live colorbar font
 
@@ -900,7 +932,8 @@ class PerplexityAnimationPanel:
         colorbar, highlight = self._colorbar, self._highlight
         dpi, fps = int(s["dpi"]), int(s["fps"])
         show_label, show_axes, show_grid = bool(s["show_label"]), bool(s["show_axes"]), bool(s["show_grid"])
-        title, caption = figure_texts(s, int(self._frames.shape[1]))   # same auto title+caption as export
+        title, caption = figure_texts(s, int(self._frames.shape[1]),   # same auto title+caption as export
+                                      substrate_note=self._substrate_note())
         entry = {"id": uuid.uuid4().hex, "name": _suggest(s)[:-4], "settings": s}
         from qtpy.QtWidgets import QApplication as _QA
         fam = _QA.instance().font().family() if _QA.instance() else None   # match the live colorbar font
