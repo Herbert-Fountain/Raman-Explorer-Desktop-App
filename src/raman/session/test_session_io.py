@@ -809,3 +809,80 @@ def test_jsonable_sessions_coerces_objects_so_a_backfilled_round_can_save():
     assert [s["session_id"] for s in out] == ["r1", "r2"]
     json.dumps(out)                                   # must NOT raise — this is the bug being guarded
     assert jsonable_sessions(None) == []
+
+
+# ---------------------------------------------------------------------------
+# The session bundle must not hand a collaborator an unqualified embedding label.
+# ---------------------------------------------------------------------------
+def _snapshot_with_verdict(verdict):
+    return {
+        "ids": np.array([1, 2, 3]),
+        "band_a": np.array([1.0, 2.0, 3.0]),
+        "area": np.array([10.0, 11.0, 12.0]),
+        "pca": np.zeros((3, 2)),
+        "pca_var": np.array([80.0, 10.0]),
+        "cluster_kmeans3": np.array([0, 1, 2]),
+        "substrate_confound": {"verdict": verdict, "findings": ["because reasons"],
+                               "warnings": [], "notes": [], "not_evaluated": [],
+                               "metrics": {"cluster_eta2": 0.83}},
+    }
+
+
+def _bundled_results(tmp_path, snapshot):
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
+    out = tmp_path / "s.zip"
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3,
+                     "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out),
+        "results_snapshot": snapshot,
+        "results_csv": "cell_id\n1\n",
+    })
+    with zipfile.ZipFile(out) as z:
+        names = set(z.namelist())
+        npz = np.load(io.BytesIO(z.read("results.npz")))
+        sub = json.loads(z.read("substrate_confound.json")) if "substrate_confound.json" in names else None
+    return names, npz, sub
+
+
+def test_bundled_results_npz_carries_the_substrate_verdict_in_the_KEY_NAMES(tmp_path):
+    """`np.load(results.npz)["cluster_kmeans3"]` is the leak the CSV rename does not cover.
+
+    The CSV renames its columns from the verdict, but the npz bundled beside it kept the bare
+    names — so a collaborator handed the session zip reads a beam-fill gradient under a
+    chemical name, months later, with no memory of any banner. Same mechanism as the CSV: the
+    verdict is welded to the NAME, so anything keyed on the old one fails loudly.
+    """
+    names, npz, sub = _bundled_results(tmp_path, _snapshot_with_verdict("confounded"))
+    assert "cluster_kmeans3" not in npz.files, npz.files
+    assert "cluster_kmeans3__SUBSTRATE_CONFOUNDED" in npz.files
+    assert "pca__SUBSTRATE_CONFOUNDED" in npz.files
+    assert "pca_var__SUBSTRATE_CONFOUNDED" in npz.files
+    # non-embedding columns are untouched: they are not derived from the embedding.
+    assert "ids" in npz.files and "band_a" in npz.files and "area" in npz.files
+    # ...and the verdict itself travels, so the reason is IN the bundle and not only in the name.
+    assert "substrate_confound.json" in names
+    assert sub["verdict"] == "confounded" and sub["findings"] == ["because reasons"]
+
+
+def test_an_UNCHECKED_verdict_also_renames_because_unmeasured_is_not_clean(tmp_path):
+    _names, npz, _sub = _bundled_results(tmp_path, _snapshot_with_verdict("caveat"))
+    assert "cluster_kmeans3__substrate_UNCHECKED" in npz.files
+    assert "cluster_kmeans3" not in npz.files
+
+
+def test_a_clean_verdict_leaves_the_npz_names_alone(tmp_path):
+    """A suffix on every export would train people to strip it. Clean means clean."""
+    _names, npz, _sub = _bundled_results(tmp_path, _snapshot_with_verdict("ok"))
+    assert "cluster_kmeans3" in npz.files and "pca" in npz.files
+    assert not any("SUBSTRATE" in k or "substrate" in k for k in npz.files)
+
+
+def test_a_snapshot_with_NO_verdict_at_all_is_treated_as_unchecked(tmp_path):
+    """The verdict is absent only when the diagnostic never ran. Exporting a bare `cluster_kmeans3`
+    in that case is exactly the silent pass this mechanism exists to remove."""
+    snap = _snapshot_with_verdict("ok")
+    snap.pop("substrate_confound")
+    names, npz, _sub = _bundled_results(tmp_path, snap)
+    assert "cluster_kmeans3__substrate_UNCHECKED" in npz.files
+    assert "substrate_confound.json" not in names        # nothing to write, and no invented verdict

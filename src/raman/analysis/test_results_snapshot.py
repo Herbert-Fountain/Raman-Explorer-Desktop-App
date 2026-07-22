@@ -110,7 +110,7 @@ def test_snapshot_csv_full_columns_and_order():
 def test_snapshot_csv_renames_embedding_columns_when_confounded():
     """A confounded embedding must not export a column a script can read as chemistry. The verdict
     lives in the column NAME, so a consumer keyed on `kmeans3_cluster` raises a KeyError rather
-    than silently ingesting an optical-loading gradient."""
+    than silently ingesting a beam-fill gradient."""
     rows = _rows(rs.snapshot_csv(_full_snap("confounded")))
     assert rows[0][-3:] == ["PC1__SUBSTRATE_CONFOUNDED", "PC2__SUBSTRATE_CONFOUNDED",
                             "kmeans3_cluster__SUBSTRATE_CONFOUNDED"]

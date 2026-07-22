@@ -626,3 +626,61 @@ def test_status_long_path_does_not_widen_panel(_app):
     for _ in range(6):
         _app.processEvents()
     assert sa.horizontalScrollBar().maximum() == 0    # the long path wrapped; the panel did not widen
+
+
+def test_figure_texts_burns_the_substrate_verdict_into_the_caption():
+    """`figure_texts` is the ONLY text `sweep_gif` gets. If the verdict is not in here it is not in
+    the exported GIF, and the GIF is what ends up on a slide."""
+    from raman.analysis.perplexity_animation_panel import figure_texts
+    s = ta.sanitize({"coloring_mode": "fl"})
+    _t, plain = figure_texts(s, 300)
+    assert "SUBSTRATE" not in plain
+    _t, warned = figure_texts(s, 300, substrate_note="⚠ SUBSTRATE CONFOUND - not chemistry")
+    assert warned.startswith("⚠ SUBSTRATE CONFOUND")     # first line -> rendered red, never cropped
+    assert plain in warned                                    # the ordinary caption is not lost
+    assert "\n" in warned
+
+
+def test_the_animation_panel_reads_the_verdict_off_the_entry(_app):
+    """The t-SNE tab parks its report on `entry["_substrate_report"]` before building this panel.
+    That is the seam the caption note travels through; a panel that ignores it exports a clean GIF
+    for a confounded embedding."""
+    import pyqtgraph as pg
+    from raman.analysis import substrate_confound as sc
+    entry = {"dots": pg.ScatterPlotItem(), "ids": np.arange(4)}
+    panel = pap.PerplexityAnimationPanel.__new__(pap.PerplexityAnimationPanel)
+    panel.entry = entry
+    assert panel._substrate_note() is None                      # nothing parked -> nothing added
+    entry["_substrate_report"] = sc.SubstrateReport(verdict="confounded")
+    note = panel._substrate_note()
+    assert note and "SUBSTRATE CONFOUND" in note
+
+
+def test_the_live_caption_does_not_repeat_the_verdict_the_red_host_already_shows(_app):
+    """One verdict per view.
+
+    The t-SNE tab paints the verdict into a dedicated red label inside the same white figure box.
+    If the live caption ALSO carried it, the box would print the same sentence twice, three lines
+    apart — which reads as a rendering bug and dilutes the thing it is trying to make unmissable.
+    The EXPORT still carries it in the caption, because a GIF has no red host: that asymmetry is
+    the point, and this guards it against being "tidied" into symmetry.
+    """
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QLabel
+    from raman.analysis import substrate_confound as sc
+    title_host, cap_host = QLabel(), QLabel()
+    entry = {"dots": pg.ScatterPlotItem(), "ids": np.arange(4),
+             "_perp_title_host": title_host, "_perp_caption_host": cap_host,
+             "_substrate_report": sc.SubstrateReport(verdict="confounded")}
+    panel = pap.PerplexityAnimationPanel.__new__(pap.PerplexityAnimationPanel)
+    panel.entry = entry
+    panel._frames = np.zeros((3, 7, 2))
+    panel._current_settings = lambda: ta.default_settings()
+    assert panel._substrate_note(), "the verdict IS available to this panel"
+    panel._update_live_texts()
+    assert "SUBSTRATE CONFOUND" not in cap_host.text()
+    assert "n = 7 cells" in cap_host.text()
+    # ...and the export path, which has no red host to lean on, still burns it in.
+    _t, exported = pap.figure_texts(ta.default_settings(), 7,
+                                    substrate_note=panel._substrate_note())
+    assert "SUBSTRATE CONFOUND" in exported

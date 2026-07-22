@@ -27,7 +27,8 @@ from raman.core.analysis_seed import ANALYSIS_SEED as _SEED   # shared single so
 _logger = _get_logger("results")
 
 
-def _substrate_verdict(art, spec_f, finite, coords, components, cluster_labels):
+def _substrate_verdict(art, spec_f, finite, coords, components, cluster_labels,
+                       variance_ratio=None):
     """The substrate-confound verdict for the PCA + K-means columns this snapshot exports.
 
     Measured on the SAME finite rows the snapshot keeps, against the RAW arm sliced by the same
@@ -47,7 +48,8 @@ def _substrate_verdict(art, spec_f, finite, coords, components, cluster_labels):
             raw = None
         m = _sc.embedding_confound_metrics(
             spectra=spec_f, wn=wn, coords=coords[:, :2], spectra_raw=raw, wn_raw=wn_raw,
-            components=components, scores=coords, cluster_labels=cluster_labels)
+            components=components, scores=coords, cluster_labels=cluster_labels,
+            explained_variance_ratio=variance_ratio)
         return _sc.assess(m).to_dict()
     except Exception as _se:
         _logger.warning(f"[results] substrate-confound verdict not measured: {_se}")
@@ -118,7 +120,8 @@ def compute_snapshot(art, band_ab=None, groups=None):
             # bare `PC1`/`PC2` — an unqualified embedding column — on every well too small to
             # cluster, which is precisely the silent pass this mechanism exists to remove.
             snap["substrate_confound"] = _substrate_verdict(
-                art, spec_f, finite, coords, pca.components_, snap.get("cluster_kmeans3"))
+                art, spec_f, finite, coords, pca.components_, snap.get("cluster_kmeans3"),
+                variance_ratio=pca.explained_variance_ratio_)
     except Exception as _pe:
         # Without this block the snapshot has no `pca`/`pca_var` AND no `cluster_kmeans3`.
         _logger.warning(f"[results] PCA embedding omitted from the snapshot: {_pe}")
@@ -140,6 +143,36 @@ def _sfx_from(snap, csv_column_suffix):
     return csv_column_suffix(rec.get("verdict", "caveat"))
 
 
+#: Snapshot keys DERIVED FROM THE EMBEDDING, and therefore renamed by the substrate verdict
+#: wherever they are exported. `ids`/`band_a`/`band_b`/`area` are measurements, not embedding
+#: products, and keep their names — a suffix on every column would train a reader to strip it.
+EMBEDDING_KEYS = ("pca", "pca_var", "cluster_kmeans3")
+
+
+def snapshot_column_suffix(snap):
+    """The suffix this snapshot's embedding-derived names must carry, out of ANY export.
+
+    ``results.csv`` was not the only way an unqualified `cluster_kmeans3` left the app: the
+    session zip bundles a `results.npz` beside it, and `np.load(...)["cluster_kmeans3"]` handed a
+    collaborator a beam-fill gradient under a chemical name months later, with no banner in sight.
+    One function, so the CSV writer, the session bundler and the capture fingerprint cannot drift
+    into disagreeing about what a column is called.
+    """
+    from raman.analysis.substrate_confound import csv_column_suffix as _sfx
+    return _sfx_from(snap or {}, _sfx)
+
+
+def rename_embedding_keys(snap, keys=None):
+    """``{key: renamed_key}`` for the embedding-derived keys present in ``snap``.
+
+    Identity mapping when the verdict is clean (or there is no embedding), so a clean export is
+    byte-identical to what it always was.
+    """
+    sub = snapshot_column_suffix(snap)
+    src = list(snap or {}) if keys is None else list(keys)
+    return {k: (f"{k}{sub}" if (sub and k in EMBEDDING_KEYS) else k) for k in src}
+
+
 def snapshot_csv(snap) -> str:
     """Render a results snapshot dict to CSV text (one row per cell). A column appears only when its
     key is present in ``snap``."""
@@ -153,11 +186,10 @@ def snapshot_csv(snap) -> str:
     # read months later, by a script, with no memory of what the Clustering tab said — so the only
     # place a verdict cannot be dropped is inside the name a consumer keys on. A confounded run
     # exports `PC1__SUBSTRATE_CONFOUNDED` / `kmeans3_cluster__SUBSTRATE_CONFOUNDED`, and anything
-    # expecting the old names fails loudly instead of quietly reading an optical-loading gradient
+    # expecting the old names fails loudly instead of quietly reading a beam-fill gradient
     # as chemistry. Nothing in this repo reads results.csv back, so the rename costs nothing here
     # and buys exactly the failure it should.
-    from raman.analysis.substrate_confound import csv_column_suffix as _sfx
-    sub = _sfx_from(snap, _sfx)
+    sub = snapshot_column_suffix(snap)
     cols = ["cell_id"]
     if has("band_a"):
         cols.append("band_a_mean")

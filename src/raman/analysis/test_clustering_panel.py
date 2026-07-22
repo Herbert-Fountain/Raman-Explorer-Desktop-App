@@ -159,7 +159,7 @@ def test_pca_tab_paints_the_confound_banner_above_the_scatter(_app):
     banners = _banner_labels(tab)
     assert len(banners) == 1, "the PCA tab must carry exactly one substrate verdict banner"
     txt = banners[0].text()
-    assert "NOT CHEMISTRY" in txt and "coverslip glass" in txt
+    assert "NOT CHEMISTRY" in txt and "how much of the laser spot" in txt
     assert "Still valid here" in txt, "the banner says what the plot IS still good for"
     first = tab.layout().itemAt(0).widget()
     assert isinstance(first, QLabel) and first.objectName() == "substrateConfoundBanner"
@@ -176,10 +176,10 @@ def test_pca_tab_renames_the_contaminated_axis(_app):
     labels = [p.getAxis("bottom").labelText or "" for p in plots]
     scatter_x = [t for t in labels if t.startswith("PC1")]
     assert scatter_x, f"no PC1 axis found among {labels}"
-    assert "substrate glass fraction" in scatter_x[0], scatter_x[0]
+    assert "cell-vs-glass beam fill" in scatter_x[0], scatter_x[0]
     # PC2 is not the contamination and must keep its own name.
     ys = [p.getAxis("left").labelText or "" for p in plots]
-    assert any(t.startswith("PC2") and "substrate" not in t for t in ys), ys
+    assert any(t.startswith("PC2") and "beam fill" not in t for t in ys), ys
 
 
 def test_tsne_style_tab_gets_a_banner_without_any_components(_app):
@@ -214,7 +214,7 @@ def test_cluster_readout_contradicts_the_silhouette_score(_app):
     panel._add_clustering_overlay(entry, coords, lay, ctx)   # defaults to K-means, so it runs
     sil = [w for w in holder.findChildren(QLabel) if "silhouette" in w.text()]
     assert sil, "the silhouette read-out is present"
-    assert "glass-fraction bins" in sil[0].text()
+    assert "beam-fill bins" in sil[0].text()
     assert entry["_cluster_confound"]["cluster_eta2"] >= 0.25
 
 
@@ -236,6 +236,31 @@ def test_cluster_verdict_does_not_outlive_the_labels_it_was_measured_for(_app):
     assert entry["_cluster_confound"] is not None
     holder.findChildren(QComboBox)[0].setCurrentText("None")
     assert entry["_cluster_labels"] is None and entry["_cluster_confound"] is None
+
+
+def test_the_tsne_FIGURE_BOX_itself_carries_the_verdict_not_just_the_tab(_app):
+    """The banner lives OUTSIDE the white figure box, and the white box is the figure.
+
+    `#tsnePlotBox` exists so the live view matches the exported GIF, and it is a visually
+    delimited white rectangle — the natural thing to crop out of a screenshot for a slide. A
+    verdict that sits above it does not travel with the plot it is about. So the one-line verdict
+    has to be INSIDE the box, under the scatter, where the caption is.
+    """
+    from qtpy.QtWidgets import QLabel, QWidget
+    from sklearn.decomposition import PCA
+    ctx = _substrate_ctx()
+    panel = _make_panel(ctx)
+    # stand in for the real t-SNE fit (slow, and irrelevant to where the verdict is painted)
+    panel._embedding_fit = lambda method, spec: PCA(n_components=2, random_state=0).fit_transform(spec)
+    tab = panel._build_tsne(ctx)
+    box = [w for w in tab.findChildren(QWidget) if w.objectName() == "tsnePlotBox"]
+    assert len(box) == 1, "the t-SNE white figure box"
+    inside = [w.text() for w in box[0].findChildren(QLabel) if w.text()]
+    assert any("SUBSTRATE CONFOUND" in t for t in inside), inside
+    assert any("not chemistry" in t for t in inside), inside
+    # ...and it is visible, unlike the title/caption hosts which wait for an animation.
+    warn = [w for w in box[0].findChildren(QLabel) if "SUBSTRATE CONFOUND" in w.text()]
+    assert warn[0].isVisibleTo(box[0])
 
 
 def test_a_ctx_without_a_raw_arm_gets_the_amber_incomplete_banner_not_a_clean_plot(_app):

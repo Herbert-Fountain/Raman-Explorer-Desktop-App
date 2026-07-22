@@ -515,13 +515,23 @@ def write_session_zip(data):
             _log.warning("results embedding cache skipped: %s", _re)
     if data.get("results_snapshot"):
         try:
+            from raman.analysis import results_snapshot as _rs
             _snap = data["results_snapshot"]
-            _num = {k: _np.asarray(v) for k, v in _snap.items()
-                    if k in ("ids", "band_a", "band_b", "area",
-                             "pca", "pca_var", "cluster_kmeans3")}
+            _keep = ("ids", "band_a", "band_b", "area", "pca", "pca_var", "cluster_kmeans3")
+            # The ARRAY NAMES carry the substrate verdict, exactly as the CSV's column names do.
+            # Without this a collaborator handed the zip reads `np.load(results.npz)["cluster_kmeans3"]`
+            # and gets a beam-fill gradient under a chemical name, with no banner anywhere near it —
+            # the CSV rename never covered this second copy of the same labels.
+            _ren = _rs.rename_embedding_keys(_snap, _keep)
+            _num = {_ren[k]: _np.asarray(v) for k, v in _snap.items() if k in _keep}
             _rbuf = _io.BytesIO(); _np.savez_compressed(_rbuf, **_num)
             _rbytes = _rbuf.getvalue()
             _add("results.npz", (lambda _b=_rbytes: _b), stored=True)
+            # ...and the verdict itself, so the bundle explains its own column names instead of
+            # only shouting at whoever reads them.
+            if isinstance(_snap.get("substrate_confound"), dict):
+                _sb = _json.dumps(_snap["substrate_confound"], indent=2).encode("utf-8")
+                _add("substrate_confound.json", (lambda _b=_sb: _b))
             if data.get("results_csv"):
                 _rc = data["results_csv"]
                 if isinstance(_rc, str):

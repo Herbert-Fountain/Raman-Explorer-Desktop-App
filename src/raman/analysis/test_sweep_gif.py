@@ -159,3 +159,35 @@ def test_render_frames_title_caption_changes_pixels():
     plain = sg.render_frames(frames, colors, dpi=90)[0]
     titled = sg.render_frames(frames, colors, dpi=90, title="A Title", caption="a caption line")[0]
     assert plain.shape == titled.shape and not np.array_equal(plain, titled)
+
+
+def test_a_leading_WARNING_line_in_the_caption_is_burned_in_RED():
+    """The exported GIF is the artifact most likely to reach a talk, and it carries no Qt banner.
+
+    The substrate verdict travels as the first line of the caption, marked with a leading warning
+    sign. It must not render as more grey 8pt small print in a line nobody finishes: the renderer
+    paints that first line in the same red the on-plot banner uses, so a viewer with no access to
+    the app still sees a warning on every frame.
+    """
+    frames = np.zeros((1, 5, 2)); colors = np.tile([0.0, 0.0, 1.0, 1.0], (5, 1))
+    cap = "n = 300 cells  -  perplexity 5-50"
+    plain = sg.render_frames(frames, colors, dpi=90, caption=cap)[0]
+    warned = sg.render_frames(frames, colors, dpi=90,
+                              caption="⚠ SUBSTRATE CONFOUND - not chemistry\n" + cap)[0]
+    assert plain.shape == warned.shape and not np.array_equal(plain, warned)
+
+    def _reds(img):
+        r, g, b = img[..., 0].astype(int), img[..., 1].astype(int), img[..., 2].astype(int)
+        return int(((r > 120) & (r - g > 60) & (r - b > 60)).sum())
+    assert _reds(plain) == 0, "the ordinary caption is grey"
+    assert _reds(warned) > 100, "the warning line is painted in red on the frame itself"
+
+
+def test_the_warning_line_does_not_overwrite_the_caption():
+    """Both lines are present: the warning is added ABOVE the caption, not instead of it."""
+    frames = np.zeros((1, 5, 2)); colors = np.tile([0.0, 0.0, 1.0, 1.0], (5, 1))
+    cap = "n = 300 cells"
+    only_cap = sg.render_frames(frames, colors, dpi=90, caption=cap)[0]
+    both = sg.render_frames(frames, colors, dpi=90, caption="⚠ WARN\n" + cap)[0]
+    ink = lambda im: int((im[..., :3].min(axis=2) < 200).sum())
+    assert ink(both) > ink(only_cap), "the warning adds ink; the caption is still there"
