@@ -4124,3 +4124,56 @@ def test_restore_analysis_results_restores_present_result(_app):
     ns._state = {"field_reconstruction_result": {"well": "A"}}   # stale from a prior session
     SessionMixin._restore_analysis_results(ns, {"field_reconstruction_result": {"well": "B"}})
     assert ns._state["field_reconstruction_result"] == {"well": "B"}   # this session's own result
+
+
+# ---- refuse to mix spectral representations at load time -------------------------------------
+_SUB_CFG = {"preprocess": {"substrate_correction": {"enabled": True,
+                                                    "reference": "blanks-2026-06-02"}}}
+
+
+def _stamped(token=None):
+    pre = {"baseline_method": "arpls"}
+    if token is not None:
+        pre["substrate_correction"] = token
+    return {"delta": [1.0], "params": {"preprocessing": pre}}
+
+
+def test_restore_refuses_a_result_built_under_another_spectral_representation(_app):
+    """A saved Group-Stats / Ask / Field-Reconstruction result is a per-wavenumber measurement OF
+    the preprocessed spectra. Restoring one computed with the substrate correction off into an
+    analysis that builds it on would put two incomparable quantities in the same window. Refused,
+    with no migration path — the spectra are still in the session, so re-run it."""
+    from unittest.mock import MagicMock
+    from raman.core import substrate as sub
+    from raman.targeting.targeting_session import SessionMixin
+    tok = sub.current_representation(_SUB_CFG)
+    ns = MagicMock()
+    ns._cfg = _SUB_CFG
+    ns._state = {}
+    SessionMixin._restore_analysis_results(ns, {"group_stats_result": _stamped(),
+                                                "ask_results": [_stamped(tok), _stamped()]})
+    assert ns._state["group_stats_result"] is None
+    assert len(ns._state["ask_results"]) == 1        # only the matching one survives
+
+
+def test_restore_keeps_a_result_built_under_the_same_representation(_app):
+    from unittest.mock import MagicMock
+    from raman.core import substrate as sub
+    from raman.targeting.targeting_session import SessionMixin
+    tok = sub.current_representation(_SUB_CFG)
+    ns = MagicMock()
+    ns._cfg = _SUB_CFG
+    ns._state = {}
+    SessionMixin._restore_analysis_results(ns, {"group_stats_result": _stamped(tok)})
+    assert ns._state["group_stats_result"] == _stamped(tok)
+
+
+def test_restore_of_a_legacy_session_under_the_legacy_representation_is_unchanged(_app):
+    """The default path must be untouched: no correction configured, no stamp on the result."""
+    from unittest.mock import MagicMock
+    from raman.targeting.targeting_session import SessionMixin
+    ns = MagicMock()
+    ns._cfg = {"preprocess": {}}
+    ns._state = {}
+    SessionMixin._restore_analysis_results(ns, {"group_stats_result": _stamped()})
+    assert ns._state["group_stats_result"] == _stamped()

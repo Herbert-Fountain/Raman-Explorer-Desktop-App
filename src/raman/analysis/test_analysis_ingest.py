@@ -891,3 +891,137 @@ def test_reaveraging_never_mutates_the_recipe_spectra():
     assert art["n_spike_points_excluded"] == 2          # the write really happened ...
     np.testing.assert_array_equal(spectra, before)      # ... and did not escape
 
+
+
+# --- the spectral representation is stamped on the art ---------------------------------------
+def test_the_art_records_which_spectral_representation_built_it():
+    """Every built art says which representation it is, "" for the shipped one. Without the stamp
+    a corrected art and a legacy one are indistinguishable downstream — the audit trail (and the
+    calibration probe's build_audit) would report a number with no way to say what it is of."""
+    ids, wn, spectra, ps, groups = _merged()
+    art = _build(ids, wn, spectra, ps, groups, _labels(), preprocessor=_StubPre())
+    assert art["substrate_policy"] == ""
+
+
+def _corrected_well(n_cells=40, n_wn=700, seed=5):
+    """A well big enough to identify a substrate direction: n_cells cells on a real-width axis,
+    each a glass-plus-cell mixture, with a 1-pixel-per-cell label mask."""
+    rng = np.random.default_rng(seed)
+    wn = np.linspace(300.0, 3300.0, n_wn)
+
+    def gauss(c, f):
+        sd = f / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+        return np.exp(-0.5 * ((wn - c) / sd) ** 2)
+
+    glass = 140 * gauss(1097, 117) + 73 * gauss(569, 93) + 6.6 * gauss(787, 46)
+    cell = 100 * gauss(2935, 85) + 45 * gauss(1450, 30) + 38 * gauss(1660, 55)
+    a = rng.uniform(0.5, 1.6, n_cells)
+    c = np.clip(1.0 - 0.3 * (a - 1.0) + rng.normal(0, 0.12, n_cells), 0.15, None)
+    spectra = (a[:, None] * glass + c[:, None] * cell
+               + rng.normal(0, 3.0, (n_cells, n_wn)) + 600.0)
+    ids = np.arange(1, n_cells + 1)
+    labels = np.zeros((1, n_cells), dtype=int)
+    labels[0, :] = ids
+    ps = {("cell", int(i)): {0: spectra[k]} for k, i in enumerate(ids)}
+    return ids, wn, spectra, ps, {int(i): "live" for i in ids}, labels
+
+
+def test_the_corrected_representation_is_stamped_on_the_art_it_built():
+    from raman.core import substrate as sub
+    from raman.imaging.preprocess import RamanPreprocessor
+    corr = sub.SubstrateCorrection(reference=sub.SubstrateReference(
+        reference_id="unit-blank", acquisition="unit test", n_spectra=5,
+        wavenumbers=np.linspace(300.0, 3300.0, 700),
+        spectrum=(lambda w: 140 * np.exp(-0.5 * ((w - 1097) / (117 / 2.3548)) ** 2)
+                  + 73 * np.exp(-0.5 * ((w - 569) / (93 / 2.3548)) ** 2) + 700.0)(
+                      np.linspace(300.0, 3300.0, 700))))
+    ids, wn, spectra, ps, groups, labels = _corrected_well()
+    r = from_parts(ids, wn, spectra, ps, groups, labels, None,
+                   RamanPreprocessor(despike_enabled=False, substrate_correction=corr))
+    art = ai.build_art_from_merged(r)
+    assert art["substrate_policy"] == corr.token()
+    assert r.signature() != from_parts(
+        ids, wn, spectra, ps, groups, labels, None,
+        RamanPreprocessor(despike_enabled=False)).signature()
+
+
+def test_a_well_too_small_to_identify_a_substrate_direction_refuses_to_build():
+    """No silent fallback to the shipped representation. An art stamped "corrected" that was not
+    corrected would be the worst outcome available here."""
+    from raman.core import substrate as sub
+    from raman.imaging.preprocess import RamanPreprocessor
+    corr = sub.SubstrateCorrection(reference=sub.load_reference("blanks-2026-06-02"))
+    ids, wn, spectra, ps, groups, labels = _corrected_well(n_cells=3)
+    r = from_parts(ids, wn, spectra, ps, groups, labels, None,
+                   RamanPreprocessor(despike_enabled=False, substrate_correction=corr))
+    with pytest.raises(sub.SubstrateUnavailable):
+        ai.build_art_from_merged(r)
+
+
+def test_the_cosmic_ray_window_does_not_fit_a_substrate_direction():
+    """`_spike_crop_indices` wants crop indices and nothing else. With the substrate stage on, a
+    full `fit()` there would run the whole pipeline over the PRE-background-subtraction matrix and
+    fit a direction that `fit_transform` then discards — wasted work on the wrong data, and a
+    silent mis-ordering if anything ever read the fitted direction between the two calls."""
+    from raman.imaging.preprocess import RamanPreprocessor
+
+    class _Spy(RamanPreprocessor):
+        full_fits = 0
+
+        def fit(self, X, wavenumbers):
+            type(self).full_fits += 1
+            return super().fit(X, wavenumbers)
+
+    pre = _Spy(despike_enabled=True, crop_enabled=False, baseline_enabled=False,
+               denoise_enabled=False, normalize_enabled=False)
+    _ids, wn, spectra, _ps, _groups = _merged()
+    ai._spike_crop_indices(pre, spectra, wn)
+    assert _Spy.full_fits == 0, "the cosmic-ray window must take the axis-only fit"
+    assert pre.kept_indices_ is not None        # ... but it DID learn the axis
+
+
+def test_a_recipe_whose_stamp_disagrees_with_its_preprocessor_refuses_to_build():
+    """BuildRecipe is a plain dataclass, so nothing structurally stops a caller pairing a
+    substrate-corrected preprocessor with a recipe stamped legacy (or the reverse). That pairing
+    would produce corrected spectra carrying a legacy fingerprint — an art that compares equal to
+    uncorrected ones and gets pooled with them, which is precisely the silent mixing the policy id
+    exists to prevent. The choke-point refuses instead."""
+    import dataclasses
+    from raman.core import substrate as sub
+    from raman.imaging.preprocess import RamanPreprocessor
+    corr = sub.SubstrateCorrection(reference=sub.load_reference("blanks-2026-06-02"))
+    ids, wn, spectra, ps, groups, labels = _corrected_well()
+    good = from_parts(ids, wn, spectra, ps, groups, labels, None,
+                      RamanPreprocessor(despike_enabled=False, substrate_correction=corr))
+    lying = dataclasses.replace(good, substrate_policy="")
+    with pytest.raises(sub.RepresentationMismatch):
+        ai.build_art_from_merged(lying)
+    # ... and the reverse: a legacy preprocessor stamped as corrected.
+    plain = from_parts(ids, wn, spectra, ps, groups, labels, None,
+                       RamanPreprocessor(despike_enabled=False))
+    with pytest.raises(sub.RepresentationMismatch):
+        ai.build_art_from_merged(dataclasses.replace(plain, substrate_policy=corr.token()))
+
+
+def test_the_art_records_how_well_the_substrate_was_identified_in_this_well():
+    """The policy token says WHICH correction ran; the diagnostics say whether it identified
+    anything. cos(fitted direction, measured substrate) is the per-well evidence that the thing
+    removed was the substrate — it goes in the methods, so it has to survive the build."""
+    from raman.core import substrate as sub
+    from raman.imaging.preprocess import RamanPreprocessor
+    wn0 = np.linspace(300.0, 3300.0, 700)
+    corr = sub.SubstrateCorrection(reference=sub.SubstrateReference(
+        reference_id="unit-blank", acquisition="unit test", n_spectra=5, wavenumbers=wn0,
+        spectrum=(140 * np.exp(-0.5 * ((wn0 - 1097) / (117 / 2.3548)) ** 2)
+                  + 73 * np.exp(-0.5 * ((wn0 - 569) / (93 / 2.3548)) ** 2) + 700.0)))
+    ids, wn, spectra, ps, groups, labels = _corrected_well()
+    art = ai.build_art_from_merged(from_parts(
+        ids, wn, spectra, ps, groups, labels, None,
+        RamanPreprocessor(despike_enabled=False, substrate_correction=corr)))
+    d = art["substrate_diagnostics"]
+    assert d["reference_cosine"] > 0.9
+    assert d["n_spectra"] == len(ids)
+    assert d["window_pc1_share"] > 0.5
+    # ... and the shipped representation records no diagnostics rather than a fake clean one.
+    plain = _build(*_merged(), _labels(), preprocessor=_StubPre())
+    assert plain["substrate_diagnostics"] is None

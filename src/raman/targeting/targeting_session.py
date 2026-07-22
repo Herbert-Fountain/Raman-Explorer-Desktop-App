@@ -496,14 +496,31 @@ class SessionMixin(_Base):
         FIRST: a session whose manifest carries no result must not inherit the previously-open
         session's — otherwise that earlier, provenance-stamped scientific result stays resident and is
         silently re-written into THIS session's next save, mis-attributing it to the wrong well. This
-        is the same carryover rule the band_results block applies just below the caller."""
+        is the same carryover rule the band_results block applies just below the caller.
+
+        A result computed under a DIFFERENT spectral representation is refused here rather than
+        restored (``core.substrate``): every one of these is a per-wavenumber measurement of the
+        preprocessed spectra, so one built with the coverslip-substrate correction on is not a
+        measurement of the same quantity as one built with it off. Restoring it would put the two
+        in the same window with nothing to say they are incomparable. There is no migration — the
+        spectra are still in the session, so the answer is to re-run it."""
+        from raman.core import substrate as _sub
+        try:
+            _current = _sub.current_representation(self._cfg)
+        except Exception as _ce:
+            # A config asking for an unresolvable substrate reference is a real error, but it
+            # belongs to the analysis build, not to opening a session. Treat the representation as
+            # unknown here and let the build raise where the operator can act on it.
+            _logger.warning(f"[session] spectral representation unresolved: {_ce}")
+            _current = ""
         # Each key resets to its empty default, then takes the manifest's value only when present —
         # so a missing result WIPES the carryover rather than inheriting it. (Looped to keep the
         # per-key _state[...] writes to one site each.)
         for key, default in (("group_stats_result", None),
                              ("field_reconstruction_result", None),
                              ("ask_results", [])):
-            val = disp.get(key)
+            val = _sub.drop_foreign_representation(disp.get(key), _current, what=key,
+                                                   warn=_logger.error)
             self._state[key] = (list(val) if key == "ask_results" and val
                                 else (val if val else default))
 

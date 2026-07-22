@@ -364,3 +364,119 @@ def test_convergence_reporting_does_not_change_the_spectra():
     # the silent failure the counter exists to surface.
     assert n_slow > 0
     assert pre.last_baseline_nonconverged_ == n_slow
+
+
+# --- the optional SUBSTRATE stage --------------------------------------------
+# Off by default, so the first thing to pin is that the shipped representation did not move.
+def _sub_well(n=60, n_wn=500, seed=11):
+    from raman.core import substrate as sub
+    rng = np.random.default_rng(seed)
+    wn = np.linspace(300.0, 3300.0, n_wn)
+
+    def gauss(c, f):
+        sd = f / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+        return np.exp(-0.5 * ((wn - c) / sd) ** 2)
+
+    glass = 140 * gauss(1097, 117) + 73 * gauss(569, 93)
+    cell = 100 * gauss(2935, 85) + 45 * gauss(1450, 30)
+    a = rng.uniform(0.5, 1.6, n)
+    X = a[:, None] * glass + rng.uniform(0.4, 1.4, n)[:, None] * cell + \
+        rng.normal(0, 3.0, (n, n_wn)) + 600.0
+    ref = sub.SubstrateReference(reference_id="unit-blank", acquisition="unit test", n_spectra=5,
+                                 wavenumbers=wn, spectrum=glass + 700.0)
+    return wn, X, sub.SubstrateCorrection(reference=ref)
+
+
+def test_substrate_stage_off_leaves_the_shipped_transform_bit_identical():
+    wn, X, _corr = _sub_well()
+    a = RamanPreprocessor(despike_enabled=False).fit_transform(X, wn)
+    b = RamanPreprocessor(despike_enabled=False, substrate_correction=None).fit_transform(X, wn)
+    assert np.array_equal(a, b)
+
+
+def test_fit_transform_equals_fit_then_transform():
+    """fit_transform runs the expensive stages once; it must still be the same array. Probed with
+    the substrate stage ON, where the two paths differ most (fit_transform reuses the staged
+    cohort it already has; fit+transform recomputes it)."""
+    wn, X, corr = _sub_well()
+    a = RamanPreprocessor(despike_enabled=False,
+                          substrate_correction=corr).fit_transform(X, wn)
+    p = RamanPreprocessor(despike_enabled=False, substrate_correction=corr)
+    b = p.fit(X, wn).transform(X)
+    assert np.array_equal(a, b)
+
+
+def test_the_direction_is_fitted_once_and_reused_for_later_blocks():
+    """The per-point spectra of ONE cell go through `transform` on the already-fitted instance.
+    They must be corrected with the COHORT's direction; a per-block refit would give each cell its
+    own representation, which is not a representation at all."""
+    wn, X, corr = _sub_well()
+    p = RamanPreprocessor(despike_enabled=False, substrate_correction=corr)
+    full = p.fit_transform(X, wn)
+    E = np.array(p.substrate_direction_, copy=True)
+    one = p.transform(X[:1])
+    assert np.allclose(one[0], full[0])
+    assert np.array_equal(p.substrate_direction_, E)     # transform must not refit
+
+
+def test_transform_before_the_direction_is_fitted_refuses():
+    wn, X, corr = _sub_well()
+    p = RamanPreprocessor(despike_enabled=False, substrate_correction=corr)
+    p.fit_axis(X, wn)                       # axis only — no direction
+    with pytest.raises(RuntimeError):
+        p.transform(X)
+
+
+def test_fitting_the_reference_does_not_clobber_the_cohort_despike_counts():
+    """The measured reference goes through the same stages as one extra spectrum. Its despike /
+    baseline diagnostics must not overwrite the cohort's — those counts are reported to the
+    operator and land in the preprocess log."""
+    wn, X, corr = _sub_well()
+    plain = RamanPreprocessor(despike_enabled=True)
+    plain.fit_transform(X, wn)
+    corrected = RamanPreprocessor(despike_enabled=True, substrate_correction=corr)
+    corrected.fit_transform(X, wn)
+    assert corrected.last_despike_counts_.shape == (len(X),)
+    assert np.array_equal(corrected.last_despike_counts_, plain.last_despike_counts_)
+
+
+def test_get_params_omits_the_substrate_key_when_the_stage_is_off():
+    """Conditional by design: this dict is hashed into the art's staleness signature and stamped
+    into every saved result, so an unconditional key would move every pre-existing fingerprint."""
+    assert "substrate_correction" not in RamanPreprocessor().get_params()
+    assert RamanPreprocessor().substrate_policy_token() == ""
+
+
+def test_get_params_names_the_policy_when_the_stage_is_on():
+    _wn_, _X, corr = _sub_well()
+    p = RamanPreprocessor(substrate_correction=corr)
+    assert p.get_params()["substrate_correction"] == corr.token()
+    assert p.substrate_policy_token() == corr.token()
+
+
+def test_preprocessor_from_config_resolves_the_substrate_block():
+    cfg = {"preprocess": {"crop_enabled": False,
+                          "substrate_correction": {"enabled": True,
+                                                   "reference": "blanks-2026-06-02"}}}
+    p = preprocessor_from_config(cfg)
+    assert p.substrate_correction is not None
+    assert p.substrate_correction.reference.reference_id == "blanks-2026-06-02"
+    assert p.crop_enabled is False              # the ordinary keys still come through
+
+
+def test_preprocessor_from_config_without_the_block_is_the_shipped_representation():
+    p = preprocessor_from_config({"preprocess": {"crop_enabled": False}})
+    assert p.substrate_correction is None
+    assert p.substrate_policy_token() == ""
+
+
+def test_a_corrected_preprocessor_is_still_picklable():
+    """The model-persistence contract: a fitted preprocessor is joblib-dumped next to the
+    processed cube, and must reload and reproduce the SAME spectra — direction included."""
+    import pickle
+    wn, X, corr = _sub_well()
+    p = RamanPreprocessor(despike_enabled=False, substrate_correction=corr)
+    out = p.fit_transform(X, wn)
+    q = pickle.loads(pickle.dumps(p))
+    assert np.array_equal(q.transform(X), out)
+    assert q.substrate_policy_token() == corr.token()
