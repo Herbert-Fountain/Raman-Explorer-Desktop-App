@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-267 entries across 2 months, newest first — the same order as the notebook itself.
+268 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 260 entries
+### 2026-07 — 261 entries
 
+- 2026-07-22 — [The substrate spectrum, measured at last; and substrate intensity cannot gauge cell thickness](#2026-07-22--the-substrate-spectrum-measured-at-last-and-substrate-intensity-cannot-gauge-cell-thickness)
 - 2026-07-21 — [The tallest band in every spectrum is the coverslip, and normalising to it manufactures group differences](#2026-07-21--the-tallest-band-in-every-spectrum-is-the-coverslip-and-normalising-to-it-manufactures-group-differences)
 - 2026-07-21 — [Two expert reviews applied: four wrong claims corrected, and the result plots stop silently rescaling themselves](#2026-07-21--two-expert-reviews-applied-four-wrong-claims-corrected-and-the-result-plots-stop-silently-rescaling-themselves)
 - 2026-07-21 — [Brightfield RGB→grayscale is 2.6–3.4x faster, and bit-identical (the reduced axis must not be the fastest-varying one)](#2026-07-21--brightfield-rgbgrayscale-is-2634x-faster-and-bit-identical-the-reduced-axis-must-not-be-the-fastest-varying-one)
@@ -295,6 +296,101 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The substrate spectrum, measured at last; and substrate intensity cannot gauge cell thickness
+
+**Motivation.** Yesterday's entry closed the substrate question by inference and stated two things
+that turned out to be wrong. Herb read it and made two suggestions: that old sessions might hold
+blank spectra, and that substrate intensity might be turned to advantage as a measure of cell
+thickness or density — adding, carefully, that the wording of any such claim would need care and
+that he was not pushing it if it did not help. Both suggestions were followed. The first was right
+and corrects the record. The second is refuted, for a reason worth having.
+
+**Blanks were acquired, once, and the earlier search could not have found them.** `Third Save
+Session with Covarage.zip` and `Fourth Save Session with Plots.zip` hold a raw WITEC `scan.csv` with
+**469 columns — 459 `cell_*` and 10 `blank_*`** — from a single acquisition around 2026-06-02. The
+earlier check tested `point_kinds` inside `band_results.npz`; the June sessions predate that format
+entirely and carry the point kind *in the CSV column name*. That check was true of the thing it
+measured and false as a statement about the data, which is a distinction worth remembering. Five of
+the ten blanks are clean, selected on the CH region only and never on the bands under test. An
+exhaustive re-search of all 24 archives found no others: the manifests *plan* 10–40 blanks per
+session, and only this one acquisition ever delivered any. The narrower claim from yesterday
+survives — these blanks were never merged into the analysis path, and `mean_blank_spectrum()` has
+always returned `None`.
+
+**A second, independent substrate measurement came from the area scan.**
+`data/interim/huh7_singlecell_5_26_26/` holds 6,724 raster spectra over a field of 614 segmented
+cells, and a raster necessarily samples off-cell; 645 pixels lie at least 8 µm from any cell. The
+frame mapping was validated four ways, but the decisive point is that **it is not load-bearing**:
+re-running the whole extraction under deliberate mis-registration of 7 µm — some 3.5× the
+registration's own 2.05 µm RMS — moves h(1097) by 0.2% and FWHM not at all, and a selection using no
+mask and no registration whatsoever (simply the lowest decile of CH across all pixels) reproduces it.
+Off-cell h(CH) is **0.33 counts against 181.86 on-cell**, and the apparent per-pixel residual is
+entirely max-picking bias: a pure-noise window of the same width scores *higher*.
+
+**Methodological decision — the two measured substrates agree, and the identification is no longer
+an inference.** Both show the 569 and 1097 bands with no CH and no 1004, and the 1097 band has the
+same shape on and off cell. What was inferred from width and behaviour yesterday is now measured.
+
+**The pre-registered prediction passes 5 of 7 clauses and fails 2, and the failures are recorded as
+failures.** FWHM(1097) is **117.2–117.6 cm⁻¹, not ~115** — both confidence intervals exclude 115, and
+they exclude the 114.7 obtained from yesterday's "de-facto blank" of five no-CH cells. That proxy,
+built by selecting on one band, **systematically underestimated the width**; it was a reasonable
+stand-in and it was not a substitute for measuring the thing. The weak band sits at **786–788 cm⁻¹,
+not ~782**, roughly 4σ out. Separately, the two measured substrates do *not* share an identical
+low-frequency shape: scaled to match at 1097 the fingerprint correlation is 0.998, but the 569 peak
+differs by 3.8 cm⁻¹ and its width by 4.1 cm⁻¹, with the largest residual at 619 cm⁻¹. The Si–O–Si
+bending region is not reproducible between the two acquisitions, and that is unexplained.
+
+**Substrate intensity cannot measure cell thickness or density — the geometry forbids the mechanism
+and the data refute the result.** The objective is a *dry, uncovered-specimen* 20×/NA 0.50, so light
+passes air → cell → coverslip and **the cell sits on top of the glass without displacing any of it**.
+The coverslip is some 12–45× the axial probe extent and therefore optically semi-infinite: glass
+fills the lower probe whatever lies above. Displacement from the probe volume, which was the assumed
+mechanism, is impossible in this configuration; and index-mismatch focal shift pushes focus *deeper*
+into a semi-infinite medium, predicting *more* glass signal, which is the wrong sign.
+
+The measurement settles it independently. Profiling substrate transmission against signed distance
+to the cell boundary, depletion **peaks 1.5 µm inside the margin (T = 0.747) and is about 2.6× weaker
+in the deep interior (T = 0.914), where there is 3.5× more cell material.** Every framing of the
+proposal — areal density along the optical path, cell volume fraction within the probe volume,
+relative optical path occupancy — predicts a monotone increase inward. The measurement decreases
+inward, so all three are falsified. The cause is **beam deviation at the sloping cell margin**, not
+attenuation. Genuine attenuation is present but small (deep-interior T = 0.900, µ_eff ≈ 87–131 cm⁻¹
+for a 4–6 µm cell, physically plausible); the ~25% margin artifact sits on top of that ~10% and
+dominates it.
+
+**How it was verified.** Five independent glass-amplitude estimators — NNLS unmixing, OLS, OLS
+against a 5-PC cell subspace, and model-free band heights at 1097 and at 569 — all minimise in the
+same distance bin. NNLS and OLS agree to three decimal places, so the non-negativity constraint never
+binds and the estimator is exactly **linear** in the spectrum; observed transmission is therefore a
+footprint-weighted mean of the true field, its minimum cannot fall below the true minimum, and a
+monotone Beer–Lambert field cannot produce an interior minimum. That was confirmed end-to-end by
+propagating a monotone absorption field through the real cell mask blurred by the beam and the full
+registration RMS: it stays monotone. Partial-volume averaging is dead as an explanation. The effect
+also holds in large cells alone, per-cell-centred, paired centre-versus-edge (Wilcoxon p = 9.6e-06),
+and under ±2.8 µm registration shifts in all four directions.
+
+**The fallback framing failed too.** Offering the quantity as an acquisition-quality diagnostic does
+not survive: the real positional throughput trend in cell-mean CH (slope −0.343, p = 7e-05) becomes
+**9% worse** after adjusting for it, and decomposing the covariate shows it carries `log(area)`
+(β = −0.427, p = 5.3e-06) and edge fraction, but *not* field position (p = 0.18, 0.38). It is a shape
+variable wearing an optics label. Per-cell aggregation is incoherent — cell-mean optical depth
+correlates +0.525 with mean CH and −0.421 with cell area, and one physical quantity cannot have both
+signs.
+
+**Two things worth keeping.** First, **margin points have optically corrupted beams** (T = 0.747 at
+1–2 µm inside the boundary against 0.914 in the interior). That is a genuine per-point data-quality
+finding, and it lands precisely where the "cytoplasm" points sit in the nucleus-versus-cytoplasm
+comparison — so that result now has an *optical* centre-versus-edge component on top of the
+normalisation one already documented. Second, a blank surface is cheap: off-cell glass at fixed Z
+varies by **CV 8.0%** across a 300×300 µm field with a quadratic spatial trend (R² = 0.507), and
+held-out prediction of the bare-glass level saturates at **~5% error with 10–20 blank spots** fitted
+as a plane. More blanks do not help.
+
+Full record, with figures: `docs/evidence/substrate-2026-07-21/MEASURED-BLANK.md`.
+
+---
 
 ## 2026-07-21 — The tallest band in every spectrum is the coverslip, and normalising to it manufactures group differences
 

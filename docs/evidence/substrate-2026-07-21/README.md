@@ -1,5 +1,24 @@
 # The dominant ~1097 cm⁻¹ band is glass substrate, not cellular PO₂⁻
 
+> ## ⚠ CORRECTED 2026-07-22 — read `MEASURED-BLANK.md` alongside this
+>
+> The **conclusion of this document is confirmed by direct measurement**, and two of its statements
+> are **wrong** and are corrected there:
+>
+> 1. **"No measured blank exists in any session" — FALSE.** Blanks *were* acquired, once, around
+>    2026-06-02: `Third`/`Fourth Save Session.zip` hold a raw WITEC `scan.csv` with **459 `cell_*`
+>    and 10 `blank_*` columns**, 5 of them clean. The June sessions predate the `band_results.npz`
+>    format, so the `point_kinds` check this document relied on **could not have seen them** — the
+>    point kind lives in the CSV column names. The narrower claim below is still true: those blanks
+>    were never merged into the analysis path, and `mean_blank_spectrum()` has always returned `None`.
+> 2. **The pre-registered prediction below passes 5 of 7 clauses and FAILS 2.** FWHM(1097) is
+>    **117.2–117.6**, not ~115 (both CIs exclude 115 — the "de-facto blank" of 5 no-CH cells
+>    systematically *underestimated* the width), and the weak band sits at **786–788**, not ~782
+>    (~4σ). Recorded as failures rather than rounded up.
+>
+> The substrate identification itself is now **measured, not inferred**, from two independent
+> sources that agree. See `MEASURED-BLANK.md` and `figB_measured_substrate.png`.
+
 **Determined 2026-07-21.** Analysis is read-only against
 `data/targeting/sessions/Save_Session_23_Date_7_20_26.zip` (2,051 measured cells / 5,330 points, raw
 CCD counts), cross-checked against all 13 sessions that hold band results.
