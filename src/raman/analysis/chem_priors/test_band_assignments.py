@@ -197,13 +197,19 @@ def test_degenerate_range_outside_the_window_contributes_nothing():
 
 
 def test_kernel_needs_two_samples_to_have_any_bin_geometry():
-    """A single-sample axis has no spacing, so no bin width, so no defensible mass — return zeros
-    and let ``band_scores`` report NaN rather than invent a width."""
+    """A single-sample axis has no spacing, so no bin width, so no defensible mass — RAISE.
+
+    This originally returned zeros. That is worse than an error: ``membership_kernel([1660.0], r)``
+    answering ``[0.]`` reads as "this band has no membership at 1660", which is a wrong scientific
+    answer rather than a refusal, and a committed figure brief makes exactly that call. An empty
+    axis still returns an empty array — there is no question being asked there, so nothing to refuse.
+    """
     one = np.array([1004.0])
     row = ba.BandAssignment(1004.0, 1000.0, 1008.0, "protein", "m", "Movasaghi 2007", "core", 1)
     pt = ba.BandAssignment(1004.0, 1004.0, 1004.0, "protein", "m", "Movasaghi 2007", "core", 1)
-    assert float(ba.membership_kernel(one, row).sum()) == 0.0
-    assert float(ba.membership_kernel(one, pt).sum()) == 0.0
+    for r in (row, pt):
+        with pytest.raises(ValueError, match="at least 2 wavenumber samples"):
+            ba.membership_kernel(one, r)
     assert ba.membership_kernel(np.array([]), row).shape == (0,)
 
 
@@ -536,3 +542,22 @@ def test_tampered_fingerprint_is_rejected(tmp_path):
     p.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(ValueError, match="fingerprint mismatch"):
         ba.load_band_assignment_asset(p, verify_fingerprint=True)
+
+
+def test_a_single_wavenumber_is_refused_not_answered_with_zero():
+    """One sample defines no bin, so the bin-integrated kernel has no defensible value.
+
+    It used to return ``[0.]``, which reads as "this band has no membership here" -- a wrong
+    scientific answer, not an error. ``docs/figures/briefs/04_Methods.md`` documents exactly this
+    call and expects the old point-sampled 0.8007, so the silent zero was on a path to a slide.
+    """
+    row = next(r for r in ba.load_band_assignments() if r.center_cm1 == 1655)
+    with pytest.raises(ValueError, match="at least 2 wavenumber samples"):
+        ba.membership_kernel([1660.0], row)
+    # The escape hatch named in that message must actually work.
+    sigma = ba.range_sigma(row.lo_cm1, row.hi_cm1)
+    peak = ba.confidence_kappa(row.source_confidence) * np.exp(
+        -0.5 * ((1660.0 - row.center_cm1) / sigma) ** 2)
+    assert peak == pytest.approx(0.80, abs=0.01), (
+        "the documented point-density value must still be derivable by the route the error "
+        f"message recommends, got {peak}")

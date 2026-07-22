@@ -63,15 +63,50 @@ def test_score_matrix_reports_measured_overlap():
     I rows are the WIDEST in the table (sigma 7.5, because the literature disagrees most about where
     amide I sits) and they alone carried 47% of the protein column's mass, so the protein axis was
     largely a copy of the one region that overlaps lipid. This is a genuine drop in measured
-    protein/lipid coupling, not a rescale."""
+    protein/lipid coupling, not a rescale.
+
+    Re-measured again 2026-07-22 (0.117 -> 0.1089) when the cosine moved to closed form. 0.117 was
+    the SAMPLED value at the shipped 668-channel grid and it was 7.8% above the true one; the
+    tolerance here is now tight because the quantity is exact, not converged-to."""
     wn = np.linspace(370.0, 3100.0, 668)
     sm = bs.score_matrix(wn, ba.load_band_assignments())
     i = sm.classes.index("protein")
     j = sm.classes.index("lipid")
     k = sm.classes.index("nucleic acid")
-    assert sm.overlap[i, j] == pytest.approx(0.117, abs=0.02)
+    assert sm.overlap[i, j] == pytest.approx(0.1089, abs=0.001)
     assert sm.overlap[i, k] == pytest.approx(0.0, abs=0.01)
     assert sm.overlap[i, i] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_the_overlap_is_a_property_of_the_table_not_of_the_instrument():
+    """D1 is published as structural and session-independent, so it must not move with the grid.
+
+    It nearly stopped being so. While ``membership_kernel`` was point-SAMPLED, the cosine of the
+    L2-normalised columns converged as the sampling refined and was grid-invariant to ~1%
+    (0.2533 / 0.2511 / 0.2536 at 334 / 668 / 20000 channels). Bin-integrating the kernel put a bin
+    WIDTH into every entry, and the sampled cosine stopped converging that way: 0.1387 / 0.1174 /
+    0.1089 over the same grids -- a 0.0298 spread against the old 0.0025, i.e. 12x worse, and a
+    334-channel instrument would have failed the test above. That is the same defect class the
+    kernel change set out to remove, relocated into the statistic least able to tolerate it.
+
+    Two Gaussians have a closed-form overlap integral, so the honest fix is to stop sampling: the
+    value is now a property of the curated table alone. This test pins that -- it fails if anyone
+    reintroduces a grid into ``ScoreMatrix.overlap``.
+    """
+    table = ba.load_band_assignments()
+    grids = [np.linspace(370.0, 3100.0, n) for n in (334, 668, 2003, 20000)]
+    # ...and a NON-UNIFORM axis, because the app's real WITec grid is ~4.80 cm-1 per channel at 370
+    # and ~3.47 at 3100. A uniform-only check would miss a bin-width dependence entirely.
+    grids.append(370.0 + (3100.0 - 370.0) * np.linspace(0.0, 1.0, 668) ** 1.15)
+    values = []
+    for wn in grids:
+        sm = bs.score_matrix(wn, table)
+        values.append(sm.overlap[sm.classes.index("protein"), sm.classes.index("lipid")])
+    spread = max(values) - min(values)
+    assert spread < 1e-9, (
+        f"protein/lipid overlap moved with the measurement axis: {values} (spread {spread:.2e}). "
+        "D1 is reported as a structural property of the band table -- if it depends on the "
+        "instrument, two labs reading the same table publish different coupling.")
 
 
 def test_class_column_mass_is_the_sum_of_its_rows_confidence_weights():

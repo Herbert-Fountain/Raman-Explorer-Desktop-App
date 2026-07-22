@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-269 entries across 2 months, newest first — the same order as the notebook itself.
+270 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 262 entries
+### 2026-07 — 263 entries
 
+- 2026-07-22 — [The band kernel stops depending on the instrument's grid, and stops letting literature disagreement act as a weight](#2026-07-22--the-band-kernel-stops-depending-on-the-instruments-grid-and-stops-letting-literature-disagreement-act-as-a-weight)
 - 2026-07-22 — [Raman→viability survives the substrate, and contains real chemistry; but the morphology control never did its job](#2026-07-22--ramanviability-survives-the-substrate-and-contains-real-chemistry-but-the-morphology-control-never-did-its-job)
 - 2026-07-22 — [The substrate spectrum, measured at last; and substrate intensity cannot gauge cell thickness](#2026-07-22--the-substrate-spectrum-measured-at-last-and-substrate-intensity-cannot-gauge-cell-thickness)
 - 2026-07-21 — [The tallest band in every spectrum is the coverslip, and normalising to it manufactures group differences](#2026-07-21--the-tallest-band-in-every-spectrum-is-the-coverslip-and-normalising-to-it-manufactures-group-differences)
@@ -297,6 +298,100 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The band kernel stops depending on the instrument's grid, and stops letting literature disagreement act as a weight
+
+**Motivation.** The soft-membership kernel that turns the curated band table into ML features was
+sampled *pointwise* on the measurement axis. When a row's width approaches the channel spacing, a
+pointwise sample depends on where the grid phase happens to fall relative to the band centre — so
+the same curated table produced different features on two instruments whose grids differed only by a
+fraction of a channel. It was pinned by a characterization test rather than fixed.
+
+Measuring it properly made it worse than the original report. The real WITec axis is **not uniform**
+— about 4.80 cm⁻¹ per channel at 374 and 3.47 at 3097 — and on that axis row 811 varied by a factor
+of **2153** across grid phases, while two **core** rows (830 and 853) were losing 35–54% of their
+intended mass on the shipped grid. This was not a fringe-row problem.
+
+**What was implemented.** Two separate changes, deliberately decided separately.
+
+*Discretisation.* A new public `grid_bin_edges(wn)` derives Voronoi bin edges (midpoints between
+neighbouring samples, outer bins closed by half their own end spacing), and the kernel is now the
+Gaussian **integrated over each bin** as an erf difference rather than sampled at its centre. Total
+mass then depends only on the two outer edges, so the interior partition cancels identically. That
+is exact, not approximate: verified across 41 grid phases × 3 densities on the real non-uniform axis
+to a relative 1e-9, and the bin integral matches `scipy.integrate.quad` to ~1e-16 including bins
+carrying mass 1e-27.
+
+*Unit mass — the methodological decision.* Each row is now normalised to unit mass before its
+confidence weight is applied. `lo..hi` in the asset is the **cross-study spread of the reported
+centre** — how much the literature disagrees about where a band sits — and under the old scheme that
+spread set a row's total influence, so epistemic uncertainty acted as a weighting. This is the same
+error a spectroscopist review had just corrected in `band_interpretation._rank`, where candidates
+were ranked by how much of a region their range covered, promoting the least-constrained
+assignments.
+
+It had a measurable consequence: it **inverted this module's own `confidence_kappa`**. The two amide
+I rows (1655 and 1670) have σ = 7.5 precisely *because* the literature disagrees most about amide I,
+and they alone carried **47.1%** of the entire protein column — so the protein axis was largely a
+copy of the one region that overlaps lipid. After the change they carry 20.0%. Row 811 went from
+0.019% of the nucleic column to 8.33%, a factor of 437. There is no double-count with the tier
+weight; the change *de-conflates* it. A row's total was `κ·σ·√(2π)/Δ` — tier × literature spread ×
+instrument — and is now exactly `κ`, so a column's mass is readable off the table as `Σκ`
+(protein 10.0 over 14 rows, lipid 7.0 over 9, nucleic 6.0 over 8) on any grid. **No range in
+`band_assignments.json` was widened**; the asset is untouched.
+
+**A defect the fix introduced, and the review caught.** `ScoreMatrix.overlap` — the pairwise cosine
+this project publishes as a *structural, session-independent* property of the band table — was
+computed from the L2-normalised sampled columns. That was grid-invariant to about 1% while the
+kernel was point-sampled, because a density cosine converges as sampling refines. Bin integration
+puts a bin **width** into every entry, and the sampled cosine stopped converging that way: measured
+protein↔lipid was 0.1387 at 334 channels, 0.1174 at the shipped 668 and 0.1089 in the limit — a
+spread of 0.0298 against the old 0.0025, twelve times worse, and 7.8% off the true value at the grid
+the app actually uses. A 334-channel instrument would have failed the committed test. In other
+words the change had **relocated the very grid dependence it removed from the kernel into the one
+statistic least able to tolerate it.**
+
+The fix is to stop sampling. Two Gaussians have a closed-form overlap integral — their product
+integrates to a Gaussian in the centre separation with variance σ₁²+σ₂² — so the cosine is now
+computed analytically from the curated rows and needs no axis at all. Measured protein↔lipid
+**0.108909**, protein↔nucleic 0.000017, lipid↔nucleic 0.006584, **identical to six decimals on
+334 / 668 / 2003 / 20000 channels and on a non-uniform axis.** A bin-width-weighted density cosine
+was also tried and does not help; the residual is genuine under-resolution of the σ≈1.5 rows at a
+~4.09 cm⁻¹ step, so closed form is the only clean answer.
+
+**This changes a shipped ML feature, and saved score artifacts must be regenerated, not rescaled.**
+On the real session (2051 cells) the protein axis moves by a median **+36.2%** with Spearman ρ 0.675
+against the old values — it **genuinely reorders cells** — while lipid and nucleic move under 4% at
+ρ ≥ 0.995, and `lipid_protein_ratio` falls 27.4% (1.971 → 1.432). Discretisation alone moves medians
+by ≤1.3%; unit mass accounts for essentially all of it. Because rows are re-weighted *within* each
+class, no constant factor converts an old score to a new one. Nothing on disk is invalidated today —
+no session persists band-score columns and nothing outside `chem_priors` imports the kernel — but any
+future artifact must carry which representation produced it.
+
+**Two-instrument test on real data.** Resampling 2051 cells onto an axis shifted by half a channel:
+the point-sampled kernel moved the protein score by a median 4.56% (worst 281%) and the ratio by
+4.69%; the fixed kernel by 0.17% and 0.18%, which is **below the 0.24% control floor of the
+resampling itself** — so the kernel's own contribution is no longer measurable. The control was run
+before the difference was believed.
+
+**One API change.** `membership_kernel` now **raises** on a single-wavenumber axis instead of
+returning zeros. The kernel is a per-bin mass and one sample defines no bin, so there is no
+defensible number; returning `[0.]` read as "this band has no membership here", which is a wrong
+scientific answer wearing the costume of a value. A committed figure brief makes exactly that call,
+so the silent zero was on a path to a slide. The error message names the correct route to the old
+point-density figure, and a test checks that route still reproduces 0.80.
+
+**Verification.** All four production claims were mutation-tested separately: reverting bin
+integration gives 9 red, reverting unit mass 7 red, infinite outer edges 5 red, and reintroducing
+the sampled cosine reproduces the reviewer's 0.1387 / 0.1174 / 0.1089 spread with a named failure.
+An independent reviewer re-derived the bin integral against 60-digit mpmath (agreeing to 2e-16),
+confirmed phase invariance at 4.4e-16 across all 41 rows × 41 phases, and reproduced the real-data
+headline on the 20 reference spectra with the control run first. Two of that reviewer's own a-priori
+objections **failed on measurement** and are recorded so they are not re-litigated: narrow rows do
+not become wavenumber-calibration-fragile (under a 3 cm⁻¹ offset the nucleic axis actually
+*improves*), and the un-despiked RAW co-primary arm is not a hazard here.
+
+---
 
 ## 2026-07-22 — Raman→viability survives the substrate, and contains real chemistry; but the morphology control never did its job
 

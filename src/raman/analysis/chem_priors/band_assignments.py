@@ -265,8 +265,22 @@ def membership_kernel(wn, row) -> np.ndarray:
     c = float(row.center_cm1)
     sigma = range_sigma(row.lo_cm1, row.hi_cm1)
     kappa = confidence_kappa(row.source_confidence)
+    if w.size == 0:
+        return np.zeros_like(w)          # no axis, no question asked -- nothing to refuse
     if w.size < 2:
-        return np.zeros_like(w)          # no spacing -> no bin width -> no defensible mass
+        # REFUSE rather than return zeros. This used to answer `membership_kernel([1660.0], row)`
+        # with `[0.]`, which reads as "this band has no membership at 1660" -- a wrong scientific
+        # answer wearing the costume of a value. A committed figure brief (04_Methods.md) documents
+        # exactly that call and expects the old point-sampled 0.8007, so the silent zero would have
+        # been transcribed onto a slide. The kernel is now a per-BIN MASS, and one sample defines no
+        # bin, so there is no defensible number to return. Consistent with grid_bin_edges, which
+        # already raises on the same input.
+        raise ValueError(
+            f"membership_kernel needs at least 2 wavenumber samples to define bin widths, got "
+            f"{w.size}. Since 2026-07-21 this returns a per-bin MASS integrated over each bin of "
+            f"the measurement axis, not a density sampled at a point, so a single wavenumber has "
+            f"no defensible value. For the peak density at a point, evaluate the Gaussian directly: "
+            f"kappa * exp(-0.5*((x - center)/sigma)**2) with sigma = range_sigma(lo, hi).")
     edges = grid_bin_edges(w)
     if sigma <= 0:
         g = np.zeros_like(w)
