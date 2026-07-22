@@ -235,6 +235,10 @@ def test_the_ask_nuc_cyt_template_refuses_on_a_cleared_nucleus_mask(_app):
     from raman.analysis.ask_panel import _AskPanel
     p = MagicMock()
     p._targeting_bridge.state = AppState()      # a freshly-cleared well: nucleus_mask is None
+    # The input snapshot is where the template now reads live state and decides it cannot proceed,
+    # so it must be the REAL method: a MagicMock stand-in would hand back a truthy snapshot and the
+    # handler would sail past the very guard under test.
+    p._nuc_cyt_inputs = lambda: _AskPanel._nuc_cyt_inputs(p)
     _AskPanel._ask_run_nuc_cyt(p)
     assert "Segment nuclei first" in p.status.setText.call_args[0][0]
     p.save_btn.setEnabled.assert_called_once_with(False)

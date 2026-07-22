@@ -1,40 +1,148 @@
 """Nuclear-vs-cytoplasm labeling of acquired Raman points (Phase 2).
 
-Pure numpy logic: reconstruct each acquired point's full-resolution brightfield
-position (the deterministic acquisition sampler), label it nuclear/cytoplasm
-against the Phase-1 nucleus mask, and build per-cell nuclear−cytoplasm mean-
-spectra differences for the within-cell paired test. No Qt.
+Pure numpy logic: recover each acquired point's full-resolution brightfield
+position, label it nuclear/cytoplasm against the Phase-1 nucleus mask, and build
+per-cell nuclear−cytoplasm mean-spectra differences for the within-cell paired
+test. No Qt.
+
+**Positions are recovered, and only sometimes exactly.** The acquisition sampler
+is deterministic given (outline, centroid, N), so a point reproduces exactly ONLY
+when the same N is used. N is the operator's points-per-cell for the focal band
+that cell was exported in — recorded per band in ``band_npts``. It is NOT the
+number of spectra that came back: the sampler returns FEWER than N points when a
+cell is too small to space them, and a point can be lost after acquisition, so
+counting the surviving spectra under-estimates N. Because the radial spoke angles
+are ``2*pi*i/(N-1)``, a wrong N moves every point except point 0 — measured on the
+motivating well: 12.6 px median, 55 px p90, 200 px (~72 um) max. Prefer, in order:
+the per-point XY actually recorded at acquisition
+(:attr:`MergedResult.sample_points`), the recorded ``band_npts`` for the cell's
+band, the session's default points-per-cell, and only then the surviving-spectra
+count. :func:`reconstruct_point_positions_detailed` reports which source each cell
+used so a caller can surface how much of its analysis rests on a guess.
 """
+from dataclasses import dataclass, field
+
 import numpy as np
 
 from raman.imaging import cell_sampling
 from raman.imaging import nucleus_seg
 
 
-def reconstruct_point_positions(cells_by_id, point_spectra):
-    """Full-res BF-pixel position of every acquired point.
+@dataclass
+class PointReconstruction:
+    """Positions plus the provenance of the point count each cell used."""
+    positions: dict = field(default_factory=dict)
+    #: {cell_id: (n_used, source)} where source is one of
+    #: "recorded" | "band_npts" | "default" | "observed".
+    npts_by_cell: dict = field(default_factory=dict)
+    #: cells whose reproduced point count disagreed with the number of spectra —
+    #: the resolved N is provably not the one used at acquisition.
+    n_count_mismatch: int = 0
+
+    def source_counts(self):
+        out = {"recorded": 0, "band_npts": 0, "default": 0, "observed": 0}
+        for _n, src in self.npts_by_cell.values():
+            out[src] = out.get(src, 0) + 1
+        return out
+
+    @property
+    def unrecorded_npts_fraction(self):
+        """Fraction of cells whose N came from neither recorded XY nor a recorded
+        ``band_npts`` — i.e. was guessed. None when there are no cells."""
+        if not self.npts_by_cell:
+            return None
+        c = self.source_counts()
+        known = c.get("recorded", 0) + c.get("band_npts", 0)
+        return 1.0 - known / len(self.npts_by_cell)
+
+
+def _resolve_points(cell, cid, n_observed, band_npts, cell_band, default_npts):
+    """(points, n, source, reproduces_count) for one cell.
+
+    Trust order, and why each step is the way it is:
+
+    * ``band_npts`` for the cell's focal band is a RECORDED FACT about how that band
+      was exported, so it wins whenever it is arithmetically possible — including
+      when it does not reproduce the number of spectra in hand, because that is the
+      normal appearance of a point that was lost after acquisition, which is
+      precisely the case a surviving-spectra count gets wrong.
+    * the session default is a guess, so it is used only when it demonstrably
+      REPRODUCES the number of spectra in hand.
+    * the surviving-spectra count is the last resort and is recorded as such.
+
+    "Arithmetically possible" means ``n >= n_observed``: the sampler never returns
+    more than N points, so a smaller N provably did not produce the spectra we hold.
+    That check is what keeps a stale cell->band assignment (the band index is
+    z0-fragile) from silently relocating a cell's points.
+    """
+    def place(n):
+        return cell_sampling.points_for_outline(
+            cell.get("outline"), (cell["x"], cell["y"]), n)
+
+    band = (cell_band or {}).get(int(cid))
+    n_band = (band_npts or {}).get(int(band)) if band is not None else None
+    if n_band is not None and int(n_band) >= n_observed:
+        pts = place(int(n_band))
+        return pts, int(n_band), "band_npts", len(pts) == n_observed
+    if default_npts is not None and int(default_npts) >= n_observed:
+        pts = place(int(default_npts))
+        if len(pts) == n_observed:
+            return pts, int(default_npts), "default", True
+    pts = place(n_observed)
+    return pts, n_observed, "observed", len(pts) == n_observed
+
+
+def reconstruct_point_positions_detailed(cells_by_id, point_spectra, *,
+                                         sample_points=None, band_npts=None,
+                                         cell_band=None, default_npts=None):
+    """:class:`PointReconstruction` for every acquired point.
 
     cells_by_id : {int cell_id: {'outline', 'x', 'y', ...}} (from mosaic_cells).
     point_spectra : {int cell_id: {int sub_idx: spectrum}} (art['point_spectra']).
+    sample_points : {cell_id: {sub: (x, y)}} — the per-point XY RECORDED at
+        acquisition (``MergedResult.sample_points``). Used verbatim where present;
+        this is the only source that needs no assumption at all. Empty/None on
+        sessions collected before it was persisted.
+    band_npts : {band_index: points_per_cell} as persisted in the session.
+    cell_band : {cell_id: band_index} (``state['band_plan']['cell_band']``).
+    default_npts : the session's points-per-cell, used when the cell's band has no
+        recorded count.
 
-    For each cell present in BOTH maps, N = max(sub_idx)+1 and positions are
-    cell_sampling.points_for_outline(outline, (x, y), N) — the SAME sampler used
-    at acquisition, so point k reproduces exactly. Returns
-    {(cell_id, sub_idx): (x_px, y_px)}. Cells absent from cells_by_id are skipped.
+    Cells absent from cells_by_id are skipped.
     """
-    out = {}
+    rec = PointReconstruction()
+    recorded = sample_points or {}
     for cid, subs in (point_spectra or {}).items():
         cell = cells_by_id.get(int(cid))
         if cell is None or not subs:
             continue
-        n = max(int(s) for s in subs.keys()) + 1
-        pts = cell_sampling.points_for_outline(
-            cell.get("outline"), (cell["x"], cell["y"]), n)
-        for s in subs.keys():
-            si = int(s)
+        want = sorted(int(s) for s in subs.keys())
+        have = recorded.get(int(cid)) or {}
+        if have and all(int(s) in have for s in want):
+            for s in want:
+                x, y = have[int(s)]
+                rec.positions[(int(cid), s)] = (float(x), float(y))
+            rec.npts_by_cell[int(cid)] = (len(want), "recorded")
+            continue
+        n_obs = want[-1] + 1
+        pts, n, src, reproduces = _resolve_points(
+            cell, cid, n_obs, band_npts, cell_band, default_npts)
+        if not reproduces:
+            rec.n_count_mismatch += 1
+        rec.npts_by_cell[int(cid)] = (n, src)
+        for si in want:
             if 0 <= si < len(pts):
-                out[(int(cid), si)] = (float(pts[si][0]), float(pts[si][1]))
-    return out
+                rec.positions[(int(cid), si)] = (float(pts[si][0]), float(pts[si][1]))
+    return rec
+
+
+def reconstruct_point_positions(cells_by_id, point_spectra, **kwargs):
+    """``{(cell_id, sub_idx): (x_px, y_px)}`` — :func:`reconstruct_point_positions_detailed`
+    without the provenance. Takes the same keyword arguments; with none of them it
+    falls back to the surviving-spectra count, which is a GUESS (see the module
+    docstring)."""
+    return reconstruct_point_positions_detailed(
+        cells_by_id, point_spectra, **kwargs).positions
 
 
 def label_points(positions, nucleus_mask):

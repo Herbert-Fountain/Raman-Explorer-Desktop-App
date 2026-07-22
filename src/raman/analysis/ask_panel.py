@@ -1,4 +1,15 @@
-"""ask_panel.py — the Results/Analysis "Ask" tab (plain-language Compare/Correlate/Nuc-vs-Cyt front-end), extracted from napari_explorer.main()'s _build_ask_widget (roadmap E13 stage B — the single largest builder), then class-wrapped into the _AskPanel controller (panel class-wrap refactor). Each of the 10 nested closures (_group_counts, _on_template, _gs_corr_sig, _ask_variable_values, _ask_run_compare/correlate/nuc_cyt, _run, _ask_save, _ask_refresh) is a method whose body is byte-for-byte the original closure, preceded by a capture-binding preamble that re-binds its free vars as same-named locals from self (X = self.X) — so no body moved. Injected deps + ctx (_explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask) are stored on self in __init__; the ~24 captured assembly-locals (the plot/combo/spin/button/label widgets, the local imports group_stats as _gsx + QApplication, and the shared _last payload dict) are stored on self at their creation site inside _build, so methods and assembly share the SAME objects (critical for _last, which _ask_run_* writes and _ask_save reads). build_ask_widget is now a thin factory (returns _AskPanel(...).root) so main()'s _build_ask_widget delegator and the AnalysisPanel injection are unchanged."""
+"""ask_panel.py — the Results/Analysis "Ask" tab (plain-language Compare/Correlate/Nuc-vs-Cyt front-end), extracted from napari_explorer.main()'s _build_ask_widget (roadmap E13 stage B — the single largest builder), then class-wrapped into the _AskPanel controller (panel class-wrap refactor). Each of the 10 nested closures (_group_counts, _on_template, _gs_corr_sig, _ask_variable_values, _ask_run_compare/correlate/nuc_cyt, _run, _ask_save, _ask_refresh) is a method whose body is byte-for-byte the original closure, preceded by a capture-binding preamble that re-binds its free vars as same-named locals from self (X = self.X) — so no body moved. Injected deps + ctx (_explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask) are stored on self in __init__; the ~24 captured assembly-locals (the plot/combo/spin/button/label widgets, the local imports group_stats as _gsx + QApplication, and the shared _last payload dict) are stored on self at their creation site inside _build, so methods and assembly share the SAME objects (critical for _last, which _ask_run_* writes and _ask_save reads). build_ask_widget is now a thin factory (returns _AskPanel(...).root) so main()'s _build_ask_widget delegator and the AnalysisPanel injection are unchanged.
+
+EXCEPTION to "byte-for-byte", 2026-07-22: the two Nuclear-vs-Cytoplasm handlers (_ask_run_nuc_cyt and
+_ask_run_nuc_cyt_equiv) were rewritten. Their shared data preparation — reconstructing each acquired
+point's position, labelling it against the nucleus mask, and pairing the per-cell differences — moved
+out of the two bodies into _nuc_cyt_inputs (a main-thread snapshot of live state) plus
+nucleus_confound.prepare_region_comparison (pure, run on the worker with the statistical test, because
+it costs ~10 s on a real well). prepare_region_comparison also returns a CONFOUND VERDICT, and a
+"blocked" verdict means the test is not run at all: on the well this was built against the template's
+difference spectrum was reproduced at r = +0.9996 by a control that never loaded the mask, so what it
+measured was cell centre vs cell edge. See nucleus_confound for what is measured and why refusing
+beats captioning."""
 
 from qtpy.QtCore import Qt
 import pyqtgraph as pg
@@ -6,9 +17,45 @@ import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.core import qt_worker as _qw
+from raman.imaging import nucleus_confound as _ncc
 from raman.analysis.group_stats_panel import stack_panel_title as _title
 
 _logger = _get_logger("ask")
+
+#: The one chemistry mistake the nuclear-vs-cytoplasm template invites: the
+#: phosphodiester bands are the strongest nuclear signal AND cannot tell DNA from
+#: RNA, so "nucleic acid up in the nucleus" is silently read as "DNA up" without it.
+NUC_CYT_TEMPLATE_NOTE = (
+    "The phosphodiester bands (785, 1094 cm⁻¹) do not distinguish DNA from RNA — a "
+    "nucleic-acid band higher in the nucleus is not evidence that DNA specifically "
+    "is higher.")
+
+
+#: The confound verdict is styled by severity, not decorated: a refusal must not read like a
+#: footnote. Left-bar + tint, one per verdict.
+_CONFOUND_CSS = {
+    "blocked": ("color:#7a1010; background:#fdf0f0; border-left:4px solid #c0392b;"
+                " padding:8px 10px; font-size:12px;"),
+    "warn": ("color:#6b4a00; background:#fdf8e8; border-left:4px solid #d4a017;"
+             " padding:8px 10px; font-size:12px;"),
+    "ok": ("color:#356135; background:#f2f8f2; border-left:4px solid #4a8a4a;"
+           " padding:6px 10px; font-size:11px;"),
+}
+
+
+def _ncc_template_note(report):
+    """The chemistry note that rides under the interpretation.
+
+    On a clean verdict it is the template note verbatim. On a WARN it is prefixed
+    with the caveats, because the interpretation block is the part of the output a
+    reader is most likely to quote — a chemical reading of a comparison whose
+    labelling is in doubt is exactly the sentence that must not travel alone."""
+    if report is None or report.verdict == "ok":
+        return NUC_CYT_TEMPLATE_NOTE
+    caveats = " ".join(report.warnings)
+    return ("READ WITH CAUTION — this comparison did not pass the confound check: "
+            f"{caveats} The bands below are named from a difference that may not be "
+            f"nuclear-vs-cytoplasmic in origin. {NUC_CYT_TEMPLATE_NOTE}")
 
 
 class _AskPanel:
@@ -83,6 +130,9 @@ class _AskPanel:
                              else _dd_tmpl.legend_html())
         header.setText(""); wn_note.setText("")   # clear stale interpretation
         means_lbl.setText(""); means_box.setVisible(False)
+        # A confound verdict belongs to the run that produced it; leaving a REFUSAL standing over a
+        # different template would misattribute it, and leaving a PASS standing would be worse.
+        self._clear_confound_note()
         # The band reading belongs to the result that produced it: a template/question switch must
         # not leave one question's chemistry sitting under another question's plots.
         from raman.analysis.group_stats_panel import clear_interpretation as _clear_interp
@@ -163,6 +213,107 @@ class _AskPanel:
         box = getattr(self, "interp_box", None)
         if box is not None:
             _clear_interp(box, self.interp_lbl)
+
+    # --- nuclear-vs-cytoplasm: snapshot, refusal, and the confound note -------------------------
+    def _nuc_cyt_inputs(self):
+        """Snapshot everything :func:`nucleus_confound.prepare_region_comparison` needs, on the
+        MAIN thread, as plain arrays/dicts — or None after writing the reason into the status line.
+
+        Two jobs. It is the single place both nuc-vs-cyt templates read live application state, so
+        the two cannot drift apart; and it hands the worker a snapshot rather than the live
+        AppState, because the prep it feeds (a per-cell sampler replay plus a 190-megapixel label
+        image) takes ~10 s and must not run on the UI thread."""
+        status = self.status
+        save_btn = self.save_btn
+        st = self._targeting_bridge.state or {}
+        mask = st.get("nucleus_mask")
+        if mask is None:
+            status.setText("Segment nuclei first (Targeting Setup → "
+                           "Segment nuclei), then Run.")
+            save_btn.setEnabled(False)
+            self._clear_confound_note(); self._drop_interpretation(); return None
+        psp = self._explore_source.get_point_spectra() or {}
+        if not psp:
+            status.setText("No per-point spectra — import banded results first.")
+            save_btn.setEnabled(False)
+            self._clear_confound_note(); self._drop_interpretation(); return None
+        art = self._explore_source.get_art() or {}
+        cells = st.get("mosaic_cells") or []
+        # `band_plan` is recomputed at load and its band INDEX is z0-fragile, so a stale cell->band
+        # assignment is possible; the resolver treats it as a candidate and checks that the point
+        # count it implies can actually have produced the spectra in hand.
+        _bp = st.get("band_plan") or {}
+        _br = st.get("band_results")
+        return {
+            "cells_by_id": {int(c["id"]): c for c in cells
+                            if c.get("id") is not None and not c.get("excluded")},
+            "point_spectra": psp,
+            "nucleus_mask": mask,
+            "wn": np.asarray(art.get("wn"), dtype=float),
+            # The only assumption-free source of a point's position: the XY recorded AT
+            # acquisition. Empty on wells collected before it was persisted, which is when
+            # everything below matters.
+            "sample_points": getattr(_br, "sample_points", None),
+            "band_npts": st.get("band_npts"),
+            "cell_band": _bp.get("cell_band"),
+            "default_npts": st.get("points_per_cell"),
+            "cell_labels": st.get("labels"),
+            "point_spectra_raw": art.get("point_spectra_raw"),
+            "wn_raw": art.get("wn_raw"),
+        }
+
+    def _show_nuc_cyt_points(self, positions, labels):
+        """Overlay the labelled points on the Targeting Setup brightfield (cross-scope)."""
+        self._targeting_bridge.show_nucleus_points(
+            [(positions[k][0], positions[k][1], labels[k])
+             for k in positions if k in labels])
+
+    def _refuse_nuc_cyt(self, prep, header, status, save_btn, plots):
+        """Render a REFUSED run: no plot, no result, no chemistry — only the numbers.
+
+        Refusing rather than captioning is deliberate. A caption travels separately from the
+        figure it qualifies; the only output that cannot be mistaken for a biological result is
+        the one that was never drawn. The refusal is not a dead end — every measured value and the
+        threshold it failed are printed, so the operator can see the whole evidence base."""
+        for p in plots:
+            p.clear()
+            # An empty axes still carries its title. Leaving "Δ = nuclear − cytoplasm" over a blank
+            # panel would caption the refusal with the very claim it refuses.
+            _title(p, "Not run — see the confound check above", self._label_css)
+        self.wn_note.setText("")
+        save_btn.setEnabled(False)
+        self._drop_interpretation()
+        self._last["payload"] = None
+        if prep.blocked:
+            header.setText(_ncc.BLOCK_HEADLINE)
+            status.setText(
+                f"{prep.counts.get('n_paired_cells', 0)} cells would have been paired · "
+                f"{prep.counts.get('n_nuclear_points', 0)} 'nuclear' pts · "
+                f"{prep.counts.get('n_cytoplasm_points', 0)} 'cytoplasm' pts.")
+        else:
+            header.setText("Nuclear vs cytoplasm — not run.")
+            status.setText("Not enough cells with BOTH a nuclear and a cytoplasm point "
+                           f"(need ≥2; have {len(prep.cell_ids)}).")
+        self._show_confound_note(prep.report)
+
+    def _show_confound_note(self, report):
+        """Print the verdict above the plots. Returns True when the caller must also mark the
+        RESULT itself as confounded (a warn), so the header and the chemical reading carry it —
+        one report, one place it is computed, three places it is visible."""
+        lbl = getattr(self, "confound_lbl", None)
+        if lbl is None:
+            return report is not None and report.verdict == "warn"
+        if report is None:
+            lbl.setText(""); lbl.setVisible(False); return False
+        lbl.setText("\n".join(_ncc.report_lines(report)))
+        lbl.setStyleSheet(_CONFOUND_CSS.get(report.verdict, _CONFOUND_CSS["ok"]))
+        lbl.setVisible(True)
+        return report.verdict == "warn"
+
+    def _clear_confound_note(self):
+        lbl = getattr(self, "confound_lbl", None)   # not yet built if a combo fires early
+        if lbl is not None:
+            lbl.setText(""); lbl.setVisible(False)
 
     def _gs_corr_sig(self, res, corr):
         """Significant-wavenumber bool for a correlation.CorrResult under `corr`
@@ -636,11 +787,9 @@ class _AskPanel:
     def _ask_run_nuc_cyt(self, *_a):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
         _draw_diff_on = self._draw_diff_on
-        _explore_source = self._explore_source
         _gs_sig_mask = self._gs_sig_mask
         _gsx = self._gsx
         _last = self._last
-        _targeting_bridge = self._targeting_bridge
         alpha_spin = self.alpha_spin
         corr_combo = self.corr_combo
         diff_plot = self.diff_plot
@@ -650,49 +799,47 @@ class _AskPanel:
         run_btn = self.run_btn
         save_btn = self.save_btn
         status = self.status
-        from raman.imaging import nucleus_points as _ncp
-        st = _targeting_bridge.state or {}
-        mask = st.get("nucleus_mask")
-        if mask is None:
-            status.setText("Segment nuclei first (Targeting Setup → "
-                           "Segment nuclei), then Run.")
-            save_btn.setEnabled(False); self._drop_interpretation(); return
-        psp = _explore_source.get_point_spectra() or {}
-        if not psp:
-            status.setText("No per-point spectra — import banded results first.")
-            save_btn.setEnabled(False); self._drop_interpretation(); return
-        art = _explore_source.get_art() or {}
-        wn = np.asarray(art.get("wn"), dtype=float)
-        cells = st.get("mosaic_cells") or []
-        cells_by_id = {int(c["id"]): c for c in cells
-                       if c.get("id") is not None and not c.get("excluded")}
-        positions = _ncp.reconstruct_point_positions(cells_by_id, psp)
-        labels = _ncp.label_points(positions, mask)
-        deltas, cell_ids, counts = _ncp.paired_cell_deltas(psp, labels)
-        if len(cell_ids) < 2:
-            status.setText("Not enough cells with BOTH a nuclear and a "
-                           f"cytoplasm point (need ≥2; have {len(cell_ids)}).")
-            save_btn.setEnabled(False); self._drop_interpretation(); return
+        prep_in = self._nuc_cyt_inputs()
+        if prep_in is None:
+            return
+        wn = prep_in["wn"]
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
         # The Run button is SHARED with Compare/Correlate under the same group="ask"; set/restore its
         # label here too so superseding an in-flight sibling can't leave it stuck reading "Running…".
         run_btn.setText("Running")
         save_btn.setEnabled(False)   # stale-Save guard: a new run invalidates the previous result's Save
-        # Pooled region means are cheap (main thread); only the per-wavenumber paired permutation test
-        # (the freeze) runs on the worker. All its inputs (deltas) are already snapshotted above.
-        nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
 
         def _compute():
-            return _gsx.paired_permutation_test(deltas, n_perm=n_perm,
-                                                alpha=alpha, seed=0)
+            # Position recovery + labelling + the confound diagnostic are ~10 s on a real well
+            # (a 190-megapixel label image and a per-cell sampler replay), so they moved OFF the
+            # UI thread with the permutation test. Pure numpy on the snapshot taken above.
+            prep = _ncc.prepare_region_comparison(**prep_in)
+            if prep.blocked or len(prep.cell_ids) < 2:
+                return prep, None
+            return prep, _gsx.paired_permutation_test(prep.deltas, n_perm=n_perm,
+                                                      alpha=alpha, seed=0)
 
         def _err(_e):
             run_btn.setText("Run")           # busy re-enables Run; restore its label
             status.setText(f"Error: {_e}")
+            self._clear_confound_note()
             self._drop_interpretation()   # a failed run must not leave the last one's chemistry
 
-        def _disp(res):
+        def _disp(out):
+            prep, res = out
+            positions, labels, counts = prep.positions, prep.labels, prep.counts
+            cell_ids = prep.cell_ids
+            nm, ns_, cm, cs = prep.pooled
+            # Overlay the labeled points on the Targeting Setup BF (cross-scope) — done for a
+            # refused run TOO: seeing every "nuclear" cross sitting on a cell centre is the
+            # picture the refusal is describing.
+            self._show_nuc_cyt_points(positions, labels)
+            if res is None:
+                run_btn.setText("Run")
+                self._refuse_nuc_cyt(prep, header, status, save_btn,
+                                     (mean_plot, diff_plot))
+                return
             run_btn.setText("Run")
             mean_plot.clear()
             if nm.size:
@@ -706,7 +853,9 @@ class _AskPanel:
                           fwer_threshold=(res.fwer_threshold if corr == "fwer"
                                           else None), Qt=Qt)
             n_sig = int(np.asarray(sig).sum())
-            header.setText(f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired, "
+            _warned = self._show_confound_note(prep.report)
+            header.setText(f"{_ncc.WARN_HEADLINE_PREFIX if _warned else ''}"
+                           f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired, "
                            f"{n_sig} significant wavenumber(s) ({str(corr).upper()}).")
             # Disclose the tested window + point count (like Compare/Correlate) so the
             # "N significant" figure is read against the number actually tested — the raw
@@ -722,14 +871,11 @@ class _AskPanel:
                 f"{counts['n_nuclear_points']} nuclear pts · "
                 f"{counts['n_cytoplasm_points']} cytoplasm pts · "
                 f"{counts['n_excluded_cells']} cells excluded (single-region).")
-            # Overlay the labeled points on the Targeting Setup BF (cross-scope).
-            disp = [(positions[k][0], positions[k][1], labels[k])
-                    for k in positions if k in labels]
-            _targeting_bridge.show_nucleus_points(disp)
             _last["payload"] = {"template": "nuc_cyt", "res": res,
                                 "wn": wn, "n_perm": n_perm, "alpha": alpha,
                                 "corr": corr, "counts": counts,
-                                "cell_ids": list(cell_ids)}
+                                "cell_ids": list(cell_ids),
+                                "confound": prep.report.to_dict()}
             save_btn.setEnabled(True)
             # WHAT the significant bands are. The paired Δ is nuclear − cytoplasm per cell, so a
             # positive band is higher in the NUCLEUS; the two region names carry that direction.
@@ -748,24 +894,21 @@ class _AskPanel:
                           "baseline-corrected, L2-normalised point spectra. Because they are "
                           "L2-normalised, “higher in Nuclear” means a larger share of that point's "
                           "total Raman signal at this shift, not a higher absolute amount."),
-                template_note=("The phosphodiester bands (785, 1094 cm⁻¹) do not distinguish DNA "
-                               "from RNA — a nucleic-acid band higher in the nucleus is not "
-                               "evidence that DNA specifically is higher."))
+                template_note=_ncc_template_note(prep.report))
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt",
             busy=(run_btn, status,
-                  f"Running {n_perm} permutations over {wn.size} wavenumbers…"))
+                  "Locating the acquired points, checking the confound, then running "
+                  f"{n_perm} permutations over {wn.size} wavenumbers…"))
 
     def _ask_run_nuc_cyt_equiv(self, *_a):
         # PAIRED equivalence (TOST) for nuclear vs cytoplasm: are the two regions the SAME within a
         # margin at each wavenumber? Same paired data-prep as _ask_run_nuc_cyt, but the compute is the
         # paired bootstrap-CI equivalence test and the render is the equivalence plot.
         _draw_equiv_on = self._draw_equiv_on
-        _explore_source = self._explore_source
         _gsx = self._gsx
         _last = self._last
-        _targeting_bridge = self._targeting_bridge
         alpha_spin = self.alpha_spin
         diff_plot = self.diff_plot
         eqkind_combo = self.eqkind_combo
@@ -776,28 +919,10 @@ class _AskPanel:
         run_btn = self.run_btn
         save_btn = self.save_btn
         status = self.status
-        from raman.imaging import nucleus_points as _ncp
-        st = _targeting_bridge.state or {}
-        mask = st.get("nucleus_mask")
-        if mask is None:
-            status.setText("Segment nuclei first (Targeting Setup → Segment nuclei), then Run.")
-            save_btn.setEnabled(False); self._drop_interpretation(); return
-        psp = _explore_source.get_point_spectra() or {}
-        if not psp:
-            status.setText("No per-point spectra — import banded results first.")
-            save_btn.setEnabled(False); self._drop_interpretation(); return
-        art = _explore_source.get_art() or {}
-        wn = np.asarray(art.get("wn"), dtype=float)
-        cells = st.get("mosaic_cells") or []
-        cells_by_id = {int(c["id"]): c for c in cells
-                       if c.get("id") is not None and not c.get("excluded")}
-        positions = _ncp.reconstruct_point_positions(cells_by_id, psp)
-        labels = _ncp.label_points(positions, mask)
-        deltas, cell_ids, counts = _ncp.paired_cell_deltas(psp, labels)
-        if len(cell_ids) < 2:
-            status.setText("Not enough cells with BOTH a nuclear and a cytoplasm point "
-                           f"(need ≥2; have {len(cell_ids)}).")
-            save_btn.setEnabled(False); self._drop_interpretation(); return
+        prep_in = self._nuc_cyt_inputs()
+        if prep_in is None:
+            return
+        wn = prep_in["wn"]
         n_boot = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         margin = float(eqmargin_spin.value())
         margin_kind = eqkind_combo.currentData()
@@ -805,18 +930,34 @@ class _AskPanel:
                   else f"Δ = {margin:g} (raw units)")
         run_btn.setText("Running")
         save_btn.setEnabled(False)
-        nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
 
         def _compute():
-            return _gsx.paired_equivalence_test(deltas, margin, margin_kind=margin_kind,
-                                                n_boot=n_boot, alpha=alpha, seed=0)
+            # Equivalence asks the SAME confounded question ("are these two regions the same?"),
+            # so it takes the same refusal — an equivalence claim about a thickness artifact is
+            # no more publishable than a difference claim about one.
+            prep = _ncc.prepare_region_comparison(**prep_in)
+            if prep.blocked or len(prep.cell_ids) < 2:
+                return prep, None
+            return prep, _gsx.paired_equivalence_test(prep.deltas, margin,
+                                                      margin_kind=margin_kind,
+                                                      n_boot=n_boot, alpha=alpha, seed=0)
 
         def _err(_e):
             run_btn.setText("Run")
             status.setText(f"Error: {_e}")
+            self._clear_confound_note()
             self._drop_interpretation()   # a failed run must not leave the last one's chemistry
 
-        def _disp(res):
+        def _disp(out):
+            prep, res = out
+            counts, cell_ids = prep.counts, prep.cell_ids
+            nm, ns_, cm, cs = prep.pooled
+            self._show_nuc_cyt_points(prep.positions, prep.labels)
+            if res is None:
+                run_btn.setText("Run")
+                self._refuse_nuc_cyt(prep, header, status, save_btn,
+                                     (mean_plot, diff_plot))
+                return
             run_btn.setText("Run")
             mean_plot.clear()
             if nm.size:
@@ -827,7 +968,9 @@ class _AskPanel:
                 _draw_equiv_on(diff_plot, wn, res.delta, res.ci_lo, res.ci_hi,
                                res.margin, res.equiv_sig, Qt=Qt)
             n_eq = int(np.asarray(res.equiv_sig).sum())
+            _warned = self._show_confound_note(prep.report)
             header.setText(
+                f"{_ncc.WARN_HEADLINE_PREFIX if _warned else ''}"
                 f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired; EQUIVALENT at {n_eq} of "
                 f"{wn.size} wavenumbers (|difference| ruled out beyond {_mdesc}, "
                 f"α={alpha:g}).")
@@ -843,19 +986,18 @@ class _AskPanel:
                 f"{counts['n_nuclear_points']} nuclear pts · "
                 f"{counts['n_cytoplasm_points']} cytoplasm pts · "
                 f"{counts['n_excluded_cells']} cells excluded (single-region).")
-            disp = [(positions[k][0], positions[k][1], labels[k])
-                    for k in positions if k in labels]
-            _targeting_bridge.show_nucleus_points(disp)
             _last["payload"] = {"template": "nuc_cyt_equiv", "res": res, "wn": wn,
                                 "margin": margin, "margin_kind": margin_kind,
                                 "n_boot": n_boot, "alpha": alpha, "counts": counts,
-                                "cell_ids": list(cell_ids)}
+                                "cell_ids": list(cell_ids),
+                                "confound": prep.report.to_dict()}
             save_btn.setEnabled(True)
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt-equiv",
             busy=(run_btn, status,
-                  f"Bootstrapping {n_boot} resamples over {wn.size} wavenumbers…"))
+                  "Locating the acquired points, checking the confound, then bootstrapping "
+                  f"{n_boot} resamples over {wn.size} wavenumbers…"))
 
     def _ask_run_equiv(self, *_a):
         # Per-wavenumber EQUIVALENCE test (TOST via the bootstrap-CI duality): are two named
@@ -1091,6 +1233,10 @@ class _AskPanel:
         if pay.get("template") == "nuc_cyt_equiv":
             payload = {
                 "template": "nuc_cyt_equiv",
+                # The confound verdict travels WITH the numbers, at the TOP level and not
+                # buried in params: a saved record that carries the delta but not the check
+                # that qualified it is exactly how a caveat gets separated from its figure.
+                "confound": pay.get("confound"),
                 "wavenumbers": np.asarray(pay["wn"]).tolist(),
                 "delta": np.asarray(res.delta).tolist(),
                 "ci_lo": _prov.jsonsafe_list(res.ci_lo),
@@ -1127,6 +1273,10 @@ class _AskPanel:
             res = pay["res"]
             payload = {
                 "template": "nuc_cyt",
+                # The confound verdict travels WITH the numbers, at the TOP level and not
+                # buried in params: a saved record that carries the delta but not the check
+                # that qualified it is exactly how a caveat gets separated from its figure.
+                "confound": pay.get("confound"),
                 "wavenumbers": np.asarray(pay["wn"]).tolist(),
                 "delta": np.asarray(res.delta).tolist(),
                 "p_raw": np.asarray(res.p_raw).tolist(),
@@ -1467,6 +1617,17 @@ class _AskPanel:
         self.status = status
         status.setWordWrap(True); status.setStyleSheet("color:#555;")
         lay.addWidget(status)
+
+        # The confound verdict for the nuclear-vs-cytoplasm templates. ABOVE the plots on purpose:
+        # when a run is refused there is no plot, and when it is only warned the caveat has to be
+        # read before the figure, not after it. Selectable so the numbers can be copied into a
+        # methods section verbatim.
+        confound_lbl = QLabel("")
+        self.confound_lbl = confound_lbl
+        confound_lbl.setWordWrap(True)
+        confound_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        confound_lbl.setVisible(False)
+        lay.addWidget(confound_lbl)
 
         mean_plot = pg.PlotWidget()
         self.mean_plot = mean_plot

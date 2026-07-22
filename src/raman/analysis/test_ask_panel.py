@@ -492,6 +492,7 @@ import re                                                          # noqa: E402
 from qtpy.QtWidgets import QGroupBox                               # noqa: E402
 from raman.analysis import band_interpretation as _bi              # noqa: E402
 from raman.analysis.group_stats_panel import INTERPRETATION_TITLE  # noqa: E402
+from raman.imaging import nucleus_confound as _ncc                 # noqa: E402
 
 
 def _interpretation(w):
@@ -617,54 +618,94 @@ def test_switching_the_question_drops_the_previous_results_chemistry(_app):
 
 # --- Nuclear Vs Cytoplasm -------------------------------------------------------------------------
 
-def _nuc_cyt_panel():
+_NPTS = 5              # points/cell the fixture "acquired", recorded per band like a real session
+_HALF = 24             # half-width of each square cell outline, px
+_NUC_R = 10            # nucleus radius, px -> pi*100/48^2 = 13.6% of the cell (adequate)
+
+
+def _nuc_cyt_panel(*, confounded=False, amount_ratio=1.0, n_cells=24):
     """The real Ask panel driven through the paired nuclear-vs-cytoplasm template.
 
-    Eight cells with square outlines; four acquired points each (the sampler returns the centroid
-    first), and a nucleus mask holding one small disc per centroid — so point 0 is nuclear and the
-    rest cytoplasm. The nuclear spectra carry a real bump at 1000-1010 cm⁻¹. EIGHT and not three:
-    the sign-flip null over n cells has only 2ⁿ arrangements, so three paired cells cannot reach
-    p < 0.05 at all (the smallest attainable two-tailed p is ~0.25) and there would be no
-    significant band for the interpretation to read."""
+    Square cells, five acquired points each (``cell_sampling`` returns the interior-most point
+    first, then four spokes at ~70% of the way to the edge), and a nucleus mask holding one disc
+    per cell. ``confounded=False`` anchors each cell's nucleus on a DIFFERENT sampler point, so
+    "nuclear" is not a synonym for "point 0" and the confound check passes; ``confounded=True``
+    anchors every nucleus on point 0, which is the pathology the shipped template had — the mask
+    then adds nothing that the sampler geometry did not already say.
+
+    ``amount_ratio`` scales the UN-NORMALISED raw spectra of the nuclear points, i.e. how much
+    more total signal the thicker region gave; it is what the closure checks read. The nuclear
+    points carry a real bump at 1000-1010 cm⁻¹ in the analysed (normalised) spectra either way.
+
+    TWENTY-FOUR cells and not three: the sign-flip null over n cells has only 2ⁿ arrangements, so
+    a handful of paired cells cannot reach p < 0.05 at all, and the confound check itself warns
+    below 20 paired cells."""
     from raman.analysis.ask_panel import _AskPanel
     from raman.core import app_config
+    from raman.imaging import cell_sampling as _cs
     from raman.imaging import nucleus_points as _ncp
-    wn = np.linspace(900.0, 1500.0, 61)
-    up = (wn >= 1000) & (wn <= 1010)
+    wn = np.linspace(400.0, 3100.0, 271)
+    wn_raw = np.linspace(200.0, 3400.0, 321)
+    up_raw = (wn_raw >= 1000) & (wn_raw <= 1010)
+    ch_raw = 40.0 * np.exp(-0.5 * ((wn_raw - 2930.0) / 60.0) ** 2)   # the cell-amount band
     rng = np.random.default_rng(5)
-    cells, psp = [], {}
-    mask = np.zeros((260, 260), dtype=bool)
-    yy, xx = np.mgrid[0:260, 0:260]
-    for k, (cx, cy) in enumerate(((40, 40), (100, 40), (160, 40), (220, 40),
-                                  (40, 100), (100, 100), (160, 100), (220, 100)), start=1):
-        half = 14
-        cells.append({"id": k, "x": float(cx), "y": float(cy),
-                      "outline": [(cx - half, cy - half), (cx + half, cy - half),
-                                  (cx + half, cy + half), (cx - half, cy + half)]})
-        mask |= ((xx - cx) ** 2 + (yy - cy) ** 2) <= 4          # 2 px radius around the centroid
-        subs = {}
-        for s in range(4):
-            sp = rng.normal(0.0, 0.2, size=wn.size)
-            if s == 0:
-                sp[up] += 3.0                                    # nuclear point: a real Phe bump
-            subs[s] = sp
-        psp[k] = subs
+    cols = 6
+    H = 60 * ((n_cells + cols - 1) // cols) + 60
+    W = 60 * cols + 60
+    cells, psp, psp_raw = [], {}, {}
+    mask = np.zeros((H, W), dtype=bool)
+    cell_labels = np.zeros((H, W), dtype=np.int32)
+    yy, xx = np.mgrid[0:H, 0:W]
+    for k in range(1, n_cells + 1):
+        cx, cy = 30 + 60 * ((k - 1) % cols), 30 + 60 * ((k - 1) // cols)
+        cell = {"id": k, "x": float(cx), "y": float(cy),
+                "outline": [(cx - _HALF, cy - _HALF), (cx + _HALF, cy - _HALF),
+                            (cx + _HALF, cy + _HALF), (cx - _HALF, cy + _HALF)]}
+        cells.append(cell)
+        cell_labels[cy - _HALF:cy + _HALF, cx - _HALF:cx + _HALF] = k
+        pts = _cs.points_for_outline(cell["outline"], (cx, cy), _NPTS)
+        anchor = pts[0] if confounded else pts[(k - 1) % len(pts)]
+        mask |= ((xx - anchor[0]) ** 2 + (yy - anchor[1]) ** 2) <= _NUC_R ** 2
+        subs, subs_raw = {}, {}
+        # Per-cell thickness spread, so an amount confound shows up as a per-cell COUPLING and
+        # not merely as a constant offset the coupling statistic could not see.
+        t_nuc = amount_ratio * float(rng.uniform(0.8, 1.25)) if amount_ratio != 1.0 else 1.0
+        for s, (px, py) in enumerate(pts):
+            nuclear = (px - anchor[0]) ** 2 + (py - anchor[1]) ** 2 <= _NUC_R ** 2
+            t = t_nuc if nuclear else 1.0
+            raw = 700.0 + t * ch_raw + rng.normal(0.0, 0.05, size=wn_raw.size)
+            if nuclear:
+                raw[up_raw] += 3.0                               # a real Phe bump in the nucleus
+            # The analysed spectra are what the pipeline produces from the raw ones: pedestal
+            # removed, then L2. Deriving them (rather than inventing them independently) is what
+            # lets this fixture reproduce normalisation closure at all.
+            proc = np.interp(wn, wn_raw, raw - 700.0)
+            subs[s] = proc / np.linalg.norm(proc)
+            subs_raw[s] = raw
+        psp[k], psp_raw[k] = subs, subs_raw
     _ids = np.arange(1, len(cells) + 1)
-    art = {"wn": wn, "ids": _ids}
+    art = {"wn": wn, "ids": _ids, "wn_raw": wn_raw, "point_spectra_raw": psp_raw}
     ctx = SimpleNamespace(get_data=lambda: (np.zeros((len(_ids), wn.size)), _ids),
                           wavenumbers=wn, gate_group=None)
     explore_source = SimpleNamespace(get_groups=lambda: {}, get_art=lambda: art,
                                      get_point_spectra=lambda: psp,
                                      get_acquisition_sessions=lambda: [])
+    # band_npts + band_plan['cell_band'] are what a real session persists; without them every
+    # cell's point count is a guess and the confound check says so.
     bridge = SimpleNamespace(state={"band_results": None, "nucleus_mask": mask,
-                                    "mosaic_cells": cells},
+                                    "mosaic_cells": cells, "labels": cell_labels,
+                                    "band_npts": {1: _NPTS},
+                                    "band_plan": {"cell_band": {c["id"]: 1 for c in cells}}},
                              show_nucleus_points=lambda *_a: None)
     # Fail loudly if the fixture does not actually straddle the mask — otherwise the test would
     # silently exercise the "not enough paired cells" error path and prove nothing.
-    positions = _ncp.reconstruct_point_positions({int(c["id"]): c for c in cells}, psp)
+    positions = _ncp.reconstruct_point_positions(
+        {int(c["id"]): c for c in cells}, psp, band_npts={1: _NPTS},
+        cell_band={c["id"]: 1 for c in cells})
     labels = _ncp.label_points(positions, mask)
     assert set(labels.values()) == {"nuclear", "cytoplasm"}, f"fixture labels: {set(labels.values())}"
     deltas, cell_ids, _counts = _ncp.paired_cell_deltas(psp, labels)
+    assert len(cell_ids) == n_cells, f"every cell must pair: {len(cell_ids)}"
     _cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))))), "configs", "config.yaml")
     panel = _AskPanel(ctx, _explore_source=explore_source, _targeting_bridge=bridge,
@@ -703,6 +744,129 @@ def test_nuclear_vs_cytoplasm_interprets_its_paired_bands_by_region(_app):
         "becomes 'DNA up' without it")
     assert "Higher in Nuclear" in lbl.text(), \
         "a positive paired Δ is nuclear − cytoplasm, so the band is higher in the nucleus"
+
+
+# --- the confound guard ---------------------------------------------------------------------------
+# The shipped template compared cell CENTRE with cell EDGE and called it nucleus vs cytoplasm: the
+# difference spectrum was reproduced at r = +0.9996 by a control that never loaded the mask. These
+# tests hold the two halves of the fix — that such a run is REFUSED rather than captioned, and that
+# a clean well still runs — and they must be read together: a guard proven only on the failing case
+# cannot tell you whether it would ever let anything through.
+
+def _run_nuc_cyt(panel, corr="raw"):
+    _select_template(panel.root, "nuc_cyt")
+    panel.root.findChildren(QSpinBox)[0].setValue(300)
+    for cb in panel.root.findChildren(QComboBox):
+        i = cb.findData(corr)
+        if i >= 0:
+            cb.setCurrentIndex(i)
+    _find_button(panel.root, "Run").click()
+    return panel.confound_lbl
+
+
+def test_a_confounded_comparison_is_refused_not_captioned(_app):
+    """A caption travels separately from the figure it qualifies. The only output that cannot be
+    mistaken for a biological result is the one that was never drawn — so a blocked verdict leaves
+    no plot, no saveable payload and no chemical reading."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=True, amount_ratio=2.5)
+    lbl = _run_nuc_cyt(panel)
+    assert not lbl.isHidden() and _ncc.BLOCK_HEADLINE in lbl.text()
+    assert panel.header.text() == _ncc.BLOCK_HEADLINE
+    assert not panel.mean_plot.listDataItems(), "a refused run must not draw region means"
+    assert not panel.diff_plot.listDataItems(), "a refused run must not draw a difference spectrum"
+    # An empty axes still carries its title; leaving "Δ = nuclear − cytoplasm" over it would
+    # caption the refusal with the very claim being refused.
+    for _p in (panel.mean_plot, panel.diff_plot):
+        _t = _p.plotItem.titleLabel.text
+        assert "Not run" in _t and "nuclear" not in _t.lower(), _t
+    assert not _find_button(panel.root, "Save → Session").isEnabled()
+    assert panel._last["payload"] is None, "nothing to save means nothing saveable"
+    box, ilbl = _interpretation(panel.root)
+    assert box.isHidden() and ilbl.text() == "", \
+        "a chemical reading of a confounded delta is the actively misleading part"
+
+
+def test_the_refusal_prints_the_measured_value_and_the_threshold_it_failed(_app):
+    """The refusal has to survive being copied into a methods section: value AND threshold, for
+    every criterion that fired, plus the point that a better mask would not fix it."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=True, amount_ratio=2.5)
+    txt = _run_nuc_cyt(panel).text()
+    assert "r = +1.0000" in txt and "threshold < +0.90" in txt
+    assert "2.65x" in txt and "0.67-1.50x" in txt
+    assert _ncc.DEEPER_POINT in txt
+    assert "would NOT fix" in txt
+
+
+def test_the_refusal_reads_the_un_normalised_arm_out_of_art(_app):
+    """Geometry clean, thickness not: the only way this can block is if point_spectra_raw / wn_raw
+    actually reached the diagnostic from art. Proves the plumbing, not just the arithmetic."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=False, amount_ratio=3.0)
+    txt = _run_nuc_cyt(panel).text()
+    assert _ncc.BLOCK_HEADLINE in txt
+    assert "thickness-matched" in txt
+    assert "not what produced this difference" not in txt, "the geometry of this well is fine"
+
+
+def test_the_equivalence_question_takes_the_same_refusal(_app):
+    """An equivalence claim about a thickness artifact is no more publishable than a difference
+    claim about one, and it runs the same paired data prep."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=True, amount_ratio=2.5)
+    _select_template(panel.root, "nuc_cyt")
+    for cb in panel.root.findChildren(QComboBox):
+        i = cb.findData("equivalence")
+        if i >= 0:
+            cb.setCurrentIndex(i)
+    panel.root.findChildren(QSpinBox)[0].setValue(200)
+    _find_button(panel.root, "Run").click()
+    assert _ncc.BLOCK_HEADLINE in panel.confound_lbl.text()
+    assert not panel.diff_plot.listDataItems()
+    assert not _find_button(panel.root, "Save → Session").isEnabled()
+
+
+def test_a_clean_comparison_runs_and_still_states_the_check_it_passed(_app):
+    """Silence is the failure mode in BOTH directions: a passing run prints the numbers too, so
+    'no warning' is never indistinguishable from 'never checked'."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=False, amount_ratio=1.0)
+    lbl = _run_nuc_cyt(panel)
+    assert not lbl.isHidden() and "Confound check passed" in lbl.text()
+    assert "geometric control" in lbl.text()
+    assert panel.diff_plot.listDataItems(), "a clean well still produces its result"
+    assert _find_button(panel.root, "Save → Session").isEnabled()
+    assert not panel.header.text().startswith(_ncc.WARN_HEADLINE_PREFIX)
+
+
+def test_a_warned_comparison_is_labelled_in_the_header_and_in_the_chemistry(_app):
+    """A soft failure runs, but the caveat has to reach the two places a reader quotes from: the
+    result headline and the band-by-band chemical reading underneath it."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=False, amount_ratio=1.0, n_cells=8)
+    lbl = _run_nuc_cyt(panel)
+    assert not lbl.isHidden() and "caveats" in lbl.text()
+    assert panel.header.text().startswith(_ncc.WARN_HEADLINE_PREFIX)
+    _box, ilbl = _interpretation(panel.root)
+    assert "READ WITH CAUTION" in ilbl.text()
+    assert NUC_CYT_NOTE in ilbl.text(), "the template's own chemistry note is kept, not replaced"
+
+
+def test_the_saved_record_carries_the_verdict_with_the_numbers(_app):
+    """A saved result that holds the delta but not the check that qualified it is exactly how a
+    caveat gets separated from its figure."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=False, amount_ratio=1.0)
+    _run_nuc_cyt(panel)
+    _find_button(panel.root, "Save → Session").click()
+    rec = panel._targeting_bridge.state["ask_results"][-1]
+    assert rec["confound"]["verdict"] == "ok"
+    assert rec["confound"]["metrics"]["geometric_control_r"] is not None
+    import json
+    json.loads(json.dumps(rec["confound"]))          # must survive the session round-trip
+
+
+def test_switching_the_template_clears_the_confound_verdict(_app):
+    """A verdict belongs to the run that produced it. A stale PASS standing over another
+    template's plots would be worse than a stale refusal."""
+    panel, _wn, _d = _nuc_cyt_panel(confounded=True, amount_ratio=2.5)
+    assert _run_nuc_cyt(panel).text()
+    _select_template(panel.root, "correlate")
+    assert panel.confound_lbl.text() == "" and panel.confound_lbl.isHidden()
 
 
 def test_ask_correlate_reads_rho_as_chemistry_named_by_the_variable(_app):
