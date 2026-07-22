@@ -294,10 +294,23 @@ def test_each_soft_threshold_warns_without_blocking(key, bad, good):
 
 
 def test_a_missing_metric_is_reported_as_not_evaluated_never_as_a_pass():
+    """An unmeasurable criterion must not read as a clean result.
+
+    This used to assert ``verdict == "ok"``, which is the bug its own name forbids: an art
+    carrying ``point_spectra_raw = {}`` -- a legacy or rehydrated session, the exact case
+    ``session_probe.raw_availability`` exists to detect -- printed "Confound check passed" with
+    the two closure criteria never measured. Those two are the ones that catch a thickness
+    artifact. A missing metric still must not BLOCK (we cannot refuse on evidence we do not
+    have), so the honest verdict is "warn": the run proceeds, labelled.
+    """
     for key in ("geometric_control_r", "amount_coupling_r", "ch_amount_ratio",
                 "median_nucleus_area_fraction"):
         rep = nc.assess({**_CLEAN, key: None})
-        assert rep.verdict == "ok", "an absent metric must not itself block"
+        assert rep.verdict == "warn", (
+            f"{key}=None gave verdict {rep.verdict!r}: an absent metric must not block, but it "
+            "must not read as a pass either")
+        assert "Confound check passed" not in "\n".join(nc.report_lines(rep)), (
+            f"{key}=None still printed a pass headline")
         assert rep.not_evaluated, f"{key}=None must be disclosed"
         assert "not evaluated" in " ".join(rep.not_evaluated).lower()
         # ...and the disclosure has to REACH the reader, not merely exist on the object.
@@ -424,3 +437,22 @@ def test_metrics_are_measured_on_the_paired_cells_not_the_whole_session():
     b = _run(well)
     assert b.metrics["n_paired_cells"] == a.metrics["n_paired_cells"] - 1
     assert b.metrics["n_geometric_control_cells"] == b.metrics["n_paired_cells"]
+
+
+def test_a_systematic_amount_offset_cannot_pass_the_gate():
+    """The across-cell coupling is blind to a thickness offset that is the same in every cell.
+
+    ``amount_coupling_r`` is a Pearson r ACROSS cells, so a constant 1.40x thickness difference
+    produces an unremarkable correlation and slips through. The only net for that case is
+    ``CH_AMOUNT_RATIO_MAX``, and at its original value of 1.50 a 1.40x offset passed every
+    criterion while inducing a spurious normalised difference of max|delta| = 0.036 -- about 3x
+    LARGER than a genuine 10% band change at matched amount (~0.015). A gate whose pass condition
+    does not bound the artifact it exists to stop is decorative, so the threshold is now set from
+    the artifact it admits rather than from what feels close to matched.
+    """
+    rep = nc.assess({**_CLEAN, "ch_amount_ratio": 1.40, "amount_coupling_r": 0.41,
+                     "amount_coupling_p": 3e-6})
+    assert rep.verdict == "blocked", (
+        f"a constant 1.40x amount offset gave verdict {rep.verdict!r} -- the systematic case has "
+        "no other net, so this threshold is the one that has to catch it")
+    assert any("amount" in b.lower() for b in rep.blockers), rep.blockers

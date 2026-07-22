@@ -84,11 +84,26 @@ CLOSURE_R_REPORT_ONLY = -0.50
 
 #: HARD. Ratio of the median un-normalised CH-stretch band area (an amount, not a
 #: share) between the two labelled groups. This is the quantity L2 normalisation
-#: divides out, so it is the size of the confound at its source. 1.50 allows a 50%
-#: amount mismatch, which is well beyond what thickness-matched sampling produces
-#: and still an order of magnitude tighter than what was observed.
-#: Measured: 2.93x. Would have passed at <= 1.50x.
-CH_AMOUNT_RATIO_MAX = 1.50
+#: divides out, so it is the size of the confound at its source.
+#:
+#: THIS IS THE ONLY NET FOR A *SYSTEMATIC* AMOUNT OFFSET. AMOUNT_COUPLING_R_MAX is a
+#: correlation ACROSS cells and is blind by construction to a thickness difference that
+#: is the same in every cell. So this threshold is set from the size of the artifact it
+#: ADMITS, not from what feels close to matched -- the earlier justification ("well
+#: beyond what thickness-matched sampling produces") was an assertion about sampling,
+#: not a bound on the artifact, and 1.50 let through more than it stopped.
+#:
+#: On a two-component model of a 532 nm point spectrum (constant substrate + variable
+#: cell content, L2-normalised), an amount ratio of 1.50x induces a spurious normalised
+#: difference of max|delta| ~ 0.043 -- about 3x LARGER than a genuine 10% band change at
+#: matched amount (~0.015). A demonstration at 1.40x passed every criterion and produced
+#: max|delta| = 0.036. At 1.10x the induced artifact is ~0.011, comparable to a 7% real
+#: change, which is the loosest value at which the artifact no longer dominates a
+#: realistic effect. Re-derive on real spectra with net_band_area before trusting the
+#: exact figure; the model dependence is real, but the DIRECTION of the correction is
+#: not in doubt -- the pass condition must bound the thing the gate exists to stop.
+#: Measured on the shipped session: 2.93x.
+CH_AMOUNT_RATIO_MAX = 1.10
 
 #: HARD. Median (nucleus pixels / cell pixels) over the segmented cells. A nucleus
 #: occupies roughly 10-30% of a spread adherent cell's 2D footprint (a ~12 um
@@ -536,8 +551,16 @@ def assess(metrics):
             "quarter of the cell contains only the centre point — 'nuclear' and "
             "'centre' are close to the same label by construction.")
 
+    # An unmeasurable criterion is NOT a pass. `not_evaluated` used to leave the verdict at
+    # "ok", so an art carrying `point_spectra_raw = {}` -- a legacy or rehydrated session,
+    # exactly what `session_probe.raw_availability` exists to detect -- printed "Confound
+    # check passed" with the two closure criteria never measured. Those two are precisely
+    # the ones that catch a thickness artifact, so their absence is the opposite of clean.
+    # Everything downstream (the CONFOUNDED header, the READ WITH CAUTION note on the
+    # chemistry, the persisted record) keys on `verdict != "ok"`, so this one line wires
+    # the caveat through all of them.
     rep.verdict = ("blocked" if rep.blockers else
-                   "warn" if rep.warnings else "ok")
+                   "warn" if (rep.warnings or rep.not_evaluated) else "ok")
     return rep
 
 
@@ -669,12 +692,19 @@ def report_lines(report):
         out.append("This comparison ran, but it carries caveats that change how it "
                    "may be read:")
         out.extend(f"  - {w}" for w in report.warnings)
+    elif report.not_evaluated and not report.warnings:
+        out.append(
+            "Confound check INCOMPLETE — it passed every criterion it could measure. The "
+            "criteria it could NOT measure are listed below and have not been ruled out. "
+            "The amount and closure criteria are precisely the ones that catch a thickness "
+            "artifact, so an unmeasured one is not a clean result.")
     else:
         m = report.metrics
         out.append(
             "Confound check passed: mask-free geometric control r = "
             f"{_fmt(m.get('geometric_control_r'), '+.3f')}, un-normalised CH amount "
-            f"ratio {_fmt(m.get('ch_amount_ratio'), '.2f')}x, amount-to-composition "
+            f"ratio {_fmt(m.get('ch_amount_ratio'), '.2f')}"
+            f"{'x' if m.get('ch_amount_ratio') is not None else ''}, amount-to-composition "
             f"coupling {_fmt(m.get('amount_coupling_r'), '+.2f')}, median "
             f"nucleus/cell area {_fmt(m.get('median_nucleus_area_fraction'), '.1%')}.")
     if report.blocked and report.warnings:
@@ -688,7 +718,7 @@ def report_lines(report):
         out.append("")
         out.append("Not evaluated (absence is not a pass):")
         out.extend(f"  - {n}" for n in report.not_evaluated)
-    if report.blocked:
+    if report.verdict != "ok":
         out.append("")
         out.append(DEEPER_POINT)
     return out

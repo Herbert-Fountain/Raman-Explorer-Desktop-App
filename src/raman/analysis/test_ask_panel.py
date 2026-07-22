@@ -792,7 +792,12 @@ def test_the_refusal_prints_the_measured_value_and_the_threshold_it_failed(_app)
     panel, _wn, _d = _nuc_cyt_panel(confounded=True, amount_ratio=2.5)
     txt = _run_nuc_cyt(panel).text()
     assert "r = +1.0000" in txt and "threshold < +0.90" in txt
-    assert "2.65x" in txt and "0.67-1.50x" in txt
+    # Derived from the constant, not pinned as a literal. The printed band moved when
+    # CH_AMOUNT_RATIO_MAX was retightened from 1.50 to 1.10 (the old value let a constant 1.40x
+    # thickness offset through every criterion), and a hardcoded "0.67-1.50x" here would have to
+    # be chased by hand on every future retune -- exactly the staleness this repo keeps paying for.
+    hi = _ncc.CH_AMOUNT_RATIO_MAX
+    assert "2.65x" in txt and f"{1.0 / hi:.2f}-{hi:.2f}x" in txt
     assert _ncc.DEEPER_POINT in txt
     assert "would NOT fix" in txt
 
