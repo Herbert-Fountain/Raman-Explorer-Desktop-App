@@ -216,11 +216,11 @@ Draw a flat vector 13.333 × 7.5 in slide, white `#FFFFFF`, Inter, no shadows, n
 
 **Why this figure exists**
 
-Everyone outside vibrational spectroscopy hears "Raman spectrum" and pictures an anonymous feature vector — a row of floats the model happens to eat. This figure replaces that picture with a chemical inventory: 40 named, DOI-anchored vibrational assignments drawn straight out of a shipped, fingerprinted, schema-validated asset (`src/raman/analysis/chem_priors/band_assignments.json`), so nothing on the slide is drawn from memory. It also settles, on the same axis, the question that reviewers and lab-mates keep asking about the per-wavenumber statistics — *does the test subsample the spectrum?* — with the real budget: 1024 detector channels, one contiguous crop, 668 retained, nothing decimated. Without this figure, the talk spends five minutes defending the axis verbally and still leaves the audience thinking the bands are hand-picked features rather than the full measured window. It also lets the two honest caveats be spoken once, in place, instead of surfacing later as objections.
+Everyone outside vibrational spectroscopy hears "Raman spectrum" and pictures an anonymous feature vector — a row of floats the model happens to eat. This figure replaces that picture with a chemical inventory: 41 named, DOI-anchored vibrational assignments drawn straight out of a shipped, fingerprinted, schema-validated asset (`src/raman/analysis/chem_priors/band_assignments.json`), so nothing on the slide is drawn from memory. It also settles, on the same axis, the question that reviewers and lab-mates keep asking about the per-wavenumber statistics — *does the test subsample the spectrum?* — with the real budget: 1024 detector channels, one contiguous crop, 668 retained, nothing decimated. Without this figure, the talk spends five minutes defending the axis verbally and still leaves the audience thinking the bands are hand-picked features rather than the full measured window. It also lets the two honest caveats be spoken once, in place, instead of surfacing later as objections.
 
 **The one takeaway**
 
-*A spectrum is 1024 detector channels cropped once to [370, 3100] cm⁻¹ — 668 wavenumbers, none decimated — carrying 40 cited protein / lipid / nucleic-acid / carbohydrate bands whose chemical classes genuinely overlap.*
+*A spectrum is 1024 detector channels cropped once to [370, 3100] cm⁻¹ — 668 wavenumbers, none decimated — carrying 41 cited protein / lipid / nucleic-acid / carbohydrate bands whose chemical classes genuinely overlap.*
 
 **What it must show**
 
@@ -229,12 +229,12 @@ All values below are verified against the repo unless flagged.
 *The spectrum (top stratum)*
 - One real session mean ± std Raman spectrum. x = `Raman shift (cm⁻¹)`, y = `Intensity (L2-normalised, unitless)`. The app's own axis labels are `"Raman Shift (cm⁻¹)"` / `"Mean ± std intensity"` (`src/raman/analysis/band_assignments_panel.py:194–195`); the deck's units rule requires the y-unit be spelled out.
 - Arm: **Preprocessed (L2)** — the panel's default (`band_assignments_panel.py:128–129`, `:319`; the alternative is `Raw (co-primary)`).
-- Real measured window on the shipped session: **374–3097 cm⁻¹** (`RESEARCH_NOTEBOOK.md`, entry **2026-07-19 — Band Assignments viewer tab**; `Save_Session_21_Date_7_7_26.zip`). All 40 assignments are in-window on it (same entry). The exact realised axis is **373.967–3096.804 cm⁻¹**, 668 channels — 374–3097 is that, rounded. Do NOT reuse the area-scan map's window (373.231–3097.402, `data/processed/huh7_singlecell_5_26_26/preprocess_log.yaml`): it is a different acquisition with a different detector axis that also happens to keep 668 channels.
+- Real measured window on the shipped session: **374–3097 cm⁻¹** (`RESEARCH_NOTEBOOK.md`, entry **2026-07-19 — Band Assignments viewer tab**; `Save_Session_21_Date_7_7_26.zip`). All 41 assignments are in-window on it — re-checked against the current asset with `assignments_in_window()`, which returns 0 outside; the cited notebook entry says 40 because it predates the 2026-07-21 curation pass. The exact realised axis is **373.967–3096.804 cm⁻¹**, 668 channels — 374–3097 is that, rounded. Do NOT reuse the area-scan map's window (373.231–3097.402, `data/processed/huh7_singlecell_5_26_26/preprocess_log.yaml`): it is a different acquisition with a different detector axis that also happens to keep 668 channels.
 
-*The band rug (middle stratum) — 40 bands in 4 class lanes*
-- Counts by primary biomolecule class, re-derived by running the asset's own classifier `band_assignments.biomolecule_classes()`: **protein 20 · lipid 10 · nucleic acid 7 · carbohydrate 3** = 40.
+*The band rug (middle stratum) — 41 bands in 4 class lanes*
+- Counts by primary biomolecule class, re-derived by running the asset's own classifier `band_assignments.biomolecule_classes()`: **protein 20 · lipid 10 · nucleic acid 8 · carbohydrate 3** = 41.
 - Each band is drawn as its `[lo_cm1, hi_cm1]` block. Asset extent: centres span **480 → 3010 cm⁻¹**; block edges span **470 → 3020 cm⁻¹**.
-- Confidence tiers: **18 core / 22 extended** (`source_confidence` field). In the app this drives fill opacity (core 0.30, extended 0.15 — `confidence_to_opacity`); here it is encoded by block height (see Layout).
+- Confidence tiers: **18 core / 23 extended** (`source_confidence` field). In the app this drives fill opacity (core 0.30, extended 0.15 — `confidence_to_opacity`); here it is encoded by block height (see Layout).
 - **CORRECTION to the supplied research material.** `RESEARCH_NOTEBOOK.md` (2026-07-19 entry) says "11 multi-contributor overlap rows". Running the asset's own class parser returns **9** rows that span more than one biomolecule class (850, 940, 1080, 1127, 1240, 1265, 1340, 1450, 2935 cm⁻¹). Ten rows use multi-contributor *phrasing* (`; also` / ` and `), but one of those — 785 cm⁻¹, `"nucleic acid (cytosine, thymine, uracil); also DNA/RNA backbone"` — stays inside one class. **Print 9 on the figure, not 11.**
 - Six anchor bands to call out on the spectrum (all verified in the JSON):
 
@@ -256,8 +256,8 @@ All values below are verified against the repo unless flagged.
 - Implemented preprocessing order: **crop → despike → baseline → denoise → normalize** (`preprocess.py:118–120`, executed in `transform()` at `:252–311` — crop `:260–261`, despike `:264–271`, baseline `:273–294`, denoise `:296–301`, normalize `:303–309`). The module docstring at `:11` states the *nominal* literature order `despike → crop → …`; lines `:12–17` explain that crop runs first so the Rayleigh/notch wall does not dominate the Whitaker–Hayes modified-z statistic. One annotation line, not a diagram.
 
 *Provenance (footer)*
-- Asset carries `schema_version 1` and SHA-256 content fingerprint `c668d9c9c5fc83455b476cd3f6f81d26508949dc962e452b7492029f57a7f63d` (short form `c668d9c9…`; the research material's `c668d9c9c5fc8345` is a 16-hex truncation of this).
-- Cited reviews with DOIs, all in the asset's `sources` block: Movasaghi 2007 `10.1080/05704920701551530` · Talari 2015 `10.1080/05704928.2014.923902` · De Gelder 2007 `10.1002/jrs.1734` · Czamara 2015 `10.1002/jrs.4607`. Primary-source counts: Movasaghi 23, Czamara 10, Talari 7; **De Gelder 2007 is in the registry but is no row's primary source** — it corroborates via `n_sources`.
+- Asset carries `schema_version 1` and SHA-256 content fingerprint `7caa50633f61d1bf3b5e4e26dd19c3c5842c7e6feba246051de4612752838903` (short form `7caa5063…`). **Any fingerprint beginning `c668…` — including the 16-hex truncation in the supplied research material — belongs to the superseded pre-2026-07-21 40-row asset. Do not print it; re-read the hash out of the file.**
+- The registry is **13 entries, not four reviews**: **3 review compilations** (Movasaghi 2007 `10.1080/05704920701551530`, Talari 2015 `10.1080/05704928.2014.923902`, Czamara 2015 `10.1002/jrs.4607`), **9 primary measurements** (De Gelder 2007 `10.1002/jrs.1734`, Chan 2009, Ilin 2015, Samuel 2022, Nowakowska 2025, Hobro 2007, Chen 2010, Ruokola 2014, Benevides 1997) and **1 primary computation** (Brown 1975). Per-row primary-`source` counts: Movasaghi 23, Czamara 10, Talari 7, Chan 2009 1; the other **nine registry entries are no row's primary source** — they corroborate via `n_sources`, or (Benevides 1997, Brown 1975, both tier-3) are held in the registry only to keep their exclusion auditable and never increment it.
 
 *Both mandatory caveats (verbatim source: the asset's own `provenance_caveats`)*
 - Positions transfer to 532 nm, intensities do not.
@@ -271,7 +271,7 @@ One column, three stacked strata sharing a vertical alignment, read strictly top
 
 - **Stratum 1 — the spectrum**, y 1.30–3.85 in (≈49 % of body height). Plot area x from 1.40 in to 12.78 in (0.85 in reserved left for the y-axis label). x-axis = `Raman shift (cm⁻¹)`, linear, range **374 → 3097**, six labelled ticks at **500, 1000, 1500, 2000, 2500, 3000**, ticks inward only, no gridlines, no top or right spine. y-axis = `Intensity (L2-normalised, unitless)`, autoscaled to the data, **three** ticks only (0, mid, max) — the y-values are not the point. Mean line 2 px; ±std as a filled envelope, no stroke. Six anchor callouts hang from the curve on 1 px `INK-2` leaders, alternating up/down to avoid collision.
 
-- **Stratum 2 — the class rug**, y 3.95–5.05 in (≈21 %). Four horizontal lanes on the *identical* x-scale as stratum 1, each lane 0.22 in tall with a 0.05 in gap, ordered top→bottom by band count: `Protein (20 bands)` · `Lipid (10)` · `Nucleic acid (7)` · `Carbohydrate (3)`. Lane names sit flush left in the 0.85 in gutter at LABEL weight. Each of the 40 assignments is a rectangle spanning `[lo_cm1, hi_cm1]` in its **primary** class lane; **core** bands fill the full 0.22 in lane height, **extended** bands fill the lower 0.11 in. A band that names two classes is drawn **twice**, once in each lane, and the two copies are joined by a 1 px `RULE` vertical tie-line — that tie is what makes "the classes overlap" visible as a shape rather than a sentence. A 1 px `RULE` baseline runs under each lane.
+- **Stratum 2 — the class rug**, y 3.95–5.05 in (≈21 %). Four horizontal lanes on the *identical* x-scale as stratum 1, each lane 0.22 in tall with a 0.05 in gap, ordered top→bottom by band count: `Protein (20 bands)` · `Lipid (10)` · `Nucleic acid (8)` · `Carbohydrate (3)`. Lane names sit flush left in the 0.85 in gutter at LABEL weight. Each of the 41 assignments is a rectangle spanning `[lo_cm1, hi_cm1]` in its **primary** class lane; **core** bands fill the full 0.22 in lane height, **extended** bands fill the lower 0.11 in. A band that names two classes is drawn **twice**, once in each lane, and the two copies are joined by a 1 px `RULE` vertical tie-line — that tie is what makes "the classes overlap" visible as a shape rather than a sentence. A 1 px `RULE` baseline runs under each lane.
 
 - **Stratum 3 — the axis budget**, y 5.30–6.10 in (≈15 %). A single horizontal number-line on its own, **wider** scale: **−330 → 3806 cm⁻¹**, drawn across the same x-extent (1.40 → 12.78 in), 2 px `INK-2`, with end ticks labelled `−330` and `3806` and a zero tick. The crop window `[370, 3100]` is a filled segment of that line from x ≈ 3.32 in to x ≈ 10.84 in (i.e. 16.9 % to 82.9 % of the raw span). Two 1 px `RULE` leader lines splay upward from the crop segment's two ends to the left and right edges of stratum 1's plot area — an explicit zoom bracket telling the viewer the spectrum above *is* that segment, magnified. Retained/dropped counts label the segment and the two flanks.
 
@@ -279,7 +279,7 @@ One column, three stacked strata sharing a vertical alignment, read strictly top
 
 - **Takeaway strip**, y 6.65–7.10 in: 3 px left rule in `RAMAN-532` `#17A81A`, then the takeaway sentence at HEAD 20 pt / 600, `INK`.
 
-Total distinct visual objects: spectrum + envelope · six anchor callouts · four-lane rug (40 blocks) · lane labels · overlap callout · number-line with crop bracket · caveat block · provenance footer = **8**.
+Total distinct visual objects: spectrum + envelope · six anchor callouts · four-lane rug (41 blocks) · lane labels · overlap callout · number-line with crop bracket · caveat block · provenance footer = **8**.
 
 **Color & style application**
 
@@ -306,8 +306,8 @@ Anchor callouts (six, in place, ANNOTATION):
 `1655 cm⁻¹ · amide I, α-helix · protein · core`
 `2850 cm⁻¹ · CH₂ symmetric stretch · lipid · core`
 
-Lane labels: `Protein (20 bands)` · `Lipid (10)` · `Nucleic acid (7)` · `Carbohydrate (3)`
-Overlap callout, right of the rug: `9 of 40 bands name more than one class — 1450 and 2935 cm⁻¹ are protein AND lipid. Overlap is preserved, never collapsed to one label.`
+Lane labels: `Protein (20 bands)` · `Lipid (10)` · `Nucleic acid (8)` · `Carbohydrate (3)`
+Overlap callout, right of the rug: `9 of 41 bands name more than one class — 1450 and 2935 cm⁻¹ are protein AND lipid. Overlap is preserved, never collapsed to one label.`
 Rug gap note, ANNOTATION, centred over 1745–2850: `no curated assignment 1745–2850 cm⁻¹`
 
 Number-line labels:
@@ -322,14 +322,14 @@ Caveat block (both mandatory):
 `Shaded width is the cross-study reporting spread of the band centre (epistemic), not the physical peak width; the true FWHM is usually narrower.`
 
 Provenance footer (ANNOTATION, mono for machine strings):
-`band_assignments.json · schema_version 1 · SHA-256 c668d9c9… · Movasaghi 2007 (10.1080/05704920701551530) · Talari 2015 (10.1080/05704928.2014.923902) · De Gelder 2007 (10.1002/jrs.1734) · Czamara 2015 (10.1002/jrs.4607)`
+`band_assignments.json · schema_version 1 · SHA-256 7caa5063… · 41 cited rows · 13-source registry (3 review compilations + 9 primary measurements + 1 computation) · Movasaghi 2007 (10.1080/05704920701551530) · Talari 2015 (10.1080/05704928.2014.923902) · Czamara 2015 (10.1002/jrs.4607) · De Gelder 2007 (10.1002/jrs.1734) · Chan 2009 · full registry in the asset's `sources` block`
 
 Takeaway strip:
-`A spectrum is 1024 detector channels cropped once to [370, 3100] cm⁻¹ — 668 wavenumbers, none decimated — carrying 40 cited bands whose chemical classes genuinely overlap.`
+`A spectrum is 1024 detector channels cropped once to [370, 3100] cm⁻¹ — 668 wavenumbers, none decimated — carrying 41 cited bands whose chemical classes genuinely overlap.`
 
 **Deliberately omitted**
 
-- The full 40-row assignment table — it is the app's Band Assignments tab, not a slide; six anchors carry the point.
+- The full 41-row assignment table — it is the app's Band Assignments tab, not a slide; six anchors carry the point.
 - A colour legend for the four classes — lanes are directly labelled in words, so a key would restate them.
 - Every preprocessing parameter (despike threshold 7.0 / window 4, arPLS λ = 1e6, SG window 9 ≈ 36 cm⁻¹, polyorder 3) — none of them changes the axis budget, which is the claim.
 - The `Raw (co-primary)` arm and the co-primary reporting argument — that is its own Methods figure; showing two curves here would make the takeaway two sentences.
@@ -339,13 +339,13 @@ Takeaway strip:
 **Data / assets needed**
 
 1. **The mean ± std spectrum — must be real, not drawn.** Source: `data/targeting/sessions/Save_Session_21_Date_7_7_26.zip` (≈1.65 GB, deliberately **not** in git). Render it with the existing harness: `python -m raman.app.gui_capture --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip --out <dir> --scenario band_assignments`, which writes `results_band_assignments.png` plus a widget tree (`src/raman/app/gui_capture.py:1195–1235`). For a vector figure the presenter should instead export the mean and std vectors and the wavenumber axis from the same panel path (`band_assignments_panel.py:308–319`) as CSV. **If a real spectrum is unavailable, the curve must be stamped `SCHEMATIC — NOT MEASURED` in `INK-2` inside the plot area and drawn with a dashed stroke** (§1.8) — do not ship an undeclared invented curve.
-2. **The band table — already in the repo, nothing to supply:** `src/raman/analysis/chem_priors/band_assignments.json` (40 rows; centres, `[lo, hi]`, class, mode, source, tier, `n_sources`, fingerprint, DOIs). Class parsing must use `src/raman/analysis/chem_priors/band_assignments.py::biomolecule_classes` so the primary-class assignment matches the app exactly.
+2. **The band table — already in the repo, nothing to supply:** `src/raman/analysis/chem_priors/band_assignments.json` (41 rows; centres, `[lo, hi]`, class, mode, source, tier, `n_sources`, fingerprint, DOIs). Class parsing must use `src/raman/analysis/chem_priors/band_assignments.py::biomolecule_classes` so the primary-class assignment matches the app exactly.
 3. **The axis budget — already in the repo:** `configs/config.yaml:60` (`crop_range`), `RESEARCH_NOTEBOOK.md`, entry **2026-07-18 — Ask tab: equivalence (TOST) test + honest wavenumber-coverage disclosure** (1024 channels, ≈ −330…3806 cm⁻¹, 668 retained, no decimation).
 4. **Cell count for the arm chip — RESOLVED, no longer a placeholder: `n = 2035` cells.** Derived on 2026-07-21 by replaying the app's own ingest path headlessly (`build_recipe.recipe_from_explore_state` → `analysis_ingest.build_art_from_merged` → `band_assignments_panel._spectrum()`); see `tools/figures/` and the RESEARCH_NOTEBOOK entry **2026-07-21 — Figure F03 rendered from real data**. 2051 measured ids − 6 unmatched − 1 user-excluded − 9 lost to point-level cosmic-ray exclusion = 2035. **Note:** the Results snapshot saved *inside* that session says 2044, because the session predates the spike policy (`wh-point-exclusion-v1`); 2035 is the number HEAD produces and is what the figure prints.
 
 **Prompt for a graphics AI**
 
-Draw a flat, 2D, vector scientific slide, 13.333 × 7.5 in, white `#FFFFFF`, Inter type, no shadows, no 3D, no icons. Top-left title in 28 pt semibold `#1F2937`: "What one single-cell Raman spectrum actually is"; top-right small caps `MOTIVATION` and `F03` in `#5B6572`. Three stacked strata share one x-axis, "Raman shift (cm⁻¹)", 374–3097, ticks at 500/1000/1500/2000/2500/3000, no gridlines. Top (49 % height): a single 2 px `#17A81A` mean-spectrum line with an 18 %-tint green ±std envelope; y-axis "Intensity (L2-normalised, unitless)", three ticks; six thin `#5B6572` leader callouts at 480, 1004, 1094, 1450, 1655, 2850 cm⁻¹. Middle (21 %): four labelled horizontal lanes — "Protein (20 bands)" `#6B7480`, "Lipid (10)" `#98A1AC`, "Nucleic acid (7)" `#BFC6CF`, "Carbohydrate (3)" `#DDE1E7` — holding 40 small rectangles, each 1 px `#5B6572` stroked; nine bands appear in two lanes joined by a thin `#C7CDD6` tie. Bottom (15 %): a separate `#5B6572` number-line spanning −330 to 3806 cm⁻¹ with the segment 370–3100 filled and bracketed upward to the plot edges, labelled "668 of 1024 channels retained · 356 dropped · no decimation, binning or resampling". Two grey caveat lines beneath. Bottom takeaway strip with a 3 px `#17A81A` left rule.
+Draw a flat, 2D, vector scientific slide, 13.333 × 7.5 in, white `#FFFFFF`, Inter type, no shadows, no 3D, no icons. Top-left title in 28 pt semibold `#1F2937`: "What one single-cell Raman spectrum actually is"; top-right small caps `MOTIVATION` and `F03` in `#5B6572`. Three stacked strata share one x-axis, "Raman shift (cm⁻¹)", 374–3097, ticks at 500/1000/1500/2000/2500/3000, no gridlines. Top (49 % height): a single 2 px `#17A81A` mean-spectrum line with an 18 %-tint green ±std envelope; y-axis "Intensity (L2-normalised, unitless)", three ticks; six thin `#5B6572` leader callouts at 480, 1004, 1094, 1450, 1655, 2850 cm⁻¹. Middle (21 %): four labelled horizontal lanes — "Protein (20 bands)" `#6B7480`, "Lipid (10)" `#98A1AC`, "Nucleic acid (8)" `#BFC6CF`, "Carbohydrate (3)" `#DDE1E7` — holding 41 small rectangles, each 1 px `#5B6572` stroked; nine bands appear in two lanes joined by a thin `#C7CDD6` tie. Bottom (15 %): a separate `#5B6572` number-line spanning −330 to 3806 cm⁻¹ with the segment 370–3100 filled and bracketed upward to the plot edges, labelled "668 of 1024 channels retained · 356 dropped · no decimation, binning or resampling". Two grey caveat lines beneath. Bottom takeaway strip with a 3 px `#17A81A` left rule.
 
 ---
 
