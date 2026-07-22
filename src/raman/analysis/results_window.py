@@ -185,6 +185,14 @@ class ResultsWindow:
                           and len(art["ids"]) > 0)
                       else (None, None)),
             wavenumbers=(art.get("wn") if art else None),
+            # The RAW (background-subtracted, PRE-normalisation) arm on its native axis, row-aligned
+            # with get_data()/ids. `substrate_confound` needs it and cannot substitute the
+            # preprocessed matrix: the glass/cell band ratio it measures is partly a function of the
+            # very L2 closure under test, so measuring it after normalisation would be circular.
+            # Returns (None, None) for a legacy/rehydrated art that carries no raw layer — the
+            # diagnostic then reports "not evaluated", never "passed".
+            get_raw=(lambda: ((art.get("spectra_raw"), art.get("wn_raw"))
+                              if art else (None, None))),
             selected=self._sel,
             selected_colors=self._sel_colors,
             group_a=self._grp_a,

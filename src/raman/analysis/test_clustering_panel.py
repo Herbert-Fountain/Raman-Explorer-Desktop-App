@@ -117,6 +117,170 @@ def test_add_perplexity_animation_threads_cbar_host_to_panel(_app):
     assert entry["_perp_anim_panel"]._cbar_host is host    # the panel can drive the side colorbar
 
 
+# =================================================================================================
+# Substrate confound: the verdict has to reach the SCREEN, not just the report object.
+#
+# The measured defect: on the shipped well PC1 reproduces a raw glass/cell band ratio at
+# Spearman -0.977, the drawn neighbourhoods at +0.995, and a K-means-3 overlay explains 83% of it.
+# These tests build a synthetic well with the same structure (a broad 1097+569 substrate
+# endmember mixed into a cellular one at a varying fraction) and check the four places the verdict
+# is supposed to surface: the banner above the plot, the axis label, the cluster read-out, and the
+# entry the export reads.
+# =================================================================================================
+def _substrate_ctx(n=90, glass_hi=3.0):
+    """A Results-style ctx whose spectra ARE contaminated by construction, with the RAW arm the
+    diagnostic needs exposed exactly as ResultsWindow exposes it (ctx.get_raw)."""
+    from raman.analysis.test_substrate_confound import _dataset, WN
+    raw, pre, _ = _dataset(n=n, glass_lo=0.2, glass_hi=glass_hi)
+    ids = np.arange(n)
+    return types.SimpleNamespace(
+        app_state=AppState(),
+        get_data=lambda: (pre.astype(np.float64), ids),
+        get_raw=lambda: (raw, WN),
+        wavenumbers=WN, ids=ids, area=np.arange(float(n)),
+        selected=set(), selected_colors={}, refresh=lambda: None, scatters=[], print_diag=None,
+    )
+
+
+def _banner_labels(widget):
+    from qtpy.QtWidgets import QLabel
+    return [w for w in widget.findChildren(QLabel)
+            if w.objectName() == "substrateConfoundBanner"]
+
+
+def test_pca_tab_paints_the_confound_banner_above_the_scatter(_app):
+    """A screenshot of this tab must make the contamination unmissable. The banner is the first
+    widget in the tab's layout — above the plot, because a caveat under a plot is read after the
+    plot has already been believed."""
+    from qtpy.QtWidgets import QLabel
+    ctx = _substrate_ctx()
+    panel = _make_panel(ctx)
+    tab = panel._build_pca(ctx)
+    banners = _banner_labels(tab)
+    assert len(banners) == 1, "the PCA tab must carry exactly one substrate verdict banner"
+    txt = banners[0].text()
+    assert "NOT CHEMISTRY" in txt and "coverslip glass" in txt
+    assert "Still valid here" in txt, "the banner says what the plot IS still good for"
+    first = tab.layout().itemAt(0).widget()
+    assert isinstance(first, QLabel) and first.objectName() == "substrateConfoundBanner"
+
+
+def test_pca_tab_renames_the_contaminated_axis(_app):
+    """'PC1 (79.2%)' names a component after its variance and invites the reader to call it
+    chemistry. When PC1 IS the glass fraction, the axis has to say so."""
+    import pyqtgraph as pg
+    ctx = _substrate_ctx()
+    panel = _make_panel(ctx)
+    tab = panel._build_pca(ctx)                 # keep the tab alive: its plots die with it
+    plots = tab.findChildren(pg.PlotWidget)
+    labels = [p.getAxis("bottom").labelText or "" for p in plots]
+    scatter_x = [t for t in labels if t.startswith("PC1")]
+    assert scatter_x, f"no PC1 axis found among {labels}"
+    assert "substrate glass fraction" in scatter_x[0], scatter_x[0]
+    # PC2 is not the contamination and must keep its own name.
+    ys = [p.getAxis("left").labelText or "" for p in plots]
+    assert any(t.startswith("PC2") and "substrate" not in t for t in ys), ys
+
+
+def test_tsne_style_tab_gets_a_banner_without_any_components(_app):
+    """UMAP/t-SNE have no components to test — the neighbourhood statistic and the L2 share carry
+    the verdict there, and the banner must still appear."""
+    ctx = _substrate_ctx()
+    panel = _make_panel(ctx)
+    # _build_umap's embedding fit is stubbed out in _make_panel, so drive the report + banner path
+    # the same way it does, on the coordinates a UMAP would have produced.
+    from sklearn.decomposition import PCA
+    spec, _ids = ctx.get_data()
+    coords = PCA(n_components=2, random_state=0).fit_transform(spec)
+    report = panel._substrate_report(ctx, spec, coords)
+    assert report.verdict == "confounded"
+    assert panel._confound_banner(report) is not None
+
+
+def test_cluster_readout_contradicts_the_silhouette_score(_app):
+    """Silhouette says the clusters are TIGHT and nothing about what they are tight ON. Next to a
+    3-colour scatter that reads as a chemical finding, so the same line has to carry the verdict —
+    and the verdict has to be parked on the entry the export reads."""
+    from qtpy.QtWidgets import QWidget, QVBoxLayout, QLabel
+    import pyqtgraph as pg
+    ctx = _substrate_ctx()
+    panel = _make_panel(ctx)
+    spec, ids = ctx.get_data()
+    from sklearn.decomposition import PCA
+    coords = PCA(n_components=5, random_state=0).fit_transform(spec)
+    entry = {"ids": ids, "dots": pg.ScatterPlotItem(),
+             "base_spots": [{"brush": None} for _ in ids]}
+    holder = QWidget(); lay = QVBoxLayout(holder)
+    panel._add_clustering_overlay(entry, coords, lay, ctx)   # defaults to K-means, so it runs
+    sil = [w for w in holder.findChildren(QLabel) if "silhouette" in w.text()]
+    assert sil, "the silhouette read-out is present"
+    assert "glass-fraction bins" in sil[0].text()
+    assert entry["_cluster_confound"]["cluster_eta2"] >= 0.25
+
+
+def test_cluster_verdict_does_not_outlive_the_labels_it_was_measured_for(_app):
+    """A verdict measured for K=3 says nothing about the next clustering. Switching the overlay
+    back to None must clear both the labels and their verdict, or a stale 'confounded' could ride
+    out with a different set of labels."""
+    from qtpy.QtWidgets import QWidget, QVBoxLayout, QComboBox
+    import pyqtgraph as pg
+    ctx = _substrate_ctx()
+    panel = _make_panel(ctx)
+    spec, ids = ctx.get_data()
+    from sklearn.decomposition import PCA
+    coords = PCA(n_components=5, random_state=0).fit_transform(spec)
+    entry = {"ids": ids, "dots": pg.ScatterPlotItem(),
+             "base_spots": [{"brush": None} for _ in ids]}
+    holder = QWidget(); lay = QVBoxLayout(holder)
+    panel._add_clustering_overlay(entry, coords, lay, ctx)
+    assert entry["_cluster_confound"] is not None
+    holder.findChildren(QComboBox)[0].setCurrentText("None")
+    assert entry["_cluster_labels"] is None and entry["_cluster_confound"] is None
+
+
+def test_a_ctx_without_a_raw_arm_gets_the_amber_incomplete_banner_not_a_clean_plot(_app):
+    """A legacy/rehydrated art carries no `spectra_raw`. That is 'we could not check', which must
+    look different from 'we checked and it is fine' — and must never look like nothing."""
+    ctx, *_ = _toy_ctx()                       # no get_raw at all
+    panel = _make_panel(ctx)
+    tab = panel._build_pca(ctx)
+    banners = _banner_labels(tab)
+    assert len(banners) == 1
+    assert "INCOMPLETE" in banners[0].text()
+    assert "Unmeasured is not the same as clean" in banners[0].text()
+
+
+def test_a_mismatched_raw_arm_is_refused_rather_than_aligned_by_luck(_app):
+    """Scoring cell i's embedding coordinate against cell j's raw spectrum would fabricate a
+    verdict. A row-count mismatch has to refuse, not truncate."""
+    ctx = _substrate_ctx(n=40)
+    raw, wn = ctx.get_raw()
+    ctx.get_raw = lambda: (raw[:10], wn)       # deliberately wrong length
+    panel = _make_panel(ctx)
+    gp = panel._glass_proxy(ctx, 40)
+    assert not gp.valid
+    assert any("cannot be matched cell for cell" in r for r in gp.reasons), gp.reasons
+
+
+def test_the_glass_proxy_is_measured_once_per_panel(_app):
+    """All three sub-tabs embed the same matrix; re-measuring the proxy per tab would triple a
+    band-fit over every cell for no new information."""
+    ctx = _substrate_ctx()
+    calls = {"n": 0}
+    raw, wn = ctx.get_raw()
+
+    def _counting():
+        calls["n"] += 1
+        return raw, wn
+    ctx.get_raw = _counting
+    panel = _make_panel(ctx)
+    spec, _ids = ctx.get_data()
+    panel._glass_proxy(ctx, len(spec))
+    panel._glass_proxy(ctx, len(spec))
+    panel._glass_proxy(ctx, len(spec))
+    assert calls["n"] == 1
+
+
 def test_show_cell_spectrum_sets_curve_for_clicked_cell(_app):
     ctx, spec, ids, wn = _toy_ctx()
     panel = _make_panel(ctx)
