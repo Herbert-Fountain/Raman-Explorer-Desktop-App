@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-268 entries across 2 months, newest first — the same order as the notebook itself.
+269 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 261 entries
+### 2026-07 — 262 entries
 
+- 2026-07-22 — [Raman→viability survives the substrate, and contains real chemistry; but the morphology control never did its job](#2026-07-22--ramanviability-survives-the-substrate-and-contains-real-chemistry-but-the-morphology-control-never-did-its-job)
 - 2026-07-22 — [The substrate spectrum, measured at last; and substrate intensity cannot gauge cell thickness](#2026-07-22--the-substrate-spectrum-measured-at-last-and-substrate-intensity-cannot-gauge-cell-thickness)
 - 2026-07-21 — [The tallest band in every spectrum is the coverslip, and normalising to it manufactures group differences](#2026-07-21--the-tallest-band-in-every-spectrum-is-the-coverslip-and-normalising-to-it-manufactures-group-differences)
 - 2026-07-21 — [Two expert reviews applied: four wrong claims corrected, and the result plots stop silently rescaling themselves](#2026-07-21--two-expert-reviews-applied-four-wrong-claims-corrected-and-the-result-plots-stop-silently-rescaling-themselves)
@@ -296,6 +297,98 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — Raman→viability survives the substrate, and contains real chemistry; but the morphology control never did its job
+
+**Motivation.** Confirming that the dominant band in every spectrum is coverslip glass put the
+project's headline result immediately in question. If normalisation converts "how much cell was in
+the beam" into apparent composition, and fluorescence intensity is itself partly a beam-fill readout,
+then "Raman predicts viability" could be geometry shared by two measurements with no chemistry in it
+at all — and it would look exactly like a modest, believable biological effect. The recorded control
+for that was cell *area*, which does not capture beam fill. This entry records testing it.
+
+**Design.** One analyst ran the decomposition; three reviewers — statistical, biological and
+spectroscopic — were then asked to refute the result, each re-running the load-bearing steps rather
+than reading the prose. **All three partly refuted the analyst's headline, independently and on
+different grounds, and their corrections agree with each other.** What follows is the reviewers'
+re-measurements wherever the two disagree. The full record is in
+`docs/evidence/substrate-2026-07-21/ML-EXPOSURE.md`.
+
+**The baseline reproduces.** On session 23 through the shipped path (n = 2045 cells, 136 positive,
+5-fold × 3 repeats, seed 1234), continuous ρ = 0.430 [0.394, 0.466] and binary AUC = 0.692
+[0.637, 0.744], with the rebuilt L2 matrix matching the shipped one to `max|Δ| = 0.0`. The recorded
+values were right.
+
+**Methodological finding — the chemistry is real, and this is the strongest single piece of evidence
+in the analysis.** A composition-only representation, constructed to be amount-free *and*
+substrate-free, retains the entire signal: ρ = 0.435 [0.397, 0.471] against the shipped 0.430. Its
+scale-invariance was verified rather than assumed — multiplying every raw spectrum by a random
+per-cell factor between 0.3 and 3.0 moves it by 1.6e-15, so an amount cannot be hiding in it. It then
+survives conditioning on every nuisance variable individually (partial ρ +0.362 to +0.392 across
+glass ratio, CH height, CH area and raw total) while the controls behave correctly, each conditioner
+collapsing on its own strata (CH height falls to +0.042). Against an honest null, scale-free band
+ratios add Δρ +0.063 [+0.034, +0.091], and +0.038 [+0.014, +0.063] even with the glass bands already
+in the model. The analyst had dismissed this arm on the grounds that its predictions still track CH
+height at ρ +0.490 — but a prediction correlating with an amount is not a prediction containing one,
+and here it provably cannot be.
+
+**The argument for "no chemistry" was circular.** It rested on a reference block of eight
+"amount" scalars that in fact contained three substrate terms and two chemically specific band
+intensities (CH₂ deformation at 1450 and amide I); only three were amount. Decomposed honestly,
+shape alone reaches ρ 0.209 / AUC 0.662, shape + scale reaches 0.381 / 0.764, adding glass gives
+0.440 / 0.787 and adding chemistry gives 0.465 / 0.800 — with every paired-bootstrap increment
+excluding zero (glass on shape+scale Δρ +0.060 [+0.040, +0.081]; chemistry on shape+scale +0.031
+[+0.015, +0.048]; chemistry given glass +0.024 [+0.011, +0.039]). So "the spectrum adds nothing to
+shape and amount" actually meant "668 noisy channels add nothing on top of four chemical band
+intensities already handed to the model" — a statement about regularisation, not about chemistry.
+
+**A negative result that was null by construction.** The claim that glass is not the mechanism rested
+on excising the substrate windows and observing no cost (0.430 → 0.427). But the excision windows are
+*narrower than the bands they remove*: measured on the real blank, the 1097 band has FWHM 117.2 cm⁻¹
+against a 100 cm⁻¹ window, and 38.8% of the substrate's L2 energy survives the ablation. The decisive
+check is that an out-of-fold ridge can still read the glass amplitude off the supposedly substrate-free
+channels at ρ +0.941, R² 0.859 — identical to three decimals to what it achieves on the full
+spectrum. The arm never removed the substrate, so the experiment could not have detected an effect.
+Positive controls confirm the machinery works when the removal is real (a rank-1 substrate projection
+drops that recovery to ρ +0.169). **The glass bands do contribute to the model; the report's own best
+configuration needs them.**
+
+**The fluorescence label is partly geometry — but not by the argument offered.** The analyst's
+centrepiece was that within a single cell, local fluorescence over the laser spot and local Raman CH
+correlate at ρ +0.718 against only +0.253 between cells, i.e. three times stronger where viability
+cannot vary. If a single shared beam-fill factor drove both, the *regression law* would have to be
+the same in both strata. Measured over 4,510 points in 1,313 cells with a 400-fold cell bootstrap,
+the within-cell slope d(log FL)/d(log CH) is +0.268 [+0.254, +0.281] and the between-cell slope is
++0.108 [+0.089, +0.127] — non-overlapping. Extrapolating the within-cell law over-predicts the
+realised between-cell covariance by 2.47× and accounts for only 19.6% of between-cell fluorescence
+variance. A purely geometric proxy behaves the same way (distance-to-boundary: +0.612 within,
++0.077 between). The geometry mechanism that is strong inside a cell nearly vanishes between cells,
+so "within ≫ between" is evidence *against* the between-cell signal being geometric.
+
+Two further defects there are worth recording because both are easy to repeat. The claim that the
+within-cell coupling is "+0.800 in live and +0.800 in dead — identical" is a lattice artifact: 764 of
+1,218 cells contain exactly three points, where Spearman can only return −1, −0.5, +0.5 or +1, and
+460 cells sit at exactly 1.0 with n_dead = 88. And the coupling is not uniquely optical anyway —
+Fixable Blue is an amine-reactive dye that covalently labels protein, so local fluorescence tracking
+local protein is dye stoichiometry, which is chemistry; in live cells the 350/450 signal is
+additionally dominated by NAD(P)H autofluorescence, which tracks metabolic mass. "Viability is fixed
+within a cell" is true and beside the point, because subcellular composition is not.
+
+**What the result actually is.** The prediction is real and contains genuine chemistry. But the
+shipped morphology control — cell area, at AUC 0.553–0.638 — was never adequate: seventeen shape
+features with no Raman at all reach 0.662, and shape plus a single scale factor reaches 0.764. So
+reporting "Raman predicts viability at AUC 0.69" without stating that a no-spectrum baseline reaches
+0.764 overstates the spectral contribution. **The honest claim is a decomposition, not a single
+number.** That is a change to how this result must be reported, and it is the reason this entry
+exists.
+
+**What is not yet done.** A clean re-analysis on the corrected footing — an honest null of geometry
+plus scale, a genuinely substrate-free arm validated by the ρ +0.941 recovery test, and a primary
+endpoint fixed in advance — has not been run. Any figure from the analyst's report that a reviewer
+did not independently re-derive should be treated as unverified, since all three reviewers found
+errors in it. And this remains a single well on a single day.
+
+---
 
 ## 2026-07-22 — The substrate spectrum, measured at last; and substrate intensity cannot gauge cell thickness
 
