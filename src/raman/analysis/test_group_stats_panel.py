@@ -23,12 +23,12 @@ from qtpy.QtTest import QTest
 from raman.core import qt_worker
 from raman.analysis import group_stats as _gs
 from raman.analysis.group_stats_panel import (build_group_stats_widget,
-                                              plot_stack_min_height)
+                                              _MIN_PLOT_HEIGHT_PX)
 from raman.app.napari_explorer import _gs_sig_mask, _draw_diff_on
 
-# The label CSS the real app injects (napari_explorer.py) — the font size drives how long the
-# rotated left-axis labels render, so the layout tests must use it, not the bare {"color": "k"}
-# the determinism tests pass.
+# The label CSS the real app injects (napari_explorer.py) — the font size drives how the panel
+# titles render, so the layout tests must use it, not the bare {"color": "k"} the determinism
+# tests pass.
 _APP_LABEL_CSS = {"font-size": "11pt", "color": "k"}
 
 
@@ -103,11 +103,15 @@ def _assert_saved_matches_direct(bridge, spec, ids, n_perm, alpha):
     assert pay["effect_size"] == _prov.jsonsafe_list(ref.effect_size)
 
 
-# --- plot-stack readability (2026-07-21): scroll area + a minimum height per plot ----------------
-# pyqtgraph centres the rotated left-axis label on the axis and lets the view CLIP it, so a stack
-# short enough to squash the panels silently truncates the labels ("Δ preprocessed = B − A" →
-# "Δ preprocessed = B"). These pin the layout decision; only a render can see actual pixels, so the
-# clipping itself is verified with raman.app.gui_capture (see RESEARCH_NOTEBOOK 2026-07-21).
+# --- the panel identity cannot be truncated (2026-07-22) -----------------------------------------
+# pyqtgraph centres a ROTATED left-axis label on the axis and lets the view CLIP whatever overflows
+# (AxisItem.resizeEvent), so a vertically clipped panel renders a PLAUSIBLE shorter label — "Δ" is
+# what is left of "Δ preprocessed = B − A" — and preprocessed-vs-raw is exactly the distinction this
+# stack exists to carry. A clip is not exotic: dragging the scrollbar handle lands anywhere, and the
+# Ask tab rewrites these labels at runtime with user-typed group names, so no reserved height can
+# bound them. The identity is therefore a HORIZONTAL TITLE at the top of each panel: clipping deletes
+# it outright (a visible absence) instead of shortening it into something that still reads as a
+# label. These pin the treatment; the pixels are verified by render (raman.app.gui_capture).
 
 def _plot_scroll_area(w):
     """The QScrollArea that holds the stacked result plots (PlotWidget is a QGraphicsView, not a
@@ -119,19 +123,62 @@ def _plot_scroll_area(w):
     raise AssertionError("the plot stack is not inside a QScrollArea")
 
 
-def _longest_left_label_px(plots):
-    """Rendered length of the longest rotated left-axis label, in px (see AxisItem.resizeEvent)."""
-    return max(float(p.getAxis("left").label.boundingRect().width()) for p in plots)
+def _titles(area):
+    return [p.getPlotItem().titleLabel.text for p in area.widget().findChildren(pg.PlotWidget)]
 
 
-def test_plot_stack_min_height_is_driven_by_the_longest_left_axis_label(_app):
-    short = pg.PlotWidget(); short.setLabel("left", "t raw", **_APP_LABEL_CSS)
-    long_ = pg.PlotWidget(); long_.setLabel("left", "Δ preprocessed = B − A", **_APP_LABEL_CSS)
-    need = _longest_left_label_px([long_])
-    assert plot_stack_min_height([short, long_]) >= need, \
-        "the minimum must leave room for the LONGEST label in the stack, not the first one"
-    assert plot_stack_min_height([short, long_]) > plot_stack_min_height([short]), \
-        "a stack carrying a long label must reserve more height than an all-short one"
+def test_no_stacked_panel_identifies_itself_with_a_rotated_left_axis_label(_app):
+    """The rotated left-axis label is the ONE piece of chrome pyqtgraph truncates silently, so no
+    panel may carry its identity there — whatever survives a clip must not read as a label."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    plots = area.widget().findChildren(pg.PlotWidget)
+    assert [p.getAxis("left").labelText for p in plots] == [""] * len(plots), \
+        "a rotated left-axis label truncates into a plausible shorter string when the panel is clipped"
+    for p in plots:
+        title = p.getPlotItem().titleLabel
+        assert title.text and title.isVisible(), \
+            "every panel must still say what it is — as a horizontal title"
+
+
+def test_the_panel_titles_render_at_the_injected_label_size(_app):
+    """pyqtgraph takes a title's font size under ``size`` and an axis label's under ``font-size``, so
+    handing the app's axis CSS straight to setTitle silently leaves every identity at the DEFAULT
+    size. stack_panel_title translates it.
+
+    Probed with a size that is NOT pyqtgraph's default ('11pt') and a colour that is not its default
+    (None) — at the app's own 11 pt this assertion would hold either way and prove nothing."""
+    _probe_css = {"font-size": "17pt", "color": "#123456"}
+    assert _probe_css["font-size"] != pg.PlotWidget().getPlotItem().titleLabel.opts.get("size")
+    w, *_ = _make_panel(_probe_css)
+    area = _plot_scroll_area(w)
+    for p in area.widget().findChildren(pg.PlotWidget):
+        opts = p.getPlotItem().titleLabel.opts
+        assert opts.get("size") == "17pt", \
+            f"title size {opts.get('size')!r} is pyqtgraph's default, not the injected CSS"
+        assert opts.get("color") == "#123456"
+
+
+def test_the_identity_sits_above_the_data_area_so_a_clip_removes_it_whole(_app):
+    """WHY a title is safe where a rotated label is not: it lives in the band ABOVE the plotted data,
+    so a panel clipped from the top loses the whole string before it loses any data. A rotated label
+    lives BESIDE the data and is shortened by the same clip."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 420); w.show()
+    QApplication.processEvents()
+    try:
+        for p in area.widget().findChildren(pg.PlotWidget):
+            pi = p.getPlotItem()
+            assert pi.titleLabel.text, "an empty title would make the geometry below vacuous"
+            title = pi.titleLabel.mapRectToScene(pi.titleLabel.boundingRect())
+            data = pi.getViewBox().mapRectToScene(pi.getViewBox().boundingRect())
+            assert title.bottom() <= data.top() + 1, \
+                (f"the identity of {pi.titleLabel.text!r} overlaps the data area "
+                 f"(title bottom {title.bottom():.0f} > data top {data.top():.0f}) — a clip would "
+                 "shorten it rather than remove it")
+    finally:
+        w.hide()
 
 
 def test_plot_stack_is_scrollable_with_a_uniform_minimum_height(_app):
@@ -144,9 +191,8 @@ def test_plot_stack_is_scrollable_with_a_uniform_minimum_height(_app):
     plots = area.widget().findChildren(pg.PlotWidget)
     assert len(plots) == 5, "mean + Δ preprocessed + t preprocessed + Δ raw + t raw"
     mins = {p.minimumHeight() for p in plots}
-    assert len(mins) == 1, "the X-linked stack reads as one figure — panel heights stay uniform"
-    assert mins.pop() >= _longest_left_label_px(plots), \
-        "every panel must be tall enough for the longest rotated y-axis label"
+    assert mins == {_MIN_PLOT_HEIGHT_PX}, \
+        "the X-linked stack reads as one figure — one readability floor, applied to every panel"
 
 
 def test_short_window_scrolls_instead_of_squashing_the_plots(_app):
@@ -156,9 +202,8 @@ def test_short_window_scrolls_instead_of_squashing_the_plots(_app):
     QApplication.processEvents()
     try:
         plots = area.widget().findChildren(pg.PlotWidget)
-        floor = plot_stack_min_height(plots)
-        assert all(p.height() >= floor for p in plots), \
-            "a short window must scroll, never shrink the panels below the label-fit height"
+        assert all(p.height() >= _MIN_PLOT_HEIGHT_PX for p in plots), \
+            "a short window must scroll, never shrink the panels below the readability floor"
         assert area.verticalScrollBar().maximum() > 0, "the overflowing stack really scrolls"
     finally:
         w.hide()
@@ -172,8 +217,7 @@ def test_tall_window_expands_the_plots_beyond_the_minimum(_app):
     QApplication.processEvents()
     try:
         plots = area.widget().findChildren(pg.PlotWidget)
-        floor = plot_stack_min_height(plots)
-        assert all(p.height() > floor for p in plots), \
+        assert all(p.height() > _MIN_PLOT_HEIGHT_PX for p in plots), \
             "with room to spare the plots must EXPAND, not stay pinned at their minimum"
         assert area.verticalScrollBar().maximum() == 0, "no scrollbar when everything fits"
     finally:
@@ -186,16 +230,21 @@ def test_tall_window_expands_the_plots_beyond_the_minimum(_app):
 # 370-3100 cm-1 to a plausible-looking sub-range with nothing on screen saying so.
 
 def _wheel(widget, notches=1):
-    """Drive `notches` real wheel notches (downward) at the centre of `widget`."""
+    """Drive `notches` real wheel notches (downward for +, upward for −) at the centre of `widget`.
+
+    Delivered to the widget's ``viewport()`` when it has one (a PlotWidget/QScrollArea receives wheel
+    events there), and to the widget itself otherwise — so the SAME event can be aimed at a plot or
+    straight at a scrollbar, which is how "one granularity everywhere" is measured below."""
     from qtpy.QtCore import QPoint, QPointF
     from qtpy.QtGui import QWheelEvent
+    target = getattr(widget, "viewport", lambda: widget)()
     for _ in range(abs(notches)):
         c = widget.rect().center()
         dy = -120 if notches > 0 else 120
         ev = QWheelEvent(QPointF(c), QPointF(widget.mapToGlobal(c)), QPoint(0, dy), QPoint(0, dy),
                          Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
                          Qt.ScrollPhase.NoScrollPhase, False)
-        QApplication.sendEvent(widget.viewport(), ev)
+        QApplication.sendEvent(target, ev)
         QApplication.processEvents()
 
 
@@ -235,12 +284,15 @@ def test_dragging_a_plot_cannot_pan_the_shared_wavenumber_axis(_app):
             "mouse pan/zoom must be off on a stacked figure panel"
 
 
-def test_scrolling_lands_on_whole_panels_so_no_half_panel_is_ever_shown(_app):
-    """A vertically clipped panel renders a PLAUSIBLE shorter left-axis label — "Δ" is the remnant of
-    "Δ preprocessed = B − A" — and preprocessed-vs-raw is the distinction this stack exists to
-    carry. Landing every increment on a panel boundary keeps the top panel whole."""
-    from raman.analysis.group_stats_panel import (plot_stack_min_height, snap_to_panel,
-                                                  _PLOT_STACK_SPACING_PX)
+def test_the_wheel_over_a_plot_scrolls_exactly_like_the_rest_of_the_panel(_app):
+    """One granularity everywhere.
+
+    MEASURED in the real app before this fix (816x959 Results panel, five panels at y=0/239/478/717/
+    956): a wheel notch over a plot moved a whole 239 px panel, while the scrollbar's own arrow moved
+    20 px and a dragged handle landed on 150 — mid-panel. So the wheel was the ONLY snapped gesture,
+    and returning to a plot after touching any other one re-snapped the stack under the reader by up
+    to half a panel. The plot now hands its wheel to the scroll area's own scrollbar, which is where
+    an un-intercepted wheel would have gone."""
     w, *_ = _make_panel(_APP_LABEL_CSS)
     area = _plot_scroll_area(w)
     w.resize(900, 420); w.show()
@@ -248,35 +300,86 @@ def test_scrolling_lands_on_whole_panels_so_no_half_panel_is_ever_shown(_app):
         QApplication.processEvents()
     try:
         plots = area.widget().findChildren(pg.PlotWidget)
-        pitch = plot_stack_min_height(plots) + _PLOT_STACK_SPACING_PX
         sb = area.verticalScrollBar()
-        for expected in (pitch, 2 * pitch, 3 * pitch):
-            _wheel(plots[0], notches=1)
-            assert sb.value() == expected, "each notch advances the stack by exactly one panel"
-        # Scrolling past the end lands on the true maximum, so the last panel's final pixels are
-        # reachable even though `maximum` is not a multiple of the pitch.
-        _wheel(plots[0], notches=6)
-        assert sb.value() == sb.maximum()
-        assert sb.maximum() % pitch != 0, "this session's geometry exercises the clamped end"
-        # ...and coming back up re-aligns to a boundary rather than inheriting the clamp offset.
+        assert sb.maximum() > 300, "the stack must overflow generously for this to mean anything"
+        # The step the SAME event produces on the scroll area's own scrollbar — Qt's granularity.
+        sb.setValue(0); QApplication.processEvents()
+        _wheel(sb, notches=1)
+        native = sb.value()
+        assert 0 < native < sb.maximum()
+        # ...and over a plot.
+        sb.setValue(0); QApplication.processEvents()
+        _wheel(plots[0], notches=1)
+        assert sb.value() == native, \
+            f"a notch over a plot moved {sb.value()} px where the panel's own scroll moves {native}"
+        # From a deliberately UNALIGNED offset the reader chose (a dragged handle lands anywhere):
+        # a notch down and a notch back up must return exactly there, not to a panel boundary.
+        sb.setValue(37); QApplication.processEvents()
+        _wheel(plots[0], notches=1)
+        assert sb.value() == 37 + native, "the wheel must not re-snap the offset the reader set"
         _wheel(plots[0], notches=-1)
-        assert sb.value() % pitch == 0
+        assert sb.value() == 37, "down-then-up must land back where it started"
     finally:
         w.hide()
-    # The pure helper, away from any widget.
-    assert snap_to_panel(0, 100, 450) == 0
-    assert snap_to_panel(140, 100, 450) == 100
-    assert snap_to_panel(160, 100, 450) == 200
-    assert snap_to_panel(450, 100, 450) == 450
-    assert snap_to_panel(9999, 100, 450) == 450
-    assert snap_to_panel(-50, 100, 450) == 0
 
 
-# --- one shared x-axis caption + a self-describing t axis (2026-07-21 UI review) ------------------
+def test_scrolling_across_the_plot_text_seam_never_jumps(_app):
+    """The plot/text seam, measured rather than assumed.
 
-def _left_labels(area):
-    return [p.getAxis("left").labelText for p in area.widget().findChildren(pg.PlotWidget)]
+    The interpretation footer lives INSIDE the scroll area (the operator asked to reach it by
+    scrolling down past the plots, and it can run to several screens, so a fixed sibling would clip
+    it with no way to reach the rest). That is only safe because the wheel is no longer intercepted:
+    an earlier version snapped a notch over a plot to whole-panel offsets while the footer scrolled
+    natively, so crossing the boundary changed granularity mid-gesture and could move the reader's
+    position by half a panel.
 
+    So the invariant under test is NOT "the footer is outside the scroller" — it is that ONE notch
+    moves the SAME distance wherever the pointer sits, and that crossing the seam and coming back
+    returns the reader exactly where they parked."""
+    from qtpy.QtWidgets import QGroupBox
+    w, _bridge, _spec, _ids = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    inner = area.widget()
+    w.resize(900, 420); w.show()
+    for _ in range(4):
+        QApplication.processEvents()
+    try:
+        # Reveal the footer the way a completed Run does. Deliberately NOT by clicking Run: the seam
+        # is a layout property and the footer's TEXT is irrelevant to it, while 300 permutations here
+        # cost seconds and -- measured -- starve the neighbouring off-thread Ask test until it flakes.
+        footer = [b for b in w.findChildren(QGroupBox) if b.title() == "What this means"]
+        assert footer, "the interpretation footer must exist"
+        footer[0].setVisible(True)
+        QApplication.processEvents()
+        plots = inner.findChildren(pg.PlotWidget)
+        sb = area.verticalScrollBar()
+
+        # ONE granularity: a notch over a plot must move exactly what a notch over anything else does.
+        sb.setValue(0); QApplication.processEvents()
+        _wheel(plots[0], notches=1)
+        over_plot = sb.value()
+        assert over_plot > 0, "a notch over a plot must scroll the stack"
+        sb.setValue(0); QApplication.processEvents()
+        sb.setValue(sb.value() + sb.singleStep() * 3)   # the scroll area's own notch distance
+        native = sb.value()
+        assert over_plot == native, (
+            f"a notch over a plot moved {over_plot} px where the area's own scroll moves {native} -- "
+            "that difference IS the seam the reader feels when crossing into the text")
+
+        # Park anywhere (a dragged handle lands off-panel), then cross the seam and come back.
+        sb.setValue(37); QApplication.processEvents()
+        down = [sb.value()]
+        for _ in range(3):
+            _wheel(plots[0], notches=1)
+            down.append(sb.value())
+        assert down == sorted(down) and len(set(down)) == len(down),             f"scrolling down must be monotonic, got {down}"
+        up = [sb.value()]
+        for _ in range(3):
+            _wheel(plots[0], notches=-1)
+            up.append(sb.value())
+        assert up[-1] == 37, f"crossing back must return to where the reader parked, got {up}"
+    finally:
+        w.hide()
 
 def _bottom_labels(area):
     return [p.getAxis("bottom").labelText for p in area.widget().findChildren(pg.PlotWidget)]
@@ -296,16 +399,14 @@ def test_the_shared_wavenumber_caption_is_printed_once_at_the_bottom_of_the_stac
         assert p.getAxis("bottom").style["showValues"], "tick NUMBERS stay on every panel"
 
 
-def test_the_t_axes_say_what_a_t_is(_app):
+def test_the_t_panels_say_what_a_t_is(_app):
     """"t preprocessed" names the panel without saying what the quantity is, directly under a Δ panel
-    whose label carries both its units and its sign convention — so the two read as comparable when
-    one is in counts and the other is unitless. The label spells the statistic out instead."""
+    whose title carries both its units and its sign convention — so the two read as comparable when
+    one is in counts and the other is unitless. The title spells the statistic out instead."""
     w, *_ = _make_panel(_APP_LABEL_CSS)
     area = _plot_scroll_area(w)
-    lefts = _left_labels(area)
-    assert "t preprocessed = Δ / SE" in lefts
-    assert "t raw = Δ / SE" in lefts
-    assert "Δ preprocessed = B − A" in lefts and "Δ raw = B − A" in lefts
+    assert _titles(area) == ["Group mean ± std", "Δ preprocessed = B − A",
+                             "t preprocessed = Δ / SE", "Δ raw = B − A", "t raw = Δ / SE"]
 
 
 def test_group_stats_run_numbers_are_scheduling_invariant(_app):

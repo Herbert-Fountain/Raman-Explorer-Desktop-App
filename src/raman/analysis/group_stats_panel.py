@@ -9,39 +9,55 @@ from raman.core import qt_worker as _qw
 
 _logger = _get_logger("group_stats")
 
-# --- stacked result plots: a scroll area with a minimum height per plot --------------------------
+# --- stacked result plots: a scroll area, and an identity that cannot truncate --------------------
 # Shared with the Ask tab (ask_panel imports these), which stacks the SAME five X-linked plots — the
-# fix belongs in one place. pyqtgraph centres the rotated left-axis label on the axis and lets the
-# view clip whatever overflows (AxisItem.resizeEvent), so a label longer than the axis span is
-# silently truncated — "Δ preprocessed = B − A" rendered as "Δ preprocessed = B" once the stack grew
-# from three plots to five and every panel got shorter. Shortening the labels was not an option: the
-# "± std" says what the band is and the "= B − A" carries the sign convention. So each plot now has a
-# MINIMUM height (not a fixed one — they still expand into a tall window) and the user scrolls.
-_PLOT_CHROME_PX = 64       # plot height − left-axis span (the bottom axis with its own label, plus
-                           # the frame). MEASURED live in the running app: 44 px at the app's 11 pt
-                           # label CSS, 50 px with fonts rendered 1.5x larger. 64 keeps headroom for
-                           # a larger system font; over-estimating only costs a few px per panel,
-                           # under-estimating clips the label again.
-_MIN_PLOT_HEIGHT_PX = 160  # floor for a stack of very short labels — a shorter panel is unreadable
-                           # regardless of its label. Never binding for the real labels.
-_PLOT_STACK_SPACING_PX = 6  # gap between stacked panels. Part of the scroll PITCH below, so it is a
-                            # named constant rather than a literal in the layout call.
+# treatment belongs in one place.
+#
+# Each panel has to say WHICH ARM it is (preprocessed vs raw, Δ vs t) — that distinction is the whole
+# reason the stack exists. It must not be carried by a ROTATED LEFT-AXIS LABEL: pyqtgraph centres
+# that label on the axis and lets the view clip whatever overflows (AxisItem.resizeEvent), so a
+# vertically clipped panel renders a PLAUSIBLE shorter string — "Δ" is what survives of
+# "Δ preprocessed = B − A" — and a reader cannot tell that they are seeing a remnant.
+#
+# Reserving enough height for the label was the earlier fix, and it cannot work: the Ask tab rewrites
+# these identities at runtime, per template and per Run, interpolating USER-TYPED group names
+# (f"Δ = {nameB} − {nameA}"). MEASURED in the running app: the build-time minimum reserved room for a
+# 169.8 px label and a template then installed a 233.7 px one on a panel whose minimum never moved.
+# No constant can bound a string the user types.
+#
+# So the identity is a HORIZONTAL TITLE above the plotted data (stack_panel_title). Vertical clipping
+# removes it whole — an obvious absence you fix by scrolling — instead of shortening it into
+# something that still reads as a label. Horizontal text also survives the only clip a full-width
+# panel can suffer: the longest identity is ~234 px against the ~796 px the panels actually get.
+_MIN_PLOT_HEIGHT_PX = 233   # readability floor for ONE panel of the stacked figure: the title band
+                            # (~19 px), the bottom axis with its tick numbers (MEASURED 44 px at the
+                            # app's 11 pt CSS) and a data area tall enough to read a difference
+                            # spectrum against zero. Also the height the stack has rendered at since
+                            # the labels drove it, so this change is a labelling change and not a
+                            # resize of the figure.
+_PLOT_STACK_SPACING_PX = 6  # gap between stacked panels, so five X-linked axes read as five panels
+                            # of one figure rather than one block.
 
 
-def plot_stack_min_height(plots):
-    """Minimum height in px for EVERY plot of a stacked, X-linked group.
+def stack_panel_title(plot, text, label_css=None):
+    """Give one stacked panel its identity as a HORIZONTAL title above the plotted data.
 
-    Driven by the longest rotated left-axis label in the stack, so the labels cannot clip. One
-    uniform value rather than a per-plot one: the panels are X-linked and read as a single stacked
-    figure, so unequal heights would distort the visual comparison between them.
+    The single place either tab names a panel — see the module note for why this is never a rotated
+    left-axis label. ``label_css`` is the app's axis-label CSS (``{"font-size": …, "color": …}``);
+    pyqtgraph's title takes the size under a different key (``size``), so it is translated once here
+    rather than at all 27 call sites, and every identity stays matched to the axis text around it.
     """
-    longest = 0.0
-    for _p in plots:
-        try:
-            longest = max(longest, float(_p.getAxis("left").label.boundingRect().width()))
-        except Exception:      # a plot without a left label contributes nothing to the minimum
-            _logger.debug("could not measure a left-axis label", exc_info=True)
-    return max(_MIN_PLOT_HEIGHT_PX, int(longest) + _PLOT_CHROME_PX)
+    css = dict(label_css or {})
+    opts = {}
+    if css.get("color") is not None:
+        opts["color"] = css["color"]
+    _size = css.get("size") or css.get("font-size")
+    if _size:
+        opts["size"] = _size
+    try:
+        plot.setTitle(text, **opts)
+    except Exception:          # a plot Qt has already torn down must not break a template switch
+        _logger.debug("could not set a stacked panel title", exc_info=True)
 
 
 def label_bottom_axis_of_stack(plots, text, label_css=None):
@@ -74,24 +90,7 @@ def label_bottom_axis_of_stack(plots, text, label_css=None):
         _p.setLabel("bottom", text if _p is last else "", **css)
 
 
-def snap_to_panel(value, pitch, maximum):
-    """Nearest WHOLE-PANEL scroll offset to ``value``, clamped to ``[0, maximum]``.
-
-    Panels start at multiples of the pitch, so a snapped offset always puts a panel's TOP flush with
-    the top of the viewport. That is what stops a half-panel being shown there — and a half-panel is
-    not merely ugly: the left-axis label is rotated, so a vertically clipped panel renders a
-    PLAUSIBLE-looking shorter label ("Δ" for "Δ preprocessed = B − A"), and preprocessed-vs-raw is
-    exactly the distinction this stack exists to carry.
-
-    The bottom of the range is the deliberate exception: ``maximum`` is generally not a multiple of
-    the pitch, and rounding down there would leave the last panel's final pixels unreachable.
-    """
-    if pitch <= 0 or value >= maximum:
-        return int(max(0, maximum))
-    return int(max(0, min(maximum, round(value / pitch) * pitch)))
-
-
-def _take_the_mouse_off_the_plot(plot, area, pitch):
+def _take_the_mouse_off_the_plot(plot, area):
     """Make one stacked plot inert to the mouse, and hand its WHEEL to the surrounding scroller.
 
     MEASURED on this stack: three wheel notches over the top panel left the scroll position at 0 and
@@ -116,33 +115,47 @@ def _take_the_mouse_off_the_plot(plot, area, pitch):
 
     Losing interactive zoom on these five panels is the intended trade: they are a stacked FIGURE
     read as one comparison, and exploration belongs in the Explore tab.
+
+    The forwarded wheel is handed to the scroll area's own vertical scrollbar — exactly where
+    ``QAbstractScrollArea.wheelEvent`` would have sent it — so a notch over a plot moves the stack by
+    the same amount as a notch anywhere else in the app, and the reader's offset is never rewritten
+    under them. (An earlier version snapped to whole panels here; MEASURED, that made the wheel the
+    only gesture with that granularity — the scrollbar arrow moved 20 px and a dragged handle landed
+    mid-panel — so touching any other gesture and returning to a plot jumped the stack. It also did
+    not deliver what it promised: three of the four ways to scroll never went through it.)
     """
+    from qtpy.QtWidgets import QApplication
     try:
         plot.getViewBox().setMouseEnabled(x=False, y=False)
     except Exception:          # a plot without a ViewBox still gets the wheel treatment below
         _logger.debug("could not disable mouse interaction on a stacked plot", exc_info=True)
 
-    def _wheel(ev, _area=area, _pitch=pitch):
-        _dy = ev.angleDelta().y()
-        if _dy:
-            _sb = _area.verticalScrollBar()
-            _step = 1 if _dy < 0 else -1        # wheel DOWN moves the stack DOWN (value increases)
-            _sb.setValue(snap_to_panel(_sb.value() + _step * _pitch, _pitch, _sb.maximum()))
-        ev.accept()
+    def _wheel(ev, _area=area, _send=QApplication.sendEvent):
+        _send(_area.verticalScrollBar(), ev)
+        ev.accept()            # accepted either way: at the end of the range the stack simply stops
     plot.wheelEvent = _wheel
 
 
 def scrollable_plot_stack(plots, footer=None):
-    """Stack `plots` vertically inside a QScrollArea, each at least plot_stack_min_height tall.
+    """Stack `plots` vertically inside a QScrollArea, each at least _MIN_PLOT_HEIGHT_PX tall.
+
+    ONE floor for the whole stack rather than a per-plot one: the panels are X-linked and read as a
+    single stacked figure, so unequal heights would distort the visual comparison between them. It is
+    a MINIMUM, not a fixed height — in a tall window the panels expand and the scrollbar disappears.
 
     ``footer`` (optional) is one widget appended BELOW the last plot, INSIDE the same scroll area —
     the chemical interpretation of the result (see make_interpretation_box), which the operator asked
     to reach by scrolling down past the plots. It is added at stretch 0 so it takes only the height
-    its text needs and the plots keep all the spare vertical space; a hidden footer (the state before
-    a Run) contributes nothing to the layout at all.
+    its text needs and the plots keep the spare vertical space; a hidden footer (the state before a
+    Run) contributes nothing to the layout at all.
+
+    Putting text inside the same scroller is only safe because the wheel is no longer intercepted.
+    An earlier version SNAPPED the wheel to whole-panel offsets over a plot while the footer scrolled
+    natively, so crossing the plot/text boundary changed granularity mid-gesture. `_take_the_mouse_off
+    _the_plot` now forwards a notch to this area's own scrollbar, so a notch moves the same distance
+    everywhere in the region and the seam is not observable. See its docstring for why snapping went.
     """
     from qtpy.QtWidgets import QScrollArea, QVBoxLayout, QWidget
-    _min_h = plot_stack_min_height(plots)
     inner = QWidget(); inner_lay = QVBoxLayout(inner)
     inner_lay.setContentsMargins(0, 0, 0, 0)
     inner_lay.setSpacing(_PLOT_STACK_SPACING_PX)
@@ -151,11 +164,9 @@ def scrollable_plot_stack(plots, footer=None):
     area.setFrameShape(QScrollArea.Shape.NoFrame)
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-    # One panel + its gap: the unit every scroll increment moves by (see snap_to_panel).
-    _pitch = _min_h + _PLOT_STACK_SPACING_PX
     for _p in plots:
-        _p.setMinimumHeight(_min_h)
-        _take_the_mouse_off_the_plot(_p, area, _pitch)
+        _p.setMinimumHeight(_MIN_PLOT_HEIGHT_PX)
+        _take_the_mouse_off_the_plot(_p, area)
         inner_lay.addWidget(_p, 1)      # stretch 1 — with room to spare the plots still EXPAND
     if footer is not None:
         inner_lay.addWidget(footer, 0)
@@ -365,30 +376,32 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     r2.addStretch(1); lay.addWidget(row2)
 
     # ONE x-axis caption for the whole X-linked stack, applied by label_bottom_axis_of_stack below.
+    # Each panel's IDENTITY is a horizontal title (stack_panel_title), never a rotated left-axis
+    # label — see the module note: a clipped rotated label reads as a shorter, plausible identity.
     mean_plot = pg.PlotWidget()
-    mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+    stack_panel_title(mean_plot, "Group mean ± std", _label_css)
     mean_plot.addLegend()
     diff_plot = pg.PlotWidget()
-    diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
+    stack_panel_title(diff_plot, "Δ preprocessed = B − A", _label_css)
     diff_plot.setXLink(mean_plot)
     # EFFECT and INFERENCE are drawn on SEPARATE axes: Δ (native units, above) is the
     # interpretable size of the difference; the studentized t (unitless, here) is what the
     # p-values and the significance threshold are actually computed from. The FWER threshold
     # belongs on THIS axis only — drawing it over Δ would compare a t to native units.
-    # The label SPELLS THE STATISTIC OUT ("= Δ / SE"): "t preprocessed" alone names the panel
+    # The title SPELLS THE STATISTIC OUT ("= Δ / SE"): "t preprocessed" alone names the panel
     # without saying what a t is, and the Δ panel directly above it carries both its units and its
     # sign convention — so the two axes read as comparable quantities when they are not.
     t_plot = pg.PlotWidget()
-    t_plot.setLabel("left", "t preprocessed = Δ / SE", **_label_css)
+    stack_panel_title(t_plot, "t preprocessed = Δ / SE", _label_css)
     t_plot.setXLink(mean_plot)
     # Co-primary RAW difference spectrum, stacked below the preprocessed one and
     # X-linked. Raw and preprocessed are reported side by side (the Fixable Blue
     # stain is UV-excited, so raw carries no 532 nm stain-fluorescence artifact).
     raw_diff_plot = pg.PlotWidget()
-    raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+    stack_panel_title(raw_diff_plot, "Δ raw = B − A", _label_css)
     raw_diff_plot.setXLink(mean_plot)
     raw_t_plot = pg.PlotWidget()
-    raw_t_plot.setLabel("left", "t raw = Δ / SE", **_label_css)
+    stack_panel_title(raw_t_plot, "t raw = Δ / SE", _label_css)
     raw_t_plot.setXLink(mean_plot)
     _stack = [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]
     # The chemical reading rides INSIDE the plot scroll area, below the last panel: the operator
