@@ -5,8 +5,10 @@ spectra into the running `band_results` that feeds the Explore spectral viewer a
 analysis. The B2.37 dual review confirmed a real, pre-existing gap: no committed *runtime* test drives
 this method, because doing so needs a real WITec per-band export the repo does not carry (the standing
 `data/targeting/fixtures/` blocker) and the method stamps `band_timestamps` from `datetime.now()`, so a
-byte-for-byte before/after fingerprint would be nondeterministic. The one band-loader golden exercises
-the *bulk* `_load_band_results` (plural), not this one.
+byte-for-byte before/after fingerprint would be nondeterministic. The one band-loader golden used to
+exercise the *bulk* `_load_band_results` (plural); that loader and its button were deleted on
+2026-07-22 (import is strictly one file per focal band) and the golden was RE-HOMED onto this method,
+so the merged-analysis contract is now pinned here at runtime as well as structurally.
 
 So the runtime behaviour is unpinned. Until the fixture lands, this file pins the WIRING structurally
 (AST), which is weaker than a behavioural test but catches exactly the regressions the review named:

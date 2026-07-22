@@ -355,11 +355,12 @@ def test_exclude_cell_actually_excluded_and_logged(_rendered_exclude_cell):
     assert log["last_row"][4] == "excluded"
 
 
-# --- interaction golden: the band-result INGEST (guards _set_band_results, converted in B2.26). Clicks the
-# real "Load band results…" button; the parser is fed the session's OWN real MergedResult because this repo
-# carries no raw WITec export (see the blocker note). Pins the spectra/wavenumbers/cell-ids/point-spectra
-# hashes of what becomes the ACTIVE analysis source, plus the generation counter and Explore's rebuild
-# token. The WITec PARSING branch is not exercised — test_pointlist_results.py covers it. ---
+# --- interaction golden: the band-result INGEST (guards _set_band_results, converted in B2.26). RE-HOMED
+# 2026-07-22 from the deleted bulk "Load Band Results" button onto the surviving per-band "Load Band Result"
+# button — the ONE importer. The real committed WITec fixture is fed through the real parser; the MERGE is
+# fed the session's OWN real MergedResult so this pins exactly what it pinned before. Pins the
+# spectra/wavenumbers/cell-ids/point-spectra hashes of what becomes the ACTIVE analysis source, plus the
+# generation counter and Explore's rebuild token. ---
 def test_scenario_set_band_results_fingerprint(_rendered_set_band_results):
     _assert_json_golden(_rendered_set_band_results, "set_band_results_fingerprint")
 
@@ -380,16 +381,17 @@ def test_set_band_results_actually_became_the_active_source(_rendered_set_band_r
 # --- interaction golden: the coverage / cell-fill path (guards _apply_scan_from_path → _show_coverage_image
 # / _render_cell_fills / _refresh_cov_counts). No other golden touches it: the session bundle carries no
 # scan, so the "Measured …" QLabel was only ever its constructor default `(no scan loaded)` and this whole
-# chain never ran (CODEBASE_HEALTH P3). The scenario drives the real "Load Raman scan file…" button with the
-# committed band-09 WITec fixture and pins the measured-cell ids + the tally the label reports. ---
+# chain never ran (CODEBASE_HEALTH P3). RE-POINTED 2026-07-22: the "Load Raman scan file…" button is gone,
+# so the scenario calls the SURVIVING `_apply_scan_from_path` (the session-reopen entry point) directly on the
+# window with the committed band-09 WITec fixture, and pins the same measured-cell ids + label tally. ---
 def test_scenario_coverage_fingerprint(_rendered_coverage):
     _assert_json_golden(_rendered_coverage, "coverage_fingerprint")
 
 
 def test_coverage_actually_ran_the_scan_classification(_rendered_coverage):
-    """Guard the guard: if the button early-returned (no point list / dialog cancelled) the fingerprint
-    would pin an empty tally and quietly stop testing the coverage path. Assert the scan was really
-    classified and the label left its `(no scan loaded)` default."""
+    """Guard the guard: if the call early-returned (no point list / no labels) the fingerprint would pin an
+    empty tally and quietly stop testing the coverage path. Assert the scan was really classified and the
+    label left its `(no scan loaded)` default."""
     with open(os.path.join(_rendered_coverage, "coverage_fingerprint.json"), encoding="utf-8") as f:
         fp = json.load(f)
     assert fp["n_measured"] >= 1, "no measured cell ids parsed from the scan header — the classify no-oped"

@@ -1777,21 +1777,19 @@ def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeyp
     assert call(sens, 1, 0, 3, bold=True, right=True) in sens_calls, "the current points/cell row is bold"
 
 
-# --- _load_scan_file: the "Load Raman scan file" dialog handler (B2.88) -------------------------------
-#
-# Guards that cells (labels) + a point list exist before letting a scan be loaded onto the coverage view, then
-# delegates to the golden-covered _apply_scan_from_path. The coverage golden exercises the happy path with cells
-# present; this pins the guard (its blind spot) and the delegation.
-
-
 # --- _apply_scan_from_path: the WHOLE-POPULATION load, and its blanks ---------------------------------
 #
-# THE BLOCKER. This is the path behind the button named "Load Raman Scan File" — the one whose name reads
+# THE BLOCKER. This used to sit behind a button named "Load Raman Scan File" — the one whose name read
 # like the general-purpose choice — and it used to read `f.readline()` into `scan_measured_cell_ids`, which
 # returns A SET OF CELL IDS. Blanks parsed perfectly well as kind='blank' and were then simply never added:
 # no log, no count, no error, and `band_results` never written, so Explore's `_update_counts` hit
 # `if _br is None` and showed an EMPTY label. That is the exact shape of the June 2026 acquisition, whose 10
 # measured blanks the pipeline could not see.
+#
+# The BUTTON is gone (2026-07-22: import is strictly one file per focal band, via `_load_band_result`), but
+# THIS FUNCTION IS NOT. `_restore_scan` calls it on SESSION REOPEN with feed_analysis=False for every archived
+# session whose bundle carries a `scan.csv`, so these tests still guard a live code path — and the
+# feed_analysis=True half stays pinned because that is the behaviour a future re-exposure would inherit.
 #
 # The fixture below writes the layout the whole-population export REALLY has (verified against the June
 # scan.csv: CRLF, an `nm` + `CCD cts` units row, space-padded scientific notation) rather than a convenient
@@ -2658,69 +2656,16 @@ def test_toggle_cell_edit_off_tears_down_the_edit_state(_app):
     assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
 
 
-# --- _on_load_bands: the "Load band result files" dialog handler (B2.116) ------------------------------
+# --- _on_load_band_result: THE single "Load Band Result" dialog handler (B2.117) ----------------------
 #
-# Opens a multi-select file dialog for WITec band-result CSVs and hands the chosen paths to _load_band_results
-# (which ingests them into the analysis). Acquisition-relevant -> pin the delegation + the cancel no-op.
-
-def test_on_load_bands_loads_the_chosen_files(_app, monkeypatch):
-    from unittest.mock import MagicMock
-    import qtpy.QtWidgets as _QtW
-    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileNames", lambda *a, **k: (["/x/b1.csv", "/x/b2.csv"], ""))
-    ns = MagicMock()
-    targeting_window.TargetingWindow._on_load_bands(ns)
-    ns._load_band_results.assert_called_once_with(["/x/b1.csv", "/x/b2.csv"])
-
-
-def test_on_load_bands_noop_when_cancelled(_app, monkeypatch):
-    from unittest.mock import MagicMock
-    import qtpy.QtWidgets as _QtW
-    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileNames", lambda *a, **k: ([], ""))
-    ns = MagicMock()
-    targeting_window.TargetingWindow._on_load_bands(ns)
-    assert not ns._load_band_results.called, "cancelling the dialog (no files) loads nothing"
-
-
-# --- _load_band_results: the BULK "Load Band Results" ingest --------------------------------------------
-#
-# The reset/redo path: merge N chosen band files into one analysis source. Its summary line used to append
-# "; N blanks" only when N > 0 — so a merge that recovered NO background read exactly like one that did.
-# The singular loader was fixed and this one was not; both now state the count unconditionally.
-
-def _bulk_load_self(tmp_path, monkeypatch, n_blanks):
-    """A ns whose merge returns a MergedResult carrying `n_blanks`, npz write stubbed."""
-    from unittest.mock import MagicMock
-    import numpy as np
-    from raman.session import pointlist_results as plr
-    res = plr.MergedResult(spectra=np.zeros((2, 4)), wavenumbers=np.arange(4.0),
-                           cell_ids=np.array([1, 2]), n_blanks=int(n_blanks))
-    monkeypatch.setattr(plr, "merge_band_results", lambda *a, **k: res)
-    monkeypatch.setattr(plr, "write_merged_npz", lambda *a, **k: None)
-    ns = MagicMock()
-    ns._cfg = {"maps": [{"laser_nm": 532}]}
-    ns._state = {}
-    return ns
-
-
-def test_bulk_band_load_states_the_blank_count_even_when_it_is_zero(_app, tmp_path, monkeypatch):
-    """THE BLOCKER: `+ (f"; {res.n_blanks} blanks" if res.n_blanks else "")` made zero blanks
-    and no blanks print identically, which is how a background-free merge passes for a good one."""
-    ns = _bulk_load_self(tmp_path, monkeypatch, n_blanks=0)
-    msg = targeting_window.TargetingWindow._load_band_results(ns, [str(tmp_path / "b1.csv")])
-    assert "0 blanks" in msg, msg
-
-
-def test_bulk_band_load_states_the_blank_count_when_there_are_some(_app, tmp_path, monkeypatch):
-    """The control: a non-zero count must still be reported (and not as zero)."""
-    ns = _bulk_load_self(tmp_path, monkeypatch, n_blanks=7)
-    msg = targeting_window.TargetingWindow._load_band_results(ns, [str(tmp_path / "b1.csv")])
-    assert "7 blanks" in msg, msg
-
-
-# --- _on_load_band_result: the single-file "Load a band result" dialog handler (B2.117) ---------------
-#
-# Singular twin of _on_load_bands: loads ONE WITec band-result file via _load_band_result (whose returned status
-# string is logged with a "[bands] " prefix). Acquisition-relevant -> pin the delegation + the cancel no-op.
+# Loads ONE WITec band-result file via _load_band_result (whose returned status string is logged with a
+# "[bands] " prefix). This is now the ONLY import entry point in the UI: the bulk `_on_load_bands` /
+# `_load_band_results` pair and the whole-population "Load Raman Scan File" button were deleted on
+# 2026-07-22 (acquisition is sequential — one band out, one band back — and the extra, more
+# general-sounding entry points are a hazard, not a convenience). Their tests went with them; the rule
+# they pinned (state the blank count out loud, INCLUDING zero) is pinned for this loader in
+# `raman/session/test_blank_acquisition_end_to_end.py`, which drives it on real exporter-written names.
+# Acquisition-relevant -> pin the delegation + the cancel no-op.
 
 def test_on_load_band_result_loads_the_chosen_file(_app, monkeypatch):
     from unittest.mock import MagicMock
@@ -3151,30 +3096,6 @@ def test_click_nucleus_edit_appends_a_vertex_on_single_click_while_drawing(_app)
     assert ns._region_inprog["verts"] == [[5.0, 6.0]], "a single click while drawing extends the in-progress poly"
     assert ns._redraw_region_inprog.called
     assert not ns._commit_nuc_draw.called and not ns._select_nucleus_at.called
-
-
-def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
-    from unittest.mock import MagicMock
-    import qtpy.QtWidgets as _QtW
-    dlg = MagicMock(return_value=("/x/s.csv", ""))
-    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
-    # Cover BOTH halves of the `labels is None or not plp` guard (dual-review NIT: a single all-None case can't
-    # tell which clause fired, so a dropped `not plp` clause would survive).
-    ns0 = MagicMock(); ns0._state = {"labels": None, "point_list_path": None}    # neither
-    targeting_window.TargetingWindow._load_scan_file(ns0)
-    ns1 = MagicMock(); ns1._state = {"labels": "L", "point_list_path": None}     # cells but no point list
-    targeting_window.TargetingWindow._load_scan_file(ns1)
-    assert not dlg.called, "no scan dialog opens unless BOTH cells and a point list are present"
-    assert not ns0._apply_scan_from_path.called and not ns1._apply_scan_from_path.called
-
-
-def test_load_scan_file_applies_a_chosen_scan(_app, monkeypatch):
-    from unittest.mock import MagicMock
-    import qtpy.QtWidgets as _QtW
-    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/scan.csv", ""))
-    ns = MagicMock(); ns._state = {"labels": "L", "point_list_path": "/x/pl.csv"}
-    targeting_window.TargetingWindow._load_scan_file(ns)
-    ns._apply_scan_from_path.assert_called_once_with("/x/scan.csv")
 
 
 def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monkeypatch):

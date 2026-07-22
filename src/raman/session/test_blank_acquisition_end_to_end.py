@@ -416,8 +416,10 @@ def test_the_band_loader_shouts_about_an_unclassifiable_background_column(tmp_pa
 # Everything above is planned, written and replayed by this repo's own code, which proves the
 # two ends agree with each other but cannot prove they agree with the INSTRUMENT. This one
 # does: it feeds the actual bytes WITec wrote in June 2026 — 459 `cell_*` and 10 `blank_*`
-# columns, the only blanks ever acquired — through the loader behind the "Load Raman Scan File"
-# button, together with that session's own point list and label image.
+# columns, the only blanks ever acquired — through `_apply_scan_from_path`, together with that session's
+# own point list and label image. That loader no longer has a button (2026-07-22: import is strictly one
+# file per focal band) but it is still the SESSION-REOPEN path for exactly these archives, so this is a
+# guard on live code, not on a museum piece.
 #
 # That loader is where those 10 blanks died. It read one header line into `scan_measured_cell_ids`,
 # whose entire return type is a set of CELL ids, and never looked at anything else; the log line
