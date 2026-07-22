@@ -27,6 +27,35 @@ from raman.core.analysis_seed import ANALYSIS_SEED as _SEED   # shared single so
 _logger = _get_logger("results")
 
 
+def _substrate_verdict(art, spec_f, finite, coords, components, cluster_labels):
+    """The substrate-confound verdict for the PCA + K-means columns this snapshot exports.
+
+    Measured on the SAME finite rows the snapshot keeps, against the RAW arm sliced by the same
+    mask — a raw arm of a different length is refused rather than aligned by luck. Returns the
+    report's dict form, or a "caveat" record when it cannot be measured. It must never return
+    None-for-clean: `snapshot_csv` renames the exported cluster column from this verdict, and a
+    missing verdict silently restores the old, unqualified column name.
+    """
+    from raman.analysis import substrate_confound as _sc
+    try:
+        raw = art.get("spectra_raw")
+        wn_raw = art.get("wn_raw")
+        wn = art.get("wn")
+        if raw is not None and np.asarray(raw).shape[0] == finite.shape[0]:
+            raw = np.asarray(raw, dtype=float)[finite]
+        elif raw is not None:
+            raw = None
+        m = _sc.embedding_confound_metrics(
+            spectra=spec_f, wn=wn, coords=coords[:, :2], spectra_raw=raw, wn_raw=wn_raw,
+            components=components, scores=coords, cluster_labels=cluster_labels)
+        return _sc.assess(m).to_dict()
+    except Exception as _se:
+        _logger.warning(f"[results] substrate-confound verdict not measured: {_se}")
+        return {"verdict": "caveat", "findings": [], "warnings": [], "notes": [],
+                "not_evaluated": [f"the substrate-confound diagnostic raised: {_se}"],
+                "metrics": {}}
+
+
 def compute_snapshot(art, band_ab=None, groups=None):
     """Compute the Results-tab per-cell outputs for a loaded targeted scan: cell ids, Band A/B
     means, cell area, group, the PCA embedding, and default K-means cluster labels. Deterministic +
@@ -84,10 +113,31 @@ def compute_snapshot(art, band_ab=None, groups=None):
                 # `cluster_kmeans3` is an EXPORTED per-cell label. Its absence changes what the
                 # Results CSV contains, so it must never vanish quietly.
                 _logger.warning(f"[results] K-means cluster labels omitted from the snapshot: {_ke}")
+            # OUTSIDE the K-means try: PC1/PC2 are exported whether or not clustering succeeded,
+            # so they need a verdict either way. Nesting this inside the branch above would export
+            # bare `PC1`/`PC2` — an unqualified embedding column — on every well too small to
+            # cluster, which is precisely the silent pass this mechanism exists to remove.
+            snap["substrate_confound"] = _substrate_verdict(
+                art, spec_f, finite, coords, pca.components_, snap.get("cluster_kmeans3"))
     except Exception as _pe:
         # Without this block the snapshot has no `pca`/`pca_var` AND no `cluster_kmeans3`.
         _logger.warning(f"[results] PCA embedding omitted from the snapshot: {_pe}")
     return snap
+
+
+def _sfx_from(snap, csv_column_suffix):
+    """The column-name suffix for this snapshot's embedding columns.
+
+    A snapshot that carries PCA columns but NO verdict is treated as unchecked, not clean: the
+    verdict is only absent when `_substrate_verdict` was never reached, and exporting a bare
+    `PC1` in that case is precisely the silent pass this whole change exists to remove.
+    """
+    if not ("pca" in snap or "cluster_kmeans3" in snap):
+        return ""
+    rec = snap.get("substrate_confound")
+    if not isinstance(rec, dict):
+        return "__substrate_UNCHECKED"
+    return csv_column_suffix(rec.get("verdict", "caveat"))
 
 
 def snapshot_csv(snap) -> str:
@@ -98,6 +148,16 @@ def snapshot_csv(snap) -> str:
     buf = _io.StringIO()
     w = _csv.writer(buf)
     has = lambda k: k in snap
+    # The substrate verdict is welded to the COLUMN NAMES the embedding produced, not added
+    # beside them. results.csv is the one artifact that outlives every banner in the app — it is
+    # read months later, by a script, with no memory of what the Clustering tab said — so the only
+    # place a verdict cannot be dropped is inside the name a consumer keys on. A confounded run
+    # exports `PC1__SUBSTRATE_CONFOUNDED` / `kmeans3_cluster__SUBSTRATE_CONFOUNDED`, and anything
+    # expecting the old names fails loudly instead of quietly reading an optical-loading gradient
+    # as chemistry. Nothing in this repo reads results.csv back, so the rename costs nothing here
+    # and buys exactly the failure it should.
+    from raman.analysis.substrate_confound import csv_column_suffix as _sfx
+    sub = _sfx_from(snap, _sfx)
     cols = ["cell_id"]
     if has("band_a"):
         cols.append("band_a_mean")
@@ -108,9 +168,9 @@ def snapshot_csv(snap) -> str:
     if has("group"):
         cols.append("group")
     if has("pca"):
-        cols += ["PC1", "PC2"]
+        cols += [f"PC1{sub}", f"PC2{sub}"]
     if has("cluster_kmeans3"):
-        cols.append("kmeans3_cluster")
+        cols.append(f"kmeans3_cluster{sub}")
     w.writerow(cols)
     for i in range(n):
         row = [int(ids[i])]

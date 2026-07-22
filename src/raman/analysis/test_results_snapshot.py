@@ -82,7 +82,7 @@ def _rows(text):
     return list(csv.reader(io.StringIO(text)))
 
 
-def test_snapshot_csv_full_columns_and_order():
+def _full_snap(verdict="ok"):
     snap = {
         "ids": np.array([1, 2]),
         "band_a": np.array([1.5, 2.5]), "band_b": np.array([3.0, 4.0]),
@@ -91,11 +91,63 @@ def test_snapshot_csv_full_columns_and_order():
         "pca": np.array([[0.5, 0.25], [0.75, 0.125]]),
         "cluster_kmeans3": np.array([0, 1]),
     }
-    rows = _rows(rs.snapshot_csv(snap))
+    if verdict is not None:
+        snap["substrate_confound"] = {"verdict": verdict}
+    return snap
+
+
+def test_snapshot_csv_full_columns_and_order():
+    """The clean-verdict export keeps the historical column names EXACTLY. A rename that fired on
+    every run would train the reader to ignore it, so `PC1`/`kmeans3_cluster` must survive
+    untouched when the substrate check passes."""
+    rows = _rows(rs.snapshot_csv(_full_snap("ok")))
     assert rows[0] == ["cell_id", "band_a_mean", "band_b_mean", "Cell Area",
                        "group", "PC1", "PC2", "kmeans3_cluster"]
     assert rows[1] == ["1", "1.5", "3.0", "10.0", "live", "0.5", "0.25", "0"]
     assert rows[2] == ["2", "2.5", "4.0", "20.0", "dead", "0.75", "0.125", "1"]
+
+
+def test_snapshot_csv_renames_embedding_columns_when_confounded():
+    """A confounded embedding must not export a column a script can read as chemistry. The verdict
+    lives in the column NAME, so a consumer keyed on `kmeans3_cluster` raises a KeyError rather
+    than silently ingesting an optical-loading gradient."""
+    rows = _rows(rs.snapshot_csv(_full_snap("confounded")))
+    assert rows[0][-3:] == ["PC1__SUBSTRATE_CONFOUNDED", "PC2__SUBSTRATE_CONFOUNDED",
+                            "kmeans3_cluster__SUBSTRATE_CONFOUNDED"]
+    assert "kmeans3_cluster" not in rows[0]     # the readable-as-clean name is GONE, not duplicated
+    assert rows[1][-1] == "0" and rows[2][-1] == "1"   # the labels themselves are unchanged
+
+
+def test_snapshot_csv_marks_an_unverdicted_embedding_as_unchecked():
+    """No verdict is not a clean verdict. A snapshot carrying embedding columns but no
+    `substrate_confound` record means the check never ran, and exporting a bare `PC1` there is the
+    silent pass this whole mechanism exists to remove."""
+    rows = _rows(rs.snapshot_csv(_full_snap(None)))
+    assert rows[0][-3:] == ["PC1__substrate_UNCHECKED", "PC2__substrate_UNCHECKED",
+                            "kmeans3_cluster__substrate_UNCHECKED"]
+
+
+def test_a_pca_only_snapshot_still_carries_a_verdict():
+    """PC1/PC2 are exported whether or not K-means ran. A well too small to cluster must not
+    export an unqualified `PC1` — the verdict has to be computed for the PCA columns themselves."""
+    rng = np.random.default_rng(3)
+    art = {"ids": np.array([1, 2]), "spectra": rng.random((2, 40)),
+           "wn": np.linspace(400.0, 3100.0, 40)}
+    snap = rs.compute_snapshot(art)
+    assert "pca" in snap and "cluster_kmeans3" not in snap     # 2 cells: PCA yes, KMeans no
+    assert isinstance(snap.get("substrate_confound"), dict)
+    # (the CSV is not rendered here: `snapshot_csv` has a pre-existing 2-cell crash — with n=2
+    #  sklearn returns a single component and the writer indexes `pca[i, 1]`. Unrelated to this
+    #  change; the verdict is what is under test.)
+    assert rs._sfx_from(snap, __import__(
+        "raman.analysis.substrate_confound", fromlist=["x"]).csv_column_suffix) != ""
+
+
+def test_snapshot_csv_suffix_touches_only_embedding_columns():
+    """The rename is scoped to what the embedding produced. Band means, area and group are
+    measurements, not projections, and a substrate verdict says nothing about them."""
+    rows = _rows(rs.snapshot_csv(_full_snap("confounded")))
+    assert rows[0][:5] == ["cell_id", "band_a_mean", "band_b_mean", "Cell Area", "group"]
 
 
 def test_snapshot_csv_omits_absent_columns():
