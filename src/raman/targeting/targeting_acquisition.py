@@ -2013,67 +2013,40 @@ class AcquisitionMixin(_Base):
             self._log(f"[bands] Explore refresh after loading Raman data failed: "
                  f"{_abe}", color="orange")
 
-    def _load_band_results(self, paths):
-        """Merge the selected per-band WITec result files into ONE per-cell dataset
-        and make it the active Raman analysis, REPLACING whatever was loaded (also
-        saved as merged_per_cell_spectra.npz next to them). Because it replaces, the
-        bulk loader doubles as the reset/redo path after a wrong per-band add: just
-        re-pick the correct full set. (The per-band 'Load band result…' is the
-        additive one that accumulates as you collect.) Returns a summary; 'ERROR:
-        ...' on failure."""
-        if not paths:
-            return "ERROR: pick one or more band result files."
+    def _sensor_placement_sample_points(self):
+        """The sensor-placement sidecar map ``{export point name: (x, y)}``, or None.
+
+        If a sensor-placement experiment exists, its PLANNED per-point XY (keyed by export
+        name) is threaded into the merge so kriging reads each spectrum's TRUE measured
+        position instead of a recomputed radial pattern. None for a normal session, in which
+        case merge behaviour is unchanged.
+
+        This used to live inline in the bulk ``_load_band_results``, which is gone (the UI is
+        strictly one file per focal band, both directions). It is a named helper rather than
+        another inline block because losing it would not fail anything loudly — the kriging
+        would just silently fall back to a recomputed radial pattern.
+        """
         try:
-            from raman.session import pointlist_results as _plr
-            _laser = 532.0
-            try:
-                _laser = float((self._cfg.get("maps") or [{}])[0].get(
-                    "laser_nm", 532))
-            except Exception:
-                _logger.debug("laser wavelength parse from config failed, using 532", exc_info=True)
-            # §7: if a sensor-placement experiment exists, thread its PLANNED per-point XY
-            # (keyed by export name) into the merge so kriging reads each spectrum's true
-            # measured position instead of a recomputed radial pattern. None for a normal
-            # session -> merge behaviour unchanged.
-            _spm = None
-            try:
-                _blk = self._state.get("sensor_placement")
-                if _blk:
-                    from raman.targeting import sensor_placement as _spmod
-                    # Prefer the FROZEN exported grid (what WITec actually measured) over the live
-                    # preview grid, which a later spacing nudge could have drifted.
-                    _grids = _spmod.grids_from_exported(_blk) or _spmod.grids_from_block(_blk)
-                    _spm = _spmod.sample_points_map(_grids) or None
-            except Exception:
-                _logger.debug("sensor-placement sidecar map unavailable for merge", exc_info=True)
-            res = _plr.merge_band_results(list(paths), laser_nm=_laser, sample_points=_spm)
-        except Exception as exc:
-            return f"ERROR: merge failed — {exc}"
-        import os as _osld
-        self._set_band_results(res)
-        try:
-            _outdir = _osld.path.dirname(list(paths)[0]) or "."
-            _npz_path = _osld.path.join(_outdir, "merged_per_cell_spectra.npz")
-            _plr.write_merged_npz(res, _npz_path)   # per-cell + per-point + groups
-            self._state["band_results_npz"] = _npz_path  # session re-hydrates from this
-        except Exception as _e:
-            return (f"Loaded {res.spectra.shape[0]} cells but npz save "
-                    f"failed: {_e}")
-        # The blank count is stated ALWAYS, zero included — the same rule the singular band
-        # loader follows. Appending it only when non-zero made a merge that recovered NO
-        # background read exactly like one that did, which is the shape of the failure that
-        # let 24 sessions reach the analysis with point_kinds == {'cell': N}. Duplicates stay
-        # conditional: a zero there is the uninteresting normal case, not a lost measurement.
-        return (f"Merged {len(paths)} band file(s) → {res.spectra.shape[0]} "
-                f"cells × {res.spectra.shape[1]} wn"
-                + (f"; {res.n_duplicates} dup pts" if res.n_duplicates else "")
-                + f"; {res.n_blanks} blanks"
-                + " → merged_per_cell_spectra.npz")
+            _blk = self._state.get("sensor_placement")
+            if not _blk:
+                return None
+            from raman.targeting import sensor_placement as _spmod
+            # Prefer the FROZEN exported grid (what WITec actually measured) over the live
+            # preview grid, which a later spacing nudge could have drifted.
+            _grids = _spmod.grids_from_exported(_blk) or _spmod.grids_from_block(_blk)
+            return _spmod.sample_points_map(_grids) or None
+        except Exception:
+            _logger.debug("sensor-placement sidecar map unavailable for merge", exc_info=True)
+            return None
 
     def _load_band_result(self, path):
         """Load a band's WITec result file: accumulate coverage (its cells ->
         measured), identify + mark the matching band COMPLETE, and refresh the
-        band list, overlay, and section-5 coverage. Bands load in any order."""
+        band list, overlay, and section-5 coverage. Bands load in any order.
+
+        THE ONE import entry point. Acquisition is sequential — one band exported, that
+        band measured, that band loaded back — so there is deliberately no bulk/multi-file
+        and no general "load a scan" alternative in the UI. Handles CELLS AND BLANKS."""
         import numpy as _np_lb
         from raman.session import pointlist_results as _plr
         from raman.imaging import focal_bands as _fbx
@@ -2091,6 +2064,13 @@ class AcquisitionMixin(_Base):
         _kinds, _bad = _plr.classify_point_names(list(names_spec))
         ids = [_plr.parse_point_name(_n).cell_id
                for _n, _k in _kinds.items() if _k == "cell"]
+        # `ids` has one entry per acquired POINT, so at the operator's usual 4 points/cell it is
+        # four times the number of cells. Everything that counts CELLS therefore counts distinct
+        # ids: the status line and the band-completion note both used to report `len(ids)` as
+        # "cells", which turned a 5-cell band into "loaded 20 cells" — an over-report of exactly
+        # the points/cell factor, in the one message the operator reads at the scope to decide
+        # whether a band came back whole. The point total is still stated, named as points.
+        _cell_ids = sorted(set(ids))
         _n_blank = sum(1 for _k in _kinds.values() if _k == "blank")
         if _bad:
             _blankish = [b for b in _bad if _plr.looks_like_blank(b)]
@@ -2105,7 +2085,7 @@ class AcquisitionMixin(_Base):
         bp = self._state.get("band_plan")
         _note = ""
         if bp is not None:
-            _bi, _nm_, _nu_ = _fbx.identify_collected_band(ids, bp["cell_band"])
+            _bi, _nm_, _nu_ = _fbx.identify_collected_band(_cell_ids, bp["cell_band"])
             if _bi is None:
                 _note = " (no band matched — stale plan?)"
             else:
@@ -2134,7 +2114,8 @@ class AcquisitionMixin(_Base):
         try:
             _resm = _plr.merge_band_results(
                 [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
-                seed=self._state.get("band_results"))
+                seed=self._state.get("band_results"),
+                sample_points=self._sensor_placement_sample_points())
             self._set_band_results(_resm)
             if _resm.n_blank_remapped:
                 self._log(f"[bands] {_resm.n_blank_remapped} blank id(s) already used by an "
@@ -2162,13 +2143,20 @@ class AcquisitionMixin(_Base):
         # is exactly how 24 sessions reached the analysis with point_kinds == {'cell': N}.
         _ps = getattr(self._state.get("band_results"), "point_spectra", None) or {}
         _tot_bk = sum(len(_subs) for _k, _subs in _ps.items() if _k[0] == "blank")
-        return (f"loaded {len(ids)} cells + {_n_blank} blanks{_note}"
+        return (f"loaded {len(_cell_ids)} cells ({len(ids)} points) + {_n_blank} blanks{_note}"
                 f" — {_tot_bk} blank spectra in the analysis so far")
 
     def _apply_scan_from_path(self, path, *, feed_analysis=True):
         """Classify + render coverage for the scan file at `path`, and feed its spectra —
-        cells AND BACKGROUND points — into the Raman analysis. Shared by the 'Load Raman
-        Scan File' button and session-load. Returns True on success.
+        cells AND BACKGROUND points — into the Raman analysis. Returns True on success.
+
+        NO LONGER REACHABLE FROM THE UI, AND DELIBERATELY KEPT. Its only production caller is
+        `_restore_scan` on SESSION REOPEN, which passes `feed_analysis=False`: it is how a
+        session bundle that carries a `scan.csv` (every whole-population acquisition up to and
+        including June 2026 — e.g. `Third Save Session with Covarage.zip`, 459 cells + 10
+        blanks) still redraws its coverage overlay when reopened. Deleting it would make those
+        archives unopenable, which is why only the *button* was removed. `feed_analysis=True`
+        is exercised by the tests below and by the direct-call GUI golden.
 
         `feed_analysis=False` does the coverage half only. Session REOPEN passes it: at that
         point `band_results` still holds the PREVIOUSLY-OPEN session's data (it is cleared and
@@ -2180,9 +2168,12 @@ class AcquisitionMixin(_Base):
         `kind='blank'` and were then simply never added: no log, no count, no error, and
         `band_results` was never written at all, so Explore's counter hit `if _br is None` and
         rendered an EMPTY label. That is what happened to the June 2026 acquisition: its 10
-        measured `blank_*` columns reached this function and died here. The button is also the
-        one whose name reads like the general-purpose choice, so it is the one an operator
-        reaches for after a whole-population run.
+        measured `blank_*` columns reached this function and died here. It was reached from a
+        button named "Load Raman Scan File" — the one whose name reads like the
+        general-purpose choice, so the one an operator reached for by default. That button is
+        now gone: a second, more general-sounding import next to the per-band one is exactly
+        how a run's background gets dropped, so the sequential per-band pair is the only way
+        in.
         """
         import numpy as _np
         import os as _os
@@ -2475,21 +2466,6 @@ class AcquisitionMixin(_Base):
         except Exception as _e:
             _logger.debug(f"[acq-time] estimate failed: {_e}")
 
-    def _load_scan_file(self):
-        from raman.app import dialogs
-        labels = self._state.get("labels")
-        plp = self._state.get("point_list_path")
-        if labels is None or not plp:
-            self._log("ERROR: load a session (or run the pipeline) first — the "
-                 "coverage view needs the cell outlines + point list.",
-                 color="red")
-            return
-        path = dialogs.get_open_file(
-            self, "Load Raman scan file", start_dir=self._sessions_dir(),
-            filt="Scan / spectra (*.csv *.txt)")
-        if path:
-            self._apply_scan_from_path(path)
-
     def _select_band(self, band_idx):
         """Highlight a band WITHOUT exporting — INSTANT: just restyle the row
         background and redraw the selected-edge contour. Does NOT rebuild the
@@ -2543,13 +2519,6 @@ class AcquisitionMixin(_Base):
         # Recompute; _compute_band_plan drops the per-band lifecycle state itself
         # when the band layout changes (which a tolerance change always does).
         self._on_compute_bands()
-
-    def _on_load_bands(self):
-        from raman.app import dialogs
-        files = dialogs.get_open_files(
-            self, "Select band result files", filt="WITec export (*.csv *.txt)")
-        if files:
-            self._log(self._load_band_results(files))
 
     def _on_load_band_result(self):
         from raman.app import dialogs

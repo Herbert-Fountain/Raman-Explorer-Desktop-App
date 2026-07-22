@@ -661,20 +661,36 @@ def _merged_result_fingerprint(res):
 
 
 def _scenario_set_band_results(objs, out_dir, settle_ms, cap):
-    """Click the REAL "Load Band Results" button and pin what becomes the ACTIVE merged Raman analysis
-    source (guards `_set_band_results`, converted in B2.26).
+    """Click the REAL "Load Band Result" button — the ONE per-band importer — and pin what becomes the
+    ACTIVE merged Raman analysis source (guards `_set_band_results`, converted in B2.26).
 
-    This repo carries no raw WITec export, so the loader's parser is given the session's OWN REAL
-    `MergedResult` — read from the session's own `band_results.npz` — at the
-    `pointlist_results.merge_band_results` boundary. Nothing is fabricated: the spectra are the real
-    acquired ones. What runs for real is the loader logic and `_set_band_results`, which stores the result,
-    bumps the monotonic generation counter and mints the token Explore keys its rebuild on. The WITec
-    PARSING branch is not exercised here — it has its own unit tests (`test_pointlist_results.py`).
+    RE-HOMED 2026-07-22. This scenario used to click the bulk "Load Band Results" (plural) button; that
+    button, its multi-select dialog and `_load_band_results` were deleted when import became strictly
+    one file per focal band. What it pinned — *which object ends up as the active merged analysis, with
+    which generation counter and rebuild token* — is unchanged, so the same fingerprint is now produced
+    through the surviving singular loader (`_on_load_band_result` -> `_load_band_result`).
+
+    Two things are real here and one is injected:
+
+    * the FILE is the committed real WITec per-band export (`data/targeting/fixtures/band_09_result.csv`,
+      band 09 of this very session's acquisition), so `read_pointlist_result` + `classify_point_names`
+      run for real on real instrument bytes — strictly MORE than the old plural scenario, which fed a
+      placeholder file the parser never read;
+    * `_set_band_results` runs for real: it stores the result, bumps the monotonic generation counter and
+      mints the token Explore keys its rebuild on;
+    * the MERGE is injected at the `pointlist_results.merge_band_results` boundary and returns the
+      session's OWN REAL `MergedResult` (read from its own `band_results.npz`). Nothing is fabricated —
+      those are the real acquired spectra — and pinning the same object as before is what keeps this a
+      genuine re-home rather than a differently-shaped new test. (The real accumulate-onto-seed merge is
+      covered by `test_band_fixture.py` on this same fixture and structurally by `test_band_load_wiring.py`.)
     """
     import json
     from raman.app import gui_probe as gp
     from raman.session import pointlist_results as _plr
     from qtpy.QtWidgets import QPushButton, QFileDialog
+
+    _repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    band_file = os.path.join(_repo, "data", "targeting", "fixtures", "band_09_result.csv")
 
     router = objs["mode_router"]
     qtw = objs["viewer"].window._qt_window
@@ -687,24 +703,22 @@ def _scenario_set_band_results(objs, out_dir, settle_ms, cap):
         real = state.get("band_results")
         if real is None:
             raise RuntimeError("session carried no band_results — nothing real to re-ingest")
+        if not os.path.exists(band_file):
+            raise RuntimeError(f"band-result fixture missing: {band_file}")
         gen_before = int(state.get("band_results_gen", 0))
 
-        dummy = os.path.join(out_dir, "band_1.txt")
-        with open(dummy, "w", encoding="utf-8") as f:
-            f.write("placeholder; the parser is injected, this file is never read\n")
-
-        orig_merge, orig_dlg = _plr.merge_band_results, QFileDialog.getOpenFileNames
-        _plr.merge_band_results = lambda paths, laser_nm=532.0: real
-        QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: ([dummy], ""))
+        orig_merge, orig_dlg = _plr.merge_band_results, QFileDialog.getOpenFileName
+        _plr.merge_band_results = lambda paths, **kw: real
+        QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (band_file, ""))
         try:
-            btn = gp.find(central, QPushButton, text="Load Band Results")
+            btn = gp.find(central, QPushButton, text="Load Band Result", exact=True)
             if btn is None:
-                raise RuntimeError("'Load Band Results' button not found on Targeting Setup")
+                raise RuntimeError("'Load Band Result' button not found on Targeting Setup")
             gp.click(btn)
             gp.settle(max(settle_ms, 3000))
         finally:
             _plr.merge_band_results = orig_merge
-            QFileDialog.getOpenFileNames = orig_dlg
+            QFileDialog.getOpenFileName = orig_dlg
 
         fp = {"gen_before": gen_before,
               "gen_after": int(state.get("band_results_gen", 0)),
@@ -876,7 +890,7 @@ def _scenario_export_bands(objs, out_dir, settle_ms, cap):
 
 
 def _scenario_coverage(objs, out_dir, settle_ms, cap):
-    """Drive the REAL "Load Raman scan file…" button with the committed band-09 WITec fixture and pin the
+    """Drive the REAL `_apply_scan_from_path` with the committed band-09 WITec fixture and pin the
     resulting coverage tally.
 
     Guards the coverage/cell-fill path — `_apply_scan_from_path` → `_show_coverage_image` /
@@ -884,16 +898,24 @@ def _scenario_coverage(objs, out_dir, settle_ms, cap):
     carries no scan (`manifest["scan"]` is null), so the "Measured …" QLabel was only ever its constructor
     default `(no scan loaded)` and this whole chain never ran under the golden (CODEBASE_HEALTH P3).
 
+    RE-POINTED 2026-07-22 at the surviving caller. This scenario used to click a "Load Raman Scan File"
+    button; that button and its `_load_scan_file` dialog handler were deleted when import became strictly
+    one file per focal band. `_apply_scan_from_path` itself SURVIVES — `_restore_scan` calls it on session
+    reopen for every archived bundle carrying a `scan.csv` — so the function is invoked directly on the
+    TargetingWindow instance (reached, as in `_scenario_export_bands`, through the bridge callback's
+    `__self__`) with the SAME argument the button passed. Everything downstream of the dialog is byte-for-
+    byte the chain the old scenario drove, so `coverage_fingerprint.json` is unchanged by the re-home; only
+    the two lines that opened a file dialog are gone.
+
     Nothing is fabricated: the fixture is real Save_Session_21 data (band 09, `data/targeting/fixtures/`).
-    The session's `point_list_path` is pointed at the fixture point list, and QFileDialog is patched to
-    return the fixture spectra export, so the real button → `_load_scan_file` → `_apply_scan_from_path`
-    chain runs. The measured-cell ids come from parsing the export header; the tally on the label is what
-    `_refresh_cov_counts` computed against the session's own segmentation labels.
+    The session's `point_list_path` is pointed at the fixture point list. The measured-cell ids come from
+    parsing the export header; the tally on the label is what `_refresh_cov_counts` computed against the
+    session's own segmentation labels.
     """
     import json
     from raman.app import gui_probe as gp
     from raman.session import pointlist_results as _plr
-    from qtpy.QtWidgets import QPushButton, QFileDialog, QLabel
+    from qtpy.QtWidgets import QLabel
 
     _repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # src/raman/app/<mod> -> repo root
     _fix = os.path.join(_repo, "data", "targeting", "fixtures")
@@ -901,6 +923,7 @@ def _scenario_coverage(objs, out_dir, settle_ms, cap):
     plist_path = os.path.join(_fix, "point_list_band_09.csv")
 
     router = objs["mode_router"]
+    shared = objs["targeting_shared"]
     qtw = objs["viewer"].window._qt_window
     state = objs["targeting_shared"]["state"]
 
@@ -914,16 +937,13 @@ def _scenario_coverage(objs, out_dir, settle_ms, cap):
             raise RuntimeError(f"coverage fixtures missing under {_fix}")
         state["point_list_path"] = plist_path      # pair the real fixture point list with the session
 
-        orig_dlg = QFileDialog.getOpenFileName
-        QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (scan_path, ""))
-        try:
-            btn = gp.find(central, QPushButton, text="Load Raman scan file")
-            if btn is None:
-                raise RuntimeError("'Load Raman scan file…' button not found on Targeting Setup")
-            gp.click(btn)
-            gp.settle(max(settle_ms, 2000))         # _apply_scan_from_path is synchronous
-        finally:
-            QFileDialog.getOpenFileName = orig_dlg
+        win = getattr(shared.get("export_targets"), "__self__", None)
+        if win is None:
+            raise RuntimeError("could not reach the TargetingWindow instance via export_targets")
+        applied = win._apply_scan_from_path(scan_path)
+        if applied is not True:
+            raise RuntimeError("_apply_scan_from_path refused the fixture scan — coverage never ran")
+        gp.settle(max(settle_ms, 2000))             # _apply_scan_from_path is synchronous
 
         measured = sorted(int(v) for v in (state.get("measured_ids") or []))
         target = sorted(int(v) for v in _plr.point_list_cell_ids(plist_path))

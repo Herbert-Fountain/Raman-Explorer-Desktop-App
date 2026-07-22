@@ -200,7 +200,7 @@ MAX_FN_LINES = 796         # 793→796 (2026-07-20, Phase-2 Experiment tab wirin
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 427       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+MAX_SUBSCRIPTS = 426       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
                            # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
                            # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure;
                            # 420→421 on 2026-07-11: the sticky-exclusion data-integrity FIX (task_68617e91) adds
@@ -239,7 +239,16 @@ MAX_SUBSCRIPTS = 427       # `_state[` / `art[` across src non-test modules (437
                            # breaks the greppability of — the six explicit invalidations this method already
                            # does (`measured_ids`, `scan_path`, `stitch`, `region_polys`, `include_polys`,
                            # `round_view`). Same class of deliberate data-integrity raise as the entries above
-                           # — NOT refactor bloat)
+                           # — NOT refactor bloat;
+                           # 427→426 on 2026-07-22: a RATCHET DOWN, from deleting the bulk WITec loader
+                           # `_load_band_results` along with its "Load Band Results" button (the UI is now
+                           # strictly one file per focal band, in both directions). Its
+                           # `self._state["band_results_npz"] = _npz_path` write went with it; the session
+                           # bundle carries the merged npz itself (`session_io` serialises `band_results`
+                           # directly), so that key was only the secondary fallback path for old sessions and
+                           # nothing rehydrates through it that did not before. MAX_FN_LINES is untouched —
+                           # the deleted methods were not the global longest, which is still
+                           # napari_explorer.main() at 796)
 
 
 def _src_modules():

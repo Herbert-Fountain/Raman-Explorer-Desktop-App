@@ -277,9 +277,15 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         viewer_widget = plot
 
         # ---- RIGHT PANEL: collection coverage ------------------------------
-        # After cells are targeted and (partially) measured on the instrument,
-        # load the WITec scan file here to see which targeted cells have a
-        # spectrum vs which remain.
+        # Shows which targeted cells already have a spectrum vs which remain. It is
+        # filled by the ONE import entry point — "Load Band Result", one file per
+        # focal band, down in "4. Focal Z-banding" — and, on session reopen, by the
+        # stored scan path. There is deliberately NO general "load a scan" button
+        # here: acquisition is sequential, one band out and one band back, and a
+        # second, more general-sounding import is how a whole run's background
+        # points get silently dropped — which is exactly what happened to the June
+        # 2026 acquisition (see `_apply_scan_from_path`, which survives as the
+        # session-REOPEN path for those archives and carries the full account).
         cov_scroll = QScrollArea()
         cov_scroll.setWidgetResizable(True)
         cov_scroll.setMinimumWidth(_SIDE_PANEL_W)   # equal to left_scroll
@@ -293,14 +299,6 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         grp_cov = QGroupBox("Collection Coverage")
         grp_cov_layout = QVBoxLayout(grp_cov)
-
-        btn_load_scan = QPushButton("Load Raman Scan File")
-        btn_load_scan.setToolTip(
-            "Load the WITec scan export (the spectra CSV) collected from this "
-            "point list. Cells with a spectrum are shown green; targeted cells "
-            "still missing a spectrum are red; other segmented cells are gray."
-        )
-        grp_cov_layout.addWidget(btn_load_scan)
 
         lbl_cov_legend = QLabel(
             "<span style='color:#00b400'>■</span> measured&nbsp;&nbsp;"
@@ -867,7 +865,6 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             left_layout.addWidget(grp_ld)
         self._apply_layer_display()
 
-        btn_load_scan.clicked.connect(self._load_scan_file)
         btn_export_remaining.clicked.connect(self._export_remaining)
 
         # Built as a standalone panel (config + image). It is NOT docked —
@@ -1119,14 +1116,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
 
-        btn_load_bands = QPushButton("Load Band Results")
-        btn_load_bands.setToolTip(
-            "Pick the per-band WITec result files; merge them into one per-cell "
-            "dataset saved as merged_per_cell_spectra.npz next to the files.")
-
-        btn_load_bands.clicked.connect(self._on_load_bands)
-        grp4_layout.addRow("", btn_load_bands)
-
+        # NO bulk "Load Band Results" here. Results come back the way they go out:
+        # ONE file per focal band, through "Load Band Result" in "4. Focal Z-banding".
         left_layout.addWidget(grp4)
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
 

@@ -1211,8 +1211,10 @@ class SessionMixin(_Base):
     def _restore_scan(self, bundle, manifest, names, path):
         # 7. Raman scan (re-applies the coverage overlay).
         #
-        # COVERAGE ONLY on reopen. The live "Load Raman Scan File" button also merges the scan's
-        # spectra (cells + blanks) into band_results, but that must not happen here: this step
+        # COVERAGE ONLY on reopen — and reopen is now the ONLY caller: the "Load Raman Scan File"
+        # button was deleted on 2026-07-22 (import is strictly one file per focal band). The
+        # function's feed_analysis=True half also merges the scan's spectra (cells + blanks) into
+        # band_results, but that must not happen here: this step
         # runs BEFORE _restore_display, which is where band_results is cleared of the
         # previously-open session's data and rehydrated from THIS session's bundled npz. Merging
         # at this point would seed off another well's spectra, and would then be overwritten
