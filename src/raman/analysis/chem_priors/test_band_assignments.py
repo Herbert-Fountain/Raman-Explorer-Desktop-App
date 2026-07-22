@@ -158,7 +158,7 @@ def test_membership_kernel_peaks_at_the_curated_center_not_the_midpoint():
     g = ba.membership_kernel(wn, core)
     assert wn[int(np.argmax(g))] == pytest.approx(1655.0, abs=0.2)     # curated centre
     assert wn[int(np.argmax(g))] != pytest.approx(1665.0, abs=0.2)     # NOT the midpoint
-    assert g.max() == pytest.approx(1.0, abs=1e-6)                     # kappa=1 for core at its centre
+    assert g.sum() == pytest.approx(1.0, rel=1e-9)                     # kappa=1 for a core row
     # width still comes from the range: ~95% of the mass within +-2 sigma of the centre
     sigma = (1680.0 - 1650.0) / 4.0
     within = g[(wn >= 1655.0 - 2 * sigma) & (wn <= 1655.0 + 2 * sigma)].sum()
@@ -174,6 +174,37 @@ def test_membership_kernel_degenerate_range_is_a_delta():
     g = ba.membership_kernel(wn, pt)
     assert g[np.argmax(g)] == pytest.approx(1.0)
     assert (g > 0).sum() == 1                                   # exactly one non-zero sample
+
+
+def test_degenerate_range_outside_the_window_contributes_nothing():
+    """A lo==hi row (every source reports the same single wavenumber) is schema-legal, and the
+    delta branch used to place its full kappa on the NEAREST sample however far away the centre
+    was — so an unmeasured band voted at full strength from the window edge. That is the same
+    smuggling the finite outer bin edges rule out for sigma>0; the two branches must agree."""
+    wn = np.linspace(370.0, 3100.0, 668)
+    inside = ba.BandAssignment(1004.0, 1004.0, 1004.0, "protein", "m", "Movasaghi 2007", "core", 1)
+    outside = ba.BandAssignment(3400.0, 3400.0, 3400.0, "protein", "m", "Movasaghi 2007", "core", 1)
+    assert float(ba.membership_kernel(wn, inside).sum()) == pytest.approx(1.0)
+    assert float(ba.membership_kernel(wn, outside).sum()) == 0.0
+    # ... and the boundary is the outer bin EDGE, not the outermost sample
+    edge = float(ba.grid_bin_edges(wn)[-1])
+    just_in = ba.BandAssignment(edge - 0.01, edge - 0.01, edge - 0.01, "protein", "m",
+                                "Movasaghi 2007", "core", 1)
+    just_out = ba.BandAssignment(edge + 0.01, edge + 0.01, edge + 0.01, "protein", "m",
+                                 "Movasaghi 2007", "core", 1)
+    assert float(ba.membership_kernel(wn, just_in).sum()) == pytest.approx(1.0)
+    assert float(ba.membership_kernel(wn, just_out).sum()) == 0.0
+
+
+def test_kernel_needs_two_samples_to_have_any_bin_geometry():
+    """A single-sample axis has no spacing, so no bin width, so no defensible mass — return zeros
+    and let ``band_scores`` report NaN rather than invent a width."""
+    one = np.array([1004.0])
+    row = ba.BandAssignment(1004.0, 1000.0, 1008.0, "protein", "m", "Movasaghi 2007", "core", 1)
+    pt = ba.BandAssignment(1004.0, 1004.0, 1004.0, "protein", "m", "Movasaghi 2007", "core", 1)
+    assert float(ba.membership_kernel(one, row).sum()) == 0.0
+    assert float(ba.membership_kernel(one, pt).sum()) == 0.0
+    assert ba.membership_kernel(np.array([]), row).shape == (0,)
 
 
 # ---- biomolecule classes + colour --------------------------------------------------------------
@@ -279,37 +310,171 @@ def test_rna_backbone_row_sits_in_the_previously_uncovered_785_to_830_gap():
         f"811 should be covered by exactly the new row, got {[r.center_cm1 for r in covering]}"
 
 
-def test_narrow_range_rows_are_undersampled_by_the_point_sampled_kernel():
-    """CHARACTERIZATION of a known, PRE-EXISTING limitation, pinned so it cannot drift silently.
+def _witec_like_grid(n=668, lo=374.0, hi=3096.8, end_ratio=0.7224):
+    """A NON-uniform axis with the character of the real WITec detector grid this app runs on:
+    668 channels over 374..3097 cm-1 whose spacing shrinks monotonically from ~4.80 to ~3.47 cm-1
+    (grating dispersion). ``np.linspace`` is NOT a stand-in for it -- a uniform grid cannot expose a
+    kernel that is right only for constant bin widths."""
+    a = 2.0 / (1.0 + float(end_ratio))
+    t = np.linspace(0.0, 1.0, n)
+    return lo + (hi - lo) * (a * t + (1.0 - a) * t * t)
 
-    ``membership_kernel`` samples the Gaussian pointwise on the measurement grid. The app's cropped
-    grid is ~4.09 cm-1 per bin, so a row whose sigma is comparable to (or below) the bin width has
-    its peak under-sampled -- the row then contributes less to ``band_scores`` than its kappa
-    suggests, and HOW much less depends on where the grid phase happens to fall relative to the
-    centre. That phase dependence is the defect; the shipped grid is merely one draw from it.
 
-    This is NOT introduced by the 811 row. The shipped 1004 phenylalanine row (sigma 1.5) currently
-    samples at 0.96 of nominal only because a grid point lands near 1004 by luck: shift the grid by
-    half a bin and the same row drops to 0.39. The 811 row (sigma 0.5 -- the honest min..max spread
-    of six independently reported centres) is the extreme case, sampling at 0.12 here and 0.0002 at
-    the worst phase. The fix belongs in how the kernel is sampled/normalised (integrate over the
-    bin, or normalise each row's mass), NOT in inflating a literature range to suit the grid.
-    """
-    wn = np.linspace(370.0, 3100.0, 668)                 # the app's cropped analysis grid
-    dw = float(wn[1] - wn[0])
+def test_witec_like_grid_fixture_really_is_non_uniform():
+    """The non-uniform fixture must actually be non-uniform, or every test built on it is vacuous."""
+    d = np.diff(_witec_like_grid())
+    assert (d > 0).all()
+    assert d[-1] / d[0] == pytest.approx(0.7224, rel=0.01)      # ~38% denser at the CH-stretch end
+    # a linear-dispersion model of the measured 4.80 -> 3.47 cm-1 profile; it reproduces the RATIO
+    # (which is what the density tests probe) to within 1%, the endpoints to within ~1.3%
+    assert d[0] == pytest.approx(4.74, abs=0.02)
+    assert d[-1] == pytest.approx(3.43, abs=0.02)
+
+
+def test_grid_bin_edges_are_the_sample_midpoints_on_a_non_uniform_axis():
+    """Bin edges are derived from the MIDPOINTS between samples, so each sample owns its Voronoi
+    cell and the bins tile the axis with no gap and no overlap. The outer bins are closed by half
+    of the nearest interior spacing -- deliberately FINITE, so a band centred outside the measured
+    window cannot dump its whole mass into an edge bin and masquerade as measured.
+
+    Probed on an axis whose four spacings are all DISTINCT, so a formula that assumes a constant
+    step (or that reuses one spacing for both ends) cannot pass by coincidence."""
+    wn = np.array([100.0, 104.0, 110.0, 112.0, 122.0])          # steps 4, 6, 2, 10 -- all distinct
+    e = ba.grid_bin_edges(wn)
+    assert e.size == wn.size + 1
+    assert list(e) == [98.0, 102.0, 107.0, 111.0, 117.0, 127.0]
+    assert (np.diff(e) > 0).all()                               # no zero/negative-width bins
+    # the outer half-bins use their OWN end spacing (2.0 low, 5.0 high), not a shared one
+    assert wn[0] - e[0] == pytest.approx(2.0)
+    assert e[-1] - wn[-1] == pytest.approx(5.0)
+
+
+def test_grid_bin_edges_refuse_an_unordered_axis():
+    """Midpoint edges are only meaningful on a non-decreasing axis. Both scrambles below were
+    MEASURED against the unguarded code and both fail silently rather than loudly: [100,120,105,110]
+    yields a bin of NEGATIVE width and hence a membership mass of -0.68, and [100,110,105,120]
+    yields all-positive masses attached to the WRONG channels. Refuse and say so rather than compute
+    a quietly wrong prior (the same contract ``RamanPreprocessor.fit`` enforces upstream).
+
+    Equal neighbours are legal — a duplicated channel is a zero-width bin, which is harmless."""
+    for scrambled in ([100.0, 120.0, 105.0, 110.0], [100.0, 110.0, 105.0, 120.0]):
+        with pytest.raises(ValueError, match="non-decreasing"):
+            ba.grid_bin_edges(np.array(scrambled))
+    e = ba.grid_bin_edges(np.array([100.0, 104.0, 104.0, 110.0]))
+    assert list(e) == [98.0, 102.0, 104.0, 107.0, 113.0]
+    assert (np.diff(e) >= 0).all()
+
+
+def test_membership_kernel_mass_is_invariant_to_grid_phase_and_density():
+    """THE property the bin-integrated kernel exists to guarantee, and the regression guard against
+    reverting to point sampling.
+
+    A row's total contribution to a class column must be a property of the ROW, not of where the
+    detector's channels happen to fall. Point sampling failed that badly: on the app's own cropped
+    grid the shipped 1004 phenylalanine row (sigma 1.5) sampled at 0.96 of nominal only because a
+    channel landed near 1004 by luck -- half a bin over it fell to 0.39, a 2.4x swing on a
+    textbook-solid CORE band -- and the 811 RNA row (sigma 0.5) swung by a factor of 2153.
+    Integrating the Gaussian over each bin makes the total an erf difference between the OUTER
+    window edges only, so the interior partition drops out identically.
+
+    Scanned across 41 grid phases AND across three sampling densities AND onto the non-uniform
+    WITec-like axis. Tolerance 1e-9 (relative) is not slack: the only residual dependence is the
+    Gaussian tail beyond the window edge, which is < 1e-300 for these interior rows."""
     rows = {int(r.center_cm1): r for r in ba.load_band_assignments()}
+    lin = np.linspace(370.0, 3100.0, 668)
+    dw = float(lin[1] - lin[0])
+    probes = (811, 830, 853, 1004, 1655)       # sigma 0.5, 1.75, 2.0, 1.5, 7.5 -- distinct widths
+    for c in probes:
+        r = rows[c]
+        masses = [float(ba.membership_kernel(lin + s, r).sum())
+                  for s in np.linspace(0.0, dw, 41)]
+        assert min(masses) > 0.0, f"row {c} lost all its mass at some grid phase"
+        assert max(masses) / min(masses) - 1.0 < 1e-9, \
+            f"row {c} mass swings {max(masses) / min(masses):.4g}x with grid phase"
+        # ... and the same total on coarser/finer/non-uniform samplings of the same window
+        for other in (np.linspace(370.0, 3100.0, 334), np.linspace(370.0, 3100.0, 2003),
+                      _witec_like_grid()):
+            assert float(ba.membership_kernel(other, r).sum()) == \
+                pytest.approx(masses[0], rel=1e-9), f"row {c} mass depends on grid density"
 
-    def _frac(c, shift=0.0):
-        return float(ba.membership_kernel(wn + shift, rows[c]).max() / rows[c].kappa)
 
-    # as shipped: 1004 is luckily phased, 811 is not
-    assert _frac(1004) == pytest.approx(0.964, abs=0.02)
-    assert _frac(811) == pytest.approx(0.115, abs=0.02)
-    # worst grid phase (centre falls exactly between two samples) -- the honest worst case
-    worst = {c: min(_frac(c, s) for s in np.linspace(0.0, dw, 41)) for c in (1004, 811)}
-    assert worst[1004] == pytest.approx(0.394, abs=0.02)   # pre-existing 2.4x phase swing
-    assert worst[811] < 1e-3                               # sigma below the bin width collapses
-    assert worst[811] < worst[1004]
+def test_membership_kernel_does_not_reweight_bands_by_local_grid_density():
+    """A point-sampled kernel counts SAMPLES, so a spectral region the detector happens to sample
+    densely is silently up-weighted. The real WITec axis is ~38% denser at 3097 than at 374 cm-1,
+    which inflated the CH-stretch bands relative to the fingerprint ones for no physical reason.
+
+    Probed with two rows of IDENTICAL width (sigma 5.0) placed in the sparse and dense halves of
+    the non-uniform axis: their masses must match. The point-sampled kernel gives 1.29x here, and
+    on the real axis it moved the lipid class's above-2700 mass fraction from 42.0% to 46.4%."""
+    wn = _witec_like_grid()
+    sparse = ba.BandAssignment(800.0, 790.0, 810.0, "protein", "m", "Movasaghi 2007", "core", 1)
+    dense = ba.BandAssignment(2900.0, 2890.0, 2910.0, "lipid", "m", "Movasaghi 2007", "core", 1)
+    assert sparse.sigma == dense.sigma                          # only the position differs
+    m_sparse = float(ba.membership_kernel(wn, sparse).sum())
+    m_dense = float(ba.membership_kernel(wn, dense).sum())
+    assert m_dense / m_sparse == pytest.approx(1.0, rel=1e-9)
+
+
+def test_row_total_mass_is_the_confidence_weight_not_the_range_width():
+    """DESIGN decision (2026-07-21): each row is normalised to UNIT mass before ``kappa``, so
+    ``lo..hi`` controls the SPREAD of a row's influence and never its TOTAL.
+
+    ``lo_cm1..hi_cm1`` is the cross-study spread of the reported CENTRE -- how much the literature
+    DISAGREES about where the band sits. Letting it set the total mass turned epistemic uncertainty
+    into a weighting: the least-constrained assignments got the loudest vote. That is the same error
+    ``band_interpretation._rank`` was corrected for, one module over.
+
+    It also inverted ``confidence_kappa``: the extended 1265 cm-1 row (sigma 10.5, kappa 0.5) used
+    to carry ~3x the mass of the CORE 1004 phenylalanine row (sigma 1.5, kappa 1.0) -- 3.1x on the
+    uniform grid probed below, 3.0x on the real WITec axis -- the row we trust less outvoting the
+    one we trust more, 3 to 1. After normalisation kappa is the only per-row weight, which is
+    exactly what its docstring claims it is."""
+    wn = np.linspace(370.0, 3100.0, 668)
+    narrow = ba.BandAssignment(1004.0, 1003.0, 1005.0, "protein", "m", "Movasaghi 2007", "core", 1)
+    wide = ba.BandAssignment(1004.0, 984.0, 1024.0, "protein", "m", "Movasaghi 2007", "core", 1)
+    assert wide.sigma == pytest.approx(20.0 * narrow.sigma)     # a 20x width probe, not 1.1x
+    assert float(ba.membership_kernel(wn, narrow).sum()) == pytest.approx(1.0, rel=1e-9)
+    assert float(ba.membership_kernel(wn, wide).sum()) == pytest.approx(1.0, rel=1e-9)
+    # kappa survives as the ONE per-row weight: same geometry, half the trust, half the mass
+    ext = ba.BandAssignment(1004.0, 984.0, 1024.0, "protein", "m", "Movasaghi 2007", "extended", 1)
+    assert float(ba.membership_kernel(wn, ext).sum()) == pytest.approx(0.5, rel=1e-9)
+    # on the SHIPPED table: trust, not literature disagreement, now orders the two rows
+    rows = {int(r.center_cm1): r for r in ba.load_band_assignments()}
+    m1265 = float(ba.membership_kernel(wn, rows[1265]).sum())   # extended, sigma 10.5
+    m1004 = float(ba.membership_kernel(wn, rows[1004]).sum())   # core,     sigma 1.5
+    assert m1265 == pytest.approx(0.5 * m1004, rel=1e-6)
+
+
+def test_kernel_mass_outside_the_measured_window_is_not_smuggled_back_in():
+    """The outer bins are finite, so a row's mass is kappa times the fraction of its Gaussian the
+    window actually MEASURES. A band centred outside the window keeps ~nothing (``band_scores``
+    then reports NaN rather than a fabricated number), and a band sitting exactly on the window's
+    outermost EDGE keeps exactly half. Re-normalising each row back to kappa would break both, and
+    would let an unmeasured band vote at full strength."""
+    wn = np.linspace(370.0, 3100.0, 668)
+    outside = ba.BandAssignment(2850.0, 2840.0, 2860.0, "lipid", "m", "Movasaghi 2007", "core", 1)
+    assert float(ba.membership_kernel(np.linspace(370.0, 500.0, 200), outside).sum()) < 1e-12
+    # centred on the outer bin EDGE (half a channel past the last sample) -> exactly half retained
+    edge = float(ba.grid_bin_edges(wn)[-1])
+    assert edge == pytest.approx(3102.05, abs=0.01)
+    on_edge = ba.BandAssignment(edge, edge - 10.0, edge + 10.0, "lipid", "m", "Movasaghi 2007",
+                                "core", 1)
+    assert float(ba.membership_kernel(wn, on_edge).sum()) == pytest.approx(0.5, rel=1e-9)
+    # centred on the last SAMPLE, the outer half-bin is still measured -> a bit more than half
+    on_last = ba.BandAssignment(3100.0, 3090.0, 3110.0, "lipid", "m", "Movasaghi 2007", "core", 1)
+    assert float(ba.membership_kernel(wn, on_last).sum()) == pytest.approx(0.659, abs=0.002)
+
+
+def test_membership_kernel_converges_to_the_delta_branch_as_the_range_narrows():
+    """The sigma<=0 delta is not a special case bolted on the side: it is the limit of the
+    bin-integrated kernel as the reported spread shrinks, so nothing jumps at the boundary."""
+    wn = np.linspace(990.0, 1020.0, 8)                          # coarse: ~4.3 cm-1 bins
+    delta = ba.membership_kernel(wn, ba.BandAssignment(1004.0, 1004.0, 1004.0, "protein", "m",
+                                                       "Movasaghi 2007", "core", 1))
+    tiny = ba.membership_kernel(wn, ba.BandAssignment(1004.0, 1003.999, 1004.001, "protein", "m",
+                                                      "Movasaghi 2007", "core", 1))
+    assert tiny == pytest.approx(delta, abs=1e-9)
+    assert float(delta.sum()) == pytest.approx(1.0)
 
 
 # ---- source registry: modality is recorded so criterion A can be re-applied ---------------------

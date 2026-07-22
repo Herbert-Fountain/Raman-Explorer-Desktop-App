@@ -6,6 +6,11 @@ class, a confidence-weighted MEAN intensity over that class's CLASS-SPECIFIC cit
 These are RELATIVE comparisons between cells on protein-/lipid-/nucleic-acid-ASSOCIATED bands. They
 are not concentrations and not quantities of the biomolecule. See
 docs/superpowers/specs/2026-07-19-band-score-axes-design.md §1.
+
+REPRESENTATION CHANGE (2026-07-21): ``membership_kernel`` became bin-integrated and unit-mass, so a
+class column's mass is now ``sum(kappa)`` over its class-specific rows and no longer depends on the
+detector grid or on how wide each row's literature range is. Scores computed under the two
+representations are NOT comparable — saved score artifacts must be regenerated, never mixed.
 """
 from __future__ import annotations
 

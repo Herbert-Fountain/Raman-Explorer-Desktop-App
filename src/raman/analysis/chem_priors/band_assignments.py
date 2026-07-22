@@ -11,6 +11,11 @@ reporting spread of the band CENTER (epistemic) — and is what the kernel width
 encodes. It is **not** the intrinsic peak lineshape (a narrower Voigt). Overlap is preserved: a row's
 ``biomolecule`` may name several contributors, and several rows may cover one region — nothing is
 collapsed to a single label.
+
+Because that range is epistemic, it sets only the SPREAD of a row's influence: ``membership_kernel``
+integrates the Gaussian over each measurement bin and normalises each row to unit mass before its
+confidence weight ``kappa``, so neither the detector grid nor the literature's degree of
+disagreement changes how loudly a row votes (2026-07-21 — see that function).
 """
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy.special import ndtr as _ndtr
 
 SCHEMA_VERSION = 1
 _ASSET_PATH = Path(__file__).with_name("band_assignments.json")
@@ -165,9 +171,52 @@ def confidence_kappa(tier, *, default=0.25) -> float:
     return float(_KAPPA.get(tier, default))
 
 
+def grid_bin_edges(wn) -> np.ndarray:
+    """Bin edges of a measurement axis: the midpoints between neighbouring samples, with the two
+    outer bins closed by half of their own end spacing. Returns ``n+1`` edges for ``n`` samples.
+
+    Each sample therefore owns its Voronoi cell, and the cells tile the axis with no gap and no
+    overlap **on a non-uniform grid too** — the app's real WITec axis is ~4.80 cm-1 per channel at
+    370 and ~3.47 at 3100, so a constant-step assumption would be wrong by ~38% across the window.
+
+    The outer edges are deliberately FINITE rather than +-inf: an infinite end bin would collect the
+    whole tail of a band centred OUTSIDE the measured window and present it as measured signal.
+
+    Raises ``ValueError`` on a non-monotonic axis — midpoint edges are only meaningful when the
+    samples are ordered, and on a scrambled axis they silently produce negative bin widths (hence
+    negative membership mass). Same contract ``RamanPreprocessor.fit`` already enforces upstream.
+    Equal neighbours are allowed: they give a zero-width bin, which is harmless."""
+    w = np.asarray(wn, dtype=float)
+    if w.size < 2:
+        raise ValueError(f"grid_bin_edges needs at least 2 samples to define a bin width, got {w.size}")
+    bad = np.flatnonzero(~(np.diff(w) >= 0.0))
+    if bad.size:
+        i = int(bad[0]) + 1
+        raise ValueError(f"wavenumber axis must be non-decreasing to derive bin edges: index {i} "
+                         f"({w[i]:g}) is not >= index {i - 1} ({w[i - 1]:g})")
+    mid = 0.5 * (w[:-1] + w[1:])
+    e = np.empty(w.size + 1, dtype=float)
+    e[1:-1] = mid
+    e[0] = w[0] - (mid[0] - w[0])            # = w[0] - (w[1] - w[0])/2
+    e[-1] = w[-1] + (w[-1] - mid[-1])        # = w[-1] + (w[-1] - w[-2])/2
+    return e
+
+
+def _gaussian_bin_mass(edges, c, sigma) -> np.ndarray:
+    """Fraction of a unit-mass Gaussian N(c, sigma^2) falling in each bin — the erf/Phi difference
+    between consecutive edges. Bins lying entirely above the centre are MIRRORED below it before the
+    subtraction so both terms are evaluated in the lower tail, where ``ndtr`` neither cancels
+    catastrophically nor saturates at 1.0."""
+    a = (np.asarray(edges, dtype=float) - float(c)) / float(sigma)
+    lo, hi = a[:-1], a[1:]
+    flip = lo >= 0.0
+    return _ndtr(np.where(flip, -lo, hi)) - _ndtr(np.where(flip, -hi, lo))
+
+
 def membership_kernel(wn, row) -> np.ndarray:
-    """Gaussian soft-membership g(w) = kappa * exp(-(w - c)^2 / 2 sigma^2) with sigma = (hi-lo)/4
-    (§6.5.4) and centre c = the row's curated ``center_cm1``.
+    """Soft-membership mass per measurement bin for one assignment row: the Gaussian
+    N(c, sigma^2) with sigma = (hi-lo)/4 (§6.5.4) and centre c = the row's curated ``center_cm1``,
+    INTEGRATED over each bin of ``wn`` and scaled by the row's confidence weight ``kappa``.
 
     Deliberate refinement of §6.5.4's literal ``c=(lo+hi)/2``: that formula assumes the reported centre
     IS the midpoint, which holds only for symmetric ranges. This schema carries an explicit, cited
@@ -175,18 +224,56 @@ def membership_kernel(wn, row) -> np.ndarray:
     is the literature position, and it keeps the kernel consistent with the centre line the viewer
     draws and the Center the table lists. The width still comes from the range, per §6.5.4.
 
-    A degenerate range (sigma<=0) gives a delta at the nearest sample. Pure, differentiable,
-    centre-peaked — the Route-A feature the ML plan reuses."""
+    **Integrated, not point-sampled (2026-07-21).** Evaluating a continuous density at the grid
+    points is the wrong operation once sigma approaches the bin width: the answer then depends on
+    where the detector's channels happen to fall relative to c. On the app's own cropped grid
+    (~4.09 cm-1) the shipped 1004 phenylalanine row (sigma 1.5, a textbook-solid CORE band) sampled
+    anywhere between 0.39 and 0.96 of nominal depending on that phase, and the 811 RNA row
+    (sigma 0.5) varied by a factor of 2153 — so the same curated table produced different band
+    scores on two instruments whose grids differed only in phase. Integrating over the bin makes the
+    total an erf difference between the OUTER window edges alone, so the interior partition — phase,
+    density, uniformity — cancels identically. See :func:`grid_bin_edges`.
+
+    **Unit mass per row, then kappa (2026-07-21).** The row is normalised so its TOTAL contribution
+    is ``kappa`` — the range controls the SPREAD of a row's influence, never its total. ``lo..hi`` is
+    the cross-study spread of the reported CENTRE, i.e. how much the literature DISAGREES about where
+    the band sits; letting it set the total mass turned epistemic uncertainty into a weighting, so
+    the least-constrained assignments voted loudest. (Same error ``band_interpretation._rank`` was
+    corrected for one module over.) It also inverted this module's own ``confidence_kappa``: the
+    extended 1265 row carried ~3x the mass of the CORE 1004 phenylalanine row (3.1x on a uniform
+    4.09 cm-1 grid, 3.0x on the real WITec axis). Normalising does not
+    double-count with kappa — it de-conflates, leaving kappa as the single per-row weight it claims
+    to be. Cost: a row whose literature consensus is tight spans only ~1-2 measurement channels and
+    now carries its FULL tier weight there — row 811 has an effective width of 1.2 bins at kappa
+    0.5, where point sampling gave it 1.0 bins at an effective weight of 0.002. The narrowness is
+    not new (integrating slightly widens it); what is new is that such a row now votes at all, so
+    the prior is more exposed to single-channel noise than the accidentally width-suppressed version
+    was. The app's Savitzky-Golay stage (9 channels, ~36 cm-1) already smooths across that scale; a
+    lineshape floor would be a CURATION decision (the table carries no physical band width) and is
+    deliberately not invented here.
+
+    Mass is kappa times the fraction of the row's Gaussian the window actually MEASURES — a band
+    centred outside the window keeps ~nothing, so ``band_scores`` can report NaN instead of a
+    fabricated number. It is deliberately NOT re-normalised back to kappa after truncation.
+
+    A degenerate range (sigma<=0) gives a delta of mass kappa in the bin holding c; that is exactly
+    the sigma->0 limit of the integral, not a special case bolted on the side — including the
+    window rule, so a lo==hi row centred outside the measured span contributes nothing rather than
+    dropping its whole weight on the nearest edge sample. Fewer than two samples has no spacing,
+    hence no bin width and no defensible mass: zeros, and ``band_scores`` reports NaN."""
     w = np.asarray(wn, dtype=float)
     c = float(row.center_cm1)
     sigma = range_sigma(row.lo_cm1, row.hi_cm1)
     kappa = confidence_kappa(row.source_confidence)
+    if w.size < 2:
+        return np.zeros_like(w)          # no spacing -> no bin width -> no defensible mass
+    edges = grid_bin_edges(w)
     if sigma <= 0:
         g = np.zeros_like(w)
-        if w.size:
+        if edges[0] <= c <= edges[-1]:   # ... but only if the window actually measures c
             g[int(np.argmin(np.abs(w - c)))] = 1.0
         return kappa * g
-    return kappa * np.exp(-((w - c) ** 2) / (2.0 * sigma * sigma))
+    return kappa * _gaussian_bin_mass(edges, c, sigma)
 
 
 def assignments_in_window(rows, wn):
