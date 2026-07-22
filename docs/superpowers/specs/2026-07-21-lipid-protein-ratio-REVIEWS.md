@@ -6,6 +6,13 @@ a **cellular Raman spectroscopist** and a **non-parametric statistician**.
 
 **Both approved the diagnosis and rejected the prescription.** Neither had seen the other's review.
 
+> **⚠ Kernel numbers here are pre-2026-07-21.** Both reviewers re-ran the spec's figures against the
+> then point-sampled, non-normalised `membership_kernel`. `membership_kernel` is now bin-integrated
+> and unit-mass per row, and `ScoreMatrix.overlap` is computed in closed form, so the `0.2511`
+> baseline (and the `0.3341` / `0.0000` variants) are superseded — current protein↔lipid overlap is
+> **0.1089**, exact and grid-independent. The reviewers' *reasoning and verdicts* stand; their
+> *numbers* need re-measuring before reuse.
+
 ---
 
 ## What both reviewers independently confirmed

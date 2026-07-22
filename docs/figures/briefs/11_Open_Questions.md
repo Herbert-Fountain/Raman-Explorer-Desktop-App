@@ -236,7 +236,7 @@ Maximum 6 primary objects in A, 8 in B.
 
 **Deliberately omitted**
 
-- The kernel-overlap / D1 correlation numbers (0.251, −0.2493, +0.9275) — a different finding, belongs to the band-assignment figure.
+- The kernel-overlap / D1 correlation numbers (0.1089, −0.2493, +0.9275) — a different finding, belongs to the band-assignment figure.
 - The nucleus-mask quality statistics (8366 components, 46.5 % outside cells) — audited and ruled out as the cause; carrying them invites a debugging tangent.
 - Median point scores and IQRs — the deltas and intervals already carry the claim.
 - Asterisk ladders and exact p-values — the deck's rule is the SIG/NS encoding plus the interval, and the p sits at a floor anyway.

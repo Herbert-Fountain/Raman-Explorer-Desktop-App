@@ -1,5 +1,19 @@
 # Design — the lipid/protein band ratio divides across incomparable spectral regions
 
+> ## ⚠ EVERY KERNEL NUMBER BELOW WAS MEASURED ON THE PRE-2026-07-21 KERNEL
+>
+> This spec was written against the point-sampled, non-normalised `membership_kernel`. Since then
+> `membership_kernel` became **bin-integrated and unit-mass per row** (2026-07-21) and
+> `ScoreMatrix.overlap` moved to the **closed-form Gaussian overlap integral** (2026-07-22). So the
+> `0.2511` baseline this document compares everything against **no longer exists** — the current
+> protein↔lipid overlap is **0.1089** (protein↔nucleic `0.000017`, lipid↔nucleic `0.006584`), exact
+> and identical on every measurement axis. Every kernel mass, mass-share percentage and overlap
+> figure here — including the `0.3341` and `0.0000` projected for the proposed variants — must be
+> **re-measured before any of it is acted on**; do not carry these numbers forward as baselines.
+>
+> The **region-asymmetry defect this spec identifies is unaffected** and still real: it is an
+> argument about *which bands sit in which spectral region*, which no kernel change touches.
+
 > ## 🔴 DO NOT IMPLEMENT §3(a)+(b) AS WRITTEN — superseded 2026-07-21 by two expert reviews
 >
 > The **defect this spec identifies is real** and both reviewers reproduced it exactly. The **algebra in
@@ -784,11 +798,12 @@ re-stamp is needed — this change touches no row).
 3. **The lipid AXIS is still 42 % CH mass.** Unchanged by design (§5.3). It is not scale-invariant the
    way the ratio is, so it is arguably more exposed — but it is also already labelled as relative and
    within-session-only, and changing it is a larger question about what the axes are for.
-4. **The pre-existing kernel point-sampling defect** (a row whose σ approaches the ~4.09 cm⁻¹ bin width
-   is under-sampled by a grid-phase-dependent amount; 1004 cm⁻¹ loses up to 61 %). Documented in
-   `docs/planning/band-assignment-curation-requests.md` and pinned by
-   `test_narrow_range_rows_are_undersampled_by_the_point_sampled_kernel`. It affects both axes and is
-   orthogonal to this change.
+4. ~~**The pre-existing kernel point-sampling defect**~~ (a row whose σ approaches the ~4.09 cm⁻¹ bin
+   width is under-sampled by a grid-phase-dependent amount; 1004 cm⁻¹ loses up to 61 %). **FIXED
+   2026-07-21** — the kernel is now bin-integrated and unit-mass per row, so this is no longer an
+   open item, and the test that pinned it
+   (`test_narrow_range_rows_are_undersampled_by_the_point_sampled_kernel`) was deleted with its
+   premise. It was orthogonal to this change and remains so.
 5. **Whether the 258 paired cells are enough** to trust a sign flip in the nuclear-vs-cytoplasm delta,
    given that the region labels are themselves suspect (§9). Deliberately not answered here.
 

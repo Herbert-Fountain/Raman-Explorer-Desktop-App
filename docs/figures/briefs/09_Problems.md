@@ -1125,7 +1125,7 @@ All values below are verified against the repo unless flagged.
 - The partition of the curated band table into class-specific and shared rows. Verified by parsing `src/raman/analysis/chem_priors/band_assignments.json` (41 rows total, content fingerprint `7caa5063…`) through the shared-row rule at `band_scores.py:39-49`: **protein-specific 14 bands · lipid-specific 9 · nucleic-acid-specific 8 · carbohydrate-specific 1 · shared (multi-class) 9**.
 - The 9 shared rows, drawn as dropped: centres **850, 940, 1080, 1127, 1240, 1265, 1340, 1450, 2935 cm⁻¹**. The 1450 cm⁻¹ CH₂/CH₃ deformation row is literally labelled `"protein and lipid"` in the asset and is the canonical example in the docstring — "so a gate on one axis does not silently gate another" (`band_scores.py:39-49`).
 - The irreducible collision, on the wavenumber axis: protein amide I at **1655 cm⁻¹ (range 1650–1680)** and **1670 cm⁻¹ (1660–1690)** overlapping the lipid unsaturated **cis C=C stretch at 1660 cm⁻¹ (1650–1670)**. All three are *class-specific*, so the D1 shared-row drop cannot remove this. Verified row-by-row in `band_assignments.json`.
-- The structural, session-independent coupling: **kernel cosine overlap protein↔lipid = 0.251**, read off `ScoreMatrix.overlap` rather than asserted (`band_scores.py:29-37, 52-73`; `RESEARCH_NOTEBOOK.md:1255, 1191`).
+- The structural, session-independent coupling: **kernel cosine overlap protein↔lipid = 0.1089**, read off `ScoreMatrix.overlap` rather than asserted (`band_scores.py`, `ScoreMatrix` / `score_matrix`; notebook entry **2026-07-22 — the kernel overlap must not depend on the instrument either**). ⚠ Supersedes the 0.251 recorded in the earlier entries — since 2026-07-22 the cosine is computed in closed form and is exact and grid-independent.
 - The empirical per-cell correlations on real data, **n = 2044 cells**: all-bands control **r = +0.9275**; class-specific-only (shipped policy) **r = −0.2493** (`RESEARCH_NOTEBOOK.md:1255-1257`).
 - The closure ledger from the paired nuclear-vs-cytoplasm control, 259 paired cells, in L2-normalised units: **Δ protein +0.001449 · Δ lipid +0.009486 · Δ nucleic acid −0.005435 · Σ = +0.0055** (`RESEARCH_NOTEBOOK.md:1273-1275, 1301-1302`; sum re-checked arithmetically). Protein survives permutation-FDR only, **not** max-statistic FWER (`RESEARCH_NOTEBOOK.md:1281-1284`).
 - The withdrawn argument, kept visible: "the classes move in opposite directions, so it isn't closure" was struck on 2026-07-19 — L2 imposes a **sum constraint, not a common additive offset** (`RESEARCH_NOTEBOOK.md:1303-1305`).
@@ -1184,7 +1184,7 @@ A `PAUSED`-style status chip (`PANEL` fill, dotted `NEUTRAL-3` outline) sits at 
 - Sub-plot titles: `All bands (control)` · `Class-specific only (D1 — shipped)`
 - In-plot numbers: `r = +0.93` · `r = −0.25`
 - Axes: `Protein-associated bands (relative, L2-normalised units)` / `Lipid-associated bands (relative, L2-normalised units)`
-- Under each x-axis: `n = 2044 cells · kernel cosine overlap 0.251 (measured)`
+- Under each x-axis: `n = 2044 cells · kernel cosine overlap 0.1089 (exact, grid-independent)`
 - Panel C heading: `C  Closure, and the one immune quantity`
 - Ledger caption: `Nuclear − cytoplasm, 259 paired cells (L2-normalised units). Protein survives FDR only, not max-stat FWER.`
 - Fix chip: `✓ CLOSURE-IMMUNE`
@@ -1322,7 +1322,7 @@ Literal text, in reading order.
 **Deliberately omitted**
 
 - The compositional-closure explanation and the closure-immune lipid/protein ratio result (Δ +0.504, rb +0.606, FWER yes) — a genuine second takeaway; it gets its own figure or the speaker notes.
-- The D1 diagnostic numbers (kernel overlap 0.251; per-cell r −0.2493 specific-only vs +0.9275 all-bands) — a different claim about the assignment table, not about this gate.
+- The D1 diagnostic numbers (kernel overlap 0.1089; per-cell r −0.2493 specific-only vs +0.9275 all-bands) — a different claim about the assignment table, not about this gate.
 - The nucleus-mask quality findings (8,366 components for ~6,400 cells; 46.5 % of nuclear pixels outside any cell) and `docs/audit/2026-07-19-nucleus-mask-audit.png` — the audit's *conclusion* is what this figure needs, not its evidence.
 - Dates on each stop — §7 bans dates inside the graphic; the ordering chips `WRITTEN BEFORE THE DATA` / `AFTER THE AUDIT` carry the temporal claim instead.
 - A legend — three bars with in-place labels and two fill states do not need one.
