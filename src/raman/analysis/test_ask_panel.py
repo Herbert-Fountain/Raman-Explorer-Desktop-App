@@ -7,6 +7,7 @@ group_stats call. Runs headless + synchronous (conftest RAMAN_SYNC_COMPUTE=1), p
 real daemon thread to prove no off-thread Qt access wedges the handler.
 """
 import os
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,8 +17,8 @@ import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QApplication, QPushButton, QScrollArea, QSpinBox,
                             QDoubleSpinBox, QComboBox)
-from qtpy.QtTest import QTest
 
+from raman.core import qt_wait as _qt_wait
 from raman.core import qt_worker
 from raman.analysis import group_stats as _gs
 from raman.analysis.ask_panel import build_ask_widget
@@ -34,12 +35,7 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def _wait_for(pred, timeout_ms=8000):
-    waited = 0
-    while not pred() and waited < timeout_ms:
-        QTest.qWait(25)
-        waited += 25
-    return pred()
+_wait_for = _qt_wait.wait_for            # real wall-clock deadline + a GIL-releasing pump; see qt_wait
 
 
 def _toy():
@@ -280,9 +276,16 @@ def test_ask_compare_off_thread_completes_and_matches(_app):
     try:
         w, bridge, spec, ids = _make_ask()
         run_btn, save_btn, alpha = _drive(w)
+        _t0 = time.perf_counter()
         run_btn.click()
-        assert _wait_for(lambda: save_btn.isEnabled()), \
-            "off-thread Compare completes and enables Save (no deadlock / off-thread Qt crash)"
+        # Wait for the CONDITION on a wall-clock ceiling, and if it is not met say WHICH stall it
+        # was: "the compute is still running" and "the callback ran and left the panel wrong" need
+        # opposite fixes, and one shared message hides that. (Before 2026-07-22 this polled a fixed
+        # 320 QTest.qWait(25) iterations, which both under-counted its own ceiling and — because
+        # pumping holds the GIL — starved the worker thread it was waiting for. See qt_wait.)
+        assert _wait_for(lambda: save_btn.isEnabled()), (
+            "off-thread Compare must complete and enable Save (no deadlock / off-thread Qt "
+            "crash): " + _qt_wait.stall_diagnosis(time.perf_counter() - _t0))
         assert run_btn.isEnabled() and run_btn.text() == "Run", \
             "busy re-enables Run and its label is restored"
         save_btn.click()

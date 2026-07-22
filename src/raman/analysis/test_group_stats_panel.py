@@ -9,6 +9,7 @@ true characterization baseline. Runs headless + synchronous (conftest sets RAMAN
 Run callback has completed by the time `.click()` returns.
 """
 import os
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,8 +19,8 @@ import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QApplication, QPushButton, QScrollArea, QSpinBox,
                             QDoubleSpinBox)
-from qtpy.QtTest import QTest
 
+from raman.core import qt_wait as _qt_wait
 from raman.core import qt_worker
 from raman.analysis import group_stats as _gs
 from raman.analysis.group_stats_panel import (build_group_stats_widget,
@@ -37,12 +38,7 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def _wait_for(pred, timeout_ms=8000):
-    waited = 0
-    while not pred() and waited < timeout_ms:
-        QTest.qWait(25)
-        waited += 25
-    return pred()
+_wait_for = _qt_wait.wait_for            # real wall-clock deadline + a GIL-releasing pump; see qt_wait
 
 
 def _toy_dataset():
@@ -434,10 +430,14 @@ def test_group_stats_run_off_thread_completes_and_matches(_app):
         alpha = float(w.findChildren(QDoubleSpinBox)[0].value())
         run_btn = _find_button(w, "Run Permutation Test")
         save_btn = _find_button(w, "Save Result → Session")
+        _t0 = time.perf_counter()
         run_btn.click()
-        # No deadlock: the queued on_done fires on the main thread while we pump events.
-        assert _wait_for(lambda: save_btn.isEnabled()), \
-            "off-thread Run must complete and enable Save (no deadlock, no off-thread Qt crash)"
+        # No deadlock: the queued on_done fires on the main thread while we pump events. On timeout,
+        # say which stall it was — a still-running compute and a done-callback that left the panel
+        # wrong are different bugs (see qt_wait).
+        assert _wait_for(lambda: save_btn.isEnabled()), (
+            "off-thread Run must complete and enable Save (no deadlock, no off-thread Qt crash): "
+            + _qt_wait.stall_diagnosis(time.perf_counter() - _t0))
         assert run_btn.isEnabled(), "busy re-enables the Run button on completion"
         save_btn.click()
         _assert_saved_matches_direct(bridge, spec, ids, 300, alpha)
