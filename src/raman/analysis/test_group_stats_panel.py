@@ -469,3 +469,150 @@ def test_the_group_pickers_and_the_test_settings_are_on_separate_rows(_app):
     assert group_by, "the 'Group by:' label must still exist"
     assert group_by[0].parentWidget() is not combo.parentWidget(), \
         "the group pickers must not share a row with the test settings"
+
+
+# --------------------------------------------------------------------------------------------------
+# The chemical interpretation under the plots (operator request 2026-07-21): the plots say IF and
+# WHERE; this says WHAT. The reading itself is pinned Qt-free in test_band_interpretation.py; what is
+# checked here is that it is wired to the SAME numbers the plots draw, oriented by the operator's own
+# group names, and that it sits where he was told to look for it.
+# --------------------------------------------------------------------------------------------------
+import re                                                        # noqa: E402
+from qtpy.QtWidgets import QGroupBox                             # noqa: E402
+from raman.analysis import band_interpretation as _bi            # noqa: E402
+from raman.analysis.group_stats_panel import INTERPRETATION_TITLE  # noqa: E402
+
+
+def _named_dataset():
+    """15 vs 15 cells on a 10 cm⁻¹ grid, with a real UP band at 1000-1010 (phenylalanine 1004) and a
+    real DOWN band at 1085-1100 (the DNA/RNA phosphodiester 1094) — so the interpretation has both
+    directions and genuine curated assignments to report. Groups are DISTINCTLY named ("Fresh" /
+    "Stored") so a swapped direction cannot hide behind an "A"/"B" that reads the same either way.
+
+    The Phe band is deliberately built so its LARGEST Δ and its LARGEST studentized t sit at
+    DIFFERENT wavenumbers (its low edge is loud but noisy, its high edge quieter but clean). Without
+    that, Δ and t give the identical reading — direction is the same sign for both and the text
+    reports the peak's LOCATION — so a panel wired to the test statistic instead of the native-unit
+    effect the Δ plot draws would be indistinguishable."""
+    rng = np.random.default_rng(11)
+    wn = np.linspace(900.0, 1500.0, 61)
+    spec = rng.normal(0.0, 1.0, size=(30, 61))
+    _phe = np.flatnonzero((wn >= 1000) & (wn <= 1010))
+    spec[15:, _phe] += 4.0
+    spec[15:, (wn >= 1085) & (wn <= 1100)] -= 3.5
+    spec[:, _phe[0]] *= 3.0                 # loud + noisy  -> the largest |Δ|
+    spec[15:, _phe[0]] += 3.0
+    spec[:, _phe[-1]] *= 0.25               # quiet + clean -> the largest |t|
+    ids = np.arange(30)
+    groups = {int(c): ("Fresh" if c < 15 else "Stored") for c in ids}
+    return spec, ids, wn, groups
+
+
+def _make_named_panel():
+    spec, ids, wn, groups = _named_dataset()
+    ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
+    explore_source = SimpleNamespace(get_groups=lambda: dict(groups))
+    bridge = SimpleNamespace(state={"band_results": None})
+    from raman.core import app_config
+    _cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))), "configs", "config.yaml")
+    w = build_group_stats_widget(
+        ctx, _explore_source=explore_source, _targeting_bridge=bridge,
+        cfg=app_config.load_config(_cfg_path), _label_css={"color": "k"},
+        _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
+    return w, spec, ids, wn
+
+
+def _interpretation(w):
+    for box in w.findChildren(QGroupBox):
+        if box.title() == INTERPRETATION_TITLE:
+            return box, box.findChildren(QLabel)[0]
+    raise AssertionError(f"no {INTERPRETATION_TITLE!r} box in the panel")
+
+
+def _group_combos(w):
+    """The A (ref) and B (other) pickers, in that layout order."""
+    out = [cb for cb in w.findChildren(QComboBox)
+           if [cb.itemText(i) for i in range(cb.count())] == ["Fresh", "Stored"]]
+    assert len(out) == 2, f"expected the A and B pickers, found {len(out)}"
+    return out
+
+
+def test_the_interpretation_scrolls_with_the_plots_below_them(_app):
+    """The operator asked for it "below the results" with "the window scrolled down to see it all" —
+    so it must live INSIDE the plot scroll area, after the last panel, not in a separate strip under
+    it that would compete with the plots for the same fixed height."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    inner = area.widget()
+    box, _lbl = _interpretation(w)
+    assert box.parentWidget() is inner, \
+        "the interpretation must scroll WITH the plots, not sit outside the scroll area"
+    lay = inner.layout()
+    assert lay.indexOf(box) > max(lay.indexOf(p) for p in inner.findChildren(pg.PlotWidget)), \
+        "it reads BELOW every plot"
+
+
+def test_the_interpretation_is_hidden_until_a_test_has_run(_app):
+    """SHOWN, not merely constructed. A widget hidden before it is parented can have that explicit
+    hide cleared by the reparent into the scroll area's layout, so it only reappears — empty, as a
+    bare titled frame under the plots — once the window is actually shown. Constructing the panel and
+    asking isHidden() would pass either way."""
+    w, *_ = _make_panel()
+    box, lbl = _interpretation(w)
+    w.resize(900, 700); w.show()
+    QApplication.processEvents()
+    try:
+        assert box.isHidden(), "nothing to interpret before a Run"
+        assert lbl.text() == ""
+    finally:
+        w.hide()
+
+
+def test_run_interprets_the_same_numbers_the_difference_plot_draws(_app):
+    w, spec, ids, wn = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    box, lbl = _interpretation(w)
+    assert not box.isHidden(), "a finished Run reveals the interpretation"
+    ref = _gs.permutation_test(spec, np.asarray(ids) >= 15, n_perm=300, alpha=0.05, seed=0)
+    assert int(ref.fwer_sig.sum()) > 0, "the fixture must actually produce significant bands"
+    # Δ (native units) with the FWER mask — NOT the studentized t, and not an uncorrected mask.
+    expected = _bi.interpretation_html(_bi.interpret(
+        wn, ref.delta, ref.fwer_sig, positive_label="Stored", negative_label="Fresh"))
+    assert lbl.text() == expected
+
+
+def test_the_interpretation_names_the_real_bands_and_biomolecules(_app):
+    w, _spec, _ids, _wn = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    _find_button(w, "Run Permutation Test").click()
+    _box, lbl = _interpretation(w)
+    txt = lbl.text()
+    assert "phenylalanine" in txt and "1004" in txt, "the 1000-1010 band is Phe ring breathing"
+    assert "nucleic acid" in txt and "1094" in txt, "the 1085-1100 band is the phosphodiester PO2-"
+    assert _bi.INTERPRETATION_CAVEAT in txt, "the standing caveat rides with every reading"
+
+
+def test_which_group_a_band_is_higher_in_does_not_depend_on_which_one_is_called_a(_app):
+    """Swapping the A/B roles flips the SIGN of Δ and the two labels together, so the physical claim
+    — "1004 cm⁻¹ is higher in Stored" — must come back identical. It is the pairing of the two that
+    is fragile: passing the names in the wrong order still reads invariantly, just with both bands
+    attributed to the wrong group, which is why the absolute orientation is pinned against a direct
+    computation in the test above and only the invariance is checked here."""
+    w, spec, ids, wn = _make_named_panel()
+    w.findChildren(QSpinBox)[0].setValue(300)
+    run = _find_button(w, "Run Permutation Test")
+    run.click()
+    _box, lbl = _interpretation(w)
+    before = re.findall(r"Higher in (\w+)", lbl.text())
+    assert set(before) == {"Fresh", "Stored"}, f"expected both directions, got {before}"
+    a_combo, b_combo = _group_combos(w)
+    a_combo.setCurrentIndex(1)      # A = Stored
+    b_combo.setCurrentIndex(0)      # B = Fresh
+    run.click()
+    assert re.findall(r"Higher in (\w+)", lbl.text()) == before
+    # ...and it is still the direct computation, now with Fresh as the positive (B) group.
+    ref = _gs.permutation_test(spec, np.asarray(ids) < 15, n_perm=300, alpha=0.05, seed=0)
+    assert lbl.text() == _bi.interpretation_html(_bi.interpret(
+        wn, ref.delta, ref.fwer_sig, positive_label="Fresh", negative_label="Stored"))

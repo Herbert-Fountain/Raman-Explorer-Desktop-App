@@ -132,8 +132,15 @@ def _take_the_mouse_off_the_plot(plot, area, pitch):
     plot.wheelEvent = _wheel
 
 
-def scrollable_plot_stack(plots):
-    """Stack `plots` vertically inside a QScrollArea, each at least plot_stack_min_height tall."""
+def scrollable_plot_stack(plots, footer=None):
+    """Stack `plots` vertically inside a QScrollArea, each at least plot_stack_min_height tall.
+
+    ``footer`` (optional) is one widget appended BELOW the last plot, INSIDE the same scroll area —
+    the chemical interpretation of the result (see make_interpretation_box), which the operator asked
+    to reach by scrolling down past the plots. It is added at stretch 0 so it takes only the height
+    its text needs and the plots keep all the spare vertical space; a hidden footer (the state before
+    a Run) contributes nothing to the layout at all.
+    """
     from qtpy.QtWidgets import QScrollArea, QVBoxLayout, QWidget
     _min_h = plot_stack_min_height(plots)
     inner = QWidget(); inner_lay = QVBoxLayout(inner)
@@ -150,8 +157,74 @@ def scrollable_plot_stack(plots):
         _p.setMinimumHeight(_min_h)
         _take_the_mouse_off_the_plot(_p, area, _pitch)
         inner_lay.addWidget(_p, 1)      # stretch 1 — with room to spare the plots still EXPAND
+    if footer is not None:
+        inner_lay.addWidget(footer, 0)
     area.setWidget(inner)
     return area
+
+
+# --- the chemical interpretation under the plots ------------------------------------------------
+# "IF there is a change and WHERE in the spectrum" is what the plots above say; this box adds WHAT —
+# which vibrational modes and biomolecules the changed bands are consistent with. The reading itself
+# is computed by the Qt-free band_interpretation module; everything here is a label.
+
+INTERPRETATION_TITLE = "Interpretation — Vibrational Modes And Biomolecules"
+
+
+def make_interpretation_box():
+    """The collapsible interpretation box, as ``(box, label)``.
+
+    Built here rather than in each panel so the Group Stats and Ask stacks cannot drift apart (the
+    same reason ``scrollable_plot_stack`` is shared). Starts HIDDEN — there is nothing to interpret
+    until a test has run — and is filled by :func:`fill_interpretation`."""
+    from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QLabel
+    box = QGroupBox(INTERPRETATION_TITLE)
+    box.setCheckable(True); box.setChecked(True)
+    _l = QVBoxLayout(box); _l.setContentsMargins(8, 4, 8, 6)
+    lbl = QLabel(""); lbl.setWordWrap(True)
+    lbl.setTextFormat(Qt.TextFormat.RichText)
+    # NO foreground colour: the app runs napari's DARK theme, and the fixed "color:#222" the sibling
+    # labels use renders this text as near-invisible grey on grey (MEASURED by rendering the panel).
+    # Inheriting the widget palette keeps it readable in whichever theme is active.
+    lbl.setStyleSheet("font-size:12px;")
+    _l.addWidget(lbl)
+    box.toggled.connect(lbl.setVisible)     # uncheck → collapse the content, keep the header
+    box.setVisible(False)
+    return box, lbl
+
+
+def clear_interpretation(box, lbl):
+    """Hide + blank the interpretation (a template switch, or a run that produced no result)."""
+    lbl.setText("")
+    box.setVisible(False)
+
+
+def fill_interpretation(box, lbl, wn, effect, sig, positive_label, negative_label):
+    """Render the interpretation of one finished result into ``lbl`` and reveal ``box``.
+
+    ``effect`` is the SIGNED native-unit effect the Δ plot draws (never the studentized t — the
+    reading is about the direction and size of the change, not the test statistic) and ``sig`` the
+    significance mask of the selected correction, so the text and the coloured dots above it are
+    always the same decision. ``positive_label`` / ``negative_label`` are the operator's own group
+    names, matching the sign convention of ``effect``.
+
+    A failed band-assignment asset load is REPORTED, not swallowed into an empty box: "no curated
+    assignment" would otherwise be indistinguishable from "the curated table did not load", and the
+    second is a defect, not a coverage gap."""
+    from raman.analysis import band_interpretation as _bi
+    from raman.analysis.chem_priors import band_assignments as _ba
+    try:
+        rows = _ba.load_band_assignments()
+    except Exception as _e:
+        _logger.warning("band-assignment asset could not be loaded", exc_info=True)
+        lbl.setText("The curated band-assignment table could not be loaded, so this result cannot "
+                    f"be read chemically ({_e}). The statistics above are unaffected.")
+        box.setVisible(True)
+        return
+    lbl.setText(_bi.interpretation_html(_bi.interpret(
+        wn, effect, sig, positive_label=positive_label, negative_label=negative_label,
+        assignments=rows)))
+    box.setVisible(True)
 
 
 def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
@@ -253,7 +326,10 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     raw_t_plot.setLabel("left", "t raw = Δ / SE", **_label_css)
     raw_t_plot.setXLink(mean_plot)
     _stack = [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]
-    lay.addWidget(scrollable_plot_stack(_stack), 1)
+    # The chemical reading rides INSIDE the plot scroll area, below the last panel: the operator
+    # scrolls down past the results to read what the changed bands are.
+    interp_box, interp_lbl = make_interpretation_box()
+    lay.addWidget(scrollable_plot_stack(_stack, footer=interp_box), 1)
     label_bottom_axis_of_stack(_stack, "Raman Shift (cm⁻¹)", _label_css)   # after they are parented
     from raman.analysis import diff_display as _dd_gs
     _diff_legend = QLabel(_dd_gs.legend_html())
@@ -492,6 +568,12 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
                            f"variants — {_rb['label']}." + _extra)
             means_lbl.setText("  ".join(_gp))
             means_box.setVisible(True)
+
+            # WHAT the changed bands are: the preprocessed Δ (native units, the panel the operator
+            # reads for direction) with the SAME significance mask the dots above are coloured by.
+            # b_lab is the positive direction because delta = mean_B − mean_A.
+            fill_interpretation(interp_box, interp_lbl, np.asarray(wn), res.delta, sig,
+                                b_lab, a_lab)
 
             _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
                                 "wn": wn, "corr": corr, "alpha": alpha,

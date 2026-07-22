@@ -82,6 +82,12 @@ class _AskPanel:
                              else _dd_tmpl.legend_html())
         header.setText(""); wn_note.setText("")   # clear stale interpretation
         means_lbl.setText(""); means_box.setVisible(False)
+        # The band reading belongs to the result that produced it: a template/question switch must
+        # not leave one question's chemistry sitting under another question's plots.
+        from raman.analysis.group_stats_panel import clear_interpretation as _clear_interp
+        _ibox = getattr(self, "interp_box", None)   # not yet built if a combo fires early
+        if _ibox is not None:
+            _clear_interp(_ibox, self.interp_lbl)
         # Relabel the plots + status for the active (template × question).
         if is_corr:
             mean_plot.setLabel("left", "(no group means for correlation)", **_label_css)
@@ -378,6 +384,12 @@ class _AskPanel:
             means_lbl.setText("  ".join(_parts))
             means_box.setVisible(True)
 
+            # WHAT the significant bands are. Δ (native units) with the SAME mask the dots above are
+            # coloured by; nameB is the positive direction because Δ = B − A.
+            from raman.analysis.group_stats_panel import fill_interpretation as _fill_interp
+            _fill_interp(self.interp_box, self.interp_lbl, wn_a, res.delta, sig,
+                         str(nameB), str(nameA))
+
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-compare",
             busy=(run_btn, status,
@@ -654,6 +666,11 @@ class _AskPanel:
                                 "corr": corr, "counts": counts,
                                 "cell_ids": list(cell_ids)}
             save_btn.setEnabled(True)
+            # WHAT the significant bands are. The paired Δ is nuclear − cytoplasm per cell, so a
+            # positive band is higher in the NUCLEUS; the two region names carry that direction.
+            from raman.analysis.group_stats_panel import fill_interpretation as _fill_interp
+            _fill_interp(self.interp_box, self.interp_lbl, wn, res.delta, sig,
+                         "Nuclear", "Cytoplasm")
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt",
@@ -1401,10 +1418,14 @@ class _AskPanel:
         # stacks cannot drift apart. Unlike Group Stats this stack hides panels per template, so
         # _on_template re-runs the caption placement after every visibility change.
         from raman.analysis.group_stats_panel import (scrollable_plot_stack as _plot_stack,
-                                                      label_bottom_axis_of_stack as _label_stack)
+                                                      label_bottom_axis_of_stack as _label_stack,
+                                                      make_interpretation_box as _mk_interp)
         _stack = [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]
         self._plot_stack_order = _stack
-        lay.addWidget(_plot_stack(_stack), 1)
+        # The chemical reading of the result rides INSIDE the same scroll area, below the last panel
+        # (see group_stats_panel.make_interpretation_box) — filled by the two comparison templates.
+        self.interp_box, self.interp_lbl = _mk_interp()
+        lay.addWidget(_plot_stack(_stack, footer=self.interp_box), 1)
         _label_stack(_stack, "Raman Shift (cm⁻¹)", _label_css)   # after they are parented
         from raman.analysis import diff_display as _dd_ask
         _diff_legend = QLabel(_dd_ask.legend_html())
