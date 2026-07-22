@@ -58,16 +58,19 @@ def test_score_matrix_reports_measured_overlap():
     """D1: coupling is COMPUTED, not asserted. Protein/lipid must be non-zero on the real asset
     (amide I 1655/1670 sits on the lipid C=C 1660); protein/nucleic must be ~0.
 
-    Re-measured 2026-07-21 (0.251 -> 0.117) when ``membership_kernel`` became bin-integrated and
-    unit-mass. The old number was inflated by exactly the defect that change removed: the two amide
-    I rows are the WIDEST in the table (sigma 7.5, because the literature disagrees most about where
-    amide I sits) and they alone carried 47% of the protein column's mass, so the protein axis was
-    largely a copy of the one region that overlaps lipid. This is a genuine drop in measured
-    protein/lipid coupling, not a rescale.
+    **0.251 -> 0.1089**, in two steps on consecutive days. 0.117 appears in older notes as an
+    intermediate and is not a value this code can now produce.
 
-    Re-measured again 2026-07-22 (0.117 -> 0.1089) when the cosine moved to closed form. 0.117 was
-    the SAMPLED value at the shipped 668-channel grid and it was 7.8% above the true one; the
-    tolerance here is now tight because the quantity is exact, not converged-to."""
+    2026-07-21, ``membership_kernel`` became bin-integrated and unit-mass. The 0.251 was inflated by
+    exactly the defect that removed: the two amide I rows are the WIDEST in the table (sigma 7.5,
+    because the literature disagrees most about where amide I sits) and they alone carried 47% of
+    the protein column's mass, so the protein axis was largely a copy of the one region that
+    overlaps lipid. That is a genuine drop in measured coupling, not a rescale.
+
+    2026-07-22, the cosine moved to closed form. The interim 0.117 was the SAMPLED value at the
+    shipped 668-channel grid and was 7.8% above the truth -- see the grid-independence test below
+    for why sampling this quantity at all was the mistake. The tolerance here is tight because the
+    value is now exact rather than converged-to."""
     wn = np.linspace(370.0, 3100.0, 668)
     sm = bs.score_matrix(wn, ba.load_band_assignments())
     i = sm.classes.index("protein")
