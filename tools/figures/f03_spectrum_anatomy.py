@@ -8,12 +8,12 @@ statistics -- *does the test subsample the spectrum?* -- and replaces "anonymous
 with a cited chemical inventory. Three strata share one x-scale:
 
 1. a real session mean +- std spectrum (preprocessed / L2 arm),
-2. a four-lane rug of the 40 curated band assignments, one lane per biomolecule class, with
+2. a four-lane rug of the curated band assignments, one lane per biomolecule class, with
    cross-lane ties wherever a band names more than one class,
 3. a number-line showing the whole 1024-channel detector span with the single contiguous crop
    drawn as a filled segment and bracketed up to the plot above.
 
-Nothing on the canvas is drawn from memory. The 40 bands, their ranges, classes, confidence tiers,
+Nothing on the canvas is drawn from memory. The bands, their ranges, classes, confidence tiers,
 sources and content fingerprint all come from the shipped, schema-validated asset
 ``src/raman/analysis/chem_priors/band_assignments.json``, parsed with the app's OWN classifier
 (``band_assignments.biomolecule_classes``) so the lane a band lands in matches what the Results tab
@@ -64,12 +64,26 @@ TITLE = "What one single-cell Raman spectrum actually is"
 SECTION_TAG = "MOTIVATION"
 FIG_ID = "F03"
 
-#: Tightened from the brief's wording so it fits TWO lines at the mandated HEAD 20 pt step (the
-#: brief's 168-character form needs three, which runs off the canvas, and type may never be shrunk
-#: to fit, §4). Every element of the claim survives: channel count, one crop, retained count, no
-#: decimation, cited bands, overlapping classes.
-TAKEAWAY = ("1024 detector channels, cropped once to [370, 3100] cm⁻¹ — 668 wavenumbers, none "
-            "decimated — carrying 40 cited bands whose classes overlap.")
+
+def _takeaway(*, n_native, crop, n_retained, n_bands):
+    """The headline sentence, with every number passed in rather than typed.
+
+    Tightened from the brief's wording so it fits TWO lines at the mandated HEAD 20 pt step (the
+    brief's 168-character form needs three, which runs off the canvas, and type may never be shrunk
+    to fit, §4). Every element of the claim survives: channel count, one crop, retained count, no
+    decimation, cited bands, overlapping classes.
+
+    This used to be a module constant with all four numbers hardcoded, which is the one place in
+    this file that broke its own rule at the top of the module. When the asset gained its 41st row
+    the headline still read 40 while the rug below it drew 41 blocks and the footer stamped the new
+    fingerprint — the slide contradicted itself in three places at once. Nothing caught it, because
+    a rendered figure has no reader until it is already on a screen. Deriving the numbers is what
+    the module docstring always claimed was happening.
+    """
+    lo, hi = crop
+    return (f"{n_native} detector channels, cropped once to [{lo:g}, {hi:g}] cm⁻¹ — {n_retained} "
+            f"wavenumbers, none decimated — carrying {n_bands} cited bands whose classes overlap.")
+
 
 #: Native detector span, from RESEARCH_NOTEBOOK.md:2904-2905 and confirmed against the shipped
 #: WITec fixture (``data/targeting/fixtures/band_09_result.csv`` -> 1024 rows, wn -330.54..3806.30).
@@ -480,7 +494,7 @@ def _draw_anchor_callouts(ax, fig, pal, wn, mu, sd):
 
 
 def _draw_rug(fig, pal, rows, *, xlim, n_multi):
-    """Stratum 2 — 40 assignments as [lo, hi] blocks in four class lanes, ties across lanes.
+    """Stratum 2 — every assignment as a [lo, hi] block in four class lanes, ties across lanes.
 
     A band that names two classes is drawn twice, once per lane, joined by a vertical tie. That tie
     is the single most important mark in this stratum: it turns "the classes overlap" from a
@@ -602,7 +616,7 @@ def _draw_number_line(fig, pal, *, crop, crop_line_no, measured_window, raw_span
     return ax
 
 
-def _draw_chrome(fig, pal, *, asset, arm_chip):
+def _draw_chrome(fig, pal, *, asset, arm_chip, takeaway):
     """Title band, section tag, figure id, the measured bottom text block, and the takeaway."""
     _fig_text(fig, vs.MARGIN_L_IN, 1.00, TITLE, size=vs.TITLE_PT, weight=vs.TITLE_W,
               color=pal["INK"])
@@ -620,9 +634,16 @@ def _draw_chrome(fig, pal, *, asset, arm_chip):
                        width_in=vs.LIVE_W_IN, leading=1.10)
     for line in CAVEATS:
         stack.add(line, size=vs.ANNOTATION_PT, color=pal["INK_2"], gap_before_in=0.02)
+    # Source NAMES only. This line used to carry every DOI inline, which fit while the registry held
+    # four reviews and broke the moment the 2026-07-21 curation pass took it to thirteen: 519
+    # characters against 186, enough to push the footnote block 0.54 in into the takeaway strip, so
+    # the guard below refused and F03 could not be rendered at all. The DOIs are not lost — the
+    # filename, schema version and content fingerprint on this same line locate them exactly, in a
+    # file whose hash is verified on every load, which is stronger provenance than a printed string
+    # a reader cannot check. Keep the names: a reader recognises "Movasaghi 2007", not a hash.
     stack.add("band_assignments.json · schema_version "
               f"{asset.schema_version} · SHA-256 {asset.fingerprint[:8]}… · "
-              + " · ".join(f"{k} ({v.get('doi', '')})" for k, v in asset.sources.items()),
+              f"{len(asset.sources)} cited sources: " + " · ".join(asset.sources),
               size=vs.ANNOTATION_PT, color=pal["INK_2"], gap_before_in=0.03)
     # The footnote block is the figure's tightest budget: it is the one place where an innocent
     # wording change silently overprints the takeaway, and every earlier revision of this figure
@@ -637,7 +658,7 @@ def _draw_chrome(fig, pal, *, asset, arm_chip):
     # Takeaway strip: a 3 px left rule in the figure's dominant semantic colour, then the sentence.
     take = _TextStack(fig, top_in=TAKEAWAY_TOP_IN, left_in=vs.MARGIN_L_IN + 0.18,
                       width_in=vs.LIVE_W_IN - 0.18, leading=1.08)
-    top, bot = take.add(TAKEAWAY, size=vs.HEAD_PT, weight=vs.HEAD_W, color=pal["INK"])
+    top, bot = take.add(takeaway, size=vs.HEAD_PT, weight=vs.HEAD_W, color=pal["INK"])
     if bot > vs.CANVAS_H_IN - vs.MARGIN_B_IN:
         raise SystemExit(
             f"F03 takeaway runs past the bottom margin: ends at {bot:.2f} in, margin is at "
@@ -700,7 +721,9 @@ def render(*, spectrum_csv=None, meta_path=None, out_dir="out/figures", dark=Fal
     _draw_number_line(fig, pal, crop=(crop_lo, crop_hi), crop_line_no=crop_line_no,
                       measured_window=xlim, raw_span=raw_span,
                       n_retained=n_retained, n_native=n_native)
-    _draw_chrome(fig, pal, asset=asset, arm_chip=arm_chip)
+    _draw_chrome(fig, pal, asset=asset, arm_chip=arm_chip,
+                 takeaway=_takeaway(n_native=n_native, crop=(crop_lo, crop_hi),
+                                    n_retained=n_retained, n_bands=len(rows)))
 
     written = vs.save_all(fig, out_dir, "F03_spectrum-anatomy", dark=dark)
     plt.close(fig)

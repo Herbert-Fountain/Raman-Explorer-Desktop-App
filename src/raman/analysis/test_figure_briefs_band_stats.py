@@ -275,3 +275,23 @@ def test_no_superseded_fingerprint_is_quoted_anywhere_in_the_briefs():
                 stale.setdefault(path.name, set()).add(tok)
     assert not stale, (f"superseded content fingerprint(s) still quoted in the briefs: {stale}. "
                        f"The asset's fingerprint is {fp}.")
+
+
+def test_the_catalog_index_carries_the_same_band_count_as_the_briefs():
+    """The figure catalog's F03 row repeats F03's takeaway verbatim, so it stales in lockstep.
+
+    ``docs/figures/00_START_HERE.md`` sits one directory ABOVE the briefs, so the parametrized
+    guard above -- which globs ``briefs/*.md`` -- never sees it. It went stale with everything
+    else in the 2026-07-21 curation pass and was the last text site still printing 40 after the
+    briefs were corrected. The index is the first thing a human opens, so a wrong count here is
+    read before any brief is.
+    """
+    index = _BRIEFS.parent / "00_START_HERE.md"
+    row = next((ln for ln in index.read_text(encoding="utf-8").splitlines()
+                if ln.startswith("| F03 ")), None)
+    assert row is not None, (f"{index.name}: the F03 catalog row is gone or no longer starts with "
+                             "'| F03 ' -- re-anchor this guard or drop it.")
+    n = _facts()["rows"]
+    assert f"{n} cited" in row, (
+        f"{index.name}: the F03 row does not say '{n} cited' -- the asset has {n} rows.\n"
+        f"row: {row[:200]}")

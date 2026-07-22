@@ -62,7 +62,7 @@ An ordered 20-figure talk that stands alone. Ten of these show real data.
 |---|---|---|---|
 | F01 | KEEP | The claim and its fence: many stains from one label-free spectrum | Live/dead is the first instance of a many-stain machine — today the claim stops at one batch and 532 nm. |
 | F02 | KEEP | One stain per coverslip: the physical multiplexing wall | Every stain in this panel is blue and the prep is terminal, so 24 coverslips still yield exactly one per-cell readout — a second label on the same cel |
-| F03 | KEEP | What one single-cell Raman spectrum actually is | A spectrum is 1024 detector channels cropped once to [370, 3100] cm⁻¹ — 668 wavenumbers, none decimated — carrying 40 cited protein / lipid / nucleic- |
+| F03 | KEEP | What one single-cell Raman spectrum actually is | A spectrum is 1024 detector channels cropped once to [370, 3100] cm⁻¹ — 668 wavenumbers, none decimated — carrying 41 cited protein / lipid / nucleic- |
 | F04 | KEEP | Raman never sees the stain — the guarantee and the weak link | 532 nm neither excites nor collects the stain — which is exactly what makes the label independent, and exactly what makes the prediction indirect. |
 | F05 | KEEP | Eleven hours buys one field: why acquisition is targeted, not raster | The same 6,724 spectra are either one 300 × 300 µm raster field or roughly 1,344 targeted cells at 5 points each — so points-per-cell versus cell coun |
 | F06 | KEEP | The platform: one spectrum, a registry of stain models, a qualified multiplex | Measure Raman once on unstained cells and fan that one spectrum across a registry of per-stain models — but every predicted score ships with calibrati |
