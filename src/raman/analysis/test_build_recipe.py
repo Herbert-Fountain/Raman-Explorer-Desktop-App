@@ -239,3 +239,59 @@ def test_spike_threshold_moves_the_signature_through_the_preprocess_config():
     b = _band(preprocess_config=_preprocess_config_of(RamanPreprocessor(despike_threshold=5.0)))
     assert a.signature() != b.signature()
 
+
+
+# --- the substrate-corrected representation --------------------------------------------------
+# The corrected arm ships as an EXPLICIT, selectable representation carrying its own policy id.
+# Two invariants, and they pull against each other, which is why both are pinned:
+#   * a corrected art must never compare equal to a legacy one, and
+#   * a legacy art's signature must not have moved the day the feature landed.
+# `substrate_policy` therefore enters the payload ONLY when it is set; absence means the old
+# representation. See raman/core/substrate.py.
+_LEGACY_BAND_SIGNATURE = ("band:a42881dc85cf2e9c4dd558a3eae629c1603af17abe5d80dee4a183b82df54838")
+_LEGACY_CELLS_SIGNATURE = ("cells:2d25a8cb07cc3988ac05f139e9121e6b85bf89d87a6676664fa2794a1bb87d67")
+
+
+def test_the_legacy_signature_is_byte_identical_to_what_it_was_before_the_substrate_arm():
+    """A GOLDEN, deliberately. Any conditional-key mistake — folding `substrate_policy: null` into
+    the payload unconditionally, say — moves EVERY existing artifact's fingerprint at once, marking
+    every cached art in every saved session stale for a feature that is off by default and changed
+    nothing about how they were built. This value was captured from the pre-feature code."""
+    assert _band().signature() == _LEGACY_BAND_SIGNATURE
+    assert BuildRecipe(mode="cells", cells=((1, 10.0, 2.0, 3.0),), fl_by_id={1: {"0": 5.0}},
+                       um_per_px=0.5).signature() == _LEGACY_CELLS_SIGNATURE
+
+
+def test_a_substrate_corrected_recipe_can_never_compare_equal_to_a_legacy_one():
+    legacy = _band()
+    corrected = _band(substrate_policy="substrate-pc1-projection-v1|ref=blanks-2026-06-02@abc")
+    assert corrected.signature() != legacy.signature()
+    # and two corrected builds against DIFFERENT measured substrates are different
+    # representations too — substrate shape is not reproducible between acquisitions.
+    other = _band(substrate_policy="substrate-pc1-projection-v1|ref=areascan-2026-05-26@def")
+    assert other.signature() != corrected.signature()
+
+
+def test_the_policy_is_taken_from_the_preprocessor_so_it_cannot_be_forgotten():
+    """The recipe DERIVES the policy from the preprocessor rather than accepting it separately:
+    a caller who builds a corrected preprocessor cannot then assemble a recipe that claims the
+    legacy representation."""
+    from raman.analysis import build_recipe as br
+    from raman.core import substrate as sub
+    from raman.imaging.preprocess import RamanPreprocessor
+
+    corr = sub.SubstrateCorrection(reference=sub.load_reference("blanks-2026-06-02"))
+    pre = RamanPreprocessor(substrate_correction=corr)
+    r = br.from_parts(np.array([1]), np.array([600.0]), np.array([[1.0]]), {}, {},
+                      np.array([[1]]), 0.5, pre)
+    assert r.substrate_policy == corr.token()
+    assert br.from_parts(np.array([1]), np.array([600.0]), np.array([[1.0]]), {}, {},
+                         np.array([[1]]), 0.5, RamanPreprocessor()).substrate_policy == ""
+
+
+def test_a_stub_preprocessor_degrades_to_the_legacy_representation():
+    """Same degradation contract as `_preprocess_config_of`: a duck-typed stub without the
+    policy surface reads as the legacy representation, not as a crash."""
+    from raman.analysis import build_recipe as br
+    assert br._substrate_policy_of(object()) == ""
+    assert br._substrate_policy_of(None) == ""

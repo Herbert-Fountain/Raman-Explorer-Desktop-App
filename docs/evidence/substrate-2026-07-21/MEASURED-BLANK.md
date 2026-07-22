@@ -198,6 +198,25 @@ calibrated, the measure would be ordinal within a session at best.
 - **A blank surface is cheap and worth acquiring**: ~10–20 spots, fitted as a plane, gets S₀ to ~5%.
 - **Do not build the thickness gauge.**
 
+## 7. Both measured substrates are now committed, and the app can use them
+
+`measured_substrates.npz` (18 KB) holds the two spectra of section 3 on their shared wavenumber
+axis, under the ids the code resolves them by:
+
+| array | id | provenance |
+|---|---|---|
+| `blanks-2026-06-02` | `blanks-2026-06-02` | mean of the 5 clean `blank_*` columns (of 10) in the 2026-06-02 WITEC `scan.csv` |
+| `areascan-offcell-2026-05-26` | `areascan-offcell-2026-05-26` | mean of the 645 area-scan pixels ≥8 µm from any segmented cell |
+| `wavenumbers` | — | the shared native axis (1024 channels; the two agree to 2e-6 cm⁻¹) |
+
+This is the **fourth** deliberate exception to the repo's "source code only" rule, and unlike the
+other three it is not merely reference material: `raman/core/substrate.py` *reads* it. The
+correction is unavailable without a measured substrate by design, so the file is the difference
+between a shipped feature and a dead one. It is 18 KB and it is a measurement, not a dataset.
+
+The correction built on it is described in `raman/core/substrate.py` and enabled from
+`configs/config.yaml` (`preprocess.substrate_correction`, off by default).
+
 ## Figures
 
 | File | Content |

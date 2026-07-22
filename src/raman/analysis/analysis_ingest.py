@@ -103,7 +103,11 @@ def _spike_crop_indices(preprocessor, X, wavenumbers):
     the same way ``build_recipe._preprocess_config_of`` degrades."""
     if not getattr(preprocessor, "despike_enabled", False):
         return None
-    fit = getattr(preprocessor, "fit", None)
+    # `fit_axis` where it exists, `fit` otherwise (a duck-typed stub). The distinction is not
+    # cosmetic once the substrate stage exists: a full `fit` would run the entire pipeline over
+    # this matrix — which is the PRE-background-subtraction, PRE-spike-re-averaging one — and fit
+    # a substrate direction from it that `fit_transform` immediately replaces.
+    fit = getattr(preprocessor, "fit_axis", None) or getattr(preprocessor, "fit", None)
     if not callable(fit):
         return None
     fit(X, wavenumbers)                     # crop indices depend only on the wavenumber axis
@@ -183,6 +187,16 @@ def build_art_from_merged(recipe):
     round-provenance, frozen-labels guard, FL-round scoping, and plate/experiment spine exactly as
     before. See ``BuildRecipe`` for the per-field contract.
 
+    ``recipe.preprocessor`` may carry the optional SUBSTRATE-CORRECTED representation
+    (``raman.core.substrate``). When it does, the direction is fitted ONCE from the cohort of
+    per-cell means inside ``fit_transform`` and reused by every ``transform`` below, so the means
+    and the per-point spectra are in one representation; the built art records which one in
+    ``substrate_policy`` (``""`` = the shipped representation). The correction deliberately does
+    NOT touch ``spectra_raw`` / ``point_spectra_raw``: the co-primary RAW arm is raw by definition,
+    and its whole value is being the arm that no representation choice has acted on. A well too
+    small (or an axis too narrow) to identify a substrate direction RAISES rather than falling
+    back — an art stamped "corrected" that was not corrected is the worst outcome available.
+
     Returns
     -------
     dict with keys ``ids, wn, wn_raw, spectra, spectra_raw, xs, ys, area, area_label, point_spectra,
@@ -191,11 +205,25 @@ def build_art_from_merged(recipe):
     and ``acq_date``-derived batch labels). ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
     (cells only), preprocessed identically to the per-cell means. ``spectra_raw`` /
     ``point_spectra_raw`` are the first-class RAW (background-subtracted, pre-preprocessing) counterparts
-    (A19), stored float32. ``wn_raw`` is the NATIVE/uncropped input ``wavenumbers`` axis those raw
+    (A19), stored float32. ``substrate_policy`` is the spectral representation the art was built
+    under. ``wn_raw`` is the NATIVE/uncropped input ``wavenumbers`` axis those raw
     spectra live on (``wn`` is the cropped preprocessed axis — the two differ whenever the preprocessor
     crops).
     """
+    from raman.core import substrate as _sub
     from raman.imaging import background as _bg
+
+    # The recipe's representation stamp and the preprocessor that will actually produce the
+    # spectra must agree, BEFORE anything is computed. ``BuildRecipe`` is a plain dataclass, so a
+    # hand-assembled one can pair a corrected preprocessor with a legacy stamp; the result would be
+    # corrected spectra carrying a fingerprint that compares equal to uncorrected arts, and they
+    # would then be pooled. Every in-repo assembly site derives the stamp from the preprocessor
+    # (``build_recipe._substrate_policy_of``), so this can only fire on a hand-built recipe — which
+    # is exactly the case worth refusing.
+    _token = getattr(recipe.preprocessor, "substrate_policy_token", None)
+    _sub.refuse_if_mixed(getattr(recipe, "substrate_policy", ""),
+                         str(_token() or "") if callable(_token) else "",
+                         what="the build recipe's spectral-representation stamp")
 
     cell_ids = recipe.cell_ids
     wavenumbers = recipe.wavenumbers
@@ -300,6 +328,16 @@ def build_art_from_merged(recipe):
         "spike_policy": SPIKE_POLICY_ID,
     }
 
+    # WHICH SPECTRAL REPRESENTATION this art is — "" for the shipped one, otherwise the
+    # substrate-correction policy token (raman.core.substrate). Stamped on the art itself, not
+    # only in the build signature, because the signature answers "is this stale" while a reader
+    # of the art needs to answer "what is this a measurement OF". A number carried without it is
+    # not interpretable, and two arts built under different representations must never be pooled.
+    substrate_policy = str(getattr(recipe, "substrate_policy", "") or "")
+    # Filled in after the fit below. `None` under the shipped representation — deliberately not an
+    # empty dict, so "no correction ran" cannot be misread as "a correction ran and found nothing".
+    substrate_diagnostics = None
+
     if ids.size == 0:                      # nothing matched this segmentation
         wn0 = np.asarray(wavenumbers, dtype=float)
         return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size), dtype=_STORE_DTYPE),
@@ -309,13 +347,21 @@ def build_art_from_merged(recipe):
                 "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
                 "spectra_raw": spectra_raw, "point_spectra_raw": {},
                 "wn_raw": np.asarray(wavenumbers, dtype=float),
-                "n_unmatched": n_unmatched, "n_excluded": n_excluded, **spike_audit}
+                "n_unmatched": n_unmatched, "n_excluded": n_excluded,
+                "substrate_policy": substrate_policy,
+                "substrate_diagnostics": substrate_diagnostics, **spike_audit}
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
     # fitted instance to transform per-point spectra so both share crop + params.
     # fit_transform computes in float64; only the STORED array is narrowed to float32.
     proc = np.asarray(preprocessor.fit_transform(means_raw, wavenumbers), dtype=_STORE_DTYPE)
     wn = np.asarray(preprocessor.wavenumbers_, dtype=float)
+    # How well the fitted substrate direction matched the MEASURED substrate in this well, plus
+    # how rank-1 the substrate-window covariance actually was. The policy token says which
+    # correction ran; this says whether it identified anything, and it is what a methods section
+    # has to quote. Captured here, right after the one fit, so it cannot drift from the spectra.
+    _diag = getattr(preprocessor, "substrate_diagnostics_", None)
+    substrate_diagnostics = dict(_diag) if _diag else None
 
     # KNOWN RESIDUAL, reported rather than acted on: averaging shrinks the MAD, so a re-formed mean
     # can trip the detector even though none of its surviving points did. A second pass would be an
@@ -394,6 +440,8 @@ def build_art_from_merged(recipe):
         "wn_raw": np.asarray(wavenumbers, dtype=float),
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
         "n_gate_out_of_round": n_gate_out_of_round,
+        "substrate_policy": substrate_policy,
+        "substrate_diagnostics": substrate_diagnostics,
         **spike_audit,
     }
     # Enforce the data-model alignment invariants at the single analysis choke-point: a misaligned

@@ -71,6 +71,28 @@ preprocess:
   sg_window: 9               # must be odd; 9 points ≈ 36 cm⁻¹ at our step size
   sg_polyorder: 3            # preserves peak shape better than quadratic
 
+  # --- 4b) substrate (coverslip glass) correction ----------------------------
+  # OFF by default: turning it on changes the spectra, hence every downstream statistic. It is an
+  # explicit, selectable REPRESENTATION, not a tweak — see raman/core/substrate.py and
+  # docs/evidence/substrate-2026-07-21/.
+  #
+  # Every cell spectrum here is cell + coverslip glass (measured: FWHM 117 cm-1 at 1097 against a
+  # 13.8 instrument response, confirmed by 10 acquired blanks and 645 off-cell area-scan pixels).
+  # The 1050-1150 window is 22 of 668 channels but carries a median 32.3% of the squared L2 norm,
+  # so normalisation turns a shared additive offset into apparent chemistry: raw h(1097) does not
+  # differ between the FL groups (p = 0.613) and after L2 it differs at p = 2.6e-09.
+  #
+  # `enabled: true` removes each spectrum's projection onto the SESSION's own substrate direction
+  # (PC1 of the 470-680 and 1000-1200 windows, extended over the full axis) before normalising.
+  # `reference` names the MEASURED substrate that orients the sign and gates the fit; the arm is
+  # UNAVAILABLE, never approximated, if it cannot be resolved. Known ids:
+  #   blanks-2026-06-02             5 clean acquired blanks (default choice)
+  #   areascan-offcell-2026-05-26   645 off-cell area-scan pixels
+  # Results saved under one setting are REFUSED at load under the other; there is no migration.
+  substrate_correction:
+    enabled: false
+    reference: "blanks-2026-06-02"
+
   # --- 5) normalize ----------------------------------------------------------
   normalize_enabled: true
   norm_method: "l2"          # per-spectrum L2 vector norm; makes band-image contrast biology, not acquisition drift

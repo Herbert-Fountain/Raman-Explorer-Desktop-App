@@ -92,3 +92,19 @@ def test_jsonsafe_list_maps_nonfinite_to_none():
     out = provenance.jsonsafe_list(np.array([1.0, np.nan, np.inf, 3.0]))
     assert out == [1.0, None, None, 3.0]
     json.dumps(out, allow_nan=False)          # must not raise — no NaN token leaks into the session
+
+
+# --- the spectral representation rides in the stamp -------------------------------------------
+def test_the_stamp_records_the_substrate_corrected_representation():
+    """The stamp is what makes a saved result refusable at load time (``substrate
+    .drop_foreign_representation``). It has to name the representation, and it has to be SILENT
+    about it under the shipped one, so that every result saved before this feature existed reads
+    as legacy rather than as unknown."""
+    from raman.core.provenance import preprocessing_params
+    from raman.core import substrate as sub
+    assert "substrate_correction" not in preprocessing_params({"preprocess": {}})
+    cfg = {"preprocess": {"substrate_correction": {"enabled": True,
+                                                   "reference": "blanks-2026-06-02"}}}
+    tok = preprocessing_params(cfg)["substrate_correction"]
+    assert tok.startswith(sub.SUBSTRATE_POLICY_ID)
+    assert sub.representation_id(preprocessing_params(cfg)) == tok

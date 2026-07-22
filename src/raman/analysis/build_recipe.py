@@ -112,6 +112,14 @@ class BuildRecipe:
     # silently in one analysis. The policy's THRESHOLD needs no field — it is already a
     # preprocessor param, hence already in ``preprocess_config``.
     spike_policy: str = SPIKE_POLICY_ID
+    # The SPECTRAL REPRESENTATION this build produces (``raman.core.substrate``): "" for the
+    # shipped one, otherwise the substrate-correction policy token (policy id + which MEASURED
+    # substrate oriented and gated the fit). Derived from the preprocessor at every assembly site
+    # (``_substrate_policy_of``) rather than passed in, so a corrected preprocessor cannot be
+    # paired with a recipe that claims the legacy representation. It does not ride in
+    # ``preprocess_config`` because that would move every pre-existing signature — see
+    # ``signature`` and ``RamanPreprocessor.get_params``.
+    substrate_policy: str = ""
 
     def signature(self) -> str:
         """Canonical staleness fingerprint: ``f"{mode}:{sha256(canonical_json(payload))}"``.
@@ -138,6 +146,14 @@ class BuildRecipe:
                 "experiment_id": None if self.experiment_id is None else str(self.experiment_id),
                 "well_id": None if self.well_id is None else str(self.well_id),
             }
+            # CONDITIONAL on purpose, and this is the one term in the payload that is. Absence of
+            # the key means the shipped (uncorrected) representation, so every artifact built
+            # before this feature existed keeps its exact fingerprint and stays reproducible;
+            # presence makes a corrected art unmistakable for a legacy one. An unconditional
+            # ``"substrate_policy": ""`` would have marked every cached art in every saved session
+            # stale on the day the feature landed, for a change that did not touch them.
+            if self.substrate_policy:
+                payload["substrate_policy"] = str(self.substrate_policy)
         elif self.mode == "cells":
             payload = {
                 "mode": "cells",
@@ -164,6 +180,22 @@ def _preprocess_config_of(preprocessor) -> tuple:
         return tuple(sorted((str(k), v) for k, v in gp().items()))
     except Exception:
         return ()
+
+
+def _substrate_policy_of(preprocessor) -> str:
+    """The spectral representation the preprocessor produces — ``""`` for the shipped one.
+
+    Same best-effort degradation contract as ``_preprocess_config_of``: a duck-typed stub without
+    the policy surface reads as the legacy representation rather than raising, which is correct —
+    a stub that cannot carry a substrate correction cannot have applied one.
+    """
+    fn = getattr(preprocessor, "substrate_policy_token", None)
+    if not callable(fn):
+        return ""
+    try:
+        return str(fn() or "")
+    except Exception:
+        return ""
 
 
 def _labels_fingerprint(labels) -> str:
@@ -196,6 +228,7 @@ def from_parts(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um
         band_content_hash=band_results_content_hash(res),
         labels_fingerprint=_labels_fingerprint(labels),
         preprocess_config=_preprocess_config_of(preprocessor),
+        substrate_policy=_substrate_policy_of(preprocessor),
     )
 
 
@@ -269,6 +302,7 @@ def recipe_from_explore_state(st, cfg):
             band_content_hash=_band_content_hash_cached(st),
             labels_fingerprint=_labels_fingerprint_cached(st),
             preprocess_config=_preprocess_config_of(pre),
+            substrate_policy=_substrate_policy_of(pre),
         )
     # cells mode: BF+FL dot plot, exclusion applied BEFORE the digest (as _build_cells does).
     cells = [c for c in mcells if not c.get("excluded")]

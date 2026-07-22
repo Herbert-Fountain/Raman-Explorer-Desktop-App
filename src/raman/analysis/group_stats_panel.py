@@ -494,7 +494,13 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
                     baseline_asls_p=base.baseline_asls_p,
                     denoise_enabled=base.denoise_enabled,
                     sg_window=base.sg_window, sg_polyorder=base.sg_polyorder,
-                    normalize_enabled=_nz, norm_method="l2")
+                    normalize_enabled=_nz, norm_method="l2",
+                    # The variants probe BASELINE and NORMALISATION sensitivity, so every one of
+                    # them must sit in the SAME spectral representation as the primary arm. Drop
+                    # the substrate correction here and the "sensitivity across preprocessing
+                    # variants" panel would silently be a comparison across representations —
+                    # which is the one comparison the whole policy-id machinery exists to stop.
+                    substrate_correction=base.substrate_correction)
             return _f
         cand = [("arpls+L2", mk("arpls", True)), ("arpls, no-L2", mk("arpls", False)),
                 ("imodpoly+L2", mk("imodpoly", True))]   # was "poly" (unsupported → silently dropped)

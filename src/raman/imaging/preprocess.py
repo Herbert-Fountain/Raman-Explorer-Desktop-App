@@ -8,7 +8,10 @@ share the wavenumber axis. transform() is a pure spectra → spectra op that
 NEVER reorders or drops pixels (per-pixel QC is a separate stage).
 
 Pipeline order (literature-grounded):
-    despike → crop → baseline → denoise → normalize
+    despike → crop → baseline → denoise → [substrate] → normalize
+
+The bracketed SUBSTRATE stage is optional and OFF by default (``substrate_correction``); it
+removes the coverslip-glass contribution before normalisation. See ``raman.core.substrate``.
 
 IMPLEMENTATION NOTE: crop runs BEFORE despike. The discarded near-zero edge
 (Rayleigh / notch-filter wall) is a huge structural step present in nearly
@@ -116,8 +119,18 @@ class RamanPreprocessor:
 
     fit(X, wavenumbers) learns the crop indices + output axis from the supplied
     wavenumber grid (must match future maps). transform(X) applies, in order:
-    crop → despike → baseline → denoise → normalize, returning a cube on the
-    cropped axis. Pixels are never reordered or dropped.
+    crop → despike → baseline → denoise → [substrate] → normalize, returning a
+    cube on the cropped axis. Pixels are never reordered or dropped.
+
+    The optional SUBSTRATE stage (``substrate_correction``, default OFF — the shipped
+    representation is unchanged) removes each spectrum's projection onto the session's own
+    coverslip-glass direction. It sits between denoise and normalize because that is the only
+    place it can: the contamination is additive in the baselined spectrum, and L2 is what
+    converts it into apparent chemistry, so the correction must land after the baseline and
+    before the norm. Unlike every other stage it is FITTED ACROSS SPECTRA — ``fit(X, …)`` learns
+    the direction from the cohort X, and ``transform`` then applies that one direction to any
+    later block (the per-point spectra of a single cell, say), which is what keeps the per-cell
+    means and the per-point spectra in one representation. See ``raman.core.substrate``.
     """
 
     def __init__(
@@ -137,7 +150,9 @@ class RamanPreprocessor:
         sg_polyorder: int = 3,
         normalize_enabled: bool = True,
         norm_method: str = "l2",
+        substrate_correction=None,
     ):
+        self.substrate_correction = substrate_correction
         self.despike_enabled = despike_enabled
         self.despike_threshold = float(despike_threshold)
         self.despike_window = int(despike_window)
@@ -160,6 +175,8 @@ class RamanPreprocessor:
         self.n_features_in_: Optional[int] = None
         self.last_despike_counts_: Optional[np.ndarray] = None
         self.last_baseline_nonconverged_: Optional[int] = None
+        self.substrate_direction_: Optional[np.ndarray] = None
+        self.substrate_diagnostics_: Optional[dict] = None
 
         self._validate_params()
 
@@ -174,8 +191,27 @@ class RamanPreprocessor:
         if self.norm_method not in {"l2"}:
             raise ValueError(f"norm_method {self.norm_method!r} not supported (only 'l2')")
 
+    def substrate_policy_token(self) -> str:
+        """The representation id this preprocessor produces — ``""`` for the shipped one.
+
+        THE single source of truth for "which representation is this". ``build_recipe`` reads it
+        to stamp the art signature and ``core.provenance`` to stamp saved results, so a corrected
+        art and a legacy one can never compare equal, and neither can two corrected ones built
+        against different measured substrates.
+        """
+        corr = self.substrate_correction
+        return "" if corr is None else str(corr.token())
+
     def get_params(self) -> dict:
-        return {
+        """Params, sklearn-style. ``substrate_correction`` appears ONLY when it is on.
+
+        Deliberately conditional. This dict is hashed into ``BuildRecipe.signature()`` via
+        ``preprocess_config`` and stamped into every saved result, so an unconditional key would
+        move every pre-existing signature and stamp the day this feature landed — for a feature
+        that is off by default and changed nothing. Absence of the key means the legacy
+        representation, which is exactly how ``substrate.representation_id`` reads it.
+        """
+        params = {
             "despike_enabled": self.despike_enabled,
             "despike_threshold": self.despike_threshold,
             "despike_window": self.despike_window,
@@ -192,8 +228,20 @@ class RamanPreprocessor:
             "normalize_enabled": self.normalize_enabled,
             "norm_method": self.norm_method,
         }
+        token = self.substrate_policy_token()
+        if token:
+            params["substrate_correction"] = token
+        return params
 
-    def fit(self, X: np.ndarray, wavenumbers: np.ndarray) -> "RamanPreprocessor":
+    def fit_axis(self, X: np.ndarray, wavenumbers: np.ndarray) -> "RamanPreprocessor":
+        """Learn the crop indices + output axis ONLY — no spectra are processed.
+
+        Split out of ``fit`` for the one caller that wants nothing else: the co-primary RAW arm's
+        cosmic-ray window (``analysis_ingest._spike_crop_indices``) needs the crop indices and
+        nothing more. With the substrate stage on, a full ``fit`` there would run the whole
+        pipeline over the cohort and fit a direction that ``fit_transform`` immediately discards —
+        wasted work on the wrong (pre-background-subtraction) matrix.
+        """
         X = np.asarray(X); wn = np.asarray(wavenumbers, dtype=np.float64)
         if X.ndim != 2:
             raise ValueError(f"X must be 2-D (pixels x wn), got shape {X.shape}")
@@ -229,6 +277,34 @@ class RamanPreprocessor:
             self.kept_indices_ = np.arange(wn.size)
         self.wavenumbers_ = wn[self.kept_indices_].copy()
         return self
+
+    def fit(self, X: np.ndarray, wavenumbers: np.ndarray) -> "RamanPreprocessor":
+        """Learn the crop axis, and — when the substrate stage is on — the cohort's substrate
+        direction. ``fit(X, wn).transform(X)`` is exactly ``fit_transform(X, wn)``; the latter
+        just does not run the crop→despike→baseline→denoise stages twice."""
+        self.fit_axis(X, wavenumbers)
+        if self.substrate_correction is not None:
+            self._fit_substrate(self._stages(X))
+        return self
+
+    def _fit_substrate(self, Xs: np.ndarray):
+        """Fit the substrate direction from the ALREADY-STAGED cohort ``Xs`` (crop→…→denoise).
+
+        The measured reference is carried through the identical stages here rather than used raw:
+        it must live in the same space as ``Xs`` for the cosine gate to mean anything (a raw
+        reference still carries its instrument pedestal, which no baselined spectrum has).
+        """
+        from raman.core import substrate as _sub
+        corr = self.substrate_correction
+        # The reference is one extra "spectrum" through the pipeline; it must not overwrite the
+        # cohort's despike/baseline diagnostics, which callers read after fit_transform.
+        counts, slow = self.last_despike_counts_, self.last_baseline_nonconverged_
+        ref = corr.reference.on_axis(self.input_wavenumbers_)
+        g = self._stages(np.asarray(ref, dtype=np.float64)[None, :])[0]
+        self.last_despike_counts_, self.last_baseline_nonconverged_ = counts, slow
+        self.substrate_direction_, self.substrate_diagnostics_ = _sub.fit_direction(
+            Xs, self.wavenumbers_, g, windows=corr.windows,
+            min_cosine=corr.min_cosine, min_spectra=corr.min_spectra)
 
     def _check_fitted(self):
         if self.kept_indices_ is None or self.wavenumbers_ is None:
@@ -268,6 +344,11 @@ class RamanPreprocessor:
         return float(p.default)
 
     def transform(self, X: np.ndarray) -> np.ndarray:
+        return self._normalize(self._apply_substrate(self._stages(X)))
+
+    def _stages(self, X: np.ndarray) -> np.ndarray:
+        """crop → despike → baseline → denoise. Everything before normalisation, which is the
+        stage the substrate direction is defined on and fitted in."""
         self._check_fitted()
         X = np.asarray(X, dtype=np.float64)
         if X.ndim != 2:
@@ -317,25 +398,61 @@ class RamanPreprocessor:
                                polyorder=self.sg_polyorder, axis=1)
         else:
             Xs = Xb
+        return Xs
 
-        # 5) L2 normalize
+    def _apply_substrate(self, Xs: np.ndarray) -> np.ndarray:
+        """4b) remove the substrate direction (no-op when the stage is off)."""
+        if self.substrate_correction is None:
+            return Xs
+        if self.substrate_direction_ is None:
+            raise RuntimeError(
+                "the substrate-corrected representation is configured but no substrate direction "
+                "has been fitted — call fit(X, wavenumbers) on the COHORT first. Applying the "
+                "correction per-block would give every block its own direction.")
+        from raman.core import substrate as _sub
+        return _sub.project_out(Xs, self.substrate_direction_)
+
+    def _normalize(self, Xs: np.ndarray) -> np.ndarray:
+        """5) L2 normalize."""
         if self.normalize_enabled:
             norms = np.linalg.norm(Xs, axis=1, keepdims=True)
             norms[norms == 0] = 1.0
             Xn = Xs / norms
         else:
             Xn = Xs
-
         return np.ascontiguousarray(Xn, dtype=np.float64)
 
     def fit_transform(self, X, wavenumbers):
-        return self.fit(X, wavenumbers).transform(X)
+        """``fit`` then ``transform``, with the expensive stages run once rather than twice.
+
+        Equivalent by construction, not by luck: every stage is deterministic and row-independent,
+        so ``_stages(X)`` is the same array whichever path computes it. Pinned by
+        ``test_fit_transform_equals_fit_then_transform``.
+        """
+        self.fit_axis(X, wavenumbers)
+        Xs = self._stages(X)
+        if self.substrate_correction is not None:
+            self._fit_substrate(Xs)
+        return self._normalize(self._apply_substrate(Xs))
 
 
 def preprocessor_from_config(cfg: dict) -> RamanPreprocessor:
+    """Build the configured preprocessor.
+
+    ``substrate_correction`` is resolved EXPLICITLY rather than through the ``get_params()``
+    key filter, because that filter reads a DEFAULT instance whose params deliberately omit the
+    key when the stage is off — leaving it to the filter would silently drop the config block and
+    hand back the shipped representation while the config says otherwise.
+    """
     pp = dict(cfg.get("preprocess", {}) or {})
+    sub_block = pp.pop("substrate_correction", None)
     valid = RamanPreprocessor().get_params().keys()
     kwargs = {k: pp[k] for k in pp if k in valid}
+    if sub_block:
+        from raman.core import substrate as _sub
+        corr = _sub.correction_from_config(sub_block)
+        if corr is not None:
+            kwargs["substrate_correction"] = corr
     return RamanPreprocessor(**kwargs)
 
 
