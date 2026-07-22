@@ -12,18 +12,24 @@ from raman.analysis.embedding_scatter import scatter_widget as _scatter_widget
 
 _logger = _get_logger("clustering")
 
-# SUBSTRATE-CONFOUND WIRING (2026-07-22). Three of the verbatim-body methods below
-# (_build_pca / _build_umap / _build_tsne) and _add_clustering_overlay are no longer
-# byte-identical to the original closures: each now measures `substrate_confound` on the data it
-# is about to draw and paints the verdict into the tab. Nothing else about them moved.
+# SUBSTRATE-CONFOUND WIRING (2026-07-22, amended the same day). Three of the verbatim-body methods
+# below (_build_pca / _build_umap / _build_tsne) and _add_clustering_overlay are no longer
+# byte-identical to the original closures: each measures `substrate_confound` on the data it is
+# about to draw and parks the report on the scatter's registry entry. Nothing else about them moved.
 #
-# WHY IT LABELS RATHER THAN REFUSES. `imaging/nucleus_confound` blocks its comparison, and that is
-# right for a hypothesis test — a confounded p-value has no residual use. An embedding does: it is
-# still the correct tool for finding a dead outlier, a mis-focused cell or plate-position batch
-# structure, and all three survive a contaminated axis intact. Refusing to draw it would remove a
-# working diagnostic in order to prevent a misreading, so the misreading is what gets removed
-# instead — the banner above the plot, the renamed axis, the contradicted silhouette line and the
-# renamed export column together make the chemical reading unavailable while the plot stays.
+# THE VERDICT IS NOT PAINTED ANYWHERE. It briefly was — a red banner above the scatter, a renamed
+# axis, a red sub-caption inside the t-SNE figure box, a line contradicting the cluster silhouette
+# read-out, and a suffix on every exported embedding column. All of that has been removed at the
+# operator's instruction, and he is right on the merits: a permanent on-plot "this axis is coverslip
+# glass" caveat is a claim about an instrument whose substrate can change, and at 532 nm — the only
+# excitation this project uses — glass is not the problem its 785/830 nm reputation implies
+# (Kerr, Byrne & Hennelly, Anal. Methods 7, 5041-5052, 2015; see substrate_confound's docstring).
+# It was also WRONG on a well with no detectable substrate, where it showed an amber "unverified"
+# warning; `substrate_confound.assess` now returns a silent `ok` there.
+#
+# What remains is a measurement: `entry["_substrate_report"]` and `entry["_cluster_confound"]` are
+# in-memory return values that a deliberate caller can read. Nothing draws them, nothing exports
+# them, and nothing should start doing so without the operator asking for it.
 
 # The t-SNE scatter uniquely shares its row with a fixed-width side colorbar (~258 px, shown once an
 # animation is generated). PCA/UMAP scatters keep the default 420 px minimum, but for t-SNE that would
@@ -124,26 +130,27 @@ class _ClusteringPanel:
         sil_label.setWordWrap(True)
 
         def _cluster_verdict(labels):
-            """Measure whether THESE labels partition the cell-to-glass balance, park the verdict on the
-            entry so the export can pick it up, and return the red line for the silhouette
-            read-out. Runs on every re-cluster because K and method change the labels — a verdict
-            measured for K=3 says nothing about K=7. Never raises: the overlay must keep working
-            even if the diagnostic cannot."""
+            """Measure whether THESE labels partition the cell-to-glass balance and park the result
+            on the entry. Runs on every re-cluster because K and method change the labels — a
+            verdict measured for K=3 says nothing about K=7. Never raises: the overlay must keep
+            working even if the diagnostic cannot.
+
+            Returns NOTHING for display. It used to return a red line appended to the silhouette
+            read-out; that was removed with the rest of the on-plot warnings (see the module header).
+            The measurement is kept because it costs one Kruskal-Wallis and a caller may want it."""
             entry["_cluster_confound"] = None
             if labels is None:
-                return ""
+                return
             try:
                 gp = self._glass_proxy(ctx, len(entry["ids"]))
                 if not gp.valid:
-                    entry["_cluster_confound"] = {"cluster_eta2": None,
-                                                  "proxy_invalid_reasons": list(gp.reasons)}
-                    return ""
-                m = _sc.cluster_coupling(labels, gp.primary)
-                entry["_cluster_confound"] = m
-                return _sc.cluster_verdict_html(m)
+                    entry["_cluster_confound"] = {
+                        "cluster_eta2": None, "substrate_absent": bool(gp.absent),
+                        "proxy_invalid_reasons": list(gp.reasons)}
+                    return
+                entry["_cluster_confound"] = _sc.cluster_coupling(labels, gp.primary)
             except Exception:
                 _logger.warning("cluster substrate-confound check failed", exc_info=True)
-                return ""
 
         method_combo = QComboBox()
         method_combo.addItems(["None", "K-means", "HDBSCAN"])
@@ -230,10 +237,10 @@ class _ClusteringPanel:
                     base["brush"] = pg.mkBrush(
                         _cluster_palette[labels[i] % len(_cluster_palette)]
                     )
+                _cluster_verdict(labels)          # measured + parked on the entry; NOT displayed
                 sil_label.setText(
                     f"K-means K={K}  •  silhouette = {sil:.3f}  "
                     f"{_silhouette_indicator_html(sil)}"
-                    f"{_cluster_verdict(labels)}"
                 )
                 entry["_cluster_labels"] = labels
                 sel_btn.setEnabled(True)
@@ -263,11 +270,11 @@ class _ClusteringPanel:
                            if mask.sum() > 1 and n_clust > 1 else float("nan"))
                 except Exception:
                     sil = float("nan")
+                _cluster_verdict(labels)          # measured + parked on the entry; NOT displayed
                 sil_label.setText(
                     f"HDBSCAN: {n_clust} clusters, {n_noise} noise (grey)"
                     f"  •  silhouette = {sil:.3f}  "
                     f"{_silhouette_indicator_html(sil)}"
-                    f"{_cluster_verdict(labels)}"
                 )
                 entry["_cluster_labels"] = labels
                 sel_btn.setEnabled(True)
@@ -355,40 +362,10 @@ class _ClusteringPanel:
             rep.verdict = "caveat"
             return rep
 
-    def _confound_banner(self, report):
-        """The verdict block that goes ABOVE the scatter, or None when the check passed.
-
-        Above, not below: a caveat under a plot is read after the plot has already been believed.
-        The full ``findings`` sentences ride along as the tooltip so the argument is one hover away
-        without turning the banner into a wall of text."""
-        html = _sc.banner_html(report)
-        if not html:
-            return None
-        lbl = QLabel(html)
-        lbl.setWordWrap(True)
-        lbl.setTextFormat(Qt.TextFormat.RichText)
-        lbl.setObjectName("substrateConfoundBanner")
-        detail = report.findings or report.not_evaluated or report.warnings
-        if detail:
-            lbl.setToolTip("\n\n".join(detail))
-        return lbl
-
-    def _apply_axis_notes(self, scatter, report, axis_components=None, coords=None, proxy=None):
-        """Rename any plotted axis that IS the contamination.
-
-        This is the "refuse the interpretation, keep the plot" half of the decision: the banner can
-        be scrolled past, but an axis still labelled 'PC1 (79.2%)' and nothing else invites the
-        reader to name it after its variance instead of after what it measures. Guarded — a
-        renaming failure must never cost the user the scatter."""
-        try:
-            notes = _sc.axis_notes(report, axis_components, coords=coords, proxy=proxy)
-            for ax, side in ((0, "bottom"), (1, "left")):
-                if ax in notes:
-                    axis = scatter.getAxis(side)
-                    cur = axis.labelText or ""
-                    axis.setLabel(f"{cur}  {notes[ax]}", **self._label_css)
-        except Exception:
-            _logger.debug("substrate axis relabelling skipped", exc_info=True)
+    # NOTE: `_confound_banner` and `_apply_axis_notes` used to live here. They painted the
+    # substrate verdict above the scatter and appended "⚠ = cell-vs-glass beam fill (ρ=...)" to the
+    # contaminated axis label. Both were removed on 2026-07-22 with the rest of the on-plot
+    # warnings — see the module header. An axis that reads "PC1 (79.2%)" now reads exactly that.
 
     def _analysis_plot_polish(self, plot):
         """Shared polish for every Analysis-tab plot: disable autoSIPrefix
@@ -465,12 +442,11 @@ class _ClusteringPanel:
         # cluster overlay below runs on `coords_all`, and on another well the mixing axis need not
         # be the leading one.
         # `explained_variance_ratio_` is not decoration: it decides whether a contaminated
-        # component is big enough to withdraw the whole plot or only its own axis.
-        report = self._substrate_report(ctx, spec, coords_all[:, :2], scores=coords_all,
-                                        components=pca.components_,
-                                        variance_ratio=pca.explained_variance_ratio_)
-        entry["_substrate_report"] = report
-        self._apply_axis_notes(scatter, report, {0: 0, 1: 1})
+        # component is big enough for the verdict to speak for the whole embedding, or is only
+        # reported as a note naming that one component.
+        entry["_substrate_report"] = self._substrate_report(
+            ctx, spec, coords_all[:, :2], scores=coords_all, components=pca.components_,
+            variance_ratio=pca.explained_variance_ratio_)
         scree = _make_scree_widget(var)
         loadings = _make_loadings_widget(pca.components_, wavenumbers)
 
@@ -478,9 +454,6 @@ class _ClusteringPanel:
         layout = QVBoxLayout(container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        banner = self._confound_banner(report)
-        if banner is not None:
-            layout.addWidget(banner)
         layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
         _add_clustering_overlay(entry, coords_all, layout, ctx)
         layout.addWidget(scree)
@@ -515,10 +488,7 @@ class _ClusteringPanel:
         scatter = _embedding_widget(coords, ids, "t-SNE 1", "t-SNE 2", ctx=ctx)
         scatter.setMinimumWidth(_TSNE_SCATTER_MIN_W)   # shrink to fit the side colorbar on narrow panels
         entry = reg[-1]
-        report = self._substrate_report(ctx, spec, coords)
-        entry["_substrate_report"] = report
-        self._apply_axis_notes(scatter, report, None, coords=coords,
-                               proxy=self._glass_proxy(ctx, len(spec)).primary)
+        entry["_substrate_report"] = self._substrate_report(ctx, spec, coords)
         info = QLabel(f"Perplexity: {perplexity}")
         info.setStyleSheet("color: gray;")
         info.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -527,9 +497,6 @@ class _ClusteringPanel:
         layout = QVBoxLayout(container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        banner = self._confound_banner(report)
-        if banner is not None:
-            layout.addWidget(banner)
         # One white figure box: an (animation) TITLE on top, the scatter + colour-scale host in the
         # middle row, and a small CAPTION at the bottom — so the live view matches the exported GIF
         # (same title/caption text). The title/caption + colorbar host are hidden until an animation
@@ -543,21 +510,10 @@ class _ClusteringPanel:
         caption_host = QLabel(); caption_host.setVisible(False); caption_host.setWordWrap(True)
         caption_host.setAlignment(Qt.AlignmentFlag.AlignCenter)
         caption_host.setStyleSheet("background: white; color: gray; font-size: 8pt;")
-        # The substrate verdict as a red SUB-CAPTION inside the figure box. The banner above is a
-        # tab widget: it is not part of the figure, so it is lost the moment anyone crops the white
-        # rectangle out of a screenshot — and it is absent entirely from the exported GIF, which is
-        # the artifact most likely to reach a talk. This line is inside the box, and the same text
-        # rides into every exported frame via figure_texts (see _substrate_note there).
-        verdict_host = QLabel(); verdict_host.setWordWrap(True)
-        verdict_host.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        verdict_host.setStyleSheet(
-            "background: white; color: #b00020; font-size: 8pt; font-weight: bold;")
-        _vtxt = ""
-        try:
-            _vtxt = _sc.caption_line(report)
-        except Exception:
-            _logger.debug("substrate caption line unavailable", exc_info=True)
-        verdict_host.setText(_vtxt); verdict_host.setVisible(bool(_vtxt))
+        # (A red substrate-verdict SUB-CAPTION used to sit inside this box, between the scatter and
+        # the caption, and the same sentence was prepended to the exported GIF's caption. Both were
+        # removed on 2026-07-22 — see the module header. The figure box now holds exactly what it
+        # says it holds: the title, the plot, and the caption.)
         white_box = QWidget(); white_box.setObjectName("tsnePlotBox")
         white_box.setStyleSheet("#tsnePlotBox { background: white; }")   # scoped so pyqtgraph is untouched
         wb = QVBoxLayout(white_box); wb.setContentsMargins(8, 6, 8, 6); wb.setSpacing(4)
@@ -565,7 +521,6 @@ class _ClusteringPanel:
         _mid = QHBoxLayout(); _mid.setContentsMargins(0, 0, 0, 0); _mid.setSpacing(0)
         _mid.addWidget(scatter); _mid.addWidget(cbar_host)
         wb.addLayout(_mid)
-        wb.addWidget(verdict_host)          # red verdict directly under the scatter, ABOVE the caption
         wb.addWidget(caption_host)
         entry["_perp_title_host"] = title_host
         entry["_perp_caption_host"] = caption_host
@@ -693,18 +648,12 @@ class _ClusteringPanel:
         # No components and no loadings for a UMAP: the verdict rests on the neighbourhood
         # statistic (which asks the only question a UMAP reader asks — do points near each other
         # resemble each other?) and on the substrate share of the norm the distances came from.
-        report = self._substrate_report(ctx, spec, coords)
-        entry["_substrate_report"] = report
-        self._apply_axis_notes(scatter, report, None, coords=coords,
-                               proxy=self._glass_proxy(ctx, len(spec)).primary)
+        entry["_substrate_report"] = self._substrate_report(ctx, spec, coords)
 
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        banner = self._confound_banner(report)
-        if banner is not None:
-            layout.addWidget(banner)
         layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
         _add_clustering_overlay(entry, coords, layout, ctx)
         layout.addStretch(1)

@@ -812,7 +812,13 @@ def test_jsonable_sessions_coerces_objects_so_a_backfilled_round_can_save():
 
 
 # ---------------------------------------------------------------------------
-# The session bundle must not hand a collaborator an unqualified embedding label.
+# The session bundle carries PLAIN array names and no substrate verdict.
+#
+# For one day the bundled `results.npz` keys carried the verdict
+# (`cluster_kmeans3__SUBSTRATE_CONFOUNDED`) and a `substrate_confound.json` was written beside them.
+# The operator asked for that annotation gone from the exported record as well as from the plots,
+# so these are the INVERTED form of the tests that used to guard it — a bundle a collaborator opens
+# must not carry a caveat nobody asked for about a coverslip that may not even be the one in use.
 # ---------------------------------------------------------------------------
 def _snapshot_with_verdict(verdict):
     return {
@@ -845,44 +851,43 @@ def _bundled_results(tmp_path, snapshot):
     return names, npz, sub
 
 
-def test_bundled_results_npz_carries_the_substrate_verdict_in_the_KEY_NAMES(tmp_path):
-    """`np.load(results.npz)["cluster_kmeans3"]` is the leak the CSV rename does not cover.
-
-    The CSV renames its columns from the verdict, but the npz bundled beside it kept the bare
-    names — so a collaborator handed the session zip reads a beam-fill gradient under a
-    chemical name, months later, with no memory of any banner. Same mechanism as the CSV: the
-    verdict is welded to the NAME, so anything keyed on the old one fails loudly.
-    """
-    names, npz, sub = _bundled_results(tmp_path, _snapshot_with_verdict("confounded"))
-    assert "cluster_kmeans3" not in npz.files, npz.files
-    assert "cluster_kmeans3__SUBSTRATE_CONFOUNDED" in npz.files
-    assert "pca__SUBSTRATE_CONFOUNDED" in npz.files
-    assert "pca_var__SUBSTRATE_CONFOUNDED" in npz.files
-    # non-embedding columns are untouched: they are not derived from the embedding.
+def _assert_plain_npz(npz):
+    assert "cluster_kmeans3" in npz.files and "pca" in npz.files and "pca_var" in npz.files
     assert "ids" in npz.files and "band_a" in npz.files and "area" in npz.files
-    # ...and the verdict itself travels, so the reason is IN the bundle and not only in the name.
-    assert "substrate_confound.json" in names
-    assert sub["verdict"] == "confounded" and sub["findings"] == ["because reasons"]
+    for k in npz.files:
+        for marker in ("SUBSTRATE", "substrate", "CONFOUNDED", "UNCHECKED", "__"):
+            assert marker not in k, f"bundled array {k!r} carries an annotation"
 
 
-def test_an_UNCHECKED_verdict_also_renames_because_unmeasured_is_not_clean(tmp_path):
-    _names, npz, _sub = _bundled_results(tmp_path, _snapshot_with_verdict("caveat"))
-    assert "cluster_kmeans3__substrate_UNCHECKED" in npz.files
-    assert "cluster_kmeans3" not in npz.files
+def test_the_bundled_results_npz_uses_PLAIN_array_names_whatever_the_verdict(tmp_path):
+    """`np.load(results.npz)["cluster_kmeans3"]` works again, on every verdict.
+
+    "confounded" is the case that used to rename all three embedding arrays, so it is the one that
+    proves the revert; the others are here because a rename that survives on any single branch is
+    a rename that will come back.
+    """
+    for verdict in ("confounded", "caveat", "ok"):
+        _names, npz, _sub = _bundled_results(tmp_path, _snapshot_with_verdict(verdict))
+        _assert_plain_npz(npz)
 
 
-def test_a_clean_verdict_leaves_the_npz_names_alone(tmp_path):
-    """A suffix on every export would train people to strip it. Clean means clean."""
-    _names, npz, _sub = _bundled_results(tmp_path, _snapshot_with_verdict("ok"))
-    assert "cluster_kmeans3" in npz.files and "pca" in npz.files
-    assert not any("SUBSTRATE" in k or "substrate" in k for k in npz.files)
-
-
-def test_a_snapshot_with_NO_verdict_at_all_is_treated_as_unchecked(tmp_path):
-    """The verdict is absent only when the diagnostic never ran. Exporting a bare `cluster_kmeans3`
-    in that case is exactly the silent pass this mechanism exists to remove."""
+def test_a_snapshot_with_NO_verdict_at_all_also_bundles_plain_names(tmp_path):
+    """The former `__substrate_UNCHECKED` path: the diagnostic never ran. That is a fact about the
+    run, not about the labels, and it does not belong in an array name either."""
     snap = _snapshot_with_verdict("ok")
     snap.pop("substrate_confound")
-    names, npz, _sub = _bundled_results(tmp_path, snap)
-    assert "cluster_kmeans3__substrate_UNCHECKED" in npz.files
-    assert "substrate_confound.json" not in names        # nothing to write, and no invented verdict
+    _names, npz, _sub = _bundled_results(tmp_path, snap)
+    _assert_plain_npz(npz)
+
+
+def test_no_substrate_confound_json_is_bundled(tmp_path):
+    """The verdict used to travel as its own JSON member so the bundle could explain its own column
+    names. With the names plain there is nothing to explain, and a caveat file in a zip handed to a
+    collaborator is the same unasked-for claim as the banner, with a longer half-life."""
+    for verdict in ("confounded", "caveat", "ok"):
+        names, _npz, sub = _bundled_results(tmp_path, _snapshot_with_verdict(verdict))
+        assert "substrate_confound.json" not in names, verdict
+        assert sub is None
+    # ...and the rest of the results bundle is still there — this removed a member, not the feature.
+    names, _npz, _sub = _bundled_results(tmp_path, _snapshot_with_verdict("confounded"))
+    assert "results.npz" in names and "results.csv" in names

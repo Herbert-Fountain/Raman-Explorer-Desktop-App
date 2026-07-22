@@ -97,9 +97,7 @@ def _full_snap(verdict="ok"):
 
 
 def test_snapshot_csv_full_columns_and_order():
-    """The clean-verdict export keeps the historical column names EXACTLY. A rename that fired on
-    every run would train the reader to ignore it, so `PC1`/`kmeans3_cluster` must survive
-    untouched when the substrate check passes."""
+    """The historical column names, exactly."""
     rows = _rows(rs.snapshot_csv(_full_snap("ok")))
     assert rows[0] == ["cell_id", "band_a_mean", "band_b_mean", "Cell Area",
                        "group", "PC1", "PC2", "kmeans3_cluster"]
@@ -107,46 +105,69 @@ def test_snapshot_csv_full_columns_and_order():
     assert rows[2] == ["2", "2.5", "4.0", "20.0", "dead", "0.75", "0.125", "1"]
 
 
-def test_snapshot_csv_renames_embedding_columns_when_confounded():
-    """A confounded embedding must not export a column a script can read as chemistry. The verdict
-    lives in the column NAME, so a consumer keyed on `kmeans3_cluster` raises a KeyError rather
-    than silently ingesting a beam-fill gradient."""
-    rows = _rows(rs.snapshot_csv(_full_snap("confounded")))
-    assert rows[0][-3:] == ["PC1__SUBSTRATE_CONFOUNDED", "PC2__SUBSTRATE_CONFOUNDED",
-                            "kmeans3_cluster__SUBSTRATE_CONFOUNDED"]
-    assert "kmeans3_cluster" not in rows[0]     # the readable-as-clean name is GONE, not duplicated
-    assert rows[1][-1] == "0" and rows[2][-1] == "1"   # the labels themselves are unchanged
+# ---------------------------------------------------------------------------------------------
+# Exported column names are PLAIN, whatever the substrate verdict says.
+#
+# For one day (2026-07-21 to 2026-07-22) the verdict was welded onto them —
+# `kmeans3_cluster__SUBSTRATE_CONFOUNDED`, `PC1__substrate_UNCHECKED` — so a downstream consumer
+# would fail loudly rather than read a beam-fill gradient as chemistry. The operator asked for that
+# annotation removed from the exported record as well as from the plots, and he has the better of
+# the argument: it is a claim about one coverslip, stamped onto an artifact that outlives it, and
+# it fires on a substrate the diagnostic cannot even see.
+#
+# These three are the INVERTED form of the tests that used to guard the suffixes. They are here so
+# an automatic annotation cannot come back into an operator-facing export by accident.
+# ---------------------------------------------------------------------------------------------
+_VERDICT_MARKERS = ("SUBSTRATE", "substrate", "CONFOUNDED", "UNCHECKED", "__")
 
 
-def test_snapshot_csv_marks_an_unverdicted_embedding_as_unchecked():
-    """No verdict is not a clean verdict. A snapshot carrying embedding columns but no
-    `substrate_confound` record means the check never ran, and exporting a bare `PC1` there is the
-    silent pass this whole mechanism exists to remove."""
+def _assert_plain(cols):
+    for c in cols:
+        for marker in _VERDICT_MARKERS:
+            assert marker not in c, f"exported column {c!r} carries an annotation"
+
+
+def test_a_CONFOUNDED_verdict_still_exports_plain_column_names():
+    """The strongest form of the guard: this snapshot's verdict is `confounded`, the case that used
+    to rename all three embedding columns, and the header is byte-identical to the clean one."""
+    confounded = _rows(rs.snapshot_csv(_full_snap("confounded")))
+    assert confounded[0] == _rows(rs.snapshot_csv(_full_snap("ok")))[0]
+    _assert_plain(confounded[0])
+    assert confounded[0][-3:] == ["PC1", "PC2", "kmeans3_cluster"]
+    assert confounded[1][-1] == "0" and confounded[2][-1] == "1"   # the labels are unchanged
+
+
+def test_an_UNVERDICTED_snapshot_also_exports_plain_names():
+    """The other former suffix — `__substrate_UNCHECKED`, applied when the diagnostic never ran.
+    'We did not check' is not a finding about the data and does not belong in a column name."""
     rows = _rows(rs.snapshot_csv(_full_snap(None)))
-    assert rows[0][-3:] == ["PC1__substrate_UNCHECKED", "PC2__substrate_UNCHECKED",
-                            "kmeans3_cluster__substrate_UNCHECKED"]
+    _assert_plain(rows[0])
+    assert rows[0][-3:] == ["PC1", "PC2", "kmeans3_cluster"]
 
 
-def test_a_pca_only_snapshot_still_carries_a_verdict():
-    """PC1/PC2 are exported whether or not K-means ran. A well too small to cluster must not
-    export an unqualified `PC1` — the verdict has to be computed for the PCA columns themselves."""
+def test_rename_embedding_keys_is_the_identity_map_for_every_verdict():
+    """The one seam `snapshot_csv`, `session_io`'s results.npz and the GUI-golden fingerprint all
+    route their names through, so the three cannot drift. Kept as a function precisely so a future
+    naming scheme lands in ONE place; today it must not touch a single name."""
+    for verdict in ("ok", "caveat", "confounded", None):
+        snap = _full_snap(verdict)
+        assert rs.rename_embedding_keys(snap) == {k: k for k in snap}, verdict
+        keys = ["pca", "pca_var", "cluster_kmeans3", "ids", "area"]
+        assert rs.rename_embedding_keys(snap, keys) == {k: k for k in keys}, verdict
+
+
+def test_a_pca_only_snapshot_still_measures_a_verdict():
+    """The diagnostic runs for the PCA columns whether or not K-means succeeded. It no longer
+    changes what is exported, but a verdict computed only when clustering happens to work is a
+    diagnostic with a silent hole in it — and the in-memory record is what a deliberate caller
+    reads."""
     rng = np.random.default_rng(3)
     art = {"ids": np.array([1, 2]), "spectra": rng.random((2, 40)),
            "wn": np.linspace(400.0, 3100.0, 40)}
     snap = rs.compute_snapshot(art)
     assert "pca" in snap and "cluster_kmeans3" not in snap     # 2 cells: PCA yes, KMeans no
     assert isinstance(snap.get("substrate_confound"), dict)
-    # (the 2-cell CSV crash this used to sidestep is fixed — see
-    #  test_a_two_cell_well_renders_a_csv_with_only_the_component_that_exists)
-    assert rs._sfx_from(snap, __import__(
-        "raman.analysis.substrate_confound", fromlist=["x"]).csv_column_suffix) != ""
-
-
-def test_snapshot_csv_suffix_touches_only_embedding_columns():
-    """The rename is scoped to what the embedding produced. Band means, area and group are
-    measurements, not projections, and a substrate verdict says nothing about them."""
-    rows = _rows(rs.snapshot_csv(_full_snap("confounded")))
-    assert rows[0][:5] == ["cell_id", "band_a_mean", "band_b_mean", "Cell Area", "group"]
+    _assert_plain(_rows(rs.snapshot_csv(snap))[0])
 
 
 def test_snapshot_csv_omits_absent_columns():
@@ -292,12 +313,10 @@ def test_a_two_cell_well_renders_a_csv_with_only_the_component_that_exists():
 
     rows = _rows(rs.snapshot_csv(snap))          # must not raise
 
-    sub = rs._sfx_from(snap, __import__(
-        "raman.analysis.substrate_confound", fromlist=["x"]).csv_column_suffix)
-    assert f"PC1{sub}" in rows[0], rows[0]
+    assert "PC1" in rows[0], rows[0]
     assert not any(c.startswith("PC2") for c in rows[0]), (
         f"PC2 was exported for a well that has only one component: {rows[0]}")
     # Header and body must agree, or a consumer silently reads the wrong column.
     assert len(rows) == 3 and all(len(r) == len(rows[0]) for r in rows[1:]),         f"header/row width mismatch: header {len(rows[0])}, rows {[len(r) for r in rows[1:]]}"
-    assert float(rows[1][rows[0].index(f"PC1{sub}")]) == pytest.approx(
+    assert float(rows[1][rows[0].index("PC1")]) == pytest.approx(
         float(snap["pca"][0, 0])), "PC1 value did not survive the render"

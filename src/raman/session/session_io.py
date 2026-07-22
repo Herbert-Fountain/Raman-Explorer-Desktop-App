@@ -518,20 +518,17 @@ def write_session_zip(data):
             from raman.analysis import results_snapshot as _rs
             _snap = data["results_snapshot"]
             _keep = ("ids", "band_a", "band_b", "area", "pca", "pca_var", "cluster_kmeans3")
-            # The ARRAY NAMES carry the substrate verdict, exactly as the CSV's column names do.
-            # Without this a collaborator handed the zip reads `np.load(results.npz)["cluster_kmeans3"]`
-            # and gets a beam-fill gradient under a chemical name, with no banner anywhere near it —
-            # the CSV rename never covered this second copy of the same labels.
+            # `rename_embedding_keys` is the IDENTITY map: the bundled array names are plain, and
+            # this call is the shared seam that keeps them in step with results.csv and the GUI
+            # golden fingerprint. For one day it appended the substrate verdict here
+            # (`cluster_kmeans3__SUBSTRATE_CONFOUNDED`); the operator asked for that annotation
+            # removed from the exported record as well as from the plots, so a `substrate_confound.json`
+            # is no longer written beside this either. See `results_snapshot.rename_embedding_keys`.
             _ren = _rs.rename_embedding_keys(_snap, _keep)
             _num = {_ren[k]: _np.asarray(v) for k, v in _snap.items() if k in _keep}
             _rbuf = _io.BytesIO(); _np.savez_compressed(_rbuf, **_num)
             _rbytes = _rbuf.getvalue()
             _add("results.npz", (lambda _b=_rbytes: _b), stored=True)
-            # ...and the verdict itself, so the bundle explains its own column names instead of
-            # only shouting at whoever reads them.
-            if isinstance(_snap.get("substrate_confound"), dict):
-                _sb = _json.dumps(_snap["substrate_confound"], indent=2).encode("utf-8")
-                _add("substrate_confound.json", (lambda _b=_sb: _b))
             if data.get("results_csv"):
                 _rc = data["results_csv"]
                 if isinstance(_rc, str):
