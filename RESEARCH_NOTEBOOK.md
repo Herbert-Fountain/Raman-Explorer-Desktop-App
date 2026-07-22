@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-270 entries across 2 months, newest first — the same order as the notebook itself.
+271 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 263 entries
+### 2026-07 — 264 entries
 
+- 2026-07-22 — [The 2446 cm⁻¹ feature is an instrument ripple, and the "silent region" is not a usable null](#2026-07-22--the-2446-cm-feature-is-an-instrument-ripple-and-the-silent-region-is-not-a-usable-null)
 - 2026-07-22 — [The band kernel stops depending on the instrument's grid, and stops letting literature disagreement act as a weight](#2026-07-22--the-band-kernel-stops-depending-on-the-instruments-grid-and-stops-letting-literature-disagreement-act-as-a-weight)
 - 2026-07-22 — [Raman→viability survives the substrate, and contains real chemistry; but the morphology control never did its job](#2026-07-22--ramanviability-survives-the-substrate-and-contains-real-chemistry-but-the-morphology-control-never-did-its-job)
 - 2026-07-22 — [The substrate spectrum, measured at last; and substrate intensity cannot gauge cell thickness](#2026-07-22--the-substrate-spectrum-measured-at-last-and-substrate-intensity-cannot-gauge-cell-thickness)
@@ -298,6 +299,81 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The 2446 cm⁻¹ feature is an instrument ripple, and the "silent region" is not a usable null
+
+**Motivation.** Herb pushed back on a habit rather than a result: *"just because a band is unassigned or
+in a silent region does not mean it is not biology or that it is not important… don't make assumptions
+or blindly trust as general advice. We must be rigorous and skeptical as scientists."* He was right that
+the ~2446 cm⁻¹ feature — the **fourth-largest peak in the pooled preprocessed mean** — had been recorded
+as "unassigned" and quietly set aside. The heuristic being leaned on is also weaker than it sounds:
+1800–2800 cm⁻¹ is *biologically* quiet, which is precisely why it is the window used for bioorthogonal
+Raman tags (alkyne, nitrile, C–D), and cysteine S–H sits at ~2550–2580. A real band there would be
+interesting, not anomalous. This entry records testing it properly.
+
+**The answer is neither of the two things it was assumed to be.** It is not cellular, and it is also not
+a glass Raman band.
+
+*Not cellular.* The 5/26 area scan is the only acquisition holding cells and bare glass in a single
+instrument state, so the question is settled by contrast rather than inference. Bare-glass to on-cell
+ratios: CH 2935 **×28.9**, the real cell band at 1450 **×7.3**, the measured glass bands **0.903** and
+**0.866** — and 2446 at **0.902 (95% CI 0.882–0.924)**, statistically indistinguishable from glass.
+Across 2051 cells ρ(h(CH), h2446) = **−0.194**, against **+0.789** for 1450, and CH-*poor* cells carry
+more of it than CH-rich. Cells contribute nothing to it.
+
+*Not glass either.* The two genuine glass bands keep a constant ratio — 569/1097 spans 0.451–0.497
+across seven independent source spectra, CV 3.5%, as two bands of one material must. But
+h(2446)/h(1097) spans **0.034–0.097**, a factor of 2.9, and between May and June the glass bands fell
+×0.78 while 2446 rose ×1.86 — in *opposite directions*. It is session-specific instrument background.
+
+*What it actually is.* It is the largest crest of a **phase-locked ripple**, not an isolated object.
+Consecutive minima in the best-averaged substrate spectrum lie at 1859, 1980, 2107 and 2232 cm⁻¹ —
+spacings 121, 127, 125, mean **124.3 ± 2.5** — and the high-passed 1800–2350 pattern cross-correlates
+between the May area scan and the June blanks at **exactly zero lag, r = 0.65**, three months apart.
+That is consistent with **CCD etaloning** (free spectral range 124 cm⁻¹ → nd ≈ 40 µm → d ≈ 10 µm in
+silicon, a standard back-illuminated thickness). Recorded as a hypothesis, not as established.
+
+**Methodological decision — and the part worth keeping.** The reported "FWHM ~72" turned out to be a
+property of the baseline model rather than of the feature: three anchor choices give 64.2, 71.4 and
+80.4, and a joint Gaussian-plus-polynomial fit prefers 100–200. More seriously, **band-versus-baseline
+is not identifiable from these mean spectra at all.** A sliding-Gaussian profile detector reports
+t = 17.7–20.4 at 2446 and places its maximum over 1900–2700 at 2440–2452 in all six source spectra,
+which looks decisive. Calibrated against simulated band-free data it is not: assuming a degree-5
+background gives **p < 0.003**, assuming degree-9 gives **p ≈ 1.0**. Changing the polynomial order by
+four moves the same data from decisive to unremarkable, because the statistic is reporting *how rigid
+the baseline was assumed to be*. And both data-driven "flexible" nulls are contaminated by the very
+feature under test, so **no non-circular statistical null exists here.** Only the physical blank-versus-
+cell contrast decides it. The operational rule this leaves behind: **when something looks like a band,
+reach for a contrast, not a p-value.**
+
+**A hypothesis that had to be excluded rather than dismissed.** Because that window is where
+bioorthogonal labels live, "our processing would destroy anything there" could not be assumed. Injecting
+5-count Gaussians into 300 real cell spectra and running the actual `RamanPreprocessor` recovers
+0.60–1.04 of the injected amplitude at 2100, 2250, 2446 and 2570 across FWHM 10–200 — comparable to
+phenylalanine's recovery. The pipeline is not hiding a tag.
+
+**🔴 The consequence that reaches other analyses.** This project uses 1800–2600 as a **noise reference**
+and 1800–2700 had been handed to a permutation-importance analysis as an **empty-region null**. Both are
+wrong. Per-channel AUC against the fluorescence label, each window judged against its own
+label-permutation null, gives median |AUC−0.5| of **0.0377 for 1800–2700** (max 0.1434 against a null
+95th percentile of 0.0917) and **0.1215 for 2400–2500** — the latter as label-informative as the glass
+window itself (0.1409) and as the CH window (0.1221), with every one of its 27 channels above 0.05.
+**1900–2200 is clean** (median 0.0165) and is the window to use; 1800–2350 is acceptable. A positive
+control at 1500–1620 flags as contaminated, confirming the test has power.
+
+The mechanism is the one already documented: drop L2 normalisation and 2400–2500's median collapses
+0.1215 → 0.0512, exactly as the glass window goes 0.1409 → 0.0062. The apparent information in the
+"silent" region is the substrate arriving through normalisation, not chemistry.
+
+**How it was verified, and one honest limitation.** Every number comes from loaded data with the
+producing script retained; the detector was calibrated against simulated band-free spectra rather than
+trusted; the despiker was shown to move the feature by only +0.2%, excluding cosmic-ray residue; and the
+feature is present in all three independent acquisitions. **The limitation:** the workflow's primary
+characterisation agent died on an API error, so its adversarial reviewer performed the analysis
+unassisted. These findings are internally controlled but have **no independent check**, and should be
+replicated before being relied on outside this notebook.
+
+---
 
 ## 2026-07-22 — The band kernel stops depending on the instrument's grid, and stops letting literature disagreement act as a weight
 

@@ -213,10 +213,98 @@ meaningful for the first time.
 
 ---
 
-## Unexplained
+## The 2446 cm⁻¹ feature — RESOLVED 2026-07-22, and it is not a band
 
-A band at **2446 cm⁻¹** (prominence 9.1 counts, FWHM 72) sits in the substrate endmember and is the
-fourth-largest feature in the pooled preprocessed mean (0.0215). Unassigned.
+Originally recorded here as "a band at 2446 cm⁻¹ (prominence 9.1 counts, FWHM 72), unassigned". The
+numbers reproduce (pooled preprocessed value **0.02148 at 2450.0**, rank 4 by prominence; per-cell
+median local-baseline height **9.097**), but two of the words were wrong.
+
+**It is not cellular.** The 5/26 area scan is the only acquisition holding cells *and* bare glass in one
+instrument state, so it settles this by contrast rather than by inference:
+
+| band | bare glass | on cell | on/off | 95% CI |
+|---|---:|---:|---:|---|
+| CH 2935 | 6.23 | 180.11 | **×28.9** | 26.7–31.1 |
+| 1450 | 7.38 | 53.68 | **×7.3** | 6.96–7.59 |
+| 1097 (measured glass) | 143.20 | 129.35 | 0.903 | 0.893–0.914 |
+| 569 (measured glass) | 74.59 | 64.62 | 0.866 | 0.852–0.879 |
+| **2446** | **17.63** | **15.91** | **0.902** | **0.882–0.924** |
+
+Its on/off ratio is statistically indistinguishable from the glass bands'. Across 2051 cells
+ρ(h(CH), h2446) = **−0.194**, against **+0.789** for the genuine cell band at 1450, and CH-*poor* cells
+carry more of it (9.80) than CH-rich (8.40). Cells contribute nothing to it.
+
+**But it is not glass Raman either.** 569/1097 is constant across all seven source spectra
+(0.451–0.497, CV 3.5%) — as two bands of one material must be. h(2446)/h(1097) spans **0.034–0.097**, a
+factor of 2.9, and between May and June the glass bands fell ×0.78 while 2446 rose ×1.86 — *opposite
+directions*. It is session-specific instrument background, not substrate chemistry.
+
+**It is the largest crest of a phase-locked ripple, not an isolated feature.** Consecutive minima in the
+best-averaged substrate spectrum fall at 1859 / 1980 / 2107 / 2232 cm⁻¹ — spacings **121, 127, 125**
+(mean 124.3 ± 2.5). The high-passed 1800–2350 pattern cross-correlates between the May area scan and the
+June blanks at **exactly zero lag, r = 0.65**, three months apart. That is consistent with **CCD
+etaloning** (FSR 124 cm⁻¹ → nd ≈ 40 µm → d ≈ 10 µm silicon, a standard back-illuminated thickness).
+Offered as a hypothesis, not established.
+
+**"FWHM ~72" was a property of the baseline model, not of the feature.** Three anchor choices give
+64.2 / 71.4 / 80.4, and a joint Gaussian-plus-polynomial fit prefers 100–200. A real band's width does
+not move threefold with the background model.
+
+### The methodological lesson, which is the durable part
+
+**Band-versus-baseline is not identifiable from the mean spectrum here, and no statistical test on
+these spectra can decide it.** A sliding-Gaussian profile detector gives t = 17.7–20.4 at 2446 and puts
+its maximum over 1900–2700 at 2440–2452 in **all six** source spectra — which looks decisive. Calibrated
+against simulated band-free data it is not:
+
+| assumed background | null max-t (95th pct) | p for the observed 17.7–20.4 |
+|---|---:|---|
+| degree-5 (the detector's own null) | 2.45 (3.38) | **< 0.003** |
+| degree-9 | 20.98 (21.51) | **≈ 1.0** |
+
+Change the polynomial order by four and the same data go from decisive to unremarkable. The statistic
+reports *how rigid you assumed the baseline was*, not whether a band is present. And both data-driven
+"flexible" nulls are contaminated by the very feature under test, so there is **no non-circular
+statistical null available**. Only the physical blank-versus-cell contrast decides it — which is why the
+table above, not any p-value, is what resolved this.
+
+### Cleared: the pipeline is not hiding a bioorthogonal tag
+
+1800–2800 cm⁻¹ is the window used for alkyne, nitrile and C–D labels, so "our processing destroys
+anything there" had to be excluded rather than assumed. Injecting 5-count Gaussians into 300 real cell
+spectra and running the actual `RamanPreprocessor`, recovered fraction:
+
+| FWHM | 2100 | 2250 | 2446 | 2570 | *Phe 1004* | *CH 2935* |
+|---|---:|---:|---:|---:|---:|---:|
+| 10 | 0.60 | 0.61 | 0.65 | 0.65 | *0.56* | *0.67* |
+| 20 | 0.86 | 0.87 | 0.93 | 0.92 | *0.87* | *0.93* |
+| 50 | 0.89 | 0.88 | 1.03 | 0.99 | *1.00* | *1.00* |
+| 200 | 0.52 | 0.46 | 0.89 | 0.76 | — | — |
+
+A tag in that window would be recovered about as well as phenylalanine is.
+
+### 🔴 Consequence for analysis: 1800–2700 is NOT a usable null window
+
+Per-channel AUC against the FL label under the shipped pipeline, each window judged against its own
+label-permutation null:
+
+| window | channels | median \|AUC−0.5\| | max | null 95th | verdict |
+|---|---:|---:|---:|---:|---|
+| 1800–2700 | 233 | 0.0377 | 0.1434 | 0.0917 | **CONTAMINATED** |
+| 2400–2500 | 27 | **0.1215** | 0.1422 | 0.0707 | **CONTAMINATED** |
+| 2350–2700 | 94 | 0.0920 | 0.1434 | 0.0817 | **CONTAMINATED** |
+| **1800–2350** | 139 | 0.0264 | 0.0856 | 0.0914 | **ok** |
+| **1900–2200** | 75 | **0.0165** | 0.0766 | 0.0832 | **ok — cleanest** |
+| 1500–1620 (positive control) | 28 | 0.0811 | 0.1241 | 0.0704 | CONTAMINATED — the test has power |
+
+2400–2500 is **as label-informative as the glass window** (0.1409) and as CH (0.1221), and every one of
+its 27 channels exceeds 0.05. The mechanism is the one already documented here: drop L2 and the window's
+median collapses 0.1215 → 0.0512, exactly as the glass window goes 0.1409 → 0.0062. **Use 1900–2200 as
+the empty-region null and as the noise reference window. Do not use 1800–2700.**
+
+**Provenance caveat:** the workflow's primary characterisation agent died on an API error, so its
+adversarial reviewer performed the analysis unassisted. These findings therefore have **no independent
+check** — they are internally controlled but not replicated.
 
 ---
 
