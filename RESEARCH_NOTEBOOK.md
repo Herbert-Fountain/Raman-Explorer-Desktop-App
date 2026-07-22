@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-273 entries across 2 months, newest first — the same order as the notebook itself.
+274 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 266 entries
+### 2026-07 — 267 entries
 
+- 2026-07-22 — [Brightfield nucleus segmentation does not work on this data, and no amount of post-processing fixes it](#2026-07-22--brightfield-nucleus-segmentation-does-not-work-on-this-data-and-no-amount-of-post-processing-fixes-it)
 - 2026-07-22 — [The project is headlining the endpoint that fails its own holdout, and burying the one that survives](#2026-07-22--the-project-is-headlining-the-endpoint-that-fails-its-own-holdout-and-burying-the-one-that-survives)
 - 2026-07-22 — [How band SNR is referenced, recomputed; and two of my own corrections were themselves wrong](#2026-07-22--how-band-snr-is-referenced-recomputed-and-two-of-my-own-corrections-were-themselves-wrong)
 - 2026-07-22 — [The 2446 cm⁻¹ feature is an instrument ripple, and the "silent region" is not a usable null](#2026-07-22--the-2446-cm-feature-is-an-instrument-ripple-and-the-silent-region-is-not-a-usable-null)
@@ -301,6 +302,87 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — Brightfield nucleus segmentation does not work on this data, and no amount of post-processing fixes it
+
+**Motivation.** The nuclear-versus-cytoplasm template is gated because the nucleus mask covers a median
+**2.2%** of a cell's area — a nucleus is 10–30% of a spread adherent cell's footprint — so "nuclear"
+degenerates to the sampler's centre point and the comparison reproduces a mask-free geometric control at
+r = +0.9995. The obvious hypothesis was that our own post-processing was throwing model output away.
+It is not.
+
+**Root cause: partial domain transfer. aiSEGcell is finding a small refractile perinuclear core, not the
+nucleus.** Re-running the model exactly as the app does, the **probability map is itself nearly empty** —
+mean 0.012–0.020, 99th percentile 0.44–0.61. Lowering the threshold does not recover nuclei, it
+fragments them: at p ≥ 0.1 the median object *shrinks* to 2.9 µm as noise blobs appear, and the area
+fraction still never reaches the 10% gate. An independent reviewer reproduced this on four fresh crops
+the diagnosis never used.
+
+The objects are **scale-locked**: median absolute nucleus area is 19–25 µm² in every cell-size bin from
+under 300 µm² to over 2000 µm². A real nucleus scales with its cell; a fixed-size artifact does not.
+Median equivalent diameter is **4.83 µm**, **73.9% of objects are under 6 µm**, and only **2.7%** fall in
+the 8–20 µm range a Huh7 nucleus would occupy.
+
+**Everything else was ruled out with measurements, not argument.** There is no erosion, opening or size
+filter anywhere in our code. Six input preparations were compared, and our global percentile stretch is
+**better** than aiSEGcell's own default, which yields exactly zero (CLAHE also destroys the response
+entirely). Scale was swept from 0.181 to 2.90 µm/px and native 0.363 is optimal at every crop.
+Registration cannot be implicated — the mask is computed directly on the brightfield array on the same
+pixel grid as the labels. And the cell denominator is right: an independent Cellpose-SAM pass agrees
+with the app's labels to within 0.02 in coverage.
+
+**One clue was half a metric bug.** The alarming "46.5% of mask pixels lie outside any cell" is partly an
+artifact of comparing a whole-frame mask against a polygon-scoped label image — the session has a
+136-vertex include polygon covering 58.6% of the frame, and Cellpose only labelled cells inside it.
+Restricted to the polygon the fraction is **0.291**, not 0.465.
+
+**Methodological decision — the growth that was refused.** Growing the mask by per-cell hysteresis from
+its own seed reaches nucleus-scale area (2.4% → 12.9%) and would flip the gate to passing. It scores
+**IoU 0.148 against 0.202 for a blind disc of the same area placed at the distance-transform peak** —
+that is, *worse than a circle drawn without looking at the image*, winning on 46% of cells
+(Wilcoxon p = 0.21). **Growth manufactures exactly the quantity the gate measures while adding no
+nuclear information**, and shipping it would have converted a correctly-blocked analysis into a passing
+one that is pure geometry. It was not shipped, and that refusal is the most valuable result here.
+
+**There is no ground truth, and the weak label says the mask is not finding nuclei.** Checked rather than
+assumed: **there is no DNA channel** — only one of three fluorescence planes carries signal, the
+live/dead stain. The best available weak label is the nucleus-shaped hole in that cytoplasm-only stain,
+resolvable on just 69 of 5278 cells and centre-coincident (a 20% centre disc recalls 83% of it), so it
+cannot by itself distinguish a correct mask from a centre artifact. Against it the shipped mask scores
+**median IoU 0.000, precision 0.04 against a chance rate of 0.048, per-pixel AUC 0.016**. Alternatives
+were measured and rejected: Cellpose-SAM at diameters 20/30/45 px finds nothing at nuclear scale in
+97–100% of these cells, and a within-cell low-texture cue misses 81%.
+
+**What shipped, and a defect in it that two reviewers caught independently.** The cleanup drops
+detections lying in no segmented cell and fills the enclosed interior of a closed outline; it never grows
+an object outward. That moved `mask_outside_cells_fraction` from 0.465 to ~0 — but **that criterion was
+cleared by deleting the evidence, not the defect.** `refine_nucleus_mask` is `mask & (labels > 0)`, so
+the metric is structurally ~0 for *any* machine-produced mask, and the quality logging was reading the
+already-refined mask, so neither place the system could surface it would ever report a problem again.
+Worse, the deleted objects are the **same size class** as the kept ones (median 3.86 µm against
+4.86 µm), and detection density inside the include polygon (0.00318) is indistinguishable from outside
+it (0.00351) — in-cell density is only **8.2×** that of bare substrate. "Outside means false positive,
+inside means nucleus" is a location argument, not evidence, and if the same texture-driven process fires
+inside cells then a large share of the surviving mask is the same artifact.
+
+**Corrected here:** quality is now measured on the **raw** model output, before the cleanup, so the
+out-of-cell fraction still describes the model. Guarded by a binding test (mutation-verified: reverting
+the wiring gives *"the nucleus step no longer measures quality on the RAW model output"*). The cleanup
+itself is retained — it is a 0.016% no-op for the science, since `label_points` only ever reads in-cell
+pixels — but it can no longer silence the diagnostic.
+
+**Where this leaves the template.** The gate still blocks on area fraction, correctly, and it would still
+block on the closure/thickness criterion even with a perfect mask, because that is a normalisation
+defect rather than a segmentation one. **Brightfield nucleus segmentation cannot be rescued by better
+post-processing on this data.** If nuclear-versus-cytoplasmic Raman analysis is wanted, it needs a **DNA
+stain** — one Hoechst or DAPI channel would provide both a usable mask and, for the first time, ground
+truth against which any brightfield method could be validated. That is a bench decision, and it is the
+only route that makes this template answerable.
+
+One caveat worth recording: the outcome is field-dependent — spindly fields produce nucleus-like objects
+while large flat fields do not — so the median hides a bimodal result.
+
+---
 
 ## 2026-07-22 — The project is headlining the endpoint that fails its own holdout, and burying the one that survives
 

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from raman.imaging import nucleus_seg
 from raman.imaging.nucleus_seg import normalize_bf, tile_coords, stitch, points_in_mask
@@ -433,3 +434,45 @@ def test_coverage_two_pass_refine_false_keeps_the_old_behaviour():
     prob[20:25, 20:25] = 0.95
     mask, _st = coverage_two_pass(prob, labels, [1], refine=False)
     assert mask[22, 22]
+
+
+def test_quality_is_measured_before_the_in_cell_cleanup_not_after():
+    """`mask_outside_cells_fraction` must describe the MODEL, not the cleanup.
+
+    ``refine_nucleus_mask`` is ``mask & (labels > 0)``, so a quality measurement taken after it
+    reports ~0 out-of-cell pixels for ANY machine-produced mask -- on the real well it would say
+    1.6e-06 where the truth is 0.465, and the criterion would be unfalsifiable forever. That
+    fraction is the sharpest evidence that the model is firing on texture rather than nuclei, so
+    the cleanup must never be able to silence it.
+    """
+    labels = np.zeros((40, 40), dtype=np.int32)
+    labels[8:20, 8:20] = 1
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[10:14, 10:14] = True        # 16 px inside the cell
+    mask[30:34, 30:34] = True        # 16 px outside every cell
+    raw = nucleus_seg.mask_quality(mask, labels, [1])
+    assert raw["mask_outside_cells_fraction"] == pytest.approx(0.5), (
+        "half this mask lies outside every cell and the metric must say so")
+    refined = nucleus_seg.mask_quality(nucleus_seg.refine_nucleus_mask(mask, labels, fill_holes=False), labels, [1])
+    assert refined["mask_outside_cells_fraction"] == pytest.approx(0.0), (
+        "sanity: measuring after the cleanup is exactly what destroys the evidence")
+    assert raw["mask_outside_cells_fraction"] > refined["mask_outside_cells_fraction"], (
+        "the two must differ, or this test is not probing the binding it claims to")
+
+
+def test_the_segmentation_step_measures_quality_on_the_raw_mask():
+    """A binding guard, because the test above only proves the METRIC behaves correctly.
+
+    The defect was in the WIRING: the Targeting Setup nucleus step measured quality on the
+    already-refined mask, so the number it logged could never show an out-of-cell pixel. Source
+    inspection is the proportionate check -- the call sits inside a Qt worker closure with no
+    seam to reach it, and the property being guarded is exactly which name is passed.
+    """
+    src = (Path(__file__).resolve().parents[1]
+           / "targeting" / "targeting_segmentation.py").read_text(encoding="utf-8")
+    assert "mask_quality(_raw," in src, (
+        "the nucleus step no longer measures quality on the RAW model output. Measuring after "
+        "refine_nucleus_mask makes mask_outside_cells_fraction structurally ~0 for any mask, "
+        "which destroys the sharpest evidence that the model is firing on texture.")
+    assert "mask_quality(_mask," not in src, (
+        "quality is being measured on the refined mask again -- see the comment at that call site")

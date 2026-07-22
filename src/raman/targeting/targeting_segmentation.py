@@ -769,14 +769,26 @@ class SegmentationMixin(_Base):
             # Threshold 0.5, recover missed cells at a relaxed 0.3 within their
             # footprint, then the definitional cleanup (drop detections that lie in no
             # cell, fill closed outlines) and the quality measurement.
+            # Quality is measured on the RAW model output, before the in-cell cleanup.
+            # refine_nucleus_mask is `mask & (labels > 0)`, so measuring after it makes
+            # `mask_outside_cells_fraction` structurally ~0 for ANY machine-produced mask --
+            # it would report 1.6e-06 on a well whose true value is 0.465, and the criterion
+            # would be unfalsifiable forever. That fraction is the sharpest evidence we have
+            # that the model is firing on texture rather than on nuclei: out-of-cell objects
+            # are the SAME SIZE CLASS as the kept ones (median 3.86 vs 4.86 um), and in-cell
+            # detection density is only 8.2x that of bare substrate -- so if the same process
+            # fires inside cells, a large share of the surviving mask is the same artifact.
+            # Deleting those pixels is a location argument, not evidence, and it must not be
+            # allowed to silence the measurement.
+            _raw = _prob >= 0.5
+            _quality = _nuc.mask_quality(_raw, _labels, _cids)
             if _labels is not None and _cids:
                 _mask, _cstat = _nuc.coverage_two_pass(_prob, _labels, _cids,
                                                        hi=0.5, lo=0.3)
             else:
-                _mask = (_prob >= 0.5 if _labels is None else
-                         _nuc.refine_nucleus_mask(_prob >= 0.5, _labels))
+                _mask = (_raw if _labels is None else _nuc.refine_nucleus_mask(_raw, _labels))
                 _cstat = {}
-            return _mask, _cstat, _nuc.mask_quality(_mask, _labels, _cids)
+            return _mask, _cstat, _quality
 
         dlg.show()
         # Off-thread segmentation: on_progress drives the determinate dialog, on_done applies on the
