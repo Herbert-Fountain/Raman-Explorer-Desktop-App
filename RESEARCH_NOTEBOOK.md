@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-280 entries across 2 months, newest first — the same order as the notebook itself.
+281 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 273 entries
+### 2026-07 — 274 entries
 
+- 2026-07-22 — [The glass-confound warning comes off the plots and the exported record, and goes silent on a clean substrate](#2026-07-22--the-glass-confound-warning-comes-off-the-plots-and-the-exported-record-and-goes-silent-on-a-clean-substrate)
 - 2026-07-22 — [EMSC, tested against the literature: glass at 532 nm is fine, the additive model holds, and the correction still must not ship](#2026-07-22--emsc-tested-against-the-literature-glass-at-532-nm-is-fine-the-additive-model-holds-and-the-correction-still-must-not-ship)
 - 2026-07-22 — [One import button per focal band, and the coverage tally that nearly went with the others](#2026-07-22--one-import-button-per-focal-band-and-the-coverage-tally-that-nearly-went-with-the-others)
 - 2026-07-22 — [A substrate correction that does not remove the substrate, and an acceptance test I specified wrongly](#2026-07-22--a-substrate-correction-that-does-not-remove-the-substrate-and-an-acceptance-test-i-specified-wrongly)
@@ -308,6 +309,65 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The glass-confound warning comes off the plots and the exported record, and goes silent on a clean substrate
+
+**Motivation.** The operator's instruction, and it is correct on the merits: *"I don't want that error
+displayed on the plots because I can switch to a different substrate and said error won't hold true."*
+He is right twice over. First, the on-plot substrate warning is not a durable statement about his
+instrument — his substrate is defensible at 532 nm (Kerr et al. 2015; glass 0.9822 against a CaF₂
+benchmark, above IR-polished CaF₂), and it disappears entirely on a different substrate. Second, and
+worse, the diagnostic as built would have flagged a *clean* well on a new substrate rather than
+staying quiet — because it validated by *looking for* the glass signature, and absence of that
+signature fell through to an amber "unverified" caveat. This entry records taking the annotation off
+everything the operator sees, and fixing that inverted default.
+
+**What was removed.** From the clustering panel: the red banner above the PCA/UMAP/t-SNE scatter, the
+axis renaming that appended "⚠ = cell-vs-glass beam fill", the red verdict sub-caption inside the
+figure box, and the line contradicting the silhouette read-out. From the perplexity animation:
+`figure_texts` lost its substrate-note parameter, so nothing burns into the exported GIF.
+
+**The exported record too, on a second instruction** (*"yeah I want that gone too"*). Between
+2026-07-21 and this change, the substrate verdict was appended to every embedding-derived export name —
+`cluster_kmeans3__SUBSTRATE_CONFOUNDED`, `PC1__substrate_UNCHECKED` — in three places at once: the
+`results.csv` writer, the `results.npz` bundled into the session, and the GUI-golden fingerprint, all
+routed through one seam (`results_snapshot.rename_embedding_keys`). That seam is now the identity map,
+kept deliberately so the three sites can never drift apart again, and `session_io` no longer bundles
+the `substrate_confound.json`. A suffix a collaborator did not ask for on a column they open is the
+same unwanted claim as a banner on a plot.
+
+**Methodological decision — what stays.** The measurement is not deleted. `substrate_confound.py` and
+its tests remain, the verdict is still computed, and it is still parked in the in-memory snapshot for a
+deliberate caller. What changed is that it now *draws, prints, exports and annotates nothing on its
+own*. This is the right line: the science is available to anyone who asks for it, and it is absent from
+every artifact the operator or a collaborator opens without asking. A future substrate study can call
+`assess()` directly.
+
+**The binding fix — absence of substrate is now a silent `ok`, not a warning.** `glass_proxy` now
+distinguishes a *measured absence* from a *could-not-measure*. When every check ran in full and the
+substrate bands are simply not present — h(1097) and h(569) non-positive while the CH-stretch
+denominator is positive — the proxy is `absent` and `assess` returns a silent `ok`. When a check could
+*not* run (no raw arm, dead CH, too few cells) it still returns a caveat, because a well nobody could
+check must not report clean. The distinction is the whole point: on a different substrate the glass
+signature is genuinely absent and measured to be so, which is the good case and must be silent; on a
+broken acquisition the absence is unmeasured, which is not. A new end-to-end test builds a well with
+zero substrate contribution and asserts a silent, unannotated, unsuffixed `ok` through the real panel;
+its mutation — dropping the absence short-circuit — goes RED.
+
+**Verification.** 1248 passed, 1 skipped across the analysis and session suites; sixteen guards
+mutation-verified separately. Boot-checked 5/5 modes, and the live t-SNE clustering panel renders clean
+on the very session that measures "confounded" — no banner, axes reading "t-SNE 1"/"t-SNE 2", plain
+caption — with a perplexity GIF frame carrying only its title, perplexity label and grey caption. The
+GUI golden was re-blessed: the only leaf changes are the suffix revert (`cluster_kmeans3` with an
+*identical* sha256, so the data are unchanged and only the name reverted) and the dropped
+`substrate_verdict` key; `area` is unchanged at `e3af607f…`, n=2035, and a re-run without the bless flag
+passes clean.
+
+**Where this leaves the goal.** With the substrate work closed (three method families tried and all
+failed) and the warning gone, the route to clustering that shows chemistry is the CH stretch region,
+which is 99.7% cell by measurement and needs no correction at all — a separate, unblocked piece of work.
+
+---
 
 ## 2026-07-22 — EMSC, tested against the literature: glass at 532 nm is fine, the additive model holds, and the correction still must not ship
 
