@@ -14,8 +14,8 @@ import threading
 import pytest
 
 from qtpy.QtWidgets import QApplication
-from qtpy.QtTest import QTest
 
+from raman.core import qt_wait as _qt_wait
 from raman.core import qt_worker
 
 
@@ -41,12 +41,12 @@ def _sync_on():
     qt_worker.set_synchronous(prev)
 
 
-def _wait_for(pred, timeout_ms=3000):
-    waited = 0
-    while not pred() and waited < timeout_ms:
-        QTest.qWait(20)
-        waited += 20
-    return pred()
+def _wait_for(pred, timeout_s=20.0):
+    """Wall-clock wait with a GIL-releasing pump (see raman.core.qt_wait). The jobs here are
+    microseconds of Python, so 20 s is already a ~1e6x margin; the old ceiling was 3000 *nominal*
+    ms — 150 QTest.qWait(20) iterations of unknown real duration, pumped hard enough to starve the
+    very worker threads these tests wait on."""
+    return _qt_wait.wait_for(pred, timeout_s=timeout_s)
 
 
 # ============================ run_in_thread (legacy shim) ============================

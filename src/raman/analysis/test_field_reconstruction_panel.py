@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from qtpy.QtWidgets import QApplication
-from qtpy.QtTest import QTest
 
+from raman.core import qt_wait as _qt_wait
 from raman.analysis.field_reconstruction_panel import build_field_reconstruction_widget
 from raman.analysis.test_field_reconstruction import _multicell_fixture
 
@@ -20,12 +20,7 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def _wait_for(pred, timeout_ms=20000):
-    waited = 0
-    while not pred() and waited < timeout_ms:
-        QTest.qWait(25)
-        waited += 25
-    return pred()
+_wait_for = _qt_wait.wait_for            # real wall-clock deadline + a GIL-releasing pump; see qt_wait
 
 
 def _sources(with_masks=True, with_positions=True, empty_art=False):
