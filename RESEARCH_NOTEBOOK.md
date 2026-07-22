@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-276 entries across 2 months, newest first — the same order as the notebook itself.
+277 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 269 entries
+### 2026-07 — 270 entries
 
+- 2026-07-22 — [The blank acquisition path, traced end to end and repaired before its first real use](#2026-07-22--the-blank-acquisition-path-traced-end-to-end-and-repaired-before-its-first-real-use)
 - 2026-07-22 — [The embeddings now say what they are, and the warning travels with the figure](#2026-07-22--the-embeddings-now-say-what-they-are-and-the-warning-travels-with-the-figure)
 - 2026-07-22 — [Which vibrational modes drive the viability prediction: one, and it is not the one the table would suggest](#2026-07-22--which-vibrational-modes-drive-the-viability-prediction-one-and-it-is-not-the-one-the-table-would-suggest)
 - 2026-07-22 — [Brightfield nucleus segmentation does not work on this data, and no amount of post-processing fixes it](#2026-07-22--brightfield-nucleus-segmentation-does-not-work-on-this-data-and-no-amount-of-post-processing-fixes-it)
@@ -304,6 +305,92 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The blank acquisition path, traced end to end and repaired before its first real use
+
+**Motivation.** Correcting the coverslip-glass contamination requires a measured blank, and Herb agreed
+to acquire ~10–20 off-cell spots on his next sample. But the one time blanks were ever collected — ten
+of them, in June — the pipeline could not see them and the acquisition was effectively wasted. Sending
+him back to the microscope without first proving the path works would have risked repeating that. This
+entry records tracing every hop from placement to background derivation, and what was found.
+
+**Ten breaks in total, six from the trace and four more from an adversarial review.** The most
+important is that **there are two load buttons and only one kept the blanks.** "Load Band Result" (the
+banded path) worked. **"Load Raman Scan File" — the whole-population path, and the one whose name reads
+like the general-purpose choice — read only the file's first header line into a function whose entire
+return type is a set of *cell* ids.** Blanks parsed correctly as `kind='blank'` and were then simply
+never added; `band_results` was never written, so the Explore counter hit its `is None` branch and
+displayed nothing at all. That is the exact shape of the lost June acquisition, and it survived the
+first round of repairs untouched.
+
+**Name parsing was never the problem.** `_BLANK_RE` works and sets `point_kinds='blank'` correctly, and
+the real June `scan.csv` yields 459 cells and 10 blanks through `merge_band_results`. June failed
+because that file format predates `band_results.npz`, not because of a parse defect — a distinction
+worth recording, because the earlier "zero blank rows in all 24 sessions" check was true of the thing it
+measured and false as a statement about the data.
+
+**Methodological finding that affects the data quality directly.** The automatic blank picker
+**ignored `blank_min_distance_um` entirely** — the 30 µm value in `configs/config.yaml` was read only by
+a CLI path the GUI never calls. Measured on Session 23's forty placed blanks: median clearance 24.1 µm,
+**minimum 10.9 µm, and 26 of 40 inside 30 µm**. Blanks placed under the old code would have been
+contaminated by nearby cells, which is precisely what a substrate reference must not be. It is now a
+hard filter that never relaxes, and — because it needs the µm-per-pixel scale that only landmark
+calibration provides — an uncalibrated well now says so out loud rather than skipping the constraint
+silently.
+
+**Three more silent losses.** Blanks are binned by focal Z alongside cells, and a band whose bin held no
+cells dropped its blanks uncounted; in Session 23 five of twenty bands received **zero** blanks while
+others got up to eleven, and a zero-blank band printed nothing at all. The whole-population export
+dropped any focal tile containing blanks but no cells — and since blanks are chosen for maximum
+clearance, they are exactly the points most likely to be alone in a tile. And cross-round blank id
+reuse **discarded the new round's blanks entirely**, so a second acquisition round would have had no
+background whatsoever.
+
+**A threshold set from measurement rather than taste.** Warning only at zero blanks is not enough:
+Session 23 spread forty blanks across twenty bands, so acquiring one or two bands can yield one or two
+background spectra while the export cheerfully reports "+ 1 blanks". The evidence record asks for 10–20
+fitted as a plane, because S₀ varies with a CV of 8.0% across the field. The export now warns in red
+below **three** — a plane has three free parameters — and in orange below **ten**, the bottom of the
+range measured to get S₀ to about 5%, and states the split unconditionally: *"+ 2 blanks (of 18
+placed)"*.
+
+**How it was verified.** The real June `scan.csv`, with that session's own point list and labels, was
+driven through the repaired whole-population loader: **459 cells and all ten blanks arrive**, with
+finite 1024-channel spectra, a log line naming the blank count, and `mean_blank_spectrum` returning a
+real background vector. Mutation-verified — without the fix the test fails with *"the real June scan
+left `band_results` unset"*, and the only log line produced is `Loaded scan: scan.csv — 2/2 targets
+measured (100%)`, the June failure verbatim. Each of the four blockers was reverted separately and each
+produced its own distinct red.
+
+One subtlety worth recording because it would have been a silent cross-session data leak: session reopen
+must pass `feed_analysis=False`, since `_restore_scan` runs *before* `_restore_display` and
+`band_results` at that moment still holds the **previously open session's** spectra. Seeding the
+analysis off it would have mixed two wells.
+
+**A fixture claim that was checked rather than repeated.** The end-to-end fixture's docstring claimed
+CRLF line endings "exactly what comes off the instrument". Investigating, the two real exporters
+**disagree with each other** — the whole-population `scan.csv` is CRLF while the per-band export is bare
+LF, both using a `CCD cts` units row and padded scientific notation. The fixture was rebuilt
+byte-faithfully and all twenty-nine assertions pass under *both* layouts, so the importer handles the
+instrument's real formats and the fixture was not reverse-engineered from the importer. The docstring
+was the defect.
+
+**Also found:** the loaders write a `merged_per_cell_spectra.npz` beside whatever file they are pointed
+at, so a GUI-harness coverage run drops a 14 MB generated file into the otherwise-tracked
+`data/targeting/fixtures/`. Now explicitly git-ignored.
+
+**Deliverable for the bench:** `docs/BENCH-CHECKLIST-BLANKS.md`, written for someone standing at the
+instrument rather than for someone reading this codebase, with every quoted message grepped against the
+code that emits it. Register landmarks first; place 15–20 rather than 10, since ten is the *minimum
+useful* number after losses and five of the ten June blanks landed on cells or debris; and check three
+confirmations **before unmounting the sample** — the load message names a blank count (always, including
+zero), a zero count turns orange and says background subtraction will not be available, and Explore
+reads `Blank spectra: N`. If that reads zero, stop while the sample is still on the stage.
+
+Loading blanks deliberately does **not** switch background subtraction on. Getting blanks into the
+session and deciding to subtract them are separate decisions, and the second one belongs to analysis.
+
+---
 
 ## 2026-07-22 — The embeddings now say what they are, and the warning travels with the figure
 
