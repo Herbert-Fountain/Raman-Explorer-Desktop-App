@@ -699,6 +699,13 @@ class SegmentationMixin(_Base):
         dlg.setAutoReset(False)
         dlg.setValue(0)
 
+        # Read on the MAIN thread, use on the worker: the label raster and the cell ids
+        # are what the post-processing needs, and _ensure_blank_labels may rebuild the
+        # raster from the vector cells (a UI-side operation).
+        _labels = self._ensure_blank_labels()
+        _cids = [int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
+                 if c.get("id") is not None]
+
         def _on_prog(frac):
             dlg.setValue(max(0, min(100, int(frac * 100))))
 
@@ -714,18 +721,11 @@ class SegmentationMixin(_Base):
                 traceback.print_exception(type(res), res, res.__traceback__)
                 self._log(f"ERROR during nucleus segmentation: {res}", color="red")
                 return
-            # `res` is the full-res probability map. Two-pass: threshold 0.5,
-            # then recover missed cells at a relaxed 0.3 within their footprint.
-            _prob = res
-            _labels = self._ensure_blank_labels()
-            _cells = self._state.get("mosaic_cells") or []
-            _cids = [int(c["id"]) for c in _cells if c.get("id") is not None]
-            if _labels is not None and _cids:
-                _mask, _cstat = _nuc.coverage_two_pass(_prob, _labels, _cids,
-                                                       hi=0.5, lo=0.3)
-            else:
-                _mask = _prob >= 0.5
-                _cstat = {}
+            # `res` is (mask, per-cell status, quality) — all of it computed on the
+            # worker (see _work), because on a 190-megapixel mosaic the two-pass
+            # threshold, the cleanup and the quality measurement together cost ~10 s and
+            # this slot runs on the UI thread.
+            _mask, _cstat, _qual = res
             self._state["nucleus_mask"] = _mask
             self._state["nucleus_cell_status"] = _cstat
             # Re-segmentation may have given a nucleus to a cell previously excluded for "no_nucleus"
@@ -754,12 +754,29 @@ class SegmentationMixin(_Base):
                     f"Done — {_frac_nuc:.1f}% of the image is nuclear.")
                 self._log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
                      f"Bright Field is nuclear.")
+            # Say NOW whether this mask can carry a nuclear analysis. The same criteria
+            # are re-measured by nucleus_confound when the Ask tab runs, but the operator
+            # is at the microscope now and a mask that finds 2% of each cell is a reason
+            # to change the acquisition, not something to discover weeks later.
+            for _ln in _nuc.quality_lines(_qual):
+                self._log(_ln, color="orange" if "NOT finding" in _ln else "gray")
 
         def _work(task):
             if need_download:
                 _nuc.download_checkpoint(ckpt)
-            return _nuc.segment_nuclei_prob(
+            _prob = _nuc.segment_nuclei_prob(
                 bf, ckpt, progress=lambda f: task.report(float(f)))
+            # Threshold 0.5, recover missed cells at a relaxed 0.3 within their
+            # footprint, then the definitional cleanup (drop detections that lie in no
+            # cell, fill closed outlines) and the quality measurement.
+            if _labels is not None and _cids:
+                _mask, _cstat = _nuc.coverage_two_pass(_prob, _labels, _cids,
+                                                       hi=0.5, lo=0.3)
+            else:
+                _mask = (_prob >= 0.5 if _labels is None else
+                         _nuc.refine_nucleus_mask(_prob >= 0.5, _labels))
+                _cstat = {}
+            return _mask, _cstat, _nuc.mask_quality(_mask, _labels, _cids)
 
         dlg.show()
         # Off-thread segmentation: on_progress drives the determinate dialog, on_done applies on the

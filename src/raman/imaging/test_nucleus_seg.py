@@ -196,3 +196,240 @@ def test_status_from_mask_erasing_flips_has_to_none():
     mask = np.zeros((6, 6), dtype=bool)     # nucleus erased -> no overlap
     st = status_from_mask(mask, labels, [1], prev_status={1: "auto"})
     assert st[1] == "none", "erasing a cell's nucleus must flip it back to 'none'"
+
+
+# ---- refine_nucleus_mask (2026-07-22) ----------------------------------------
+# The refinement is DEFINITIONAL, not cosmetic: a nucleus is inside a cell, and the
+# interior of a closed nuclear outline is nucleus. It must never grow an object
+# outward -- an outward-growing "fix" manufactures the area the adequacy gate checks
+# without adding any nuclear evidence (measured: growing the aiSEGcell mask to
+# nucleus-scale area scores WORSE against an FL weak label than a blind disc at the
+# distance-transform peak), so the no-growth property is a tested invariant.
+def _two_cells():
+    labels = np.zeros((40, 40), dtype=np.int32)
+    labels[4:20, 4:20] = 1
+    labels[24:38, 24:38] = 2
+    return labels
+
+
+def test_refine_drops_mask_pixels_outside_every_cell():
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    labels = _two_cells()
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[8:14, 8:14] = True       # inside cell 1
+    mask[30:34, 4:8] = True       # background: not in any cell
+    out = refine_nucleus_mask(mask, labels)
+    assert out[8:14, 8:14].all(), "an in-cell nucleus must survive untouched"
+    assert not out[30:34, 4:8].any(), "mask pixels outside every cell must be dropped"
+    assert not (out & (labels == 0)).any()
+
+
+def test_refine_never_grows_an_object_outward():
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    labels = _two_cells()
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[8:14, 8:14] = True       # a solid, hole-free blob well inside cell 1
+    out = refine_nucleus_mask(mask, labels)
+    assert np.array_equal(out, mask), (
+        "refinement must not dilate/grow a solid object: manufacturing area is exactly "
+        "the failure mode the adequacy gate exists to catch")
+
+
+def test_refine_fills_the_interior_of_a_closed_outline():
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    labels = _two_cells()
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[7:16, 7:16] = True
+    mask[9:14, 9:14] = False      # a ring: the model outlined the nucleus, not filled it
+    assert not mask[11, 11]
+    out = refine_nucleus_mask(mask, labels)
+    assert out[9:14, 9:14].all(), "the enclosed interior of a closed outline is nucleus"
+    assert out[7:16, 7:16].all()
+
+
+def test_refine_max_hole_px_refuses_an_implausibly_large_hole():
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    labels = np.ones((40, 40), dtype=np.int32)
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[5:35, 5:35] = True
+    mask[8:32, 8:32] = False      # a 24x24 = 576 px hole, far bigger than a nucleus
+    out = refine_nucleus_mask(mask, labels, max_hole_px=100)
+    assert not out[20, 20], "a hole larger than any nucleus must not be filled"
+    out2 = refine_nucleus_mask(mask, labels, max_hole_px=1000)
+    assert out2[20, 20], "a hole under the cap is filled"
+
+
+def test_refine_fill_holes_can_be_disabled():
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    labels = np.ones((20, 20), dtype=np.int32)
+    mask = np.zeros((20, 20), dtype=bool)
+    mask[5:12, 5:12] = True
+    mask[7:10, 7:10] = False
+    out = refine_nucleus_mask(mask, labels, fill_holes=False)
+    assert not out[8, 8]
+
+
+def test_refine_is_bounded_by_the_hole_filled_input_everywhere():
+    # The anti-fabrication invariant, stated as a set inclusion over a random mask:
+    # the refined mask can never contain a pixel that is not (a) in a cell AND
+    # (b) inside the filled input. Nothing is invented.
+    from scipy import ndimage as ndi
+
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    rng = np.random.default_rng(3)
+    labels = (rng.random((60, 60)) < 0.5).astype(np.int32)
+    labels[labels > 0] = 1
+    mask = rng.random((60, 60)) < 0.3
+    out = refine_nucleus_mask(mask, labels)
+    bound = ndi.binary_fill_holes(mask & (labels > 0))
+    assert not (out & ~bound).any()
+
+
+def test_refine_empty_and_no_cells():
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    labels = np.zeros((10, 10), dtype=np.int32)
+    mask = np.ones((10, 10), dtype=bool)
+    out = refine_nucleus_mask(mask, labels)
+    assert out.dtype == bool and out.shape == (10, 10)
+    assert not out.any(), "with no segmented cells, no mask pixel can be a nucleus"
+
+
+def test_refine_rejects_mismatched_shapes():
+    from raman.imaging.nucleus_seg import refine_nucleus_mask
+    try:
+        refine_nucleus_mask(np.zeros((10, 10), bool), np.zeros((10, 11), np.int32))
+    except ValueError:
+        return
+    raise AssertionError("a mask/label shape mismatch must raise, not silently mis-align")
+
+
+# ---- mask_quality ------------------------------------------------------------
+def test_mask_quality_known_geometry():
+    from raman.imaging.nucleus_seg import mask_quality
+    labels = np.zeros((40, 40), dtype=np.int32)
+    labels[0:10, 0:10] = 1        # 100 px cell
+    labels[20:30, 20:30] = 2      # 100 px cell, no nucleus
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[1:5, 1:6] = True         # 20 px in cell 1 -> 20%
+    mask[35:38, 0:5] = True       # 15 px outside every cell
+    q = mask_quality(mask, labels, [1, 2])
+    assert abs(q["median_nucleus_area_fraction"] - 0.10) < 1e-9   # median of 0.20, 0.0
+    assert q["n_cells"] == 2
+    assert q["n_cells_zero_nucleus"] == 1
+    assert abs(q["zero_nucleus_fraction"] - 0.5) < 1e-9
+    assert abs(q["mask_outside_cells_fraction"] - 15.0 / 35.0) < 1e-9
+
+
+def test_mask_quality_objects_per_cell():
+    from raman.imaging.nucleus_seg import mask_quality
+    labels = np.zeros((30, 30), dtype=np.int32)
+    labels[0:12, 0:12] = 1
+    labels[16:28, 16:28] = 2
+    mask = np.zeros((30, 30), dtype=bool)
+    mask[1:4, 1:4] = True         # cell 1, object A
+    mask[7:10, 7:10] = True       # cell 1, object B (disconnected)
+    mask[18:21, 18:21] = True     # cell 2, one object
+    q = mask_quality(mask, labels, [1, 2])
+    assert q["max_objects_per_cell"] == 2
+    assert abs(q["mean_objects_per_cell"] - 1.5) < 1e-9
+    assert abs(q["fraction_cells_multiple_objects"] - 0.5) < 1e-9
+
+
+def test_mask_quality_object_size_in_microns():
+    from raman.imaging.nucleus_seg import mask_quality
+    labels = np.ones((30, 30), dtype=np.int32)
+    mask = np.zeros((30, 30), dtype=bool)
+    mask[10:20, 10:20] = True     # 100 px
+    q = mask_quality(mask, labels, [1], um_per_px=0.5)
+    assert abs(q["median_object_area_um2"] - 25.0) < 1e-6     # 100 px * 0.25 um2
+    assert abs(q["median_object_eq_diameter_um"] - 2 * np.sqrt(25.0 / np.pi)) < 1e-6
+
+
+def test_mask_quality_missing_inputs_report_none_not_a_pass():
+    from raman.imaging.nucleus_seg import mask_quality
+    q = mask_quality(None, None, [1])
+    assert q["median_nucleus_area_fraction"] is None
+    assert q["mask_outside_cells_fraction"] is None
+    q2 = mask_quality(np.zeros((5, 5), bool), np.zeros((5, 6), np.int32), [1])
+    assert q2["median_nucleus_area_fraction"] is None
+
+
+def test_mask_quality_agrees_with_the_confound_gate_definitions():
+    # The three shared keys must mean the SAME thing here as in the gate that blocks
+    # the analysis, or "fixed at segmentation time" and "still blocked at analysis
+    # time" would be measuring different quantities.
+    from raman.imaging.nucleus_confound import mask_adequacy
+    from raman.imaging.nucleus_seg import mask_quality
+    rng = np.random.default_rng(5)
+    labels = np.zeros((50, 50), dtype=np.int32)
+    labels[2:20, 2:20] = 1
+    labels[25:45, 25:45] = 2
+    labels[2:20, 25:45] = 3
+    mask = rng.random((50, 50)) < 0.12
+    ids = [1, 2, 3]
+    q = mask_quality(mask, labels, ids)
+    a = mask_adequacy(mask, labels, ids)
+    for k in ("median_nucleus_area_fraction", "zero_nucleus_fraction",
+              "mask_outside_cells_fraction", "n_cells", "n_cells_zero_nucleus"):
+        assert q[k] == a[k], k
+
+
+def test_quality_lines_names_the_measured_value_and_the_threshold():
+    from raman.imaging.nucleus_seg import mask_quality, quality_lines
+    labels = np.zeros((40, 40), dtype=np.int32)
+    labels[0:20, 0:20] = 1
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[1:4, 1:4] = True                     # 9 px of a 400 px cell = 2.25%
+    txt = "\n".join(quality_lines(mask_quality(mask, labels, [1])))
+    assert "2.2%" in txt or "2.3%" in txt
+    assert "10%" in txt
+    assert "not finding nuclei" in txt.lower()
+
+
+def test_quality_lines_clean_mask_says_so():
+    from raman.imaging.nucleus_seg import mask_quality, quality_lines
+    labels = np.zeros((40, 40), dtype=np.int32)
+    labels[0:20, 0:20] = 1
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[5:14, 5:14] = True                   # 81 of 400 px = 20%
+    txt = "\n".join(quality_lines(mask_quality(mask, labels, [1])))
+    assert "not finding nuclei" not in txt.lower()
+
+
+# ---- coverage_two_pass now returns a refined mask ----------------------------
+def test_coverage_two_pass_mask_has_no_out_of_cell_pixels():
+    from raman.imaging.nucleus_seg import coverage_two_pass
+    labels = np.zeros((30, 30), dtype=np.int32)
+    labels[2:12, 2:12] = 1
+    prob = np.zeros((30, 30), dtype=np.float32)
+    prob[4:8, 4:8] = 0.9          # in cell 1
+    prob[20:25, 20:25] = 0.95     # confident, but on bare substrate
+    mask, status = coverage_two_pass(prob, labels, [1])
+    assert status == {1: "auto"}
+    assert mask[5, 5]
+    assert not mask[22, 22], "a confident detection outside every cell is not a nucleus"
+
+
+def test_coverage_two_pass_refinement_does_not_change_cell_status():
+    from raman.imaging.nucleus_seg import coverage_two_pass
+    labels = np.zeros((30, 30), dtype=np.int32)
+    labels[2:12, 2:12] = 1
+    labels[15:25, 15:25] = 2
+    prob = np.zeros((30, 30), dtype=np.float32)
+    prob[4:8, 4:8] = 0.9
+    prob[17:20, 17:20] = 0.35     # cell 2 only at the relaxed threshold
+    _m, st = coverage_two_pass(prob, labels, [1, 2])
+    _m2, st2 = coverage_two_pass(prob, labels, [1, 2], refine=False)
+    assert st == st2 == {1: "auto", 2: "relaxed"}, (
+        "the cleanup must not change which cells count as having a nucleus -- that "
+        "drives acquisition and exclusion")
+
+
+def test_coverage_two_pass_refine_false_keeps_the_old_behaviour():
+    from raman.imaging.nucleus_seg import coverage_two_pass
+    labels = np.zeros((30, 30), dtype=np.int32)
+    labels[2:12, 2:12] = 1
+    prob = np.zeros((30, 30), dtype=np.float32)
+    prob[20:25, 20:25] = 0.95
+    mask, _st = coverage_two_pass(prob, labels, [1], refine=False)
+    assert mask[22, 22]
