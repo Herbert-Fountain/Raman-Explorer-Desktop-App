@@ -18,6 +18,7 @@ from raman.analysis.chem_priors.band_assignments import (  # noqa: F401
     range_to_region,
     confidence_to_opacity,
     confidence_kappa,
+    grid_bin_edges,
     membership_kernel,
     assignments_in_window,
     parse_assignment_rows,

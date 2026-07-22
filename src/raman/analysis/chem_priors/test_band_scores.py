@@ -56,15 +56,53 @@ def test_rna_backbone_row_moves_only_the_nucleic_acid_axis():
 
 def test_score_matrix_reports_measured_overlap():
     """D1: coupling is COMPUTED, not asserted. Protein/lipid must be non-zero on the real asset
-    (amide I 1655/1670 sits on the lipid C=C 1660); protein/nucleic must be ~0."""
+    (amide I 1655/1670 sits on the lipid C=C 1660); protein/nucleic must be ~0.
+
+    Re-measured 2026-07-21 (0.251 -> 0.117) when ``membership_kernel`` became bin-integrated and
+    unit-mass. The old number was inflated by exactly the defect that change removed: the two amide
+    I rows are the WIDEST in the table (sigma 7.5, because the literature disagrees most about where
+    amide I sits) and they alone carried 47% of the protein column's mass, so the protein axis was
+    largely a copy of the one region that overlaps lipid. This is a genuine drop in measured
+    protein/lipid coupling, not a rescale."""
     wn = np.linspace(370.0, 3100.0, 668)
     sm = bs.score_matrix(wn, ba.load_band_assignments())
     i = sm.classes.index("protein")
     j = sm.classes.index("lipid")
     k = sm.classes.index("nucleic acid")
-    assert sm.overlap[i, j] == pytest.approx(0.251, abs=0.02)
+    assert sm.overlap[i, j] == pytest.approx(0.117, abs=0.02)
     assert sm.overlap[i, k] == pytest.approx(0.0, abs=0.01)
     assert sm.overlap[i, i] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_class_column_mass_is_the_sum_of_its_rows_confidence_weights():
+    """Score-level consequence of the 2026-07-21 unit-mass kernel: a class column's mass is exactly
+    ``sum(kappa)`` over that class's specific rows — a number readable straight off the curated
+    table, on any detector grid. Before, it was ``sum(kappa * sigma * sqrt(2 pi) / bin width)``, so
+    it depended on how wide the literature's disagreement was AND on the instrument."""
+    wn = np.linspace(370.0, 3100.0, 668)
+    table = ba.load_band_assignments()
+    sm = bs.score_matrix(wn, table)
+    spec = bs.specific_bands(table)
+    for i, c in enumerate(sm.classes):
+        expect = sum(ba.confidence_kappa(r.source_confidence) for r in spec[c])
+        assert sm.mass[i] == pytest.approx(expect, rel=1e-9), f"class {c} column mass"
+    assert {c: round(float(m), 6) for c, m in zip(sm.classes, sm.mass)} == \
+        {"protein": 10.0, "lipid": 7.0, "nucleic acid": 6.0}
+
+
+def test_the_narrowest_curated_row_actually_reaches_the_nucleic_acid_score():
+    """Regression guard tied to a REAL loss of curated evidence. The 811 cm-1 RNA A-form backbone
+    row was admitted deliberately (six independent lineages), but its sigma of 0.5 is far below the
+    ~4.1 cm-1 channel spacing, so the point-sampled kernel handed it 0.019% of the nucleic-acid
+    column on the real WITec axis (0.48% on the uniform stand-in probed below) — present in the
+    table, absent from the feature, a 437x under-count. It now carries its tier weight and nothing
+    more: 0.5 of the column's 6.0."""
+    wn = np.linspace(370.0, 3100.0, 668)
+    table = ba.load_band_assignments()
+    row811 = next(r for r in table if int(r.center_cm1) == 811)
+    sm = bs.score_matrix(wn, table)
+    col = float(sm.mass[sm.classes.index("nucleic acid")])
+    assert float(ba.membership_kernel(wn, row811).sum()) / col == pytest.approx(0.5 / 6.0, rel=1e-6)
 
 
 def test_score_matrix_omits_classes_with_no_specific_bands():
