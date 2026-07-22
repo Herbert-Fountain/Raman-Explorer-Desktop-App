@@ -323,6 +323,59 @@ def test_numeric_columns_sort_numerically_without_losing_their_text(_app):
     assert b < a and not (a < b)                                    # 470–490 sorts before 1000–1006
 
 
+def test_the_footer_row_count_is_read_off_the_asset_not_hardcoded(_app):
+    """The provenance footer states how many assignments the table cites, and that figure has to
+    follow the curated asset: the 2026-07-21 pass took it from 40 rows to 41 and left every prose
+    mention of "40" wrong.
+
+    Asserting the footer against ``len(asset.assignments)`` would be the asset compared to itself —
+    it passes just as happily against a literal that happens to be right today. So build the panel on
+    a deliberately DIFFERENT asset (three rows) and require the rendered count to move with it. That
+    probes the BINDING, not the value.
+    """
+    import dataclasses
+    ctx, bridge = _fixture()
+    full = _ba.load_band_assignment_asset()
+    trimmed = dataclasses.replace(full, assignments=full.assignments[:3])
+    real = _ba.load_band_assignment_asset
+    _ba.load_band_assignment_asset = lambda *a, **k: trimmed
+    try:
+        p = _panel(ctx, bridge)
+    finally:
+        _ba.load_band_assignment_asset = real
+    html = p._sources_html()
+    assert "3 cited assignments" in html, f"footer did not follow the asset: {html[:200]!r}"
+    assert f"{len(full.assignments)} cited" not in html, "the shipped row count is baked into the prose"
+
+
+def test_the_footer_explains_n_by_the_rule_the_asset_actually_applies(_app):
+    """The footer's one-line gloss of the table's ``n`` column is hand-written prose; the
+    authoritative rule is the asset's own ``n_sources`` caveat (rendered in full on this label's
+    tooltip and in the caveats box). The two drifted once already — the footer said ``n`` counted
+    "corroborating reviews" while the registry had grown primary measurement papers alongside the
+    original review compilations, and tier-3 sources that are registered but deliberately never
+    counted. A reader who trusts the footer would then over-read a row's ``n`` as review consensus.
+
+    Pinned against the REGISTRY rather than against fixed strings, so a curation pass that changes
+    what may be counted fails here instead of silently shipping a footer that misdescribes a column.
+    """
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    html = p._sources_html()
+    kinds = {str((m or {}).get("source_kind", "")) for m in (p._asset.sources or {}).values()}
+    assert {"review compilation"} < kinds, (
+        f"premise of this test: the registry is no longer reviews-only (kinds={sorted(kinds)})")
+    assert "corroborating reviews" not in html, (
+        "n no longer counts reviews alone — primary measurements are counted too")
+    assert "review" in html and "primary" in html, (
+        "the gloss must name BOTH source kinds that may increment n")
+    tier3 = [n for n, m in (p._asset.sources or {}).items()
+             if str((m or {}).get("evidence_tier", "")).startswith("tier-3")]
+    assert tier3, f"premise of this test: the registry carries tier-3 entries ({sorted(tier3)})"
+    assert "tier-3" in html, (
+        "the registry lists sources that never increment n; the exclusion must be stated where n is")
+
+
 def test_no_data_ctx_degrades_gracefully(_app):
     p = _BandAssignmentsPanel(None, _targeting_bridge=None, cfg={}, _label_css={})
     assert p._table.rowCount() == len(_ba.load_band_assignments())

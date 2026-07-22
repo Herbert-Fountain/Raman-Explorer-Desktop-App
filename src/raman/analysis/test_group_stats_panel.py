@@ -840,7 +840,7 @@ def test_the_box_names_what_it_is_and_carries_a_hedge_that_cannot_be_scrolled_pa
 
 
 def test_the_curated_table_is_read_validated_and_fingerprinted_once_not_once_per_run(_app):
-    """load_band_assignments re-reads the JSON, re-validates all 40 rows against the schema and
+    """load_band_assignments re-reads the JSON, re-validates every row against the schema and
     re-computes a SHA-256 content fingerprint. That is right to do once; doing it on every Run is
     pure waste, and the asset ships inside the package so it cannot change under a running app."""
     from raman.analysis import group_stats_panel as _gsp

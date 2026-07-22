@@ -42,7 +42,8 @@ _C_SHOW, _C_CENTER, _C_RANGE, _C_MODE, _C_BIO, _C_SOURCE, _C_CONF = range(len(_C
 _LABEL_LANES = 4          # vertical lanes for staggered band labels (clutter management)
 _LABEL_MAX = 14           # above this many visible in-window bands, the all-labels overlay is a smear,
                           # so it is suppressed (filter down, or rely on the per-band selected label)
-_DEFAULT_OPACITY_PCT = 30  # band-shading strength; light enough that the spectrum reads through 40 bands
+_DEFAULT_OPACITY_PCT = 30  # band-shading strength; light enough that the spectrum reads through the
+                           # whole curated table overlaid at once
 _TIER_ALPHA_SCALE = {"core": 1.0, "extended": 0.5}   # extended assignments tint at half strength
 
 # Z-order: regions/centre lines sit BEHIND the spectrum, the curve on top, highlight/labels above it.
@@ -129,10 +130,10 @@ class _BandAssignmentsPanel:
         self._arm_combo.addItem("Raw (co-primary)", "raw")
         self._arm_combo.wheelEvent = lambda e: e.ignore()
         self._labels_chk = QCheckBox("All band labels")
-        self._labels_chk.setChecked(False)   # off by default — 40 labels overlap into a smear
+        self._labels_chk.setChecked(False)   # off by default — a whole-table label overlay is a smear
         self._labels_chk.setToolTip("Label every visible in-window band. Best after filtering to a "
                                     "class or two; the selected/hovered band is always labelled.")
-        # Escape hatch after toggling individual rows' "Show" boxes among 40 bands. Lives on this row
+        # Escape hatch after toggling individual rows' "Show" boxes across the table. Lives on this row
         # (not the filter row) so the class checkboxes keep their full labels.
         from qtpy.QtWidgets import QPushButton
         self._show_all_btn = QPushButton("Show All Bands")
@@ -141,7 +142,7 @@ class _BandAssignmentsPanel:
                                       "rows from the table entirely.")
         self._show_all_btn.clicked.connect(self._on_show_all)
         # Band-shading opacity. The bands sit BEHIND the spectrum; this controls how strongly they
-        # tint it, so the curve stays readable through a dense 40-band overlay.
+        # tint it, so the curve stays readable through a dense whole-table overlay.
         from qtpy.QtWidgets import QSlider
         self._opacity_slider = QSlider(Qt.Horizontal)
         self._opacity_slider.setRange(5, 100)
@@ -478,7 +479,7 @@ class _BandAssignmentsPanel:
                    if id(r) in inside_ids and self._filtered_in(r) and self._row_visible(i)]
         # Honour the checkbox: it is OFF by default, so ticking it is a deliberate opt-in to the
         # clutter. Suppressing labels behind a cap made the control look broken (it appeared to do
-        # nothing with all 40 bands shown). Lane-staggering below still spreads them out.
+        # nothing with every band shown). Lane-staggering below still spreads them out.
         draw_labels = show_labels
 
         lane = 0
@@ -527,7 +528,7 @@ class _BandAssignmentsPanel:
 
     def _on_opacity_changed(self, *_a):
         """Re-tint the existing band regions in place — no full redraw, so dragging the slider is
-        smooth even with 40 regions on the plot."""
+        smooth even with every region on the plot."""
         pct = self._opacity_slider.value()
         for region, rgb, tier in self._region_items:
             try:
@@ -620,7 +621,7 @@ class _BandAssignmentsPanel:
         try:
             self._table.selectRow(vis_row)
             # scroll it into view — a selection you cannot see makes the band->row link invisible for
-            # most of the 40 rows (only ~9 fit on screen)
+            # most rows (only ~9 fit on screen)
             _it = self._table.item(vis_row, _C_CENTER)
             if _it is not None:
                 self._table.scrollToItem(_it)
@@ -642,15 +643,20 @@ class _BandAssignmentsPanel:
             parts.append(f"{name} (doi:{doi})" if doi else name)
         n = len(self._assignments)
         fp = (self._asset.fingerprint or "")[:8]
-        # "source" is each row's PRIMARY citation; the registry lists every consulted review, and
-        # n_sources counts corroboration across them (so a review can appear here yet be no row's
-        # primary source). Full caveats are on this line's tooltip.
+        # "source" is each row's PRIMARY citation; the registry lists every consulted source — review
+        # compilations AND primary papers since the 2026-07-21 pass — so a source can appear here yet
+        # be no row's primary, and a registered source need not be a COUNTED one (tier-3 is kept for
+        # audit and excluded from n). The gloss below is a summary of the asset's own `n_sources`
+        # caveat, which is on this line's tooltip in full; keep the two in step (a unit test pins it).
         return ("Sources consulted: " + " · ".join(parts) +
                 f".<br>{n} cited assignments (schema v{self._asset.schema_version}, "
                 f"fingerprint {fp}). Each row's <i>Source</i> is its primary citation; <i>n</i> counts "
-                "corroborating reviews. Positions transfer to 532 nm; intensities do not. Assignments "
-                "are soft/non-specific — overlaps are shown (region colour = primary class; the table "
-                "lists every contributor), not resolved. Hover for full caveats.")
+                "independent, measurement-grade source lineages — review compilations and primary "
+                "papers alike — reporting the band inside that row's range; tier-3 sources (polarized, "
+                "resonance/SERS, computational) stay listed for audit but never count, and shared "
+                "authorship is not independence. Positions transfer to 532 nm; intensities do not. "
+                "Assignments are soft/non-specific — overlaps are shown (region colour = primary "
+                "class; the table lists every contributor), not resolved. Hover for full caveats.")
 
 
 def build_band_assignments_widget(ctx=None, *, _targeting_bridge=None, cfg=None, _label_css=None):
