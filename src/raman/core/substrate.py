@@ -1,4 +1,43 @@
-"""substrate.py — the coverslip-glass correction, its measured reference, and its policy identity.
+"""substrate.py — a substrate-VARIANCE projection, its measured reference, and its policy identity.
+
+.. warning::
+
+   **THIS DOES NOT REMOVE THE SUBSTRATE. It removes the substrate's dominant linear DIRECTION.**
+   Adversarial review, 2026-07-22, re-run on session 23 — read this before quoting any number here.
+
+   The acceptance test was a **linear ridge** probing for the glass amplitude, and the correction is
+   a **linear rank-1 projection**. Removing a linear direction makes that direction linearly
+   unreadable: the test is defeated *by construction*, and it measures the probe rather than the
+   representation. Swap in the model class that actually produces this project's headline ML numbers
+   (HistGradientBoosting), identical folds, out-of-fold, target = RAW h(1097):
+
+   =============================  ============  ==============
+   probe                          shipped L2    corrected
+   =============================  ============  ==============
+   linear ridge (what is tested)  +0.924        -0.104
+   **HGB, identical folds**       **+0.937**    **+0.755**
+   =============================  ============  ==============
+
+   The glass amplitude remains recoverable at **6.5x the geometry floor (0.116) and 81% of the
+   shipped arm's level**, by the exact estimator used for the live/dead result. Seeds 1234/7 give
+   +0.755/+0.769; permuted-label null -0.021; h(570) +0.775; raw h(CH) alone only +0.163, so it is
+   not cell amount. **Deleting the substrate windows from the corrected arm and renormalising still
+   gives +0.756** — the leak is spread across every remaining channel, which is exactly the failure
+   mode that killed window exclusion.
+
+   Two further corrections to how this was reported:
+
+   * **Recoverability is |rho|.** The honest fold-refit figure is **|rho| = 0.308** against a 0.116
+     floor (2.6x), not the "-0.103 / -0.281" quoted from a signed correlation.
+   * **The residual 1097 band is NOT cell.** Corrected pooled mean FWHM **121.4** against the
+     measured blank carried through the same stages at **121.0** and the shipped arm at 117.0 — the
+     residual is *wider* than before correction and equal to the substrate's own width, while PO2- is
+     ~20-30 cm-1. A least-squares fit of the measured glass shape to the corrected mean over
+     1000-1200 gives **R^2 = 0.993**.
+
+   **Consequences.** This arm is OFF BY DEFAULT and must stay so. Do not re-run headline results
+   under it and call them substrate-free. It is honestly described as *a projection that removes the
+   substrate's leading variance direction* — useful, and not the thing the name suggests.
 
 WHY THIS EXISTS
 ---------------

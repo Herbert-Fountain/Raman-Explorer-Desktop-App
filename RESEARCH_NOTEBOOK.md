@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-277 entries across 2 months, newest first — the same order as the notebook itself.
+278 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 270 entries
+### 2026-07 — 271 entries
 
+- 2026-07-22 — [A substrate correction that does not remove the substrate, and an acceptance test I specified wrongly](#2026-07-22--a-substrate-correction-that-does-not-remove-the-substrate-and-an-acceptance-test-i-specified-wrongly)
 - 2026-07-22 — [The blank acquisition path, traced end to end and repaired before its first real use](#2026-07-22--the-blank-acquisition-path-traced-end-to-end-and-repaired-before-its-first-real-use)
 - 2026-07-22 — [The embeddings now say what they are, and the warning travels with the figure](#2026-07-22--the-embeddings-now-say-what-they-are-and-the-warning-travels-with-the-figure)
 - 2026-07-22 — [Which vibrational modes drive the viability prediction: one, and it is not the one the table would suggest](#2026-07-22--which-vibrational-modes-drive-the-viability-prediction-one-and-it-is-not-the-one-the-table-would-suggest)
@@ -305,6 +306,94 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — A substrate correction that does not remove the substrate, and an acceptance test I specified wrongly
+
+**Motivation.** Every multivariate result in this project runs on L2-normalised spectra that are
+roughly one-third coverslip glass, so the representation gates everything downstream — the statistics
+engine, the ML work, the band-score index. This was the last and most important item of the night:
+design a substrate correction, implement it behind a policy identity so old and new artifacts can never
+be silently mixed, and re-run the headline results on both arms. It did not end where it was aimed.
+
+**What was built, and it is good engineering.** A new `src/raman/core/substrate.py` fits the substrate
+direction *within* each session as the first principal component of the substrate windows (470–680 and
+1000–1200 cm⁻¹), extends it over the full axis, subtracts each spectrum's projection onto it, and then
+L2-normalises. It carries a policy identity —
+`substrate-pc1-projection-v1|ref=blanks-2026-06-02@ccd34f47…|win=…|cos>=0.9|n>=25` — which enters
+`BuildRecipe.signature()` **only when the correction is on**, so no pre-existing fingerprint moved, and
+a saved result from a different representation is refused at load rather than restored. Both measured
+substrates ship with it as a versioned reference asset.
+
+Identification is validated rather than assumed: the fitted direction reaches **cos 0.9811** with the
+measured blank and **cos 0.9799** with the area-scan substrate — the latter never used in the fit, so
+it is an independent check — and the substrate-window PC1 carries **97.98%** of that subspace's
+variance.
+
+**Two options were measured and rejected outright, and both rejections are worth keeping.** *Region
+exclusion is structurally incapable of working.* To leave under 2% of the measured substrate's energy
+the windows must span 902–1292 and 374–764 cm⁻¹, deleting **220 of 668 channels** including
+phenylalanine 1004, the 1094 region and the entire low fingerprint — and it *still* fails, because L2
+divides every surviving channel by a glass-dominated norm and puts the glass fraction straight back
+into all of them. *CH-normalisation alone inverts real biology*: raw CH differs between the
+fluorescence groups at rank-biserial **+0.330**, and after CH-normalisation the same comparison reads
+**−0.25**, with 1450 going from +0.345 to −0.09. That verdict also applies to the COMPOSITION arm this
+project has been treating as its clean representation (CH rank-biserial −0.16) — **any CH-normalised
+arm makes band-amplitude group statistics uninterpretable**, which is a caution that outlives this
+particular build.
+
+**🔴 The finding, and it is about the acceptance test rather than the code.** The correction is a
+**linear rank-1 projection**. The acceptance test I specified — an out-of-fold **linear ridge** probing
+whether the glass amplitude is still recoverable — is therefore **defeated by construction**: removing
+a linear direction makes that direction linearly unreadable. That is arithmetic, not evidence, and the
+test measures the probe rather than the representation. I prescribed that criterion precisely because
+an earlier window-exclusion attempt had failed it, and I did not notice that the class of fix most
+likely to be chosen would satisfy it trivially.
+
+Swapping the probe for the model class that actually produces this project's headline ML numbers
+(HistGradientBoosting), on identical folds, out-of-fold, with target = raw h(1097):
+
+| probe | shipped L2 | corrected |
+|---|---:|---:|
+| linear ridge (what was tested) | +0.924 | **−0.104** |
+| **HGB, identical folds** | **+0.937** | **+0.755** |
+
+The glass amplitude remains recoverable from the "corrected" representation at **6.5× the geometry
+floor (0.116) and 81% of the shipped arm's level**, by the exact estimator behind the live/dead result.
+Robustness, all measured: seeds 1234 and 7 give +0.755 and +0.769; the permuted-label null is −0.021;
+targeting h(570) instead gives +0.775; and raw h(CH) alone reaches only +0.163, so this is not cell
+amount wearing a glass label. Most tellingly, **deleting the substrate windows from the corrected arm
+and renormalising still yields +0.756** — the leak is spread across every remaining channel, which is
+exactly the failure mode that killed window exclusion in the first place.
+
+**Two further reporting corrections.** Recoverability is an **absolute** correlation; the honest
+fold-refit figure is **|ρ| = 0.308** against a 0.116 floor, not the −0.103 or −0.281 quoted from a
+signed correlation — and the module's own test docstring already recorded the honest values while the
+summaries did not. And the claim that the band remaining at 1097 after correction is *cell* rather than
+glass does not survive: the corrected pooled mean has **FWHM 121.4** against the measured blank carried
+through the same stages at **121.0** and the shipped arm at 117.0. The residual is **wider** than
+before correction and equal to the substrate's own width, while a cellular PO₂⁻ band is 20–30 cm⁻¹. A
+least-squares fit of the measured glass shape to the corrected mean over 1000–1200 gives **R² = 0.993**.
+By this project's own criterion — the argument that a 115 cm⁻¹ band against a 13.8 cm⁻¹ instrument
+response cannot be molecular — the residual is substrate.
+
+**Decision.** The arm ships **off by default and stays off**, described honestly as *a projection that
+removes the substrate's leading variance direction* rather than as substrate removal. The headline
+results were **not** re-run under it and must not be presented as substrate-free. The policy identity,
+the conditional signature and the refuse-to-mix guard are all genuinely useful and are retained — they
+are what will make a real correction safe to adopt when one exists.
+
+Herb had given standing authority to ship changes validated by two or more independent reviewers. That
+authority is what makes this decision *not* to promote the arm the right use of it: the review was
+decisive, and the honest outcome of a night's work on the gating item is that **the gating item is not
+yet solved.**
+
+**What a real fix has to do.** Remove the substrate's *contribution*, not merely its leading linear
+direction — the leak surviving across all channels after both projection and window deletion says the
+substrate enters non-linearly (through the normalisation, and through amplitude-dependent shape), so a
+linear method cannot reach it. And any future acceptance test must use a **non-linear probe of at least
+the capacity of the downstream model**, since a linear probe cannot falsify a linear correction.
+
+---
 
 ## 2026-07-22 — The blank acquisition path, traced end to end and repaired before its first real use
 
