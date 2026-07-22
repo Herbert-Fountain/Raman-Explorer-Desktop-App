@@ -30,7 +30,7 @@ and the citation shown for each. They are deliberately NOT ordered by how much o
 ``lo..hi`` covers: that range is the cross-study spread of the reported CENTRE, so ranking on it
 would put the assignments the literature agrees about LEAST at the top of a list read top-down.
 
-**Coverage gaps are stated, not hidden.** The curated table is 40 cited bands and has real holes —
+**Coverage gaps are stated, not hidden.** The curated table is 41 cited bands and has real holes —
 including one between 1750 and 2840 cm⁻¹, which is the TABLE's gap and must not be confused with the
 biological cell-silent region ``SILENT_REGION`` (~1800-2700 cm⁻¹), where untreated cells have
 essentially no Raman-active modes at all. The two are reported differently: a gap in the table means
