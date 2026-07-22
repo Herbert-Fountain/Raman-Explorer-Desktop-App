@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-272 entries across 2 months, newest first — the same order as the notebook itself.
+273 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 265 entries
+### 2026-07 — 266 entries
 
+- 2026-07-22 — [The project is headlining the endpoint that fails its own holdout, and burying the one that survives](#2026-07-22--the-project-is-headlining-the-endpoint-that-fails-its-own-holdout-and-burying-the-one-that-survives)
 - 2026-07-22 — [How band SNR is referenced, recomputed; and two of my own corrections were themselves wrong](#2026-07-22--how-band-snr-is-referenced-recomputed-and-two-of-my-own-corrections-were-themselves-wrong)
 - 2026-07-22 — [The 2446 cm⁻¹ feature is an instrument ripple, and the "silent region" is not a usable null](#2026-07-22--the-2446-cm-feature-is-an-instrument-ripple-and-the-silent-region-is-not-a-usable-null)
 - 2026-07-22 — [The band kernel stops depending on the instrument's grid, and stops letting literature disagreement act as a weight](#2026-07-22--the-band-kernel-stops-depending-on-the-instruments-grid-and-stops-letting-literature-disagreement-act-as-a-weight)
@@ -300,6 +301,111 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The project is headlining the endpoint that fails its own holdout, and burying the one that survives
+
+**Motivation.** Five questions a thesis committee will ask had no answers on record: what data actually
+exists, whether the live/dead label is defensible, whether there is any spectral quality control,
+whether Raman beats brightfield, and whether anything generalises. All but the last two were thought
+answerable from data already collected. This entry records answering them, an adversarial pass that
+overturned two of the answers, and a leave-one-block-out analysis nobody had run — which changes what
+this project should be claiming.
+
+**The dataset is smaller than it looks.** Identity established by SHA-256 of raw array bytes rather than
+by filename. Summing the 23 save files gives 6,278 cells; the true union is **2,510**. One 2,051-cell
+spectral content is **bit-identical across five zips** (S20, S21, S21_REPAIRED, S22, S23), a 459-cell
+content is bit-identical across two, and three further pairs are duplicates; the July files form a
+strict nested-superset chain (323 ⊂ 677 ⊂ 1062 ⊂ 1706 ⊂ 2051) with shared cells reproducing bit-for-bit.
+Honest totals: **2,656 independent cells with Raman**, of which **2,045 also carry a live/dead readout —
+all from a single field, acquired in one day (2026-07-05, 06:07 to 19:20) across six focal bands.
+Every live/dead claim in this project rests on one batch.** Also worth recording as a gap rather than a
+finding: **cell type is written nowhere in the 23 session files**, and there is no well identifier, so
+"the same coverslip on a different day" is currently undetectable.
+
+**Methodological finding — the label is a construct, and the gate is one choice among many.**
+Fluorescence across the 2,045 measured cells is a **unimodal continuum spanning 4.4× with no gap**
+(median 18,324, range 12,395–54,537). A Silverman critical-bandwidth bootstrap on log₁₀ FL does not
+reject unimodality (p = 0.060 measured, 0.432 across all segmented cells), and the bimodality
+coefficient is 0.298/0.155 against a 0.555 threshold. A two-component mixture does fit better
+(ΔBIC −159), but its components sit at 17,860 and 20,130 — it splits the *body* of the distribution,
+not the tail, so the structure in the data is not at the gate. The shipped threshold sits at the
+**93.3rd percentile**, and Otsu — the standard automatic image threshold — would call **4.5× more cells
+dead** (37.2% against 6.65%). "Dead" is a line drawn on a continuum, and every binary number in this
+project is conditional on where that line went.
+
+**Two of the analysis's most damaging claims turned out to be harness artifacts.** The reproduction
+harness instantiated `RandomForestClassifier(random_state=seed)` where the shipped path uses
+`n_estimators=400, class_weight="balanced"`. The feature matrices were byte-identical, so the data were
+never at issue: **`class_weight="balanced"` is worth +0.065 at 6.65% prevalence**, and the shipped 0.692
+reproduces to three decimals once the right estimator is used. The reported "0.692 does not reproduce"
+was therefore an **undeclared estimator substitution**, not a reproduction failure — and the same
+harness admits a second one, substituting RF for HGB elsewhere.
+
+That bug propagated. The threshold sweep had run the 668-channel spectrum through the crippled
+classifier while the 12-feature geometry block, which barely notices class weighting at this prevalence,
+was effectively unaffected — a comparison rigged against Raman. Re-run with the shipped classifier
+applied identically to every arm, "shape and scale beat Raman at **14 of 15** thresholds" becomes
+**2 of 11**, and the Raman range moves from 0.617–0.677 to **0.692–0.766**. Worth stating plainly: **the
+shipped gate is the single worst point in the entire sweep for the spectrum** — the one threshold that
+was published is the one that most favours the morphology control. At that gate the paired difference is
+−0.029 [−0.090, +0.031], p = 0.342, which is a failure to reject rather than equivalence.
+
+**The result nobody had run, and the one that matters.** The 2,051 cells were acquired in six focal
+bands across 11h20m, and the nested session snapshots date every cell — giving five disjoint
+acquisition blocks, the only generalisation structure these data contain. Holding each out entirely:
+
+| held-out block | n | pos | binary AUC | shape+scale | continuous ρ | shape+scale ρ |
+|---|---:|---:|---:|---:|---:|---:|
+| S13 08:00 | 322 | 33 | 0.754 | 0.670 | +0.460 | +0.168 |
+| S14 10:02 | 354 | 16 | 0.656 | 0.643 | +0.379 | +0.176 |
+| S16 11:03 | 384 | 23 | 0.659 | 0.751 | +0.366 | +0.275 |
+| S18 14:03 | 642 | 45 | 0.737 | 0.724 | +0.457 | +0.198 |
+| **S20 19:20** | 343 | 19 | **0.481** | 0.729 | +0.344 | +0.213 |
+| **mean** | | | **0.658 [0.523, 0.792]** | 0.704 | **+0.401 [+0.334, +0.468]** | +0.206 |
+
+**The binary AUC's block-level confidence interval includes chance**, and in the final block the
+spectrum sits *at* chance while morphology reaches 0.729 — the morphology control is more stable
+out-of-block than the spectrum is. The continuous arm is positive in all five blocks and never overlaps
+the morphology arm in any of them. **This project has been headlining the endpoint that does not survive
+its only available holdout, and burying the one that does.**
+
+Relatedly, every confidence interval in the repository treats 2,045 cells as 2,045 independent units.
+Cell-level bootstrap gives [0.637, 0.744]; a block cluster bootstrap gives [0.604, 0.733]; the
+block-level interval is **[0.523, 0.792]**. The design has **one well, one day, five blocks**.
+
+**Why the binary endpoint is weak: the label is substantially a morphology call.** Circularity alone
+separates the classes at **AUC 0.724**, with solidity at 0.693 and inverted perimeter at 0.710 — dead
+cells are smaller, rounder, more solid and higher in CH, the textbook signature of a cell that has
+rounded up and detached. A single geometric scalar therefore equals or exceeds the entire 668-channel
+spectrum (0.692) on the published endpoint.
+
+**The claim that does survive, and that this project should be making.** Residualising fluorescence on
+the twelve morphology features *within the training blocks* and then predicting that residual from the
+spectrum *in the held-out block* gives ρ = **+0.256 [+0.183, +0.330]**, positive in every one of the
+five blocks and roughly 60% of the raw spectral correlation, with morphology fully removed. The S20
+block is instructive rather than damning: it is where circularity is *strongest* (0.826), so the label
+there is nearly pure morphology and the binary metric has nothing left for the spectrum to win — yet the
+continuous arm still returns +0.344 raw and +0.208 residual. **That is a metric failure, not a signal
+failure.**
+
+**Two confounds tested and cleared, which are results in their own right.** The spectrum predicts
+stage-x position at ρ +0.604 — twice as strongly as it predicts viability, which is alarming on its
+face. But the dead label is *not* spatially autocorrelated (Moran's I on ten neighbours = +0.0015,
+permutation p = 0.87; a neighbours'-dead-fraction predictor gives AUC 0.510), and spatially blocked
+cross-validation barely moves anything (0.692 → 0.686). The positional gradient is not the mechanism,
+though it remains a generalisation liability for a second well. Separately, a defensible spectral QC
+gate dropping **1,394 points (26% of all points)** does not degrade either endpoint and slightly
+*improves* the binary arm (0.692 → 0.706) — a genuine robustness result.
+
+**What this changes in reporting.** Lead with the continuous endpoint and the out-of-block,
+morphology-residualised increment, not the binary AUC. Quote block-level intervals, not cell-level ones.
+State that the label is a 93.3rd-percentile cut on a unimodal continuum. And state that the dead label
+is substantially a morphology call, so the defensible Raman claim is what survives *after* morphology is
+removed — which, measured, it does.
+
+Full record with all tables: `docs/evidence/substrate-2026-07-21/EVIDENCE-GAPS.md`.
+
+---
 
 ## 2026-07-22 — How band SNR is referenced, recomputed; and two of my own corrections were themselves wrong
 
