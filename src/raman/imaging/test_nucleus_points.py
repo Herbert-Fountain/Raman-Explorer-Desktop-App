@@ -1,7 +1,8 @@
 import numpy as np
 
 from raman.imaging import cell_sampling
-from raman.imaging.nucleus_points import (reconstruct_point_positions, label_points,
+from raman.imaging.nucleus_points import (reconstruct_point_positions,
+                            reconstruct_point_positions_detailed, label_points,
                             paired_cell_deltas, pooled_region_means)
 
 
@@ -24,6 +25,88 @@ def test_reconstruct_matches_sampler():
     assert set(got.keys()) == {(1, 0), (1, 1), (1, 2)}
     for k in range(3):
         assert np.allclose(got[(1, k)], expect[k])
+
+
+# ---- point-count provenance (the N a position is reproduced at) ----
+def _spread_cell(cid=1, cx=100.0, cy=100.0, half=24):
+    return _square_cell(cid, cx, cy, half=half)
+
+
+def test_reconstruct_takes_N_from_the_recorded_band_npts_not_the_surviving_spectra():
+    """The sampler returns FEWER than N points on a small cell and a point can be lost after
+    acquisition, so counting the spectra in hand under-estimates N. Because the radial spoke
+    angles are 2*pi*i/(N-1), the wrong N moves every point except point 0 — this is the guard
+    for that, and it uses DISTINCT positions rather than equal ones so a wrong binding cannot
+    hide behind a matching value."""
+    cell = _spread_cell()
+    # Acquired at N=5 but only points 0..2 came back.
+    psp = {1: {0: np.zeros(3), 1: np.zeros(3), 2: np.zeros(3)}}
+    at5 = cell_sampling.points_for_outline(cell["outline"], (cell["x"], cell["y"]), 5)
+    at3 = cell_sampling.points_for_outline(cell["outline"], (cell["x"], cell["y"]), 3)
+    # Spoke k sits at 2*pi*k/(N-1) from the principal axis, so index 1 coincides for any N and
+    # index 2 is the first that moves: pin the guard on a point that actually differs.
+    assert not np.allclose(at5[2], at3[2]), "fixture must actually distinguish the two N"
+    got = reconstruct_point_positions_detailed(
+        {1: cell}, psp, band_npts={7: 5}, cell_band={1: 7})
+    assert got.npts_by_cell[1] == (5, "band_npts")
+    assert np.allclose(got.positions[(1, 2)], at5[2])
+    # ...and the old behaviour, for contrast: no recorded count -> the guess, a different point.
+    naive = reconstruct_point_positions_detailed({1: cell}, psp)
+    assert naive.npts_by_cell[1] == (3, "observed")
+    assert np.allclose(naive.positions[(1, 2)], at3[2])
+    assert got.n_count_mismatch == 1, (
+        "two points were lost after acquisition — the recorded N is still the right one, and the "
+        "disagreement is reported rather than used to overrule it")
+
+
+def test_recorded_per_point_xy_wins_over_any_reconstruction():
+    """MergedResult.sample_points is the only source that needs no assumption at all."""
+    cell = _spread_cell()
+    psp = {1: {0: np.zeros(3), 1: np.zeros(3)}}
+    got = reconstruct_point_positions_detailed(
+        {1: cell}, psp, sample_points={1: {0: (11.0, 12.0), 1: (13.0, 14.0)}},
+        band_npts={7: 5}, cell_band={1: 7})
+    assert got.positions[(1, 0)] == (11.0, 12.0)
+    assert got.positions[(1, 1)] == (13.0, 14.0)
+    assert got.npts_by_cell[1] == (2, "recorded")
+    assert got.unrecorded_npts_fraction == 0.0
+
+
+def test_a_band_count_that_cannot_have_produced_these_spectra_is_rejected():
+    """A stale cell->band assignment (the band index is z0-fragile) must not silently relocate a
+    cell's points: the sampler never returns more than N, so N below the number of spectra in
+    hand is provably wrong."""
+    cell = _spread_cell()
+    psp = {1: {0: np.zeros(3), 1: np.zeros(3), 2: np.zeros(3), 3: np.zeros(3),
+               4: np.zeros(3)}}
+    got = reconstruct_point_positions_detailed(
+        {1: cell}, psp, band_npts={7: 3}, cell_band={1: 7}, default_npts=5)
+    assert got.npts_by_cell[1] == (5, "default"), got.npts_by_cell
+
+
+def test_the_session_default_is_used_only_when_it_reproduces_the_spectra_in_hand():
+    """Unlike band_npts, the session-wide points-per-cell is not a fact about THIS cell's band —
+    it is what the spinner happens to read now. It is therefore accepted only when it places
+    exactly the number of points we are holding, and otherwise yields to the observed count."""
+    cell = _spread_cell()
+    at9 = cell_sampling.points_for_outline(cell["outline"], (cell["x"], cell["y"]), 9)
+    assert len(at9) == 9, "fixture must be large enough to place all 9"
+    psp3 = {1: {0: np.zeros(3), 1: np.zeros(3), 2: np.zeros(3)}}
+    assert reconstruct_point_positions_detailed(
+        {1: cell}, psp3, default_npts=9).npts_by_cell[1] == (3, "observed")
+    psp9 = {1: {s: np.zeros(3) for s in range(9)}}
+    assert reconstruct_point_positions_detailed(
+        {1: cell}, psp9, default_npts=9).npts_by_cell[1] == (9, "default")
+
+
+def test_unrecorded_fraction_reports_how_much_of_the_analysis_is_a_guess():
+    cells = {1: _spread_cell(1, 100, 100), 2: _spread_cell(2, 300, 300)}
+    psp = {1: {0: np.zeros(2), 1: np.zeros(2)}, 2: {0: np.zeros(2), 1: np.zeros(2)}}
+    got = reconstruct_point_positions_detailed(cells, psp, band_npts={7: 5},
+                                               cell_band={1: 7})
+    assert got.source_counts()["band_npts"] == 1
+    assert got.source_counts()["observed"] == 1
+    assert got.unrecorded_npts_fraction == 0.5
 
 
 def test_reconstruct_skips_unknown_or_outlineless():
