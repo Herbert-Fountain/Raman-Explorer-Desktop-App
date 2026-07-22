@@ -788,7 +788,8 @@ class AcquisitionMixin(_Base):
                    loo_ok=True, loo_max_um=None, max_loo=max_loo)
 
         def _dummy_blanks(n):    # right COUNT, no _state side effect (positions unused)
-            return [_TPp(name=f"blank_{i:03d}", x_um=0.0, y_um=0.0,
+            from raman.core.blank_ids import blank_point_name as _bpn
+            return [_TPp(name=_bpn(i), x_um=0.0, y_um=0.0,
                          kind="blank", source_label=0) for i in range(int(n))]
 
         # Bands computed but none selected -> the operator must pick a band.
@@ -1604,6 +1605,7 @@ class AcquisitionMixin(_Base):
         from raman.imaging.registration import apply_similarity as _apsim
         from raman.targeting.pointlist_export import write_point_list_csv as _wplc
         from raman.targeting.targeting import TargetPoint as _TP
+        from raman.core.blank_ids import blank_point_name as _bpn_e
         bp = self._state.get("band_plan")
         if bp is None:
             return "ERROR: compute bands first."
@@ -1656,10 +1658,11 @@ class AcquisitionMixin(_Base):
         # points → enables background subtraction. Re-binned LIVE from the current
         # placed blanks (_live_band_blanks), NOT bp's compute-time snapshot, so
         # blanks added AFTER Compute Bands are included in the export.
-        _band_blanks = self._live_band_blanks(bp).get(int(band_idx), [])
+        _all_band_blanks = self._live_band_blanks(bp)
+        _band_blanks = _all_band_blanks.get(int(band_idx), [])
         _nbk = 0; _n_out = 0
         for (_bid_, _bx, _by, _inh) in _band_blanks:
-            tgts.append(_TP(name=f"blank_{int(_bid_):03d}",
+            tgts.append(_TP(name=_bpn_e(int(_bid_)),
                             x_um=float(_bx), y_um=float(_by),
                             kind="blank", source_label=0))
             _nbk += 1
@@ -1672,6 +1675,14 @@ class AcquisitionMixin(_Base):
             self._log(f"[bands] band {band_idx}: {_n_out} blank(s) outside the "
                  "focus-surface hull — binned by extrapolated Z (add landmarks near "
                  "them for a measured Z).", color="orange")
+        # Say what happened to the BLANKS, including — especially — when the answer is
+        # "none". Silence on a zero-blank band is what let 24 sessions be exported with no
+        # background reference and no warning. See focal_bands.blank_export_report.
+        from raman.imaging.focal_bands import blank_export_report as _ber
+        for _msg, _col in _ber(int(band_idx), len(_band_blanks),
+                               len(self._state.get("blank_px") or []),
+                               sum(len(v) for v in _all_band_blanks.values())):
+            self._log(f"[bands] {_msg}", color=_col)
         _setz = {b.index: b.set_z_um
                  for b in bp["plan"].bands}.get(int(band_idx), 0.0)
         out = (self._out_csv_edit.text().strip()
@@ -1681,9 +1692,10 @@ class AcquisitionMixin(_Base):
         _wplc(tgts, path)
         self._state["point_list_path"] = path
         self._state.setdefault("bands_exported", set()).add(int(band_idx))
+        # The blank count is ALWAYS stated, including "+ 0 blanks": a summary that omits it
+        # when there are none reads exactly like a summary from a band that had some.
         return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
-                f"pts / {len(cids)} cells"
-                + (f" + {_nbk} blanks" if _nbk else "")
+                f"pts / {len(cids)} cells + {_nbk} blanks"
                 + f" → {_os_b.path.basename(path)}")
 
     def _update_band_sel_edge(self):
@@ -2065,14 +2077,21 @@ class AcquisitionMixin(_Base):
             names_spec, _wn = _plr.read_pointlist_result(path, laser_nm=_laser)
         except Exception as exc:
             return f"ERROR: could not read — {exc}"
-        ids = []
-        for _nm in names_spec:
-            try:
-                _p = _plr.parse_point_name(_nm)
-                if _p.kind == "cell":
-                    ids.append(int(_p.cell_id))
-            except ValueError:
-                _logger.debug("unparseable point name skipped while collecting cell ids", exc_info=True)
+        # Classify EVERY column and keep what could not be classified. The old loop swallowed
+        # those at DEBUG level, so a background column the instrument mangled would vanish
+        # between the file and the analysis without a visible message.
+        _kinds, _bad = _plr.classify_point_names(list(names_spec))
+        ids = [_plr.parse_point_name(_n).cell_id
+               for _n, _k in _kinds.items() if _k == "cell"]
+        _n_blank = sum(1 for _k in _kinds.values() if _k == "blank")
+        if _bad:
+            _blankish = [b for b in _bad if _plr.looks_like_blank(b)]
+            self._log(f"[bands] {len(_bad)} point name(s) in this file could not be "
+                      f"classified and were NOT imported: {_bad[:8]}"
+                      + (f" — {len(_blankish)} of them look like BACKGROUND points "
+                         f"({_blankish[:4]}); this file's background may be incomplete."
+                         if _blankish else ""),
+                      color=("red" if _blankish else "orange"))
         self._state["measured_ids"] = (set(self._state.get("measured_ids") or set())
                                   | set(ids))
         bp = self._state.get("band_plan")
@@ -2109,6 +2128,10 @@ class AcquisitionMixin(_Base):
                 [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
                 seed=self._state.get("band_results"))
             self._set_band_results(_resm)
+            if _resm.n_blank_remapped:
+                self._log(f"[bands] {_resm.n_blank_remapped} blank id(s) already used by an "
+                          f"earlier round were re-keyed so this round's background is kept "
+                          f"({_resm.blank_id_remap}).", color="orange")
         except Exception as _mbe:
             self._log(f"[bands] band loaded, but adding it to the Raman analysis "
                  f"failed ({_mbe}); the spectral viewer is unchanged.",
@@ -2126,7 +2149,13 @@ class AcquisitionMixin(_Base):
                      f"{_span} ({_vals[0]} → {_vals[-1]})")
             except Exception:
                 _logger.debug("composite assembly time-span logging skipped", exc_info=True)
-        return f"loaded {len(ids)} cells{_note}"
+        # ALWAYS report the blank count, zero included. Without it the operator can load every
+        # band of a run and never learn whether a single background spectrum came back — which
+        # is exactly how 24 sessions reached the analysis with point_kinds == {'cell': N}.
+        _ps = getattr(self._state.get("band_results"), "point_spectra", None) or {}
+        _tot_bk = sum(len(_subs) for _k, _subs in _ps.items() if _k[0] == "blank")
+        return (f"loaded {len(ids)} cells + {_n_blank} blanks{_note}"
+                f" — {_tot_bk} blank spectra in the analysis so far")
 
     def _apply_scan_from_path(self, path):
         """Classify + render coverage for the scan file at `path`. Shared by

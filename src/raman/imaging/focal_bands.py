@@ -158,6 +158,44 @@ def bin_blanks_to_bands(band_idx, in_hull, band_cells):
     return band_blanks, n_extrap
 
 
+def blank_export_report(band_idx, n_in_band, n_placed, n_binned_total):
+    """Operator-facing warnings for what a per-band export does to the BLANKS —
+    ``[(message, color), ...]``, empty when every placed blank is accounted for.
+
+    The per-band export is the only path that ever writes blanks during a banded
+    acquisition, and it used to mention them only when there WERE some (``+ N blanks``
+    appended if N > 0). A band with zero blanks therefore said nothing at all, and every
+    archived session shows what that costs: sessions 13-17 placed 30 blanks and exported a
+    band containing 0; sessions 18-23 placed 40 and exported a band containing 1. Blanks are
+    binned by focal Z into the CELL-bearing bands, so with ~20 bands and 40 blanks a typical
+    band holds a handful and several hold none — and if only one band is acquired, that is
+    the difference between having a background reference and not having one.
+
+    Two distinct losses are reported: this band has none (nothing to subtract for the cells
+    in it), and some placed blanks land in no exported band at all (they will never be
+    measured however many bands are run). Pure so the wording and the arithmetic are tested
+    away from Qt.
+    """
+    out = []
+    n_in_band = int(n_in_band); n_placed = int(n_placed)
+    n_binned_total = int(n_binned_total)
+    if n_placed <= 0:
+        out.append((f"band {band_idx}: NO blanks are placed, so this file contains no "
+                    f"background points — background subtraction will not be available for "
+                    f"these cells. Place blanks in Targeting Setup and re-export.", "orange"))
+    elif n_in_band == 0:
+        out.append((f"band {band_idx}: 0 of {n_placed} placed blanks fall in this band's "
+                    f"focal range, so this file contains NO background points. If this is "
+                    f"the only band you acquire, the run has no background reference.",
+                    "red"))
+    _lost = n_placed - n_binned_total
+    if n_placed > 0 and _lost > 0:
+        out.append((f"{_lost} of {n_placed} placed blanks fall outside every cell-bearing "
+                    f"band and will NOT be measured by any band export — their focal Z is "
+                    f"outside the range the cells occupy.", "orange"))
+    return out
+
+
 def band_collection_status(band_cells, measured_ids):
     """``{band_idx: (n_measured, n_total)}`` — how many of each band's CURRENT cells have been measured.
 

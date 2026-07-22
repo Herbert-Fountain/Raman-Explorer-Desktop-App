@@ -22,6 +22,14 @@ _CELL_RE = re.compile(r"c(\d+)_p(\d+)$")
 _BLANK_RE = re.compile(r"blank_(\d+)$", re.IGNORECASE)
 _SIMPLE_CELL_RE = re.compile(r"cell_(\d+)$", re.IGNORECASE)
 
+# A name that ADVERTISES itself as a background point but does not match _BLANK_RE. Such a
+# name must never be quietly skipped or fall through to 'cell': a background measurement
+# reclassified as cell signal is worse than no background at all, and a background silently
+# dropped costs a whole bench session (the June 2026 acquisition, whose 10 blanks reached the
+# instrument, were measured, and were never seen by the analysis).
+_BLANKISH_RE = re.compile(r"(?:^|[^A-Za-z])(blanks?|bkg|backgrounds?|bg)(?:[^A-Za-z]|$)",
+                          re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class ParsedName:
@@ -48,7 +56,40 @@ def parse_point_name(name: str) -> ParsedName:
     ms = _SIMPLE_CELL_RE.search(name)
     if ms:
         return ParsedName("cell", int(ms.group(1)), 0, None)
+    if _BLANKISH_RE.search(name):
+        raise ValueError(
+            f"unparseable point name: {name!r} — this LOOKS LIKE A BACKGROUND (blank) point "
+            f"but carries no parseable blank id, so it cannot be classified. Blanks must be "
+            f"named blank_<number> (e.g. blank_006) exactly as the exporter writes them. "
+            f"Refusing rather than importing it as a cell or skipping it: a mis-classified or "
+            f"dropped background point is what makes a whole acquisition unusable.")
     raise ValueError(f"unparseable point name: {name!r}")
+
+
+def classify_point_names(names):
+    """``({name: kind}, [unparseable names])`` for a result file's point columns.
+
+    The loader-facing companion to :func:`parse_point_name`: it never raises, so a caller can
+    import the points it CAN classify while still being handed — and being obliged to report —
+    the ones it could not. The per-band loader used to swallow those at DEBUG level, which is
+    how a background point could vanish between the instrument and the analysis without a
+    single visible message. Ordinary non-point columns (``X-Axis``) land in the same list; the
+    caller decides how loud to be about each, and :func:`looks_like_blank` separates them.
+    """
+    kinds, bad = {}, []
+    for n in names or ():
+        try:
+            kinds[n] = parse_point_name(n).kind
+        except ValueError:
+            bad.append(n)
+    return kinds, bad
+
+
+def looks_like_blank(name) -> bool:
+    """True when ``name`` advertises itself as a background/blank point (whether or not it
+    parses). Lets a caller escalate an unparseable BACKGROUND column above the routine
+    ``X-Axis`` skip."""
+    return bool(_BLANKISH_RE.search(str(name)))
 
 
 @dataclass
@@ -60,6 +101,12 @@ class MergedResult:
     point_spectra: dict = field(default_factory=dict)  # (kind,cell_id) -> {sub: spec}
     n_duplicates: int = 0
     n_blanks: int = 0
+    n_blank_remapped: int = 0    # blanks whose id collided with an EARLIER ROUND's and were
+    # re-keyed to a free id so the new round's background survives (see merge_band_results).
+    blank_id_remap: dict = field(default_factory=dict)   # {as-acquired id: stored id} for THIS
+    # merge — a diagnostic for the log/report, deliberately NOT persisted to the npz: the
+    # scientifically load-bearing provenance is `blank_round`, which IS persisted, and which the
+    # remap exists to keep correct.
     round_id: "str | None" = None                     # the round this merge was stamped with (newest)
     cell_round: dict = field(default_factory=dict)     # {cell_id: round_id} per-cell provenance
     blank_round: dict = field(default_factory=dict)    # {blank_id: round_id} per-BLANK provenance —
@@ -87,6 +134,38 @@ class MergedResult:
             if _kind == "blank":
                 br.setdefault(int(_bid), rid)    # same rule as cells: only the unstamped
         return _dc.replace(self, round_id=rid, cell_round=cr, blank_round=br)
+
+
+def _blank_key_id(bid, remap, carried_blank_round, acc):
+    """The id an incoming blank ``bid`` is STORED under, re-keying it when it collides with a
+    blank that an EARLIER, ALREADY-STAMPED ROUND owns.
+
+    Blank ids are assigned per placement session and legitimately restart, so a second visit's
+    ``blank_012`` is a different physical measurement from the first visit's ``blank_012``.
+    The merge dedups ``(kind, id, sub)`` first-wins — correct for re-reading a band inside one
+    round, and destructive across rounds: the NEW round's background was discarded, after which
+    §4.4 (which refuses to borrow another visit's background) left that round with no background
+    at all. Cells are protected by an explicit cross-round refusal; blanks cannot be, because
+    recurring every round is exactly what a blank is for.
+
+    So the colliding blank is stored under a fresh unused id instead of being dropped. Only an
+    id that a *carried* (round-stamped) seed already claims is re-keyed; an unstamped seed is
+    this round's own incremental accumulation, where first-wins must still apply. The mapping is
+    stable for the whole merge, so every sub-point of one acquired blank lands together.
+    """
+    bid = int(bid)
+    if bid in remap:
+        return remap[bid]
+    if bid not in carried_blank_round:
+        return bid
+    used = {int(k[1]) for k in acc if k[0] == "blank"} | set(carried_blank_round)
+    new_id = max(used | {bid}) + 1
+    remap[bid] = new_id
+    _logger.warning(
+        "blank id %d is already owned by round %r; storing this round's blank as id %d so its "
+        "background is not discarded (blank ids restart each placement session)",
+        bid, carried_blank_round.get(bid), new_id)
+    return new_id
 
 
 def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
@@ -149,6 +228,7 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
         seen_round = dict(carried_cell_round)
         if not seen_round and seed.round_id is not None:      # scalar-only seed (defensive)
             seen_round = {int(c): seed.round_id for c in seed.cell_ids}
+    blank_remap: dict = {}                  # as-acquired blank id -> the id it is stored under
     for path in paths:
         names_spec, wn = reader(path)
         wn = np.asarray(wn, dtype=float)
@@ -164,6 +244,9 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
                     f"cell {p.cell_id} measured in more than one round "
                     f"({seen_round[int(p.cell_id)]} and this round)")
             key = (p.kind, p.cell_id)
+            if p.kind == "blank":
+                key = ("blank", _blank_key_id(int(p.cell_id), blank_remap,
+                                              carried_blank_round, acc))
             sub = acc.setdefault(key, {})
             if p.sub_point in sub:
                 n_dup += 1                     # first-wins
@@ -195,6 +278,7 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
                                       else np.zeros(0)),
         cell_ids=cell_ids, groups=groups, point_spectra=acc,
         n_duplicates=n_dup, n_blanks=n_blanks,
+        n_blank_remapped=len(blank_remap), blank_id_remap=dict(blank_remap),
         # scalar round_id stays None until the caller stamps THIS round via .with_round; the seed's
         # per-cell provenance is carried forward so a unioned result keeps each cell's own round.
         cell_round=carried_cell_round, blank_round=carried_blank_round,
@@ -234,8 +318,17 @@ def scan_measured_cell_ids(header_line: str) -> set:
             # genuinely malformed CELL column would silently vanish from the measured set, so surface
             # it at DEBUG (routine per-column skip; the common X-Axis non-match stays off at default
             # level so it can't spam). Behaviour unchanged: still skipped.
-            _logger.debug("skipping a spectra-export column whose name did not parse to a point: %r",
-                          label, exc_info=True)
+            _nm = _point_name_from_label(label)
+            if looks_like_blank(_nm):
+                # Escalated above the routine X-Axis skip: this column ADVERTISES itself as a
+                # background point and could not be classified, so a blank the instrument
+                # actually measured is about to be invisible to the coverage view too.
+                _logger.warning("a spectra-export column looks like a BACKGROUND point but its "
+                                "name does not parse (%r) — it is not being counted anywhere",
+                                _nm)
+            else:
+                _logger.debug("skipping a spectra-export column whose name did not parse to a point: %r",
+                              label, exc_info=True)
             continue
         if p.kind == "cell":
             out.add(int(p.cell_id))
@@ -459,6 +552,17 @@ def read_merged_npz(path) -> MergedResult:
         if len(set(_lens.values())) != 1:
             raise ValueError(f"corrupt merged npz {path}: point_spectra parallel arrays have mismatched "
                              f"lengths {_lens} (partial write?) — id<->spectrum alignment cannot be trusted")
+        # Every stored kind must be one this pipeline understands. Coercing an unknown kind to
+        # 'cell' would feed measured background into the cell dataset; dropping it would lose an
+        # acquired background silently. Both are worse than refusing to open the file.
+        if _kinds is not None:
+            _unknown = sorted({str(k) for k in _kinds} - {"cell", "blank"})
+            if _unknown:
+                raise ValueError(
+                    f"corrupt merged npz {path}: unknown point kind(s) {_unknown} — expected only "
+                    f"'cell' or 'blank'. Refusing to guess: treating an unknown point as a cell "
+                    f"would mix measured background into the cell spectra, and dropping it would "
+                    f"lose an acquired background point without a trace.")
         for i, (cid, sub, row) in enumerate(zip(d["point_cell_ids"], d["point_sub"],
                                                 d["point_spectra"])):
             kind = str(_kinds[i]) if _kinds is not None else "cell"

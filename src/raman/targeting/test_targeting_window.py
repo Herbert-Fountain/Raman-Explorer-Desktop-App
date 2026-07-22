@@ -688,21 +688,27 @@ def test_click_near_existing_blank_removes_it(_app):
 # targeting; these pin THIS handler's guards (needs labels + Blanks>0) and that it REPLACES the target set
 # with fresh ids.
 
-def _autopick_self(labels, cap):
+def _autopick_self(labels, cap, *, min_um=0.0, um_per_px=None):
     from unittest.mock import MagicMock
     import numpy as np
     ns = MagicMock()
     ns._ensure_blank_labels = lambda: labels
     ns._blank_roi = lambda shape: np.ones(shape, dtype=bool) if labels is not None else None
     ns._blank_spin.value = lambda: cap
-    ns._state = {"blank_seq": 0}
+    ns._state = {"blank_seq": 0, "um_per_px": um_per_px}
+    ns._cfg = {"targeting": {"blank_min_distance_um": min_um}}
+    # Bind the REAL clearance resolver (not a MagicMock): it converts the configured
+    # blank_min_distance_um into the BF-pixel space the picker works in, and a mock would
+    # hide a wrong conversion.
+    ns._blank_min_clearance = lambda: targeting_window.TargetingWindow._blank_min_clearance(ns)
     return ns
 
 
 def test_auto_pick_blanks_replaces_targets_from_the_picker(_app, monkeypatch):
     import numpy as np
     from raman.targeting import targeting
-    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda labels, roi, n: [(10, 20), (30, 40)])
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda labels, roi, n, **kw: [(10, 20), (30, 40)])
     ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=2)
     targeting_window.TargetingWindow._auto_pick_blanks(ns)
     assert ns._state["blank_px"] == [(10.0, 20.0), (30.0, 40.0)], "auto-pick must set the picked spots"
@@ -713,7 +719,8 @@ def test_auto_pick_blanks_replaces_targets_from_the_picker(_app, monkeypatch):
 def test_auto_pick_blanks_requires_segmentation(_app, monkeypatch):
     from raman.targeting import targeting
     calls = []
-    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda *a: calls.append(1) or [(1, 1)])
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda *a, **kw: calls.append(1) or [(1, 1)])
     ns = _autopick_self(None, cap=5)          # no labels -> segment first
     targeting_window.TargetingWindow._auto_pick_blanks(ns)
     assert "blank_px" not in ns._state, "without segmentation no blanks are placed"
@@ -724,11 +731,53 @@ def test_auto_pick_blanks_requires_a_positive_count(_app, monkeypatch):
     import numpy as np
     from raman.targeting import targeting
     calls = []
-    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda *a: calls.append(1) or [(1, 1)])
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda *a, **kw: calls.append(1) or [(1, 1)])
     ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=0)   # Blanks count 0
     targeting_window.TargetingWindow._auto_pick_blanks(ns)
     assert "blank_px" not in ns._state, "a Blanks count of 0 places nothing"
     assert not calls
+
+
+def test_auto_pick_blanks_passes_the_configured_min_clearance_to_the_picker(_app, monkeypatch):
+    """`targeting.blank_min_distance_um` was read only by the CLI path; the GUI auto-pick
+    ignored it entirely, which is how 26 of Session 23's 40 blanks ended up inside the
+    configured 30 µm of a cell. The conversion is µm -> BF pixels via um_per_px (µm per
+    OVERVIEW pixel) times the overview factor."""
+    import numpy as np
+    from raman.targeting import targeting
+    seen = {}
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda labels, roi, n, **kw: seen.update(kw) or [(1, 1)])
+    ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=1, min_um=30.0, um_per_px=0.5)
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert seen["min_clearance_px"] == 60.0        # 30 µm / 0.5 µm-per-px, factor 1
+
+
+def test_auto_pick_blanks_skips_the_clearance_when_the_well_is_not_calibrated(_app, monkeypatch):
+    """No um_per_px means no honest µm->px conversion, so the constraint is not applied
+    rather than guessed at (guessing would silently reject every candidate or none)."""
+    import numpy as np
+    from raman.targeting import targeting
+    seen = {}
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda labels, roi, n, **kw: seen.update(kw) or [(1, 1)])
+    ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=1, min_um=30.0, um_per_px=None)
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert seen["min_clearance_px"] is None
+
+
+def test_auto_pick_blanks_reports_a_shortfall_instead_of_placing_closer_spots(_app, monkeypatch):
+    """Fewer blanks than requested is a fact the operator must be told, at the scope, while
+    they can still place the rest by hand."""
+    import numpy as np
+    from raman.targeting import targeting
+    monkeypatch.setattr(targeting, "pick_blank_pixels",
+                        lambda labels, roi, n, **kw: [(1, 1), (2, 2)])   # 2 of 5
+    ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=5, min_um=30.0, um_per_px=0.5)
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    msgs = [c.args[0] for c in ns._log.call_args_list]
+    assert any("Only 2 of 5" in m for m in msgs), msgs
 
 
 # --- _clear_blanks: the "Clear blanks" button handler (B2.130) ------------------------------------------

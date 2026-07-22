@@ -16,6 +16,23 @@ the counter in ``_state['blank_seq']`` and keeps them in step at every mutation.
 from __future__ import annotations
 
 
+def blank_point_name(blank_id) -> str:
+    """The ONE place a blank point is named for the WITec export: ``blank_{id:03d}``.
+
+    Every exporter (the whole-population export, the per-band export, and the CLI target
+    builder) goes through this, and ``pointlist_results.parse_point_name`` is the ONE place
+    that classifies it back. Keeping the two ends joined by a single function is what makes
+    the round trip TESTABLE — the June acquisition's blanks were lost precisely because the
+    naming and the classification were maintained as independent halves.
+
+    Ids above 999 simply widen (``blank_1000``); the zero-padding is cosmetic, and the
+    importer anchors on ``blank_(\\d+)$`` so any width parses. The name stays inside the
+    WITec "alphanumeric + underscore" rule, so ``pointlist_export.sanitize_name`` is a
+    no-op on it and cannot mangle a blank into something unclassifiable.
+    """
+    return f"blank_{int(blank_id):03d}"
+
+
 def assign_fresh(n, seq):
     """`n` brand-new ids from the monotonic counter. Returns ``(ids, new_seq)``. Used when
     the whole blank set is replaced (auto-pick) — every position is a new physical blank,

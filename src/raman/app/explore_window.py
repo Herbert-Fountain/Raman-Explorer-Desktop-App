@@ -474,8 +474,11 @@ class ExploreWindow:
             _logger.debug("re-enabling brightfield paint after orient failed", exc_info=True)
 
     def _update_counts(self):
-        """Live 'Cells imaged: N · Cell spectra: M' from the band results (blanks
-        excluded from the spectra count, per the design)."""
+        """Live 'Cells imaged: N · Cell spectra: M · Blank spectra: B' from the band
+        results. Blanks stay OUT of the cell-spectra count (they are not cells) but are
+        reported alongside it: whether a measured background exists at all was previously
+        invisible until the operator ticked the subtract toggle and got a refusal, so a
+        session acquired with no blanks looked identical to one acquired with them."""
         import numpy as _np
         st = self._targeting_bridge.state or {}
         _br = st.get("band_results")
@@ -484,7 +487,9 @@ class ExploreWindow:
         _nc = int(_np.asarray(getattr(_br, "cell_ids", [])).size)
         _ps = getattr(_br, "point_spectra", None) or {}
         _ns = sum(len(_subs) for (_k, _cid), _subs in _ps.items() if _k == "cell")
-        self._lbl_counts.setText(f"Cells imaged: {_nc} · Cell spectra: {_ns}")
+        _nb = sum(len(_subs) for (_k, _cid), _subs in _ps.items() if _k == "blank")
+        self._lbl_counts.setText(f"Cells imaged: {_nc} · Cell spectra: {_ns} · "
+                                 f"Blank spectra: {_nb}")
 
 
     def _clear_pt_overlay(self):
