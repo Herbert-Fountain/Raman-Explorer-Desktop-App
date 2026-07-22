@@ -250,7 +250,7 @@ _ASSIGNMENT_ROWS = {"rows": None}       # process-wide cache; see _assignment_ro
 def _assignment_rows():
     """The curated table, loaded + validated + fingerprinted ONCE per process.
 
-    ``load_band_assignments`` re-reads the JSON, re-validates all 40 rows and re-computes a SHA-256
+    ``load_band_assignments`` re-reads the JSON, re-validates every row and re-computes a SHA-256
     content fingerprint. That is the right thing to do once; doing it on every Run is pure waste, and
     the asset cannot change under a running app (it ships inside the package)."""
     if _ASSIGNMENT_ROWS["rows"] is None:
