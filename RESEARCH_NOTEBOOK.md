@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-271 entries across 2 months, newest first — the same order as the notebook itself.
+272 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 264 entries
+### 2026-07 — 265 entries
 
+- 2026-07-22 — [How band SNR is referenced, recomputed; and two of my own corrections were themselves wrong](#2026-07-22--how-band-snr-is-referenced-recomputed-and-two-of-my-own-corrections-were-themselves-wrong)
 - 2026-07-22 — [The 2446 cm⁻¹ feature is an instrument ripple, and the "silent region" is not a usable null](#2026-07-22--the-2446-cm-feature-is-an-instrument-ripple-and-the-silent-region-is-not-a-usable-null)
 - 2026-07-22 — [The band kernel stops depending on the instrument's grid, and stops letting literature disagreement act as a weight](#2026-07-22--the-band-kernel-stops-depending-on-the-instruments-grid-and-stops-letting-literature-disagreement-act-as-a-weight)
 - 2026-07-22 — [Raman→viability survives the substrate, and contains real chemistry; but the morphology control never did its job](#2026-07-22--ramanviability-survives-the-substrate-and-contains-real-chemistry-but-the-morphology-control-never-did-its-job)
@@ -299,6 +300,84 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — How band SNR is referenced, recomputed; and two of my own corrections were themselves wrong
+
+**Motivation.** Herb asked a one-line question — *"noise should be measured in reference to the spectra
+of the blanks right? I am not sure how you calculated SNR otherwise"* — about a table that is
+load-bearing: the band-SNR figures are the stated reason the fingerprint-only lipid/protein ratio was
+rejected, and they underpin the claim that the fingerprint region sits at or below the noise floor. The
+question was worth asking. The answer corrects the table, corrects his proposed fix, and corrects two
+things I asserted in reply.
+
+**What I got wrong, recorded because the failure mode is instructive.** I measured a noise estimate on
+the pooled 20-cell mean (0.4031 counts/channel), observed that it was ~√20 smaller than a single
+spectrum's, and concluded the published per-cell SNRs had used it. They had not. The published
+magnitudes match a **per-cell σ ≈ 1.496 counts/channel**, which is precisely the "raw noise 1.5–3.0
+counts" the source document states; a pooled σ would have made every entry about four times larger
+(CH₃ 181.7 against the published 40.9). **Measuring a number is not evidence that someone else used
+it** — I inferred a method from a coincidence of magnitude and stated the inference as a finding.
+
+Second, I claimed that referencing noise to blanks would be over-conservative because the between-blank
+scatter contains the substrate's real 8% spatial variation. Measured, that is false for every band under
+test. Regressing each band's off-cell area against the 1094 amplitude across 645 substrate pixels, the
+multiplicative (genuine glass variation) fraction is **3–8% for amide I, phenylalanine 1004, 1450 and
+1300, and 0% for 1745** — the substrate reference is 92–100% detector noise there. It is genuinely
+inflated only for 1094 (236%) and for the 2446 ripple (86%), neither of which is a cellular band.
+
+**And the proposed fix does not validate.** A blank-referenced denominator fails its own false-positive
+control (realised 2.0–13.8% against a 0.135% nominal) for a reason neither of us anticipated: it
+**omits the cell spectrum's own noise**. On-cell spectra are far noisier than off-cell glass — 147
+against 39 counts·cm⁻¹ at 1300 — so dividing a cell's band area by substrate scatter inflates the ratio
+roughly fourfold. Rebuilt properly, the report's own claim that "lipid 1300 is weakly real, 1955 of
+3538 pixels" collapses to **182 of 3538**, consistent with the within-spectrum estimate's 131.
+
+**There is no clean detector floor in this dataset, and that was checked rather than assumed.** No
+repeated measurement of the same spot exists anywhere: the area scan's 6,724 points have 6,724 unique
+coordinates, the June `scan.csv` has 469 uniquely-named columns, and sessions 13 through 23 carry
+earlier points forward **bit-identically** (`max|Δ| = 0.0`) rather than re-measuring them.
+
+**Methodological decision — what the noise reference should be.** Three references were built and
+validated, and the choice is now made explicitly per claim rather than left implicit. A within-spectrum
+high-frequency estimator is a **lower bound on noise and never a detection threshold** (realised
+false-positive rate 0.7–16.4%, up to 120× anti-conservative). The blank-referenced estimator fails as
+above. The primary is **SELF**: the identical window geometry translated to band-free centres within
+the *same* spectrum, taking the robust scatter of those areas, which captures residual baseline
+curvature that the high-frequency estimator is blind to. The estimator is a linear functional with
+`sum(k)=0` and `⟨k,w⟩=0` verified to 1e-11, so a constant or linear background cancels exactly and its
+standard deviation can be measured rather than propagated.
+
+**SELF is an improvement but is not calibrated at the level first claimed**, and that correction came
+from running the control Herb's framing actually implied: apply the whole machinery to the 645 measured
+substrate pixels *as if they were cells*, where no cellular band can exist. Its realised false-positive
+rate at real band centres is then **1–3%**, an order of magnitude above the 0.02–0.45% certified, and on
+the 20 reference cells it reaches **2.05% at CH₂ 2850**. It should be quoted as a discriminator, not as
+a p-value. It is nonetheless a genuine advance: at 2446 it fires in 18 of 20 cells against a matched-null
+expectation of zero, where the previous peak detector could not distinguish 2446 from an arbitrary
+neighbouring window at all.
+
+**What survives, and it is the conclusion that mattered.** **Lipid 1745 is undetected in 0 of 20
+reference cells and 0 of 3538 area-scan pixels, under all three noise references, in both the raw and
+despiked arms**, with a negative median area in both acquisitions. Phenylalanine 1004 is likewise
+negative and detected in 0 of 20. So the rejection of the fingerprint-only lipid axis **stands**, and
+for the stated reason.
+
+**What must now be quoted with a range.** Amide I's per-cell SNR is **2.9–4.6**, straddling the
+threshold of 3. The region factor relating fingerprint to silent-region noise was *measured* at
+1.13–1.57, but the headline used 1.0 with a sensitivity check only at 1.25 — a range narrower than the
+measurement, which is a subtler version of the same error I made above. The detection count barely
+moves (11 of 20 to 10 of 20), but the point estimate should not be quoted alone.
+
+**A side result worth carrying.** Averaging the 20 reference cells reduces high-frequency noise by
+**3.38×, not √20 = 4.47** (mean pairwise residual correlation r = +0.026). **A pooled claim in this
+data may not assume σ/√n.**
+
+**Limitations.** The original table's exact recipe could not be reproduced — its generating script was
+not retained — so the reconciliation rests on matching magnitudes rather than on re-running the source.
+The adversarial reviewer also found one load-bearing claim that had been deleted from a script rather
+than run, and that the false-positive column was computed from a single random half-split.
+
+---
 
 ## 2026-07-22 — The 2446 cm⁻¹ feature is an instrument ripple, and the "silent region" is not a usable null
 
