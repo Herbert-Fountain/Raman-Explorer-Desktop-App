@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from collections import Counter
 import json
 import sys
 from pathlib import Path
@@ -130,8 +131,13 @@ CAVEATS = [
     ("Band positions transfer to 532 nm; relative intensities do NOT (ν⁴ + resonance) — "
      "do not read peak heights here as 532 nm amplitudes."),
     # "Shaded" alone read as the green ±SD envelope, which is the opposite kind of quantity.
-    ("Rug-block width is the cross-study spread of the reported band centre (epistemic), not the "
-     "physical peak width — the true FWHM is narrower."),
+    # Trimmed to ONE line: at 139 characters this wrapped to two in Inter, and the footnote block
+    # then overran the takeaway strip by exactly that line. Inter is the tighter budget, not the
+    # looser one -- its line advance is taller than the DejaVu fallback the layout was first
+    # checked against, so "it fits without the real font" proves nothing. Every element of the
+    # claim survives: epistemic centre spread, not physical width, true FWHM narrower.
+    ("Rug-block width is the cross-study spread of the reported centre (epistemic), not the "
+     "physical peak width — true FWHM is narrower."),
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -641,9 +647,18 @@ def _draw_chrome(fig, pal, *, asset, arm_chip, takeaway):
     # filename, schema version and content fingerprint on this same line locate them exactly, in a
     # file whose hash is verified on every load, which is stronger provenance than a printed string
     # a reader cannot check. Keep the names: a reader recognises "Movasaghi 2007", not a hash.
+    # Name the sources the ROWS actually cite; count the rest. The full 13-name list needed two
+    # lines in the fallback font and still overran once Inter was installed (Inter's line advance
+    # is taller than DejaVu's, so the real font is the tighter budget, not the looser one). Naming
+    # every source is not what provenance requires here: the filename, schema version and verified
+    # content hash on this same line locate all 13 exactly. What a reader gains from a name is
+    # recognition, and that is carried by the handful of compilations the table leans on.
+    cited = [s for s, _ in Counter(r.source for r in asset.assignments).most_common()]
+    shown, rest = cited[:3], len(asset.sources) - min(3, len(cited))
     stack.add("band_assignments.json · schema_version "
               f"{asset.schema_version} · SHA-256 {asset.fingerprint[:8]}… · "
-              f"{len(asset.sources)} cited sources: " + " · ".join(asset.sources),
+              f"{len(asset.sources)} cited sources, primary: " + " · ".join(shown)
+              + (f" (+{rest} corroborating)" if rest > 0 else ""),
               size=vs.ANNOTATION_PT, color=pal["INK_2"], gap_before_in=0.03)
     # The footnote block is the figure's tightest budget: it is the one place where an innocent
     # wording change silently overprints the takeaway, and every earlier revision of this figure

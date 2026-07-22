@@ -24,6 +24,8 @@ errors hide.
 """
 from __future__ import annotations
 
+import os
+
 # ---------------------------------------------------------------------------------------------
 # 5. LAYOUT GRID
 # ---------------------------------------------------------------------------------------------
@@ -219,6 +221,52 @@ def in_to_fig_h(h_in: float) -> float:
     return h_in / CANVAS_H_IN
 
 
+#: Directories searched for design-system fonts that the platform's own font database does not
+#: expose to matplotlib. On Windows a PER-USER font install lands in the first of these, but
+#: matplotlib enumerates fonts from the REGISTRY, so a user-installed face is invisible to it
+#: unless it was installed for all users (which needs admin). Registering the files directly is
+#: the honest fix: no registry write, no admin, no dependence on how the font got onto the disk.
+_EXTRA_FONT_DIRS = (
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+    os.path.expanduser("~/.local/share/fonts"),
+    os.path.expanduser("~/Library/Fonts"),
+)
+
+
+def register_local_fonts() -> list:
+    """Make design-system fonts on this machine visible to matplotlib. Returns the names added.
+
+    Idempotent and silent: a missing directory, an unreadable file or a font matplotlib already
+    knows about is skipped. This exists because ``SANS_STACK`` leads with Inter and every figure in
+    the deck is specified against it -- without this, a machine that HAS Inter still renders on the
+    wider Arial/DejaVu fallback, silently, and every measured inch offset in the briefs is wrong.
+    """
+    from matplotlib import font_manager as fm
+
+    known = {f.name for f in fm.fontManager.ttflist}
+    wanted = {n.lower() for n in SANS_STACK + MONO_STACK}
+    added = []
+    for d in _EXTRA_FONT_DIRS:
+        if not d or not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if not fn.lower().endswith((".ttf", ".otf")):
+                continue
+            # Cheap name prefilter so we do not parse every font on the machine on every call.
+            if not any(fn.lower().startswith(w.split()[0]) for w in wanted):
+                continue
+            path = os.path.join(d, fn)
+            try:
+                name = fm.FontProperties(fname=path).get_name()
+                if name not in known:
+                    fm.fontManager.addfont(path)
+                    known.add(name)
+                    added.append(name)
+            except Exception:
+                continue                     # a corrupt or unsupported face must not break a render
+    return added
+
+
 def apply_rc(dark: bool = False) -> dict:
     """Set the global matplotlib rc to the design system and return the active palette.
 
@@ -227,6 +275,7 @@ def apply_rc(dark: bool = False) -> dict:
     """
     import matplotlib as mpl
 
+    register_local_fonts()
     pal = palette(dark)
     mpl.rcParams.update({
         # font.family is the CHAIN ITSELF, not the "sans-serif" indirection. The indirection
