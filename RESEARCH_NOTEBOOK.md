@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-287 entries across 2 months, newest first — the same order as the notebook itself.
+288 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 280 entries
+### 2026-07 — 281 entries
 
+- 2026-07-23 — [Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them](#2026-07-23--bulk-edit-across-a-plate-selection-ctrlshift-click-several-wells-and-set-a-field-on-all-of-them)
 - 2026-07-23 — [The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence](#2026-07-23--the-experiment-tab-becomes-a-real-parameter-entry-instrument-a-typed-cascade-editor-with-persistence)
 - 2026-07-23 — [Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened](#2026-07-23--adversarial-review-of-the-machine-learning-window-real-bugs-fixed-dead-surfaces-wired-honesty-tightened)
 - 2026-07-23 — [The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact](#2026-07-23--the-machine-learning-window-gets-a-design-system-a-calm-light-theme-instrument-honesty-intact)
@@ -315,6 +316,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-23 — Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them
+
+**Motivation.** The parameter editor could configure one well (or a plate-wide default), but a real plate
+assigns the same treatment / media / seeding to a *set* of wells — a treatment group, a control column.
+Per the plate spec §7.5, the plate now supports multi-selection and bulk edit.
+
+**What.** `_PlateWidget` gained an **additive** multi-selection: a plain click selects one well (resetting
+the set), Ctrl-click toggles a well in or out of the set, and Shift-click extends the row-major range from
+the current primary to the clicked well; every selected well draws a ring, with the primary (last-touched)
+well's ring the thickest. The panel's field write-back now applies to **every selected well** in per-well
+scope (the plate-default scope is unchanged); the editor heading reads "Parameters — N wells" and the
+breadcrumb lists the selection and warns "an edit applies to all". The single-well API (`selected`,
+`select()`) is deliberately unchanged — `selected_wells` is the new set surface — so all the existing
+selection behaviour and tests are preserved.
+
+**Methodological note.** This is the enabler for named well-groups (§4.1), a middle cascade level
+(plate → group → well), which remains deferred: bulk edit writes independent per-well overrides today, not
+a shared group object, so re-editing the group later means re-selecting its wells. The named-group object
+(reusable membership + its own cascade tier) is the next increment.
+
+**Verification.** New tests drive the real click-selection code path — Ctrl toggle, plain-click reset,
+Shift range, a bulk edit landing on all three selected wells, and the heading/breadcrumb reflecting the
+count. The experiment-panel + container suites stay green; rendered offscreen with four wells ringed and a
+"4 wells selected" breadcrumb.
 
 ## 2026-07-23 — The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence
 

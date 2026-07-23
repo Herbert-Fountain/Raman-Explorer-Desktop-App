@@ -383,3 +383,58 @@ def test_on_dirty_fires_when_a_field_is_edited(_app):
     panel._on_field_edit("media_volume")
     assert fired                                  # the persistence hook fired
     assert exp.resolve_field("A1", "media_volume")[0] == 2.0
+
+
+# --- plate multi-select + bulk edit (spec §7.5) ---------------------------------------------------
+
+def test_ctrl_click_toggles_wells_in_the_selection_set(_app):
+    panel = _panel()
+    panel._plate.select("A1")                                     # plain single
+    assert panel._plate.selected_wells == ["A1"]
+    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)   # Ctrl adds
+    assert set(panel._plate.selected_wells) == {"A1", "B2"}
+    assert panel._plate.selected == "B2"                         # primary follows the last click
+    panel._plate._apply_click_selection("A1", ctrl=True, shift=False)   # Ctrl toggles A1 off
+    assert panel._plate.selected_wells == ["B2"]
+
+
+def test_plain_click_resets_a_multi_selection(_app):
+    panel = _panel()
+    panel._plate._apply_click_selection("A1", ctrl=False, shift=False)  # plain → {A1}
+    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)   # Ctrl-add → {A1, B2}
+    assert len(panel._plate.selected_wells) == 2
+    panel._plate._apply_click_selection("C3", ctrl=False, shift=False)  # a plain click clears the rest
+    assert panel._plate.selected_wells == ["C3"]
+
+
+def test_shift_click_selects_a_row_major_range(_app):
+    panel = _panel()
+    panel._plate.select("A1")                                     # anchor at A1 (index 0)
+    panel._plate._apply_click_selection("A4", ctrl=False, shift=True)   # extend A1..A4
+    assert panel._plate.selected_wells == ["A1", "A2", "A3", "A4"]
+    assert panel._plate.selected == "A4"
+
+
+def test_bulk_edit_applies_a_field_to_every_selected_well(_app):
+    exp = new_experiment("x", experiment_id="e")
+    for w in ("A1", "A2", "A3"):
+        exp.add_well(WellHandle(w))
+    exp.set_active("A1")
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("A2", ctrl=True, shift=False)
+    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
+    assert len(panel._plate.selected_wells) == 3
+    wdg, _kind = panel._field_inputs["cell_type"]
+    wdg.setCurrentText("Huh7")
+    panel._on_field_edit("cell_type")
+    for w in ("A1", "A2", "A3"):
+        assert exp.resolve_field(w, "cell_type") == ("Huh7", "well")   # applied to ALL three
+
+
+def test_multi_selection_updates_heading_and_breadcrumb(_app):
+    panel = _panel()
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
+    assert "2 wells" in panel._editor_heading.text()
+    assert "2 wells selected" in panel._breadcrumb.text()

@@ -178,7 +178,8 @@ class _PlateWidget(QWidget):
         self._palette = list(cluster_palette or [])
         self._on_select = on_select
         self._on_open = on_open
-        self._selected = None
+        self._selected = None            # the PRIMARY (last-clicked) well — drives the editor context
+        self._selected_wells = []        # the full selection SET (multi-select); primary is included
         self._hovered = None
         # The active colouring: by default the well status. Swapped by set_color_of() for color-by-field.
         self._color_of = lambda wid: _status_color(self._status_of(wid))
@@ -262,15 +263,49 @@ class _PlateWidget(QWidget):
     # --- selection ----------------------------------------------------------
     @property
     def selected(self):
+        """The PRIMARY (last-clicked) well id — the editor's context. See ``selected_wells`` for the set."""
         return self._selected
 
+    @property
+    def selected_wells(self):
+        """The full multi-selection as a list (primary included) — a bulk edit applies to all of these."""
+        return list(self._selected_wells)
+
     def select(self, well_id):
+        """Programmatic SINGLE selection (resets any multi-selection) — the initial/active-well path."""
         if well_id not in self._rc:
             return
         self._selected = well_id
+        self._selected_wells = [well_id]
         self.update()
         if self._on_select is not None:
             self._on_select(well_id)
+
+    def _apply_click_selection(self, wid, ctrl, shift):
+        """Mouse-driven selection with modifiers: plain = single (reset); Ctrl = toggle in the set; Shift =
+        extend the set over the row-major range from the primary to ``wid``. Fires ``on_select`` with the
+        new primary so the editor follows the last-touched well."""
+        if shift and self._selected is not None and self._selected in self.well_ids:
+            i0 = self.well_ids.index(self._selected)
+            i1 = self.well_ids.index(wid)
+            lo, hi = (i0, i1) if i0 <= i1 else (i1, i0)
+            for w in self.well_ids[lo:hi + 1]:
+                if w not in self._selected_wells:
+                    self._selected_wells.append(w)
+            self._selected = wid
+        elif ctrl:
+            if wid in self._selected_wells:
+                self._selected_wells.remove(wid)
+                self._selected = self._selected_wells[-1] if self._selected_wells else None
+            else:
+                self._selected_wells.append(wid)
+                self._selected = wid
+        else:
+            self._selected_wells = [wid]
+            self._selected = wid
+        self.update()
+        if self._on_select is not None:
+            self._on_select(self._selected)
 
     def refresh(self):
         self.update()
@@ -345,8 +380,12 @@ class _PlateWidget(QWidget):
 
         if wid == self._selected:
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(self._SELECT_RING, 3.0))
+            p.setPen(QPen(self._SELECT_RING, 3.0))          # primary — thickest ring
             p.drawEllipse(center, radius + 3.5, radius + 3.5)
+        elif wid in self._selected_wells:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(self._SELECT_RING, 2.0))          # co-selected (bulk) — thinner dark ring
+            p.drawEllipse(center, radius + 3.0, radius + 3.0)
         elif wid == self._hovered:
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(self._HOVER_RING, 2.0))
@@ -370,7 +409,9 @@ class _PlateWidget(QWidget):
     def mousePressEvent(self, ev):
         wid = self._well_at(self._event_pos(ev))
         if wid is not None:
-            self.select(wid)
+            mods = ev.modifiers()
+            self._apply_click_selection(wid, bool(mods & Qt.ControlModifier),
+                                        bool(mods & Qt.ShiftModifier))
         else:
             super().mousePressEvent(ev)
 
@@ -577,7 +618,8 @@ class _ExperimentPanel:
         sb.addWidget(self._scope_combo)
         ov.addWidget(scope_bar)
         hint = QLabel("A plate default cascades to every well; a per-well entry overrides it "
-                      "(most-specific wins). The badge on each field shows where its value comes from.")
+                      "(most-specific wins). The badge on each field shows where its value comes from. "
+                      "Ctrl/Shift-click the plate to select several wells and edit them together.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
         ov.addWidget(hint)
@@ -774,21 +816,25 @@ class _ExperimentPanel:
 
     def _on_field_edit(self, key):
         plate = (self._edit_scope == "plate")
-        if not plate and self._selected is None:
+        wells = [None] if plate else list(self._plate.selected_wells)
+        if not plate and not wells:
             return                                   # a per-well override needs a selected well
         wdg, kind = self._field_inputs[key]
         value = self._read_widget(wdg, kind)
         if value is _KEEP:                           # non-empty unparseable → keep prior, never clear
             self._reconcile_field(key)
             return
-        target = self._selected if not plate else (self._selected or plate_well_ids()[0])
-        self._get_experiment().set_field(target, key, value, scope=self._edit_scope)
-        self._reconcile_field(key)                   # input == badge == effective value, always
+        exp = self._get_experiment()
+        if plate:
+            exp.set_field(plate_well_ids()[0], key, value, scope="plate")   # well arg ignored for plate
+        else:
+            for w in wells:                          # BULK: the edit applies to EVERY selected well
+                exp.set_field(w, key, value, scope="well")
+        self._reconcile_field(key)                   # input == badge == effective (of the primary well)
         self._refresh_derived()
         self._plate.refresh()
         self._refresh_progress()
-        if self._selected:
-            self._update_breadcrumb(self._selected)
+        self._update_breadcrumb(self._selected)
         if self._color_by != "Status":
             self._apply_color_by()
         self._fire_dirty()
@@ -848,12 +894,20 @@ class _ExperimentPanel:
     def _on_well_selected(self, well_id):
         self._selected = well_id
         if self._edit_scope == "well":               # plate-scope inputs are plate-wide → don't reload
-            self._editor_heading.setText(f"Parameters — {well_id}" if well_id else "Parameters")
+            n = len(self._plate.selected_wells)
+            self._editor_heading.setText(
+                f"Parameters — {n} wells" if n > 1
+                else (f"Parameters — {well_id}" if well_id else "Parameters"))
             self._refresh_editor()
         self._update_breadcrumb(well_id)
         self._update_open_button(well_id)
 
     def _update_breadcrumb(self, well_id):
+        wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []
+        if len(wells) > 1:
+            shown = ", ".join(wells[:8]) + ("…" if len(wells) > 8 else "")
+            self._breadcrumb.setText(f"{len(wells)} wells selected ({shown}) — an edit applies to all.")
+            return
         if not well_id:
             self._breadcrumb.setText("No well selected.")
             return
