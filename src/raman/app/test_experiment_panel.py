@@ -438,3 +438,24 @@ def test_multi_selection_updates_heading_and_breadcrumb(_app):
     panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
     assert "2 wells" in panel._editor_heading.text()
     assert "2 wells selected" in panel._breadcrumb.text()
+
+
+def test_numeric_color_by_paints_a_gradient(_app):
+    """A quantitative field colours the plate on a low→high ramp so a dose/passage gradient is visible;
+    an unset well stays neutral grey."""
+    exp = new_experiment("x", experiment_id="e")
+    for w in ("A1", "A2", "A3"):
+        exp.add_well(WellHandle(w))
+    exp.set_active("A1")
+    exp.set_field("A1", "concentration", 100.0, scope="well")   # low
+    exp.set_field("A2", "concentration", 500.0, scope="well")   # high
+    # A3 left unset
+    panel = _panel(exp=exp)
+    idx = panel._color_combo.findData("concentration")
+    assert idx >= 0                                             # numeric field is a color-by option
+    panel._color_combo.setCurrentIndex(idx)
+    assert panel._color_by == "concentration"
+    assert panel._plate.color_for("A1") != panel._plate.color_for("A2")   # a real gradient
+    assert panel._plate.color_for("A3") == ep._MISSING_COLOR              # unset → neutral
+    labels = [t for t, _rgba in panel.legend_entries()]
+    assert "100" in labels and "500" in labels                 # min/max endpoints in the legend

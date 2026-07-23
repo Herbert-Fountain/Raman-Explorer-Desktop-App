@@ -98,6 +98,7 @@ FIELD_SECTIONS = (
 #: Flat (key -> (label, kind, opts)) for quick lookup, and the categorical keys (color-by candidates).
 _FIELD_BY_KEY = {k: (label, kind, opts) for _sec, rows in FIELD_SECTIONS for (k, label, kind, opts) in rows}
 _CATEGORICAL_KEYS = [k for k, (_l, kind, _o) in _FIELD_BY_KEY.items() if kind == "categorical"]
+_NUMERIC_KEYS = [k for k, (_l, kind, _o) in _FIELD_BY_KEY.items() if kind in ("int", "float")]
 #: 24-well growth area (cm²) — the denominator for the derived cells/cm² (design §4.2). A plate property.
 _WELL_GROWTH_AREA_CM2 = 1.9
 
@@ -536,6 +537,8 @@ class _ExperimentPanel:
         self._color_combo.addItem("Status", "Status")
         for k in _CATEGORICAL_KEYS:
             self._color_combo.addItem(_pretty(k), k)
+        for k in _NUMERIC_KEYS:
+            self._color_combo.addItem(f"{_pretty(k)} (gradient)", k)   # quantitative → sequential ramp
         self._color_combo.wheelEvent = lambda e: e.ignore()
         self._color_combo.currentIndexChanged.connect(self._on_color_by_changed)
         cbl.addWidget(self._color_combo, 1)
@@ -863,12 +866,21 @@ class _ExperimentPanel:
         self._apply_color_by()
 
     def _apply_color_by(self):
-        """Install the plate colouring + legend for the current color-by selection."""
+        """Install the plate colouring + legend for the current color-by selection: status, a categorical
+        variable's hue map, or a quantitative variable's sequential ramp."""
         if self._color_by == "Status":
             self._plate.set_color_of(lambda wid: _status_color(self._status_of(wid)))
             self._set_legend([(text, _status_color(st)) for st, text in _STATUS_LEGEND])
             return
         key = self._color_by
+        kind = _FIELD_BY_KEY.get(key, (None, "categorical", None))[1]
+        if kind in ("int", "float"):
+            self._apply_numeric_color_by(key)
+        else:
+            self._apply_categorical_color_by(key)
+
+    def _apply_categorical_color_by(self, key):
+        """One hue per distinct level; missing renders neutral grey (so 'missing' never reads as a level)."""
         exp = self._get_experiment()
         values = []
         for wid in plate_well_ids():
@@ -887,8 +899,41 @@ class _ExperimentPanel:
             return _cmap.get(v, _MISSING_COLOR)
 
         self._plate.set_color_of(_color)
-        legend = [(str(v), cmap[v]) for v in values] + [("(unset)", _MISSING_COLOR)]
-        self._set_legend(legend)
+        self._set_legend([(str(v), cmap[v]) for v in values] + [("(unset)", _MISSING_COLOR)])
+
+    @staticmethod
+    def _ramp(t):
+        """A single-hue light→dark teal ramp for quantitative color-by (t clamped to [0, 1]); low = light,
+        high = dark, so a dose/passage gradient reads directly off the plate."""
+        t = 0.0 if t < 0 else (1.0 if t > 1 else t)
+        c0, c1 = (226, 240, 234), (26, 92, 122)          # light teal → deep teal
+        return tuple(int(round(c0[i] + (c1[i] - c0[i]) * t)) for i in range(3)) + (255,)
+
+    def _apply_numeric_color_by(self, key):
+        """Paint wells on a sequential ramp between the min and max recorded value; unset wells stay grey."""
+        exp = self._get_experiment()
+        vals = {}
+        for wid in plate_well_ids():
+            v, _s = exp.resolve_field(wid, key)
+            try:
+                vals[wid] = float(v)
+            except (TypeError, ValueError):
+                pass
+        if not vals:
+            self._plate.set_color_of(lambda wid: _MISSING_COLOR)
+            self._set_legend([(f"{_pretty(key)} — none set", _MISSING_COLOR)])
+            return
+        lo, hi = min(vals.values()), max(vals.values())
+        span = (hi - lo) or 1.0
+
+        def _color(wid, _vals=vals, _lo=lo, _span=span):
+            if wid not in _vals:
+                return _MISSING_COLOR
+            return self._ramp((_vals[wid] - _lo) / _span)
+
+        self._plate.set_color_of(_color)
+        self._set_legend([(f"{lo:g}", self._ramp(0.0)), (f"{hi:g}", self._ramp(1.0)),
+                          ("unset", _MISSING_COLOR)])
 
     # --- selection wiring ---------------------------------------------------
     def _on_well_selected(self, well_id):
