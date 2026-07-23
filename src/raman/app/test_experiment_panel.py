@@ -459,3 +459,66 @@ def test_numeric_color_by_paints_a_gradient(_app):
     assert panel._plate.color_for("A3") == ep._MISSING_COLOR              # unset → neutral
     labels = [t for t, _rgba in panel.legend_entries()]
     assert "100" in labels and "500" in labels                 # min/max endpoints in the legend
+
+
+# --- named well-groups UI: make a group from a selection + edit at group scope (spec §4.1/§7.5) ----
+
+def _fresh_wells(exp, ids):
+    for w in ids:
+        exp.add_well(WellHandle(w))
+
+
+def test_make_group_from_selection_creates_it_and_switches_scope(_app, monkeypatch):
+    from qtpy.QtWidgets import QInputDialog
+    exp = new_experiment("x", experiment_id="e")
+    _fresh_wells(exp, ("B1", "B2", "B3"))
+    exp.set_active("B1")
+    panel = _panel(exp=exp)
+    panel._plate.select("B1")
+    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
+    panel._plate._apply_click_selection("B3", ctrl=True, shift=False)
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Dox 200nM", True)))
+    panel._on_make_group()
+    assert exp.groups.get("Dox 200nM", {}).get("wells") == ["B1", "B2", "B3"]
+    assert panel._edit_scope == "group:Dox 200nM"                          # editor switched to the group
+    assert "Group defaults — Dox 200nM" in panel._editor_heading.text()
+    assert panel._scope_combo.findData("group:Dox 200nM") >= 0             # selectable in the scope combo
+
+
+def test_editing_at_group_scope_cascades_to_all_members(_app, monkeypatch):
+    from qtpy.QtWidgets import QInputDialog
+    exp = new_experiment("x", experiment_id="e")
+    _fresh_wells(exp, ("B1", "B2"))
+    exp.set_active("B1")
+    panel = _panel(exp=exp)
+    panel._plate.select("B1")
+    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("G", True)))
+    panel._on_make_group()                                                 # now in group scope
+    wdg, _kind = panel._field_inputs["treatment_agent"]
+    wdg.setCurrentText("Doxorubicin")
+    panel._on_field_edit("treatment_agent")
+    assert exp.groups["G"]["metadata"]["treatment_agent"] == "Doxorubicin"
+    assert exp.resolve_field("B1", "treatment_agent") == ("Doxorubicin", "group:G")
+    assert exp.resolve_field("B2", "treatment_agent") == ("Doxorubicin", "group:G")
+    assert panel._source_badges["treatment_agent"].text() == "set"        # group edit-mode badge
+
+
+def test_well_scope_badge_shows_group_inheritance(_app):
+    exp = new_experiment("x", experiment_id="e")
+    exp.add_well(WellHandle("B1"))
+    exp.set_active("B1")
+    exp.add_group("G", ["B1"])
+    exp.set_group_field("G", "media", "DMEM")
+    panel = _panel(exp=exp)
+    panel._plate.select("B1")                                             # well scope
+    assert panel._source_badges["media"].text() == "group"               # value came from the group
+
+
+def test_group_member_reads_as_configured_on_the_plate(_app):
+    exp = new_experiment("x", experiment_id="e")
+    exp.add_well(WellHandle("C1"))                                        # empty well...
+    exp.set_active("C1")
+    exp.add_group("G", ["C1"])                                            # ...but in a group
+    panel = _panel(exp=exp)
+    assert panel._plate.color_for("C1") == ep._status_color("configured")  # configured, not empty

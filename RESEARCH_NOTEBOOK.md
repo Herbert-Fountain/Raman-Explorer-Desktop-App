@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-288 entries across 2 months, newest first — the same order as the notebook itself.
+289 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 281 entries
+### 2026-07 — 282 entries
 
+- 2026-07-23 — [Named well-groups: a middle cascade tier for treatment/control sets, with a group editor](#2026-07-23--named-well-groups-a-middle-cascade-tier-for-treatmentcontrol-sets-with-a-group-editor)
 - 2026-07-23 — [Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them](#2026-07-23--bulk-edit-across-a-plate-selection-ctrlshift-click-several-wells-and-set-a-field-on-all-of-them)
 - 2026-07-23 — [The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence](#2026-07-23--the-experiment-tab-becomes-a-real-parameter-entry-instrument-a-typed-cascade-editor-with-persistence)
 - 2026-07-23 — [Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened](#2026-07-23--adversarial-review-of-the-machine-learning-window-real-bugs-fixed-dead-surfaces-wired-honesty-tightened)
@@ -316,6 +317,36 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-23 — Named well-groups: a middle cascade tier for treatment/control sets, with a group editor
+
+**Motivation.** Bulk edit wrote independent per-well overrides, but a real plate has reusable *groups* —
+"Dox 200 nM" = B1–B3, a control column, a cell-type block — that share a condition and must be re-editable
+as a unit and travel as a design variable. Per plate spec §4.1 / §7.5, named well-groups add a middle
+cascade tier.
+
+**What.** The container (`session/experiment.py`) gained `groups = {name: {wells, metadata}}` and the
+cascade now resolves **well override → named group → plate default** (most-specific wins); among multiple
+groups holding a well, the **last-defined** group that sets the field wins. `add_group` / `set_group_field`
+/ `remove_group` / `groups_of_well` manage them, `well_status_of` counts group membership as "configured",
+and the groups round-trip through the session (`experiment_meta`). The panel (`app/experiment_panel.py`)
+surfaces this through the existing edit-scope selector: a **"Make Group…"** action turns the current
+Ctrl/Shift-click multi-selection into a named group and switches the editor to it; the scope selector gains
+a "Group: <name>" entry per group; editing at group scope writes the shared field (cascading to members);
+a **purple** source badge marks a group-inherited value (distinct from teal "well" and amber "plate"); and
+a member well reads as "configured" on the plate map even before it is directly touched.
+
+**Methodological decision.** The multi-group precedence — last-defined wins — is a deliberate,
+*documented* call (a well in "Controls" and "Huh7" resolves the field from whichever group was defined
+later); it is easy to revise to a different rule (e.g. explicit group priority) if the experimental design
+calls for it. The full cascade is plate default < named group < per-well override.
+
+**Verification.** Container tests cover the group cascade, well-beats-group-beats-plate, last-defined
+precedence, removal, id validation/de-dupe, status via membership, and the serialization round-trip; panel
+tests drive make-group-from-selection, a group-scope edit cascading to all members, the well-scope badge
+showing group inheritance, and a member reading as configured. Rendered offscreen in group-edit mode (the
+"Dox 200 nM" group, amber mode banner, purple "set" badge). App + session + metrics + title-case suites
+green (449).
 
 ## 2026-07-23 — Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them
 

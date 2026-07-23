@@ -111,6 +111,7 @@ _HAIRLINE = "#E5E5E9"
 # well override is teal, an inherited plate default is amber, a plate-scope "set" is amber too.
 _BADGE_WELL = ("#E4F2EC", "#237A54", "#BFE0CB")     # teal-green — this well's own override
 _BADGE_PLATE = ("#FBF1DC", "#9A7420", "#EBD9A6")    # amber — inherited from the plate default
+_BADGE_GROUP = ("#EDE7F6", "#5E35B1", "#D1C4E9")    # purple — inherited from a named well-group
 _PRIMARY_BTN_QSS = (
     "QPushButton { background-color: #2f7d4f; color: white; font-weight: bold;"
     " border: none; border-radius: 4px; padding: 6px 14px; }"
@@ -461,9 +462,9 @@ class _ExperimentPanel:
 
     # --- container reads / cascade resolution -------------------------------
     def _status_of(self, well_id):
-        exp = self._get_experiment()
-        h = exp.wells.get(well_id)
-        return well_status(h) if h is not None else "empty"
+        # Accounts for group membership: a well in a named group reads as 'configured' even with no own
+        # metadata (plate defaults do NOT count — they are a background default, not per-well setup).
+        return self._get_experiment().well_status_of(well_id)
 
     def _resolve(self, well_id, key):
         return self._get_experiment().resolve_field(well_id, key)
@@ -614,15 +615,20 @@ class _ExperimentPanel:
         sb.addStretch(1)
         sb.addWidget(QLabel("Editing scope:"))
         self._scope_combo = QComboBox()
-        self._scope_combo.addItem("This well", "well")
-        self._scope_combo.addItem("Plate default (all 24)", "plate")
         self._scope_combo.wheelEvent = lambda e: e.ignore()
+        self._rebuild_scope_combo()                  # This well / Plate default / a "Group: <name>" per group
         self._scope_combo.currentIndexChanged.connect(self._on_scope_changed)
         sb.addWidget(self._scope_combo)
+        self._make_group_btn = QPushButton("Make Group…")
+        self._make_group_btn.setToolTip("Create a named group from the selected wells (Ctrl/Shift-click) — "
+                                        "a reusable treatment/control set whose fields cascade to members.")
+        self._make_group_btn.clicked.connect(self._on_make_group)
+        sb.addWidget(self._make_group_btn)
         ov.addWidget(scope_bar)
-        hint = QLabel("A plate default cascades to every well; a per-well entry overrides it "
-                      "(most-specific wins). The badge on each field shows where its value comes from. "
-                      "Ctrl/Shift-click the plate to select several wells and edit them together.")
+        hint = QLabel("Cascade: a plate default → a named group → a per-well entry (most-specific wins); the "
+                      "badge on each field shows where its value comes from. Ctrl/Shift-click the plate to "
+                      "select several wells — edit them together, or “Make Group…” to save them as a "
+                      "reusable set.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
         ov.addWidget(hint)
@@ -743,20 +749,26 @@ class _ExperimentPanel:
         finally:
             wdg.blockSignals(False)
 
-    def _set_source_badge(self, key, source, plate_mode=False):
-        """Show where a field's effective value comes from. well vs plate use DISTINCT hues (teal vs
-        amber) so they never blur; an UNSET field renders as blank space, not a noisy '—' pill. In plate
-        scope 'well vs plate' is meaningless, so it collapses to 'set' / blank."""
+    def _set_source_badge(self, key, mode, info):
+        """Show where a field's value comes from, with DISTINCT hues (well=teal, plate=amber, group=purple)
+        so they never blur; an unset field renders as blank space. ``mode`` is the EDIT scope: in 'well'
+        (display) mode ``info`` is the resolved provenance string ('well'/'group:<name>'/'plate'/''); in
+        'plate'/'group' mode ``info`` is a bool (is the field set directly at that scope)."""
         badge = self._source_badges.get(key)
         if badge is None:
             return
         text = ""
-        if plate_mode:
-            if source == "plate":
+        if mode == "plate":
+            if info:
                 text, pal, tip = "set", _BADGE_PLATE, "Set as a plate default (all 24 wells)"
-        elif source == "well":
+        elif mode == "group":
+            if info:
+                text, pal, tip = "set", _BADGE_GROUP, "Set on this group — cascades to its member wells"
+        elif info == "well":
             text, pal, tip = "well", _BADGE_WELL, "This well's own override"
-        elif source == "plate":
+        elif isinstance(info, str) and info.startswith("group:"):
+            text, pal, tip = "group", _BADGE_GROUP, f"Inherited from group “{info[6:]}”"
+        elif info == "plate":
             text, pal, tip = "plate", _BADGE_PLATE, "Inherited from the plate default"
         if not text:                                 # unset → blank, so a mostly-empty plate stays quiet
             badge.setText("")
@@ -769,44 +781,55 @@ class _ExperimentPanel:
         badge.setStyleSheet(f"background:{bg}; color:{fg}; border:1px solid {bd}; border-radius:8px; "
                             f"font-size:10px; font-weight:600; padding:1px 0;")
 
+    def _group_meta(self):
+        """(metadata dict, name) for the group named by the current edit scope ('group:<name>')."""
+        name = self._edit_scope[6:]
+        g = self._get_experiment().groups.get(name)
+        return ((g or {}).get("metadata") or {}), name
+
+    def _scope_field(self, exp, key):
+        """(value_to_show, badge_mode, badge_info) for a field under the current edit scope. Plate/group
+        scopes show the DIRECTLY-stored value (never a shadowing more-specific override); well scope shows
+        the cascade-resolved value + its provenance."""
+        if self._edit_scope == "plate":
+            v = exp.plate_meta.get(key)
+            return v, "plate", (v not in (None, ""))
+        if self._edit_scope.startswith("group:"):
+            meta, _name = self._group_meta()
+            v = meta.get(key)
+            return v, "group", (v not in (None, ""))
+        if self._selected is None:
+            return None, "well", ""
+        v, src = exp.resolve_field(self._selected, key)
+        return v, "well", src
+
     def _refresh_editor(self):
-        """Load every input + badge from the ACTIVE scope: well scope from the selected well's
-        cascade-resolved values; plate scope from the plate defaults DIRECTLY — so a plate-default edit
-        shows the plate value, never a shadowing well override (the cascade-visibility trap)."""
+        """Load every input + badge from the ACTIVE scope (well: the selected well's resolved cascade;
+        plate/group: that scope's directly-stored values, so an edit never shows a shadowing override)."""
         exp = self._get_experiment()
-        plate = (self._edit_scope == "plate")
         for key, (wdg, kind) in self._field_inputs.items():
-            if plate:
-                value = exp.plate_meta.get(key)
-                source = "plate" if value not in (None, "") else ""
-            elif self._selected is None:
-                value, source = None, ""
-            else:
-                value, source = exp.resolve_field(self._selected, key)
+            value, mode, info = self._scope_field(exp, key)
             self._set_widget_value(wdg, kind, value)
-            self._set_source_badge(key, source, plate_mode=plate)
+            self._set_source_badge(key, mode, info)
         self._refresh_derived()
 
     def _reconcile_field(self, key):
-        """Set one field's widget + badge to the ACTUALLY-stored effective value for the current scope,
-        so input == badge == effective always agree (called after every edit, incl. a rejected _KEEP)."""
+        """Set one field's widget + badge to the ACTUALLY-stored effective value for the current scope, so
+        input == badge == effective always agree (called after every edit, incl. a rejected _KEEP)."""
         exp = self._get_experiment()
         wdg, kind = self._field_inputs[key]
-        plate = (self._edit_scope == "plate")
-        if plate:
-            value = exp.plate_meta.get(key)
-            source = "plate" if value not in (None, "") else ""
-        elif self._selected is not None:
-            value, source = exp.resolve_field(self._selected, key)
-        else:
-            value, source = None, ""
+        value, mode, info = self._scope_field(exp, key)
         self._set_widget_value(wdg, kind, value)
-        self._set_source_badge(key, source, plate_mode=plate)
+        self._set_source_badge(key, mode, info)
 
     def _refresh_derived(self):
-        """Cells/cm² from the seeding density in the ACTIVE scope (plate default or the selected well)."""
+        """Cells/cm² from the seeding density in the ACTIVE scope (plate default / group / selected well)."""
+        exp = self._get_experiment()
         if self._edit_scope == "plate":
-            value = self._get_experiment().plate_meta.get("seeding_density")
+            value = exp.plate_meta.get("seeding_density")
+        elif self._edit_scope.startswith("group:"):
+            meta, _name = self._group_meta()
+            value = meta.get("seeding_density")
         elif self._selected is not None:
             value, _s = self._resolve(self._selected, "seeding_density")
         else:
@@ -818,9 +841,9 @@ class _ExperimentPanel:
             self._derived_density.setText("—")
 
     def _on_field_edit(self, key):
-        plate = (self._edit_scope == "plate")
-        wells = [None] if plate else list(self._plate.selected_wells)
-        if not plate and not wells:
+        scope = self._edit_scope
+        group = scope.startswith("group:")
+        if scope == "well" and not self._plate.selected_wells:
             return                                   # a per-well override needs a selected well
         wdg, kind = self._field_inputs[key]
         value = self._read_widget(wdg, kind)
@@ -828,12 +851,14 @@ class _ExperimentPanel:
             self._reconcile_field(key)
             return
         exp = self._get_experiment()
-        if plate:
+        if scope == "plate":
             exp.set_field(plate_well_ids()[0], key, value, scope="plate")   # well arg ignored for plate
+        elif group:
+            exp.set_group_field(scope[6:], key, value)                      # cascades to the group's wells
         else:
-            for w in wells:                          # BULK: the edit applies to EVERY selected well
+            for w in self._plate.selected_wells:     # BULK: the edit applies to EVERY selected well
                 exp.set_field(w, key, value, scope="well")
-        self._reconcile_field(key)                   # input == badge == effective (of the primary well)
+        self._reconcile_field(key)                   # input == badge == effective for the active scope
         self._refresh_derived()
         self._plate.refresh()
         self._refresh_progress()
@@ -853,13 +878,63 @@ class _ExperimentPanel:
     def _on_scope_changed(self, _idx):
         self._edit_scope = self._scope_combo.currentData() or "well"
         plate = (self._edit_scope == "plate")
-        # Make the active scope UNMISTAKABLE: change the heading and show the amber plate-mode banner, so a
-        # scientist can never be unsure whether an edit lands on this well or on every well.
-        self._editor_heading.setText(
-            "Plate defaults — all 24 wells" if plate
-            else (f"Parameters — {self._selected}" if self._selected else "Parameters"))
-        self._scope_banner.setVisible(plate)
+        group = self._edit_scope.startswith("group:")
+        # Make the active scope UNMISTAKABLE: change the heading and show a mode banner, so a scientist can
+        # never be unsure whether an edit lands on this well, on a named group, or on every well.
+        if group:
+            name = self._edit_scope[6:]
+            self._editor_heading.setText(f"Group defaults — {name}")
+            self._scope_banner.setText(f"Editing the “{name}” GROUP — every entry cascades to its member "
+                                       f"wells (a per-well entry still overrides it).")
+        elif plate:
+            self._editor_heading.setText("Plate defaults — all 24 wells")
+            self._scope_banner.setText("Editing PLATE DEFAULTS — every entry here applies to all 24 wells. "
+                                       "Switch to “This well” to override a single well.")
+        else:
+            n = len(self._plate.selected_wells)
+            self._editor_heading.setText(f"Parameters — {n} wells" if n > 1
+                                         else (f"Parameters — {self._selected}" if self._selected
+                                               else "Parameters"))
+        self._scope_banner.setVisible(plate or group)
         self._refresh_editor()
+
+    def _rebuild_scope_combo(self):
+        """Repopulate the edit-scope selector: This well / Plate default / a 'Group: <name>' per named
+        group. Preserves the current selection when still present; blocks signals so it never fires a
+        spurious scope change while rebuilding."""
+        combo = self._scope_combo
+        prev = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("This well", "well")
+        combo.addItem("Plate default (all 24)", "plate")
+        for name in self._get_experiment().groups:
+            combo.addItem(f"Group: {name}", f"group:{name}")
+        idx = combo.findData(prev) if prev else -1
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _on_make_group(self):
+        """Create a named group from the current multi-selection (a reusable treatment/control set), then
+        switch the editor to that group's scope so its shared fields can be entered."""
+        from qtpy.QtWidgets import QInputDialog
+        wells = self._plate.selected_wells
+        if not wells:
+            self._breadcrumb.setText("Select one or more wells (Ctrl/Shift-click), then “Make Group…”.")
+            return
+        name, ok = QInputDialog.getText(self.root, "Make well-group",
+                                        f"Name for the group of {len(wells)} well(s):")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        self._get_experiment().add_group(name, wells)
+        self._rebuild_scope_combo()
+        idx = self._scope_combo.findData(f"group:{name}")
+        if idx >= 0:
+            self._scope_combo.setCurrentIndex(idx)   # fires _on_scope_changed → group edit mode
+        self._plate.refresh()                        # members may now read as 'configured'
+        self._refresh_progress()
+        self._fire_dirty()
 
     def _on_color_by_changed(self, _idx):
         self._color_by = self._color_combo.currentData() or "Status"
