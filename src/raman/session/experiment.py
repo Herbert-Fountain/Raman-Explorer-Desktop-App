@@ -73,6 +73,73 @@ class Experiment:
     def active(self) -> "WellHandle | None":
         return self.wells.get(self.active_well_id) if self.active_well_id else None
 
+    # ---- metadata entry (the cascade: plate default → per-well override) -----------------------
+    def ensure_well(self, well_id: str) -> "WellHandle":
+        """Return the handle for ``well_id``, creating an empty one if absent — so metadata can be set on
+        a not-yet-acquired well (that is how an empty well becomes 'configured'). Validates the id."""
+        if well_id not in set(plate_well_ids()):
+            raise ValueError(f"{well_id!r} is not a 24-well plate id (A1..D6)")
+        h = self.wells.get(well_id)
+        if h is None:
+            h = WellHandle(well_id=well_id)
+            self.wells[well_id] = h
+        return h
+
+    def resolve_field(self, well_id: str, key: str):
+        """Cascade lookup for one field: a well-level override wins over the plate default (most-specific
+        wins, like CSS). Returns ``(value, source)`` with source ``'well'`` / ``'plate'`` / ``''`` (unset)."""
+        h = self.wells.get(well_id)
+        wm = h.metadata if (h is not None and h.metadata) else {}
+        if key in wm:
+            return wm[key], "well"
+        if key in self.plate_meta:
+            return self.plate_meta[key], "plate"
+        return None, ""
+
+    def set_field(self, well_id: str, key: str, value, scope: str = "well") -> None:
+        """Write ``key=value`` at the given cascade ``scope`` (``'well'`` or ``'plate'``). An empty/None
+        value CLEARS the field at that scope (a field can be un-set). Updates the well's derived status.
+        ``scope='plate'`` sets a plate default that cascades to every well without its own override."""
+        if scope == "plate":
+            if value in (None, ""):
+                self.plate_meta.pop(key, None)
+            else:
+                self.plate_meta[key] = value
+            return
+        h = self.ensure_well(well_id)
+        if value in (None, ""):
+            h.metadata.pop(key, None)
+        else:
+            h.metadata[key] = value
+        h.status = well_status(h)
+
+
+def experiment_meta_dict(exp: "Experiment") -> dict:
+    """A JSON-friendly snapshot of an experiment's METADATA only — name + plate defaults + per-well
+    overrides — NOT the heavy bundle refs (those are restored from the session on load). This is the shape
+    a session round-trip / on-disk index persists (the M3 seam; see the plate-architecture design §6)."""
+    return {
+        "name": exp.name,
+        "plate_meta": dict(exp.plate_meta),
+        "wells": {wid: dict(h.metadata) for wid, h in exp.wells.items() if h.metadata},
+    }
+
+
+def apply_experiment_meta(exp: "Experiment", d: dict) -> "Experiment":
+    """Re-hydrate an experiment's metadata from :func:`experiment_meta_dict` output, IN PLACE. Existing
+    bundle refs are preserved (they come from the session, not this dict); only the name, plate defaults,
+    and per-well metadata are applied, and each touched well's derived status is refreshed."""
+    if not d:
+        return exp
+    if d.get("name"):
+        exp.name = d["name"]
+    exp.plate_meta = dict(d.get("plate_meta") or {})
+    for wid, meta in (d.get("wells") or {}).items():
+        h = exp.ensure_well(wid)
+        h.metadata = dict(meta or {})
+        h.status = well_status(h)
+    return exp
+
 
 def new_experiment(name: str = "", experiment_id: str | None = None) -> "Experiment":
     """Create an empty experiment with a stable ``experiment_id`` (minted if not supplied — inject it in

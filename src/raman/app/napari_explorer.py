@@ -787,14 +787,31 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     _holder = {"exp": None, "path": None}          # lazily-bootstrapped Experiment, keyed by session path
     _driver = {"obj": None}
 
+    def _state():
+        # The shared AppState (same object the session save/restore + swap driver use), or None before
+        # Targeting Setup is built. Reached via the targeting window rather than a new main() arg.
+        return getattr(targeting_window, "_state", None)
+
     def _get_experiment():
         from raman.session import session_io as _sio
         path = getattr(_sio, "_current_session_path", None)
         if _holder["exp"] is None or _holder["path"] != path:
-            _holder["exp"] = (_exp_mod.import_legacy_session(path, well_id="A1") if path
-                              else _exp_mod.new_experiment(name="Experiment"))
+            exp = (_exp_mod.import_legacy_session(path, well_id="A1") if path
+                   else _exp_mod.new_experiment(name="Experiment"))
+            st = _state()
+            if st is not None:                     # re-hydrate entered metadata from the loaded session
+                _exp_mod.apply_experiment_meta(exp, st.get("experiment_meta") or {})
+            _holder["exp"] = exp
             _holder["path"] = path
         return _holder["exp"]
+
+    def _on_meta_dirty():
+        """An Experiment-tab metadata edit → serialize the container's metadata into the SAVABLE session
+        key. The whole-value write fires the AppState dirty hook, so the session is marked dirty and the
+        entered design parameters are written on the next Save Session."""
+        st = _state()
+        if st is not None:
+            st["experiment_meta"] = _exp_mod.experiment_meta_dict(_get_experiment())
 
     def _swap_driver():
         if _driver["obj"] is None:                 # the two windows must be BUILT before it is exercised
@@ -811,7 +828,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
     def build_widget():
         return build_experiment_widget(get_experiment=_get_experiment, on_open_well=_on_open_well,
-                                       cluster_palette=cluster_palette)
+                                       cluster_palette=cluster_palette, on_dirty=_on_meta_dirty)
 
     def switch():
         show_central_override(build_widget())

@@ -1,34 +1,42 @@
-"""experiment_panel.py — the Experiment tab: a 24-well plate + a cascade metadata inspector +
-acquisition status, reading the in-memory ``Experiment`` container (``session/experiment.py``).
+"""experiment_panel.py — the Experiment tab: a 24-well plate + a FUNCTIONAL parameter editor.
 
-This is app-layer but deliberately **Qt-only** — no napari, no ``session_io``, no window objects — so it
-is constructible **headless with FAKE injected deps**: a ``get_experiment`` callable (read the container
-fresh on every refresh), an ``on_open_well`` callback (the plate "Open" action), and a status colour
-palette. It follows the ``_AskPanel`` class-wrap convention: keyword-only deps stored on ``self``,
-``self.root = None``, the widget tree assembled in ``_build`` which ends by setting ``self.root``.
+A two-pane instrument (plate-architecture design §4–§7): the LEFT pane is the 24-well plate (click to
+select, double-click to open), a "Color wells by" selector that paints the plate by any recorded variable,
+a status/variable legend, the acquired-count progress, and the Open-in-Targeting action. The RIGHT pane is
+a scrollable, typed **parameter editor** — every field in the design's field catalog (§4.2), grouped into
+sections, entered through the right input type (categorical combo / number+unit / text), with a **cascade
+scope** selector (plate default vs. this well) and a per-field **source badge** (plate / well / unset) so
+the CSS-like most-specific-wins resolution is visible. Editing writes straight into the in-memory
+``Experiment`` container (``set_field``) and fires an optional ``on_dirty`` callback so the app can persist.
 
-The plate colours each well by its **status** through a purpose-built STATUS palette (empty / configured
-/ acquired), NOT the injected cluster palette — status is a categorical meaning, so it gets its own
-legend'd colours (spec §7). The ``cluster_palette`` parameter is still accepted for API stability but no
-longer drives the well colours. A compact legend under the plate documents the three status colours. The
-Open button drives ``swap_active`` via the injected ``on_open_well``; because ``swap_active`` RAISES for a
-well with no ``bundle_path``, the button is disabled (and the open path guarded) for any non-acquired well.
+This is app-layer but deliberately **Qt-only** — no napari, no ``session_io``, no window objects — so it is
+constructible **headless with FAKE injected deps**: a ``get_experiment`` callable (read the container fresh
+on every refresh), an ``on_open_well`` callback (the plate "Open" action), a status/among-values colour
+palette, and an optional ``on_dirty`` callback. It follows the class-wrap convention: keyword-only deps on
+``self``, ``self.root = None`` set first, the tree assembled in ``_build`` which ends by setting ``self.root``.
 
 Load-bearing class names: the a11y GUI-tree golden keys on the widget class ``__name__`` — keep
-``_ExperimentPanel`` and ``_PlateWidget`` exactly.
+``_ExperimentPanel`` and ``_PlateWidget`` exactly. The plate colours each well by its **status** by default
+(empty / configured / acquired) through a purpose-built status palette; "Color wells by" swaps that for a
+categorical variable's own hue map. ``color_for`` reflects whatever colouring is active.
 """
 from __future__ import annotations
 
 import os
 
 from qtpy.QtCore import QPoint, QPointF, QRectF, Qt
-from qtpy.QtGui import QColor, QPainter, QPainterPath, QPen
+from qtpy.QtGui import QColor, QDoubleValidator, QIntValidator, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
+    QComboBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -40,98 +48,164 @@ _logger = _get_logger("experiment")
 
 # Purpose-built STATUS palette (do NOT reuse the injected cluster palette for status meaning): the three
 # statuses well_status() derives get their own legend'd colours. empty -> a low-saturation light grey
-# that reads as a hollow/unfilled well; configured -> amber; acquired -> green. The legend row under the
-# plate documents these (spec §7).
+# that reads as a hollow/unfilled well; configured -> amber; acquired -> green.
 _STATUS_COLORS = {
     "empty": (216, 216, 212, 255),        # light, low-saturation grey — the "hollow" look
     "configured": (240, 173, 45, 255),    # amber
     "acquired": (46, 170, 100, 255),      # green
 }
 _STATUS_FALLBACK = (150, 150, 150, 255)
-# Legend order (maturity order) + the human labels shown beside each swatch.
 _STATUS_LEGEND = (("empty", "Empty"), ("configured", "Configured"), ("acquired", "Acquired"))
+#: A well whose color-by value is missing renders neutral grey — so "missing" never reads as "low".
+_MISSING_COLOR = (214, 214, 218, 255)
 
-# Primary-action styling for the Open button when it is enabled (an acquired well is selected). Cleared
-# to "" when disabled so the button falls back to the platform's greyed look + the helper text.
+# ---- the typed field catalog (plate-architecture design §4.2) --------------------------------------
+# (key, label, kind, options-or-unit). kinds: 'categorical' (an editable combo of suggestions),
+# 'text', 'int', 'float' (options = a unit string). Keys are the metadata dict keys stored on the
+# container; labels follow the project style (spelled out, first letter capitalised).
+FIELD_SECTIONS = (
+    ("Identity", (
+        ("cell_type", "Cell type", "categorical", ("Huh7", "pHDF")),
+        ("passage", "Passage number", "int", None),
+    )),
+    ("Culture", (
+        ("media", "Culture media", "categorical", ("DMEM", "RPMI-1640", "MEM", "DMEM/F-12")),
+        ("media_volume", "Media volume", "float", "mL"),
+        ("seeding_density", "Live cells seeded per well", "int", None),
+        ("confluency", "Confluency at acquisition", "float", "%"),
+    )),
+    ("Treatment", (
+        ("treatment_role", "Treatment role", "categorical",
+         ("Treatment", "Positive control", "Negative control", "Technical control")),
+        ("treatment_agent", "Treatment agent", "categorical", ("Doxorubicin", "Staurosporine", "DMSO")),
+        ("concentration", "Concentration", "float", None),
+        ("concentration_unit", "Concentration unit", "categorical", ("nM", "µM", "µg/mL", "%")),
+        ("treatment_volume", "Treatment volume", "float", "mL"),
+        ("treatment_duration", "Treatment duration", "float", "h"),
+    )),
+    ("Fixation and stain", (
+        ("fixation", "Fixation", "categorical", ("Unfixed", "2% PFA", "4% PFA")),
+        # Stain is the platform's PRIMARY label variable, so it must group (categorical), not free text —
+        # 'Fixable Blue' vs 'fixable blue' must collapse and it must be selectable in Color-wells-by.
+        ("stain", "Stain / dye", "categorical", ("Fixable Blue", "Live/Dead", "DAPI", "None")),
+    )),
+    ("Wash", (
+        ("wash_buffer", "Wash buffer", "categorical", ("Water", "PBS", "Ammonium formate")),
+        ("wash_count", "Number of washes", "int", None),
+        ("wash_volume", "Wash volume", "float", "mL"),
+    )),
+)
+#: Flat (key -> (label, kind, opts)) for quick lookup, and the categorical keys (color-by candidates).
+_FIELD_BY_KEY = {k: (label, kind, opts) for _sec, rows in FIELD_SECTIONS for (k, label, kind, opts) in rows}
+_CATEGORICAL_KEYS = [k for k, (_l, kind, _o) in _FIELD_BY_KEY.items() if kind == "categorical"]
+#: 24-well growth area (cm²) — the denominator for the derived cells/cm² (design §4.2). A plate property.
+_WELL_GROWTH_AREA_CM2 = 1.9
+
+# ---- light-theme tokens (the app hardcodes light everywhere) ---------------------------------------
+_ACCENT = "#2C6E8F"
+_INK = "#1F2933"
+_MUTED = "#6E6E74"
+_HAIRLINE = "#E5E5E9"
+# Source-badge palettes (bg, fg, border), deliberately DISTINCT hues so well vs plate never blur: a
+# well override is teal, an inherited plate default is amber, a plate-scope "set" is amber too.
+_BADGE_WELL = ("#E4F2EC", "#237A54", "#BFE0CB")     # teal-green — this well's own override
+_BADGE_PLATE = ("#FBF1DC", "#9A7420", "#EBD9A6")    # amber — inherited from the plate default
 _PRIMARY_BTN_QSS = (
-    "QPushButton {"
-    " background-color: #2f7d4f; color: white; font-weight: bold;"
+    "QPushButton { background-color: #2f7d4f; color: white; font-weight: bold;"
     " border: none; border-radius: 4px; padding: 6px 14px; }"
     "QPushButton:hover { background-color: #35915b; }"
 )
+# Sentinel returned by _read_widget when a numeric field holds a non-empty but unparseable value — the
+# edit is IGNORED (the prior stored value is kept) rather than silently cleared. Guards the locale
+# decimal-comma / Unicode-minus data-loss class (cf. the _lm_num stage-coordinate hazard).
+_KEEP = object()
+_ROOT_QSS = f"""
+#exp_root {{ font-family: 'Segoe UI', 'Segoe UI Symbol', sans-serif; }}
+QGroupBox {{ background: #FFFFFF; border: 1px solid {_HAIRLINE}; border-radius: 6px;
+             margin-top: 12px; padding: 8px 12px 10px 12px; font-size: 13px; font-weight: 600;
+             color: {_INK}; }}
+QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 4px; }}
+QLabel {{ color: #333333; font-size: 12px; }}
+#exp_title {{ font-size: 16px; font-weight: 600; color: {_INK}; }}
+QLineEdit, QComboBox {{ font-size: 12px; padding: 3px 4px; }}
+"""
 
 
 def _status_color(status):
-    """RGBA tuple for a well STATUS from the purpose-built status palette (empty/configured/acquired),
-    NOT the injected cluster palette. Falls back to a neutral grey for an unknown status."""
+    """RGBA tuple for a well STATUS from the purpose-built status palette (empty/configured/acquired)."""
     return _STATUS_COLORS.get(status, _STATUS_FALLBACK)
 
 
 def _pretty(key: str) -> str:
-    """A raw metadata key -> a spelled-out, capitalized label (project UI style). 'cell_type' -> 'Cell
-    type'."""
+    """A raw metadata key -> a spelled-out, capitalized label ('cell_type' -> 'Cell type'). Uses the
+    field catalog's label when the key is known so the inspector + editor agree."""
+    known = _FIELD_BY_KEY.get(key)
+    if known is not None:
+        return known[0]
     return str(key).replace("_", " ").strip().capitalize() or str(key)
 
 
 class _PlateWidget(QWidget):
     """A custom-painted 24-well microplate (6 cols x 4 rows, A1..D6), drawn to *read as a real plate*.
 
-    This is a plain ``QWidget`` with a ``paintEvent`` (no pyqtgraph): a rounded off-white plastic **body**
-    with a **chamfered A1 corner** (the top-left orientation notch of a real microplate), muted **row
-    (A-D) / column (1-6) labels** in the margins, and a 6x4 grid of **recessed wells** — each a depression
-    (darker rim + inner shadow) whose base is filled by the well's STATUS colour (empty / configured /
-    acquired) from the purpose-built status palette, NOT the injected cluster palette. A small dark well-id
-    label is centred in each well for legibility.
-
-    The **selected** well gets a high-contrast dark ring; **hover** gets a subtle blue ring (mouse tracking
-    on, so it updates as the pointer moves) — the two are visually distinct. Colours are read LIVE from the
-    injected ``status_of`` on every paint, so an upstream status change is reflected by ``refresh()`` (a
-    repaint). Hit-testing (``_well_at`` / ``_well_center``) maps a click x,y to the well circle that
-    contains it: a single click selects (fires ``on_select``); a double-click opens (fires ``on_open``).
-    The widget keeps a ~3:2 microplate aspect (a centred body inside its rect) so it never looks stretched.
+    A plain ``QWidget`` with a ``paintEvent``: a rounded off-white body with a chamfered A1 corner, muted
+    row/column labels, and a 6x4 grid of recessed wells whose base is filled by the ACTIVE colouring. The
+    colouring is a callable ``color_of(well_id) -> rgba`` — by default the well STATUS (empty/configured/
+    acquired), swappable via ``set_color_of`` so the panel can paint by any recorded variable. ``color_for``
+    reads whatever is active. Selection gets a high-contrast dark ring; hover gets a subtle blue ring.
+    Hit-testing maps a click to the well circle that contains it; single-click selects, double-click opens.
     """
 
-    # --- plate chrome colours (flat-modern, not skeuomorphic-glossy) --------
-    _BODY_FILL = QColor(236, 236, 234)         # ~#ECECEA off-white plastic frame
-    _BODY_BORDER = QColor(178, 178, 174)       # subtle darker border
-    _BODY_BEVEL = QColor(255, 255, 255, 160)   # faint inner highlight bevel
-    _LABEL_COLOR = QColor(120, 120, 120)       # muted row/col headers
-    _WELL_RIM = QColor(150, 150, 147)          # depression rim / drop shadow under the well
-    _WELL_INNER_SHADOW = QColor(0, 0, 0, 55)   # inner-shadow ring -> the "recessed" cue
-    _WELL_ID_COLOR = QColor(45, 45, 50)        # small centred well-id label
-    _SELECT_RING = QColor(22, 22, 27)          # selected: thick high-contrast dark ring
-    _HOVER_RING = QColor(90, 160, 224)         # hover: subtle blue ring (distinct from selection)
+    _BODY_FILL = QColor(236, 236, 234)
+    _BODY_BORDER = QColor(178, 178, 174)
+    _BODY_BEVEL = QColor(255, 255, 255, 160)
+    _LABEL_COLOR = QColor(120, 120, 120)
+    _WELL_RIM = QColor(150, 150, 147)
+    _WELL_INNER_SHADOW = QColor(0, 0, 0, 55)
+    _WELL_ID_COLOR = QColor(45, 45, 50)
+    _SELECT_RING = QColor(22, 22, 27)
+    _HOVER_RING = QColor(90, 160, 224)
 
-    _ASPECT = 3.0 / 2.0                        # a microplate is wider than tall
+    _ASPECT = 3.0 / 2.0
 
     def __init__(self, *, well_ids, status_of, cluster_palette, on_select, on_open=None, parent=None):
         super().__init__(parent)
         self.well_ids = list(well_ids)
         self._status_of = status_of
-        # Accepted for API stability only — status colours come from the purpose-built status palette.
         self._palette = list(cluster_palette or [])
         self._on_select = on_select
         self._on_open = on_open
         self._selected = None
         self._hovered = None
+        # The active colouring: by default the well status. Swapped by set_color_of() for color-by-field.
+        self._color_of = lambda wid: _status_color(self._status_of(wid))
 
-        # Hover highlight needs move events even with no button pressed.
         self.setMouseTracking(True)
-        # ~3:2 microplate; kept in the ~360-560 wide band (as before).
-        self.setMinimumSize(360, 240)
-        self.setMaximumSize(540, 360)
+        # Bigger than the first cut (was 360-540): the plate is the primary object on the left pane.
+        self.setMinimumSize(380, 253)
+        self.setMaximumSize(860, 573)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        # (row, col) index per well id — row A at the top, col 1 at the left.
         self._rc = {}
         for wid in self.well_ids:
             r = PLATE_ROWS.index(wid[0])
             c = int(wid[1:]) - 1
             self._rc[wid] = (r, c)
 
+    # --- colouring ----------------------------------------------------------
+    def set_color_of(self, fn):
+        """Install the active colouring callable ``well_id -> rgba``. Pass None to restore the default
+        status colouring. Triggers a repaint."""
+        self._color_of = fn if fn is not None else (lambda wid: _status_color(self._status_of(wid)))
+        self.update()
+
+    def color_for(self, well_id):
+        """The RGBA a well is painted with under the ACTIVE colouring (status by default; a variable's
+        hue when color-by is set). A small read-only surface for tests/diagnostics."""
+        return self._color_of(well_id)
+
     # --- geometry -----------------------------------------------------------
     def _plate_rect(self) -> QRectF:
-        """The plate BODY rectangle: a ~3:2 rect centred inside the widget (with a small margin) so the
-        plate keeps its aspect and never stretches when the widget is a different shape."""
         w = float(self.width())
         h = float(self.height())
         m = 6.0
@@ -148,21 +222,18 @@ class _PlateWidget(QWidget):
         return QRectF(x, y, body_w, body_h)
 
     def _layout(self):
-        """Derive the drawing metrics from the current body rect. Returns
-        ``(body, notch, grid_left, grid_top, cell_w, cell_h, radius)`` — shared by ``paintEvent`` and the
-        hit-testing helpers so the picture and the click map always agree."""
         body = self._plate_rect()
-        notch = min(body.width(), body.height()) * 0.09     # A1 chamfer size
-        pad = body.width() * 0.028                          # body inner padding
-        gutter_left = body.width() * 0.055                  # room for row labels
-        gutter_top = body.height() * 0.09                   # room for column labels
+        notch = min(body.width(), body.height()) * 0.09
+        pad = body.width() * 0.028
+        gutter_left = body.width() * 0.055
+        gutter_top = body.height() * 0.09
         grid_left = body.left() + pad + gutter_left
         grid_top = body.top() + pad + gutter_top
         grid_right = body.right() - pad
         grid_bottom = body.bottom() - pad
         cell_w = (grid_right - grid_left) / 6.0
         cell_h = (grid_bottom - grid_top) / 4.0
-        radius = min(cell_w, cell_h) * 0.5 * 0.80           # 80% of the smaller cell half-extent
+        radius = min(cell_w, cell_h) * 0.5 * 0.80
         return body, notch, grid_left, grid_top, cell_w, cell_h, radius
 
     def _center_xy(self, well_id, grid_left, grid_top, cell_w, cell_h):
@@ -170,19 +241,15 @@ class _PlateWidget(QWidget):
         return grid_left + (c + 0.5) * cell_w, grid_top + (r + 0.5) * cell_h
 
     def _well_center(self, well_id) -> QPoint:
-        """The centre pixel of a well's circle (widget coordinates) — the point a click must land on. A
-        small read-only surface for tests (feed it to a simulated click / to ``_well_at``)."""
         _b, _n, gl, gt, cw, ch, _r = self._layout()
         cx, cy = self._center_xy(well_id, gl, gt, cw, ch)
         return QPoint(round(cx), round(cy))
 
     def _well_at(self, pos):
-        """The ``well_id`` whose circle contains ``pos`` (a QPoint/QPointF in widget coordinates), or
-        ``None``. This IS the click hit-test: which well circle did the pointer fall inside."""
         _b, _n, gl, gt, cw, ch, radius = self._layout()
         px = float(pos.x())
         py = float(pos.y())
-        hit_r2 = (radius * 1.05) ** 2                        # a touch of forgiveness around the rim
+        hit_r2 = (radius * 1.05) ** 2
         for wid in self.well_ids:
             cx, cy = self._center_xy(wid, gl, gt, cw, ch)
             if (px - cx) ** 2 + (py - cy) ** 2 <= hit_r2:
@@ -194,13 +261,7 @@ class _PlateWidget(QWidget):
     def selected(self):
         return self._selected
 
-    def color_for(self, well_id):
-        """The status RGBA a well is painted with — reads the LIVE status, so e.g. an empty well and an
-        acquired well return different colours. A small read-only surface for tests/diagnostics."""
-        return _status_color(self._status_of(well_id))
-
     def select(self, well_id):
-        """Programmatic + click-driven selection: highlight the well and notify via ``on_select``."""
         if well_id not in self._rc:
             return
         self._selected = well_id
@@ -209,27 +270,23 @@ class _PlateWidget(QWidget):
             self._on_select(well_id)
 
     def refresh(self):
-        """Re-read status + repaint. Status is pulled live from ``status_of`` inside ``paintEvent``, so a
-        repaint is all that is needed to reflect an upstream status change."""
         self.update()
 
     # --- painting -----------------------------------------------------------
     @staticmethod
     def _body_path(rect: QRectF, notch: float) -> QPainterPath:
-        """A rounded-rectangle plate body whose TOP-LEFT corner is a diagonal chamfer of size ``notch``
-        (the A1 orientation cut of a real microplate)."""
         left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
-        cr = min(rect.width(), rect.height()) * 0.045       # gentle rounding on the other corners
+        cr = min(rect.width(), rect.height()) * 0.045
         path = QPainterPath()
-        path.moveTo(left + notch, top)                       # start just past the A1 chamfer
+        path.moveTo(left + notch, top)
         path.lineTo(right - cr, top)
-        path.quadTo(right, top, right, top + cr)             # top-right
+        path.quadTo(right, top, right, top + cr)
         path.lineTo(right, bottom - cr)
-        path.quadTo(right, bottom, right - cr, bottom)       # bottom-right
+        path.quadTo(right, bottom, right - cr, bottom)
         path.lineTo(left + cr, bottom)
-        path.quadTo(left, bottom, left, bottom - cr)         # bottom-left
+        path.quadTo(left, bottom, left, bottom - cr)
         path.lineTo(left, top + notch)
-        path.lineTo(left + notch, top)                       # the diagonal A1 chamfer
+        path.lineTo(left + notch, top)
         path.closeSubpath()
         return path
 
@@ -239,18 +296,15 @@ class _PlateWidget(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
 
-        # Plate body: off-white fill + subtle darker border, with the chamfered A1 corner.
         p.setPen(QPen(self._BODY_BORDER, 1.5))
         p.setBrush(self._BODY_FILL)
         p.drawPath(self._body_path(body, notch))
 
-        # Faint inner bevel: a lighter stroke just inside the body edge (a thin plastic lip).
         inner = body.adjusted(3.0, 3.0, -3.0, -3.0)
         p.setPen(QPen(self._BODY_BEVEL, 1.2))
         p.setBrush(Qt.NoBrush)
         p.drawPath(self._body_path(inner, notch * 0.82))
 
-        # Muted row (A-D, left gutter) + column (1-6, top gutter) labels.
         p.setPen(self._LABEL_COLOR)
         font = p.font()
         font.setPointSizeF(max(6.0, radius * 0.52))
@@ -264,7 +318,6 @@ class _PlateWidget(QWidget):
             p.drawText(QRectF(body.left(), cy - ch / 2.0, gl - body.left(), ch),
                        int(Qt.AlignHCenter | Qt.AlignVCenter), PLATE_ROWS[r])
 
-        # Wells.
         for wid in self.well_ids:
             cx, cy = self._center_xy(wid, gl, gt, cw, ch)
             self._paint_well(p, wid, cx, cy, radius)
@@ -272,27 +325,21 @@ class _PlateWidget(QWidget):
         p.end()
 
     def _paint_well(self, p: QPainter, wid, cx: float, cy: float, radius: float):
-        """One recessed well: a darker rim/shadow, a status-coloured base, an inner-shadow ring for depth,
-        then the selection/hover ring and a centred id label."""
         center = QPointF(cx, cy)
-        fill = QColor(*_status_color(self._status_of(wid)))
+        fill = QColor(*self.color_for(wid))
 
-        # Depression rim / drop shadow: a slightly larger, darker disc under the base.
         p.setPen(Qt.NoPen)
         p.setBrush(self._WELL_RIM)
         p.drawEllipse(center, radius + 1.6, radius + 1.6)
 
-        # Well base: the status colour, with a faintly darker outline.
         p.setBrush(fill)
         p.setPen(QPen(self._WELL_RIM.darker(118), 1.0))
         p.drawEllipse(center, radius, radius)
 
-        # Inner-shadow ring just inside the rim -> reads as a recessed depression, not a flat dot.
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(self._WELL_INNER_SHADOW, max(1.5, radius * 0.12)))
         p.drawEllipse(center, radius - 1.5, radius - 1.5)
 
-        # Selection (thick dark ring) and hover (subtle blue ring) — clearly distinct.
         if wid == self._selected:
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(self._SELECT_RING, 3.0))
@@ -302,7 +349,6 @@ class _PlateWidget(QWidget):
             p.setPen(QPen(self._HOVER_RING, 2.0))
             p.drawEllipse(center, radius + 2.5, radius + 2.5)
 
-        # Centred well-id label — dark, so it stays legible on grey/amber/green alike.
         p.setPen(self._WELL_ID_COLOR)
         lab = p.font()
         lab.setPointSizeF(max(5.5, radius * 0.55))
@@ -313,7 +359,6 @@ class _PlateWidget(QWidget):
     # --- events -------------------------------------------------------------
     @staticmethod
     def _event_pos(ev):
-        """Widget-local click point, tolerant across Qt bindings (Qt6 ``position()`` -> Qt5 ``pos()``)."""
         if hasattr(ev, "position"):
             pt = ev.position()
             return pt.toPoint() if hasattr(pt, "toPoint") else pt
@@ -350,19 +395,21 @@ class _PlateWidget(QWidget):
 
 
 class _ExperimentPanel:
-    """The Experiment tab controller (class-wrap convention).
+    """The Experiment tab controller (class-wrap convention). Left pane = the plate + colouring + legend +
+    progress + Open action; right pane = the typed parameter editor writing into the ``Experiment``
+    container. Everything reads the container fresh through ``self._get_experiment()``."""
 
-    Keyword-only deps in ``__init__`` are stored on ``self``; ``self.root`` starts ``None`` and is set at
-    the end of ``_build``. Everything reads the container fresh through ``self._get_experiment()`` so the
-    panel reflects the live plate without holding a stale copy.
-    """
-
-    def __init__(self, *, get_experiment, on_open_well, cluster_palette):
+    def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None):
         self._get_experiment = get_experiment
         self._on_open_well = on_open_well
         self._cluster_palette = list(cluster_palette or [])
+        self._on_dirty = on_dirty
         self.root = None
         self._selected = None
+        self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all 24)
+        self._color_by = "Status"          # 'Status' or a categorical field key
+        self._field_inputs = {}            # key -> (widget, kind)
+        self._source_badges = {}           # key -> QLabel badge
         self._legend = None
         self._legend_entries = []
         self._build()
@@ -373,10 +420,12 @@ class _ExperimentPanel:
         h = exp.wells.get(well_id)
         return well_status(h) if h is not None else "empty"
 
+    def _resolve(self, well_id, key):
+        return self._get_experiment().resolve_field(well_id, key)
+
     def _cascade_fields(self, well_id):
         """Ordered ``[(label, value, source)]`` for the selected well: identity rows (no source tag) then
-        the cascade-resolved metadata, where a well-level field overrides a plate default. ``source`` is
-        empty for the identity/bundle rows and ``"well"`` / ``"plate default"`` for metadata."""
+        the cascade-resolved metadata. Backs ``inspector_snapshot`` (a read-only diagnostics surface)."""
         exp = self._get_experiment()
         h = exp.wells.get(well_id)
         rows = [("Well", well_id, ""), ("Status", self._status_of(well_id), "")]
@@ -392,46 +441,61 @@ class _ExperimentPanel:
         return rows
 
     # --- build --------------------------------------------------------------
-    def _build_legend(self):
-        """A compact legend row: a small colour swatch + label for each status (Empty/Configured/
-        Acquired), so the plate's status colours are self-documenting (spec §7)."""
-        box = QWidget()
-        lay = QHBoxLayout(box)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
-        self._legend_entries = []
-        for status, text in _STATUS_LEGEND:
-            r, g, b, _a = _status_color(status)
-            swatch = QLabel()
-            swatch.setFixedSize(12, 12)
-            swatch.setStyleSheet(
-                f"background-color: rgb({r},{g},{b}); border: 1px solid #7a7a7a; border-radius: 2px;")
-            lbl = QLabel(text)
-            lay.addWidget(swatch)
-            lay.addWidget(lbl)
-            lay.addSpacing(10)
-            self._legend_entries.append((text, (r, g, b, _a)))
-        lay.addStretch(1)
-        return box
-
     def _build(self):
         w = QWidget()
-        outer = QVBoxLayout(w)
+        w.setObjectName("exp_root")
+        w.setStyleSheet(_ROOT_QSS)
+        outer = QHBoxLayout(w)
         outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(14)
+        outer.addWidget(self._build_left_pane(), 0)
+        outer.addWidget(self._build_right_pane(), 1)   # the editor grows to fill the width
 
-        # Constrain the content column to a sensible width and centre it (stretch on both sides) so it
-        # stops hugging the top-left; the trailing vertical stretch anchors the block to the top.
-        row = QHBoxLayout()
-        row.addStretch(1)
+        self._refresh_progress()
+        self._apply_color_by()
 
-        grp = QGroupBox("Experiment")
-        grp.setMaximumWidth(560)
-        grp_lay = QVBoxLayout(grp)
-        grp_lay.setSpacing(8)              # tighten the vertical voids between title/progress/plate
+        exp = self._get_experiment()
+        initial = exp.active_well_id or next(iter(exp.wells), None)
+        if initial is not None:
+            self._plate.select(initial)                # fires _on_well_selected → populates the editor
+        else:
+            self._on_well_selected(None)
+
+        self.root = w
+        # Anchor the controller to the root so its bound-method slots outlive the factory return.
+        w._experiment_panel = self
+
+    def _build_left_pane(self):
+        pane = QWidget()
+        pane.setMinimumWidth(430)
+        pane.setMaximumWidth(560)
+        v = QVBoxLayout(pane)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+
+        exp = self._get_experiment()
+        title = QLabel(exp.name or "Experiment")
+        title.setObjectName("exp_title")
+        v.addWidget(title)
+        self._title_lbl = title
 
         self._progress_lbl = QLabel()
-        self._progress_lbl.setStyleSheet("font-weight: bold;")
-        grp_lay.addWidget(self._progress_lbl)
+        self._progress_lbl.setStyleSheet(f"color:{_MUTED}; font-weight:600;")
+        v.addWidget(self._progress_lbl)
+
+        # Color-by selector — paint the plate by status or any recorded categorical variable.
+        cby = QWidget()
+        cbl = QHBoxLayout(cby)
+        cbl.setContentsMargins(0, 0, 0, 0)
+        cbl.addWidget(QLabel("Color wells by:"))
+        self._color_combo = QComboBox()
+        self._color_combo.addItem("Status", "Status")
+        for k in _CATEGORICAL_KEYS:
+            self._color_combo.addItem(_pretty(k), k)
+        self._color_combo.wheelEvent = lambda e: e.ignore()
+        self._color_combo.currentIndexChanged.connect(self._on_color_by_changed)
+        cbl.addWidget(self._color_combo, 1)
+        v.addWidget(cby)
 
         self._plate = _PlateWidget(
             well_ids=plate_well_ids(),
@@ -440,77 +504,379 @@ class _ExperimentPanel:
             on_select=self._on_well_selected,
             on_open=self._maybe_open,
         )
-        grp_lay.addWidget(self._plate)
+        self._plate.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._plate.setMinimumHeight(310)
+        v.addWidget(self._plate)                     # stretch 0 → no symmetric dead space around the plate
 
-        self._legend = self._build_legend()
-        grp_lay.addWidget(self._legend)
+        self._legend = self._build_legend_container()
+        v.addWidget(self._legend)
 
-        insp_box = QGroupBox("Selected Well")
-        self._inspector_form = QFormLayout(insp_box)
-        grp_lay.addWidget(insp_box)
+        self._breadcrumb = QLabel("No well selected.")
+        self._breadcrumb.setWordWrap(True)
+        self._breadcrumb.setStyleSheet(f"color:{_INK}; font-size:12px;")
+        v.addWidget(self._breadcrumb)
 
+        v.addStretch(1)                              # collect all vertical slack in ONE place, not around
         self._open_btn = QPushButton("Open in Targeting →")
         self._open_btn.setEnabled(False)
         self._open_btn.clicked.connect(self._on_open_clicked)
-        grp_lay.addWidget(self._open_btn)
+        v.addWidget(self._open_btn)
+        return pane
 
-        row.addWidget(grp)
-        row.addStretch(1)
-        outer.addLayout(row)
-        outer.addStretch(1)
+    def _build_legend_container(self):
+        box = QWidget()
+        self._legend_layout = QHBoxLayout(box)
+        self._legend_layout.setContentsMargins(0, 0, 0, 0)
+        self._legend_layout.setSpacing(4)
+        return box
 
-        self._refresh_progress()
+    def _set_legend(self, entries):
+        """Repopulate the legend with ``[(label, rgba), ...]`` swatches, recording them for tests."""
+        while self._legend_layout.count():
+            item = self._legend_layout.takeAt(0)
+            wdg = item.widget()
+            if wdg is not None:
+                wdg.deleteLater()
+        self._legend_entries = []
+        for text, rgba in entries:
+            r, g, b, _a = rgba
+            swatch = QLabel()
+            swatch.setFixedSize(12, 12)
+            swatch.setStyleSheet(
+                f"background-color: rgb({r},{g},{b}); border: 1px solid #7a7a7a; border-radius: 2px;")
+            self._legend_layout.addWidget(swatch)
+            self._legend_layout.addWidget(QLabel(text))
+            self._legend_layout.addSpacing(8)
+            self._legend_entries.append((text, (r, g, b, _a)))
+        self._legend_layout.addStretch(1)
 
-        # Initial selection: the active well if set, else the first present well, else none.
-        exp = self._get_experiment()
-        initial = exp.active_well_id or next(iter(exp.wells), None)
-        if initial is not None:
-            self._plate.select(initial)
+    # --- the right-pane parameter editor ------------------------------------
+    def _build_right_pane(self):
+        outer = QWidget()
+        ov = QVBoxLayout(outer)
+        ov.setContentsMargins(0, 0, 0, 0)
+        ov.setSpacing(6)
+
+        # Scope bar: where does an edit land? (the CSS-like cascade control.)
+        scope_bar = QWidget()
+        sb = QHBoxLayout(scope_bar)
+        sb.setContentsMargins(0, 0, 0, 0)
+        self._editor_heading = QLabel("Parameters")
+        self._editor_heading.setStyleSheet(f"color:{_INK}; font-size:13px; font-weight:600;")
+        sb.addWidget(self._editor_heading)
+        sb.addStretch(1)
+        sb.addWidget(QLabel("Editing scope:"))
+        self._scope_combo = QComboBox()
+        self._scope_combo.addItem("This well", "well")
+        self._scope_combo.addItem("Plate default (all 24)", "plate")
+        self._scope_combo.wheelEvent = lambda e: e.ignore()
+        self._scope_combo.currentIndexChanged.connect(self._on_scope_changed)
+        sb.addWidget(self._scope_combo)
+        ov.addWidget(scope_bar)
+        hint = QLabel("A plate default cascades to every well; a per-well entry overrides it "
+                      "(most-specific wins). The badge on each field shows where its value comes from.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
+        ov.addWidget(hint)
+
+        # Shown ONLY in plate scope — an unmistakable amber banner so a plate-wide edit is never a surprise.
+        self._scope_banner = QLabel("Editing PLATE DEFAULTS — every entry here applies to all 24 wells. "
+                                    "Switch to “This well” to override a single well.")
+        self._scope_banner.setWordWrap(True)
+        self._scope_banner.setStyleSheet("background:#FBF3DD; border-left:3px solid #C99A2E; "
+                                         "color:#6B5A1E; padding:6px 10px; border-radius:4px;")
+        self._scope_banner.setVisible(False)
+        ov.addWidget(self._scope_banner)
+
+        # The scrollable sectioned form.
+        body = QWidget()
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(10)
+        for section, rows in FIELD_SECTIONS:
+            bv.addWidget(self._build_section(section, rows))
+        bv.addWidget(self._build_derived_box())
+        bv.addStretch(1)
+
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.Shape.NoFrame)
+        sa.setWidget(body)
+        ov.addWidget(sa, 1)
+        return outer
+
+    def _build_section(self, title, rows):
+        box = QGroupBox(title)
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for key, label, kind, opts in rows:
+            form.addRow(f"{label}:", self._build_field_row(key, kind, opts))
+        return box
+
+    def _build_field_row(self, key, kind, opts):
+        """One editable field: [input] [unit?] [source badge]. The input writes into the container at the
+        current scope; the badge shows plate/well/unset."""
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        if kind == "categorical":
+            wdg = QComboBox()
+            wdg.setEditable(True)
+            wdg.addItem("")
+            for o in (opts or ()):
+                wdg.addItem(o)
+            wdg.wheelEvent = lambda e: e.ignore()
+            # Commit on a menu pick or when editing FINISHES — not on every keystroke (which would write
+            # partial values, spam the dirty hook, and flash junk categories into a color-by legend).
+            wdg.activated.connect(lambda _i, k=key: self._on_field_edit(k))
+            wdg.lineEdit().editingFinished.connect(lambda k=key: self._on_field_edit(k))
         else:
-            self._render_inspector(None)
-            self._update_open_button(None)
+            wdg = QLineEdit()
+            if kind == "int":
+                wdg.setValidator(QIntValidator(0, 1_000_000_000, wdg))
+                wdg.setPlaceholderText("integer")
+            elif kind == "float":
+                wdg.setValidator(QDoubleValidator(0.0, 1e12, 4, wdg))
+                wdg.setPlaceholderText("number")
+            wdg.editingFinished.connect(lambda k=key: self._on_field_edit(k))
+        rl.addWidget(wdg, 1)
+        if kind == "float" and isinstance(opts, str):
+            unit = QLabel(opts)
+            unit.setStyleSheet(f"color:{_MUTED};")
+            rl.addWidget(unit)
+        badge = QLabel("—")
+        badge.setFixedWidth(52)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        rl.addWidget(badge)
+        self._field_inputs[key] = (wdg, kind)
+        self._source_badges[key] = badge
+        return row
 
-        self.root = w
+    def _build_derived_box(self):
+        box = QGroupBox("Derived")
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self._derived_density = QLabel("—")
+        self._derived_density.setStyleSheet(f"color:{_MUTED};")
+        form.addRow("Cells / cm²:", self._derived_density)
+        form.addRow("", QLabel(f"seeded live cells ÷ {_WELL_GROWTH_AREA_CM2} cm² (24-well growth area)"))
+        return box
+
+    # --- field read/write ---------------------------------------------------
+    @staticmethod
+    def _read_widget(wdg, kind):
+        """Read a field widget → the value to store. Empty clears the field. A non-empty but unparseable
+        numeric returns the ``_KEEP`` sentinel (the edit is IGNORED, prior value kept) — NEVER a silent
+        clear. A decimal comma is accepted ('1,5' → 1.5) so a European-locale entry does not vanish."""
+        if kind == "categorical":
+            return wdg.currentText().strip()
+        text = wdg.text().strip()
+        if text == "":
+            return ""
+        if kind in ("int", "float"):
+            norm = text.replace(",", ".")            # accept a decimal comma; never lose the value
+            try:
+                return int(norm) if kind == "int" else float(norm)
+            except ValueError:
+                return _KEEP                          # keep the prior value rather than clearing
+        return text
+
+    @staticmethod
+    def _set_widget_value(wdg, kind, value):
+        """Programmatically show ``value`` WITHOUT firing the edit signal (block during refresh)."""
+        wdg.blockSignals(True)
+        try:
+            if kind == "categorical":
+                wdg.setCurrentText("" if value is None else str(value))
+            else:
+                wdg.setText("" if value is None else str(value))
+        finally:
+            wdg.blockSignals(False)
+
+    def _set_source_badge(self, key, source, plate_mode=False):
+        """Show where a field's effective value comes from. well vs plate use DISTINCT hues (teal vs
+        amber) so they never blur; an UNSET field renders as blank space, not a noisy '—' pill. In plate
+        scope 'well vs plate' is meaningless, so it collapses to 'set' / blank."""
+        badge = self._source_badges.get(key)
+        if badge is None:
+            return
+        text = ""
+        if plate_mode:
+            if source == "plate":
+                text, pal, tip = "set", _BADGE_PLATE, "Set as a plate default (all 24 wells)"
+        elif source == "well":
+            text, pal, tip = "well", _BADGE_WELL, "This well's own override"
+        elif source == "plate":
+            text, pal, tip = "plate", _BADGE_PLATE, "Inherited from the plate default"
+        if not text:                                 # unset → blank, so a mostly-empty plate stays quiet
+            badge.setText("")
+            badge.setStyleSheet("")
+            badge.setToolTip("")
+            return
+        bg, fg, bd = pal
+        badge.setText(text)
+        badge.setToolTip(tip)
+        badge.setStyleSheet(f"background:{bg}; color:{fg}; border:1px solid {bd}; border-radius:8px; "
+                            f"font-size:10px; font-weight:600; padding:1px 0;")
+
+    def _refresh_editor(self):
+        """Load every input + badge from the ACTIVE scope: well scope from the selected well's
+        cascade-resolved values; plate scope from the plate defaults DIRECTLY — so a plate-default edit
+        shows the plate value, never a shadowing well override (the cascade-visibility trap)."""
+        exp = self._get_experiment()
+        plate = (self._edit_scope == "plate")
+        for key, (wdg, kind) in self._field_inputs.items():
+            if plate:
+                value = exp.plate_meta.get(key)
+                source = "plate" if value not in (None, "") else ""
+            elif self._selected is None:
+                value, source = None, ""
+            else:
+                value, source = exp.resolve_field(self._selected, key)
+            self._set_widget_value(wdg, kind, value)
+            self._set_source_badge(key, source, plate_mode=plate)
+        self._refresh_derived()
+
+    def _reconcile_field(self, key):
+        """Set one field's widget + badge to the ACTUALLY-stored effective value for the current scope,
+        so input == badge == effective always agree (called after every edit, incl. a rejected _KEEP)."""
+        exp = self._get_experiment()
+        wdg, kind = self._field_inputs[key]
+        plate = (self._edit_scope == "plate")
+        if plate:
+            value = exp.plate_meta.get(key)
+            source = "plate" if value not in (None, "") else ""
+        elif self._selected is not None:
+            value, source = exp.resolve_field(self._selected, key)
+        else:
+            value, source = None, ""
+        self._set_widget_value(wdg, kind, value)
+        self._set_source_badge(key, source, plate_mode=plate)
+
+    def _refresh_derived(self):
+        """Cells/cm² from the seeding density in the ACTIVE scope (plate default or the selected well)."""
+        if self._edit_scope == "plate":
+            value = self._get_experiment().plate_meta.get("seeding_density")
+        elif self._selected is not None:
+            value, _s = self._resolve(self._selected, "seeding_density")
+        else:
+            value = None
+        try:
+            n = float(value)
+            self._derived_density.setText(f"{n / _WELL_GROWTH_AREA_CM2:,.0f}")
+        except (TypeError, ValueError):
+            self._derived_density.setText("—")
+
+    def _on_field_edit(self, key):
+        plate = (self._edit_scope == "plate")
+        if not plate and self._selected is None:
+            return                                   # a per-well override needs a selected well
+        wdg, kind = self._field_inputs[key]
+        value = self._read_widget(wdg, kind)
+        if value is _KEEP:                           # non-empty unparseable → keep prior, never clear
+            self._reconcile_field(key)
+            return
+        target = self._selected if not plate else (self._selected or plate_well_ids()[0])
+        self._get_experiment().set_field(target, key, value, scope=self._edit_scope)
+        self._reconcile_field(key)                   # input == badge == effective value, always
+        self._refresh_derived()
+        self._plate.refresh()
+        self._refresh_progress()
+        if self._selected:
+            self._update_breadcrumb(self._selected)
+        if self._color_by != "Status":
+            self._apply_color_by()
+        self._fire_dirty()
+
+    def _fire_dirty(self):
+        if self._on_dirty is not None:
+            try:
+                self._on_dirty()
+            except Exception:                    # never let a persistence hook crash the editor
+                _logger.debug("on_dirty hook raised", exc_info=True)
+
+    # --- scope / colour-by handlers -----------------------------------------
+    def _on_scope_changed(self, _idx):
+        self._edit_scope = self._scope_combo.currentData() or "well"
+        plate = (self._edit_scope == "plate")
+        # Make the active scope UNMISTAKABLE: change the heading and show the amber plate-mode banner, so a
+        # scientist can never be unsure whether an edit lands on this well or on every well.
+        self._editor_heading.setText(
+            "Plate defaults — all 24 wells" if plate
+            else (f"Parameters — {self._selected}" if self._selected else "Parameters"))
+        self._scope_banner.setVisible(plate)
+        self._refresh_editor()
+
+    def _on_color_by_changed(self, _idx):
+        self._color_by = self._color_combo.currentData() or "Status"
+        self._apply_color_by()
+
+    def _apply_color_by(self):
+        """Install the plate colouring + legend for the current color-by selection."""
+        if self._color_by == "Status":
+            self._plate.set_color_of(lambda wid: _status_color(self._status_of(wid)))
+            self._set_legend([(text, _status_color(st)) for st, text in _STATUS_LEGEND])
+            return
+        key = self._color_by
+        exp = self._get_experiment()
+        values = []
+        for wid in plate_well_ids():
+            v, _s = exp.resolve_field(wid, key)
+            if v not in (None, "") and v not in values:
+                values.append(v)
+        palette = self._cluster_palette or [(31, 119, 180), (255, 127, 14), (44, 160, 44),
+                                            (214, 39, 40), (148, 103, 189), (140, 86, 75)]
+        cmap = {}
+        for i, v in enumerate(values):
+            rgb = palette[i % len(palette)]
+            cmap[v] = (rgb[0], rgb[1], rgb[2], 255)
+
+        def _color(wid, _k=key, _cmap=cmap):
+            v, _s = self._get_experiment().resolve_field(wid, _k)
+            return _cmap.get(v, _MISSING_COLOR)
+
+        self._plate.set_color_of(_color)
+        legend = [(str(v), cmap[v]) for v in values] + [("(unset)", _MISSING_COLOR)]
+        self._set_legend(legend)
 
     # --- selection wiring ---------------------------------------------------
     def _on_well_selected(self, well_id):
         self._selected = well_id
-        self._render_inspector(well_id)
+        if self._edit_scope == "well":               # plate-scope inputs are plate-wide → don't reload
+            self._editor_heading.setText(f"Parameters — {well_id}" if well_id else "Parameters")
+            self._refresh_editor()
+        self._update_breadcrumb(well_id)
         self._update_open_button(well_id)
+
+    def _update_breadcrumb(self, well_id):
+        if not well_id:
+            self._breadcrumb.setText("No well selected.")
+            return
+        bits = []
+        for key in ("cell_type", "treatment_agent", "treatment_role"):
+            v, _s = self._resolve(well_id, key)
+            if v not in (None, ""):
+                bits.append(str(v))
+        summary = " · ".join(bits) if bits else "no metadata yet"
+        self._breadcrumb.setText(f"Selected: {well_id} · {self._status_of(well_id)} — {summary}")
 
     def _update_open_button(self, well_id):
         exp = self._get_experiment()
         h = exp.wells.get(well_id) if well_id else None
-        has_bundle = bool(h is not None and h.bundle_path)   # swap_active raises without a bundle
+        has_bundle = bool(h is not None and h.bundle_path)
         self._open_btn.setEnabled(has_bundle)
         if has_bundle:
-            # Primary action: accent background + bold, with the well id in the label.
             self._open_btn.setText(f"Open {well_id} in Targeting →")
             self._open_btn.setStyleSheet(_PRIMARY_BTN_QSS)
         else:
-            # Disabled: say WHY it is greyed rather than leaving a dead "Open" button.
             self._open_btn.setText("Select an acquired well to open")
             self._open_btn.setStyleSheet("")
 
-    def _render_inspector(self, well_id):
-        while self._inspector_form.rowCount():
-            self._inspector_form.removeRow(0)
-        if not well_id:
-            self._inspector_form.addRow(QLabel("No well selected."))
-            return
-        for label, value, source in self._cascade_fields(well_id):
-            if label == "Bundle":
-                # A bundle path is a long absolute path — show just the filename, full path on hover.
-                fld = QLabel(os.path.basename(str(value)))
-                fld.setToolTip(str(value))
-            else:
-                text = f"{value} · {source}" if source else f"{value}"
-                fld = QLabel(text)
-            self._inspector_form.addRow(f"{label}:", fld)
-
     def _refresh_progress(self):
         exp = self._get_experiment()
-        total = len(plate_well_ids())     # always 24 (a 24-well plate)
+        total = len(plate_well_ids())
         acquired = sum(1 for h in exp.wells.values() if well_status(h) == "acquired")
         self._progress_lbl.setText(f"Acquired {acquired} of {total}")
 
@@ -520,8 +886,6 @@ class _ExperimentPanel:
             self._maybe_open(self._selected)
 
     def _maybe_open(self, well_id):
-        """Guarded open: only acquired wells (with a bundle) reach ``on_open_well`` — ``swap_active``
-        would raise otherwise. Guards the double-click path too, not just the (disabled) button."""
         exp = self._get_experiment()
         h = exp.wells.get(well_id)
         if h is None or not h.bundle_path:
@@ -531,28 +895,32 @@ class _ExperimentPanel:
 
     # --- inspection surface (tests / diagnostics) ---------------------------
     def legend_entries(self):
-        """``[(label, rgba), ...]`` for the status legend swatches — a small read-only surface for tests
-        and diagnostics (does not affect the widget tree)."""
+        """``[(label, rgba), ...]`` for the current legend swatches — a read-only surface for tests."""
         return list(self._legend_entries)
 
     def inspector_snapshot(self):
-        """``{label_text: field_text}`` for the current inspector rows — a small read-only surface for
-        tests and diagnostics (does not affect the widget tree)."""
+        """``{label: "value · source"}`` for the selected well's effective fields, computed from the
+        container (not the editable widgets) — a read-only diagnostics surface. Identity/Bundle rows have
+        no source tag; a Bundle shows just its filename."""
         out = {}
-        for i in range(self._inspector_form.rowCount()):
-            lbl_item = self._inspector_form.itemAt(i, QFormLayout.LabelRole)
-            fld_item = self._inspector_form.itemAt(i, QFormLayout.FieldRole)
-            key = (lbl_item.widget().text() if lbl_item and lbl_item.widget() else str(i))
-            val = (fld_item.widget().text() if fld_item and fld_item.widget() else "")
-            out[key] = val
+        if not self._selected:
+            out["Selected:"] = "No well selected."
+            return out
+        for label, value, source in self._cascade_fields(self._selected):
+            if label == "Bundle":
+                out["Bundle:"] = os.path.basename(str(value))
+            else:
+                out[f"{label}:"] = f"{value} · {source}" if source else f"{value}"
         return out
 
 
-def build_experiment_widget(*, get_experiment, on_open_well, cluster_palette) -> QWidget:
-    """Thin factory (panel class-wrap): build the controller and return its assembled ``.root`` widget,
-    so the ``main()`` mode wiring (Task 3) stays a one-liner."""
+def build_experiment_widget(*, get_experiment, on_open_well, cluster_palette, on_dirty=None) -> QWidget:
+    """Thin factory (panel class-wrap): build the controller and return its assembled ``.root`` widget, so
+    the ``main()`` mode wiring stays a one-liner. ``on_dirty`` (optional) fires whenever metadata is edited,
+    so the app can mark the session dirty / persist the entered parameters."""
     return _ExperimentPanel(
         get_experiment=get_experiment,
         on_open_well=on_open_well,
         cluster_palette=cluster_palette,
+        on_dirty=on_dirty,
     ).root

@@ -205,6 +205,10 @@ class SessionMixin(_Base):
             # records (model, target, metrics, registered flag, provenance) so the leaderboard survives
             # a session save/load, mirroring ask_results.
             "ml_runs": list(self._state.get("ml_runs") or []),
+            # Experiment/plate metadata entered in the Experiment tab (name + plate defaults + per-well
+            # overrides; JSON-friendly, from experiment.experiment_meta_dict) so the entered design
+            # parameters survive a session save/load — same unrouted-savable pattern as ml_runs.
+            "experiment_meta": dict(self._state.get("experiment_meta") or {}),
             # Sample-point preview cache (current-N layer only, signature-tagged)
             # so a reopened session shows the preview without recomputing it.
             "sample_pts_cache": _sample_pts_blob,
@@ -523,13 +527,16 @@ class SessionMixin(_Base):
         for key, default in (("group_stats_result", None),
                              ("field_reconstruction_result", None),
                              ("ask_results", []),
-                             ("ml_runs", [])):
-            # ML runs carry no spectral-representation stamp yet (synthetic-preview runs), so they are
-            # not representation-gated; the other results are per-wavenumber measurements that are.
-            val = (disp.get(key) if key == "ml_runs"
+                             ("ml_runs", []),
+                             ("experiment_meta", {})):
+            # ML runs (synthetic-preview) and experiment_meta (plain design metadata) carry no
+            # spectral-representation stamp, so they are NOT representation-gated; the other results are
+            # per-wavenumber measurements that are.
+            val = (disp.get(key) if key in ("ml_runs", "experiment_meta")
                    else _sub.drop_foreign_representation(disp.get(key), _current, what=key,
                                                          warn=_logger.error))
             self._state[key] = (list(val) if key in ("ask_results", "ml_runs") and val
+                                else dict(val) if key == "experiment_meta" and val
                                 else (val if val else default))
 
     def _restore_display(self, bundle, manifest, names, path):

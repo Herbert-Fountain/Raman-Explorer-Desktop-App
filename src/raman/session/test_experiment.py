@@ -3,6 +3,8 @@ import pytest
 from raman.session.experiment import (
     Experiment,
     WellHandle,
+    apply_experiment_meta,
+    experiment_meta_dict,
     import_legacy_session,
     new_experiment,
     plate_well_ids,
@@ -210,3 +212,70 @@ def test_swap_active_rejects_unknown_and_unacquired_wells():
     with pytest.raises(ValueError):
         swap_active(e, "C1", d)                          # cannot materialize an un-acquired well
     assert d.loaded == [] and e.active_well_id == "A1"
+
+
+# --- metadata entry cascade: plate default → per-well override (P3) ---------------------------------
+
+def test_ensure_well_creates_a_bare_well_and_validates_the_id():
+    e = new_experiment("x", experiment_id="e")
+    h = e.ensure_well("C4")                               # not previously added
+    assert h.well_id == "C4" and e.wells["C4"] is h
+    assert e.ensure_well("C4") is h                       # idempotent — returns the same handle
+    with pytest.raises(ValueError):
+        e.ensure_well("Z9")                              # not a 24-well id
+
+
+def test_set_field_at_well_scope_writes_an_override_and_updates_status():
+    e = new_experiment("x", experiment_id="e")
+    assert well_status(e.ensure_well("A1")) == "empty"
+    e.set_field("A1", "treatment_agent", "Doxorubicin", scope="well")
+    assert e.well("A1").metadata["treatment_agent"] == "Doxorubicin"
+    assert e.well("A1").status == "configured"            # metadata now present → configured
+
+
+def test_set_field_at_plate_scope_cascades_to_every_well_without_an_override():
+    e = new_experiment("x", experiment_id="e")
+    e.ensure_well("A1"); e.ensure_well("B1")
+    e.set_field("A1", "cell_type", "Huh7", scope="plate")  # a plate default (well arg is ignored for scope)
+    assert e.plate_meta["cell_type"] == "Huh7"
+    # every well without its own override resolves to the plate default...
+    assert e.resolve_field("A1", "cell_type") == ("Huh7", "plate")
+    assert e.resolve_field("B1", "cell_type") == ("Huh7", "plate")
+    # ...until one gets a well-level override, which then wins (most-specific-wins).
+    e.set_field("B1", "cell_type", "pHDF", scope="well")
+    assert e.resolve_field("B1", "cell_type") == ("pHDF", "well")
+    assert e.resolve_field("A1", "cell_type") == ("Huh7", "plate")   # A1 still the plate default
+
+
+def test_resolve_field_reports_unset_as_empty_source():
+    e = new_experiment("x", experiment_id="e")
+    assert e.resolve_field("A1", "media") == (None, "")   # nothing anywhere
+
+
+def test_set_field_empty_value_clears_at_that_scope():
+    e = new_experiment("x", experiment_id="e")
+    e.set_field("A1", "media", "DMEM", scope="plate")
+    e.set_field("A1", "media", "", scope="plate")         # empty clears
+    assert "media" not in e.plate_meta
+    e.set_field("A1", "stain", "DAPI", scope="well")
+    e.set_field("A1", "stain", None, scope="well")        # None clears too
+    assert "stain" not in e.well("A1").metadata
+
+
+def test_experiment_meta_dict_roundtrips_through_apply():
+    e = new_experiment("Dox #3", experiment_id="e")
+    e.add_well(WellHandle("A1", bundle_path="/a.zip"))    # acquired — its bundle must survive
+    e.set_field("A1", "treatment", "Dox 200nM", scope="well")
+    e.set_field("A1", "cell_type", "Huh7", scope="plate")
+    d = experiment_meta_dict(e)
+    assert d["name"] == "Dox #3"
+    assert d["plate_meta"] == {"cell_type": "Huh7"}
+    assert d["wells"]["A1"] == {"treatment": "Dox 200nM"}
+    # Re-hydrate a FRESH experiment (bundle refs come from the session, not this dict).
+    e2 = new_experiment("", experiment_id="e")
+    e2.add_well(WellHandle("A1", bundle_path="/a.zip"))
+    apply_experiment_meta(e2, d)
+    assert e2.name == "Dox #3"
+    assert e2.resolve_field("A1", "treatment") == ("Dox 200nM", "well")
+    assert e2.resolve_field("A1", "cell_type") == ("Huh7", "plate")
+    assert e2.well("A1").bundle_path == "/a.zip"          # heavy ref preserved

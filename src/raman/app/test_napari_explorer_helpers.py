@@ -223,6 +223,51 @@ def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatc
     assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
 
 
+def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
+    """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
+    cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""
+    _qapp()
+    import types
+    from raman.core.app_state import AppState
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+    st = AppState()
+    st["experiment_meta"] = {"name": "Dox #3", "plate_meta": {"cell_type": "Huh7"},
+                             "wells": {"B1": {"treatment": "Dox 200nM"}}}
+    deps, _ = _experiment_controller_deps()
+    deps["targeting_window"] = types.SimpleNamespace(_state=st)
+    ctrl = ne._make_experiment_controller(**deps)
+    exp = ctrl.get_experiment()
+    assert exp.name == "Dox #3"
+    assert exp.resolve_field("A2", "cell_type") == ("Huh7", "plate")     # plate default cascades
+    assert exp.resolve_field("B1", "treatment") == ("Dox 200nM", "well")  # per-well override restored
+
+
+def test_make_experiment_controller_edit_persists_experiment_meta(monkeypatch):
+    """The save side: editing a field in the Experiment tab writes the container's metadata into the
+    SAVABLE ``experiment_meta`` state key AND fires the AppState dirty hook (session marked dirty)."""
+    _qapp()
+    import types
+    from raman.core.app_state import AppState
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+    st = AppState()
+    fired = []
+    st._dirty_cb = fired.append
+    deps, _ = _experiment_controller_deps()
+    deps["targeting_window"] = types.SimpleNamespace(_state=st)
+    ctrl = ne._make_experiment_controller(**deps)
+    root = ctrl.build_widget()
+    panel = root._experiment_panel
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["cell_type"]
+    wdg.setCurrentText("Huh7")
+    panel._on_field_edit("cell_type")
+    meta = st.get("experiment_meta") or {}
+    assert meta.get("wells", {}).get("A1", {}).get("cell_type") == "Huh7"
+    assert "experiment_meta" in fired                                    # the write marked the session dirty
+
+
 def test_experiment_mode_is_wired_first_into_the_menubar():
     """Static guard on the Phase-2 wiring (main() can't be exercised without booting): the Experiment
     ModeSpec is FIRST — so the menubar reads File · Experiment · Targeting Setup · Explore · Results —

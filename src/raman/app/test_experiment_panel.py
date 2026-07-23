@@ -243,3 +243,143 @@ def test_bundle_row_shows_filename_not_full_path(_app):
     # The Bundle row shows just the filename; the full path lives in the tooltip, not the visible text.
     assert snap.get("Bundle:") == "session_A1.zip"
     assert "/some/long/abs/path" not in " ".join(snap.values())
+
+
+# --- the parameter editor: typed entry with a cascade scope (P3) -----------------------------------
+
+def test_editing_a_field_writes_a_well_override(_app):
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["treatment_agent"]
+    wdg.setCurrentText("Doxorubicin")            # a categorical combo
+    panel._on_field_edit("treatment_agent")
+    assert exp.resolve_field("A1", "treatment_agent") == ("Doxorubicin", "well")
+    assert panel._source_badges["treatment_agent"].text() == "well"
+
+
+def test_editing_at_plate_scope_cascades_to_other_wells(_app):
+    exp = new_experiment("x", experiment_id="e")
+    exp.add_well(WellHandle("A1")); exp.add_well(WellHandle("B1")); exp.set_active("A1")
+    panel = _panel(exp=exp)
+    panel._scope_combo.setCurrentIndex(1)        # "Plate default (all 24)"
+    assert panel._edit_scope == "plate"
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["cell_type"]
+    wdg.setCurrentText("Huh7")
+    panel._on_field_edit("cell_type")
+    assert exp.plate_meta.get("cell_type") == "Huh7"
+    assert exp.resolve_field("B1", "cell_type") == ("Huh7", "plate")   # cascaded to a well never edited
+
+
+def test_source_badge_shows_well_or_blank_when_unset(_app):
+    exp = _fake_exp()                            # A1 metadata {cell_type: Huh7}
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    assert panel._source_badges["cell_type"].text() == "well"
+    assert panel._source_badges["media"].text() == ""                  # unset → blank (no noisy pill)
+
+
+def test_int_field_stores_a_number_and_configures_an_empty_well(_app):
+    exp = _fake_exp()                            # C3 is empty
+    panel = _panel(exp=exp)
+    panel._plate.select("C3")
+    wdg, _kind = panel._field_inputs["passage"]
+    wdg.setText("7")
+    panel._on_field_edit("passage")
+    assert exp.well("C3").metadata.get("passage") == 7                  # stored as an int
+    assert exp.well("C3").status == "configured"                       # empty → configured on first entry
+
+
+def test_clearing_a_field_removes_it(_app):
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["cell_type"]
+    wdg.setCurrentText("")                        # blank clears
+    panel._on_field_edit("cell_type")
+    assert "cell_type" not in exp.well("A1").metadata
+    assert panel._source_badges["cell_type"].text() == ""   # cleared → unset → blank
+
+
+def test_color_by_a_field_repaints_the_plate_and_relegends(_app):
+    exp = _fake_exp()                            # A1 Huh7, B2 pHDF, C3 unset
+    panel = _panel(exp=exp)
+    idx = panel._color_combo.findData("cell_type")
+    panel._color_combo.setCurrentIndex(idx)
+    assert panel._color_by == "cell_type"
+    labels = [t for t, _rgba in panel.legend_entries()]
+    assert "Huh7" in labels and "pHDF" in labels and "(unset)" in labels
+    assert panel._plate.color_for("A1") != panel._plate.color_for("B2")   # distinct hues per level
+
+
+def test_invalid_numeric_entry_keeps_the_prior_value_not_clears_it(_app):
+    """A non-empty unparseable numeric must NOT silently clear the field (the locale decimal-comma /
+    Unicode-minus data-loss class): the prior value is kept and the widget reconciles back to it."""
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["passage"]
+    wdg.setText("5"); panel._on_field_edit("passage")
+    assert exp.resolve_field("A1", "passage")[0] == 5
+    wdg.setText("abc"); panel._on_field_edit("passage")     # unparseable
+    assert exp.resolve_field("A1", "passage")[0] == 5       # NOT cleared
+    assert wdg.text() == "5"                                # reconciled back to the stored value
+
+
+def test_decimal_comma_is_accepted_not_dropped(_app):
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["media_volume"]
+    wdg.setText("1,5"); panel._on_field_edit("media_volume")  # European decimal comma
+    assert exp.resolve_field("A1", "media_volume")[0] == 1.5
+
+
+def test_plate_scope_shows_the_banner_and_edits_the_plate_default(_app):
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    assert panel._scope_banner.isHidden()                   # hidden in the default well scope
+    panel._scope_combo.setCurrentIndex(1)                   # → Plate default (all 24)
+    assert not panel._scope_banner.isHidden()               # the amber mode banner appears
+    assert "Plate defaults" in panel._editor_heading.text()
+    wdg, _kind = panel._field_inputs["media"]
+    wdg.setCurrentText("DMEM"); panel._on_field_edit("media")
+    assert exp.plate_meta.get("media") == "DMEM"
+    assert panel._source_badges["media"].text() == "set"    # plate-mode badge, not 'well'/'plate'
+
+
+def test_plate_scope_edit_does_not_shadow_a_well_override(_app):
+    """The cascade-visibility trap guard: editing a plate default for a field that a well overrides must
+    show the plate value while editing (never the shadowing override), and the well override still wins."""
+    exp = _fake_exp()                                       # A1 has a well override cell_type=Huh7
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    panel._scope_combo.setCurrentIndex(1)                   # plate scope
+    wdg, _kind = panel._field_inputs["cell_type"]
+    assert wdg.currentText() == ""                          # shows the (unset) PLATE default, not 'Huh7'
+    wdg.setCurrentText("pHDF"); panel._on_field_edit("cell_type")
+    assert exp.plate_meta.get("cell_type") == "pHDF"
+    assert wdg.currentText() == "pHDF"                      # input == stored plate value (no shadow flip)
+    panel._scope_combo.setCurrentIndex(0)                   # back to well scope
+    assert panel._field_inputs["cell_type"][0].currentText() == "Huh7"   # A1's own override still wins
+    assert panel._source_badges["cell_type"].text() == "well"
+
+
+def test_stain_is_categorical_and_selectable_in_color_by(_app):
+    panel = _panel()
+    assert panel._field_inputs["stain"][1] == "categorical"   # the primary label variable can group
+    assert panel._color_combo.findData("stain") >= 0          # and shows up in Color-wells-by
+
+
+def test_on_dirty_fires_when_a_field_is_edited(_app):
+    exp = _fake_exp()
+    fired = []
+    panel = ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
+                                cluster_palette=PALETTE, on_dirty=lambda: fired.append(1))
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["media_volume"]
+    wdg.setText("2")
+    panel._on_field_edit("media_volume")
+    assert fired                                  # the persistence hook fired
+    assert exp.resolve_field("A1", "media_volume")[0] == 2.0

@@ -31,7 +31,7 @@ SAVABLE_KEYS = frozenset({
     "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "group_stats_result", "field_reconstruction_result", "ask_results", "ml_runs", "subtract_background",
-    "view_flip_h", "view_flip_v",
+    "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",
 })

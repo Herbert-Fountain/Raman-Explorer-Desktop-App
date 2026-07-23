@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-286 entries across 2 months, newest first — the same order as the notebook itself.
+287 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 279 entries
+### 2026-07 — 280 entries
 
+- 2026-07-23 — [The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence](#2026-07-23--the-experiment-tab-becomes-a-real-parameter-entry-instrument-a-typed-cascade-editor-with-persistence)
 - 2026-07-23 — [Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened](#2026-07-23--adversarial-review-of-the-machine-learning-window-real-bugs-fixed-dead-surfaces-wired-honesty-tightened)
 - 2026-07-23 — [The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact](#2026-07-23--the-machine-learning-window-gets-a-design-system-a-calm-light-theme-instrument-honesty-intact)
 - 2026-07-22 — [The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range](#2026-07-22--the-two-band-scatter-looked-collapsed-but-the-data-was-fine-a-stale-scatter-view-range)
@@ -314,6 +315,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-23 — The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence
+
+**Motivation.** The Experiment tab shipped as a read-only plate viewer — a 24-well plate and a cascade
+*inspector* that could display a well's metadata but offered no way to enter it. A plate experiment's whole
+value is its design (cell types, seeding, media, treatments, fixation, stain) and the group variables that
+structure later analysis, and none of it could be recorded in the app. This rebuild makes the tab a
+functional parameter-entry instrument.
+
+**What was implemented.** The panel (`src/raman/app/experiment_panel.py`) is now a full-width two-pane
+instrument. LEFT: the 24-well plate (bigger, click-select / double-click-open), a **"Color wells by"**
+selector that paints the plate by status or any recorded categorical variable (a plate-map heatmap), a
+legend, a selection breadcrumb, and the Open-in-Targeting action. RIGHT: a scrollable, typed **parameter
+editor** — every field in the design's catalog (§4.2) grouped into sections, each entered through the right
+input type (categorical combo / number+unit / integer), with an **"Editing scope"** selector (This well vs
+Plate default) that is the CSS-like cascade control, and a per-field **source badge** (well / plate /
+unset) showing where each effective value comes from. The container (`src/raman/session/experiment.py`)
+gained the entry primitives `ensure_well` / `resolve_field` / `set_field` (the plate-default→per-well
+cascade, most-specific-wins, empty clears) and JSON serialization (`experiment_meta_dict` /
+`apply_experiment_meta`). Entered metadata now **persists** through a session save/load: a new unrouted
+savable key `experiment_meta` follows the proven `ml_runs` recipe (`SAVABLE_KEYS` + the save manifest + the
+restore loop), and the Experiment controller factory serializes on every edit (a whole-value write that
+fires the AppState dirty hook) and re-hydrates the container on load — all wired inside the factory via
+`targeting_window._state`, so `main()` (at the CI line ceiling) did not grow.
+
+**Methodological decisions.** The plate→well **cascade is the mechanism for group variables**: a plate
+default plus per-well overrides is exactly how a scientist encodes "cell type is constant across the plate,
+treatment varies within it" — the confound structure the replicate-aware statistics will later stand on. A
+data-scientist persona review drove two field-catalog choices: **stain is categorical, not free text** (it
+is the platform's primary label variable, so "Fixable Blue" vs "fixable blue" must collapse and it must be
+selectable in color-by), and a scalar **Confluency at acquisition** covariate was added. A UI/UX + developer
++ data-scientist review then caught two defects that were fixed before commit. First, a genuine
+**cascade-visibility trap**: switching to "Plate default" scope changed nothing visible and, worse, editing
+a field that a well overrides wrote the plate default while the well override silently kept taking effect —
+the scientist would see their typed value but a different value would apply. The editor is now scope-aware:
+plate scope loads and reconciles against the plate defaults directly, the heading changes to "Plate
+defaults — all 24 wells", and an unmistakable amber banner announces the mode; after every edit the widget,
+badge, and stored value are reconciled so they always agree. Second, a **data-loss hazard** of the known
+`_lm_num` class: a non-empty but unparseable numeric (a European decimal comma, "1,5") silently *cleared*
+the field; now a decimal comma is accepted and any still-unparseable entry keeps the prior value rather than
+deleting it. Categorical combos also commit on a menu pick / edit-finished rather than on every keystroke,
+so partial values never reach the container and the dirty hook fires once per real edit.
+
+**Scope note (what persists, what is deferred).** Entered metadata — the experiment name, the plate
+defaults, and per-well overrides — round-trips through the active session bundle. The larger
+Project/multi-plate persistence (one experiment spanning many wells' bundles), the timeline event log (§5),
+named-group creation as a third cascade level (§4.1), multi-well bulk edit (needs plate multi-select),
+add-plate with batch identity (§7), the confounding/balance screen (§11), quantitative color-by gradients,
+and canonical concentration-magnitude normalization for trend tests (§10.1) remain deliberately deferred,
+with their data seams laid.
+
+**Verification.** New unit tests cover the container cascade + serialization round-trip, the panel's typed
+write-back at both scopes, the plate-scope no-shadow guarantee, the source-badge states, color-by
+repainting, the decimal-comma / invalid-numeric keep-not-clear behaviour, and the persistence round-trip
+end-to-end (hydration on build + a whole-value write firing the dirty hook on a **real** AppState, tested
+through the controller factory). The app + session + codebase-metrics suites pass (431 tests; `main()`
+unchanged). The panel was rendered offscreen on the native platform in both well and plate scope and
+reviewed by screenshot.
 
 ## 2026-07-23 — Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened
 
