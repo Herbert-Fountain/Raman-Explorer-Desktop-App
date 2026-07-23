@@ -51,7 +51,10 @@ class Experiment:
     name: str = ""
     wells: dict = field(default_factory=dict)         # well_id -> WellHandle, insertion-ordered
     active_well_id: str | None = None
-    plate_meta: dict = field(default_factory=dict)    # plate-default metadata / timeline / groups (later)
+    plate_meta: dict = field(default_factory=dict)    # plate-default metadata / timeline (later)
+    groups: dict = field(default_factory=dict)        # name -> {"wells":[id...], "metadata":{...}} — a
+                                                      # MIDDLE cascade tier (plate < group < well); a group
+                                                      # is a reusable named set of wells (treatment/control)
 
     def add_well(self, handle: "WellHandle") -> "WellHandle":
         if handle.well_id not in set(plate_well_ids()):
@@ -86,12 +89,18 @@ class Experiment:
         return h
 
     def resolve_field(self, well_id: str, key: str):
-        """Cascade lookup for one field: a well-level override wins over the plate default (most-specific
-        wins, like CSS). Returns ``(value, source)`` with source ``'well'`` / ``'plate'`` / ``''`` (unset)."""
+        """Cascade lookup for one field: a well override beats a named-GROUP value beats the plate default
+        (most-specific wins, like CSS). Among multiple groups containing the well, the LAST-DEFINED group
+        that sets the field wins — a documented precedence (later groups are treated as more specific).
+        Returns ``(value, source)`` with source ``'well'`` / ``'group:<name>'`` / ``'plate'`` / ``''``."""
         h = self.wells.get(well_id)
         wm = h.metadata if (h is not None and h.metadata) else {}
         if key in wm:
             return wm[key], "well"
+        for gname in reversed(list(self.groups)):          # last-defined group wins
+            g = self.groups[gname]
+            if well_id in (g.get("wells") or []) and key in (g.get("metadata") or {}):
+                return g["metadata"][key], f"group:{gname}"
         if key in self.plate_meta:
             return self.plate_meta[key], "plate"
         return None, ""
@@ -99,7 +108,8 @@ class Experiment:
     def set_field(self, well_id: str, key: str, value, scope: str = "well") -> None:
         """Write ``key=value`` at the given cascade ``scope`` (``'well'`` or ``'plate'``). An empty/None
         value CLEARS the field at that scope (a field can be un-set). Updates the well's derived status.
-        ``scope='plate'`` sets a plate default that cascades to every well without its own override."""
+        ``scope='plate'`` sets a plate default that cascades to every well without its own override.
+        (Group-scope writes go through :meth:`set_group_field`.)"""
         if scope == "plate":
             if value in (None, ""):
                 self.plate_meta.pop(key, None)
@@ -113,6 +123,52 @@ class Experiment:
             h.metadata[key] = value
         h.status = well_status(h)
 
+    # ---- named well-groups (the middle cascade tier: plate < group < well) --------------------
+    def add_group(self, name: str, wells) -> dict:
+        """Create (or replace the MEMBERSHIP of) a named well-group — a reusable set of wells that share a
+        condition (a treatment group, a control set). Validates the ids; de-dupes, preserving order."""
+        wells = list(wells)
+        valid = set(plate_well_ids())
+        for w in wells:
+            if w not in valid:
+                raise ValueError(f"{w!r} is not a 24-well plate id (A1..D6)")
+        g = self.groups.get(name)
+        if g is None:
+            g = {"wells": [], "metadata": {}}
+            self.groups[name] = g
+        g["wells"] = list(dict.fromkeys(wells))
+        return g
+
+    def set_group_field(self, name: str, key: str, value) -> None:
+        """Set/clear a field on a named group — it cascades to every member without its own override."""
+        g = self.groups.get(name)
+        if g is None:
+            raise ValueError(f"unknown group {name!r}")
+        meta = g.setdefault("metadata", {})
+        if value in (None, ""):
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+
+    def remove_group(self, name: str) -> None:
+        """Delete a named group; its members simply lose the group tier (own overrides / plate stay)."""
+        self.groups.pop(name, None)
+
+    def groups_of_well(self, well_id: str) -> list:
+        """Names of the groups containing ``well_id`` (definition order)."""
+        return [n for n, g in self.groups.items() if well_id in (g.get("wells") or [])]
+
+    def well_status_of(self, well_id: str) -> str:
+        """Derived status accounting for group membership: 'acquired' if the well has a bundle; else
+        'configured' if it has its own metadata OR belongs to any named group; else 'empty'. (Plate
+        defaults are a background default, NOT per-well configuration, so they do not count.)"""
+        h = self.wells.get(well_id)
+        if h is not None and h.bundle_path:
+            return "acquired"
+        if (h is not None and h.metadata) or self.groups_of_well(well_id):
+            return "configured"
+        return "empty"
+
 
 def experiment_meta_dict(exp: "Experiment") -> dict:
     """A JSON-friendly snapshot of an experiment's METADATA only — name + plate defaults + per-well
@@ -122,6 +178,8 @@ def experiment_meta_dict(exp: "Experiment") -> dict:
         "name": exp.name,
         "plate_meta": dict(exp.plate_meta),
         "wells": {wid: dict(h.metadata) for wid, h in exp.wells.items() if h.metadata},
+        "groups": {n: {"wells": list(g.get("wells") or []), "metadata": dict(g.get("metadata") or {})}
+                   for n, g in exp.groups.items()},
     }
 
 
@@ -134,6 +192,9 @@ def apply_experiment_meta(exp: "Experiment", d: dict) -> "Experiment":
     if d.get("name"):
         exp.name = d["name"]
     exp.plate_meta = dict(d.get("plate_meta") or {})
+    exp.groups = {n: {"wells": list((g or {}).get("wells") or []),
+                      "metadata": dict((g or {}).get("metadata") or {})}
+                  for n, g in (d.get("groups") or {}).items()}
     for wid, meta in (d.get("wells") or {}).items():
         h = exp.ensure_well(wid)
         h.metadata = dict(meta or {})
