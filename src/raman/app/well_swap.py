@@ -63,6 +63,8 @@ class WellSwapDriver:
         "group-stats",          # group_stats_panel: per-wavenumber permutation test
         "field-recon",          # field_reconstruction_panel: kriging field reconstruction
         "shape_clusters",       # shape_clusters_panel: morphology clustering
+        "ml-train",             # ml_panel: train/evaluate — its on_done writes savable ml_runs, so a swap
+                                # mid-train must cancel it (the run's compute checks task.cancelled → None)
     )
     # The full set of worker groups a swap quiesces (band-build via cancel_build + the CANCEL_GROUPS).
     QUIESCED_GROUPS = ("band-build",) + CANCEL_GROUPS

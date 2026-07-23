@@ -216,6 +216,74 @@ class _MlPanel:
         # Populate the leaderboard/registry from the runs persisted in the loaded session (if any). The
         # mode is rebuilt on each switch, so this is where a session's saved runs re-appear.
         self._load_runs_from_state()
+        # Populate the data-dependent surfaces (cell count, target picker, batch gating) from the live
+        # Explore dataset. Guarded: before a session is loaded get_art() is None and these stay at their
+        # placeholders. Because the mode is rebuilt on every switch, this runs with the current dataset
+        # each time the window is opened — so no persistent art-rebuilt listener is needed (which would
+        # leak across the rebuilt-each-switch panels).
+        self._refresh_from_dataset()
+
+    # ---- data-dependent surfaces (wired to the live Explore dataset) ---------------------------
+
+    def _dataset(self):
+        """The live Explore ``RamanDataset`` (same object), or None before a session is built. All reads
+        below are attribute-guarded so a partial/legacy art never raises."""
+        src = self._explore_source
+        return src.get_art() if src is not None else None
+
+    def _refresh_from_dataset(self):
+        art = self._dataset()
+        ids = getattr(art, "ids", None) if art is not None else None
+        if ids is not None:
+            try:
+                n = int(len(ids))
+            except TypeError:
+                n = 0
+            self._cells_label.setText(f"Active well — {n:,} cells")
+        self._populate_targets(art)
+        self._apply_batch_gating(art)
+
+    def _populate_targets(self, art):
+        """Fill the generic target picker with the REAL per-cell columns present in the dataset — FL
+        readouts (the actual labels, e.g. Live/Dead), open ``sample_meta`` columns, and cell area — so the
+        picker stops being a dead placeholder. The named-stain shortcuts below it stay as guidance."""
+        if art is None:
+            return
+        cols = []
+        for name in (getattr(art, "fl", None) or {}):
+            cols.append(f"FL · {name}")
+        for name in (getattr(art, "sample_meta", None) or {}):
+            cols.append(str(name))
+        if getattr(art, "area", None) is not None:
+            cols.append(getattr(art, "area_label", None) or "Cell area")
+        keep = self._target_combo.currentText()
+        self._target_combo.blockSignals(True)
+        self._target_combo.clear()
+        self._target_combo.addItem("Choose a per-cell column…")
+        for c in dict.fromkeys(cols):          # de-dupe, preserve order
+            self._target_combo.addItem(c)
+        idx = self._target_combo.findText(keep)
+        self._target_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._target_combo.blockSignals(False)
+
+    def _apply_batch_gating(self, art):
+        """Drive the leave-one-batch-out availability from the REAL batch count (per-cell ``batch_id``),
+        not static text: LOBO is a valid split only with ≥ 2 batches. Deep models stay gated on broader
+        data growth (a batch count alone does not unlock them)."""
+        n_batches = 1
+        bid = getattr(art, "batch_id", None) if art is not None else None
+        if bid is not None:
+            try:
+                n_batches = len({str(b) for b in bid})
+            except TypeError:
+                n_batches = 1
+        lobo_ok = n_batches >= 2
+        model = self._split_combo.model()
+        item = model.item(1) if hasattr(model, "item") else None
+        if item is not None:
+            item.setEnabled(lobo_ok)
+        self._split_combo.setItemText(
+            1, "Leave-one-batch-out" if lobo_ok else "Leave-one-batch-out (needs ≥ 2 batches)")
 
     def _build_header(self):
         """A real header block: a window title, the mission sentence demoted to a subtitle, and the
@@ -253,7 +321,7 @@ class _MlPanel:
         return sa
 
     @staticmethod
-    def _style_plot(plot, css):
+    def _style_plot(plot):
         """Give a pyqtgraph PlotWidget the app's light theme PER WIDGET (not the global pg config, which
         would recolour the sibling panels' plots too): white ground, muted axes + ticks, a faint grid, and
         no SI-prefix rescale (so ρ shows its natural 0.15–0.40 range, not '(×0.001) 150–400')."""
@@ -421,8 +489,9 @@ class _MlPanel:
         v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(12)
         v.addWidget(_banner(
-            "Within-batch / optimistic — generalization to a new sample is not established. Metrics "
-            "use leave-one-batch-out (LOBO) with batch-level confidence intervals."))
+            "Within-batch / optimistic — generalization to a new sample is not established. "
+            "Leave-one-batch-out (LOBO) with batch-level confidence intervals unlocks once ≥ 2 "
+            "preparations exist."))
 
         # Hidden until a preview run completes; a loud reminder that the numbers on screen are synthetic.
         self._preview_banner = QLabel(
@@ -461,7 +530,7 @@ class _MlPanel:
         self._importance_plot = pg.PlotWidget()
         self._importance_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **self._label_css)
         self._importance_plot.setLabel("left", "Importance", **self._label_css)
-        self._style_plot(self._importance_plot, self._label_css)
+        self._style_plot(self._importance_plot)
         self._importance_plot.setMinimumHeight(210)
         v.addWidget(self._plot_card(
             "Spectral importance map", self._importance_plot,
@@ -479,7 +548,7 @@ class _MlPanel:
         self._calibration_plot = pg.PlotWidget()
         self._calibration_plot.setLabel("bottom", "Predicted", **self._label_css)
         self._calibration_plot.setLabel("left", "Observed", **self._label_css)
-        self._style_plot(self._calibration_plot, self._label_css)
+        self._style_plot(self._calibration_plot)
         grid.addWidget(self._plot_card(
             "Per-cell trust", self._calibration_plot,
             "Calibration (reliability) curve · conformal prediction interval · out-of-distribution "
@@ -491,7 +560,7 @@ class _MlPanel:
         self._roc_plot = pg.PlotWidget()
         self._roc_plot.setLabel("bottom", "False positive rate", **self._label_css)
         self._roc_plot.setLabel("left", "True positive rate", **self._label_css)
-        self._style_plot(self._roc_plot, self._label_css)
+        self._style_plot(self._roc_plot)
         self._roc_legend = self._roc_plot.addLegend(offset=(-8, 8),
                                                     labelTextColor="#555555", brush=(255, 255, 255, 210))
         clv.addWidget(self._roc_plot, 2)
@@ -511,7 +580,7 @@ class _MlPanel:
         self._curve_plot = pg.PlotWidget()
         self._curve_plot.setLabel("bottom", "Training cells", **self._label_css)
         self._curve_plot.setLabel("left", "Held-out ρ", **self._label_css)
-        self._style_plot(self._curve_plot, self._label_css)
+        self._style_plot(self._curve_plot)
         grid.addWidget(self._plot_card(
             "Learning / data-sufficiency curve", self._curve_plot,
             "Interpolate within the observed range only — no fitted asymptote until ≥ 3 batches."), 1, 0)
@@ -519,7 +588,7 @@ class _MlPanel:
         self._loss_plot = pg.PlotWidget()
         self._loss_plot.setLabel("bottom", "Epoch", **self._label_css)
         self._loss_plot.setLabel("left", "Loss", **self._label_css)
-        self._style_plot(self._loss_plot, self._label_css)
+        self._style_plot(self._loss_plot)
         self._loss_legend = self._loss_plot.addLegend(offset=(-8, 8),
                                                       labelTextColor="#555555", brush=(255, 255, 255, 210))
         grid.addWidget(self._plot_card(
@@ -747,7 +816,9 @@ class _MlPanel:
         # Synthetic curves for the result plots — all clearly-preview, drawn dashed/muted under the
         # red banner, never presented as real numbers. Each is the shape the real training will fill.
         lc_n = np.array([200, 500, 1000, 1500, 2000], dtype=float)      # learning curve (observed range)
-        lc_rho = np.array([0.15, 0.24, 0.31, 0.36, 0.40])
+        # Arbitrary synthetic shape — deliberately NOT plateauing at the project's real headline rho
+        # (~0.40), so a preview curve can never be mistaken for (or leak) the actual result.
+        lc_rho = np.array([0.28, 0.44, 0.55, 0.63, 0.68])
         cal_x = np.linspace(0.05, 0.95, 10)                             # calibration (reliability)
         cal_y = np.clip(cal_x + rng.normal(0.0, 0.05, cal_x.size), 0.0, 1.0)
         roc_fpr = np.linspace(0.0, 1.0, 25)                            # ROC
@@ -757,6 +828,8 @@ class _MlPanel:
         loss_va = 1.0 / np.sqrt(loss_ep) + 0.18
         conf = [[1800, 60], [80, 55]]                                  # 2x2 confusion counts
         return {"preview": True, "target": cfg.get("target"), "model": cfg.get("model"),
+                "config": {"modalities": cfg.get("modalities"), "split": cfg.get("split"),
+                           "auto_hpo": cfg.get("auto_hpo")},
                 "wn": wn, "importance": imp, "lc_n": lc_n, "lc_rho": lc_rho,
                 "cal_x": cal_x, "cal_y": cal_y, "roc_fpr": roc_fpr, "roc_tpr": roc_tpr,
                 "loss_ep": loss_ep, "loss_tr": loss_tr, "loss_va": loss_va, "confusion": conf}
@@ -814,11 +887,11 @@ class _MlPanel:
                 self._confusion.setItem(_r, _c, it)
         self._runs.append({"model": result.get("model") or "—", "target": result.get("target") or "—",
                            "rho": token, "auc": token, "status": "preview" if preview else "done",
-                           "preview": preview, "registered": False})
+                           "preview": preview, "registered": False,
+                           "config": result.get("config") or {}})   # keep the run's config with the record
         self._persist_runs()
         self._refresh_leaderboard()
-        self._registry_btns["Save model"].setEnabled(True)
-        self._registry_btns["Export package"].setEnabled(True)
+        self._sync_registry_buttons()
         self._status.setText("Preview run complete — synthetic, not your data." if preview
                              else "Run complete.")
 
@@ -837,6 +910,16 @@ class _MlPanel:
         self._runs = list((self._session_state() or {}).get("ml_runs") or [])
         self._refresh_leaderboard()
         self._refresh_registry()
+        self._sync_registry_buttons()
+
+    def _sync_registry_buttons(self):
+        """Save/Export are actionable whenever ≥1 run exists — derive their enabled state from
+        ``self._runs``, NOT only from a live train event. The panel is rebuilt on every mode switch and a
+        saved session reloads ``ml_runs`` here, so without this a reopened session shows a populated
+        leaderboard with Save/Export wrongly greyed out."""
+        has = bool(self._runs)
+        self._registry_btns["Save model"].setEnabled(has)
+        self._registry_btns["Export package"].setEnabled(has)
 
     def _persist_runs(self):
         st = self._session_state()
@@ -911,14 +994,21 @@ class _MlPanel:
         try:
             with open(path, encoding="utf-8") as f:
                 pkg = json.load(f)
-        except Exception as e:
+            # Validate the shape INSIDE the guard: a valid-JSON but wrong-shaped file (a top-level list,
+            # or a non-mapping "run") must not crash the Qt slot — mirror _on_export_package's contract.
+            if not isinstance(pkg, dict) or not isinstance(pkg.get("run"), dict):
+                self._status.setText("Not a valid model package (missing a 'run' object).")
+                return
+            run = dict(pkg["run"])
+        except Exception as e:                                   # never let a bad file crash the tab
             self._status.setText(f"Could not load package: {e}")
             return
-        run = dict(pkg.get("run") or {})
         run["status"] = "loaded"
         self._runs.append(run)
         self._persist_runs()
         self._refresh_leaderboard()
+        self._refresh_registry()                                # a loaded already-registered model shows up
+        self._sync_registry_buttons()
         self._status.setText(f"Loaded model from {path}")
 
 

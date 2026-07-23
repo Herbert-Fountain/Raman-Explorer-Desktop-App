@@ -200,6 +200,117 @@ def test_a_run_draws_every_result_plot(_app):
     assert p._confusion.item(0, 0) is not None
 
 
+def test_registry_buttons_enabled_when_a_session_reloads_runs(_app):
+    """After a mode switch / session reload the panel is REBUILT and ``_load_runs_from_state`` restores
+    the runs — Save/Export must then be enabled (they were only ever enabled inside ``_on_train_done``,
+    so a reopened session showed a populated leaderboard with the two buttons wrongly greyed)."""
+    state = {"ml_runs": [{"model": "Random forest", "target": "Live/Dead", "rho": "+0.40",
+                          "auc": "0.66", "status": "registered", "registered": True}]}
+    p = _mk_panel_with_state(state)
+    assert p._registry_btns["Save model"].isEnabled()
+    assert p._registry_btns["Export package"].isEnabled()
+
+
+def test_registry_buttons_disabled_when_there_are_no_runs(_app):
+    p = _mk_panel_with_state({})
+    assert not p._registry_btns["Save model"].isEnabled()
+    assert not p._registry_btns["Export package"].isEnabled()
+
+
+def test_load_model_rejects_wrong_shaped_json_without_crashing(_app, tmp_path, monkeypatch):
+    """A valid-JSON but wrong-shaped file (a top-level list, or a non-mapping 'run') must not crash the
+    Qt slot — it reports an error and loads nothing (mirrors the export handler's never-crash contract)."""
+    from qtpy.QtWidgets import QFileDialog
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1, 2, 3]", encoding="utf-8")       # valid JSON, wrong shape
+    p = _mk_panel_with_state({})
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(bad), "")))
+    p._on_load_model()                                   # must NOT raise
+    assert p._leaderboard.rowCount() == 0                # nothing loaded
+    assert "valid" in p._status.text().lower()
+
+
+def test_confusion_matrix_shows_no_synthetic_counts_on_a_preview_run(_app):
+    """Honesty: a preview must not print the stub's synthetic confusion counts — a table of integers reads
+    as a real result (unlike a dashed curve), so the cells show em-dashes like the metric cards."""
+    p = _mk_panel_with_state({})
+    p._on_train()
+    for r in range(2):
+        for c in range(2):
+            assert p._confusion.item(r, c).text() == "—"
+
+
+def test_results_banner_does_not_claim_LOBO_is_in_use(_app):
+    """Within one batch, leave-one-batch-out is NOT performed; the banner must frame LOBO as a future
+    unlock, never assert 'metrics use leave-one-batch-out' as a present fact."""
+    p = _mk_panel()
+    text = _all_label_text(p.root).lower()
+    assert "unlocks once" in text                        # framed as a future unlock...
+    assert "metrics use leave-one-batch-out" not in text  # ...never asserted as current
+
+
+def test_a_run_records_its_config(_app):
+    """The run config (modalities / split / auto-HPO) travels WITH the persisted run record + export."""
+    p = _mk_panel_with_state({})
+    p._on_train()
+    cfg = p._runs[-1].get("config") or {}
+    assert "modalities" in cfg and "split" in cfg
+
+
+def test_persist_fires_the_dirty_hook_on_a_real_appstate(_app):
+    """The load-bearing persistence claim tested against a REAL AppState (a dict stand-in has no
+    __setitem__ hook): a whole-value write to state['ml_runs'] both stores the run AND marks the session
+    dirty via the AppState dirty callback."""
+    from types import SimpleNamespace as _NS
+    from raman.core.app_state import AppState
+    st = AppState()
+    fired = []
+    st._dirty_cb = fired.append
+    p = _MlPanel(None, _targeting_bridge=_NS(state=st), cfg={}, _label_css={})
+    _ROOTS.append(p.root)
+    p._on_train()
+    assert "ml_runs" in fired                             # the write marked the session dirty
+    assert list(st.get("ml_runs") or [])                 # and the run is actually in state
+
+
+def test_targets_and_cell_count_populate_from_the_dataset(_app):
+    """The generic target picker and the 'Cells:' label are wired to the live Explore dataset: the FL
+    readouts + open metadata columns become selectable targets, and the real cell count shows."""
+    import numpy as np
+    from raman.session.raman_dataset import RamanDataset
+    ds = RamanDataset.from_art({
+        "ids": np.arange(5), "fl": {"Live/Dead": np.zeros(5)},
+        "sample_meta": {"treatment": np.array(["Dox"] * 5, dtype=object)},
+        "area": np.ones(5), "batch_id": np.array(["b1"] * 5, dtype=object),
+    })
+    p = _MlPanel(None, _explore_source=SimpleNamespace(get_art=lambda: ds), cfg={}, _label_css={})
+    _ROOTS.append(p.root)
+    assert "5 cells" in p._cells_label.text()
+    items = " ".join(p._target_combo.itemText(i) for i in range(p._target_combo.count()))
+    assert "Live/Dead" in items and "treatment" in items
+    assert not p._split_combo.model().item(1).isEnabled()       # one batch → LOBO stays gated
+
+
+def test_lobo_split_unlocks_with_two_batches(_app):
+    """Leave-one-batch-out availability is driven by the REAL batch count (per-cell batch_id), not text."""
+    import numpy as np
+    from raman.session.raman_dataset import RamanDataset
+    ds = RamanDataset.from_art({"ids": np.arange(4),
+                                "batch_id": np.array(["b1", "b1", "b2", "b2"], dtype=object)})
+    p = _MlPanel(None, _explore_source=SimpleNamespace(get_art=lambda: ds), cfg={}, _label_css={})
+    _ROOTS.append(p.root)
+    assert p._split_combo.model().item(1).isEnabled()           # ≥ 2 batches → LOBO available
+    assert p._split_combo.itemText(1) == "Leave-one-batch-out"
+
+
+def test_no_dataset_leaves_placeholders(_app):
+    """With no Explore source the picker keeps only its placeholder and the cells label its prompt."""
+    p = _mk_panel()
+    assert p._target_combo.count() == 1
+    assert "load Raman data" in p._cells_label.text()
+    assert not p._split_combo.model().item(1).isEnabled()
+
+
 def test_export_then_load_round_trips_a_package(_app, tmp_path, monkeypatch):
     from qtpy.QtWidgets import QFileDialog
     pkg = str(tmp_path / "pkg.json")

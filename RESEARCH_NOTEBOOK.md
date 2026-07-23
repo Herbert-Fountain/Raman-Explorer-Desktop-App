@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-285 entries across 2 months, newest first — the same order as the notebook itself.
+286 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 278 entries
+### 2026-07 — 279 entries
 
+- 2026-07-23 — [Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened](#2026-07-23--adversarial-review-of-the-machine-learning-window-real-bugs-fixed-dead-surfaces-wired-honesty-tightened)
 - 2026-07-23 — [The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact](#2026-07-23--the-machine-learning-window-gets-a-design-system-a-calm-light-theme-instrument-honesty-intact)
 - 2026-07-22 — [The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range](#2026-07-22--the-two-band-scatter-looked-collapsed-but-the-data-was-fine-a-stale-scatter-view-range)
 - 2026-07-22 — ["Include Blanks": the background spectra become visible instead of silently subtracted](#2026-07-22--include-blanks-the-background-spectra-become-visible-instead-of-silently-subtracted)
@@ -313,6 +314,54 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-23 — Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened
+
+**Motivation.** With the ML window redesigned, a 25-agent adversarial review (a developer lens, a
+data-scientist lens, and a wiring-gap lens, each finding then verified by an independent skeptic) went over
+its wiring and code. It returned twenty-one verified findings — several real bugs, one honesty defect I had
+just introduced, and a set of inert placeholders that were genuinely wireable to real data today.
+
+**What was fixed (bugs).** (1) *Save / Export stayed disabled after a mode switch or session reload.* The
+panel is rebuilt on every switch and reloads its runs from the session, but the two registry buttons were
+only ever enabled inside a live train event, so a reopened session showed a populated leaderboard with the
+actions greyed out. Their enabled state is now derived from the run list (`_sync_registry_buttons`), called
+wherever the runs change. (2) *`_on_load_model` crashed on a valid-JSON but wrong-shaped file* (a top-level
+list, or a non-mapping `run`): the structural extraction sat outside the try/except. It now validates the
+shape inside the guard and reports a clear error, matching the export handler's never-crash contract, and
+also refreshes the registry so a loaded already-registered model appears. (3) *Swap-safety gap:* the
+`ml-train` worker group — whose completion writes the savable `ml_runs` — was never quiesced by the
+active-well swap driver, so a swap mid-train could persist one well's run into another well's session. It
+is now cancelled on a swap (the run's compute already checks `task.cancelled` and returns `None`), closing
+the cross-well contamination path; the swap-driver coverage test that caught this is green again.
+
+**What was wired (dead surfaces → real data).** The generic target picker was a dead placeholder; it now
+lists the dataset's real per-cell columns read through the injected Explore source — the FL readouts (the
+actual labels, e.g. Live/Dead), the open `sample_meta` columns, and cell area. The "Cells:" line now shows
+the active well's real cell count. And leave-one-batch-out availability is driven by the real per-cell
+`batch_id` count (LOBO is a valid split only with ≥ 2 batches), instead of static text. Each read is
+attribute-guarded, so before a session is loaded the surfaces stay at their placeholders; because the mode
+is rebuilt on every switch, they refresh with the current dataset without a persistent listener (which
+would leak across the rebuilt panels). The run's configuration (modalities / split / auto-HPO) is now kept
+with its persisted record and export.
+
+**Methodological decisions.** Two fixes are about scientific credibility, not code. First, the Results
+banner had come to assert "*metrics use leave-one-batch-out (LOBO)*" — a **false claim**: this dataset is
+one batch, so LOBO is not performed. (I introduced this in the redesign's terminology pass; the review's
+data-scientist lens caught it.) It now frames LOBO as a future unlock, consistent with the within-batch
+caveat. Second, the synthetic learning curve plateaued at ρ ≈ 0.40 — the project's real headline number —
+inviting a preview shape to be mistaken for, or to leak, the actual result; its values were changed to a
+shape that deliberately does not coincide with any real metric. Both keep the standing rule that nothing
+synthetic or aspirational is ever presented as a measured result. No quantitative pathway changed; the
+compute is still the seeded, pure, clearly-`preview` stub.
+
+**Verification.** `test_ml_panel.py` grew to 23 tests — seven new regression/honesty guards (registry
+button state after reload, `_on_load_model` on wrong-shaped JSON, the confusion matrix showing em-dashes
+not synthetic counts on a preview, the banner not asserting LOBO, the run config being recorded, and the
+`ml_runs` dirty-hook firing on a **real** `AppState` rather than a dict stand-in) plus three wiring guards
+(target picker + cell count from a dataset, LOBO unlocking at two batches, placeholders with no dataset).
+The two highest-value guards were mutation-checked — each goes red on the exact bug it guards and green when
+restored. The `well_swap` worker-quiesce coverage test and the full session + app suites pass (414 tests).
 
 ## 2026-07-23 — The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact
 
