@@ -83,7 +83,7 @@ FIELD_SECTIONS = (
         ("treatment_volume", "Treatment volume", "float", "mL"),
         ("treatment_duration", "Treatment duration", "float", "h"),
     )),
-    ("Fixation and stain", (
+    ("Fixation and Stain", (
         ("fixation", "Fixation", "categorical", ("Unfixed", "2% PFA", "4% PFA")),
         # Stain is the platform's PRIMARY label variable, so it must group (categorical), not free text —
         # 'Fixable Blue' vs 'fixable blue' must collapse and it must be selectable in Color-wells-by.

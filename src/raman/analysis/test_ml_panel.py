@@ -132,7 +132,7 @@ def test_train_runs_the_stub_and_populates_a_preview(_app):
     p._on_train()
     assert not p._preview_banner.isHidden()                 # render un-hid the "not your data" banner
     assert p._leaderboard.rowCount() == 1                   # a run row was appended
-    assert p._registry_btns["Save model"].isEnabled()       # save plumbing enabled after a run
+    assert p._registry_btns["Save Model"].isEnabled()       # save plumbing enabled after a run
     assert p._metric_values["rho"].text().lower() == "preview"   # a token, never a fabricated number
 
 
@@ -207,14 +207,14 @@ def test_registry_buttons_enabled_when_a_session_reloads_runs(_app):
     state = {"ml_runs": [{"model": "Random forest", "target": "Live/Dead", "rho": "+0.40",
                           "auc": "0.66", "status": "registered", "registered": True}]}
     p = _mk_panel_with_state(state)
-    assert p._registry_btns["Save model"].isEnabled()
-    assert p._registry_btns["Export package"].isEnabled()
+    assert p._registry_btns["Save Model"].isEnabled()
+    assert p._registry_btns["Export Package"].isEnabled()
 
 
 def test_registry_buttons_disabled_when_there_are_no_runs(_app):
     p = _mk_panel_with_state({})
-    assert not p._registry_btns["Save model"].isEnabled()
-    assert not p._registry_btns["Export package"].isEnabled()
+    assert not p._registry_btns["Save Model"].isEnabled()
+    assert not p._registry_btns["Export Package"].isEnabled()
 
 
 def test_load_model_rejects_wrong_shaped_json_without_crashing(_app, tmp_path, monkeypatch):

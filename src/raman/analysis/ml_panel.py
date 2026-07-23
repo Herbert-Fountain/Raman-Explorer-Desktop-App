@@ -347,7 +347,7 @@ class _MlPanel:
 
     def _build_configure_tab(self):
         """The Configure sub-tab = a scrollable body + a PERSISTENT footer holding the primary run action,
-        so 'Train and evaluate' is always visible without scrolling past four sections (Fitts-correct)."""
+        so 'Train and Evaluate' is always visible without scrolling past four sections (Fitts-correct)."""
         tab = QWidget()
         v = QVBoxLayout(tab)
         v.setContentsMargins(0, 0, 0, 0)
@@ -362,7 +362,7 @@ class _MlPanel:
         v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(12)
 
-        data_box = QGroupBox("Data and split")
+        data_box = QGroupBox("Data and Split")
         dform = QFormLayout(data_box)
         dform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         dform.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -392,7 +392,7 @@ class _MlPanel:
             "Within-batch / optimistic — this dataset is one batch, so generalization to a new sample "
             "is not established. Leave-one-batch-out unlocks once ≥ 2 preparations exist."))
 
-        tgt_box = QGroupBox("Target (any per-cell column)")
+        tgt_box = QGroupBox("Target (Any Per-cell Column)")
         tv = QVBoxLayout(tgt_box)
         tv.setSpacing(8)
         self._target_combo = QComboBox()
@@ -474,7 +474,7 @@ class _MlPanel:
         bar.setObjectName("ml_footer")
         rr = QHBoxLayout(bar)
         rr.setContentsMargins(14, 10, 14, 10)
-        self._train_btn = QPushButton("Train and evaluate")
+        self._train_btn = QPushButton("Train and Evaluate")
         self._train_btn.setObjectName("primary")
         self._train_btn.setToolTip("Runs the wired training path with a synthetic preview — real "
                                    "spectra are not connected yet.")
@@ -538,7 +538,7 @@ class _MlPanel:
         self._style_plot(self._importance_plot)
         self._importance_plot.setMinimumHeight(210)
         v.addWidget(self._plot_card(
-            "Spectral importance map", self._importance_plot,
+            "Spectral Importance Map", self._importance_plot,
             "Importance over the mean spectrum → biomolecular breakdown (protein / lipid / nucleic-acid) "
             "via the chemical prior, with a SHAP / attention toggle. Only the CH-stretch is robustly "
             "detected; 1900–2200 cm⁻¹ is the noise reference.", caveat=True))
@@ -555,12 +555,12 @@ class _MlPanel:
         self._calibration_plot.setLabel("left", "Observed", **self._label_css)
         self._style_plot(self._calibration_plot)
         grid.addWidget(self._plot_card(
-            "Per-cell trust", self._calibration_plot,
+            "Per-cell Trust", self._calibration_plot,
             "Calibration (reliability) curve · conformal prediction interval · out-of-distribution "
             "abstain. At 6.6% prevalence, read as triage (≈ 2× enrichment), not a per-cell verdict.",
             caveat=True), 0, 0)
 
-        cls_card = QGroupBox("Classification detail")
+        cls_card = QGroupBox("Classification Detail")
         clv = QHBoxLayout(cls_card)
         self._roc_plot = pg.PlotWidget()
         self._roc_plot.setLabel("bottom", "False positive rate", **self._label_css)
@@ -587,7 +587,7 @@ class _MlPanel:
         self._curve_plot.setLabel("left", "Held-out ρ", **self._label_css)
         self._style_plot(self._curve_plot)
         grid.addWidget(self._plot_card(
-            "Learning / data-sufficiency curve", self._curve_plot,
+            "Learning / Data-sufficiency Curve", self._curve_plot,
             "Interpolate within the observed range only — no fitted asymptote until ≥ 3 batches."), 1, 0)
 
         self._loss_plot = pg.PlotWidget()
@@ -597,7 +597,7 @@ class _MlPanel:
         self._loss_legend = self._loss_plot.addLegend(offset=(-8, 8),
                                                       labelTextColor="#555555", brush=(255, 255, 255, 210))
         grid.addWidget(self._plot_card(
-            "Training loss (deep models)", self._loss_plot,
+            "Training Loss (Deep Models)", self._loss_plot,
             "Shown for deep models only; classical models have no loss curve."), 1, 1)
 
         v.addLayout(grid)
@@ -698,15 +698,15 @@ class _MlPanel:
         bl = QHBoxLayout(btns)
         bl.setContentsMargins(0, 0, 0, 0)
         self._registry_btns = {}
-        _handlers = {"Save model": self._on_save_model, "Load model": self._on_load_model,
-                     "Export package": self._on_export_package}
-        _tips = {"Save model": "Register the last run — it is saved with the session.",
-                 "Load model": "Load a previously exported model package (JSON) into the leaderboard.",
-                 "Export package": "Write the last run to a portable model package (JSON) on disk."}
-        for txt in ("Save model", "Load model", "Export package"):
+        _handlers = {"Save Model": self._on_save_model, "Load Model": self._on_load_model,
+                     "Export Package": self._on_export_package}
+        _tips = {"Save Model": "Register the last run — it is saved with the session.",
+                 "Load Model": "Load a previously exported model package (JSON) into the leaderboard.",
+                 "Export Package": "Write the last run to a portable model package (JSON) on disk."}
+        for txt in ("Save Model", "Load Model", "Export Package"):
             b = QPushButton(txt)
             b.setObjectName("secondary")
-            b.setEnabled(txt == "Load model")     # Load works anytime; Save/Export need a completed run
+            b.setEnabled(txt == "Load Model")     # Load works anytime; Save/Export need a completed run
             b.setToolTip(_tips[txt])
             b.clicked.connect(_handlers[txt])
             self._registry_btns[txt] = b
@@ -748,7 +748,7 @@ class _MlPanel:
         intro.setWordWrap(True)
         v.addWidget(intro)
 
-        reg_box = QGroupBox("Registered stain models")
+        reg_box = QGroupBox("Registered Stain Models")
         rv = QVBoxLayout(reg_box)
         chips = QWidget()
         cl = QHBoxLayout(chips)
@@ -923,8 +923,8 @@ class _MlPanel:
         saved session reloads ``ml_runs`` here, so without this a reopened session shows a populated
         leaderboard with Save/Export wrongly greyed out."""
         has = bool(self._runs)
-        self._registry_btns["Save model"].setEnabled(has)
-        self._registry_btns["Export package"].setEnabled(has)
+        self._registry_btns["Save Model"].setEnabled(has)
+        self._registry_btns["Export Package"].setEnabled(has)
 
     def _persist_runs(self):
         st = self._session_state()
@@ -978,7 +978,7 @@ class _MlPanel:
         if not self._runs:
             self._status.setText("Nothing to export — run a model first.")
             return
-        path, _ = QFileDialog.getSaveFileName(self.root, "Export model package",
+        path, _ = QFileDialog.getSaveFileName(self.root, "Export Model Package",
                                               "ml_model_package.json", "Model package (*.json)")
         if not path:
             return
@@ -992,7 +992,7 @@ class _MlPanel:
     def _on_load_model(self):
         from qtpy.QtWidgets import QFileDialog
         import json
-        path, _ = QFileDialog.getOpenFileName(self.root, "Load model package", "",
+        path, _ = QFileDialog.getOpenFileName(self.root, "Load Model Package", "",
                                               "Model package (*.json)")
         if not path:
             return
