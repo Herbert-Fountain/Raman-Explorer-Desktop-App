@@ -22,6 +22,14 @@ def test_band_assignments_scenario_is_registered():
     assert gui_capture._SCENARIOS["band_assignments"] is gui_capture._scenario_band_assignments
 
 
+def test_ml_tab_scenario_is_registered():
+    # boot-level guard that the Machine Learning tab wires into Results (the build_ml delegator reaches
+    # AnalysisPanel) with its four sub-tabs — a construction path the fast unit suite cannot see, and
+    # exactly the wiring that was briefly missing during the tab's first build.
+    assert "ml_tab" in gui_capture._SCENARIOS
+    assert gui_capture._SCENARIOS["ml_tab"] is gui_capture._scenario_ml_tab
+
+
 def test_perplexity_live_scenario_is_registered():
     # the headless live-t-SNE review harness (Results -> Clustering -> t-SNE, generate on real data,
     # grab the scatter + right-side colorbar + animation frames)

@@ -269,6 +269,76 @@ The ML tab places concrete requirements on the plate / per-cell-data-model specs
 
 ## 15. UI / tab structure
 
+> **Revised 2026-07-22 (Herb, design-review session).** The concrete *visible* layout is now fixed —
+> see **§15.1**; the wiring bullets that follow it are unchanged. Five decisions were recorded:
+> interaction = **manual configurator** (pick target + model + knobs, train one run at a time — the
+> §2 one-click auto-zoo is retained as an optional "run all" convenience on top, not the primary
+> flow); scope = lay out the **whole platform** now (deep models, virtual staining, chemical priors as
+> clearly-gated areas); target picker = **generic "any per-cell column" + badged shortcuts** (§3);
+> metrics = **both families, equal billing with honest annotations**; organization = **four internal
+> sub-tabs**.
+
+### 15.1 Revised visible layout — one "Model" tab, four internal sub-tabs
+
+A `QTabWidget` inside the Model tab (the `AnalysisPanel`-in-`AnalysisPanel` idiom), so each screen
+stays uncluttered despite the whole-platform scope. The four sub-tabs mirror the run lifecycle:
+
+1. **Configure** — the run is assembled here.
+   - *Data and split* (the governed choke-point surface, §13): cell set / active well; the
+     feature-modality toggles (spectrum · +spatial · +morphology · +chemical-prior · +brightfield,
+     each an ablation arm, §3); the fluorescence-leak-guard status; and the split selector, which
+     shows the **`n_batches == 1` "within-batch / optimistic — generalization not established"**
+     banner and refuses to offer a leave-one-batch-out option until ≥2 batches exist (§7).
+   - *Target* — a **generic per-cell-column picker** (task type auto-detected: continuous →
+     regression, categorical → classification, §2/§3) with the named stains as **badged shortcuts**:
+     `data` = Live/Dead (Fixable Blue, the one real label today); `no data` = SA-β-gal, EdU, γ-H2AX
+     (each needs a stain experiment); `metadata` = Treatment, Cell type; `needs DNA stain` =
+     Nucleus/Cytoplasm (BF nucleus segmentation does not work on this data — structural, and
+     currently blocked). The picker is generic **because** §3's rule is "target = any measured/derived
+     per-cell column"; the shortcuts are convenience, not a hardcoded goal set.
+   - *Model* — the classical zoo now (RandomForest, XGBoost/HistGradientBoosting, SVM, LDA, PLS,
+     logistic/ridge); the deep arm (1-D CNN, token-fusion transformer) present but **badged
+     "gated ≥2–3 batches"** (§4 keeps them architecturally first-class; the program plan gates their
+     *scheduling* on a data trigger).
+   - *Hyperparameters* — model-specific knobs with **manual override always available**; the auto-HPO
+     toggle (nested inside the split, §8) carries the **"at ~2,000 cells HPO mostly buys variance"**
+     note and surfaces **HPO stability** as a first-class diagnostic; optimizer + final chosen values
+     are shown. A **Train / Evaluate** action dispatches off-thread (`qt_worker.run_task`,
+     `group="ml-train"`).
+
+2. **Results** — read honestly.
+   - The **within-batch / optimistic** honesty banner is always visible (§7).
+   - **Both metric families, equal billing with honest annotations** (Herb's choice, reconciled with
+     the notebook finding): regression **ρ / RMSE** and classification **ROC / PR-AUC** shown side by
+     side, but a classification metric whose block-level CI **includes chance** is flagged, and the
+     **morphology-only (shape + scale) control** is pinned beside every Raman score — never a Raman
+     AUC without the shape baseline. The **label-permutation null** and the **defensible claim**
+     (morphology-residualised out-of-block ρ) sit in the same row.
+   - The flagship **spectral importance map** (importance-vs-wavenumber over the mean spectrum,
+     reusing `_draw_diff_on`, §10) → its **chemical-prior biomolecular breakdown** (protein / lipid /
+     nucleic-acid, §6.5) with a SHAP / attention toggle; a note that only the CH-stretch is robustly
+     detected and **1900–2200 cm⁻¹ is the noise reference**.
+   - **Per-cell trust** (calibration curve · conformal interval · out-of-distribution abstain, §11)
+     with the prevalence-6.6% "triage, not a per-cell verdict" framing.
+   - The **learning / data-sufficiency curve** (§9) — interpolate within the observed range only, no
+     fitted asymptote until ≥3 batches; the **modality-ablation LOBO deltas**; **loss curves** for
+     deep models only.
+
+3. **Leaderboard and registry** — the leaderboard ranks every run for a target (§2); the registry
+   holds the best model per stain, versioned and provenance-stamped; Save / Load / Export produces a
+   **self-contained model package** (skops · XGBoost-JSON · safetensors · ONNX + manifest + model
+   card, never bare weights, §12.1); MLflow provides the long-term run log (§12).
+
+4. **Virtual staining** — the product output: fan one unstained spectrum across all registered stain
+   models → a **predicted multiplex** vector, each score tagged "predicted" with a trust badge +
+   conformal interval and **gated on held-out-batch validation** (§11). Empty until models are
+   registered; **gated on data growth**.
+
+**Honesty is surfaced, not tucked away:** even in this manual, dense layout the within-batch banner,
+the two mandatory controls beside every score, and the per-cell trust qualifiers stay on screen.
+
+**Wiring pattern (unchanged):**
+
 - A new tab following the existing analysis-panel pattern: class-wrapped `_MLPanel` with a thin `build_ml_widget(...)` factory returning `.root`, added to `AnalysisPanel` (an `addTab` + a `build_ml=` delegator in `main()`); reads the dataset via `ctx.get_data()` / `RamanDataset.from_art(...)`.
 - **All training/HPO/CV runs off the UI thread via `qt_worker.run_task`** (snapshot inputs on the main thread, pure compute closure, display on the main thread; `group=` per task to supersede stale runs; `busy=` for status; progress via `task.report`). Mirror `embedding_runner` for long background fits with progress.
 - Results render in **pyqtgraph** (importance maps and learning/sufficiency curves reuse the spectral-overlay + `_draw_diff_on` helpers); leaderboard + manifests as tables/cards; a Save→registry action with the provenance-stamp pattern.

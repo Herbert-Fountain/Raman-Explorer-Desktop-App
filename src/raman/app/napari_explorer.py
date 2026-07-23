@@ -821,6 +821,33 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            get_experiment=_get_experiment)
 
 
+def _make_ml_controller(*, show_central_override, set_active_mode_style, explore_source,
+                        targeting_bridge, cfg, label_css):
+    """Assemble the Machine Learning mode controller — its own top-level central-swap window, to the
+    right of Results. Mirrors ``_make_experiment_controller`` so wiring it into ``main()`` costs only a
+    compact construction + one ModeSpec/styler/register line each (``main()`` is at the CI
+    function-length ceiling).
+
+    The ML panel is REBUILT on each switch (like the Experiment tab), reading the run history from the
+    session state (``ml_runs``) on build — so a session's saved leaderboard re-appears, and a freshly
+    loaded session is reflected. The persistent state is the leaderboard/registry, which lives in
+    ``ml_runs`` (not the widget); the transient preview plots reset on switch, which is fine. It reads
+    spectra lazily via the Explore source at run time, so building before any session is loaded is
+    fine — the panel renders its layout with no data."""
+    from types import SimpleNamespace
+    from raman.analysis.ml_panel import build_ml_widget
+
+    def build_widget():
+        return build_ml_widget(None, _explore_source=explore_source, _targeting_bridge=targeting_bridge,
+                               cfg=cfg, _label_css=label_css)
+
+    def switch():
+        show_central_override(build_widget())      # rebuild → reads the current session's ml_runs
+        set_active_mode_style("Machine Learning")
+
+    return SimpleNamespace(switch=switch, build_widget=build_widget)
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -1108,6 +1135,7 @@ def main():
         ModeSpec("Targeting Setup", "&Targeting Setup", lambda: _safe_switch_mode(_mode_router, "Targeting Setup")),
         ModeSpec("Explore", "&Explore", lambda: _safe_switch_mode(_mode_router, "Explore")),
         ModeSpec("Results", "&Results", lambda: _safe_switch_mode(_mode_router, "Results")),
+        ModeSpec("Machine Learning", "&Machine Learning", lambda: _safe_switch_mode(_mode_router, "Machine Learning")),
     ], after_action=_after_file_action)
     _targeting_setup_action = _mode_handle.actions["Targeting Setup"]
     _explore_action = _mode_handle.actions["Explore"]
@@ -1125,6 +1153,7 @@ def main():
         ("Targeting Setup", _targeting_setup_action, "&Targeting Setup"),
         ("Explore", _explore_action, "&Explore"),
         ("Results", _results_action, "&Results"),
+        ("Machine Learning", _mode_handle.actions["Machine Learning"], "&Machine Learning"),
         ("Help", _help_action, "&Help"),
     ])
 
@@ -1504,6 +1533,11 @@ def main():
         cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
         open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
+    # Machine Learning mode (right of Results); switch/build live in _make_ml_controller to keep main() lean.
+    _ml_controller = _make_ml_controller(
+        show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style,
+        explore_source=_explore_source, targeting_bridge=_targeting_bridge, cfg=cfg, label_css=_label_css)
+    _mode_router.register("Machine Learning", _ml_controller.switch, kind="central")
 
     # Hide napari's built-in Layer List + Layer Controls docks at startup
     # so the segmentation panel takes the full left height. The user can

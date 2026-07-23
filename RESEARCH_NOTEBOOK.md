@@ -19,10 +19,13 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-281 entries across 2 months, newest first — the same order as the notebook itself.
+284 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 274 entries
+### 2026-07 — 277 entries
 
+- 2026-07-22 — [The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range](#2026-07-22--the-two-band-scatter-looked-collapsed-but-the-data-was-fine-a-stale-scatter-view-range)
+- 2026-07-22 — ["Include Blanks": the background spectra become visible instead of silently subtracted](#2026-07-22--include-blanks-the-background-spectra-become-visible-instead-of-silently-subtracted)
+- 2026-07-22 — [The Machine Learning tab enters the app as its own top-level window (UI + plumbing, real compute deferred)](#2026-07-22--the-machine-learning-tab-enters-the-app-as-its-own-top-level-window-ui--plumbing-real-compute-deferred)
 - 2026-07-22 — [The glass-confound warning comes off the plots and the exported record, and goes silent on a clean substrate](#2026-07-22--the-glass-confound-warning-comes-off-the-plots-and-the-exported-record-and-goes-silent-on-a-clean-substrate)
 - 2026-07-22 — [EMSC, tested against the literature: glass at 532 nm is fine, the additive model holds, and the correction still must not ship](#2026-07-22--emsc-tested-against-the-literature-glass-at-532-nm-is-fine-the-additive-model-holds-and-the-correction-still-must-not-ship)
 - 2026-07-22 — [One import button per focal band, and the coverage tally that nearly went with the others](#2026-07-22--one-import-button-per-focal-band-and-the-coverage-tally-that-nearly-went-with-the-others)
@@ -309,6 +312,191 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-22 — The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range
+
+**Motivation.** After the Include-Blanks Explore work, loading a session showed the Two-Band Scatter with
+all ~2,000 cells collapsed into a tiny blob at the origin, and the axes blown out to an unrelated span
+(Band A 0→3.5, Band B −2.5→+1) — alarming, because it reads as corrupted data.
+
+**Investigation (the data is fine — this was purely a display bug).** Reproduced headlessly on the real
+2,035-cell session. The per-cell band means are HEALTHY and identical to baseline: floored Band A spans
+0–0.018, Band B 0–0.16, no outliers. So `art['spectra']`, the band means, the stats, and the ML features
+are all correct — nothing about the analysis was affected. What was wrong was the scatter's VIEW RANGE:
+it was left at a stale, blown-out span, so the (correct) 0–0.018 cloud occupied ~0.5% of the view and
+looked collapsed. The asymmetry that causes it: the axis-change handler re-fits the view
+(`_fit_view_to_axes`), but the other paths that repopulate the scatter — session restore
+(`restore_transient_state`, a well-swap path), a band-centre change (`_on_spin_changed`), and the load
+build — call `_recompute_scatter` and do NOT re-fit, so a stale range from a previous metric/well strands
+the cloud. (Confirmed the glass-confound work never touched `explore_window.py`; this is from the
+Explore-window changes.)
+
+**Fix.** A safety re-fit at the end of `_recompute_scatter`'s normal-scatter branch: if the data now sits
+off-screen or occupies < 2% of the view in either dimension, snap the view back to it via
+`_fit_view_to_axes`. This rescues a degenerate view from ANY repopulation path (the convergence point),
+while a deliberate zoom — which keeps the data a meaningful fraction of the view, and a zoom-IN which
+leaves it straddling/exceeding the view — is never disturbed.
+
+**Verification.** On the real session, set the exact stale range the app showed (x 0→3.5, y −2.5→1) and a
+single `_recompute_scatter` snaps the view back to x [−0.0008, 0.019] / y [−0.009, 0.169]. A new
+`test_explore_window.py` case (`test_scatter_view_recovers_from_a_stale_collapsed_range`) uses varied cell
+spectra so the band means are real, and was **mutation-proven** (neutralising the condition turns it RED);
+47 Explore tests + `test_codebase_metrics` green.
+
+## 2026-07-22 — "Include Blanks": the background spectra become visible instead of silently subtracted
+
+**Motivation.** The Explore window carried a single checkbox, "Subtract background (blanks)", whose only
+control was on/off: ticking it subtracted the mean of the collected blank spectra from every cell's raw
+spectrum across the whole analysis, and left no way to actually *look* at the blanks. Given how much of
+this project's recent work has been about background that turned out to be substrate — the coverslip
+bands that L2 normalisation was manufacturing group differences from, the glass ripple in the "silent"
+null window — a one-click blanket subtraction is exactly the kind of invisible operation we have learned
+to distrust. The operator asked to replace it with a control that *shows* the blanks: where they were
+acquired, what their spectra look like, and where they sit relative to the cells in the two-band space,
+so a human can judge the background before deciding anything about it.
+
+**What was implemented.** The "Subtract background (blanks)" checkbox in `explore_window.py` is replaced
+by an "Include Blanks" toggle, which is a **display** control and performs no subtraction. When it is on:
+
+1. A new **Background Spectra** pyqtgraph plot appears directly below the existing Selected-Cell Spectra
+   plot, showing every collected blank spectrum as a faint orange trace plus a bolder orange mean.
+2. The blanks are drawn as **orange squares** on the Two-Band Scatter, in the same (floored) band-mean
+   coordinates the cell dots use, so the operator can see how the background compares to the cells.
+3. Moving a band (the Band A / Band B centre or ± width spinboxes, or dragging the region on the cell
+   plot) shifts the same cm⁻¹ window on **both** spectral plots — the Background Spectra plot carries its
+   own non-movable `LinearRegionItem`s that mirror the cell plot's, and the two plots are x-linked.
+4. **Gating is locked out** while blanks are shown: Polygon Gate, Name This Group, Reset Groups and the
+   group-name field are disabled, each with a tooltip explaining why, and `_start_gate` / `_set_group`
+   refuse defensively. Turning the toggle off re-enables them and restores their original tooltips.
+5. The Overview brightfield shows **orange squares** at the placed blank/background acquisition positions
+   (`blank_px`), but only while the toggle is on — the toggle is now the single gate for that overlay.
+6. The Explore right-hand panel is wrapped in a vertical `QScrollArea`, since a third plot would
+   otherwise squash the others below their minimum heights on a short window.
+
+**Methodological decisions (data integrity — read this before merging).**
+
+- *The old subtraction is a real data operation, and I did not remove it — only its Explore control.*
+  `subtract_background` flows `st["subtract_background"] → BuildRecipe.background_on → analysis_ingest`,
+  where the mean blank (`imaging/background.mean_blank_spectrum`) is subtracted from the RAW per-cell and
+  per-point means **before** preprocessing (`analysis_ingest.py` ~236, ~308, ~408). That feeds the
+  co-primary RAW arm read by Group Stats and Ask, and is persisted in the session display block
+  (`app_state.DisplayState.subtract_background`, explicitly flagged "NOT display-only"). I left that
+  entire pipeline, its persistence, and the `background_spectrum` stash untouched: a session saved with
+  the flag on **still subtracts on load**, and nothing downstream changed. What changed is only that the
+  Explore UI no longer *sets* the flag — "Include Blanks" never writes it. The consequence to double-check
+  before merge: the subtraction is now reachable only by loading a session that already had it on; there
+  is no live control to toggle it. Given the substrate findings I judged this the right default (see the
+  brainstorm below), but it is a deliberate reduction in operator control and should be a conscious choice.
+  **[Herb confirmed 2026-07-22: keep it removed.]**
+
+- *The displayed blanks are preprocessed identically to the cells, or the comparison would lie.* The
+  Two-Band Scatter's cell dots are preprocessed, L2-normalised band means; plotting raw-count blank means
+  against them would put the two on wildly different scales. So the band-build worker, immediately after
+  `build_art_from_merged` has fit the preprocessor on the cell means, runs each blank sub-spectrum through
+  **that same fitted instance** (`recipe.preprocessor.transform`) — identical crop, baseline, denoise,
+  substrate direction if any — with the same background subtracted as the cells. This is display-only: the
+  result is held on the window (`self._blank_spectra`), never written into the analysis `art`, never fed
+  to stats/ML. If no cell matched (the preprocessor was never fit), it degrades to None.
+
+- *The orange squares share the cells' floor shift, not their own.* `_axis_values` floors negative band
+  means to zero for display via a per-axis `-min` translation computed over the cells. The blank squares
+  are shifted by that **same cell-derived constant** (`_blank_axis_values`), so both series live in one
+  coordinate frame; shifting the blanks by their own min would misplace them. Band axes only — a blank is
+  not a cell and has no area or fluorescence, so no square is drawn on those axes.
+
+- *Blank positions vs blank spectra are two honest, separate sources.* The BF squares come from the placed
+  `blank_px` acquisition positions; the plotted/scattered spectra come from the measured `("blank", id)`
+  point spectra. These are not guaranteed one-to-one (the number of placed positions and the number of
+  measured blank sub-points can differ), and I deliberately did **not** fabricate a correspondence between
+  them — each is drawn from its own real source and labelled as what it is.
+
+**Verification.** Test-driven: seven new tests in `test_explore_window.py` (a `_state_with_blanks` fixture
+carrying two `blank_*` points through the real merge→ingest path) were written first and watched fail for
+the right reason, then made to pass — the build computes a `(2, n_wn)` preprocessed blank matrix; the
+Background Spectra plot, BF squares and scatter squares appear only when the toggle is on; the toggle sets
+neither `subtract_background` nor rebuilds the art nor alters the cell spectra; gating controls disable
+with a blank-explaining tooltip and re-enable when off; `_start_gate` refuses while on; moving a band moves
+both plots' regions (this test caught a real bug — I had not mirrored the region during a live cell-plot
+drag); and the scatter squares share the cells' floor shift. That last guard initially did **not** go red
+under a `shift = 0` mutation because the fixture's cell floor happened to be zero (values hiding a
+binding), so I rewrote it to inject a negative cell min and distinct blank values — it now discriminates.
+The gating-lockout and floor-share guards were both mutation-proved red-then-green. Full `test_explore_window.py`
+(43) + `test_codebase_metrics.py` pass; a broad sweep of `raman/app`, `build_recipe`, `analysis_ingest`,
+`background`, `preprocess` and `app_state` (365) is green. No real session bundle is present under
+`data/targeting/sessions/`, so gui_capture's full boot could not run; instead I rendered the real
+ExploreWindow offscreen with the blank fixture and captured OFF/ON PNGs
+(`out/gui_include_blanks/explore_include_blanks_{off,on}.png`) — off: no Background Spectra plot, no
+orange squares; on: the plot with orange traces + mean, orange squares on the BF and the two-band scatter,
+gating disabled, and the right-panel scrollbar present. The `explore.tree.txt` / `explore_band_a_1700.tree.txt`
+GUI goldens will need re-blessing (`RAMAN_GUI_BLESS=1`) whenever the opt-in golden suite is next run, since
+the widget tree changed (checkbox renamed, a plot added, the right panel wrapped in a scroll area).
+
+## 2026-07-22 — The Machine Learning tab enters the app as its own top-level window (UI + plumbing, real compute deferred)
+
+**Motivation.** The virtual-staining ML program (`docs/superpowers/specs/2026-07-15-ml-tab-design.md`,
+canonical revision `…2026-07-19-ml-plan-revision-and-chemical-priors.md`) had a polished design but no
+in-app surface. Herb sketched a four-column window (Architecture / Goal / Performance / Parameters); a
+design-review pass reshaped it and fixed the visible layout in spec §15.1. This lands that layout in the
+running app so it can be reviewed before any compute is wired.
+
+**What.** A new `raman/analysis/ml_panel.py` (`_MlPanel` + a `build_ml_widget` factory, mirroring the
+sibling analysis panels). Per Herb's correction, "Machine Learning" is its **own top-level menubar mode**,
+to the right of Results (File · Experiment · Targeting Setup · Explore · Results · Machine Learning · Help)
+— **not** a Results sub-tab. It is wired through a module-level `_make_ml_controller` factory (mirroring
+`_make_experiment_controller`): a `ModeSpec` after Results, a `ModeStyler` tuple, and `ModeRouter.register`,
+with the panel built once and held so run state survives mode switches. Its central widget holds four
+internal sub-tabs — Configure, Results, Leaderboard and registry, Virtual staining. (An earlier build
+placed it as a Results sub-tab, following spec §15's "a new tab following the analysis-panel pattern"
+wording; that was reverted on Herb's clarification, at the cost of a documented +7 ratchet of the CI
+function-length ceiling — the new mode's irreducible call-site cost in `main()`, same class as the
+Experiment mode.) On top of the static layout, the
+Configure → Train → Results interaction is wired end to end: the button dispatches off the UI thread via
+`qt_worker.run_task` (`group="ml-train"`), a completed run renders into the metric cards, the importance
+plot and the leaderboard, and enables Save. Per Herb's choice this pass sets up the plumbing **without
+real data** — the worker calls a pure, seeded synthetic stub (`_compute_run`), and the render announces
+itself with a red "synthetic placeholder, NOT your data" banner and writes a `preview` token into every
+metric card rather than any fabricated number. Connecting real spectra + leave-one-batch-out training is a
+localized swap of that one stub.
+
+A follow-on pass wired the **save/registry and the result plots** (still synthetic). A completed run is
+recorded in a persistent `ml_runs` list — a new UNROUTED `SAVABLE_KEYS` entry serialised into the session
+manifest beside `ask_results`, cleared-on-load in `_restore_analysis_results` (but NOT
+representation-gated, since preview runs carry no spectral-representation stamp), and reached from the
+panel via `_targeting_bridge.state` — so the leaderboard **round-trips through Save/Load Session**. The
+Save/Load/Export buttons are live: Save registers the last run (persisted), Export writes a JSON package
+stub, Load reads one back into the leaderboard. The Per-cell-trust (calibration), Classification-detail
+(ROC + a 2×2 confusion table), learning/data-sufficiency and deep-loss surfaces were promoted from text
+notes to real pyqtgraph plots, all drawn dashed/grey under the preview banner. The ML mode is now **rebuilt
+on each switch** (not held), reading `ml_runs` on build, so a freshly loaded session's saved runs
+re-appear. Verified: 13 `test_ml_panel.py` cases (leaderboard persist/reload, Save registers, every plot
+draws, Export→Load round-trip) + 140 session/app-state cases green; boot-driven Train→Save shows the
+leaderboard row flip to `registered`.
+
+**Methodological decisions (framing, not yet quantitative).** The skeleton deliberately makes the plan's
+honesty machinery unmissable before any compute exists: a permanent "within-batch / optimistic —
+generalization not established" banner (the `n_batches == 1` refusal, ml-tab-design §7); a morphology-only
+and a label-permutation control shown beside every model metric, with the classification metric flagged
+"when its CI includes chance" and the defensible-claim readout (morphology-residualised out-of-block ρ)
+given a fixed home — reconciling Herb's "show both metric families equally" choice with this notebook's
+own finding that a Raman AUC without a shape baseline overstates the spectral signal. The target picker
+is generic ("any per-cell column", §3); the named stains are shortcuts badged by real data availability,
+grounded in a codebase recon: only Live/Dead (Fixable Blue) carries a real label today; SA-β-gal, EdU and
+γ-H2AX are badged "no data"; Treatment and Cell type are "metadata/structural"; Nucleus/cytoplasm is
+"needs DNA stain" (brightfield segmentation is blocked on this data). The UI therefore cannot imply a
+virtual multiplex that does not exist.
+
+**Verification.** TDD throughout (RED→GREEN): `test_ml_panel.py` pins the four sub-tabs, the honesty
+banner text, the data-availability badges, and the preview-run plumbing (Train → render → leaderboard →
+Save-enable, run inline under `RAMAN_SYNC_COMPUTE`). Booting the real app offscreen via the `gui_capture`
+seam caught wiring bugs the fast suite could not: during the (later-reverted) sub-tab build, the `build_ml`
+delegator was defined but never passed into `AnalysisPanel`, so the tab was absent on boot; and a Qt
+mnemonic bug ("Leaderboard & registry" ate its ampersand → renamed "Leaderboard and registry"). After the
+mode re-architecture a re-boot confirmed "Machine Learning" appears in the menubar right of Results, opens
+as its own full-window central widget with the four sub-tabs, and drives the preview run. A registered
+`ml_tab` capture scenario (updated to switch to the mode) now guards that boot-only wiring, and
+`test_codebase_metrics` is green at the ratcheted ceiling (803). Windows teardown note: several pyqtgraph
+plots finalized at interpreter exit corrupt the heap after tests pass, so the test module disposes its own
+roots deterministically at teardown.
 
 ## 2026-07-22 — The glass-confound warning comes off the plots and the exported record, and goes silent on a clean substrate
 

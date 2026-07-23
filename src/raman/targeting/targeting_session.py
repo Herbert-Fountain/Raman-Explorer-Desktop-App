@@ -201,6 +201,10 @@ class SessionMixin(_Base):
             # friendly per-wavenumber records) so plain-language comparisons are
             # traceable and reproducible from the session.
             "ask_results": list(self._state.get("ask_results") or []),
+            # Saved Machine Learning runs (the ML window's leaderboard/registry): a list of JSON run
+            # records (model, target, metrics, registered flag, provenance) so the leaderboard survives
+            # a session save/load, mirroring ask_results.
+            "ml_runs": list(self._state.get("ml_runs") or []),
             # Sample-point preview cache (current-N layer only, signature-tagged)
             # so a reopened session shows the preview without recomputing it.
             "sample_pts_cache": _sample_pts_blob,
@@ -518,10 +522,14 @@ class SessionMixin(_Base):
         # per-key _state[...] writes to one site each.)
         for key, default in (("group_stats_result", None),
                              ("field_reconstruction_result", None),
-                             ("ask_results", [])):
-            val = _sub.drop_foreign_representation(disp.get(key), _current, what=key,
-                                                   warn=_logger.error)
-            self._state[key] = (list(val) if key == "ask_results" and val
+                             ("ask_results", []),
+                             ("ml_runs", [])):
+            # ML runs carry no spectral-representation stamp yet (synthetic-preview runs), so they are
+            # not representation-gated; the other results are per-wavenumber measurements that are.
+            val = (disp.get(key) if key == "ml_runs"
+                   else _sub.drop_foreign_representation(disp.get(key), _current, what=key,
+                                                         warn=_logger.error))
+            self._state[key] = (list(val) if key in ("ask_results", "ml_runs") and val
                                 else (val if val else default))
 
     def _restore_display(self, bundle, manifest, names, path):

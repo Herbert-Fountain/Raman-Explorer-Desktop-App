@@ -81,8 +81,12 @@ class ExploreWindow:
     _lbl_export: "QLabel"
     _btn_heatmap: "QPushButton"
     _chk_show_spec: "QCheckBox"
-    _chk_subtract_bg: "QCheckBox"
+    _chk_include_blanks: "QCheckBox"           # DISPLAY-only "Include Blanks" toggle (was "Subtract background")
     _chk_combine: "QCheckBox"
+    _btn_gate: "QPushButton"                   # gating controls, promoted so the blank-lockout can disable them
+    _btn_name_group: "QPushButton"
+    _btn_reset_grp: "QPushButton"
+    _grp_name_edit: "QLineEdit"
     _neg_tgt_w: "QCheckBox"
     _neg_excl_w: "QCheckBox"
     _pos_tgt_w: "QCheckBox"
@@ -107,6 +111,8 @@ class ExploreWindow:
     # ── pyqtgraph plot widgets + scene items (open()) ───────────────────────────
     _bf_plot: "pg.PlotWidget"
     _spec_plot: "pg.PlotWidget"
+    _bg_spec_plot: "pg.PlotWidget"             # NEW "Background Spectra" plot (blanks only), below the cell plot
+    _bg_spec_lbl: "QLabel"
     _scat_plot: "pg.PlotWidget"
     _ex_bf: "pg.ImageItem"
     _ex_cov: "pg.ImageItem"
@@ -114,10 +120,17 @@ class ExploreWindow:
     _ex_blanks: "pg.ScatterPlotItem"
     _scat: "pg.ScatterPlotItem"
     _scat_top: "pg.ScatterPlotItem"
+    _scat_blanks: "pg.ScatterPlotItem"         # orange SQUARES: blank band-means on the two-band scatter
     _cbar: "pg.ColorBarItem"
     _spec_curve: "pg.PlotDataItem"             # spec_plot.plot(...) -> PlotDataItem
     _regA: "pg.LinearRegionItem"
     _regB: "pg.LinearRegionItem"
+    _bg_regA: "pg.LinearRegionItem"            # linked band windows mirrored onto the Background Spectra plot
+    _bg_regB: "pg.LinearRegionItem"
+    _bg_curves: list[Any]                      # per-blank overlay curves on the Background Spectra plot
+    _blank_spectra: Any                        # (n_blank, n_wn) preprocessed blank matrix, or None
+    _include_blanks: bool                      # DISPLAY toggle state (show blanks); NOT a subtraction
+    _gate_tooltips: dict[Any, Any]             # widget -> its normal tooltip, restored when the lockout lifts
     _hist: "pg.BarGraphItem"
     _hist_h: "pg.BarGraphItem"
     _thr_line: "pg.InfiniteLine"
@@ -275,6 +288,9 @@ class ExploreWindow:
         c_spin.setValue(round(0.5 * (lo + hi)))
         w_spin.setValue(round(max(1.0, 0.5 * abs(hi - lo))))
         self._sync["on"] = False
+        # Mirror the just-moved band window onto the linked Background Spectra plot LIVE during the drag
+        # (the spin-driven redraw is suppressed by the sync guard above, so do it here directly).
+        self._apply_spins_to_bg_regions()
         self._band_timer.start()          # debounced light recompute (no BF fills)
 
 
@@ -368,9 +384,9 @@ class ExploreWindow:
         self._lbl_status.setText(msg)
         self._lbl_status.setStyleSheet("color: #b00;" if msg.startswith("ERROR")
                                  else "color: black;")
-        # Show the placed blank spots on the Explore BF as orange squares.
-        _bpx = (self._targeting_bridge.state or {}).get("blank_px") or []
-        self._ex_blanks.setData([x for x, y in _bpx], [y for x, y in _bpx])
+        # The placed blank spots are shown on the Explore BF (orange squares) only while Include Blanks
+        # is on — the toggle is the single gate for the blank overlay now (requirement 5).
+        self._refresh_blank_overlay()
 
 
     def _ex_show_busy(self, msg):
@@ -395,6 +411,10 @@ class ExploreWindow:
 
     def _start_gate(self):
         import pyqtgraph as _pg
+        if getattr(self, "_include_blanks", False):
+            # Data-integrity lockout: never let a gate be drawn while background spectra are on screen.
+            self._lbl_status.setText("Gating is locked while Include Blanks is on — turn it off to gate.")
+            self._lbl_status.setStyleSheet("color:#aa4400;"); return
         if self._art["ids"] is None:
             self._lbl_status.setText("Build the scan first."); return
         self._clear_gate()
@@ -625,6 +645,155 @@ class ExploreWindow:
         self._regA.setRegion((self._sA_c.value() - self._sA_w.value(), self._sA_c.value() + self._sA_w.value()))
         self._regB.setRegion((self._sB_c.value() - self._sB_w.value(), self._sB_c.value() + self._sB_w.value()))
         self._sync["on"] = False
+        self._apply_spins_to_bg_regions()
+
+    def _apply_spins_to_bg_regions(self):
+        """Mirror the two band windows onto the linked Background Spectra plot so a band move (spin or a
+        drag of the cell-plot region) shifts the SAME cm⁻¹ window on both spectral plots (requirement 3).
+        The bg regions are non-movable and carry no connected slots, so setting them needs no sync guard."""
+        _ra = getattr(self, "_bg_regA", None)
+        if _ra is None:
+            return
+        self._bg_regA.setRegion((self._sA_c.value() - self._sA_w.value(),
+                                 self._sA_c.value() + self._sA_w.value()))
+        self._bg_regB.setRegion((self._sB_c.value() - self._sB_w.value(),
+                                 self._sB_c.value() + self._sB_w.value()))
+
+    def _blank_band_means(self):
+        """(band-A mean, band-B mean) per collected BLANK spectrum, computed on the SAME preprocessed
+        representation and the SAME band windows as the cells (``_band_means``) — so the two are directly
+        comparable on the two-band scatter. ``(None, None)`` when no blanks were collected."""
+        import numpy as _np
+        sp = getattr(self, "_blank_spectra", None)
+        wn = self._art.get("wn")
+        if sp is None or wn is None or len(sp) == 0:
+            return None, None
+        wn = _np.asarray(wn)
+        mA = (wn >= self._sA_c.value() - self._sA_w.value()) & (wn <= self._sA_c.value() + self._sA_w.value())
+        mB = (wn >= self._sB_c.value() - self._sB_w.value()) & (wn <= self._sB_c.value() + self._sB_w.value())
+        a = sp[:, mA].mean(axis=1, dtype=_np.float64) if mA.any() else _np.zeros(sp.shape[0])
+        b = sp[:, mB].mean(axis=1, dtype=_np.float64) if mB.any() else _np.zeros(sp.shape[0])
+        return a, b
+
+    def _blank_axis_values(self, key):
+        """Blank band-means placed in the SAME floored coordinates the cell dots use for this axis, so the
+        orange squares line up with the cell cloud. Only ``band_a`` / ``band_b`` have a blank value — a
+        blank is not a cell, so it has no area / fluorescence. ``None`` = 'no blank value for this axis'.
+
+        The floor shift is derived from the CELLS (the same ``-min`` translation ``_display_floor`` applies
+        in ``_axis_values``); applying the cells' shift — not the blanks' own — keeps both series in one
+        coordinate frame."""
+        import numpy as _np
+        if key not in ("band_a", "band_b"):
+            return None
+        ba, bb = self._blank_band_means()
+        ca, cb = self._band_means()
+        bv = ba if key == "band_a" else bb
+        cv = ca if key == "band_a" else cb
+        if bv is None or cv is None:
+            return None
+        cv = _np.asarray(cv, dtype=float)
+        fin = cv[_np.isfinite(cv)]
+        shift = -float(fin.min()) if fin.size and float(fin.min()) < 0 else 0.0
+        return _np.asarray(bv, dtype=float) + shift
+
+    def _redraw_bg_spectra(self):
+        """(Re)draw the Background Spectra plot: one faint orange curve per collected blank spectrum, plus
+        a bolder orange mean, on the cell wavenumber axis. Cleared (and a no-op) unless Include Blanks is
+        on. Display-only — reads the preprocessed ``_blank_spectra`` the build computed, never the data."""
+        import numpy as _np
+        import pyqtgraph as _pg
+        for _cv in getattr(self, "_bg_curves", []):
+            self._bg_spec_plot.removeItem(_cv)
+        self._bg_curves = []
+        _old_txt = getattr(self, "_bg_empty_text", None)
+        if _old_txt is not None:
+            self._bg_spec_plot.removeItem(_old_txt)
+            self._bg_empty_text = None
+        if not self._include_blanks:
+            return
+        sp = getattr(self, "_blank_spectra", None)
+        wn = self._art.get("wn")
+        if sp is None or wn is None or len(sp) == 0:
+            # Small indicator so the empty plot explains itself (Herb: if none collected, say so).
+            _txt = _pg.TextItem("No blanks collected in this session", color=(170, 68, 0),
+                                anchor=(0.5, 0.5))
+            self._bg_spec_plot.addItem(_txt)
+            try:
+                _rng = self._bg_spec_plot.getViewBox().viewRange()
+                _txt.setPos((_rng[0][0] + _rng[0][1]) / 2.0, (_rng[1][0] + _rng[1][1]) / 2.0)
+            except Exception:
+                _txt.setPos(0.0, 0.0)
+            self._bg_empty_text = _txt
+            return
+        for _row in sp:
+            _cv = self._bg_spec_plot.plot(wn, _row, pen=_pg.mkPen((255, 140, 0, 120), width=1))
+            self._bg_curves.append(_cv)
+        _mean = _pg.mkPen((200, 90, 0), width=2)
+        _cvm = self._bg_spec_plot.plot(wn, _np.asarray(sp, dtype=float).mean(axis=0), pen=_mean)
+        _cvm.setZValue(10)
+        self._bg_curves.append(_cvm)
+
+    def _sync_bg_plot_visibility(self):
+        """The Background Spectra plot is shown only when Include Blanks is on AND there is Raman (band)
+        data to compare against — a cells-only (BF+FL) view has no spectra, so the plot stays hidden."""
+        _show = bool(self._include_blanks) and self._view_mode.get("mode") == "raman"
+        self._bg_spec_lbl.setVisible(_show)
+        self._bg_spec_plot.setVisible(_show)
+
+    def _refresh_blank_overlay(self):
+        """Orange squares on the Overview BF marking WHERE the ACTUALLY-COLLECTED blanks were acquired —
+        shown only while Include Blanks is on. A placed ``blank_px`` position is drawn only if a blank was
+        really MEASURED there: its stable id (``blank_ids`` on the shared state, kept parallel to
+        ``blank_px``) must be in ``_blank_ids_collected``, the set of blank ids present in the merged
+        ``point_spectra``. Placed-but-uncollected positions are never drawn (Herb) — so a session with
+        blanks placed but none collected shows no squares, and the Background Spectra plot says so."""
+        if not getattr(self, "_include_blanks", False):
+            self._ex_blanks.setData([], [])
+            return
+        _collected = getattr(self, "_blank_ids_collected", None) or set()
+        _st = self._targeting_bridge.state or {}
+        _bpx = _st.get("blank_px") or []
+        _bids = _st.get("blank_ids") or []
+        _pts = [(x, y) for _i, (x, y) in enumerate(_bpx)
+                if (_bids[_i] if _i < len(_bids) else None) in _collected]
+        self._ex_blanks.setData([x for x, y in _pts], [y for x, y in _pts])
+
+    def _apply_blank_lockout(self):
+        """Data-integrity lockout (requirement 4): while Include Blanks is on, DISABLE every gating /
+        group-creating control on the two-band scatter so a background spectrum can never be pulled into
+        a group used downstream. Each disabled control's tooltip explains why (refusals explain
+        themselves); the original tooltips are restored when the lockout lifts. Also cancels an
+        in-progress polygon draw."""
+        locked = bool(getattr(self, "_include_blanks", False))
+        _reason = ("Disabled while Include Blanks is on: gating is locked so a background spectrum can "
+                   "never be grouped into a population used downstream. Turn Include Blanks off to gate.")
+        for _w in (self._btn_gate, self._btn_name_group, self._btn_reset_grp, self._grp_name_edit):
+            _w.setEnabled(not locked)
+            _w.setToolTip(_reason if locked else self._gate_tooltips.get(_w, ""))
+        if locked and self._gate["mode"] == "drawing":
+            self._clear_gate()
+
+    def _on_toggle_include_blanks(self, checked):
+        """DISPLAY-only toggle. Shows/hides the collected blank spectra (Background Spectra plot, orange
+        squares on the scatter + the BF) and locks gating while they are shown. It does NOT subtract:
+        the co-primary RAW background subtraction is a separate build input (``subtract_background``) that
+        this control deliberately no longer touches, so nothing here rebuilds or alters the analysis."""
+        self._include_blanks = bool(checked)
+        self._apply_blank_lockout()
+        self._sync_bg_plot_visibility()
+        self._redraw_bg_spectra()
+        self._refresh_blank_overlay()
+        self._recompute_scatter()
+        _n = 0 if getattr(self, "_blank_spectra", None) is None else len(self._blank_spectra)
+        if self._include_blanks:
+            if _n:
+                self._lbl_status.setText(f"Include Blanks on — showing {_n} background spectra (orange). "
+                                         "Gating is locked while blanks are shown.")
+            else:
+                self._lbl_status.setText("Include Blanks on — this view has no collected blank spectra "
+                                         "to show.")
+            self._lbl_status.setStyleSheet("color:#aa4400;")
 
 
     def _fit_view_to_axes(self):
@@ -804,6 +973,11 @@ class ExploreWindow:
         xk, yk = self._axis_state["x"], self._axis_state["y"]
         xl, xv = self._axis_values(xk)
         yl, yv = self._axis_values(yk)
+        # Blank/background squares are re-derived below in the normal-scatter branch; clear them here so
+        # every early return (degenerate axes / histogram) leaves no stale orange squares behind.
+        _sb = getattr(self, "_scat_blanks", None)
+        if _sb is not None:
+            _sb.setData([], [])
         x_count = (xk == "cell_count")
         y_count = (yk == "cell_count")
         # Log-scale the fluorescence axis when requested (flow-cytometry view).
@@ -907,6 +1081,37 @@ class ExploreWindow:
             self._scat_top.setData(_np.asarray(xs_)[m], _np.asarray(ys_)[m])
         else:
             self._scat_top.setData([], [])
+        # Orange SQUARES: the collected background spectra placed in the SAME (floored) band-mean
+        # coordinates as the cell dots, so the operator can see where the background sits relative to the
+        # cell cloud. Only while Include Blanks is on, only on band axes, only on a linear scale.
+        _bx = _by = None
+        if (getattr(self, "_include_blanks", False) and not (_lx or _ly)
+                and xk in ("band_a", "band_b") and yk in ("band_a", "band_b")):
+            _bx = self._blank_axis_values(xk)
+            _by = self._blank_axis_values(yk)
+        if _bx is not None and _by is not None and len(_bx):
+            self._scat_blanks.setData(_np.asarray(_bx, dtype=float), _np.asarray(_by, dtype=float))
+
+        # Safety re-fit. Several paths repopulate the scatter WITHOUT re-fitting the view — a session
+        # restore, a well swap (restore_transient_state), a band-centre change (_on_spin_changed) — so a
+        # stale range left by a previous metric/well can strand the whole cell cloud in a tiny blob at
+        # the origin while the axes read a much larger, unrelated span (the bug Herb hit on load: band
+        # means fine, view blown out). If the data now sits off-screen or occupies < 2% of the view in
+        # either dimension, snap back to it. A deliberate zoom keeps the data a meaningful fraction of
+        # the view (and a zoom-IN leaves it straddling/exceeding the view), so this never fights it.
+        try:
+            _xa = _np.asarray(xs_, dtype=float); _ya = _np.asarray(ys_, dtype=float)
+            _xa = _xa[_np.isfinite(_xa)]; _ya = _ya[_np.isfinite(_ya)]
+            if _xa.size and _ya.size:
+                (_vx0, _vx1), (_vy0, _vy1) = self._scat_plot.getViewBox().viewRange()
+                _vw = max(abs(_vx1 - _vx0), 1e-30); _vh = max(abs(_vy1 - _vy0), 1e-30)
+                _xf = float(_xa.max() - _xa.min()) / _vw
+                _yf = float(_ya.max() - _ya.min()) / _vh
+                _off = (_xa.max() < _vx0 or _xa.min() > _vx1 or _ya.max() < _vy0 or _ya.min() > _vy1)
+                if _off or min(_xf, _yf) < 0.02:
+                    self._fit_view_to_axes()
+        except Exception:
+            _logger.debug("scatter safety re-fit skipped", exc_info=True)
 
 
     def _on_spin_changed(self, _=None):
@@ -972,6 +1177,9 @@ class ExploreWindow:
 
 
     def _set_group(self, name):
+        if getattr(self, "_include_blanks", False):
+            self._lbl_status.setText("Grouping is locked while Include Blanks is on — turn it off to name a group.")
+            self._lbl_status.setStyleSheet("color:#aa4400;"); return
         name = (name or "").strip()
         if not name:
             self._lbl_status.setText("Type a group name first."); return
@@ -1079,6 +1287,8 @@ class ExploreWindow:
             w.setVisible(True)
         self._fl_box.setVisible(False)
         self._thr_line.setVisible(False)
+        self._chk_include_blanks.setVisible(True)   # blanks-vs-cells is a Raman-mode comparison
+        self._sync_bg_plot_visibility()
 
 
     def _set_mode_cells(self):
@@ -1090,6 +1300,9 @@ class ExploreWindow:
                   self._row_gate, self._row_grp, self._row_grp2):
             w.setVisible(False)
         self._fl_box.setVisible(True)
+        # No Raman spectra to compare a blank against → hide the Include Blanks control + its plot.
+        self._chk_include_blanks.setVisible(False)
+        self._sync_bg_plot_visibility()
 
 
     def _on_bf_click(self, ev):
@@ -1401,8 +1614,13 @@ class ExploreWindow:
         self._groups.clear(); self._gated.clear(); self._clear_gate()
         self._set_mode_cells()
         self._set_selection_outline(set())
-        _exb = (st.get("blank_px") or [])   # show last/restored blank spots
-        self._ex_blanks.setData([x for x, y in _exb], [y for x, y in _exb])
+        # A cells-only (BF+FL) view has no acquired Raman → no measured blank SPECTRA. Clear any left over
+        # from a prior banded well so the Background Spectra plot cannot show stale traces; only the
+        # COLLECTED blanks' positions are shown on the BF, and only when Include Blanks is on.
+        self._blank_spectra = None
+        self._blank_ids_collected = set()
+        self._redraw_bg_spectra()
+        self._refresh_blank_overlay()
         self._spec_curve.setData([], []); self._clear_pt_overlay()
         self._redraw_bf_fills()
         self._recompute_scatter()
@@ -1600,6 +1818,11 @@ class ExploreWindow:
             # Stash the mean-blank vector (or None) so the co-primary RAW path in
             # Group Stats / Ask subtracts the same background when the toggle is on.
             st["background_spectrum"] = payload.get("background")
+            # DISPLAY-only: the preprocessed blank spectra for the Include Blanks toggle (comparable to
+            # the cell spectra). Held on the window, refreshed via the toggle; NEVER fed to analysis.
+            self._blank_spectra = payload.get("blanks")
+            # The ids of the blanks actually COLLECTED, so the BF overlay shows only those positions.
+            self._blank_ids_collected = set(payload.get("blank_cids") or [])
             # payload["fl"] is keyed by cid (computed off-thread); translate to a NAME-keyed
             # art["fl"] here on the MAIN thread (widget reads) + keep the fl_cid map.
             _c2n = self._fl_cid_to_name_expl()
@@ -1646,6 +1869,8 @@ class ExploreWindow:
             self._spec_curve.setData([], []); self._clear_pt_overlay()
             self._apply_spins_to_regions()
             self._recompute_scatter()
+            self._redraw_bg_spectra()          # refresh the Background Spectra plot (no-op unless on)
+            self._refresh_blank_overlay()      # refresh the BF orange squares (no-op unless on)
             _nu = int(out.get("n_unmatched", 0))
             self._lbl_status.setText(
                 f"{self._art['ids'].size} cells from band results — click a cell or a "
@@ -1707,9 +1932,29 @@ class ExploreWindow:
                 # from the recipe's point_spectra exactly as build_art_from_merged derives it internally.
                 _bg = (_bgm.mean_blank_spectrum(_recipe.point_spectra)
                        if _recipe.background_on else None)
+                # DISPLAY-only preprocessed BLANK spectra for the Include Blanks toggle. Each collected
+                # blank sub-spectrum is run through the SAME preprocessor instance build_art_from_merged
+                # just FITTED on the cell means (recipe.preprocessor is fitted in place above), so blanks
+                # share the cells' exact crop + baseline/denoise params + substrate direction and are
+                # directly comparable on the two-band scatter. Same background subtracted as the cells
+                # (None when off). transform() raises if the build fitted nothing (no cells) -> None.
+                _blanks = None
+                # The stable ids of the blanks that were actually MEASURED (present in point_spectra),
+                # so the BF overlay can show only collected positions, not every placed blank_px.
+                _bcids = sorted({int(_cid) for (_k, _cid) in (_recipe.point_spectra or {})
+                                 if _k == "blank"})
+                _braw = [_np.asarray(_subs[_s], dtype=float)
+                         for (_k, _cid), _subs in (_recipe.point_spectra or {}).items()
+                         if _k == "blank" for _s in sorted(_subs)]
+                if _braw:
+                    try:
+                        _stack = _bgm.subtract_background(_np.asarray(_braw, dtype=float), _bg)
+                        _blanks = _np.asarray(_recipe.preprocessor.transform(_stack), dtype=float)
+                    except Exception:
+                        _blanks = None
                 return {"out": out, "ov": ov, "lo": lo, "hi": hi, "ds": ds,
                         "H": H, "W": W, "fl": fl, "ch_fl": _ch_fl,
-                        "background": _bg}
+                        "background": _bg, "blanks": _blanks, "blank_cids": _bcids}
             except Exception as e:
                 return e
 
@@ -1800,24 +2045,6 @@ class ExploreWindow:
         self._rebuild_gate_outline_from_verts()
 
 
-    def _on_subtract_bg(self, _checked):
-        st = self._targeting_bridge.state or {}
-        if _checked:
-            from raman.imaging import background as _bgm
-            _br = st.get("band_results")
-            _mb = (_bgm.mean_blank_spectrum(getattr(_br, "point_spectra", None))
-                   if _br is not None else None)
-            if _mb is None:                    # nothing to subtract → revert + tell
-                self._chk_subtract_bg.blockSignals(True)
-                self._chk_subtract_bg.setChecked(False)
-                self._chk_subtract_bg.blockSignals(False)
-                self._lbl_status.setText("No blanks collected yet — acquire blank points "
-                                   "to enable background subtraction.")
-                self._lbl_status.setStyleSheet("color:#b00;")
-                return
-        st["subtract_background"] = bool(_checked)
-        self._build_from_band_results()             # rebuild so all analysis reflects it
-
     def _build(self):
         # Banded multi-point results are the Raman source for Explore. A session without
         # them shows the cell/FL dot plot. The pilot whole-region area-scan analysis (which
@@ -1840,17 +2067,10 @@ class ExploreWindow:
         (used by callers that read `art` immediately, e.g. Results snapshot /
         Results-mode entry); the default is the responsive async build."""
         st = self._targeting_bridge.state or {}
-        # Keep the toggle in sync with restored/loaded state — the Explore window
-        # (and its checkbox) is a singleton built once, so a later session load only
-        # updates _state; re-sync here (the restore block can't reach this widget).
-        try:
-            _want_bg = bool(st.get("subtract_background"))
-            if self._chk_subtract_bg.isChecked() != _want_bg:
-                self._chk_subtract_bg.blockSignals(True)
-                self._chk_subtract_bg.setChecked(_want_bg)
-                self._chk_subtract_bg.blockSignals(False)
-        except Exception:
-            _logger.debug("syncing the background-subtraction checkbox to loaded state", exc_info=True)
+        # NOTE: the old "Subtract background (blanks)" checkbox was replaced by the DISPLAY-only "Include
+        # Blanks" toggle (2026-07-22). The `subtract_background` build input is UNCHANGED — the recipe
+        # still reads st["subtract_background"], so a session saved with it on still subtracts on load —
+        # but it is no longer surfaced or synced to a widget here (Include Blanks never sets it).
         if st.get("band_results") is not None:     # active source; wins over scan
             # The canonical staleness signature — computed by the SAME helper the band setter uses, so
             # setter==comparer (byte-identical for unchanged inputs → no rebuild storm). It moves on any
@@ -2032,10 +2252,12 @@ class ExploreWindow:
         cbar_container.setVisible(False)
 
         # ---- RIGHT: controls + spectra + scatter ---------------------------
-        # The two plots stretch to share the available height (and shrink on a
-        # short window) so the whole column fits without a scroll bar.
+        # Wrapped in a vertical QScrollArea (requirement 6): with three plots (Selected-Cell Spectra, the
+        # new Background Spectra, and the Two-Band Scatter) plus the gate/group controls, the column no
+        # longer always fits a short window, so it scrolls instead of squashing every plot below its
+        # minimum. setWidgetResizable keeps the inner column at the viewport width (never a horizontal
+        # scrollbar); the plots keep their stretch factors within whatever height the viewport gives.
         right = QWidget()
-        right.setMinimumWidth(480); right.setMaximumWidth(900)
         right_l = QVBoxLayout(right)
 
         hdr = QLabel("Explore — targeted Raman")
@@ -2090,26 +2312,28 @@ class ExploreWindow:
         chk_show_spec.setChecked(True)
         chk_show_spec.setToolTip("Show the selected-cell Raman spectrum plot. "
                                  "Auto-opens whenever Raman data is loaded.")
-        # Background-subtraction toggle + session counters, on the same row, to the
-        # right of "Show spectral viewer".
-        chk_subtract_bg = QCheckBox("Subtract background (blanks)")
-        self._chk_subtract_bg = chk_subtract_bg   # Phase-B wave promotion
-        chk_subtract_bg.setToolTip(
-            "Subtract the mean of the collected blank spectra from every cell "
-            "(measured-background removal) across the whole analysis.")
-        chk_subtract_bg.blockSignals(True)
-        chk_subtract_bg.setChecked(
-            bool((_targeting_bridge.state or {}).get("subtract_background")))
-        chk_subtract_bg.blockSignals(False)
+        # "Include Blanks" — a DISPLAY-only toggle (replaces the old "Subtract background (blanks)"
+        # checkbox), on the same row, to the right of "Show spectral viewer". It VISUALISES the collected
+        # background spectra (a Background Spectra plot below the cell plot, orange squares on the two-band
+        # scatter + the BF) and NEVER subtracts — the co-primary RAW subtraction is a separate build input
+        # (subtract_background) this control does not touch. Gating is locked out while blanks are shown.
+        chk_include_blanks = QCheckBox("Include Blanks")
+        self._chk_include_blanks = chk_include_blanks
+        chk_include_blanks.setToolTip(
+            "Show the collected blank/background spectra: a Background Spectra plot below the cell "
+            "spectra, and orange squares on the Two-Band Scatter and the Overview image. This is a "
+            "display aid only — it does not subtract anything. Gating is locked while blanks are shown "
+            "so a background spectrum can never be grouped into a population used downstream.")
+        chk_include_blanks.setChecked(False)          # display state, not persisted (defaults off each session)
         lbl_counts = QLabel(""); lbl_counts.setStyleSheet("color:#555;")
         self._lbl_counts = lbl_counts   # Phase-B batch promotion
 
-        chk_subtract_bg.toggled.connect(self._on_subtract_bg)
+        chk_include_blanks.toggled.connect(self._on_toggle_include_blanks)
 
         from qtpy.QtWidgets import QHBoxLayout as _QHB_sv, QWidget as _QW_sv
         _sv_row = _QW_sv(); _sv_l = _QHB_sv(_sv_row)
         _sv_l.setContentsMargins(0, 0, 0, 0)
-        _sv_l.addWidget(chk_show_spec); _sv_l.addWidget(chk_subtract_bg)
+        _sv_l.addWidget(chk_show_spec); _sv_l.addWidget(chk_include_blanks)
         _sv_l.addStretch(1); _sv_l.addWidget(lbl_counts)
         right_l.addWidget(_sv_row)
         self._update_counts()
@@ -2140,6 +2364,35 @@ class ExploreWindow:
         _regA.setZValue(-5); _regB.setZValue(-5)
         spec_plot.addItem(_regA); spec_plot.addItem(_regB)
         right_l.addWidget(spec_plot, 2)        # stretch: shares height
+
+        # ---- Background Spectra plot (the collected blanks), BELOW the cell plot ----
+        # Shown only while "Include Blanks" is on. Its band windows (_bg_regA/_bg_regB) MIRROR the cell
+        # plot's, non-movably, so moving a band (spin or a drag on the cell plot) shifts the SAME cm⁻¹
+        # window on both spectral plots (requirement 3).
+        bg_spec_lbl = QLabel("Background Spectra")
+        self._bg_spec_lbl = bg_spec_lbl
+        bg_spec_lbl.setVisible(False)
+        right_l.addWidget(bg_spec_lbl)
+        bg_spec_plot = _pg.PlotWidget()
+        self._bg_spec_plot = bg_spec_plot
+        bg_spec_plot.setBackground('w')
+        bg_spec_plot.showGrid(x=True, y=True, alpha=0.3)
+        bg_spec_plot.setLabel('bottom', "Raman Shift (rel. cm⁻¹)")
+        bg_spec_plot.setLabel('left', "Intensity (L2-Norm a.u.)")
+        bg_spec_plot.setMinimumHeight(120)
+        bg_spec_plot.getViewBox().setMouseEnabled(x=False, y=False)
+        bg_spec_plot.getViewBox().setMenuEnabled(False)
+        bg_spec_plot.setXLink(spec_plot)       # keep the two spectral plots x-aligned
+        _bg_curves = []
+        self._bg_curves = _bg_curves
+        _bg_regA = _pg.LinearRegionItem(brush=(255, 165, 0, 45), movable=False)
+        self._bg_regA = _bg_regA
+        _bg_regB = _pg.LinearRegionItem(brush=(90, 150, 255, 45), movable=False)
+        self._bg_regB = _bg_regB
+        _bg_regA.setZValue(-5); _bg_regB.setZValue(-5)
+        bg_spec_plot.addItem(_bg_regA); bg_spec_plot.addItem(_bg_regB)
+        bg_spec_plot.setVisible(False)
+        right_l.addWidget(bg_spec_plot, 2)     # stretch: shares height with the cell plot
 
         chk_show_spec.toggled.connect(self._on_toggle_spec_viewer)
 
@@ -2210,6 +2463,15 @@ class ExploreWindow:
         self._scat_top = _scat_top   # Phase-B batch promotion
         _scat_top.setZValue(20)
         scat_plot.addItem(_scat_top)
+        # Orange SQUARES: the collected background/blank spectra, in the SAME band-mean coordinates as the
+        # cell dots (a shape channel, not colour alone, so it reads for colour-blind users). Shown only
+        # while Include Blanks is on and both axes are band metrics — see _recompute_scatter.
+        _scat_blanks = _pg.ScatterPlotItem(
+            size=12, pxMode=True, symbol='s', pen=_pg.mkPen('black', width=1),
+            brush=_pg.mkBrush(255, 140, 0))
+        self._scat_blanks = _scat_blanks
+        _scat_blanks.setZValue(25)
+        scat_plot.addItem(_scat_blanks)
         # Sliding FL threshold gate (cell mode): a draggable horizontal line that
         # splits cells into negative (≤ line) / positive (> line) by the Y value.
         _thr_line = _pg.InfiniteLine(
@@ -2221,14 +2483,23 @@ class ExploreWindow:
         scat_plot.addItem(_thr_line)
         right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
 
-        # Gating + grouping (NovoCyte-style polygon gate on the scatter).
+        # Gating + grouping (NovoCyte-style polygon gate on the scatter). btn_gate / btn_name_group /
+        # btn_reset_grp / grp_name_edit are promoted so the Include-Blanks lockout can disable them (with
+        # an explaining tooltip) and re-enable them; their normal tooltips are remembered in _gate_tooltips.
         btn_gate = QPushButton("Polygon Gate")
+        self._btn_gate = btn_gate
         btn_clear_gate = QPushButton("Clear Gate")
         from qtpy.QtWidgets import QLineEdit as _QLineEdit_g
         grp_name_edit = _QLineEdit_g(); grp_name_edit.setPlaceholderText("group name e.g. live")
+        self._grp_name_edit = grp_name_edit
         btn_name_group = QPushButton("Name This Group")
+        self._btn_name_group = btn_name_group
         btn_reset_grp = QPushButton("Reset Groups")
+        self._btn_reset_grp = btn_reset_grp
         btn_clear_sel = QPushButton("Clear Selection")
+        self._gate_tooltips = {btn_gate: btn_gate.toolTip(), btn_name_group: btn_name_group.toolTip(),
+                               btn_reset_grp: btn_reset_grp.toolTip(),
+                               grp_name_edit: grp_name_edit.toolTip()}
         row_gate = self._row(btn_gate, btn_clear_gate)
         self._row_gate = row_gate   # Phase-B wave promotion
         row_grp = self._row(grp_name_edit, btn_name_group)
@@ -2298,9 +2569,16 @@ class ExploreWindow:
         fl_box.setVisible(False)
         right_l.addWidget(fl_box)
 
+        # The whole right column scrolls vertically once the extra Background Spectra plot crowds it.
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setWidget(right)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(480); right_scroll.setMaximumWidth(900)
+
         splitter.addWidget(bf_plot)
         splitter.addWidget(cbar_container)
-        splitter.addWidget(right)
+        splitter.addWidget(right_scroll)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
         splitter.setStretchFactor(2, 0)
@@ -2332,6 +2610,13 @@ class ExploreWindow:
         self._gated = _gated   # Phase-B batch promotion
         _gate = {"mode": "idle", "roi": None, "verts": [], "line": None, "dots": None}
         self._gate = _gate   # Phase-B batch promotion
+
+        # DISPLAY-only "Include Blanks" state. `_include_blanks` mirrors the checkbox (off each session,
+        # not persisted); `_blank_spectra` holds the preprocessed blank matrix the band-build computes,
+        # or None. Neither is ever fed to analysis.
+        self._include_blanks = False
+        self._blank_spectra = None
+        self._blank_ids_collected = set()   # ids of blanks with measured spectra (BF overlay filter)
 
         _axis_state = {"x": "band_a", "y": "band_b"}
         self._axis_state = _axis_state   # Phase-B batch promotion
@@ -2479,6 +2764,9 @@ class ExploreWindow:
         btn_build.clicked.connect(self._build)
         for _s in (sA_c, sA_w, sB_c, sB_w):
             _s.valueChanged.connect(self._on_spin_changed)
+
+        # Seed the gate controls' tooltips + enabled state for the current (off) Include-Blanks state.
+        self._apply_blank_lockout()
 
         _explore_windows.append(central)
         return central

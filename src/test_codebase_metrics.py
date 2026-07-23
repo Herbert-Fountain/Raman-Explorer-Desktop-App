@@ -14,7 +14,14 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 796         # 793→796 (2026-07-20, Phase-2 Experiment tab wiring: a deliberate +3 RATCHET.
+MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level mode: a deliberate +7 RATCHET.
+                           #   Per the user, "Machine Learning" is its OWN central-swap window mode (right of
+                           #   Results), not a Results sub-tab — so main() pays the same irreducible call-site
+                           #   cost as the Experiment mode below: one ModeSpec, one ModeStyler tuple, and a
+                           #   compact _make_ml_controller construction + router.register. The switch/build
+                           #   closures live in the module-level _make_ml_controller factory, not here. The
+                           #   long-term fix (D6: a mode delegator table so a mode costs ~1 line) is deferred.
+                           # 793→796 (2026-07-20, Phase-2 Experiment tab wiring: a deliberate +3 RATCHET.
                            #   main() gained the net-minimal Experiment-mode wiring — one ModeSpec (first,
                            #   so it lands left of Targeting Setup), one ModeStyler tuple, and a compact
                            #   _make_experiment_controller construction + router.register. The switch/

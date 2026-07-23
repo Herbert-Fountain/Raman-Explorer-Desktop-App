@@ -19,7 +19,7 @@ import traceback
 
 # Central-widget modes to capture — the four user-facing full-window modes. (The old dock modes
 # Setup/Analysis and the bare napari canvas they exposed were removed; no live mode shows the canvas.)
-CENTRAL_MODES = ["Experiment", "Targeting Setup", "Explore", "Results", "Help"]
+CENTRAL_MODES = ["Experiment", "Targeting Setup", "Explore", "Results", "Machine Learning", "Help"]
 
 
 def _grab_and_tree(gp, widget, base_path, rec):
@@ -1258,9 +1258,34 @@ def _scenario_band_assignments(objs, out_dir, settle_ms, cap):
     cap("results_band_assignments", "scenario", _do)
 
 
+def _scenario_ml_tab(objs, out_dir, settle_ms, cap):
+    """Switch to the Machine Learning MODE — its own top-level central-swap window, to the right of
+    Results — and assert its central widget carries the four sub-tabs. Guards the boot-only mode wiring
+    (ModeSpec + register in main()) the fast unit suite cannot see."""
+    from raman.app import gui_probe as gp
+    from qtpy.QtWidgets import QTabWidget
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+
+    def _do(rec):
+        router.switch("Machine Learning")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        inner = central.findChild(QTabWidget) if central is not None else None
+        sub = [inner.tabText(i) for i in range(inner.count())] if inner is not None else []
+        expected = ["Configure", "Results", "Leaderboard and registry", "Virtual staining"]
+        if sub != expected:
+            raise RuntimeError(f"Machine Learning sub-tabs wrong: {sub}")
+        gp.settle(300)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "machine_learning"), rec)
+
+    cap("ml_tab", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
     "band_assignments": _scenario_band_assignments,
+    "ml_tab": _scenario_ml_tab,
     "sensor_placement": _scenario_sensor_placement,
     "perplexity_live": _scenario_perplexity_live,
     "compute_bands": _scenario_compute_bands,

@@ -91,6 +91,214 @@ def test_open_builds_shell_and_reuses_singleton(_app):
     assert again is central                       # singleton reuse (guard hit)
 
 
+# --- "Include Blanks" DISPLAY toggle (2026-07-22): show the collected background spectra ----------
+#
+# The old "Subtract background (blanks)" checkbox drove a genuine DATA operation (subtract_background ->
+# recipe.background_on -> analysis_ingest subtracts the mean blank from the co-primary RAW arm). It is
+# replaced here by "Include Blanks", a DISPLAY-ONLY toggle that VISUALISES the blanks (a Background
+# Spectra plot below the cell-spectra plot, orange squares on the two-band scatter + the BF) and NEVER
+# subtracts. Gating is locked out while blanks are shown so a background spectrum can never be pulled
+# into a downstream group. The subtract_background build input is deliberately LEFT INTACT (a session
+# saved with it on still subtracts on load); only the Explore control changed.
+
+def _state_with_blanks():
+    """Two measured cells + two acquired BLANK points (kind='blank'), plus placed blank pixel
+    positions. Exercises the real merge -> point_spectra('blank', id) -> ingest path so the build
+    computes preprocessed blank spectra the display toggle can show."""
+    import numpy as np
+    from raman.session.pointlist_results import merge_band_results
+    wn = np.linspace(600.0, 1800.0, 64)
+
+    def _reader(_p):
+        return ({"c1_p0": np.ones(64), "c2_p0": np.full(64, 2.0),
+                 "blank_0": np.full(64, 0.3), "blank_1": np.full(64, 0.5)}, wn)
+    merged = merge_band_results(["A"], reader=_reader)
+    return {
+        "band_results": merged, "bf_img": np.zeros((2, 2), dtype=float),
+        "labels": np.array([[1, 2], [0, 0]], dtype=np.int32),
+        "um_per_px": 1.0, "mosaic_cells": [], "band_results_token": "tok-blanks",
+        "subtract_background": False,
+        "blank_px": [[0.5, 0.5], [1.5, 1.5]],   # two placed background positions (BF pixel coords)
+        "blank_ids": [0, 1],                    # stable ids parallel to blank_px; match the collected 0,1
+    }
+
+
+def test_band_build_computes_preprocessed_blank_spectra(_app):
+    # The build derives blank spectra (preprocessed identically to the cells, so they are comparable
+    # on the two-band scatter) and stashes them on the window. Two blank sub-points -> two rows on the
+    # cell wavenumber axis.
+    ew, _, _ = _mk(_state_with_blanks())
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    assert ew._blank_spectra is not None
+    assert ew._blank_spectra.shape == (2, ew._art["wn"].size)
+
+
+def test_include_blanks_shows_background_plot_and_bf_overlay_only_when_on(_app):
+    ew, _, _ = _mk(_state_with_blanks())
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    # OFF (default): the Background Spectra plot is hidden, no orange squares anywhere.
+    assert ew._bg_spec_plot.isHidden()
+    assert len(ew._ex_blanks.getData()[0]) == 0          # BF overlay empty
+    assert len(ew._scat_blanks.getData()[0]) == 0        # scatter squares empty
+
+    ew._chk_include_blanks.setChecked(True)              # fires _on_toggle_include_blanks
+    assert not ew._bg_spec_plot.isHidden()
+    assert len(ew._bg_curves) >= 2                        # at least one faint curve per blank
+    bx, by = ew._ex_blanks.getData()
+    assert len(bx) == 2 and len(by) == 2                  # BF squares: the two COLLECTED blanks' positions
+    assert [round(float(x)) for x in bx] == [0, 2]        # x of [[0.5,.5],[1.5,1.5]] -> rounded
+    sx, _sy = ew._scat_blanks.getData()
+    assert len(sx) == 2                                   # two orange squares on the band-a/band-b scatter
+
+    ew._chk_include_blanks.setChecked(False)
+    assert ew._bg_spec_plot.isHidden()
+    assert len(ew._ex_blanks.getData()[0]) == 0
+    assert len(ew._scat_blanks.getData()[0]) == 0
+
+
+def test_bf_overlay_shows_only_collected_blanks_and_indicates_when_none(_app):
+    """Only blanks that were actually COLLECTED (have measured spectra) get an orange square on the BF;
+    placed-but-uncollected positions are never drawn, and the empty Background Spectra plot says so. This
+    is the session Herb hit: blanks placed in Targeting Setup but never measured."""
+    import numpy as np
+    from raman.session.pointlist_results import merge_band_results
+    wn = np.linspace(600.0, 1800.0, 64)
+    # cells only — NO blank_* points, so nothing is collected even though positions are placed below
+    merged = merge_band_results(
+        ["A"], reader=lambda _p: ({"c1_p0": np.ones(64), "c2_p0": np.full(64, 2.0)}, wn))
+    st = {
+        "band_results": merged, "bf_img": np.zeros((2, 2), dtype=float),
+        "labels": np.array([[1, 2], [0, 0]], dtype=np.int32),
+        "um_per_px": 1.0, "mosaic_cells": [], "band_results_token": "tok-noblanks",
+        "subtract_background": False,
+        "blank_px": [[0.5, 0.5], [1.5, 1.5]],   # positions PLACED
+        "blank_ids": [0, 1],                    # but no blank spectra collected above
+    }
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    assert ew._blank_ids_collected == set()               # nothing was measured
+    ew._chk_include_blanks.setChecked(True)
+    assert len(ew._ex_blanks.getData()[0]) == 0           # NO squares for placed-but-uncollected positions
+    assert getattr(ew, "_bg_empty_text", None) is not None  # the "no blanks collected" indicator is shown
+
+
+def test_scatter_view_recovers_from_a_stale_collapsed_range(_app):
+    """Regression (Herb): after a session load / well swap the scatter DATA is repopulated but the view
+    RANGE can be left stale (from a previous metric or well), collapsing the whole cell cloud into a
+    blob at the origin while the axes read a much larger, unrelated span. A recompute must rescue a
+    degenerate view (this is why the cloud looked collapsed in the app while the band means were fine)."""
+    import numpy as np
+    from raman.session.pointlist_results import merge_band_results
+    wn = np.linspace(600.0, 1800.0, 64)
+    rng = np.random.default_rng(1)
+    cells = {"c%d_p0" % (i + 1): (rng.random(64) + 0.5) for i in range(4)}  # varied → real band means
+    merged = merge_band_results(["A"], reader=lambda _p: (cells, wn))
+    st = {"band_results": merged, "bf_img": np.zeros((2, 2), dtype=float),
+          "labels": np.array([[1, 2], [3, 4]], dtype=np.int32), "um_per_px": 1.0,
+          "mosaic_cells": [], "band_results_token": "tok-varied", "subtract_background": False}
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    xv = np.asarray(ew._scat.getData()[0], dtype=float)
+    xv = xv[np.isfinite(xv)]
+    assert xv.size, "fixture produced no finite band means"
+    xmax = float(xv.max())
+    # simulate the stale, blown-out range the bug leaves behind (band means here are ~0.1)
+    ew._scat_plot.setXRange(0.0, 3.5, padding=0.0)
+    ew._scat_plot.setYRange(-2.5, 1.0, padding=0.0)
+    ew._recompute_scatter()
+    vx0, vx1 = ew._scat_plot.getViewBox().viewRange()[0]
+    assert vx1 < max(xmax * 5.0, 0.5), \
+        f"scatter view not rescued from a collapsed range: x=({vx0}, {vx1}), data xmax={xmax}"
+
+
+def test_include_blanks_is_display_only_never_subtracts(_app):
+    # The critical data-integrity guarantee: toggling the display control must NOT set the
+    # subtract_background build input and must NOT rebuild / alter the analysis spectra.
+    import numpy as np
+    st = _state_with_blanks()
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    spectra_before = np.asarray(ew._art["spectra"]).copy()
+    built_from_before = ew._art.get("built_from")
+    ew._chk_include_blanks.setChecked(True)
+    assert not st.get("subtract_background"), "the display toggle must not set subtract_background"
+    assert ew._art.get("built_from") == built_from_before, "the display toggle must not rebuild the art"
+    assert np.allclose(ew._art["spectra"], spectra_before), "the display toggle must not touch cell spectra"
+
+
+def test_include_blanks_locks_gating_and_the_refusal_explains_itself(_app):
+    ew, _, _ = _mk(_state_with_blanks())
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    # Enabled while OFF.
+    for w in (ew._btn_gate, ew._btn_name_group, ew._btn_reset_grp, ew._grp_name_edit):
+        assert w.isEnabled()
+    ew._chk_include_blanks.setChecked(True)
+    for w in (ew._btn_gate, ew._btn_name_group, ew._btn_reset_grp, ew._grp_name_edit):
+        assert not w.isEnabled(), f"{w} must be disabled while Include Blanks is on"
+        assert "blank" in w.toolTip().lower(), "a disabled control must explain WHY (refusals explain themselves)"
+    # Re-enabled when turned OFF, with the original tooltip restored (no leftover refusal text).
+    ew._chk_include_blanks.setChecked(False)
+    for w in (ew._btn_gate, ew._btn_name_group, ew._btn_reset_grp, ew._grp_name_edit):
+        assert w.isEnabled()
+
+
+def test_starting_a_gate_is_refused_while_blanks_are_shown(_app):
+    # Belt-and-braces: even if something calls _start_gate directly, it must refuse while blanks show.
+    ew, _, _ = _mk(_state_with_blanks())
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    ew._chk_include_blanks.setChecked(True)
+    ew._start_gate()
+    assert ew._gate["mode"] != "drawing", "a gate must not start while Include Blanks is on"
+
+
+def test_moving_a_band_moves_both_spectral_plot_regions(_app):
+    # Requirement 3: the band windows on the Selected-Cell Spectra plot and the new Background Spectra
+    # plot stay linked to the same cm-1 region.
+    ew, _, _ = _mk(_state_with_blanks())
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    ew._sA_c.setValue(1500)     # valueChanged -> _on_spin_changed -> _apply_spins_to_regions
+    ew._sA_w.setValue(40)
+    lo_main, hi_main = ew._regA.getRegion()
+    lo_bg, hi_bg = ew._bg_regA.getRegion()
+    assert (round(lo_main), round(hi_main)) == (1460, 1540)
+    assert (round(lo_bg), round(hi_bg)) == (round(lo_main), round(hi_main))
+    # Dragging the MAIN plot's region (via _region_to_spins) must also mirror onto the bg plot.
+    ew._regB.setRegion((900.0, 1000.0))
+    ew._region_to_spins(ew._regB, ew._sB_c, ew._sB_w)
+    lo_bg2, hi_bg2 = ew._bg_regB.getRegion()
+    lo_m2, hi_m2 = ew._regB.getRegion()
+    assert (round(lo_bg2), round(hi_bg2)) == (round(lo_m2), round(hi_m2))
+
+
+def test_blank_scatter_squares_share_the_cell_display_floor(_app):
+    # Requirement 2: the orange squares must live in the SAME (floored) band-mean coordinates the cell
+    # dots use, or the visual comparison is meaningless. The floor shift is derived from the CELLS'
+    # min, NOT the blanks' own — so we inject a NEGATIVE cell min (shift != 0) and DISTINCT blank
+    # values, or a `shift = 0` regression would be indistinguishable (values hide bindings).
+    import numpy as np
+    ew, _, _ = _mk(_state_with_blanks())
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    ew._band_means = lambda: (np.array([-4.0, 1.0]), np.array([2.0, 6.0]))   # cell band-A min = -4
+    ew._blank_band_means = lambda: (np.array([0.0, -1.0]), np.array([3.0, 5.0]))  # distinct blanks
+    got = ew._blank_axis_values("band_a")
+    # cells' band-A min is -4 -> shift +4; applied to the BLANK values (not the blanks' own -1 min).
+    assert got is not None and np.allclose(got, np.array([0.0, -1.0]) + 4.0)
+    gotb = ew._blank_axis_values("band_b")
+    assert np.allclose(gotb, np.array([3.0, 5.0]))          # cell band-B min = 2 (>0) -> no shift
+    # Non-band axes have no blank value (blanks are not cells: no area / FL).
+    assert ew._blank_axis_values("cell_area") is None
+    assert ew._blank_axis_values("fluor") is None
+
+
 # --- Task 1.8: round_id flows THROUGH the real app build (not the "session0" default) ------------
 
 def _two_round_state():
