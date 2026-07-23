@@ -127,7 +127,10 @@ QGroupBox {{ background: #FFFFFF; border: 1px solid {_HAIRLINE}; border-radius: 
 QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 4px; }}
 QLabel {{ color: #333333; font-size: 12px; }}
 #exp_title {{ font-size: 16px; font-weight: 600; color: {_INK}; }}
-QLineEdit, QComboBox {{ font-size: 12px; padding: 3px 4px; }}
+QLineEdit, QComboBox {{ font-size: 12px; padding: 3px 6px; background: #FFFFFF;
+                        border: 1px solid #C9C9CF; border-radius: 4px; color: #333333; }}
+QLineEdit:focus, QComboBox:focus {{ border-color: {_ACCENT}; }}
+QLineEdit:disabled, QComboBox:disabled {{ background: #F4F4F6; color: #A6A6AC; }}
 """
 
 

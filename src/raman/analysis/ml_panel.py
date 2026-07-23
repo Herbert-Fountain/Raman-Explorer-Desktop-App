@@ -115,6 +115,11 @@ QGroupBox {{ background: #FFFFFF; border: 1px solid {_HAIRLINE}; border-radius: 
 QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 10px;
                     padding: 0 4px; }}
 QLabel {{ color: {_BODY}; font-size: 10.5px; }}
+QComboBox, QLineEdit {{ background: #FFFFFF; border: 1px solid #C9C9CF; border-radius: 4px;
+                        padding: 3px 6px; color: {_BODY}; }}
+QComboBox:focus, QLineEdit:focus {{ border-color: {_ACCENT}; }}
+QComboBox:disabled, QLineEdit:disabled {{ background: #F4F4F6; color: #A6A6AC; }}
+QCheckBox {{ color: {_BODY}; }}
 QTabWidget#ml_subtabs::pane {{ border: none; border-top: 1px solid {_HAIRLINE}; }}
 QTabBar::tab {{ padding: 8px 18px; color: #85858C;
                 background: transparent; border: none; border-bottom: 2px solid transparent; }}
