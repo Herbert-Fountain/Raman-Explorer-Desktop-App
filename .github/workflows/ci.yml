@@ -20,7 +20,7 @@ name: fast-suite
 
 on:
   push:
-    branches: [main, witec-com-acquisition-driver]
+    branches: [main]
   pull_request:
 
 # A newer push to the same ref cancels the older in-flight run — keeps Actions minutes down.

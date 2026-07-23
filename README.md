@@ -57,8 +57,9 @@ python src/raman/app/napari_explorer.py --config configs/config.yaml
 On Windows you can instead double-click **`Launch Raman Explorer.bat`**. Requires **Python 3.12+**;
 Cellpose segmentation uses PyTorch (CPU works; a CUDA GPU is faster).
 
-> Note: a `raman-explorer` console entry point is declared in `pyproject.toml` but the packaged
-> install is still being finished — run from source (above) for now.
+> Note: `pip install .` (or `pip install -e .`) installs the package and the `raman-explorer` console
+> entry point — that works today. GPU users should install the CUDA build of PyTorch first (see
+> `requirements.txt` / `scripts/setup-uv-env.ps1`); a bare `pip install` pulls the CPU wheel of torch.
 
 ## Repository scope
 

@@ -11,6 +11,25 @@ was **not** finished and the order in which to fix it so the project can scale w
 before any feature that touches spectra, gating, segmentation, or ingest.** Effort = S/M/L/XL;
 payoff = low / medium / high / transformative.
 
+> **Reconciliation 2026-07-23 — the checklist boxes lag reality; trust the prose + the CI gate, not the `[ ]`.**
+> The narrative here (these updates + the progress log) is accurate, but several boxes were never re-ticked as
+> items landed. Corrections:
+> - **The metrics are ~2× stale — the live source of truth is `src/test_codebase_metrics.py`, not the Snapshot
+>   table below.** Longest function is `napari_explorer.main()` at **803** lines (not 927) against
+>   `MAX_FN_LINES = 803` (zero headroom); the `_state[`/`art[` subscript ceiling is **426** (not 422); the fast
+>   suite collects ~2,850 tests. Read that test for current numbers.
+> - **Done, but still marked `[ ]`:** the installable `pyproject.toml` (P2); the permutation / PCA / sensitivity
+>   stats moved **off** the UI thread via `qt_worker.run_task` (P1 — so any "runs synchronously on the UI
+>   thread" wording, including Risk #5, is now obsolete); float32-at-ingest + the `center_of_mass` unit-weight
+>   fix (P1); the `_save_session` / `_on_run` / `_run_cellpose_setup` method conversions (P1, ratchet log
+>   B2.9 / B2.17); and the scoped `mypy` gate on `core` + `analysis` (P3).
+> - **Still genuinely open** (verified): the zarr/AnnData backing migration (scaffolded but unwired — the
+>   transformative item; also closes the FL-reorder integrity hole and the per-point-dict scaling ceiling),
+>   wiring the GUI golden into CI, nucleus-seg determinism (no seed / device-pin, yet it drives cell
+>   exclusion), and the remaining ~68 pipeline `print()`s.
+> - This progress log stops ~2026-07-20; since then the Machine Learning window (`analysis/ml_panel.py`, a new
+>   top-level mode) and the one-import-button-per-band loader landed on `main`.
+
 > **Update 2026-07-13 — flat-`src/` → `raman/` package migration landed.** The ~87 flat modules that
 > used to sit directly under `src/` are now a namespaced package
 > `src/raman/{core,session,imaging,analysis,targeting,app}/`, imported by qualified name with imports

@@ -43,7 +43,7 @@ from collections import defaultdict
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
-import preprocess  # noqa: E402
+from raman.imaging import preprocess  # noqa: E402  (package migration: was a top-level `preprocess`)
 
 from scipy.stats import spearmanr, pearsonr  # noqa: E402
 from sklearn.model_selection import StratifiedKFold  # noqa: E402
