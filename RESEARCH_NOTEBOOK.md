@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-284 entries across 2 months, newest first — the same order as the notebook itself.
+285 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 277 entries
+### 2026-07 — 278 entries
 
+- 2026-07-23 — [The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact](#2026-07-23--the-machine-learning-window-gets-a-design-system-a-calm-light-theme-instrument-honesty-intact)
 - 2026-07-22 — [The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range](#2026-07-22--the-two-band-scatter-looked-collapsed-but-the-data-was-fine-a-stale-scatter-view-range)
 - 2026-07-22 — ["Include Blanks": the background spectra become visible instead of silently subtracted](#2026-07-22--include-blanks-the-background-spectra-become-visible-instead-of-silently-subtracted)
 - 2026-07-22 — [The Machine Learning tab enters the app as its own top-level window (UI + plumbing, real compute deferred)](#2026-07-22--the-machine-learning-tab-enters-the-app-as-its-own-top-level-window-ui--plumbing-real-compute-deferred)
@@ -312,6 +313,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-23 — The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact
+
+**Motivation.** The Machine Learning window shipped (2026-07-22) as a reviewable layout skeleton with a
+wired-but-synthetic compute stub. Reviewed as a whole it read as raw Qt rather than a scientific
+instrument: no typographic hierarchy (titles, labels, body, and captions all within ~1–2 px of the same
+size), five pyqtgraph plots on pure-black grounds detonating against the otherwise hardcoded-light app, a
+tall dense Configure form, "preview × 4" metric cards that read as broken/empty, and large dead space on
+the sparse tabs. To ground the redesign in more than one taste, four UI/UX-expert personas each critiqued
+the window from offscreen screenshots and a fifth synthesised their findings into a prioritised, concrete
+redesign plan; a sixth persona then verified the implemented result against the original problems.
+
+**What was implemented (presentation only, in `src/raman/analysis/ml_panel.py`).** A single design system
+scoped to the panel root: one teal accent (`#2C6E8F`) tying the primary action, the selected tab, and the
+plot pens; a four-step type scale and white "card" group boxes via a stylesheet set on the panel root
+(scoped so it cannot collide with napari or the sibling analysis panels); a header block with the mission
+sentence demoted to a subtitle and the provisional build-status split out into a status pill;
+underline-accent tabs; a light pyqtgraph theme applied **per widget** (not the global `pg.setConfigOption`,
+which would recolour every other panel's plots too) so the plots belong to the page; graded left-accent
+honesty bars that rank the mandated warnings by role (amber = permanent methodological caveat, red = build
+status, blue = interpretive guidance); the primary "Train and evaluate" action lifted into a persistent
+footer so it is always visible; the seven target shortcuts rebuilt as an aligned badge grid so the
+availability matrix scans down a column; the four metric cards staged as a MODEL group beside a
+cooler-toned CONTROL · NULL FLOOR group so "model beats null" reads pre-attentively; a two-column
+diagnostics grid (which roughly halved the Results scroll height, 3101 → ~2100 px); ROC/loss legends; a
+compact confusion matrix; capped-width deliberate empty states on the Leaderboard/Registry and Virtual
+staining tabs; and a ghosted, visibly-disabled placeholder for the eventual predicted-multiplex output.
+
+**Methodological decisions (why this is more than cosmetics).** The window's scientific value rests on its
+honesty scaffolding, so every load-bearing element was **re-weighted, never removed**: the within-batch
+banner, the red "synthetic — NOT your data" strip and its visibility gating, the data-availability badges,
+and — critically — the two control cards (morphology-only and label-permutation) staying in the same row
+and at the same size as the model scores. Four choices specifically protect against a reviewer mistaking
+the stub for a result: (1) the synthetic result plots are drawn **dashed and muted**, not solid and
+saturated — a deliberate "this is provisional" cue, with the primary series reserved to switch to a solid
+accent only when real compute lands; (2) the metric value slot renders the `preview` token as a small pill
+rather than a large numeral, preserving the "never present a fabricated number" discipline; (3) the
+confusion matrix — a table of hard integers, which reads as a real result far more than a dashed curve
+does — shows **em-dashes** during a preview rather than the stub's synthetic counts, so the token
+discipline is consistent across every scalar surface (a second-pass review caught that the earlier version
+printed the synthetic counts here, an inconsistency with the disciplined metric cards); and (4) the
+Live/Dead chip on Virtual staining is amber ("within-batch"), not green, because green reads as
+"validated" and would contradict the very caveat the amber banners establish. Cross-validation terminology
+was normalised to **leave-one-batch-out (LOBO) / out-of-batch** throughout (dropping "block"/"out-of-block")
+to match this notebook and the eventual compute layer, so batch/block never read as two concepts. No
+quantitative pathway changed — the compute is still the seeded, pure, clearly-`preview` stub; the
+config-in / result-dict-out seam it plugs into is untouched.
+
+**Verification.** The 13 tests in `src/raman/analysis/test_ml_panel.py` stay green — they pin the four
+sub-tabs, the always-present within-batch honesty text, the data-availability-badged shortcuts, the
+preview-token discipline (a run writes the literal `preview` token, never a number), every result plot
+drawing at least one item, and the leaderboard/registry session round-trip. The codebase-metrics gate is
+green. The window was rendered offscreen on the native Qt platform (real fonts) across six iterations, each
+reviewed by screenshot; that loop caught and fixed defects the unit tests could not see — tab-label text
+clipping (Qt sizes a tab from the widget font but drew a larger stylesheet font, so the label overflowed
+and clipped; fixed by setting the tab-bar font in code), an oversized confusion matrix, a cramped
+leaderboard table with a residual scrollbar, and the confusion-matrix honesty inconsistency above. No
+committed GUI widget-tree golden covers this mode, so nothing was re-blessed.
 
 ## 2026-07-22 — The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range
 
