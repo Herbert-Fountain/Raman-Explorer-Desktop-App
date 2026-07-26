@@ -1,0 +1,217 @@
+"""Tests for experiment_store — the experiment FOLDER on disk (multi-well design §4).
+
+This is the piece whose absence pinned the app to one well: with the plate map serialised inside a
+single session's .zip, an experiment could not reference sibling wells. The store is that container —
+``experiment.json`` alongside ``wells/`` and ``views/`` — and the properties that matter are:
+
+* it round-trips everything the in-memory container holds (metadata cascade, groups, captures, sources),
+* the folder is MOVABLE (internal references are relative), and
+* painting the plate never opens 24 zips: the expensive fact (does this well hold spectra?) is cached
+  with a file stamp that invalidates it when the bundle changes underneath.
+"""
+import json
+
+import pytest
+
+from raman.session.experiment import WellHandle, well_status
+from raman.session.experiment_store import (
+    INDEX_NAME,
+    SCHEMA_VERSION,
+    bundle_path_for,
+    create_experiment,
+    load_experiment,
+    view_path_for,
+    write_index,
+)
+
+
+def _exp_with_wells(folder):
+    e = create_experiment(str(folder), name="Dox dose-response #3")
+    e.set_field("A1", "cell_type", "Huh7", scope="plate")
+    e.ensure_well("A1").source = {"kind": "file", "bf": "/img/A1_BF.tif", "fl": "/img/A1_FL.tif"}
+    e.ensure_well("A3").source = {"kind": "file", "bf": "/img/A3_BF.tif"}
+    e.set_field("A3", "treatment_agent", "Doxorubicin", scope="well")
+    e.add_group("Dox", ["A3", "A5"])
+    e.set_group_field("Dox", "concentration", 200)
+    return e
+
+
+# --- creating the folder --------------------------------------------------------------------------
+
+def test_create_experiment_lays_out_the_folder_and_writes_an_index(tmp_path):
+    folder = tmp_path / "Dox #3.rexp"
+    e = create_experiment(str(folder), name="Dox #3")
+    assert (folder / INDEX_NAME).is_file()
+    assert (folder / "wells").is_dir() and (folder / "views").is_dir()
+    assert e.name == "Dox #3" and len(e.experiment_id) >= 32
+    assert e.folder == str(folder)                     # the container knows where it lives
+    on_disk = json.loads((folder / INDEX_NAME).read_text(encoding="utf-8"))
+    assert on_disk["schema"] == SCHEMA_VERSION and on_disk["experiment_id"] == e.experiment_id
+
+
+def test_create_experiment_refuses_to_overwrite_an_existing_experiment(tmp_path):
+    folder = tmp_path / "e.rexp"
+    create_experiment(str(folder), name="first")
+    with pytest.raises(FileExistsError):
+        create_experiment(str(folder), name="second")   # never silently clobber someone's data
+
+
+# --- round trip -----------------------------------------------------------------------------------
+
+def test_round_trip_preserves_the_whole_cascade_groups_and_sources(tmp_path):
+    e = _exp_with_wells(tmp_path / "e.rexp")
+    write_index(e)
+    back = load_experiment(str(tmp_path / "e.rexp"))
+
+    assert back.experiment_id == e.experiment_id and back.name == "Dox dose-response #3"
+    assert back.resolve_field("A1", "cell_type") == ("Huh7", "plate")
+    assert back.resolve_field("A3", "treatment_agent") == ("Doxorubicin", "well")
+    assert back.resolve_field("A5", "concentration") == (200, "group:Dox")
+    assert back.well("A1").source == {"kind": "file", "bf": "/img/A1_BF.tif", "fl": "/img/A1_FL.tif"}
+    assert back.well("A3").source == {"kind": "file", "bf": "/img/A3_BF.tif"}
+    assert well_status(back.well("A3")) == "imaged"
+
+
+def test_round_trip_preserves_captures(tmp_path):
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.captures["cap_001"] = {"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif",
+                             "um_per_px": 0.62, "acquired_at": "2026-08-02T14:10:00"}
+    e.ensure_well("A1").source = {"kind": "crop", "capture": "cap_001", "roi": [120, 80, 900, 900]}
+    write_index(e)
+    back = load_experiment(str(tmp_path / "e.rexp"))
+    assert back.captures["cap_001"]["um_per_px"] == 0.62
+    assert back.well("A1").source["roi"] == [120, 80, 900, 900]
+
+
+def test_an_experiment_with_no_wells_round_trips(tmp_path):
+    e = create_experiment(str(tmp_path / "e.rexp"), name="empty")
+    write_index(e)
+    back = load_experiment(str(tmp_path / "e.rexp"))
+    assert back.wells == {} and back.name == "empty"
+
+
+# --- the folder must be movable -------------------------------------------------------------------
+
+def test_internal_references_are_stored_relative_so_the_folder_can_move(tmp_path):
+    folder = tmp_path / "here.rexp"
+    e = create_experiment(str(folder), name="x")
+    h = e.ensure_well("A1")
+    h.bundle_path = bundle_path_for(e, "A1")
+    h.view_path = view_path_for(e, "A1")
+    (folder / "wells" / "A1.zip").write_bytes(b"PK\x03\x04")
+    write_index(e)
+
+    raw = json.loads((folder / INDEX_NAME).read_text(encoding="utf-8"))
+    assert raw["wells"]["A1"]["bundle"] == "wells/A1.zip"      # relative, forward slashes
+    assert raw["wells"]["A1"]["view"] == "views/A1.npz"
+    assert tmp_path.as_posix() not in json.dumps(raw), "an absolute path leaked into the index"
+
+    moved = tmp_path / "moved.rexp"
+    folder.rename(moved)
+    back = load_experiment(str(moved))
+    assert back.well("A1").bundle_path == str(moved / "wells" / "A1.zip")
+    assert back.well("A1").view_path == str(moved / "views" / "A1.npz")
+
+
+def test_source_paths_stay_absolute_because_they_point_outside_the_folder(tmp_path):
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.ensure_well("A1").source = {"kind": "file", "bf": "/img/elsewhere/A1_BF.tif"}
+    write_index(e)
+    raw = json.loads((tmp_path / "e.rexp" / INDEX_NAME).read_text(encoding="utf-8"))
+    assert raw["wells"]["A1"]["source"]["bf"] == "/img/elsewhere/A1_BF.tif"
+
+
+# --- the cached spectra fact + its stamp ----------------------------------------------------------
+
+def test_has_spectra_is_cached_so_painting_the_plate_opens_no_bundles(tmp_path):
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    h = e.ensure_well("A1")
+    h.bundle_path = bundle_path_for(e, "A1")
+    (folder / "wells" / "A1.zip").write_bytes(b"PK\x03\x04dummy")
+    h.has_spectra = True
+    write_index(e)
+
+    back = load_experiment(str(folder))
+    assert back.well("A1").has_spectra is True          # taken from the index, not from the zip
+    assert well_status(back.well("A1")) == "acquired"
+
+
+def test_a_bundle_changed_underneath_invalidates_the_cached_fact(tmp_path):
+    """The index is the display authority, so a stale cache would paint a lying plate. The stamp is
+    what stops that: a bundle edited outside the app reverts the well to 'undetermined', which the
+    app then recomputes rather than trusting."""
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    h = e.ensure_well("A1")
+    h.bundle_path = bundle_path_for(e, "A1")
+    bundle = folder / "wells" / "A1.zip"
+    bundle.write_bytes(b"PK\x03\x04")
+    h.has_spectra = True
+    write_index(e)
+
+    bundle.write_bytes(b"PK\x03\x04 and then some more bytes")   # touched outside the app
+    back = load_experiment(str(folder))
+    assert back.well("A1").has_spectra is None          # undetermined, NOT a trusted stale True
+
+
+def test_a_missing_bundle_also_invalidates_the_cached_fact(tmp_path):
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    h = e.ensure_well("A1")
+    h.bundle_path = bundle_path_for(e, "A1")
+    (folder / "wells" / "A1.zip").write_bytes(b"PK\x03\x04")
+    h.has_spectra = False
+    write_index(e)
+    (folder / "wells" / "A1.zip").unlink()              # bundle deleted behind the app's back
+    back = load_experiment(str(folder))
+    assert back.well("A1").has_spectra is None
+
+
+# --- refusals -------------------------------------------------------------------------------------
+
+def test_loading_a_folder_without_an_index_is_refused(tmp_path):
+    (tmp_path / "not_an_experiment").mkdir()
+    with pytest.raises(FileNotFoundError):
+        load_experiment(str(tmp_path / "not_an_experiment"))
+
+
+def test_loading_a_newer_schema_is_refused_rather_than_guessed(tmp_path):
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    write_index(e)
+    raw = json.loads((folder / INDEX_NAME).read_text(encoding="utf-8"))
+    raw["schema"] = SCHEMA_VERSION + 1
+    (folder / INDEX_NAME).write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="schema"):
+        load_experiment(str(folder))
+
+
+def test_an_index_naming_a_non_plate_well_is_refused(tmp_path):
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    write_index(e)
+    raw = json.loads((folder / INDEX_NAME).read_text(encoding="utf-8"))
+    raw["wells"]["Z9"] = {"metadata": {}, "source": {}}
+    (folder / INDEX_NAME).write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_experiment(str(folder))
+
+
+# --- canonical locations --------------------------------------------------------------------------
+
+def test_bundle_and_view_paths_are_derived_from_the_well_id(tmp_path):
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    assert bundle_path_for(e, "B4") == str(tmp_path / "e.rexp" / "wells" / "B4.zip")
+    assert view_path_for(e, "B4") == str(tmp_path / "e.rexp" / "views" / "B4.npz")
+
+
+def test_write_index_is_atomic_enough_to_survive_a_reload(tmp_path):
+    """Rewriting the index in place must never leave a half-written file where the previous good one
+    was — the index is the only record of which well is which."""
+    folder = tmp_path / "e.rexp"
+    e = _exp_with_wells(folder)
+    write_index(e)
+    for _ in range(3):
+        write_index(e)                                  # repeated rewrites stay loadable
+    assert load_experiment(str(folder)).well("A3").source["bf"] == "/img/A3_BF.tif"

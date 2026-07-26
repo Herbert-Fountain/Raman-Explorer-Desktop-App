@@ -118,15 +118,167 @@ def test_capture_and_restore_delegate_to_the_explore_window():
     assert ew.restored == [{"snap": "back"}]
 
 
-def test_load_does_load_session_path_then_a_forced_sync_rebuild():
-    """BLOCKER-FIX A at the adapter seam: load() must _load_session_path THEN rebuild SYNCHRONOUSLY,
-    in that order, so the destination art is fully built on return."""
+def test_materialize_of_a_bundled_well_does_load_session_path_then_a_forced_sync_rebuild():
+    """BLOCKER-FIX A at the adapter seam: materializing a well that HAS a bundle must
+    _load_session_path THEN rebuild SYNCHRONOUSLY, in that order, so the destination art is fully
+    built on return. Unchanged by the images-only branch — this is the historical path."""
     log = []
     tw = _FakeTW(log=log)
     ew = _FakeEW(log=log)
     d = WellSwapDriver(tw, ew, confirm=lambda *a, **k: True)
-    d.load("/dest.zip")
-    assert log == [("load_path", "/dest.zip"), ("autobuild", True)], "load must be load_path → sync rebuild"
+    d.materialize(WellHandle("B1", bundle_path="/dest.zip"))
+    assert log == [("load_path", "/dest.zip"), ("autobuild", True)], \
+        "materialize must be load_path → sync rebuild"
+
+
+def test_materialize_prefers_the_bundle_when_a_well_has_both_a_bundle_and_a_source():
+    """Once a well has been saved, its bundle is authoritative — it carries the segmentation, edits and
+    exclusions the source images know nothing about. Re-deriving from the images would silently
+    discard all of that."""
+    log = []
+    d = WellSwapDriver(_FakeTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("B1", bundle_path="/dest.zip",
+                             source={"kind": "file", "bf": "/img/B1.tif"}))
+    assert log == [("load_path", "/dest.zip"), ("autobuild", True)]
+
+
+# --------------------------------------------------------------------------------------------------
+# The fresh-well branch: a well that has images but has never been saved (multi-well design §8).
+#
+# This is the one path in the swap that can silently corrupt data. Unlike a session load, the bare
+# BF/FL loaders have no _restore_* pipeline running behind them to overwrite what the previous well
+# left in the shared AppState — test_session_carryover.py records the same bug class already hit once,
+# where well A's nucleus mask and {cell_id: status} map stayed resident under well B's image. A
+# stranded label map attributes one well's cells to another.
+# --------------------------------------------------------------------------------------------------
+
+class _FreshTW:
+    """A TargetingWindow stand-in over a REAL AppState (a dict stand-in cannot exercise the routed
+    fields, which is exactly where the carriers live)."""
+
+    def __init__(self, log=None):
+        from raman.core import app_state as _as
+        self._state = _as.AppState()
+        self._log_list = [] if log is None else log
+
+    def _read_bf_arrays(self, path):
+        self._log_list.append(("read_bf", path))
+        return {"path": path, "img": np.zeros((8, 8), dtype=np.float32)}
+
+    def _apply_bf_loaded(self, res):
+        self._log_list.append(("apply_bf", res["path"]))
+        self._state["bf_img"] = res["img"]
+        self._state["bf_path"] = res["path"]
+
+    def _read_fl_arrays(self, path, bf_hw, rot):
+        self._log_list.append(("read_fl", path, tuple(bf_hw), rot))
+        return {"path": path, "stack": np.zeros((8, 8), dtype=np.float32)}
+
+    def _apply_fl_loaded(self, res, **kw):
+        self._log_list.append(("apply_fl", res["path"]))
+
+    def _show_loading(self, msg):
+        self._log_list.append(("show_loading", msg))
+
+    def _hide_loading(self):
+        self._log_list.append(("hide_loading",))
+
+
+def _images_only(well_id="A3", fl=None):
+    src = {"kind": "file", "bf": f"/img/{well_id}_BF.tif"}
+    if fl:
+        src["fl"] = fl
+    return WellHandle(well_id, source=src)
+
+
+def test_materialize_of_an_images_only_well_reads_and_applies_the_brightfield():
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert ("read_bf", "/img/A3_BF.tif") in log
+    assert ("apply_bf", "/img/A3_BF.tif") in log
+    assert log[-1] == ("autobuild", True), "the art must be built before materialize returns"
+    assert tw._state["bf_path"] == "/img/A3_BF.tif"
+
+
+def test_materialize_loads_fluorescence_only_when_the_source_has_it():
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert not any(c[0] == "read_fl" for c in log), "no FL in the source → no FL read"
+
+    log2 = []
+    d2 = WellSwapDriver(_FreshTW(log=log2), _FakeEW(log=log2), confirm=lambda *a, **k: True)
+    d2.materialize(_images_only("A5", fl="/img/A5_FL.tif"))
+    fl_calls = [c for c in log2 if c[0] == "read_fl"]
+    assert len(fl_calls) == 1 and fl_calls[0][1] == "/img/A5_FL.tif"
+    assert fl_calls[0][2] == (8, 8), "FL is read against the just-loaded BF's shape"
+
+
+def test_materialize_of_a_fresh_well_leaves_no_trace_of_the_previous_well(_app):
+    """THE contamination guard. Well A1 is segmented, has nuclei, exclusions and spectra; opening
+    images-only A3 must leave none of it behind. A surviving label map or {cell_id: status} would
+    attribute A1's cells to A3, and an excluded cell drops its Raman from every downstream statistic
+    at the ingest choke-point."""
+    log = []
+    tw = _FreshTW(log=log)
+    s = tw._state
+    s["labels"] = "A1-labels"
+    s["mosaic_cells"] = [{"id": 1}, {"id": 2}]
+    s["nucleus_mask"] = "A1-nuclei"
+    s["nucleus_manual_mask"] = "A1-hand-drawn"
+    s["nucleus_cell_status"] = {1: "has", 2: "none"}
+    s["region_polys"] = [[[0, 0], [5, 5]]]
+    s["landmarks"] = [{"label": "TL", "pixel": [1, 2]}]
+    s["band_results"] = "A1-spectra"
+    s["measured_ids"] = [1, 2]
+    s["um_per_px"] = 0.31
+    s["fl"] = {"stack": "A1-fl", "rot": 90}
+
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+
+    assert s.get("labels") is None, "well A1's label mask survived into A3"
+    assert s.get("mosaic_cells") == [], "well A1's cells survived into A3"
+    assert s.get("nucleus_mask") is None and s.get("nucleus_manual_mask") is None
+    assert s.get("nucleus_cell_status") is None, "A1's per-cell nucleus status survived into A3"
+    assert not s.get("region_polys") and not s.get("landmarks")
+    assert s.get("band_results") is None, "well A1's spectra survived into A3"
+    assert s.get("measured_ids") is None
+    assert s.get("um_per_px") is None, "A1's calibration would misplace every A3 coordinate"
+    assert not (s.get("fl") or {}).get("stack"), "well A1's fluorescence survived into A3"
+    # ...and the new well's own image IS there.
+    assert s["bf_path"] == "/img/A3_BF.tif"
+
+
+def test_materialize_of_a_fresh_well_does_not_mark_the_session_dirty():
+    """Materializing is not editing. Marking dirty here would make the very next well swap prompt
+    about unsaved changes the operator never made — and train them to click through that prompt."""
+    tw = _FreshTW()
+    marked = []
+    tw._state._dirty_cb = marked.append
+    d = WellSwapDriver(tw, _FakeEW(), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert marked == []
+
+
+def test_materialize_of_a_crop_source_is_refused_until_capture_scoped_flatfield_exists():
+    """Reading a crop is easy; reading it CORRECTLY is not. Per-crop flat-fielding normalises each
+    well's background to its own mean, erasing the between-well difference that shooting N wells in
+    one exposure exists to preserve — silently, while reporting the correction applied. So the crop
+    branch stays closed until the capture-scoped model is wired (design §9.2)."""
+    d = WellSwapDriver(_FreshTW(), _FakeEW(), confirm=lambda *a, **k: True)
+    h = WellHandle("A3", source={"kind": "crop", "capture": "cap_001", "roi": [0, 0, 4, 4]})
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate.tif"}}
+    with pytest.raises(NotImplementedError, match="flat-field"):
+        d.materialize(h)
+
+
+def test_materialize_of_a_well_with_neither_bundle_nor_source_is_refused():
+    d = WellSwapDriver(_FreshTW(), _FakeEW(), confirm=lambda *a, **k: True)
+    with pytest.raises(ValueError):
+        d.materialize(WellHandle("A3"))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -240,9 +392,9 @@ class _SwapTW:
         pass
 
 
-def test_load_builds_dest_art_before_restore_which_survives_async_apply(_app):
-    """BLOCKER-FIX A, exercised ASYNC (the sync path can't catch it). Drive the real adapter load where
-    _load_session_path kicks an async band-build whose _apply WIPES groups. After driver.load() returns,
+def test_materialize_builds_dest_art_before_restore_which_survives_async_apply(_app):
+    """BLOCKER-FIX A, exercised ASYNC (the sync path can't catch it). Drive the real adapter where
+    _load_session_path kicks an async band-build whose _apply WIPES groups. After materialize() returns,
     the dest art must already be built (forced-sync rebuild), and a restore done next must SURVIVE the
     trailing async _apply. Removing _force_sync_rebuild makes this RED (built_from stays stale AND the
     async _apply wipes the restored groups)."""
@@ -262,8 +414,8 @@ def test_load_builds_dest_art_before_restore_which_survives_async_apply(_app):
 
     prev = qt_worker.set_synchronous(False)     # force ASYNC so the trailing _apply is a real hazard
     try:
-        d.load("/b.zip")                        # _load_session_path (async kick) + forced sync rebuild
-        # Post-condition of load(): the destination well's art is fully built on return.
+        d.materialize(WellHandle("B1", bundle_path="/b.zip"))   # async kick + forced sync rebuild
+        # Post-condition of materialize(): the destination well's art is fully built on return.
         from raman.analysis.build_recipe import recipe_from_explore_state
         assert ew._art.get("built_from") == recipe_from_explore_state(
             ew._targeting_bridge.state, ew._cfg).signature()

@@ -25,6 +25,56 @@ def test_well_status_derives_from_bundle_and_metadata():
     assert well_status(WellHandle("A1", bundle_path="/x/A1.zip")) == "acquired"  # has data
 
 
+# --- the 'imaged' rung: a well can hold images with no spectra yet ---------------------------------
+#
+# A well acquires images (BF + optional FL) LONG before it is measured, and for the whole of that
+# interval it is neither 'configured' (it has real data) nor 'acquired' (it has no spectra). Status is
+# therefore derived from CONTENT, not from the mere existence of a bundle.
+
+def test_a_well_with_an_image_source_and_no_bundle_reads_imaged():
+    h = WellHandle("A3", source={"kind": "file", "bf": "/img/A3_BF.tif"})
+    assert well_status(h) == "imaged"
+
+
+def test_an_image_source_outranks_metadata_only_configured():
+    h = WellHandle("A3", metadata={"cell_type": "Huh7"},
+                   source={"kind": "file", "bf": "/img/A3_BF.tif"})
+    assert well_status(h) == "imaged"                 # having images beats merely being configured
+
+
+def test_a_saved_well_known_to_have_no_spectra_reads_imaged_not_acquired():
+    # The well has been opened and saved (segmentation, targets) but never measured. Before this rung
+    # existed the bundle alone made it read 'acquired' — a green well that holds no Raman at all.
+    h = WellHandle("A3", bundle_path="/x/A3.zip", has_spectra=False)
+    assert well_status(h) == "imaged"
+
+
+def test_a_bundle_known_to_hold_spectra_reads_acquired():
+    assert well_status(WellHandle("A3", bundle_path="/x/A3.zip", has_spectra=True)) == "acquired"
+
+
+def test_a_bundle_of_undetermined_content_still_reads_acquired():
+    # has_spectra is TRI-state: None means "not yet determined", which is not the same as False. A
+    # legacy import records a bundle without opening it, and must keep reading 'acquired' as it does
+    # today; the store overwrites None with a real answer when it indexes the well.
+    h = WellHandle("A1", bundle_path="/x/A1.zip")
+    assert h.has_spectra is None
+    assert well_status(h) == "acquired"
+
+
+def test_well_status_of_reports_imaged_and_still_counts_group_membership():
+    e = new_experiment("x", experiment_id="e")
+    e.add_group("G", ["A1"])
+    assert e.well_status_of("A1") == "configured"                     # group membership only
+    e.ensure_well("A1").source = {"kind": "file", "bf": "/img/A1.tif"}
+    assert e.well_status_of("A1") == "imaged"                         # images outrank the group tier
+    e.ensure_well("A1").bundle_path = "/x/A1.zip"
+    e.ensure_well("A1").has_spectra = False
+    assert e.well_status_of("A1") == "imaged"                         # saved, still unmeasured
+    e.ensure_well("A1").has_spectra = True
+    assert e.well_status_of("A1") == "acquired"
+
+
 def test_new_experiment_mints_a_uuid_and_starts_empty():
     e = new_experiment("Dox dose-response")
     assert e.name == "Dox dose-response"
@@ -94,7 +144,7 @@ class _FakeDriver:
         self._confirm = confirm
         self._saving = saving
         self._save_ok = save_ok
-        self.loaded = []                # paths passed to load()
+        self.materialized = []          # HANDLES passed to materialize()
         self.restored = []              # snapshots passed to restore()
         self._snap_seq = 0
 
@@ -118,8 +168,8 @@ class _FakeDriver:
         self._snap_seq += 1
         return {"snap": self._snap_seq}
 
-    def load(self, path):
-        self.calls.append(("load", path)); self.loaded.append(path)
+    def materialize(self, handle):
+        self.calls.append(("materialize", handle.well_id)); self.materialized.append(handle)
 
     def restore(self, snap):
         self.calls.append(("restore", snap)); self.restored.append(snap)
@@ -143,8 +193,9 @@ def test_swap_active_call_order_capture_store_and_timing():
     out = swap_active(e, "B1", d)
     # Exact protocol order: guard → save-check → quiesce → snapshot-out → load-in → restore-in.
     assert _names(d) == ["is_dirty", "is_saving", "quiesce_workers",
-                         "capture", "load", "restore"]
-    assert d.loaded == ["/b.zip"]                       # the DESTINATION bundle was loaded
+                         "capture", "materialize", "restore"]
+    assert [h.well_id for h in d.materialized] == ["B1"]   # the DESTINATION HANDLE was materialized
+    assert d.materialized[0].bundle_path == "/b.zip"
     assert e.well("A1").handle_transient == {"snap": 1} # the OUTGOING well's snapshot is stored on it
     assert d.restored == [None]                         # B had no prior snapshot → restore(None)
     assert e.active_well_id == "B1"                     # active pointer advanced last
@@ -158,7 +209,7 @@ def test_swap_active_dirty_decline_does_not_load_or_change_active():
     out = swap_active(e, "B1", d)
     assert out is None
     assert _names(d) == ["is_dirty", "confirm"]         # stopped at the decline — nothing after
-    assert d.loaded == [] and "quiesce_workers" not in _names(d)
+    assert d.materialized == [] and "quiesce_workers" not in _names(d)
     assert e.active_well_id == "A1"                     # UNCHANGED
     assert e.well("A1").handle_transient is None        # nothing captured
 
@@ -168,7 +219,7 @@ def test_swap_active_dirty_accept_proceeds():
     d = _FakeDriver(dirty=True, confirm=True)           # user accepts → swap proceeds
     out = swap_active(e, "B1", d)
     assert _names(d) == ["is_dirty", "confirm", "is_saving", "quiesce_workers",
-                         "capture", "load", "restore"]
+                         "capture", "materialize", "restore"]
     assert e.active_well_id == "B1" and out is not None
 
 
@@ -178,7 +229,7 @@ def test_swap_active_waits_for_an_in_flight_save_then_swaps():
     out = swap_active(e, "B1", d)
     # is_saving() reported True, so wait_for_save was invoked (with a positive timeout) BEFORE quiesce.
     assert _names(d) == ["is_dirty", "is_saving", "wait_for_save", "quiesce_workers",
-                         "capture", "load", "restore"]
+                         "capture", "materialize", "restore"]
     wait_call = next(c for c in d.calls if not isinstance(c, str) and c[0] == "wait_for_save")
     assert wait_call[1] > 0                              # a bounded timeout was passed
     assert e.active_well_id == "B1" and out is not None
@@ -189,8 +240,8 @@ def test_swap_active_save_timeout_aborts_and_leaves_active_unchanged():
     d = _FakeDriver(saving=True, save_ok=False)         # the save never settles → wait times out
     out = swap_active(e, "B1", d)
     assert out is None
-    assert "quiesce_workers" not in _names(d)           # never quiesced / never loaded
-    assert d.loaded == []
+    assert "quiesce_workers" not in _names(d)           # never quiesced / never materialized
+    assert d.materialized == []
     assert e.active_well_id == "A1"                     # NEVER swap into a half-written well
     assert e.well("A1").handle_transient is None
 
@@ -203,15 +254,37 @@ def test_swap_active_restores_the_destinations_own_stored_snapshot():
     assert d.restored == [{"snap": "B-prior"}]          # B's own snapshot comes back, not A's
 
 
-def test_swap_active_rejects_unknown_and_unacquired_wells():
+def test_swap_active_rejects_unknown_and_empty_wells():
     e = _AB_experiment()
     d = _FakeDriver()
     with pytest.raises(ValueError):
         swap_active(e, "C1", d)                          # not a member
-    e.add_well(WellHandle("C1"))                         # member but no bundle_path (empty well)
+    e.add_well(WellHandle("C1"))                         # member but holds NOTHING — no bundle, no images
     with pytest.raises(ValueError):
-        swap_active(e, "C1", d)                          # cannot materialize an un-acquired well
-    assert d.loaded == [] and e.active_well_id == "A1"
+        swap_active(e, "C1", d)                          # nothing to materialize
+    assert d.materialized == [] and e.active_well_id == "A1"
+
+
+def test_swap_active_materializes_a_well_that_has_images_but_no_bundle():
+    """The images-only well is the whole point of the 'imaged' rung: it has never been saved, so it has
+    no bundle, but it holds real data and MUST be openable. Before this it raised."""
+    e = _AB_experiment()
+    e.add_well(WellHandle("A3", source={"kind": "file", "bf": "/img/A3_BF.tif"}))
+    d = _FakeDriver()
+    out = swap_active(e, "A3", d)
+    assert out is not None
+    assert [h.well_id for h in d.materialized] == ["A3"]
+    assert d.materialized[0].bundle_path is None         # nothing on disk — materialize from the source
+    assert e.active_well_id == "A3"
+
+
+def test_swap_active_passes_the_handle_so_the_driver_can_choose_its_branch():
+    """The driver needs the HANDLE, not a path: only the handle says whether to load a bundle or build
+    a fresh well from images. Passing a path could not express the second case."""
+    e = _AB_experiment()
+    d = _FakeDriver()
+    swap_active(e, "B1", d)
+    assert d.materialized[0] is e.well("B1")             # the live handle itself, by identity
 
 
 # --- metadata entry cascade: plate default → per-well override (P3) ---------------------------------

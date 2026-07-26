@@ -69,7 +69,8 @@ class WellSwapDriver:
     # The full set of worker groups a swap quiesces (band-build via cancel_build + the CANCEL_GROUPS).
     QUIESCED_GROUPS = ("band-build",) + CANCEL_GROUPS
 
-    def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None):
+    def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None,
+                 get_captures=None):
         self._tw = targeting_window
         self._ew = explore_window
         if confirm is None:
@@ -77,6 +78,9 @@ class WellSwapDriver:
             confirm = dialogs.confirm
         self._confirm_fn = confirm
         self._owner = owner if owner is not None else targeting_window
+        # Optional: the experiment's shared multi-well captures, needed only to resolve a `crop`
+        # source. Injected so the driver stays constructible (and testable) without an Experiment.
+        self._get_captures = get_captures
 
     # ---- guards / state reads --------------------------------------------------------------------
     def is_dirty(self) -> bool:
@@ -159,12 +163,21 @@ class WellSwapDriver:
         self._ew.restore_transient_state(snap)
 
     # ---- materialize the destination (BLOCKER-FIX A) ----------------------------------------------
-    def load(self, path: str) -> None:
-        """Materialize the destination well and GUARANTEE its art is fully built on return.
+    def materialize(self, handle) -> None:
+        """Materialize the destination WELL and GUARANTEE its art is fully built on return.
 
-        Splits into the M4 seam :meth:`_materialize_destination` (bundle path → live built art) so a
-        future warm-swap can swap in a cache reload without touching the orchestration."""
-        self._materialize_destination(path)
+        Takes the ``WellHandle``, not a path, because only the handle says which branch applies — a
+        well that has never been saved has no path to pass. **The bundle wins whenever there is one**:
+        once a well has been saved its bundle carries the segmentation, manual edits and exclusions
+        that the source images know nothing about, so re-deriving from images would silently discard
+        them. Only a well with no bundle at all is built fresh from its image source.
+
+        Splits into the M4 seam :meth:`_materialize_destination` so a future warm-swap can swap in a
+        cache reload without touching the orchestration."""
+        if handle.bundle_path:
+            self._materialize_destination(handle.bundle_path)
+        else:
+            self._materialize_fresh_well(handle)
 
     def _materialize_destination(self, path: str) -> None:
         """SEAM (M4): turn a bundle path into a live, fully-built destination art.
@@ -176,6 +189,75 @@ class WellSwapDriver:
         art-cache reload — the post-condition (art built on return) is all callers depend on."""
         self._tw._load_session_path(path)
         self._force_sync_rebuild()
+
+    def _materialize_fresh_well(self, handle) -> None:
+        """Build a never-saved well from its image source (multi-well design §8).
+
+        Runs the SAME bright-field/fluorescence loaders the interactive "Add Tiff File" buttons use,
+        but **synchronously** — ``materialize``'s post-condition is that the art is built on return,
+        which an async worker+callback could not honour.
+
+        The reset is the load-bearing step. Unlike a session load, these loaders have no
+        ``_restore_*`` pipeline running behind them to overwrite what the previous well left in the
+        shared ``AppState``; ``test_session_carryover.py`` records the same bug class already hit
+        once, where one well's nucleus mask and ``{cell_id: status}`` map stayed resident under
+        another well's image. So state is cleared explicitly FIRST, never by relying on the loaders.
+
+        The whole body is dirty-suppressed: materializing a well is not editing it, and marking dirty
+        here would make the very next swap prompt about changes the operator never made.
+        """
+        from raman.core import app_state as _as
+        from raman.session.well_source import resolve_source
+
+        src = resolve_source(handle.source, self._captures())
+        if src.roi is not None:
+            # Reading a crop is easy; reading it CORRECTLY is not. estimate_flatfield fits from
+            # whatever image it is handed and normalises by that image's own mean, so correcting each
+            # crop separately would set every well's background to its own level — erasing exactly the
+            # between-well difference that shooting N wells in ONE exposure exists to preserve, and
+            # reporting applied=True while doing it. The branch stays closed until the model is fitted
+            # on the parent capture and looked up at parent-frame coordinates (design §9.2).
+            raise NotImplementedError(
+                f"well {handle.well_id!r} is a crop of capture {src.capture_id!r}; capture-scoped "
+                f"flat-field correction is not wired yet, and per-crop flat-field would erase the "
+                f"between-well fluorescence difference the shared capture exists to preserve")
+
+        state = self._tw._state
+        suspend = getattr(state, "suspend_dirty", None)
+        if suspend is None:
+            self._build_fresh(state, src)
+        else:
+            with suspend():
+                self._build_fresh(state, src)
+        self._force_sync_rebuild()
+
+    def _build_fresh(self, state, src) -> None:
+        """Reset the shared state, then load this well's images into it. Split out so the
+        dirty-suppression bracket in :meth:`_materialize_fresh_well` stays one statement."""
+        import os
+        from raman.core import app_state as _as
+
+        _as.reset_well_state(state)
+        # The reset restores the PRISTINE state, in which the legacy "fl" glue dict is simply absent —
+        # so re-seed the default the window seeds at build time. (Re-seeding here rather than inside
+        # the reset keeps "pristine" meaning exactly "a new AppState".)
+        state.setdefault("fl", _as.FLState.new_state_dict())
+
+        bf = self._tw._read_bf_arrays(src.bf_path)
+        self._tw._apply_bf_loaded(bf)
+        if not src.fl_path:
+            return
+        img = state.get("bf_img")
+        bf_hw = img.shape[:2] if img is not None else None
+        fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, (state.get("fl") or {}).get("rot", 0))
+        self._tw._apply_fl_loaded(fl, orig_name=os.path.basename(str(src.fl_path)))
+
+    def _captures(self) -> dict:
+        """The experiment's shared multi-well captures, for resolving a ``crop`` source. Injected
+        (``get_captures``) rather than reached for, so the driver stays testable without an
+        Experiment."""
+        get = getattr(self, "_get_captures", None)
+        return (get() if callable(get) else None) or {}
 
     def _force_sync_rebuild(self) -> None:
         """Force the Explore art to (re)build synchronously for the just-loaded well, so it is fully

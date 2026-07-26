@@ -605,3 +605,60 @@ class AppState(MutableMapping):
         # "state") or {}` sites guard against (that idiom is really a None-check). Always truthy, so
         # a populated live state is never silently swapped for a throwaway {} (hazard H1).
         return True
+
+
+#: The typed slice holding in-flight operation tracking + Qt keepalives rather than well data. It is
+#: the ONE slice :func:`reset_well_state` must not touch: clearing ``_saving`` mid-save would make the
+#: swap's save-wait return immediately and swap into a half-written well.
+_INFLIGHT_SLICE = "flags"
+
+
+def well_scoped_keys() -> frozenset:
+    """Every state key that carries data about ONE well, and must therefore be cleared before a
+    different well is materialized into this same shared state.
+
+    **Derived, never hand-copied.** It is every routed key whose owning slice is not the in-flight
+    flags, unioned with :data:`SAVABLE_KEYS`. A key added to either later is covered automatically —
+    a hand-maintained list is precisely how a carrier of the previous well's data gets silently
+    missed, and the cost of missing one is attributing one well's cells to another.
+
+    Note this is deliberately WIDER than ``SAVABLE_KEYS``: ``um_per_px`` is re-derived and so is not
+    savable, but carrying well A's microns-per-pixel into well B would corrupt every coordinate in it.
+    """
+    routed_data = {k for k, sub in AppState._ROUTED.items() if sub != _INFLIGHT_SLICE}
+    return frozenset(routed_data | set(SAVABLE_KEYS))
+
+
+def reset_well_state(state) -> None:
+    """Clear every carrier of the current well's data from ``state``, in place.
+
+    Required before materializing a well that has images but no saved bundle: that path runs the bare
+    bright-field/fluorescence loaders, which — unlike a session load — have no ``_restore_*`` pipeline
+    running behind them to overwrite what was there. ``test_session_carryover.py`` records what that
+    already cost once: the previous well's nucleus mask, hand-drawn nuclei and ``{cell_id: status}``
+    map stayed resident with its outlines drawn over the new image.
+
+    Each key is restored to its **field default** (from a pristine ``AppState``), not blanket-``None``:
+    ``mosaic_cells`` and ``landmarks`` default to ``[]`` and are appended to in place, and the display
+    dicts default to validated settings. Non-routed keys are removed outright, which is exactly what a
+    fresh state looks like. Dirty-marking is suppressed — this is part of materializing a well, not an
+    edit to one.
+    """
+    fresh = AppState()
+    suspend = getattr(state, "suspend_dirty", None)
+    if suspend is None:                       # a plain-dict stand-in: no hook to suppress
+        _reset_keys(state, fresh)
+        return
+    with suspend():
+        _reset_keys(state, fresh)
+
+
+def _reset_keys(state, fresh: "AppState") -> None:
+    for key in well_scoped_keys():
+        if key in AppState._ROUTED:
+            state[key] = fresh[key]           # routed keys are always present → the field default
+        else:
+            try:
+                del state[key]                # absent IS the pristine state for an _extra key
+            except KeyError:
+                pass
