@@ -784,7 +784,12 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     from raman.app.well_swap import WellSwapDriver
     from raman.session import experiment as _exp_mod
 
-    _holder = {"exp": None, "path": None}          # lazily-bootstrapped Experiment, keyed by session path
+    from raman.session import experiment_store as _store
+
+    # "exp"/"path": the legacy bootstrap (the open session read as a 1-well experiment), keyed by
+    # session path. "folder": set once a real experiment FOLDER is opened or created, after which it
+    # is the container and the session-derived bootstrap is bypassed entirely.
+    _holder = {"exp": None, "path": None, "folder": None}
     _driver = {"obj": None}
 
     def _state():
@@ -793,6 +798,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return getattr(targeting_window, "_state", None)
 
     def _get_experiment():
+        if _holder["folder"] is not None:
+            return _holder["exp"]                  # a real experiment folder is open — it IS the container
         from raman.session import session_io as _sio
         path = getattr(_sio, "_current_session_path", None)
         if _holder["exp"] is None or _holder["path"] != path:
@@ -805,25 +812,88 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             _holder["path"] = path
         return _holder["exp"]
 
+    def _adopt(exp):
+        """Make a folder-backed experiment the active container and land on the plate."""
+        _holder["exp"] = exp
+        _holder["folder"] = exp.folder
+        _holder["path"] = None
+        router.switch("Experiment")
+        return exp
+
+    def new_experiment_folder(folder, name=""):
+        """File ▸ New Experiment — lay out the folder, then make it active."""
+        return _adopt(_store.create_experiment(str(folder), name=name))
+
+    def open_experiment_folder(folder):
+        """File ▸ Open Experiment — read the index, adopt any bundle saved into it since, then activate."""
+        return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
+
     def _on_meta_dirty():
-        """An Experiment-tab metadata edit → serialize the container's metadata into the SAVABLE session
-        key. The whole-value write fires the AppState dirty hook, so the session is marked dirty and the
-        entered design parameters are written on the next Save Session."""
+        """An Experiment-tab edit → persist it. A folder-backed experiment writes its index (the
+        container's own record); the legacy 1-well case still folds the metadata into the SAVABLE
+        session key, whose whole-value write fires the AppState dirty hook."""
+        exp = _get_experiment()
+        if _holder["folder"] is not None:
+            try:
+                _store.write_index(exp)
+            except Exception:
+                _logger.exception("could not write the experiment index")
+            return
         st = _state()
         if st is not None:
-            st["experiment_meta"] = _exp_mod.experiment_meta_dict(_get_experiment())
+            st["experiment_meta"] = _exp_mod.experiment_meta_dict(exp)
 
     def _swap_driver():
         if _driver["obj"] is None:                 # the two windows must be BUILT before it is exercised
-            _driver["obj"] = WellSwapDriver(targeting_window, explore_window)
+            _driver["obj"] = WellSwapDriver(targeting_window, explore_window,
+                                            get_captures=lambda: _get_experiment().captures)
         return _driver["obj"]
+
+    def _write_active_view():
+        """Capture the ACTIVE well's cross-well comparison record from the live state.
+
+        Written when leaving a well — returning to the plate, or opening a different one — because
+        that is exactly when the well is still resident and about to stop being. Only one well is ever
+        in memory, so a later comparison reads these small records rather than re-materializing wells.
+        Failures are logged, never raised: losing a thumbnail must not block a well swap.
+        """
+        if _holder["folder"] is None:
+            return
+        exp, st = _holder["exp"], _state()
+        well_id = exp.active_well_id
+        if not well_id or st is None:
+            return
+        handle = exp.wells.get(well_id)
+        src = (getattr(handle, "source", None) or {})
+        roi = src.get("roi") or (0, 0)
+        try:
+            from raman.session import well_view as _well_view
+            path = _well_view.write_view_record(
+                st, _store.view_path_for(exp, well_id), well_id=well_id,
+                capture_id=src.get("capture"), origin=(int(roi[0]), int(roi[1])))
+            if path and handle is not None:
+                handle.view_path = path
+        except Exception:
+            _logger.exception("could not write the view record for well %s", well_id)
+
+    def _aim_session_at_the_well(exp, well_id):
+        """Point the session save at this well's canonical slot inside the experiment folder, so the
+        ordinary Save re-saves there with no prompt (``_save_session`` re-uses ``session_path`` when
+        set). That is how a well's bundle comes to exist without a bespoke save path."""
+        st = _state()
+        if st is None or _holder["folder"] is None:
+            return
+        st["session_path"] = _store.bundle_path_for(exp, well_id)
 
     def _on_open_well(well_id):
         open_targeting_setup_window()              # ensure the single-session load/save surface exists
         open_explore_window()                      # ensure the Explore transient-state/build surface exists
-        res = _exp_mod.swap_active(_get_experiment(), well_id, _swap_driver())
+        exp = _get_experiment()
+        _write_active_view()                       # snapshot the OUTGOING well while it is still resident
+        res = _exp_mod.swap_active(exp, well_id, _swap_driver())
         if res is None:
             return                                 # guarded abort — leave the active well + mode unchanged
+        _aim_session_at_the_well(exp, well_id)
         router.switch("Targeting Setup")
 
     def build_widget():
@@ -831,11 +901,137 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                                        cluster_palette=cluster_palette, on_dirty=_on_meta_dirty)
 
     def switch():
+        # Returning to the plate is the operator leaving the active well: snapshot its comparison
+        # record, then adopt anything saved into the folder since we last looked (a well bundle
+        # written by the ordinary Save), so the plate reflects disk and not only what this run did.
+        if _holder["folder"] is not None:
+            _write_active_view()
+            try:
+                _store.sync_wells(_holder["exp"])
+                _store.write_index(_holder["exp"])   # persist adopted bundles + view refs
+            except Exception:
+                _logger.exception("could not re-scan the experiment folder")
         show_central_override(build_widget())
         set_active_mode_style("Experiment")
 
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
-                           get_experiment=_get_experiment)
+                           get_experiment=_get_experiment, new_experiment=new_experiment_folder,
+                           open_experiment=open_experiment_folder)
+
+
+def _build_file_menu(file_menu, menubar, save_handler, load_handler):
+    """Populate the File menu with this app's session entries and hide napari's own.
+
+    Adds "Save As" / "Open Session", then hides every OTHER File entry — this workflow does not need
+    napari's layer / IO / screenshot actions. Entries are HIDDEN rather than removed so napari's
+    internals and keyboard shortcuts stay intact, and the prune re-runs on ``aboutToShow`` in case
+    napari repopulates the menu.
+
+    Returns the set of actions that stay visible. The caller adds to it later — the experiment
+    actions cannot be built until their controller exists — and the prune closure re-reads the set on
+    every show, so late additions survive. When napari gave us no File menu, the handlers go straight
+    on the menubar and the returned set is simply unused.
+
+    Module scope so ``main()`` stays under the CI function-length ceiling.
+    """
+    session_acts = set()
+    if file_menu is None:
+        if menubar is not None:
+            menubar.addAction("Save Session", save_handler)
+            menubar.addAction("Open Session", load_handler)
+        return session_acts
+
+    session_acts.update({file_menu.addAction("Save As", save_handler),
+                         file_menu.addAction("Open Session", load_handler)})
+
+    # Square corners + a little wider. A stylesheet makes Qt draw the menu frame itself (square
+    # border), and min-width widens it.
+    file_menu.setStyleSheet(
+        "QMenu { border: 1px solid #9a9a9a; border-radius: 0px;"
+        " min-width: 200px; }"
+        "QMenu::item { padding: 6px 28px; }"
+    )
+
+    def _prune_file_menu():
+        for act in file_menu.actions():
+            act.setVisible(act in session_acts)
+        _square_menu_corners(file_menu)
+
+    _prune_file_menu()
+    try:
+        file_menu.aboutToShow.connect(_prune_file_menu)
+    except Exception:
+        _logger.debug("file menu prune-on-show signal connect", exc_info=True)
+    return session_acts
+
+
+#: Characters a folder name cannot contain on Windows. An experiment is named by the operator and
+#: becomes a directory, so the name is sanitised rather than handed to the filesystem verbatim.
+_UNSAFE_NAME_CHARS = '<>:"/\\|?*'
+#: Suffix marking an experiment folder. A plain suffix (not a real archive) — the folder must stay
+#: browsable so a well bundle can be copied out of it with no special tooling.
+EXPERIMENT_SUFFIX = ".rexp"
+
+
+def _experiment_folder_name(name: str) -> str:
+    """A safe folder name for an experiment called ``name``."""
+    cleaned = "".join(("_" if ch in _UNSAFE_NAME_CHARS else ch) for ch in str(name)).strip(" .")
+    return f"{cleaned or 'Experiment'}{EXPERIMENT_SUFFIX}"
+
+
+def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None):
+    """Add File ▸ New Experiment / Open Experiment.
+
+    Called AFTER the experiment controller is built, because the File menu is assembled earlier in
+    ``main()`` — the actions are appended then registered with the prune set, which the menu's
+    ``aboutToShow`` handler re-reads, so they survive napari repopulating the menu.
+
+    An experiment is a FOLDER (index + per-well bundles), so "new" asks for a name and a location
+    rather than a filename. Kept at module scope so wiring it into ``main()`` costs one line —
+    ``main()`` is at the CI function-length ceiling.
+    """
+    import os as _os
+    from raman.app import dialogs
+
+    def _new_experiment():
+        name = dialogs.text_input(owner, "New experiment", "Name for this experiment:")
+        if not name:
+            return
+        parent = dialogs.get_directory(owner, "Choose where to create the experiment folder")
+        if not parent:
+            return
+        folder = _os.path.join(parent, _experiment_folder_name(name))
+        try:
+            controller.new_experiment(folder, name=name)
+        except FileExistsError:
+            dialogs.error(owner, f"{folder} already contains an experiment. Open it instead, or "
+                                 f"choose a different name.")
+        except Exception as exc:
+            _logger.exception("could not create the experiment folder")
+            dialogs.error(owner, f"Could not create the experiment: {exc}")
+
+    def _open_experiment():
+        folder = dialogs.get_directory(owner, "Open experiment folder")
+        if not folder:
+            return
+        try:
+            controller.open_experiment(folder)
+        except FileNotFoundError:
+            dialogs.error(owner, f"{folder} is not an experiment folder — it has no "
+                                 f"experiment.json.")
+        except Exception as exc:
+            _logger.exception("could not open the experiment folder")
+            dialogs.error(owner, f"Could not open the experiment: {exc}")
+
+    if file_menu is not None:
+        acts = (file_menu.addAction("New Experiment", _new_experiment),
+                file_menu.addAction("Open Experiment", _open_experiment))
+        if session_acts is not None:
+            session_acts.update(acts)             # so the prune-on-show keeps them visible
+    elif menubar is not None:
+        menubar.addAction("New Experiment", _new_experiment)
+        menubar.addAction("Open Experiment", _open_experiment)
+    return _new_experiment, _open_experiment
 
 
 def _make_ml_controller(*, show_central_override, set_active_mode_style, explore_source,
@@ -1247,37 +1443,9 @@ def main():
         if op:
             op()
 
-    if _file_menu is not None:
-        # Add our session entries, then hide every OTHER File entry — this
-        # workflow doesn't need napari's layer / IO / screenshot actions. We
-        # hide (not remove) so napari's internals + keyboard shortcuts stay
-        # intact, and re-apply on aboutToShow in case napari repopulates the
-        # menu.
-        _save_act = _file_menu.addAction("Save As", _menu_save_session)
-        _open_act = _file_menu.addAction("Open Session", _menu_load_session)
-        _session_acts = {_save_act, _open_act}
-
-        # Square corners + a little wider. A stylesheet makes Qt draw the menu
-        # frame itself (square border), and min-width widens it.
-        _file_menu.setStyleSheet(
-            "QMenu { border: 1px solid #9a9a9a; border-radius: 0px;"
-            " min-width: 200px; }"
-            "QMenu::item { padding: 6px 28px; }"
-        )
-
-        def _prune_file_menu():
-            for _act in _file_menu.actions():
-                _act.setVisible(_act in _session_acts)
-            _square_menu_corners(_file_menu)
-
-        _prune_file_menu()
-        try:
-            _file_menu.aboutToShow.connect(_prune_file_menu)
-        except Exception:
-            _logger.debug("file menu prune-on-show signal connect", exc_info=True)
-    else:
-        _menubar.addAction("Save Session", _menu_save_session)
-        _menubar.addAction("Open Session", _menu_load_session)
+    # The session entries + the prune-on-show that hides napari's own File actions. Returns the
+    # visible-action set, which the experiment actions register into once the controller exists.
+    _session_acts = _build_file_menu(_file_menu, _menubar, _menu_save_session, _menu_load_session)
 
     # ---- Targeting Setup window --------------------------------------------
     # Drag-and-drop a BF mosaic, click 4 outer grid corners, type 4 stage
@@ -1550,6 +1718,9 @@ def main():
         cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
         open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
+    # File ▸ New/Open Experiment. Wired HERE (not with the rest of the File menu above) because the
+    # actions need the controller, which cannot be built until the two windows exist.
+    _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
     # Machine Learning mode (right of Results); switch/build live in _make_ml_controller to keep main() lean.
     _ml_controller = _make_ml_controller(
         show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style,

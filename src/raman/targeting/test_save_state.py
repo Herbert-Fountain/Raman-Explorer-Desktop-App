@@ -133,8 +133,13 @@ def test_save_icon_saves_silently_when_named_while_menu_save_as_still_prompts():
     assert "op(save_as=False)" in src
     # the icon is wired to that silent handler, NOT the always-prompt one (the bug was save_as=True)
     assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session)" in src
-    # File ▸ "Save As" still opens the dialog every time (rename), via the save_as=True handler
-    assert 'addAction("Save As", _menu_save_session)' in src
+    # File ▸ "Save As" still opens the dialog every time (rename), via the save_as=True handler.
+    # The File-menu assembly moved to the module-level _build_file_menu when main() hit the
+    # function-length ceiling, so the wiring is pinned in two halves: the builder attaches "Save As"
+    # to ITS save handler, and main() passes the PROMPTING handler into that slot. Wiring the silent
+    # _toolbar_save_session there instead — the original bug — still fails the second assertion.
+    assert 'file_menu.addAction("Save As", save_handler)' in src
+    assert ("_build_file_menu(_file_menu, _menubar, _menu_save_session, _menu_load_session)" in src)
     assert "op(save_as=True)" in src
 
 

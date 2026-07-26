@@ -281,3 +281,173 @@ def test_experiment_mode_is_wired_first_into_the_menubar():
     assert i_exp < i_tgt, "Experiment must be the FIRST ModeSpec (left of Targeting Setup)"
     assert '_mode_router.register("Experiment", _experiment_controller.switch, kind="central")' in src
     assert '("Experiment", _mode_handle.actions["Experiment"], "&Experiment")' in src
+
+
+class TestExperimentFolderName:
+    """``_experiment_folder_name`` — the operator names an experiment and that name becomes a
+    DIRECTORY, so it is sanitised rather than handed to the filesystem verbatim."""
+
+    def test_a_plain_name_just_gains_the_suffix(self):
+        assert ne._experiment_folder_name("Dox dose response") == "Dox dose response.rexp"
+
+    def test_path_separators_and_reserved_characters_are_replaced(self):
+        # "Dox 200nM / 24h" would otherwise create a nested directory, silently putting the
+        # experiment somewhere the operator did not choose.
+        out = ne._experiment_folder_name('Dox 200nM / 24h: run "2"?')
+        assert "/" not in out and ":" not in out and '"' not in out and "?" not in out
+        assert out.endswith(".rexp")
+
+    def test_a_backslash_is_replaced_too(self):
+        assert "\\" not in ne._experiment_folder_name(r"plate\one")
+
+    def test_trailing_dots_and_spaces_are_stripped(self):
+        # Windows cannot create a directory whose name ends in a dot or space.
+        assert ne._experiment_folder_name("plate . ") == "plate.rexp"
+
+    def test_an_empty_name_still_yields_a_usable_folder(self):
+        assert ne._experiment_folder_name("   ") == "Experiment.rexp"
+
+
+class _FakeAction:
+    """A stand-in QAction. A real one is HASHABLE and goes into the prune set, so this must be too —
+    a SimpleNamespace here would fail on set insertion for a reason the production code never has."""
+
+    def __init__(self, text, handler=None):
+        self.text = text
+        self.handler = handler
+        self.visible = True
+
+    def setVisible(self, on):
+        self.visible = bool(on)
+
+
+class _FakeMenu:
+    """Records addAction calls and exposes the resulting fake actions."""
+
+    def __init__(self):
+        self.added = []
+        self.stylesheet = ""
+        self._about_to_show = []
+
+    def addAction(self, text, handler=None):
+        act = _FakeAction(text, handler)
+        self.added.append(act)
+        return act
+
+    def actions(self):
+        return list(self.added)
+
+    def setStyleSheet(self, qss):
+        self.stylesheet = qss
+
+    @property
+    def aboutToShow(self):
+        menu = self
+
+        class _Sig:
+            def connect(self, fn):
+                menu._about_to_show.append(fn)
+        return _Sig()
+
+    def show_menu(self):
+        for fn in self._about_to_show:
+            fn()
+
+
+class TestBuildFileMenu:
+    """``_build_file_menu`` — this app's session entries plus the prune that hides napari's own File
+    actions (hidden, not removed, so napari's internals and shortcuts stay intact)."""
+
+    def test_adds_the_session_entries_and_returns_them(self, monkeypatch):
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu, None, lambda: None, lambda: None)
+        assert [a.text for a in menu.added] == ["Save As", "Open Session"]
+        assert acts == set(menu.added)
+
+    def test_pruning_hides_napari_own_entries_but_keeps_ours(self, monkeypatch):
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = _FakeMenu()
+        ne._build_file_menu(menu, None, lambda: None, lambda: None)
+        intruder = menu.addAction("Save Screenshot")     # as if napari repopulated the menu
+        menu.show_menu()
+        assert intruder.visible is False
+        assert all(a.visible for a in menu.added if a is not intruder)
+
+    def test_falls_back_to_the_menubar_when_there_is_no_file_menu(self):
+        bar = _FakeMenu()
+        acts = ne._build_file_menu(None, bar, lambda: None, lambda: None)
+        assert [a.text for a in bar.added] == ["Save Session", "Open Session"]
+        assert acts == set()
+
+
+class TestWireExperimentFileActions:
+    """``_wire_experiment_file_actions`` — File ▸ New/Open Experiment. Wired AFTER the File menu is
+    built, because the actions need a controller that cannot exist that early."""
+
+    def _controller(self):
+        calls = []
+        return types.SimpleNamespace(
+            calls=calls,
+            new_experiment=lambda folder, name="": calls.append(("new", folder, name)),
+            open_experiment=lambda folder: calls.append(("open", folder)))
+
+    def test_adds_both_actions_and_registers_them_with_the_prune_set(self, monkeypatch):
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu, None, lambda: None, lambda: None)
+        ne._wire_experiment_file_actions(menu, None, acts, self._controller())
+        assert [a.text for a in menu.added][-2:] == ["New Experiment", "Open Experiment"]
+        # Registering into the prune set is what stops them being hidden on the next show — the set is
+        # re-read by the closure, so a late addition survives.
+        menu.show_menu()
+        assert all(a.visible for a in menu.added)
+
+    def test_new_experiment_asks_for_a_name_then_a_location(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "Dox #3")
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates")
+        ctl = self._controller()
+        new, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        new()
+        (kind, folder, name), = ctl.calls
+        assert kind == "new" and name == "Dox #3"
+        assert folder.replace("\\", "/").endswith("/plates/Dox #3.rexp")
+
+    def test_new_experiment_does_nothing_if_either_prompt_is_dismissed(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates")
+        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "")
+        ctl = self._controller()
+        new, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        new()
+        assert ctl.calls == []
+        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "Named")
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "")
+        new()
+        assert ctl.calls == []
+
+    def test_an_existing_experiment_is_reported_not_overwritten(self, monkeypatch):
+        from raman.app import dialogs
+        shown = []
+        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "Dox #3")
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates")
+        monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
+        ctl = types.SimpleNamespace(
+            new_experiment=lambda *a, **k: (_ for _ in ()).throw(FileExistsError()),
+            open_experiment=lambda *a, **k: None)
+        new, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        new()                                    # must not raise out to the menu
+        assert shown and "already contains an experiment" in shown[0]
+
+    def test_opening_a_folder_that_is_not_an_experiment_is_reported(self, monkeypatch):
+        from raman.app import dialogs
+        shown = []
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/somewhere")
+        monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
+        ctl = types.SimpleNamespace(
+            new_experiment=lambda *a, **k: None,
+            open_experiment=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+        _new, open_exp = ne._wire_experiment_file_actions(None, None, None, ctl)
+        open_exp()
+        assert shown and "experiment.json" in shown[0]

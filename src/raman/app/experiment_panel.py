@@ -583,7 +583,7 @@ class _ExperimentPanel:
         v.addWidget(self._breadcrumb)
 
         v.addStretch(1)                              # collect all vertical slack in ONE place, not around
-        self._setup_btn = QPushButton("Set up well…")
+        self._setup_btn = QPushButton("Set Up Well…")
         self._setup_btn.setToolTip("Attach this well's bright field image (and optionally its "
                                    "fluorescence image). The well can then be opened and segmented.")
         self._setup_btn.setEnabled(False)
@@ -1000,12 +1000,19 @@ class _ExperimentPanel:
     def _on_setup_well(self):
         wells = self._plate.selected_wells
         if len(wells) != 1:
-            self._breadcrumb.setText("Select exactly one well, then “Set up well…”.")
+            self._breadcrumb.setText("Select exactly one well, then “Set Up Well…”.")
             return
         well_id = wells[0]
         if self._status_of(well_id) == "acquired":
             self._breadcrumb.setText(f"Well {well_id} already holds measurements — its images cannot "
                                      f"be re-pointed.")
+            return
+        if not getattr(self._get_experiment(), "folder", None):
+            # Without an experiment folder there is nowhere to persist an image source: the legacy
+            # single-session carrier (experiment_meta) does not serialise it, so the attachment would
+            # silently vanish on save. Refuse and say what to do instead.
+            self._breadcrumb.setText("Create an experiment first (File ▸ New Experiment) so this "
+                                     "well's images have somewhere to live.")
             return
         picked = self._pick_images(well_id) or {}
         bf = picked.get("bf")
@@ -1179,10 +1186,17 @@ class _ExperimentPanel:
     def _maybe_open(self, well_id):
         exp = self._get_experiment()
         h = exp.wells.get(well_id)
-        if h is None or not h.bundle_path:
-            _logger.debug("open ignored for non-acquired well %s", well_id)
+        if h is None or not (h.bundle_path or h.source):
+            _logger.debug("open ignored for well %s — it holds nothing", well_id)
             return
-        self._on_open_well(well_id)
+        try:
+            self._on_open_well(well_id)
+        except Exception as exc:
+            # Materializing a well touches the filesystem: an image whose file has moved, an
+            # unreadable bundle. Unhandled, that traceback escapes the Qt button handler and the
+            # operator sees a dead click and nothing else. Report it where they are looking.
+            _logger.exception("could not open well %s", well_id)
+            self._breadcrumb.setText(f"Could not open {well_id} — {exc}")
 
     # --- inspection surface (tests / diagnostics) ---------------------------
     def legend_entries(self):

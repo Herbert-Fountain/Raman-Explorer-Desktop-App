@@ -215,3 +215,108 @@ def test_write_index_is_atomic_enough_to_survive_a_reload(tmp_path):
     for _ in range(3):
         write_index(e)                                  # repeated rewrites stay loadable
     assert load_experiment(str(folder)).well("A3").source["bf"] == "/img/A3_BF.tif"
+
+
+# --- determining whether a bundle actually holds spectra ------------------------------------------
+#
+# The plate's `acquired` rung must mean "has Raman", not "has a file". A well that has been opened and
+# saved after segmentation has a bundle and no spectra; painting it green would tell the operator that
+# a well they have not measured is done.
+
+def _zip_with_manifest(path, manifest):
+    import zipfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(str(path), "w") as z:
+        z.writestr("manifest.json", json.dumps(manifest))
+    return str(path)
+
+
+def test_a_bundle_with_measured_cells_holds_spectra(tmp_path):
+    from raman.session.experiment_store import bundle_has_spectra
+    p = _zip_with_manifest(tmp_path / "A1.zip", {"measured_ids": [1, 2, 3]})
+    assert bundle_has_spectra(p) is True
+
+
+def test_a_segmented_but_unmeasured_bundle_does_not_hold_spectra(tmp_path):
+    from raman.session.experiment_store import bundle_has_spectra
+    p = _zip_with_manifest(tmp_path / "A3.zip",
+                           {"measured_ids": [], "bands_collected": [], "band_results": None})
+    assert bundle_has_spectra(p) is False
+
+
+def test_collected_bands_also_count_as_spectra(tmp_path):
+    from raman.session.experiment_store import bundle_has_spectra
+    p = _zip_with_manifest(tmp_path / "A5.zip", {"measured_ids": [], "bands_collected": [2]})
+    assert bundle_has_spectra(p) is True
+
+
+def test_an_unreadable_bundle_reports_undetermined_not_false(tmp_path):
+    """None and False are different claims. False would assert 'this well holds no Raman', which the
+    store cannot know from a file it could not open."""
+    from raman.session.experiment_store import bundle_has_spectra
+    bad = tmp_path / "broken.zip"
+    bad.write_bytes(b"not a zip at all")
+    assert bundle_has_spectra(str(bad)) is None
+    assert bundle_has_spectra(str(tmp_path / "absent.zip")) is None
+
+
+# --- adopting bundles that appeared in the folder --------------------------------------------------
+
+def test_sync_wells_adopts_a_bundle_saved_into_its_canonical_place(tmp_path):
+    """Saving a well writes wells/<id>.zip through the ordinary session save; the index picks it up
+    here rather than needing a hook into the save path."""
+    from raman.session.experiment_store import sync_wells
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    e.ensure_well("A3").source = {"kind": "file", "bf": "/img/A3.tif"}
+    assert e.well("A3").bundle_path is None
+    _zip_with_manifest(folder / "wells" / "A3.zip", {"measured_ids": [4, 5]})
+
+    sync_wells(e)
+    assert e.well("A3").bundle_path == str(folder / "wells" / "A3.zip")
+    assert e.well("A3").has_spectra is True
+    assert well_status(e.well("A3")) == "acquired"
+
+
+def test_sync_wells_marks_a_saved_but_unmeasured_well_imaged_not_acquired(tmp_path):
+    from raman.session.experiment_store import sync_wells
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    e.ensure_well("A3").source = {"kind": "file", "bf": "/img/A3.tif"}
+    _zip_with_manifest(folder / "wells" / "A3.zip", {"measured_ids": []})
+    sync_wells(e)
+    assert e.well("A3").has_spectra is False
+    assert well_status(e.well("A3")) == "imaged", "a segmented, unmeasured well must not read acquired"
+
+
+def test_sync_wells_reprobes_only_when_the_bundle_changed(tmp_path):
+    """Probing opens the bundle, so a 24-well plate must not re-probe every well on every index
+    write. An unchanged stamp keeps the cached answer."""
+    from raman.session.experiment_store import sync_wells
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    bundle = folder / "wells" / "A3.zip"
+    _zip_with_manifest(bundle, {"measured_ids": []})
+    sync_wells(e)
+    assert e.well("A3").has_spectra is False
+
+    probes = []
+    import raman.session.experiment_store as store
+    real = store.bundle_has_spectra
+    store.bundle_has_spectra = lambda p: (probes.append(p), real(p))[1]
+    try:
+        sync_wells(e)                                  # nothing changed → no re-probe
+        assert probes == []
+        _zip_with_manifest(bundle, {"measured_ids": [1]})   # measured since
+        sync_wells(e)
+        assert probes == [str(bundle)] and e.well("A3").has_spectra is True
+    finally:
+        store.bundle_has_spectra = real
+
+
+def test_sync_wells_ignores_a_folder_with_no_saved_bundles(tmp_path):
+    from raman.session.experiment_store import sync_wells
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.ensure_well("A3").source = {"kind": "file", "bf": "/img/A3.tif"}
+    sync_wells(e)
+    assert e.well("A3").bundle_path is None and well_status(e.well("A3")) == "imaged"

@@ -35,7 +35,13 @@ import json
 import os
 
 from raman.core.app_logging import get_logger as _get_logger
-from raman.session.experiment import Experiment, WellHandle, new_experiment, plate_well_ids
+from raman.session.experiment import (
+    Experiment,
+    WellHandle,
+    new_experiment,
+    plate_well_ids,
+    well_status,
+)
 
 _logger = _get_logger("experiment_store")
 
@@ -168,6 +174,60 @@ def _stamp(path: str | None) -> dict | None:
     return {"mtime": int(st.st_mtime), "size": int(st.st_size)}
 
 
+#: Manifest keys whose presence means the bundle holds Raman. ``measured_ids`` is the direct record of
+#: which cells were measured; ``bands_collected`` covers a partially-merged acquisition; ``band_results``
+#: is the analysis payload itself.
+_SPECTRA_KEYS = ("measured_ids", "bands_collected", "band_results")
+
+
+def bundle_has_spectra(bundle_path: str):
+    """Does this session bundle actually hold Raman? ``True`` / ``False`` / ``None`` (undetermined).
+
+    Reads only ``manifest.json`` — a small member — so probing a well does not decompress its mosaic.
+
+    ``None`` is returned for a missing or unreadable bundle and is NOT the same claim as ``False``:
+    ``False`` asserts "this well holds no Raman", which the store cannot know from a file it could not
+    open. Keeping them distinct is what stops an unreadable bundle from being reported to the operator
+    as an unmeasured well.
+    """
+    import json as _json
+    import zipfile
+    try:
+        with zipfile.ZipFile(bundle_path) as z:
+            manifest = _json.loads(z.read("manifest.json"))
+    except Exception:
+        _logger.debug("could not probe %r for spectra", bundle_path, exc_info=True)
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    return any(manifest.get(k) for k in _SPECTRA_KEYS)
+
+
+def sync_wells(exp: "Experiment") -> "Experiment":
+    """Adopt any well bundle that has appeared in the folder, and refresh the cached spectra fact.
+
+    Saving a well writes ``wells/<id>.zip`` through the ordinary session save; this is where the index
+    notices, rather than hooking into the save path. A bundle is re-probed only when it is new or its
+    ``(mtime, size)`` changed — probing opens the file, and a 24-well plate must not re-open every
+    bundle on every index write.
+    """
+    folder = _require_folder(exp)
+    for well_id in plate_well_ids():
+        canonical = os.path.join(folder, WELLS_DIR, f"{well_id}.zip")
+        if not os.path.isfile(canonical):
+            continue
+        h = exp.ensure_well(well_id)
+        if not h.bundle_path:
+            h.bundle_path = canonical
+        now = _stamp(h.bundle_path)
+        if h.has_spectra is None or now != h.bundle_stamp:
+            # Module-level lookup (not a captured local) so the probe stays patchable in tests.
+            h.has_spectra = globals()["bundle_has_spectra"](h.bundle_path)
+            h.bundle_stamp = now
+        h.status = well_status(h)
+    return exp
+
+
 def _cached_has_spectra(entry: dict, bundle_abs: str | None):
     """The cached ``has_spectra`` **only if** the bundle still matches the stamp it was recorded
     against; otherwise ``None`` (undetermined), so the caller recomputes rather than displaying a
@@ -225,6 +285,7 @@ def load_experiment(folder: str) -> "Experiment":
             source=dict(entry.get("source") or {}),
             has_spectra=_cached_has_spectra(entry, bundle_abs),
             view_path=_absolutize(folder, entry.get("view")),
+            bundle_stamp=entry.get("stamp"),
         )
         exp.wells[wid] = h
     return exp

@@ -1,6 +1,7 @@
 # Multi-well experiments — per-well images, shared captures, cross-well comparison
 
-**Status:** Design (approved by Herb 2026-07-26; not yet planned or implemented)
+**Status:** Phase 1 IMPLEMENTED (2026-07-26). Phases 2–3 designed, not built.
+See §15 for the three places the build deviated from this design, and why.
 **Date:** 2026-07-26
 **Author:** Herb + design session
 **Supersedes/completes:** milestone **M3** of
@@ -448,3 +449,56 @@ and no exposure difference to argue about. Phase 3 should offer it whenever the 
   deferred in `experiment.py:37`).
 
 *(Resolved 2026-07-26 and moved to §3: region sizing → D6, legacy-session adoption → D7.)*
+
+---
+
+## 15. Implementation notes — where the build deviated (2026-07-26)
+
+Three deliberate departures from the design above, recorded so the spec and the code do not drift.
+
+**15.1 The index stores `has_spectra`, not a cached `status` string.** §4.1 and §6 specify caching the
+derived *status* per well. The build caches the underlying **fact** instead — does this bundle hold
+Raman? — with the same `(mtime, size)` stamp, and lets `well_status()` derive the display value on
+demand. Storing a derived string beside the facts it is derived from invites the two to disagree, and
+the expensive part (opening the bundle) is the fact, not the derivation. The design's actual
+requirement — painting the plate opens no bundles — is met unchanged.
+
+`has_spectra` is tri-state, which the design did not anticipate: `None` means *not yet determined*
+(what a legacy import records, having deliberately not opened the bundle) and is a different claim
+from `False`, *determined to hold none*. Only `False` demotes a bundled well to `imaged`; an
+unreadable bundle stays `None` rather than being reported to the operator as an unmeasured well.
+
+**15.2 View records are written when LEAVING a well, not on save.** §10 says "every well save also
+writes a view record". The build writes it when the operator leaves the active well — returning to the
+plate, or opening a different one — which needs no hook into `_save_session` at all. That moment is
+strictly better: it is exactly when the well is still resident and about to stop being, it also
+captures wells whose work was never saved, and it keeps the save path untouched. A failure is logged,
+never raised: losing a thumbnail must not block a well swap.
+
+The store adopts bundles the same way — `sync_wells()` notices `wells/<id>.zip` appearing in the
+folder rather than hooking the save. Opening a well points `session_path` at its canonical slot, so
+the ordinary Save writes there with no prompt and no bespoke save path.
+
+**15.3 The crop branch is closed, and says why.** §5 and §9 describe crop sources fully, and the data
+model, index and resolver all support them — that is the seam. But `WellSwapDriver._materialize_fresh_well`
+**refuses** a crop with an explicit `NotImplementedError` naming the flat-field reason, rather than
+reading it with the per-crop correction that §9.2 shows would erase the between-well difference. The
+branch opens with the capture-scoped model, not before. A guard test pins the refusal, and
+mutation-testing confirms that forcing the branch open makes that test fail.
+
+### 15.4 Also worth recording
+
+- **The swap protocol takes the handle, not a path.** `driver.load(path)` became
+  `driver.materialize(handle)`: only the handle says whether to load a bundle or build a fresh well
+  from images, and a never-saved well has no path to pass. The bundle always wins when a well has
+  both — it carries segmentation and exclusions the images know nothing about.
+- **The reset surface is wider than `SAVABLE_KEYS`** (§8.1 said "over `SAVABLE_KEYS`). It is every
+  routed key except the in-flight flags, unioned with the savable set, derived from the routing table
+  rather than hand-listed. `um_per_px` is the motivating case: re-derived, so not savable, but
+  carrying one well's calibration into another misplaces every coordinate.
+- **`main()` was over its function-length ceiling** after the menu wiring, so the File-menu assembly
+  was extracted to a module-level `_build_file_menu`. The ceiling was not raised — that guard exists
+  to stop exactly this growth.
+- **Not boot-verified.** The implementation session had no OpenGL context; a bare `napari.Viewer()`
+  fails identically with none of this code involved. The static structural guards that catch the
+  corresponding failure class all pass, but a real launch is still outstanding.

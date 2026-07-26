@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-289 entries across 2 months, newest first — the same order as the notebook itself.
+290 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 282 entries
+### 2026-07 — 283 entries
 
+- 2026-07-26 — [Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures](#2026-07-26--multi-well-experiments-per-well-images-an-experiment-folder-and-the-flat-field-rule-for-shared-captures)
 - 2026-07-23 — [Named well-groups: a middle cascade tier for treatment/control sets, with a group editor](#2026-07-23--named-well-groups-a-middle-cascade-tier-for-treatmentcontrol-sets-with-a-group-editor)
 - 2026-07-23 — [Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them](#2026-07-23--bulk-edit-across-a-plate-selection-ctrlshift-click-several-wells-and-set-a-field-on-all-of-them)
 - 2026-07-23 — [The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence](#2026-07-23--the-experiment-tab-becomes-a-real-parameter-entry-instrument-a-typed-cascade-editor-with-persistence)
@@ -317,6 +318,86 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures
+
+**Motivation.** The Experiment tab presented a 24-well plate the application could never fill. The
+container was bootstrapped from whatever session happened to be open, with the well id hardcoded to
+`A1`, and the plate map was serialised *inside that session's* `.zip` — so an experiment literally
+lived inside one of its own wells and could not reference siblings. With bright-field and fluorescence
+images in hand for wells A1, A3 and A5, there was nowhere to put two of them, and "Open in Targeting"
+was permanently disabled for every well but one. Two further requirements were folded into the design
+rather than deferred: wells must eventually be comparable side by side, and a future acquisition will
+image **N wells in a single exposure** so their fluorescence is comparable by construction.
+
+**What.** An experiment is now a self-contained, movable folder — `experiment.json` alongside
+`wells/<id>.zip` and `views/<id>.npz` (`session/experiment_store.py`). Each well bundle remains
+today's exact session format, so save, load and the active-well swap reuse the single-session path
+verbatim and saving one well never rewrites the other 23. A well's images are described by a tagged
+*source*: `{"kind": "file"}` for independent per-well tiffs, or `{"kind": "crop", "capture", "roi"}`
+for a region of a shared multi-well capture (`session/well_source.py`). The status ladder gained an
+**`imaged`** rung — a well holds images for the whole interval between setup and measurement, during
+which it is neither merely configured nor acquired — and status is now derived from *content* rather
+than from the mere existence of a bundle. A "Set Up Well…" action attaches a bright field and an
+optional fluorescence image to the selected well; `File ▸ New Experiment` / `Open Experiment` create
+and open the folder.
+
+**Methodological decision — flat-field correction must be fitted on the parent capture, not on each
+crop.** This is the finding that shaped the storage model, and it affects quantitative data.
+`imaging/fl_channels.estimate_flatfield` fits an illumination model from *whatever image it is
+handed*, and `flatfield_divisor` normalises that model by `model["mean"]` — the mean of the fitted
+field over that same image. Consequently, if wells are cropped out of a shared capture and each crop
+is flat-fielded independently, **each well's background is normalised to its own mean**, which erases
+precisely the between-well intensity difference that the shared exposure exists to preserve. A genuine
+difference would be flattened toward unity, silently, while `provenance.applied` reports success. The
+rule adopted is therefore: for crop-sourced wells the illumination model is fitted **once on the
+parent capture** and each cell's divisor is looked up at **parent-frame coordinates** (cell centroid
+plus the well's region origin). This is also the argument for storing crops as `(capture, roi)` rather
+than exporting split tiff files: writing independent files discards the region origin and the parent
+link, making the correct lookup unreconstructable, whereas the stored pair makes comparability
+*structural* — a well cannot forget which exposure it came from. Because that model is not yet wired,
+the crop branch of the well materializer **refuses to open** rather than silently applying the wrong
+correction. Note this hazard is predicted from reading the correction code, not yet measured; the
+synthetic-gradient test that would confirm it lands with the capture work.
+
+**Methodological decision — the cross-well contamination reset.** Opening a well that has images but
+no saved bundle runs the bare bright-field/fluorescence loaders, which, unlike a session load, have no
+`_restore_*` pipeline behind them to overwrite what the previous well left in the shared `AppState`.
+The repository already carries this scar (see `test_session_carryover.py`): one well's nucleus mask,
+hand-drawn nuclei and `{cell_id: status}` map once stayed resident under another well's image. A
+stranded label map **attributes one well's cells to another**, and an excluded cell is dropped from
+every downstream statistic at the ingest choke-point, so this is a data-integrity control rather than
+housekeeping. `core/app_state.reset_well_state` clears every carrier explicitly, and its surface is
+*derived* from the routing table — every routed key except the in-flight flags, unioned with
+`SAVABLE_KEYS` — so a key added later is covered automatically. The surface is deliberately wider than
+`SAVABLE_KEYS`: `um_per_px` is re-derived and therefore not savable, but carrying one well's
+microns-per-pixel into another would misplace every coordinate in it.
+
+**Methodological decision — the index stores facts, not derived display state.** Painting a 24-well
+plate must not open 24 bundles, so the expensive question "does this well hold Raman?" is cached in
+the index beside a `(mtime, size)` stamp of the bundle it was determined from; a bundle changed
+outside the application drops the cache to *undetermined* rather than trusting it. `has_spectra` is
+tri-state on purpose — `None` ("not yet determined", what a legacy import records) is a different
+claim from `False` ("determined to hold none"), and an unreadable bundle must not be reported to the
+operator as an unmeasured well. The index deliberately stores that fact rather than a derived status
+string, which could disagree with the facts stored beside it.
+
+**Verification.** The full suite passes: 2 995 tests, 41 skipped, none failing (100 new). Every new guard was mutation-tested — the discipline of proving a
+test goes red on the bug it guards, reverting one statement at a time. Removing the state reset
+reproduces the historical failure verbatim ("well A1's label mask survived into A3"); narrowing the
+reset surface to `SAVABLE_KEYS` loses the calibration; mis-naming the in-flight slice wipes the
+`_saving` flag mid-save; a blanket `None` reset breaks the mutable list defaults that the manual
+cell-draw path appends to; opening the crop branch ships the flat-field trap; bypassing the
+field-of-view check records a mismatched image pair; and reverting the open gate to bundle-only makes
+an images-only well unreachable again. Coverage spans the index round-trip and folder move, the stamp
+invalidation, source resolution for both kinds, the region-outside-image refusal, the header-only
+image probe, the channel-layout match predicate (including the transposed-image rejection), the panel
+wiring, and the view-record signature changing when a cell is excluded or the segmentation changes.
+The application could **not** be boot-verified in this session: it requires an OpenGL context that
+this environment does not provide, and a bare `napari.Viewer()` fails identically with none of the new
+code involved. The static structural guards that catch the corresponding failure class — dangling
+globals, self-attribute existence, closure conversion, function-length ceiling, title case — all pass.
+
 
 ## 2026-07-23 — Named well-groups: a middle cascade tier for treatment/control sets, with a group editor
 

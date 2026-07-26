@@ -37,6 +37,9 @@ class WellHandle:
     # 'imaged'; None keeps today's 'acquired' reading until the store indexes the well.
     has_spectra: bool | None = None
     view_path: str | None = None         # the well's cross-well comparison record (views/<well>.npz)
+    # The bundle's ``{'mtime', 'size'}`` when ``has_spectra`` was last determined. Lets the store skip
+    # re-opening an unchanged bundle — painting a 24-well plate must not read 24 zips.
+    bundle_stamp: dict | None = None
     # Per-well transient Explore view+group state (named groups / gate / axes / heat), captured on the
     # way OUT of this well by the active-well swap and re-applied on the way back IN (M2 C2). A plain,
     # Qt-free, deep-copied dict (see ExploreWindow.capture_transient_state) or None (never visited).

@@ -1,0 +1,134 @@
+"""well_view.py — the small per-well record that makes cross-well comparison possible.
+
+Only ONE well is ever resident in memory: a session runs ~1.6 GB, so 24 live wells would be tens of
+GB. A side-by-side view therefore cannot be "materialize both wells". It reads these records instead —
+a downsampled image pair plus the per-cell table, megabytes rather than gigabytes — so the comparison
+view is a pure consumer that adds a window and no storage.
+
+This is also why the records are written from the start rather than when the viewer is built: a well
+saved before they existed would have none, and regenerating one means re-opening that well.
+
+Two fields carry more weight than their size suggests:
+
+* ``capture_id`` — the shared multi-well acquisition this well was cropped from, if any. Two wells
+  sharing it were imaged in ONE exposure at ONE gain, which is the recorded basis for comparing their
+  fluorescence at all. Empty means no such guarantee, and a consumer must say so rather than assume.
+* ``signature`` — a content token over the inputs the record summarises. Excluding a cell or
+  re-segmenting changes the table without changing any path, so a path- or mtime-keyed record would go
+  on showing the old one; an excluded cell is dropped from every downstream statistic, so that would
+  misreport the well. A mismatch means recompute, never display.
+
+Pure: numpy + hashlib only. No Qt, no session_io.
+"""
+from __future__ import annotations
+
+import hashlib
+
+import numpy as np
+
+#: Longest edge of a stored thumbnail. A view record must never embed a full ~800 Mpx mosaic — the
+#: whole point is that N of them can be opened at once.
+VIEW_MAX_EDGE = 768
+
+#: Per-cell columns lifted from the open ``mosaic_cells`` dict schema. ``fl`` and ``fl_raw`` are kept
+#: APART: the corrected/uncorrected pair is a data-integrity contract upstream (``compute_readouts_dual``
+#: preserves the raw readout alongside the corrected one), and flattening them here would quietly
+#: discard values a cross-well comparison may need to re-derive.
+_NUMERIC_COLUMNS = ("x", "y", "area_px", "fl", "fl_raw")
+
+
+def _downsample(img):
+    """Stride-subsample to at most :data:`VIEW_MAX_EDGE` on the long edge, preserving aspect. Striding
+    (not interpolation) keeps this dependency-free and exact; a thumbnail is for looking at, and any
+    quantitative question is answered from the per-cell table, never from these pixels."""
+    arr = np.asarray(img)
+    longest = max(arr.shape[0], arr.shape[1])
+    if longest <= VIEW_MAX_EDGE:
+        step = 1
+    else:
+        step = int(np.ceil(longest / float(VIEW_MAX_EDGE)))
+    return np.ascontiguousarray(arr[::step, ::step]).astype(np.float32, copy=False)
+
+
+def _cells_of(state):
+    return list(state.get("mosaic_cells") or [])
+
+
+def view_signature(state) -> str:
+    """A content token over what a view record summarises: the segmentation, the cell identities and
+    positions, their readouts, and which are excluded.
+
+    Deliberately NOT path- or mtime-based. Excluding a cell rewrites the obs table while every file
+    path stays identical, and that cell's Raman is dropped from every downstream statistic — so a
+    record keyed on paths would keep showing a well that no longer exists as described.
+    """
+    h = hashlib.sha256()
+    labels = state.get("labels")
+    if labels is not None:
+        arr = np.ascontiguousarray(np.asarray(labels))
+        h.update(str(arr.shape).encode())
+        h.update(arr.tobytes())
+    for c in _cells_of(state):
+        h.update(repr((c.get("id"),
+                       c.get("x"), c.get("y"), c.get("area_px"),
+                       c.get("fl"), c.get("fl_raw"),
+                       bool(c.get("excluded")))).encode())
+    bf = state.get("bf_img")
+    if bf is not None:
+        h.update(str(np.asarray(bf).shape).encode())
+    return h.hexdigest()[:32]
+
+
+def _obs_arrays(cells) -> dict:
+    out = {"cell_id": np.array([c.get("id") for c in cells], dtype=np.int64) if cells
+           else np.zeros(0, dtype=np.int64)}
+    for key in _NUMERIC_COLUMNS:
+        out[key] = np.array([_as_float(c.get(key)) for c in cells], dtype=np.float64) if cells \
+            else np.zeros(0, dtype=np.float64)
+    out["excluded"] = np.array([1 if c.get("excluded") else 0 for c in cells], dtype=np.int8) \
+        if cells else np.zeros(0, dtype=np.int8)
+    return out
+
+
+def _as_float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def write_view_record(state, path: str, *, well_id: str, capture_id: str | None = None,
+                      origin=(0, 0)) -> str | None:
+    """Write this well's comparison record to ``path``; return the path, or ``None`` if there is
+    nothing to record.
+
+    A well with no bright field writes NOTHING rather than an empty record — an empty one would read
+    as a real but blank well. A well with no cells still writes: segmentation may not have run yet,
+    and the images are worth comparing on their own.
+    """
+    bf = state.get("bf_img")
+    if bf is None:
+        return None
+    cells = _cells_of(state)
+    payload = {
+        "well_id": np.array(str(well_id)),
+        "capture_id": np.array(str(capture_id or "")),
+        "origin": np.asarray(origin, dtype=np.int64),
+        "full_shape": np.asarray(np.asarray(bf).shape[:2], dtype=np.int64),
+        "um_per_px": np.array(_as_float(state.get("um_per_px"))),
+        "signature": np.array(view_signature(state)),
+        "bf": _downsample(bf),
+    }
+    fl_stack = (state.get("fl") or {}).get("stack")
+    if fl_stack is not None:
+        payload["fl_image"] = _downsample(fl_stack)
+    payload.update(_obs_arrays(cells))
+    np.savez_compressed(path, **payload)
+    return path
+
+
+def read_view_record(path: str) -> dict:
+    """Read a record back as a plain dict of arrays (0-d arrays for the scalars, as ``np.savez``
+    stores them — callers use ``str(...)`` / ``float(...)``)."""
+    with np.load(path, allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}

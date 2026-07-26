@@ -537,9 +537,11 @@ def test_group_member_reads_as_configured_on_the_plate(_app):
 # stays Qt-only — the file picker and the header probe are INJECTED, so this runs headless with no
 # tiffs on disk.
 
-def _imaged_exp():
-    """A1 acquired, A3 imaged (brightfield only), A5 empty."""
+def _imaged_exp(folder="/tmp/fake.rexp"):
+    """A1 acquired, A3 imaged (brightfield only), A5 empty. Folder-backed by default — attaching
+    images needs somewhere to persist them, so that is the real configuration."""
     e = new_experiment(name="Fake", experiment_id="testexp")
+    e.folder = folder
     e.add_well(WellHandle("A1", bundle_path="/x.zip", has_spectra=True))
     e.add_well(WellHandle("A3", source={"kind": "file", "bf": "/img/A3_BF.tif"}))
     e.add_well(WellHandle("A5"))
@@ -678,3 +680,31 @@ def test_open_button_is_enabled_for_a_well_that_has_images_but_no_bundle(_app):
     assert "A3" in panel._open_btn.text()
     panel._plate.select("A5")                            # still nothing to open
     assert panel._open_btn.isEnabled() is False
+
+
+def test_set_up_well_refuses_when_the_experiment_has_no_folder(_app):
+    """Without an experiment folder there is nowhere to persist an image source — experiment_meta,
+    the legacy single-session carrier, does not serialise it — so the attachment would silently
+    vanish on save. Refuse and say what to do instead."""
+    exp = _imaged_exp(folder=None)
+    panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif"})
+    panel._plate.select("A5")
+    panel._setup_btn.click()
+    assert exp.well("A5").source == {}, "an unpersistable source must not be recorded"
+    assert "new experiment" in panel._breadcrumb.text().lower()
+
+
+def test_opening_a_well_reports_a_failure_instead_of_raising_out_of_the_button(_app):
+    """A well whose image file has moved fails inside materialize. Unhandled, that traceback escapes
+    a Qt button handler and the operator sees nothing at all — just a dead click."""
+    def _boom(_well_id):
+        raise FileNotFoundError("bright field image not found: /img/A3_BF.tif")
+
+    exp = _imaged_exp()
+    panel = ep._ExperimentPanel(
+        get_experiment=lambda: exp, on_open_well=_boom, cluster_palette=PALETTE,
+        pick_images=lambda _w: None, probe_shape=lambda _p: (10, 10))
+    panel._plate.select("A3")
+    panel._open_btn.click()                       # must not raise
+    text = panel._breadcrumb.text()
+    assert "A3_BF.tif" in text, "the operator must be told WHICH file is missing"
