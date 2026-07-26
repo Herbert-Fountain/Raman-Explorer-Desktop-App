@@ -1,0 +1,441 @@
+# Multi-well experiments — per-well images, shared captures, cross-well comparison
+
+**Status:** Design (approved by Herb 2026-07-26; not yet planned or implemented)
+**Date:** 2026-07-26
+**Author:** Herb + design session
+**Supersedes/completes:** milestone **M3** of
+`docs/superpowers/specs/2026-07-20-phase1-container-design-decisions.md` (designed, never built)
+**Builds on:** `docs/superpowers/specs/2026-07-14-experiment-plate-architecture-design.md` (§6 file
+model, §7 Experiment tab, §8 colour library)
+
+---
+
+## 1. Motivation
+
+The Experiment tab presents a 24-well plate, but the application can only ever hold **one** well. Herb
+has bright-field and fluorescence images for wells **A1, A3 and A5** and no way to put them into one
+experiment: the plate's "Open in Targeting →" is permanently disabled for every well but A1, and there
+is no action anywhere that attaches an image to a well.
+
+Two further requirements were stated during design and are folded in here rather than retrofitted:
+
+- **Cross-well comparison.** Wells must eventually be viewable side by side (Herb has already done this
+  once out-of-app — see the A1 vs A3 comparison viewer).
+- **Shared multi-well captures.** In future a single image will cover **N wells at once**, deliberately,
+  so that fluorescence values are comparable across those wells by construction. That image must then be
+  split into per-well images.
+
+The second requirement is not a convenience — it is the fix for a known open gap. The existing A1 vs A3
+result ("A1 ≈ 1.5× A3 fluorescence") is caveated *exposure/gain unverified*. Imaging both wells in one
+exposure removes that caveat at the source. §9 shows that the naive implementation would silently
+destroy the very property that makes it work, which is why it is designed in now.
+
+---
+
+## 2. Why the app is stuck on one well (verified)
+
+| # | Blocker | Anchor |
+|---|---|---|
+| 1 | The experiment is bootstrapped from the currently-open session and the well id is **hardcoded to `A1`** | `napari_explorer.py:799` — `import_legacy_session(path, well_id="A1")` |
+| 2 | There is **no experiment file**. The plate map is serialised into `experiment_meta` *inside the loaded session's `.zip`* — the plate lives inside one of its own wells, so it cannot reference siblings | `targeting_session.py:211`, `app_state.py:34` |
+| 3 | There is **no per-well image-attachment action**. Bright field and fluorescence load only through Targeting Setup's "Add Tiff File" buttons, straight into the single shared `AppState` | `targeting_window.py:334`, `targeting_display.py:852` |
+| 4 | A well is "acquired" **iff `bundle_path` is set** — there is no state for *has images, no spectra*, which is where all three of Herb's wells are | `experiment.py:36-43` |
+
+What is **already built and reusable unchanged**: the `Experiment`/`WellHandle` container
+(`session/experiment.py`), the three-tier metadata cascade, named well-groups, colour-by, and the entire
+active-well swap machine — `swap_active` plus `WellSwapDriver` (dirty guard, in-flight-save wait,
+worker quiesce, per-well Explore state capture/restore). The swap works; it simply has nothing to swap
+*to*.
+
+**The gap is a file-model gap, not a UI gap.** A "load BF for A3" button without a container would have
+nowhere to put the result but the shared `AppState`, i.e. on top of A1.
+
+---
+
+## 3. Decisions (settled with Herb, 2026-07-26)
+
+| # | Decision | Rejected alternative |
+|---|---|---|
+| D1 | An experiment is a **folder**, created up front via `File ▸ New Experiment…` (name + location) | Lazy "save on first write"; linking scattered `.zip`s in place (breaks when files move) |
+| D2 | Images are attached **one well at a time**, picking bright field and fluorescence explicitly | Batch import with well ids parsed from filenames; batch import with a hand-filled assignment table |
+| D3 | After attaching images the user **stays on the plate** | Jumping straight into Targeting Setup |
+| D4 | A multi-well capture is split by **virtual crop** — the well stores `(capture, roi)` and crops on load — plus an explicit `Export well images…` action | Physically writing per-well tiffs (loses the parent link, see §9); always writing both |
+| D5 | **Phase 1 now** (§11): folder, index, per-well image import, open/swap, view records. Captures and the comparison viewer are additive later | Building the comparison viewer or capture splitting in the same pass |
+
+---
+
+## 4. On-disk model
+
+An experiment is a self-contained, movable folder:
+
+```
+Dox dose-response #3.rexp/
+├── experiment.json          the index — small, fast to read, the display authority
+├── wells/
+│   ├── A1.zip               a normal session bundle — today's exact format
+│   ├── A3.zip
+│   └── A5.zip
+└── views/
+    ├── A1.npz               the cross-well comparison record (§8)
+    ├── A3.npz
+    └── A5.npz
+```
+
+**Why a folder of bundles rather than one archive.** Each well bundle is written by today's
+`write_session_zip` and read by `_read_session_impl`, unchanged — so save, load and swap reuse the
+existing path verbatim. Saving one well never rewrites the other 23, which matters at ~1.6 GB per well.
+Wells stay independently openable and shareable. This is the "plate-over-zip first, fold zarr in later"
+decision from the Phase-1 decisions doc (Decision #2), now realised.
+
+All internal paths are **relative to the experiment folder**, so the folder can be moved or copied
+without breaking. Source image paths (§5, `kind: "file"`) are the one exception — they point outside and
+are stored absolute, with graceful handling when missing (§10).
+
+### 4.1 `experiment.json`
+
+```jsonc
+{
+  "schema": 1,
+  "experiment_id": "…uuid…",          // stable; survives renames
+  "name": "Dox dose-response #3",
+  "plate_meta":  { /* cascade tier 1 */ },
+  "groups":      { /* cascade tier 2 — name -> {wells, metadata} */ },
+  "captures": {                        // §9; empty until multi-well captures are used
+    "cap_001": {
+      "bf": "…/plate_scan_BF.tif",
+      "fl": "…/plate_scan_FL.tif",
+      "acquired_at": "2026-08-02T14:10:00",
+      "um_per_px": 0.62,
+      "flatfield": { "method": "local", "fitted_on": "capture" }
+    }
+  },
+  "wells": {
+    "A3": {
+      "metadata": { /* cascade tier 3 — this well's own overrides */ },
+      "source":   { "kind": "file", "bf": "…/A3_BF.tif", "fl": "…/A3_FL.tif" },
+      "bundle":   "wells/A3.zip",      // null until real work is saved into the well
+      "view":     "views/A3.npz",      // null until first save
+      "status":   "imaged",            // cached — see §6
+      "stamp":    { "mtime": 1785…, "size": 1690123456 }   // of `bundle`, for cache validation
+    }
+  }
+}
+```
+
+`experiment_meta_dict` / `apply_experiment_meta` (`experiment.py:173,186`) already produce and consume
+`name` + `plate_meta` + `wells{metadata}` + `groups`. This schema is that shape plus `captures`,
+`source`, `bundle`, `view`, `status` and `stamp` — an extension, not a replacement.
+
+### 4.2 `WellHandle` additions
+
+```python
+@dataclass
+class WellHandle:
+    well_id: str
+    bundle_path: str | None = None
+    source: dict = field(default_factory=dict)   # {"kind": "file"|"crop", …} — see §5
+    view_path: str | None = None                 # the comparison record (§8)
+    status: str = "empty"
+    metadata: dict = field(default_factory=dict)
+    handle_transient: dict | None = None
+```
+
+Still lightweight — no `bf_img`, no `labels`, no fluorescence arrays. Twenty-four handles remain trivial.
+
+---
+
+## 5. A well's image source has a *kind*
+
+```jsonc
+{ "kind": "file", "bf": "<abs path>", "fl": "<abs path>|null" }
+{ "kind": "crop", "capture": "cap_001", "roi": [x, y, w, h] }
+```
+
+Both resolve through **one** `materialize(handle)` interface that yields a bright-field array, an
+optional fluorescence array, `um_per_px`, and — for crops — the well's **parent-frame origin** `(x, y)`.
+
+What Herb has today is `kind: "file"`. The future multi-well capture is `kind: "crop"`. Building the
+`kind` seam in Phase 1 costs almost nothing and is what makes §9 additive instead of a rewrite. The
+`origin` field is carried through Phase 1 as `(0, 0)` for file-sourced wells, so no consumer needs to
+learn about it twice.
+
+**Wells sharing a capture form an FL-comparable set.** This is recorded structurally, not remembered by
+the operator, and §9 explains why that matters.
+
+---
+
+## 6. Well status — derived from content, cached in the index
+
+The ladder gains a rung:
+
+```
+empty  →  configured  →  imaged  →  in progress  →  acquired
+```
+
+| Status | Meaning |
+|---|---|
+| `empty` | nothing recorded |
+| `configured` | has own metadata, or belongs to a named group (unchanged from today) |
+| **`imaged`** | **has an image source — bright field present, no spectra** |
+| `in progress` | targets exported / partial merge |
+| `acquired` | band results merged |
+
+Today `well_status()` returns `acquired` the instant `bundle_path` is set (`experiment.py:36-43`). That
+becomes **wrong** as soon as a bundle can contain images and no spectra — which is the normal state of
+every well between setup and acquisition. Status must therefore be derived from **content** (does the
+bundle hold band results?), not from the bundle's existence.
+
+Opening 24 zips to paint a plate is unacceptable, so:
+
+- The index caches each well's `status`, written whenever that well is saved.
+- The bundle's `(mtime, size)` is cached alongside as `stamp`. On load, a cheap `stat` per well
+  validates the cache; on mismatch that well's status is recomputed from the bundle.
+- **The index is the authority for display; the bundle is the authority on open.**
+
+This keeps a bundle edited outside the app from leaving a lying plate, at the cost of one `stat` per
+well.
+
+---
+
+## 7. Attaching images to a well
+
+A new plate action, **"Set up well…"**, enabled when exactly one well is selected and that well is not
+already `acquired`:
+
+```
+Set up well A3
+  Bright field image:   [ …/A3_BF.tif ]   [Browse…]
+  Fluorescence image:   [ …/A3_FL.tif ]   [Browse…]   (optional)
+
+                                        [Cancel]  [Add]
+```
+
+On **Add**:
+
+1. **Validate.** Bright field is readable. If fluorescence is given, its pixel dimensions must match the
+   bright field — reusing the check the existing fluorescence loader already enforces
+   (`targeting_display.py:852`), so a mismatch is caught at import rather than surfacing later as a
+   silent misalignment.
+2. Record `source = {"kind": "file", …}` on the handle; status → `imaged`.
+3. Write `experiment.json`.
+4. Repaint the plate. **Stay on the plate** (D3).
+
+**No bundle is written yet.** A well with only images is a lightweight reference; its `.zip` is created
+the first time that well is opened and real work is saved into it. Loading three wells' images therefore
+costs three small index writes, not three ~700 MB archives.
+
+A secondary entry point, **"Set up well… ▸ From existing session"**, adopts an existing `.zip` as a
+well — the migration path for today's single-session work (§10).
+
+---
+
+## 8. Materializing a well, and the contamination guard
+
+`swap_active` (`experiment.py:230`) already handles the hard parts. Two changes:
+
+- **Precondition.** Today: `if not dest.bundle_path: raise`. Becomes: a well is openable if it has a
+  bundle **or** an image source.
+- **`_materialize_destination`** — the seam already reserved for exactly this in `well_swap.py:169` —
+  gains a second branch:
+  - *has a bundle* → today's `_load_session_path` + forced synchronous rebuild. **Unchanged.**
+  - *images only* → **fresh-well materialize**: reset the shared `AppState`, then run the existing
+    bright-field and fluorescence load paths on the resolved source.
+
+The post-condition callers depend on — the destination's art is fully built on return — is preserved in
+both branches.
+
+### 8.1 The guard (load-bearing, scientific integrity)
+
+The fresh-well branch is the one place this design can silently corrupt data, and **this codebase already
+carries the scar**. From `test_session_carryover.py:413-419`: loading well B's plain bright field over
+well A left A's nucleus mask, A's hand-drawn nuclei and A's `{cell_id: status}` map resident, with A's
+outlines drawn on B's image. The session-load path is safe only because `_restore_*` runs behind it and
+overwrites everything; a bare bright-field load has nothing running after it.
+
+The consequence is not cosmetic. A stranded label map would **attribute well A1's cells to well A3**, and
+excluding a cell drops its Raman from every downstream statistic at the ingest choke-point.
+
+**Requirement.** Fresh-well materialize clears state through **one explicit reset** over `SAVABLE_KEYS`
+(`app_state.py:27-37`) — never by relying on the loaders to overwrite. In particular it must clear
+`labels`, `mosaic_cells`, `nucleus_mask`, `nucleus_manual_mask`, `nucleus_cell_status`, `region_polys`,
+`include_polys`, `band_results`, `band_results_npz`, `measured_ids`, `landmarks`, `blank_*` and
+`acquisition_sessions`.
+
+The reset covers **every** `SAVABLE_KEY` — the enumeration above names the dangerous ones, it does not
+narrow the set. Two keys are experiment-scoped rather than well-scoped and are handled deliberately
+rather than by omission: `experiment_meta` is cleared (the plate map now lives in `experiment.json`, §11,
+so the state key is vestigial), and `ml_runs` is cleared (a run's leaderboard belongs to the well whose
+spectra trained it). Deriving the reset *from* `SAVABLE_KEYS` rather than from a hand-copied list is
+load-bearing: a key added to the frozenset later must be cleared automatically, not silently missed.
+
+**Guard test.** Swap a segmented A1 → an images-only A3 and assert zero cells, zero labels, no nucleus
+mask, no nucleus status map, no band results, no landmarks. **Mutation-test it** — remove one key from
+the reset and confirm the test goes red — per the project's guard-verification discipline.
+
+---
+
+## 9. Multi-well captures — and the flat-field rule (Phase 2, designed now)
+
+### 9.1 The concept
+
+One image covers N wells; each well is a rectangular region of it:
+
+```
+      capture cap_001  (one exposure, one gain, one instant)
+   ┌──────────────────────────────────────────┐
+   │   ┌────────┐        ┌────────┐           │
+   │   │   A1   │        │   A3   │           │      A1 → roi [ 120,  80, 900, 900]
+   │   └────────┘        └────────┘           │      A3 → roi [1380,  80, 900, 900]
+   └──────────────────────────────────────────┘
+```
+
+Splitting is an ROI-drawing view over the parent (`pg.ROI`, already precedented in this codebase as
+`_ScaleBarROI`, `targeting_surface.py:191`): draw a region, assign it a well id, repeat. Each assignment
+writes `source = {"kind": "crop", "capture": …, "roi": …}`. Adjusting a well's framing later is an ROI
+edit, not a re-export.
+
+`Export well images…` writes per-well tiffs on demand for figures or external tools. It is an **export**,
+never the storage model (D4).
+
+### 9.2 The flat-field trap — METHODOLOGICAL, affects quantitative data
+
+`estimate_flatfield` (`fl_channels.py:389`) fits an illumination model **from whatever image it is
+handed**, and `flatfield_divisor` (`fl_channels.py:476`) normalises that model by `model["mean"]` — the
+mean of the fitted field *over that same image*. `compute_readouts_dual` (`fl_channels.py:525`) calls
+`estimate_flatfield(image, …)` on whatever fluorescence image is resident in the `AppState`.
+
+Therefore, if wells are cropped out of a shared capture and each crop is flat-fielded independently,
+**each well's background is normalised to its own mean** — which erases precisely the between-well
+intensity difference that the shared exposure existed to preserve. A genuine 1.5× difference would be
+flattened toward 1.0, silently, with `provenance.applied = True` reporting success.
+
+**The rule.** For crop-sourced wells the illumination model is fitted **once, on the parent capture**,
+stored on the capture, and each well's cells look up the divisor at **parent-frame coordinates**
+(cell centroid + the well's ROI origin). Never per crop.
+
+**Implementation.** `compute_readouts_dual` gains an optional injected `model` plus a coordinate
+`origin`, instead of unconditionally fitting on the image it is passed. Small and surgical: these are
+pure functions with existing tests, and the dual `raw`/`active` + provenance contract
+(`fl_channels.py:538` — "the raw readout is preserved alongside the corrected one, and the modification
+is recorded") is untouched. The well carries its `origin` from §5.
+
+**Corollary — the case for virtual crops (D4).** If splitting wrote independent per-well tiffs, the ROI
+origin and the parent link would be gone and the correct lookup would be unreconstructable. Storing
+`(capture, roi)` makes comparability **structural**: the well cannot forget which exposure it came from.
+
+**Guard test.** Build a synthetic capture with a known illumination gradient and two wells of *equal*
+true intensity sitting at different positions. Assert (a) parent-fitted correction recovers equal
+readouts, and (b) per-crop correction does **not** — the failing arm is what documents the trap.
+
+**Reporting requirement.** A cross-well fluorescence comparison states whether the wells share a capture.
+Different captures → uncontrolled exposure/gain → the comparison is flagged, exactly as the current A1 vs
+A3 result is caveated.
+
+---
+
+## 10. Cross-well comparison — the seam built in Phase 1
+
+Only one well is resident in RAM, by decision, and that is not negotiable (~1.6 GB each; 24 wells is
+tens of GB). But comparison does not need a live `AppState` — it needs each well's *display* image and
+its per-cell table.
+
+So **every well save also writes a small view record**, `views/<well>.npz`:
+
+| Contents | Size |
+|---|---|
+| downsampled bright field + fluorescence | ~MB |
+| `um_per_px`, image shape, parent-frame origin, capture id | bytes |
+| per-cell obs table: `id, x, y, area, fl_raw, fl_active, flatfield_applied, gate_group` | ~KB |
+| the canonical staleness signature of the inputs | bytes |
+
+A comparison view is then a pure consumer of N view records, materialising nothing. This is what the
+plate architecture already committed to for pooled analysis: *stream per-well tables from the on-disk
+stores, never from 24 live `AppState`s* (plate design §6).
+
+**Writing view records from day one is the entire retrofit-avoidance.** The Phase-3 viewer adds a
+window; it adds no storage.
+
+Each record is keyed by the **canonical staleness signature** of its inputs — the single content/
+provenance token specified in `docs/superpowers/specs/2026-07-20-canonical-staleness-signature-design.md`,
+covering band-results content, preprocessing config, the excluded-cell set, and fluorescence/round scope.
+A path-keyed or mtime-keyed record would be unsafe here: excluding a cell changes the obs table without
+touching any file path. **A signature mismatch means recompute, never display** — so a stale thumbnail or
+obs table can never misrepresent re-segmented or re-excluded data. If that unified signature has not
+landed when Phase 1 is built, the view record stores the inputs it can hash and the comparison viewer
+(Phase 3) must refuse to render on a miss rather than fall back to the stale record.
+
+**Same-capture special case.** Wells from one capture have a strictly better comparison than
+side-by-side: show the **parent image itself** with each well's ROI outlined. That is not two views
+placed next to each other — it is the original single measurement, with no registration, no rescaling
+and no exposure difference to argue about. Phase 3 should offer it whenever the wells share a capture.
+
+---
+
+## 11. Persistence, migration, backward compatibility
+
+- **Menu.** `File ▸ New Experiment…` (name + location) and `File ▸ Open Experiment…`, alongside the
+  existing `Open Session` / `Save As`.
+- **Save Experiment** writes `experiment.json`, and saves the active well's bundle + view record if it
+  is dirty. Swapping away from a dirty well already prompts (the existing dirty guard).
+- **`Open Session` on a lone `.zip` keeps working exactly as today** — wrapped as a one-well experiment,
+  as it already is.
+- **Migration.** Plate metadata currently lives in the session's `experiment_meta` key. On adopting a
+  legacy session into an experiment, that dict is read once and lifted into `experiment.json`;
+  `experiment_meta` remains in the bundle, harmless and ignored. One-time, non-destructive, no schema
+  bump on the `.zip`.
+- **Missing source images.** A `kind: "file"` well whose tiff has moved reports `imaged (source
+  missing)` on the plate and offers *Relocate…* on open. It never fails silently and never opens with a
+  blank image.
+
+### 11.1 Phasing
+
+| Phase | Scope | Rationale |
+|---|---|---|
+| **1 — now** | Experiment folder, index, per-well image import (`kind: "file"`), status ladder, open/swap + contamination guard, **view records**, menu, migration | Unblocks A1/A3/A5 today; lays both seams |
+| **2** | Captures, ROI-splitting UI, **capture-scoped flat-field**, `Export well images…` | When multi-well captures begin |
+| **3** | Side-by-side comparison viewer, incl. the same-capture parent view | Pure consumer of Phase-1 view records |
+
+---
+
+## 12. Testing
+
+**Pure / Qt-free**
+
+- `experiment.json` round-trip: metadata, groups, sources, captures, view refs.
+- Folder is movable: relative paths resolve after the folder is renamed and copied.
+- Status derivation across all five rungs; `stamp` invalidation recomputes.
+- `source` resolution for both kinds; crop yields the correct sub-array **and** origin.
+- Flat-field: parent-fitted vs per-crop on a synthetic gradient (§9.2) — the failing arm is the point.
+
+**Qt / offscreen**
+
+- "Set up well…" validation: unreadable bright field; fluorescence/bright-field size mismatch.
+- **Cross-well contamination guard** (§8.1), mutation-tested.
+- Plate repaint: `imaged` wells render on the new rung; `Open` enables on an images-only well.
+- A boot/`gui_capture` pass, since widget construction changes.
+
+**Discipline reminders for the implementer**
+
+- Re-run `test_codebase_metrics` (function-length ceiling) — `main()` is already at it.
+- Keep the widget class names `_ExperimentPanel` / `_PlateWidget` exactly; the a11y golden keys on them.
+- Use `raman.core.qt_wait.wait_for`, never a tight `QTest.qWait` poll.
+- Append a dated `RESEARCH_NOTEBOOK.md` entry — §9.2 in particular is methods-section material — and
+  run `python tools/notebook_toc.py`.
+
+---
+
+## 13. Out of scope
+
+- **Two wells resident simultaneously.** Comparison reads view records; it never holds two `AppState`s.
+- **Cross-well pooled statistics.** That is the modular analysis surface (plate design §9–§10); this
+  design supplies the per-well tables it will consume, and nothing more.
+- **Automatic well detection** in a multi-well capture (circle finding). ROIs are drawn by hand.
+- **Cross-plate / Project level.** Unchanged — still designed, still deferred.
+
+## 14. Open questions
+
+- Downsample factor for view-record images — fixed, or sized to a target pixel budget?
+- Should a capture's ROIs be constrained to equal dimensions, so crops are directly stackable? Convenient
+  for comparison, restrictive if wells are unevenly framed. Leaning unconstrained, with a warning.
+- Whether `in progress` is derivable in Phase 1 or waits for acquisition state (it is already noted as
+  deferred in `experiment.py:37`).
