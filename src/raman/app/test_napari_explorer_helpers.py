@@ -403,10 +403,9 @@ class TestWireExperimentFileActions:
         menu.show_menu()
         assert all(a.visible for a in menu.added)
 
-    def test_new_experiment_asks_for_a_name_then_a_location(self, monkeypatch):
+    def test_new_experiment_creates_the_folder_the_operator_named(self, monkeypatch):
         from raman.app import dialogs
-        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "Dox #3")
-        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/Dox #3.rexp")
         ctl = self._controller()
         new, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
         new()
@@ -414,24 +413,18 @@ class TestWireExperimentFileActions:
         assert kind == "new" and name == "Dox #3"
         assert folder.replace("\\", "/").endswith("/plates/Dox #3.rexp")
 
-    def test_new_experiment_does_nothing_if_either_prompt_is_dismissed(self, monkeypatch):
+    def test_new_experiment_does_nothing_if_the_prompt_is_dismissed(self, monkeypatch):
         from raman.app import dialogs
-        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates")
-        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "")
         ctl = self._controller()
         new, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
-        new()
-        assert ctl.calls == []
-        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "Named")
-        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "")
         new()
         assert ctl.calls == []
 
     def test_an_existing_experiment_is_reported_not_overwritten(self, monkeypatch):
         from raman.app import dialogs
         shown = []
-        monkeypatch.setattr(dialogs, "text_input", lambda *a, **k: "Dox #3")
-        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/Dox #3.rexp")
         monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
         ctl = types.SimpleNamespace(
             new_experiment=lambda *a, **k: (_ for _ in ()).throw(FileExistsError()),
@@ -451,3 +444,112 @@ class TestWireExperimentFileActions:
         _new, open_exp = ne._wire_experiment_file_actions(None, None, None, ctl)
         open_exp()
         assert shown and "experiment.json" in shown[0]
+
+
+class TestNewExperimentLocation:
+    """New Experiment asks ONCE, in the folder where session bundles already live.
+
+    The first cut asked for a name with ``dialogs.text_input`` and then a directory. That shipped two
+    bugs in one line: ``text_input`` returns ``(text, ok)`` — a TUPLE — so a Cancel returned
+    ``("", False)``, which is truthy and sailed past the falsiness check; and the tuple travelled into
+    ``Experiment.name``, where the panel's ``QLabel(name)`` raised. One save-file prompt has neither
+    failure mode and puts the experiment in the right place by default.
+    """
+
+    def _ctl(self, calls):
+        return types.SimpleNamespace(
+            default_location=lambda: "/data/targeting/sessions",
+            new_experiment=lambda folder, name="": calls.append(("new", folder, name)),
+            open_experiment=lambda folder: calls.append(("open", folder)))
+
+    def test_it_starts_in_the_sessions_folder(self, monkeypatch):
+        from raman.app import dialogs
+        seen = {}
+
+        def _save(owner, title, *, start_dir="", name="", filt=""):
+            seen.update(start_dir=start_dir, name=name)
+            return "/data/targeting/sessions/Dox #3.rexp"
+
+        monkeypatch.setattr(dialogs, "get_save_file", _save)
+        calls = []
+        new, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        new()
+        assert seen["start_dir"] == "/data/targeting/sessions"
+        assert calls and calls[0][1].endswith("Dox #3.rexp")
+
+    def test_the_name_is_a_string_taken_from_the_folder_stem(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file",
+                            lambda *a, **k: "/data/targeting/sessions/Dox #3.rexp")
+        calls = []
+        new, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        new()
+        _kind, _folder, name = calls[0]
+        assert isinstance(name, str), f"name reached the container as {type(name).__name__}"
+        assert name == "Dox #3", "the suffix is not part of the experiment's name"
+
+    def test_the_suffix_is_added_when_the_operator_omits_it(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file",
+                            lambda *a, **k: "/data/targeting/sessions/Plate 7")
+        calls = []
+        new, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        new()
+        assert calls[0][1].endswith(".rexp") and calls[0][2] == "Plate 7"
+
+    def test_cancelling_creates_nothing(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "")
+        calls = []
+        new, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        new()
+        assert calls == []
+
+    def test_open_experiment_also_starts_in_the_sessions_folder(self, monkeypatch):
+        from raman.app import dialogs
+        seen = {}
+
+        def _dir(owner, title, *, start_dir=""):
+            seen["start_dir"] = start_dir
+            return "/data/targeting/sessions/Plate 7.rexp"
+
+        monkeypatch.setattr(dialogs, "get_directory", _dir)
+        calls = []
+        _new, open_exp = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        open_exp()
+        assert seen["start_dir"] == "/data/targeting/sessions"
+        assert calls == [("open", "/data/targeting/sessions/Plate 7.rexp")]
+
+    def test_a_controller_without_a_location_still_works(self, monkeypatch):
+        """The targeting window may not be built yet; an empty start dir is the Qt default, not a
+        crash."""
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/x/E.rexp")
+        calls = []
+        ctl = types.SimpleNamespace(
+            new_experiment=lambda folder, name="": calls.append(("new", folder, name)),
+            open_experiment=lambda folder: None)
+        new, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        new()
+        assert calls and calls[0][2] == "E"
+
+
+class TestExperimentNameIsAlwaysDisplayable:
+    """Belt and braces on the crash itself: whatever a caller hands in, the container must hold a
+    STRING, because the panel puts it straight into a QLabel and Qt raises on anything else."""
+
+    def test_a_non_string_name_is_coerced_by_the_store(self, tmp_path):
+        from raman.session.experiment_store import create_experiment
+        exp = create_experiment(str(tmp_path / "e.rexp"), name=("Dox #3", True))
+        assert isinstance(exp.name, str)
+
+    def test_the_panel_titles_a_non_string_name_without_raising(self, tmp_path):
+        from qtpy.QtWidgets import QApplication
+        from raman.app import experiment_panel as ep
+        from raman.session.experiment import new_experiment
+        QApplication.instance() or QApplication([])
+        exp = new_experiment(name="ok")
+        exp.name = ("a", "tuple")                      # as the prompt bug produced
+        panel = ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
+                                    cluster_palette=[(1, 2, 3)])
+        assert isinstance(panel._title_lbl.text(), str)

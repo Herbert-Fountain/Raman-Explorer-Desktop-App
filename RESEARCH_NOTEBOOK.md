@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-291 entries across 2 months, newest first — the same order as the notebook itself.
+292 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 284 entries
+### 2026-07 — 285 entries
 
+- 2026-07-26 — [A shipped crash in New Experiment, and why the verification missed it](#2026-07-26--a-shipped-crash-in-new-experiment-and-why-the-verification-missed-it)
 - 2026-07-26 — [Shared multi-well captures, capture-scoped illumination correction, and an honest cross-well comparison](#2026-07-26--shared-multi-well-captures-capture-scoped-illumination-correction-and-an-honest-cross-well-comparison)
 - 2026-07-26 — [Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures](#2026-07-26--multi-well-experiments-per-well-images-an-experiment-folder-and-the-flat-field-rule-for-shared-captures)
 - 2026-07-23 — [Named well-groups: a middle cascade tier for treatment/control sets, with a group editor](#2026-07-23--named-well-groups-a-middle-cascade-tier-for-treatmentcontrol-sets-with-a-group-editor)
@@ -319,6 +320,55 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — A shipped crash in New Experiment, and why the verification missed it
+
+**Motivation.** Creating an empty experiment from the File menu crashed immediately with
+`QLabel.__init__ called with wrong argument types: QLabel.__init__(tuple)`. Reported from the running
+application, on the very first action a new user would take.
+
+**What went wrong.** `dialogs.text_input` returns `(text, ok)` — a **tuple** — as its own docstring
+says. The New Experiment handler treated it as a string:
+
+    name = dialogs.text_input(owner, "New experiment", "Name for this experiment:")
+    if not name:
+        return
+
+That is two defects in one line. A Cancel returns `("", False)`, and a non-empty tuple is **truthy**,
+so the guard never fired and an experiment was created that the operator had explicitly declined. The
+tuple was then written into `Experiment.name`, and the panel's `QLabel(exp.name or "Experiment")`
+raised, taking the whole tab down. The folder name was derived from the tuple's repr as well, so a
+declined experiment would have appeared on disk under a Python literal.
+
+**Why the verification did not catch it.** `scripts/verify_multiwell.py` called
+`controller.new_experiment(...)` directly and never went through the menu handler, so the entire
+dialog-handling path — where the bug lived — was untested by the one check that runs the real
+application. A test that stops one layer below the user's actual entry point does not cover the entry
+point. The script now drives `_wire_experiment_file_actions` itself with only the file dialog patched,
+and asserts both that the name arrives as a `str` and that the panel title renders from it.
+
+**What changed.** New Experiment now asks **one** save-file question instead of a name prompt followed
+by a directory prompt: the typed filename *is* the folder, its stem *is* the experiment's name, and
+the `.rexp` suffix is added if omitted. That removes the tuple path entirely rather than patching
+around it. Two independent guards were added behind it, because a name reaches a `QLabel` and Qt
+raises on anything that is not a string: `create_experiment` coerces with `str(name or "")`, and the
+panel titles with `str(exp.name)`. Either alone would have prevented the crash; both are cheap.
+
+**Also — experiments now default to the session-bundle folder.** New and Open both start in
+`data/targeting/sessions`, resolved from the targeting window's `_sessions_dir()` through a new
+`default_location()` on the experiment controller, so experiments sit beside the session files the
+operator already looks for. The location remains fully changeable in the dialog.
+
+**A second lesson, about the test suite.** Updating the handler left three older tests patching the
+*old* dialogs; the new code then reached a **real** `QFileDialog`, which opened a modal that can never
+be answered under the offscreen platform and hung the run indefinitely. It surfaced only as a timeout
+with no failing test named. A test that patches the wrong dialog does not fail — it blocks. Worth
+remembering when a suite stops rather than fails.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` now runs 16 checks against the
+running application, including the menu handler end to end and the default location resolving to the
+real sessions directory.
+
 
 ## 2026-07-26 — Shared multi-well captures, capture-scoped illumination correction, and an honest cross-well comparison
 

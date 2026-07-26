@@ -543,7 +543,9 @@ class _ExperimentPanel:
         v.setSpacing(8)
 
         exp = self._get_experiment()
-        title = QLabel(exp.name or "Experiment")
+        # str() defensively: a QLabel raises on a non-string, and an experiment name arrives from a
+        # dialog. A bad name must degrade to a bad LABEL, never take the whole tab down.
+        title = QLabel(str(exp.name) if exp.name else "Experiment")
         title.setObjectName("exp_title")
         v.addWidget(title)
         self._title_lbl = title

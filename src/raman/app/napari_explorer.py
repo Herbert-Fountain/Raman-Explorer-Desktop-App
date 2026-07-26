@@ -820,6 +820,18 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         router.switch("Experiment")
         return exp
 
+    def default_location():
+        """Where session bundles are saved — experiments belong beside them, which is where the
+        operator already looks for their data. Empty if the targeting window cannot say yet."""
+        getter = getattr(targeting_window, "_sessions_dir", None)
+        if not callable(getter):
+            return ""
+        try:
+            return str(getter() or "")
+        except Exception:
+            _logger.debug("could not resolve the sessions directory", exc_info=True)
+            return ""
+
     def new_experiment_folder(folder, name=""):
         """File ▸ New Experiment — lay out the folder, then make it active."""
         return _adopt(_store.create_experiment(str(folder), name=name))
@@ -916,7 +928,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
                            get_experiment=_get_experiment, new_experiment=new_experiment_folder,
-                           open_experiment=open_experiment_folder)
+                           open_experiment=open_experiment_folder,
+                           default_location=default_location)
 
 
 def _build_file_menu(file_menu, menubar, save_handler, load_handler):
@@ -986,21 +999,44 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
     ``main()`` — the actions are appended then registered with the prune set, which the menu's
     ``aboutToShow`` handler re-reads, so they survive napari repopulating the menu.
 
-    An experiment is a FOLDER (index + per-well bundles), so "new" asks for a name and a location
-    rather than a filename. Kept at module scope so wiring it into ``main()`` costs one line —
-    ``main()`` is at the CI function-length ceiling.
+    An experiment is a FOLDER (index + per-well bundles), so "new" asks ONE save-file question — the
+    typed name IS the folder — starting in the directory where session bundles already live, which is
+    where the operator looks for their data.
+
+    **One prompt, deliberately.** The first cut asked for a name via ``dialogs.text_input`` and then a
+    directory, which shipped two bugs in one line: ``text_input`` returns ``(text, ok)`` — a TUPLE —
+    so a Cancel returned ``("", False)``, which is truthy and sailed straight past the falsiness
+    check, and the tuple then travelled into ``Experiment.name`` where the panel's ``QLabel(name)``
+    raised. A save-file prompt has neither failure mode.
+
+    Kept at module scope so wiring it into ``main()`` costs one line — ``main()`` is at the CI
+    function-length ceiling.
     """
     import os as _os
     from raman.app import dialogs
 
+    def _start_dir():
+        """Where session bundles live, so experiments land beside them. Empty (Qt's default) when the
+        controller cannot say yet — the targeting window may not be built."""
+        getter = getattr(controller, "default_location", None)
+        try:
+            return str(getter() or "") if callable(getter) else ""
+        except Exception:
+            _logger.debug("could not resolve the default experiment location", exc_info=True)
+            return ""
+
     def _new_experiment():
-        name = dialogs.text_input(owner, "New experiment", "Name for this experiment:")
-        if not name:
+        path = dialogs.get_save_file(
+            owner, "New experiment", start_dir=_start_dir(),
+            name=f"Experiment{EXPERIMENT_SUFFIX}",
+            filt=f"Experiment folder (*{EXPERIMENT_SUFFIX})")
+        if not path:
             return
-        parent = dialogs.get_directory(owner, "Choose where to create the experiment folder")
-        if not parent:
-            return
-        folder = _os.path.join(parent, _experiment_folder_name(name))
+        folder = str(path)
+        if not folder.lower().endswith(EXPERIMENT_SUFFIX):
+            folder += EXPERIMENT_SUFFIX
+        # The folder stem IS the name — always a str, and always what the operator typed.
+        name = _os.path.basename(folder)[:-len(EXPERIMENT_SUFFIX)]
         try:
             controller.new_experiment(folder, name=name)
         except FileExistsError:
@@ -1011,7 +1047,7 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             dialogs.error(owner, f"Could not create the experiment: {exc}")
 
     def _open_experiment():
-        folder = dialogs.get_directory(owner, "Open experiment folder")
+        folder = dialogs.get_directory(owner, "Open experiment folder", start_dir=_start_dir())
         if not folder:
             return
         try:

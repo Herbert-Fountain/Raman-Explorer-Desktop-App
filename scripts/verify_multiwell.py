@@ -93,6 +93,44 @@ def run(objs, workdir):
         return f"folder={os.path.basename(exp_folder)}"
     check("File > New Experiment creates the folder and adopts it", _create)
 
+    # --- 1b. the File menu HANDLER, not just the controller -----------------------------------
+    # The original verification called ctl.new_experiment directly and so never touched the menu
+    # handler — which is exactly where the shipped crash lived (dialogs.text_input returns a TUPLE,
+    # which sailed past a falsiness check and landed in Experiment.name, where QLabel raised).
+    def _menu_handler():
+        from raman.app import napari_explorer as ne
+        from raman.app import dialogs
+        from raman.app import experiment_panel as ep
+
+        target = os.path.join(workdir, "Via menu.rexp")
+        real_save = dialogs.get_save_file
+        dialogs.get_save_file = lambda *a, **k: target
+        try:
+            new_fn, _open_fn = ne._wire_experiment_file_actions(None, None, None, ctl)
+            new_fn()
+        finally:
+            dialogs.get_save_file = real_save
+
+        exp = ctl.get_experiment()
+        assert exp.folder == target, f"the menu handler did not adopt the folder: {exp.folder!r}"
+        assert isinstance(exp.name, str), f"name is a {type(exp.name).__name__}, not a string"
+        assert exp.name == "Via menu", repr(exp.name)
+        # ...and the panel that name goes into must actually build.
+        panel = ctl.build_widget()._experiment_panel
+        assert panel._title_lbl.text() == "Via menu", panel._title_lbl.text()
+        return f"name={exp.name!r} (a {type(exp.name).__name__}), title renders"
+    check("File > New Experiment via the MENU HANDLER yields a usable experiment", _menu_handler)
+
+    def _default_location():
+        loc = ctl.default_location()
+        assert loc and os.path.isdir(loc), f"sessions dir not resolved: {loc!r}"
+        assert "sessions" in loc.replace(chr(92), "/"), loc
+        return loc
+    check("new experiments default to the session-bundle folder", _default_location)
+
+    # Re-adopt the experiment this run is actually about.
+    ctl.open_experiment(exp_folder)
+
     # --- 2. attach real images through the REAL panel ----------------------------------------
     picked = {"value": None}
     widget = ctl.build_widget()                    # the PRODUCTION widget, real on_dirty wiring

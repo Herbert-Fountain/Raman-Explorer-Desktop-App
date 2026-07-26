@@ -90,7 +90,9 @@ def create_experiment(folder: str, name: str = "", experiment_id: str | None = N
         raise FileExistsError(f"{folder!r} already contains an experiment ({INDEX_NAME})")
     os.makedirs(os.path.join(folder, WELLS_DIR), exist_ok=True)
     os.makedirs(os.path.join(folder, VIEWS_DIR), exist_ok=True)
-    exp = new_experiment(name=name, experiment_id=experiment_id)
+    # Coerced: the panel puts this straight into a QLabel, which raises on a non-string. A caller
+    # handing in a prompt's (text, ok) tuple must not be able to crash the window it opens.
+    exp = new_experiment(name=str(name or ""), experiment_id=experiment_id)
     exp.folder = folder
     write_index(exp)
     return exp
