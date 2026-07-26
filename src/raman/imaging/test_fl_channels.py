@@ -852,3 +852,36 @@ def test_blank_clearance_px_measures_distance_to_the_nearest_cell():
     assert blank_clearance_px([(20.0, 25.0)], labels) == [5.0]
     assert blank_clearance_px([(28.0, 20.0)], labels) == [8.0]
     assert blank_clearance_px([(999.0, 0.0)], labels) == [0.0]
+
+
+# --- fl_fits_bf: does this fluorescence tiff belong to this brightfield? ---------------------------
+#
+# Asked when images are attached to a well, BEFORE anything is recorded. It mirrors as_channel_stack's
+# layout reasoning rather than repeating it loosely: an FL fits if removing exactly one axis leaves
+# the brightfield's (H, W). Getting this wrong in the permissive direction records a mismatched pair
+# whose per-cell readouts sample the wrong pixels; getting it wrong in the strict direction rejects a
+# perfectly good channels-first tiff.
+
+def test_fl_fits_bf_accepts_a_two_dimensional_match():
+    assert fl.fl_fits_bf((600, 800), (600, 800)) is True
+
+
+def test_fl_fits_bf_accepts_both_channel_layouts():
+    assert fl.fl_fits_bf((600, 800), (600, 800, 3)) is True     # channels last
+    assert fl.fl_fits_bf((600, 800), (3, 600, 800)) is True     # channels first
+
+
+def test_fl_fits_bf_rejects_a_different_field_of_view():
+    assert fl.fl_fits_bf((600, 800), (512, 512)) is False
+    assert fl.fl_fits_bf((600, 800), (512, 512, 3)) is False
+
+
+def test_fl_fits_bf_rejects_a_transposed_image():
+    """A 800x600 FL against a 600x800 BF is the same pixel count in the wrong orientation — accepting
+    it would overlay the image rotated, and every per-cell readout would come from the wrong place."""
+    assert fl.fl_fits_bf((600, 800), (800, 600)) is False
+
+
+def test_fl_fits_bf_rejects_unusable_dimensionality():
+    assert fl.fl_fits_bf((600, 800), (600,)) is False
+    assert fl.fl_fits_bf((600, 800), (2, 3, 600, 800)) is False

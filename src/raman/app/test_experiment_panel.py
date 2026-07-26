@@ -166,7 +166,9 @@ def test_status_legend_is_present(_app):
     assert panel._legend is not None
     entries = panel.legend_entries()
     labels = [text for text, _rgba in entries]
-    assert labels == ["Empty", "Configured", "Acquired"]
+    # 'Imaged' sits between Configured and Acquired: a well holds images for the whole interval
+    # between setup and measurement, and the legend has to name that state for the plate to be read.
+    assert labels == ["Empty", "Configured", "Imaged", "Acquired"]
     # Each legend swatch colour matches the plate's status colour for that status.
     by_label = {text: rgba for text, rgba in entries}
     assert by_label["Acquired"] == tuple(panel._plate.color_for("A1"))
@@ -229,7 +231,9 @@ def test_open_button_is_primary_when_enabled_and_helper_text_when_not(_app):
     assert panel._open_btn.styleSheet() != ""
     panel._plate.select("C3")            # empty -> disabled + a "why" helper label
     assert panel._open_btn.isEnabled() is False
-    assert "acquired" in panel._open_btn.text().lower()
+    # The precondition is having IMAGES, not being acquired — an images-only well is openable, and is
+    # in fact the one the operator wants next, to segment it.
+    assert "images" in panel._open_btn.text().lower()
     assert panel._open_btn.styleSheet() == ""
 
 
@@ -522,3 +526,155 @@ def test_group_member_reads_as_configured_on_the_plate(_app):
     exp.add_group("G", ["C1"])                                            # ...but in a group
     panel = _panel(exp=exp)
     assert panel._plate.color_for("C1") == ep._status_color("configured")  # configured, not empty
+
+
+# ==================================================================================================
+# "Set up well…" — attaching images to a well (multi-well design §7)
+# ==================================================================================================
+#
+# This is the action whose absence pinned the app to one well: with no way to attach a brightfield to
+# A3, the only well that could ever hold data was whichever session happened to be open. The panel
+# stays Qt-only — the file picker and the header probe are INJECTED, so this runs headless with no
+# tiffs on disk.
+
+def _imaged_exp():
+    """A1 acquired, A3 imaged (brightfield only), A5 empty."""
+    e = new_experiment(name="Fake", experiment_id="testexp")
+    e.add_well(WellHandle("A1", bundle_path="/x.zip", has_spectra=True))
+    e.add_well(WellHandle("A3", source={"kind": "file", "bf": "/img/A3_BF.tif"}))
+    e.add_well(WellHandle("A5"))
+    e.set_active("A1")
+    return e
+
+
+def _setup_panel(exp=None, picked=None, shapes=None, on_dirty=None):
+    """A panel whose image picker and header probe are fakes: ``picked`` is what the picker returns,
+    ``shapes`` maps a path to its (H, W)."""
+    exp = exp if exp is not None else _imaged_exp()
+    shapes = shapes if shapes is not None else {}
+    return ep._ExperimentPanel(
+        get_experiment=lambda: exp,
+        on_open_well=lambda _w: None,
+        cluster_palette=PALETTE,
+        on_dirty=on_dirty,
+        pick_images=lambda _wid: picked,
+        probe_shape=lambda p: shapes.get(str(p), (100, 100)),
+    )
+
+
+def test_set_up_well_records_the_image_source_and_makes_the_well_imaged(_app):
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif", "fl": "/img/A5_FL.tif"},
+                         shapes={"/img/A5_BF.tif": (600, 800), "/img/A5_FL.tif": (600, 800)})
+    panel._plate.select("A5")
+    panel._setup_btn.click()
+    src = exp.well("A5").source
+    assert src == {"kind": "file", "bf": "/img/A5_BF.tif", "fl": "/img/A5_FL.tif"}
+    assert exp.well_status_of("A5") == "imaged"
+
+
+def test_set_up_well_accepts_a_brightfield_with_no_fluorescence(_app):
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif", "fl": None})
+    panel._plate.select("A5")
+    panel._setup_btn.click()
+    assert exp.well("A5").source == {"kind": "file", "bf": "/img/A5_BF.tif"}
+
+
+def test_set_up_well_refuses_a_fluorescence_image_that_does_not_match_the_brightfield(_app):
+    """Caught HERE, at the moment the mistake is made, rather than surfacing much later as a
+    misaligned overlay or a per-cell readout sampled from the wrong pixels. Nothing is recorded."""
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif", "fl": "/img/other_FL.tif"},
+                         shapes={"/img/A5_BF.tif": (600, 800), "/img/other_FL.tif": (512, 512)})
+    panel._plate.select("A5")
+    panel._setup_btn.click()
+    assert exp.well("A5").source == {}, "a mismatched pair must not be recorded"
+    assert "match" in panel._breadcrumb.text().lower()
+
+
+def test_set_up_well_needs_exactly_one_selected_well(_app):
+    """Images belong to ONE well, so unlike a metadata edit this action does not bulk-apply. The
+    button disables rather than silently attaching the same brightfield to every selected well."""
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked={"bf": "/img/x.tif"})
+    panel._plate.select("A5")
+    assert panel._setup_btn.isEnabled() is True
+    panel._plate._apply_click_selection("A1", ctrl=True, shift=False)   # now two selected
+    assert panel._setup_btn.isEnabled() is False
+    panel._setup_btn.click()                                            # disabled → swallowed
+    assert exp.well("A5").source == {}
+
+
+def test_set_up_well_handler_also_guards_the_multi_selection_directly(_app):
+    """Defence in depth: the disabled button is the affordance, but the handler must refuse too — a
+    keyboard shortcut or a future call site would otherwise bypass the only check."""
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked={"bf": "/img/x.tif"})
+    panel._plate.select("A5")
+    panel._plate._apply_click_selection("A1", ctrl=True, shift=False)
+    panel._on_setup_well()                                              # called directly
+    assert exp.well("A5").source == {} and "one well" in panel._breadcrumb.text().lower()
+
+
+def test_set_up_well_leaves_an_acquired_well_alone(_app):
+    """A1 already holds spectra; re-pointing it at raw images would orphan its segmentation and
+    measurements behind an image source that knows nothing about them."""
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked={"bf": "/img/nope.tif"})
+    panel._plate.select("A1")
+    assert panel._setup_btn.isEnabled() is False
+    panel._setup_btn.click()
+    assert exp.well("A1").source == {}
+
+
+def test_cancelling_the_picker_records_nothing(_app):
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked=None)              # the operator dismissed the dialog
+    panel._plate.select("A5")
+    panel._setup_btn.click()
+    assert exp.well("A5").source == {}
+
+
+def test_set_up_well_fires_on_dirty_so_the_experiment_is_persisted(_app):
+    fired = []
+    exp = _imaged_exp()
+    panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif"}, on_dirty=lambda: fired.append(1))
+    panel._plate.select("A5")
+    panel._setup_btn.click()
+    assert fired, "attaching images must mark the experiment for saving"
+
+
+# --- the new status rung on the plate -------------------------------------------------------------
+
+def test_imaged_wells_get_their_own_colour_distinct_from_every_other_status(_app):
+    panel = _setup_panel()
+    imaged = panel._plate.color_for("A3")
+    acquired = panel._plate.color_for("A1")
+    empty = panel._plate.color_for("A5")
+    assert len({imaged, acquired, empty}) == 3, "imaged must be readable at a glance from the others"
+
+
+def test_the_legend_names_the_imaged_rung(_app):
+    panel = _setup_panel()
+    labels = [t for t, _rgba in panel.legend_entries()]
+    assert "Imaged" in labels
+
+
+def test_progress_reports_imaged_wells_alongside_acquired(_app):
+    """Three wells with images and none measured must not read as "Acquired 0 of 24" with nothing
+    else — that is the plate telling the operator their morning's work did not register."""
+    panel = _setup_panel()
+    text = panel._progress_lbl.text()
+    assert "Acquired 1 of 24" in text
+    assert "1 imaged" in text
+
+
+def test_open_button_is_enabled_for_a_well_that_has_images_but_no_bundle(_app):
+    """The images-only well is precisely the one the operator wants to open next — to segment it."""
+    panel = _setup_panel()
+    panel._plate.select("A3")
+    assert panel._open_btn.isEnabled() is True
+    assert "A3" in panel._open_btn.text()
+    panel._plate.select("A5")                            # still nothing to open
+    assert panel._open_btn.isEnabled() is False

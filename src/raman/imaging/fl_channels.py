@@ -12,6 +12,31 @@ def load_fl_stack(path):
     return np.asarray(tifffile.imread(str(path)))
 
 
+def fl_fits_bf(bf_hw, fl_shape) -> bool:
+    """Does an FL image of shape ``fl_shape`` belong to a BF of shape ``bf_hw``?
+
+    Asked when images are attached to a well, BEFORE anything is recorded, so a mismatched pair is
+    refused where the mistake was made. Deliberately mirrors :func:`as_channel_stack`'s layout rule
+    rather than restating it loosely — an FL fits if it is exactly ``bf_hw``, or if removing exactly
+    one axis leaves ``bf_hw`` **in order** (either channel layout).
+
+    Order matters: an 800x600 FL against a 600x800 BF has the same pixel count in the wrong
+    orientation, and accepting it would overlay the image transposed, sampling every per-cell readout
+    from the wrong place.
+    """
+    try:
+        h, w = int(bf_hw[0]), int(bf_hw[1])
+        shape = tuple(int(n) for n in fl_shape)
+    except (TypeError, ValueError, IndexError):
+        return False
+    if len(shape) == 2:
+        return shape == (h, w)
+    if len(shape) != 3:
+        return False
+    # Drop each axis in turn; the remaining pair must be (H, W) in that order.
+    return any(shape[:ax] + shape[ax + 1:] == (h, w) for ax in range(3))
+
+
 def as_channel_stack(arr, bf_hw):
     """Normalize `arr` to channels-first (N, H, W). The channel axis is the one
     whose size is not in the BF spatial dims; the other two are (H, W). A 2-D

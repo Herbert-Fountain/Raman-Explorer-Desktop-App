@@ -52,10 +52,16 @@ _logger = _get_logger("experiment")
 _STATUS_COLORS = {
     "empty": (216, 216, 212, 255),        # light, low-saturation grey — the "hollow" look
     "configured": (240, 173, 45, 255),    # amber
+    # 'imaged' — has bright field (and usually fluorescence) but no spectra yet. This is where a well
+    # sits for the whole interval between setup and measurement, so it needs to be readable at a
+    # glance. Blue: well separated from the amber/green pair under common colour-vision deficiencies,
+    # which those two are not from each other.
+    "imaged": (62, 129, 194, 255),
     "acquired": (46, 170, 100, 255),      # green
 }
 _STATUS_FALLBACK = (150, 150, 150, 255)
-_STATUS_LEGEND = (("empty", "Empty"), ("configured", "Configured"), ("acquired", "Acquired"))
+_STATUS_LEGEND = (("empty", "Empty"), ("configured", "Configured"),
+                  ("imaged", "Imaged"), ("acquired", "Acquired"))
 #: A well whose color-by value is missing renders neutral grey — so "missing" never reads as "low".
 _MISSING_COLOR = (214, 214, 218, 255)
 
@@ -139,6 +145,13 @@ QLineEdit:disabled, QComboBox:disabled {{ background: #F4F4F6; color: #A6A6AC; }
 def _status_color(status):
     """RGBA tuple for a well STATUS from the purpose-built status palette (empty/configured/acquired)."""
     return _STATUS_COLORS.get(status, _STATUS_FALLBACK)
+
+
+def _default_probe_shape(path):
+    """Read an image's shape from its header (no decode). Module-level so the panel's default dep is
+    a plain function, injectable in tests without touching the filesystem."""
+    from raman.imaging.image_probe import image_shape
+    return image_shape(path)
 
 
 def _pretty(key: str) -> str:
@@ -445,11 +458,16 @@ class _ExperimentPanel:
     progress + Open action; right pane = the typed parameter editor writing into the ``Experiment``
     container. Everything reads the container fresh through ``self._get_experiment()``."""
 
-    def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None):
+    def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None,
+                 pick_images=None, probe_shape=None):
         self._get_experiment = get_experiment
         self._on_open_well = on_open_well
         self._cluster_palette = list(cluster_palette or [])
         self._on_dirty = on_dirty
+        # Injected so the panel stays Qt-only and headless-constructible: the file picker and the
+        # header probe are the only two things "Set up well…" needs from outside Qt.
+        self._pick_images = pick_images if pick_images is not None else self._default_pick_images
+        self._probe_shape = probe_shape if probe_shape is not None else _default_probe_shape
         self.root = None
         self._selected = None
         self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all 24)
@@ -565,6 +583,12 @@ class _ExperimentPanel:
         v.addWidget(self._breadcrumb)
 
         v.addStretch(1)                              # collect all vertical slack in ONE place, not around
+        self._setup_btn = QPushButton("Set up well…")
+        self._setup_btn.setToolTip("Attach this well's bright field image (and optionally its "
+                                   "fluorescence image). The well can then be opened and segmented.")
+        self._setup_btn.setEnabled(False)
+        self._setup_btn.clicked.connect(self._on_setup_well)
+        v.addWidget(self._setup_btn)
         self._open_btn = QPushButton("Open in Targeting →")
         self._open_btn.setEnabled(False)
         self._open_btn.clicked.connect(self._on_open_clicked)
@@ -936,6 +960,77 @@ class _ExperimentPanel:
         self._refresh_progress()
         self._fire_dirty()
 
+    # --- attaching images to a well (multi-well design §7) -------------------
+    def _default_pick_images(self, well_id):
+        """The real two-file picker: bright field (required) then fluorescence (optional). Returns
+        ``{'bf': path, 'fl': path|None}`` or ``None`` if the operator dismissed it."""
+        from raman.app import dialogs
+        bf = dialogs.get_open_file(self.root, f"Select the bright field image for well {well_id}",
+                                   filt="Images (*.tif *.tiff *.png *.bmp)")
+        if not bf:
+            return None
+        fl = dialogs.get_open_file(self.root,
+                                   f"Select the fluorescence image for well {well_id} (optional)",
+                                   filt="Images (*.tif *.tiff)")
+        return {"bf": bf, "fl": fl or None}
+
+    def _image_pair_error(self, bf, fl):
+        """``None`` if the pair is usable, else an operator-facing reason.
+
+        The fluorescence image must cover the same field of view as the bright field — every per-cell
+        readout is sampled at the cell's bright-field coordinates, so a mismatched pair would read
+        intensities from the wrong pixels. Checking here means the mistake is caught where it was
+        made, not much later as an overlay that looks subtly wrong."""
+        from raman.imaging.fl_channels import fl_fits_bf
+        try:
+            bf_shape = self._probe_shape(bf)
+        except Exception as exc:
+            return f"could not read the bright field image ({exc})"
+        if not fl:
+            return None
+        try:
+            fl_shape = self._probe_shape(fl)
+        except Exception as exc:
+            return f"could not read the fluorescence image ({exc})"
+        if not fl_fits_bf(bf_shape[:2], fl_shape):
+            return (f"the fluorescence image {tuple(fl_shape)} does not match the bright field "
+                    f"{tuple(bf_shape[:2])} — they must cover the same field of view")
+        return None
+
+    def _on_setup_well(self):
+        wells = self._plate.selected_wells
+        if len(wells) != 1:
+            self._breadcrumb.setText("Select exactly one well, then “Set up well…”.")
+            return
+        well_id = wells[0]
+        if self._status_of(well_id) == "acquired":
+            self._breadcrumb.setText(f"Well {well_id} already holds measurements — its images cannot "
+                                     f"be re-pointed.")
+            return
+        picked = self._pick_images(well_id) or {}
+        bf = picked.get("bf")
+        if not bf:
+            return                                   # dismissed, or no bright field chosen
+        fl = picked.get("fl") or None
+        err = self._image_pair_error(bf, fl)
+        if err:
+            self._breadcrumb.setText(f"Well {well_id} not set up — {err}.")
+            _logger.info("rejected images for %s: %s", well_id, err)
+            return
+        source = {"kind": "file", "bf": str(bf)}
+        if fl:
+            source["fl"] = str(fl)
+        self._get_experiment().ensure_well(well_id).source = source
+        _logger.info("well %s images attached: bf=%s fl=%s", well_id, bf, fl)
+        self._plate.refresh()
+        self._refresh_progress()
+        self._update_breadcrumb(well_id)
+        self._update_open_button(well_id)
+        self._update_setup_button()
+        if self._color_by != "Status":
+            self._apply_color_by()
+        self._fire_dirty()
+
     def _on_color_by_changed(self, _idx):
         self._color_by = self._color_combo.currentData() or "Status"
         self._apply_color_by()
@@ -1021,6 +1116,7 @@ class _ExperimentPanel:
             self._refresh_editor()
         self._update_breadcrumb(well_id)
         self._update_open_button(well_id)
+        self._update_setup_button()
 
     def _update_breadcrumb(self, well_id):
         wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []
@@ -1040,22 +1136,40 @@ class _ExperimentPanel:
         self._breadcrumb.setText(f"Selected: {well_id} · {self._status_of(well_id)} — {summary}")
 
     def _update_open_button(self, well_id):
+        """A well is openable once it HOLDS something — a saved bundle OR images not yet saved into
+        one. The images-only well is precisely the one the operator wants to open next, to segment
+        it, so gating on the bundle alone left it permanently unreachable."""
         exp = self._get_experiment()
         h = exp.wells.get(well_id) if well_id else None
-        has_bundle = bool(h is not None and h.bundle_path)
-        self._open_btn.setEnabled(has_bundle)
-        if has_bundle:
+        openable = bool(h is not None and (h.bundle_path or h.source))
+        self._open_btn.setEnabled(openable)
+        if openable:
             self._open_btn.setText(f"Open {well_id} in Targeting →")
             self._open_btn.setStyleSheet(_PRIMARY_BTN_QSS)
         else:
-            self._open_btn.setText("Select an acquired well to open")
+            self._open_btn.setText("Select a well with images to open")
             self._open_btn.setStyleSheet("")
+
+    def _update_setup_button(self):
+        """Enabled for exactly one selected well that is not already acquired. Re-pointing an
+        acquired well at raw images would orphan its segmentation and measurements behind a source
+        that knows nothing about them."""
+        wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []
+        ok = len(wells) == 1 and self._status_of(wells[0]) != "acquired"
+        self._setup_btn.setEnabled(bool(ok))
 
     def _refresh_progress(self):
         exp = self._get_experiment()
         total = len(plate_well_ids())
-        acquired = sum(1 for h in exp.wells.values() if well_status(h) == "acquired")
-        self._progress_lbl.setText(f"Acquired {acquired} of {total}")
+        statuses = [exp.well_status_of(w) for w in exp.wells]
+        acquired = sum(1 for s in statuses if s == "acquired")
+        imaged = sum(1 for s in statuses if s == "imaged")
+        # Imaged wells are reported too: a morning spent attaching images to three wells must not
+        # read as "Acquired 0 of 24" with nothing else, which tells the operator none of it landed.
+        text = f"Acquired {acquired} of {total}"
+        if imaged:
+            text += f"  ·  {imaged} imaged, not yet measured"
+        self._progress_lbl.setText(text)
 
     # --- open ---------------------------------------------------------------
     def _on_open_clicked(self):
