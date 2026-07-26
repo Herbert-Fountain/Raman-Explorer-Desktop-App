@@ -50,6 +50,22 @@ def _downsample(img):
     return np.ascontiguousarray(arr[::step, ::step]).astype(np.float32, copy=False)
 
 
+def _flatfield_scope(state) -> str:
+    """Over which frame was the illumination correction fitted — ``'capture'``, ``'image'``, or ``''``
+    when none was applied.
+
+    Recorded because a shared exposure is necessary but NOT sufficient for comparing two wells: if each
+    well's correction was fitted on its own crop, the between-well illumination difference was never
+    removed. The comparison must be able to say so rather than infer comparability from the shared
+    capture alone.
+    """
+    prov = ((state.get("fl") or {}).get("readout_flatfield") or {})
+    scopes = {str((p or {}).get("scope") or "") for p in prov.values() if (p or {}).get("applied")}
+    if not scopes:
+        return ""
+    return scopes.pop() if len(scopes) == 1 else "mixed"
+
+
 def _cells_of(state):
     return list(state.get("mosaic_cells") or [])
 
@@ -117,6 +133,7 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
         "full_shape": np.asarray(np.asarray(bf).shape[:2], dtype=np.int64),
         "um_per_px": np.array(_as_float(state.get("um_per_px"))),
         "signature": np.array(view_signature(state)),
+        "flatfield_scope": np.array(_flatfield_scope(state)),
         "bf": _downsample(bf),
     }
     fl_stack = (state.get("fl") or {}).get("stack")

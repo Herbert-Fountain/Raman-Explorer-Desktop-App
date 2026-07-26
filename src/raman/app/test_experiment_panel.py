@@ -708,3 +708,180 @@ def test_opening_a_well_reports_a_failure_instead_of_raising_out_of_the_button(_
     panel._open_btn.click()                       # must not raise
     text = panel._breadcrumb.text()
     assert "A3_BF.tif" in text, "the operator must be told WHICH file is missing"
+
+
+# ==================================================================================================
+# "Add Multi-Well Capture…" — one image, N wells (multi-well design §9)
+# ==================================================================================================
+
+def _capture_panel(exp=None, picked=None, split=None, shapes=None, on_dirty=None):
+    exp = exp if exp is not None else _imaged_exp()
+    return ep._ExperimentPanel(
+        get_experiment=lambda: exp, on_open_well=lambda _w: None, cluster_palette=PALETTE,
+        on_dirty=on_dirty,
+        probe_shape=lambda p: (shapes or {}).get(str(p), (400, 1600)),
+        pick_capture=lambda: picked,
+        split_capture=lambda _bf, _wells: split)
+
+
+def test_a_capture_cuts_several_wells_that_all_record_the_same_capture_id(_app):
+    """The shared id IS the comparability claim: these wells were imaged in one exposure, and the
+    file says so rather than the operator having to remember."""
+    exp = _imaged_exp()
+    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif"},
+                           split={"B1": (0, 0, 400, 400), "B3": (600, 0, 400, 400)})
+    panel._capture_btn.click()
+    b1, b3 = exp.well("B1").source, exp.well("B3").source
+    assert b1["kind"] == "crop" and b3["kind"] == "crop"
+    assert b1["capture"] == b3["capture"], "wells from one capture must share its id"
+    assert b1["roi"] == [0, 0, 400, 400]
+    assert exp.captures[b1["capture"]]["bf"] == "/img/plate_BF.tif"
+    assert exp.well_status_of("B1") == "imaged"
+
+
+def test_the_capture_breadcrumb_states_the_wells_are_comparable(_app):
+    exp = _imaged_exp()
+    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"},
+                           split={"B1": (0, 0, 400, 400), "B3": (600, 0, 400, 400)})
+    panel._capture_btn.click()
+    assert "comparable" in panel._breadcrumb.text().lower()
+
+
+def test_unequal_regions_are_accepted_and_the_notice_is_surfaced(_app):
+    exp = _imaged_exp()
+    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"},
+                           split={"B1": (0, 0, 400, 400), "B3": (600, 0, 300, 350)})
+    panel._capture_btn.click()
+    assert exp.well("B3").source["roi"] == [600, 0, 300, 350]
+    assert "different sizes" in panel._breadcrumb.text()
+
+
+def test_dismissing_the_split_registers_no_capture(_app):
+    """The capture is registered only once the split succeeds — otherwise an abandoned dialog would
+    leave an orphan capture referenced by nothing."""
+    exp = _imaged_exp()
+    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"}, split=None)
+    panel._capture_btn.click()
+    assert exp.captures == {}
+
+
+def test_a_capture_whose_fluorescence_does_not_match_is_refused(_app):
+    exp = _imaged_exp()
+    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif", "fl": "/img/wrong.tif"},
+                           split={"B1": (0, 0, 400, 400)},
+                           shapes={"/img/plate_BF.tif": (400, 1600), "/img/wrong.tif": (100, 100)})
+    panel._capture_btn.click()
+    assert exp.captures == {} and "match" in panel._breadcrumb.text().lower()
+
+
+def test_a_capture_needs_an_experiment_folder(_app):
+    exp = _imaged_exp(folder=None)
+    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"}, split={"B1": (0, 0, 4, 4)})
+    panel._capture_btn.click()
+    assert exp.captures == {} and "new experiment" in panel._breadcrumb.text().lower()
+
+
+def test_an_acquired_well_is_not_offered_for_a_capture_region(_app):
+    """A1 already holds spectra; assigning it a region would orphan them behind an image source that
+    knows nothing about them."""
+    exp = _imaged_exp()
+    offered = {}
+    ep._ExperimentPanel(
+        get_experiment=lambda: exp, on_open_well=lambda _w: None, cluster_palette=PALETTE,
+        pick_capture=lambda: {"bf": "/img/plate_BF.tif"},
+        split_capture=lambda _bf, wells: offered.setdefault("wells", list(wells)) and None,
+    )._capture_btn.click()
+    assert "A1" not in offered["wells"] and "B1" in offered["wells"]
+
+
+def test_adding_a_capture_fires_on_dirty_so_it_is_persisted(_app):
+    fired = []
+    exp = _imaged_exp()
+    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"},
+                           split={"B1": (0, 0, 400, 400)}, on_dirty=lambda: fired.append(1))
+    panel._capture_btn.click()
+    assert fired
+
+
+# ==================================================================================================
+# "Compare Wells…" — side by side from the view records (multi-well design §10)
+# ==================================================================================================
+
+def _compare_panel(exp, shown, view_files=None):
+    return ep._ExperimentPanel(
+        get_experiment=lambda: exp, on_open_well=lambda _w: None, cluster_palette=PALETTE,
+        show_comparison=lambda result, images: shown.append((result, images)))
+
+
+def _with_views(tmp_path, wells, capture=None):
+    """An experiment whose wells have REAL view records on disk."""
+    import numpy as np
+    from raman.session.well_view import write_view_record
+    e = new_experiment(name="Fake", experiment_id="testexp")
+    e.folder = str(tmp_path)
+    for i, wid in enumerate(wells):
+        st = {"bf_img": np.zeros((20, 30), dtype=np.float32), "fl": {"stack": np.ones((20, 30))},
+              "mosaic_cells": [{"id": 1, "x": 1.0, "y": 1.0, "area_px": 100.0,
+                                "fl": 10.0 * (i + 1), "fl_raw": 20.0, "excluded": False}],
+              "labels": np.zeros((20, 30), dtype=np.int32), "um_per_px": 0.65}
+        path = tmp_path / f"{wid}.npz"
+        write_view_record(st, str(path), well_id=wid, capture_id=capture)
+        h = e.ensure_well(wid)
+        h.source = {"kind": "file", "bf": f"/img/{wid}.tif"}
+        h.view_path = str(path)
+    return e
+
+
+def test_compare_is_disabled_until_two_wells_with_records_are_selected(_app, tmp_path):
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp, [])
+    panel._plate.select("A1")
+    assert panel._compare_btn.isEnabled() is False, "one well is not a comparison"
+    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
+    assert panel._compare_btn.isEnabled() is True
+
+
+def test_a_well_that_was_never_opened_has_no_record_to_compare(_app, tmp_path):
+    """A view record only exists once a well has been opened and left. Wells without one are skipped
+    rather than shown as empty columns."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    exp.ensure_well("A5").source = {"kind": "file", "bf": "/img/A5.tif"}   # never opened
+    panel = _compare_panel(exp, [])
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("A5", ctrl=True, shift=False)
+    assert panel._compare_btn.isEnabled() is False
+
+
+def test_comparing_two_wells_passes_summaries_and_images_to_the_viewer(_app, tmp_path):
+    shown = []
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp, shown)
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
+    panel._compare_btn.click()
+    assert shown, "the viewer was never opened"
+    result, images = shown[0]
+    assert [w["well_id"] for w in result["wells"]] == ["A1", "A3"]
+    assert result["ratio"] == pytest.approx(2.0)          # medians 10 and 20
+    assert set(images) == {"A1", "A3"} and images["A1"]["bf"] is not None
+
+
+def test_separately_imaged_wells_are_reported_as_not_comparable(_app, tmp_path):
+    shown = []
+    exp = _with_views(tmp_path, ["A1", "A3"])              # no shared capture
+    panel = _compare_panel(exp, shown)
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
+    panel._compare_btn.click()
+    verdict = shown[0][0]["comparability"]
+    assert verdict["comparable"] is False and "exposure" in verdict["reason"].lower()
+
+
+def test_wells_from_one_capture_are_reported_as_comparable(_app, tmp_path):
+    shown = []
+    exp = _with_views(tmp_path, ["A1", "A3"], capture="cap_001")
+    panel = _compare_panel(exp, shown)
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
+    panel._compare_btn.click()
+    assert shown[0][0]["comparability"]["comparable"] is True

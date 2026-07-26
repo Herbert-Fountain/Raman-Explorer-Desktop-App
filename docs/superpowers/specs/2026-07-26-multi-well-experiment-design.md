@@ -558,3 +558,58 @@ rewritten. The mechanism is a **failure to remove** a spurious difference, not t
 one — which also means a real difference can stay masked when the gradient opposes it. The conclusion
 (fit once on the parent) is unchanged; the reasoning was corrected by the measurement above, not by
 argument.
+
+---
+
+## 17. Phase 2 UI + Phase 3 comparison (BUILT 2026-07-26)
+
+### 17.1 Captures and splitting
+
+`session/capture_split.py` (Qt-free) registers a capture and cuts wells out of it;
+`app/capture_split_dialog.py` is the drawing surface. Three rules live in the pure layer, not the
+widget:
+
+- **Regions are stored in the parent's full-resolution frame.** The operator draws on a downsampled
+  preview; `display_to_parent` scales back, rounding the origin down and the far edge up so a cell on
+  a boundary stays inside the well it was drawn into rather than being clipped out of both.
+- **Assignment is all-or-nothing.** A partial split would leave some wells cut from the capture and
+  others not, with no record of which half succeeded. A well that already holds measurements is
+  refused outright.
+- **Unequal regions are a notice, never a refusal** (D6). The dialog additionally will not accept an
+  unnamed region, or the same well claimed twice.
+
+The panel gains **"Add Multi-Well Capture…"**. The capture is registered only once the split
+succeeds, so an abandoned dialog leaves no orphan capture behind.
+
+### 17.2 Comparing wells
+
+`session/well_compare.py` (Qt-free) pools view records; `app/well_compare_dialog.py` shows them. The
+design decision is that **the verdict leads**: two images side by side imply comparability whether or
+not it holds, so the banner states it, and a ratio is labelled *descriptive only* when the wells were
+not imaged together.
+
+| situation | verdict |
+|---|---|
+| wells share a `capture_id`, corrected at capture scope | comparable |
+| wells share a `capture_id`, corrected per image | comparable **with a caveat** — the between-well illumination difference was never removed |
+| different captures, or imaged separately | not comparable — exposure and gain unverified |
+
+The middle row is why the view record now carries `flatfield_scope`. A shared exposure is necessary
+but **not sufficient**: if each well's correction was fitted on its own crop, §16.1's measurement
+applies and the difference between the wells is still entirely uncorrected.
+
+An unreadable record is skipped and reported rather than taking the whole comparison down. The viewer
+reads only view records — it never materialises a well, so the one-well-resident rule is untouched.
+
+### 17.3 Verified against the running application
+
+`scripts/verify_multiwell.py` covers all three phases end to end — 14 checks, all passing. It includes
+the flat-field measurement run through the **real** pipeline, on a capture with a true 1x -> 3x
+gradient and two wells of equal intensity:
+
+```
+truth 1.000 | raw 1.833 | per-crop 1.833 | capture-fitted 1.206
+```
+
+Per-crop is indistinguishable from raw; the capture-fitted model pulls the wells together. Same result
+as the synthetic bench in §16.1, reproduced through the actual readers and swap driver.

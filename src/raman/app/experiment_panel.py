@@ -459,7 +459,7 @@ class _ExperimentPanel:
     container. Everything reads the container fresh through ``self._get_experiment()``."""
 
     def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None,
-                 pick_images=None, probe_shape=None):
+                 pick_images=None, probe_shape=None, pick_capture=None, split_capture=None, show_comparison=None):
         self._get_experiment = get_experiment
         self._on_open_well = on_open_well
         self._cluster_palette = list(cluster_palette or [])
@@ -468,6 +468,11 @@ class _ExperimentPanel:
         # header probe are the only two things "Set up well…" needs from outside Qt.
         self._pick_images = pick_images if pick_images is not None else self._default_pick_images
         self._probe_shape = probe_shape if probe_shape is not None else _default_probe_shape
+        self._pick_capture = pick_capture if pick_capture is not None else self._default_pick_capture
+        self._split_capture = (split_capture if split_capture is not None
+                               else self._default_split_capture)
+        self._show_comparison = (show_comparison if show_comparison is not None
+                                 else self._default_show_comparison)
         self.root = None
         self._selected = None
         self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all 24)
@@ -583,6 +588,18 @@ class _ExperimentPanel:
         v.addWidget(self._breadcrumb)
 
         v.addStretch(1)                              # collect all vertical slack in ONE place, not around
+        self._compare_btn = QPushButton("Compare Wells…")
+        self._compare_btn.setToolTip("Show the selected wells side by side, with an explicit "
+                                     "statement of whether their fluorescence is comparable.")
+        self._compare_btn.setEnabled(False)
+        self._compare_btn.clicked.connect(self._on_compare_wells)
+        v.addWidget(self._compare_btn)
+        self._capture_btn = QPushButton("Add Multi-Well Capture…")
+        self._capture_btn.setToolTip(
+            "Load one image covering several wells — shot in a single exposure, so those wells' "
+            "fluorescence is comparable — then draw a region for each well in it.")
+        self._capture_btn.clicked.connect(self._on_add_capture)
+        v.addWidget(self._capture_btn)
         self._setup_btn = QPushButton("Set Up Well…")
         self._setup_btn.setToolTip("Attach this well's bright field image (and optionally its "
                                    "fluorescence image). The well can then be opened and segmented.")
@@ -1038,6 +1055,125 @@ class _ExperimentPanel:
             self._apply_color_by()
         self._fire_dirty()
 
+    # --- comparing wells side by side (multi-well design §10) -----------------
+    def _selected_view_paths(self):
+        """``[(well_id, view_path)]`` for selected wells that have a comparison record.
+
+        A well only gains one when it has been opened and left, so this quietly skips wells with
+        nothing to show rather than presenting empty columns."""
+        exp = self._get_experiment()
+        out = []
+        for well_id in (self._plate.selected_wells or []):
+            handle = exp.wells.get(well_id)
+            path = getattr(handle, "view_path", None) if handle is not None else None
+            if path and os.path.isfile(str(path)):
+                out.append((well_id, str(path)))
+        return out
+
+    def _update_compare_button(self):
+        self._compare_btn.setEnabled(len(self._selected_view_paths()) >= 2)
+
+    def _default_show_comparison(self, result, images):
+        from raman.app.well_compare_dialog import _WellCompareDialog
+        dlg = _WellCompareDialog(result, images=images, parent=self.root)
+        dlg.resize(1000, 720)
+        dlg.exec()
+
+    def _on_compare_wells(self):
+        """Compare the selected wells from their view records — never by materializing them, since
+        only one well is ever resident."""
+        from raman.session.well_compare import compare_wells
+        from raman.session.well_view import read_view_record
+        pairs = self._selected_view_paths()
+        if len(pairs) < 2:
+            self._breadcrumb.setText("Select two or more wells that have been opened at least once.")
+            return
+        result = compare_wells([p for _w, p in pairs])
+        images = {}
+        for well_id, path in pairs:
+            try:
+                rec = read_view_record(path)
+                images[well_id] = {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
+            except Exception:
+                _logger.debug("could not read images for %s", well_id, exc_info=True)
+        _logger.info("comparing %s — comparable=%s", ", ".join(w for w, _p in pairs),
+                     (result.get("comparability") or {}).get("comparable"))
+        self._show_comparison(result, images)
+
+    # --- shared multi-well captures (multi-well design §9) --------------------
+    def _default_pick_capture(self):
+        """Pick the images for one capture covering several wells."""
+        from raman.app import dialogs
+        bf = dialogs.get_open_file(self.root, "Select the multi-well bright field image",
+                                   filt="Images (*.tif *.tiff *.png *.bmp)")
+        if not bf:
+            return None
+        fl = dialogs.get_open_file(self.root,
+                                   "Select the matching fluorescence image (optional)",
+                                   filt="Images (*.tif *.tiff)")
+        return {"bf": bf, "fl": fl or None}
+
+    def _default_split_capture(self, bf_path, wells):
+        """Show the capture and collect ``{well_id: parent_roi}``; ``None`` if dismissed."""
+        from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
+        from qtpy.QtWidgets import QDialog
+        image, scale = load_capture_preview(bf_path)
+        dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells, parent=self.root)
+        dlg.resize(1000, 760)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dlg.assignments()
+
+    def _on_add_capture(self):
+        """Register one image covering several wells, then cut each well out of it.
+
+        The capture is what licenses comparing those wells' fluorescence — one exposure, one gain —
+        so the wells record which capture they came from rather than being handed independent crops.
+        """
+        from raman.session import capture_split as _cs
+        exp = self._get_experiment()
+        if not getattr(exp, "folder", None):
+            self._breadcrumb.setText("Create an experiment first (File ▸ New Experiment) so this "
+                                     "capture has somewhere to live.")
+            return
+        picked = self._pick_capture() or {}
+        bf = picked.get("bf")
+        if not bf:
+            return
+        fl = picked.get("fl") or None
+        if fl:
+            err = self._image_pair_error(bf, fl)
+            if err:
+                self._breadcrumb.setText(f"Capture not added — {err}.")
+                return
+        # Only wells that hold no measurements can be cut from a capture.
+        wells = [w for w in plate_well_ids() if self._status_of(w) != "acquired"]
+        assignments = self._split_capture(bf, wells)
+        if not assignments:
+            return                                   # dismissed, or nothing assigned
+        cap_id = _cs.register_capture(exp, bf=bf, fl=fl)
+        try:
+            _cs.assign_regions(exp, cap_id, assignments)
+        except ValueError as exc:
+            exp.captures.pop(cap_id, None)           # all-or-nothing: leave no orphan capture
+            self._breadcrumb.setText(f"Capture not added — {exc}")
+            _logger.info("capture assignment refused: %s", exc)
+            return
+        _logger.info("capture %s split into %d wells: %s", cap_id, len(assignments),
+                     ", ".join(sorted(assignments)))
+        note = _cs.region_size_notice(assignments)
+        shared = ", ".join(sorted(assignments))
+        self._breadcrumb.setText(
+            f"{len(assignments)} wells ({shared}) cut from one capture — their fluorescence is "
+            f"comparable." + (f" {note}" if note else ""))
+        self._plate.refresh()
+        self._refresh_progress()
+        self._update_open_button(self._selected)
+        self._update_setup_button()
+        if self._color_by != "Status":
+            self._apply_color_by()
+        self._fire_dirty()
+
     def _on_color_by_changed(self, _idx):
         self._color_by = self._color_combo.currentData() or "Status"
         self._apply_color_by()
@@ -1124,6 +1260,7 @@ class _ExperimentPanel:
         self._update_breadcrumb(well_id)
         self._update_open_button(well_id)
         self._update_setup_button()
+        self._update_compare_button()
 
     def _update_breadcrumb(self, well_id):
         wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []

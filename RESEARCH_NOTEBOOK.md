@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-290 entries across 2 months, newest first — the same order as the notebook itself.
+291 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 283 entries
+### 2026-07 — 284 entries
 
+- 2026-07-26 — [Shared multi-well captures, capture-scoped illumination correction, and an honest cross-well comparison](#2026-07-26--shared-multi-well-captures-capture-scoped-illumination-correction-and-an-honest-cross-well-comparison)
 - 2026-07-26 — [Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures](#2026-07-26--multi-well-experiments-per-well-images-an-experiment-folder-and-the-flat-field-rule-for-shared-captures)
 - 2026-07-23 — [Named well-groups: a middle cascade tier for treatment/control sets, with a group editor](#2026-07-23--named-well-groups-a-middle-cascade-tier-for-treatmentcontrol-sets-with-a-group-editor)
 - 2026-07-23 — [Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them](#2026-07-23--bulk-edit-across-a-plate-selection-ctrlshift-click-several-wells-and-set-a-field-on-all-of-them)
@@ -318,6 +319,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — Shared multi-well captures, capture-scoped illumination correction, and an honest cross-well comparison
+
+**Motivation.** With per-well images working, the two requirements deferred from the multi-well design
+were built: a single image deliberately covering **N wells at once** (so their fluorescence is
+comparable by construction — one lamp, one gain, one instant), and a side-by-side comparison of wells.
+The second is worthless without the first being handled correctly, which is what most of this entry is
+about.
+
+**What.** A **capture** is now a first-class object on the experiment: one image, registered with its
+own identity, from which wells are cut as rectangular regions. `session/capture_split.py` holds the
+rules (Qt-free); `app/capture_split_dialog.py` is where the operator draws a region per well over a
+downsampled preview. Regions are stored in the parent's full-resolution frame, are freely sized, and
+are assigned all-or-nothing. `session/well_compare.py` pools the per-well view records and
+`app/well_compare_dialog.py` displays them.
+
+**Methodological correction — the direction of the flat-field error.** The previous entry recorded
+that flat-fielding each cropped well separately would *erase* a real between-well difference,
+flattening it toward unity. **That was wrong in direction**, and the measurement corrected it. On a
+synthetic capture whose illumination rises 1x to 3x across the field, holding two wells of *equal*
+true intensity: uncorrected they read 1.910x apart; per-crop correction leaves them **1.910x** apart —
+identical to three decimal places; a model fitted over the whole capture brings them to 1.102x against
+a truth of 1.000. Per-crop correction flattens the gradient *within* each well and normalises each to
+its own illumination level, so the difference *between* wells is left exactly as it was. The mechanism
+is therefore a **failure to remove** a spurious difference, not the erasure of a real one — and by the
+same mechanism a real difference stays masked when the gradient opposes it. The conclusion (fit once
+over the capture) is unchanged, but the reasoning that produced it was loose, and the numbers rather
+than the argument settled it. The same measurement was then reproduced through the real readers and
+swap driver: truth 1.000, raw 1.833, per-crop 1.833, capture-fitted 1.206.
+
+**Methodological decision — the correction now carries its scope.** `compute_readouts_dual` accepts an
+illumination model fitted elsewhere plus the well's parent-frame origin, and records
+`provenance["scope"]` as `'capture'` or `'image'`. `correct_readouts` gained that origin, which is
+what bridges a crop's well coordinates to a capture-indexed model; omitting it looks every cell up at
+the wrong place in the illumination field, which is worse than not correcting at all. The model is
+fitted over the whole capture *before* cropping, and a rotated crop is refused outright, because the
+per-well regions are recorded in the capture's own frame and rotating first would take the wrong
+pixels. The fitted field is runtime-only and re-derived on every materialize, so a stale model can
+never outlive the capture it came from.
+
+**Methodological decision — the comparison states its own validity.** Placing two wells side by side
+implies they are comparable whether or not they are, so the verdict is computed from the data and
+shown first: wells sharing a capture are comparable; wells from different captures, or imaged
+separately, are not, because exposure and gain are unverified — the exact caveat carried by the
+existing A1-vs-A3 result, now derived rather than remembered. A third case is the one that would
+otherwise be missed: wells that *do* share a capture but whose correction was fitted per crop are
+flagged with a caveat, since by the measurement above their between-well difference was never removed.
+A ratio shown for non-comparable wells is labelled *descriptive only*. This is why the view record now
+carries `flatfield_scope` alongside the capture id.
+
+**Verification.** The full suite passes. Beyond unit coverage — the coordinate scaling, the
+all-or-nothing assignment, the refusal of an unnamed or duplicated region, the three comparability
+verdicts, the exclusion of excluded cells from a well summary — `scripts/verify_multiwell.py` drives
+the **running application** through all three phases: 14 checks, all passing, including splitting a
+real capture into two wells, opening one and confirming it carries the capture-scoped field over the
+right parent frame, the flat-field measurement above through the real pipeline, and both
+comparability verdicts.
+
 
 ## 2026-07-26 — Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures
 

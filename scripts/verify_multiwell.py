@@ -54,6 +54,21 @@ def make_images(folder):
         tifffile.imwrite(bf_p, bf)
         tifffile.imwrite(fl_p, fl)
         paths[well] = (bf_p, fl_p)
+    # A capture covering two wells, with a genuine left-to-right illumination gradient and EQUAL
+    # true cell intensity in both. Any honest correction must report the two wells as equal.
+    H, W = 300, 1200
+    field = np.tile(1.0 + 2.0 * (np.arange(W) / (W - 1)), (H, 1))
+    cap_bf = (field * 120).astype(np.uint16)
+    cap_fl = (field * 100).astype(np.uint16)
+    for cx in list(range(120, 380, 60)) + list(range(820, 1080, 60)):
+        cap_fl[130:170, cx - 20:cx + 20] = (500 * field[150, cx]).astype(np.uint16)
+        cap_bf[130:170, cx - 20:cx + 20] = (400 * field[150, cx]).astype(np.uint16)
+    cap_bf_p = os.path.join(folder, "capture_BF.tif")
+    cap_fl_p = os.path.join(folder, "capture_FL.tif")
+    tifffile.imwrite(cap_bf_p, cap_bf)
+    tifffile.imwrite(cap_fl_p, cap_fl)
+    paths["capture"] = (cap_bf_p, cap_fl_p)
+
     bad = os.path.join(folder, "wrong_size_FL.tif")
     tifffile.imwrite(bad, np.zeros((100, 100), dtype=np.uint16))
     paths["bad_fl"] = bad
@@ -170,7 +185,90 @@ def run(objs, workdir):
         return f"{os.path.getsize(path)} bytes, full_shape={rec['full_shape'].tolist()}"
     check("returning to the plate writes the well's comparison record", _view_record)
 
-    # --- 6. screenshot the Experiment tab -----------------------------------------------------
+    # --- 6. a shared multi-well capture, split into two wells --------------------------------
+    from raman.session import capture_split as cs
+
+    def _split_capture():
+        cap_bf, cap_fl = images["capture"]
+        cap_id = cs.register_capture(ctl.get_experiment(), bf=cap_bf, fl=cap_fl)
+        cs.assign_regions(ctl.get_experiment(), cap_id,
+                          {"C1": (60, 60, 380, 200), "C3": (760, 60, 380, 200)})
+        exp = ctl.get_experiment()
+        assert exp.well("C1").source["capture"] == exp.well("C3").source["capture"] == cap_id
+        assert exp.well_status_of("C1") == "imaged"
+        return f"C1 + C3 cut from {cap_id}"
+    check("a multi-well capture is split into two wells sharing its id", _split_capture)
+
+    def _open_crop():
+        state["_dirty"] = False
+        ctl.on_open_well("C1")
+        assert state.get("bf_img") is not None, "no brightfield after opening the crop"
+        assert state["bf_img"].shape[:2] == (200, 380), state["bf_img"].shape
+        assert tuple(state.get("well_origin") or ()) == (60, 60), state.get("well_origin")
+        fld = state.get("fl_capture_field")
+        assert fld and fld["origin"] == (60, 60), fld
+        assert tuple(fld["shape"]) == (300, 1200), fld["shape"]
+        assert fld["model"].get("ok"), "the capture-wide illumination model did not fit"
+        return f"crop {state['bf_img'].shape}, capture field over {tuple(fld['shape'])}"
+    check("opening a crop reads its region and carries the capture-scoped field", _open_crop)
+
+    def _flatfield_scope():
+        """The measurement that justifies the whole design, on the REAL pipeline: correcting the two
+        wells with the capture-wide model must pull them together; per-crop must not."""
+        from raman.imaging import fl_channels as flc
+        cap_fl = tifffile.imread(images["capture"][1]).astype(np.float64)
+        parent_model = flc.estimate_flatfield(cap_fl, method="local")
+        regions = {"C1": (60, 60, 380, 200), "C3": (760, 60, 380, 200)}
+        centres = {"C1": range(120, 380, 60), "C3": range(820, 1080, 60)}
+        per_crop, capture_fit = {}, {}
+        for well, (x0, y0, w, h) in regions.items():
+            cells = [{"id": i, "x": float(cx), "y": 150.0} for i, cx in enumerate(centres[well])]
+            raw = {c["id"]: float(cap_fl[150, int(c["x"])]) for c in cells}
+            local = [{"id": c["id"], "x": c["x"] - x0, "y": c["y"] - y0} for c in cells]
+            crop = cap_fl[y0:y0 + h, x0:x0 + w]
+            cm = flc.estimate_flatfield(crop, method="local")
+            per_crop[well] = np.mean(list(flc.correct_readouts(dict(raw), local, cm,
+                                                               crop.shape[:2]).values()))
+            capture_fit[well] = np.mean(list(flc.correct_readouts(
+                dict(raw), local, parent_model, cap_fl.shape[:2], origin=(x0, y0)).values()))
+        raw_ratio = float(np.mean([cap_fl[150, c] for c in centres["C3"]])
+                          / np.mean([cap_fl[150, c] for c in centres["C1"]]))
+        pc = per_crop["C3"] / per_crop["C1"]
+        cf = capture_fit["C3"] / capture_fit["C1"]
+        assert abs(pc - raw_ratio) < 0.05, f"per-crop moved the ratio ({pc:.3f} vs {raw_ratio:.3f})"
+        assert cf < pc - 0.2, f"capture-fitted did not pull the wells together ({cf:.3f} vs {pc:.3f})"
+        return f"truth 1.000 | raw {raw_ratio:.3f} | per-crop {pc:.3f} | capture-fitted {cf:.3f}"
+    check("capture-scoped correction pulls two equal wells together; per-crop does not",
+          _flatfield_scope)
+
+    # --- 7. compare wells, with the comparability verdict -------------------------------------
+    def _compare():
+        from raman.session.well_compare import compare_wells
+        router.switch("Experiment")                       # leaving C1 writes its record
+        state["_dirty"] = False
+        ctl.on_open_well("C3")
+        router.switch("Experiment")                       # ...and C3's
+        exp = ctl.get_experiment()
+        paths = [store.view_path_for(exp, w) for w in ("C1", "C3")]
+        for p in paths:
+            assert os.path.isfile(p), f"no view record at {p}"
+        out = compare_wells(paths)
+        verdict = out["comparability"]
+        assert verdict["comparable"] is True, verdict["reason"]
+        assert [w["well_id"] for w in out["wells"]] == ["C1", "C3"]
+        return f"comparable={verdict['comparable']}, ratio={out['ratio']}"
+    check("two wells from one capture compare as comparable", _compare)
+
+    def _not_comparable():
+        from raman.session.well_compare import compare_wells
+        exp = ctl.get_experiment()
+        out = compare_wells([store.view_path_for(exp, "A3"), store.view_path_for(exp, "C1")])
+        verdict = out["comparability"]
+        assert verdict["comparable"] is False, "separately imaged wells must NOT read as comparable"
+        return verdict["reason"][:70] + "..."
+    check("a separately-imaged well is reported as NOT comparable", _not_comparable)
+
+    # --- 8. screenshot the Experiment tab -----------------------------------------------------
     def _shot():
         from raman.app import gui_probe
         qtw = objs["viewer"].window._qt_window
