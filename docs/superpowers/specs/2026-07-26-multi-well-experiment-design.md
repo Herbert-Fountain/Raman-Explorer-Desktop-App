@@ -61,6 +61,8 @@ nowhere to put the result but the shared `AppState`, i.e. on top of A1.
 | D3 | After attaching images the user **stays on the plate** | Jumping straight into Targeting Setup |
 | D4 | A multi-well capture is split by **virtual crop** — the well stores `(capture, roi)` and crops on load — plus an explicit `Export well images…` action | Physically writing per-well tiffs (loses the parent link, see §9); always writing both |
 | D5 | **Phase 1 now** (§11): folder, index, per-well image import, open/swap, view records. Captures and the comparison viewer are additive later | Building the comparison viewer or capture splitting in the same pass |
+| D6 | A capture's per-well regions are **freely sized** — the operator frames each well to fit what is in it. Unequal sizes raise a non-blocking notice, never a refusal | Forcing all regions to one size so crops are directly stackable (restrictive when cells sit off-centre or spread unevenly) |
+| D7 | Adopting a legacy session **copies** its plate metadata into `experiment.json` and leaves the source `.zip` **byte-for-byte untouched** | Also stripping the now-vestigial `experiment_meta` key from the old bundle (tidier, but writes to an existing session file) |
 
 ---
 
@@ -294,6 +296,12 @@ Splitting is an ROI-drawing view over the parent (`pg.ROI`, already precedented 
 writes `source = {"kind": "crop", "capture": …, "roi": …}`. Adjusting a well's framing later is an ROI
 edit, not a re-export.
 
+Regions are **freely sized** (D6) — each is framed to fit what is actually in that well. When a
+capture's regions differ in size the split view shows a non-blocking notice, because unequal crops
+are not directly stackable for the Phase-3 comparison view and any per-area normalisation must then be
+explicit. It is a notice, never a refusal: cells sitting off-centre or spreading unevenly is the normal
+case, and forcing one size would misframe wells to satisfy the viewer.
+
 `Export well images…` writes per-well tiffs on demand for figures or external tools. It is an **export**,
 never the storage model (D4).
 
@@ -379,10 +387,11 @@ and no exposure difference to argue about. Phase 3 should offer it whenever the 
   is dirty. Swapping away from a dirty well already prompts (the existing dirty guard).
 - **`Open Session` on a lone `.zip` keeps working exactly as today** — wrapped as a one-well experiment,
   as it already is.
-- **Migration.** Plate metadata currently lives in the session's `experiment_meta` key. On adopting a
-  legacy session into an experiment, that dict is read once and lifted into `experiment.json`;
-  `experiment_meta` remains in the bundle, harmless and ignored. One-time, non-destructive, no schema
-  bump on the `.zip`.
+- **Migration (D7).** Plate metadata currently lives in the session's `experiment_meta` key. On adopting
+  a legacy session into an experiment, that dict is **copied** into `experiment.json`; the source `.zip`
+  is **never written to** — `experiment_meta` stays in the bundle, vestigial and ignored. One-time,
+  strictly non-destructive, no schema bump. If adoption fails part-way the original session is provably
+  unchanged, which is the property that makes the migration safe to retry.
 - **Missing source images.** A `kind: "file"` well whose tiff has moved reports `imaged (source
   missing)` on the plate and offers *Relocate…* on open. It never fails silently and never opens with a
   blank image.
@@ -435,7 +444,7 @@ and no exposure difference to argue about. Phase 3 should offer it whenever the 
 ## 14. Open questions
 
 - Downsample factor for view-record images — fixed, or sized to a target pixel budget?
-- Should a capture's ROIs be constrained to equal dimensions, so crops are directly stackable? Convenient
-  for comparison, restrictive if wells are unevenly framed. Leaning unconstrained, with a warning.
 - Whether `in progress` is derivable in Phase 1 or waits for acquisition state (it is already noted as
   deferred in `experiment.py:37`).
+
+*(Resolved 2026-07-26 and moved to §3: region sizing → D6, legacy-session adoption → D7.)*
