@@ -521,11 +521,19 @@ def flatfield_divisor(model, x, y, shape, floor=0.2):
     return d if d > floor else floor
 
 
-def correct_readouts(readouts, cells, model, shape, floor=0.2):
+def correct_readouts(readouts, cells, model, shape, floor=0.2, origin=(0, 0)):
     """Apply a flat-field ``model`` to per-cell mean readouts ({id: mean}). Each
     cell is divided by the normalized illumination field at its centroid — the
     field is ~constant across one cell, so a per-cell scalar equals the mean of
     the per-pixel correction, with no full-image array to materialize.
+
+    ``origin`` is the ``(x, y)`` offset of the cells' frame inside the frame the
+    MODEL was fitted in, and ``shape`` is that model frame's shape. For an ordinary
+    per-image correction both are the image's own, so the defaults apply. For a well
+    cropped out of a shared multi-well capture, the cells carry WELL coordinates
+    while the capture-scoped model is indexed in PARENT coordinates — the origin is
+    what bridges them. Omitting it looks up every cell at the wrong place in the
+    illumination field, which is worse than not correcting at all.
 
     The correction is purely MULTIPLICATIVE (divide only, no additive-offset
     subtraction). A camera/dark offset cannot be separated from the multiplicative
@@ -537,18 +545,19 @@ def correct_readouts(readouts, cells, model, shape, floor=0.2):
     if not model or not model.get("ok"):
         return dict(readouts)
     by_id = {c.get("id"): c for c in cells}
+    ox, oy = float(origin[0]), float(origin[1])
     out = {}
     for cid, v in readouts.items():
         c = by_id.get(cid) or {}
         x = c.get("x"); y = c.get("y")
         if v is None or v != v or x is None or y is None:
             out[cid] = v; continue
-        out[cid] = float(v) / flatfield_divisor(model, x, y, shape, floor)
+        out[cid] = float(v) / flatfield_divisor(model, x + ox, y + oy, shape, floor)
     return out
 
 
 def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
-                          method="local", floor=0.2):
+                          method="local", floor=0.2, field=None):
     """Per-cell FL readout that keeps BOTH the raw and the (optionally) corrected value.
 
     Returns ``(raw, active, provenance)``:
@@ -557,18 +566,39 @@ def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
       * ``active`` — ``raw``, or the flat-field-corrected readout when ``flatfield_on`` and an
         illumination model actually fits (``estimate_flatfield(...).ok``); this is the value the
         app currently uses for gating/display.
-      * ``provenance`` — ``{"applied": bool, "method": str | None}`` recording whether the
-        correction was applied and with which method.
+      * ``provenance`` — ``{"applied": bool, "method": str | None, "scope": str | None}`` recording
+        whether the correction was applied, with which method, and over which FRAME it was fitted.
 
     This is the data-integrity contract: the raw readout is preserved alongside the corrected one,
     and the modification is recorded, so no raw data is thrown away. When ``flatfield_on`` is False
-    (or no illumination model fits) ``active`` is exactly ``raw`` and ``applied`` is False."""
+    (or no illumination model fits) ``active`` is exactly ``raw`` and ``applied`` is False.
+
+    ``field`` selects the correction's SCOPE, which matters whenever wells are compared:
+
+    * ``None`` (default) — fit on ``image`` itself; ``scope='image'``. Correct for a well that is its
+      own acquisition.
+    * ``{"model", "shape", "origin"}`` — a model already fitted on the shared multi-well **capture**
+      this well was cropped from, plus the well's parent-frame offset; ``scope='capture'``. The
+      per-image fit is SKIPPED, because refitting on the crop is exactly the mistake: it flattens the
+      gradient within each well and normalises each to its own illumination level, leaving the
+      between-well difference untouched — measurably identical to applying no correction at all (see
+      ``test_per_crop_flatfield_leaves_the_between_well_difference_uncorrected``). Wells imaged in one
+      exposure are only comparable if ONE model spans them."""
     raw = compute_cell_readouts(cells, image)
-    provenance = {"applied": False, "method": None}
+    provenance = {"applied": False, "method": None, "scope": None}
     active = dict(raw)
-    if flatfield_on:
-        model = estimate_flatfield(image, cell_mask=cell_mask, method=method)
+    if not flatfield_on:
+        return raw, active, provenance
+    if field:
+        model = field.get("model") or {}
         if model.get("ok"):
-            active = correct_readouts(raw, cells, model, image.shape[:2], floor=floor)
-            provenance = {"applied": True, "method": str(method)}
+            active = correct_readouts(raw, cells, model, field.get("shape") or image.shape[:2],
+                                      floor=floor, origin=field.get("origin") or (0, 0))
+            provenance = {"applied": True, "method": str(model.get("method") or method),
+                          "scope": "capture"}
+        return raw, active, provenance
+    model = estimate_flatfield(image, cell_mask=cell_mask, method=method)
+    if model.get("ok"):
+        active = correct_readouts(raw, cells, model, image.shape[:2], floor=floor)
+        provenance = {"applied": True, "method": str(method), "scope": "image"}
     return raw, active, provenance

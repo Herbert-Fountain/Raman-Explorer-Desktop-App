@@ -29,7 +29,7 @@ Two further requirements were stated during design and are folded in here rather
 The second requirement is not a convenience — it is the fix for a known open gap. The existing A1 vs A3
 result ("A1 ≈ 1.5× A3 fluorescence") is caveated *exposure/gain unverified*. Imaging both wells in one
 exposure removes that caveat at the source. §9 shows that the naive implementation would silently
-destroy the very property that makes it work, which is why it is designed in now.
+leave the very property that makes it work uncorrected, which is why it is designed in now.
 
 ---
 
@@ -314,9 +314,14 @@ mean of the fitted field *over that same image*. `compute_readouts_dual` (`fl_ch
 `estimate_flatfield(image, …)` on whatever fluorescence image is resident in the `AppState`.
 
 Therefore, if wells are cropped out of a shared capture and each crop is flat-fielded independently,
-**each well's background is normalised to its own mean** — which erases precisely the between-well
-intensity difference that the shared exposure existed to preserve. A genuine 1.5× difference would be
-flattened toward 1.0, silently, with `provenance.applied = True` reporting success.
+**each well's background is normalised to its own illumination level, so the BETWEEN-well
+difference is left exactly where it was.** Measured on a synthetic capture whose illumination rises
+1x to 3x across the field, holding two wells of *equal* true intensity: uncorrected they read 1.910x
+apart, per-crop correction leaves them 1.910x apart — identical to three decimal places, i.e. no
+better than applying no correction at all — and a model fitted over the whole capture brings them to
+1.102x against a truth of 1.000. Per-crop correction removes the gradient *within* each well and
+nothing between them, so a spurious difference survives and a real one can stay masked, while
+`provenance.applied` reports success either way.
 
 **The rule.** For crop-sourced wells the illumination model is fitted **once, on the parent capture**,
 stored on the capture, and each well's cells look up the divisor at **parent-frame coordinates**
@@ -482,8 +487,8 @@ the ordinary Save writes there with no prompt and no bespoke save path.
 **15.3 The crop branch is closed, and says why.** §5 and §9 describe crop sources fully, and the data
 model, index and resolver all support them — that is the seam. But `WellSwapDriver._materialize_fresh_well`
 **refuses** a crop with an explicit `NotImplementedError` naming the flat-field reason, rather than
-reading it with the per-crop correction that §9.2 shows would erase the between-well difference. The
-branch opens with the capture-scoped model, not before. A guard test pins the refusal, and
+reading it with the per-crop correction that §9.2 shows leaves the between-well difference entirely
+uncorrected. **(Now BUILT — see §16.)** A guard test pins the refusal, and
 mutation-testing confirms that forcing the branch open makes that test fail.
 
 ### 15.4 Also worth recording
@@ -502,3 +507,54 @@ mutation-testing confirms that forcing the branch open makes that test fail.
 - **Not boot-verified.** The implementation session had no OpenGL context; a bare `napari.Viewer()`
   fails identically with none of this code involved. The static structural guards that catch the
   corresponding failure class all pass, but a real launch is still outstanding.
+
+---
+
+## 16. Phase 2 — capture-scoped flat-field (BUILT 2026-07-26)
+
+The correction now has a **scope**, and it is recorded per readout.
+
+`compute_readouts_dual(..., field=None)` takes an optional
+`{"model", "shape", "origin"}`: a model already fitted over the shared capture, plus this well's
+parent-frame origin. When supplied, the per-image fit is skipped and `provenance["scope"]` is
+`"capture"`; otherwise the historical per-image fit runs and the scope is `"image"`.
+`correct_readouts(..., origin=(0, 0))` adds the offset that bridges a crop's well coordinates to the
+capture-indexed model — omitting it looks every cell up at the wrong place in the illumination field,
+which is worse than not correcting.
+
+`_read_fl_arrays(path, bf_hw, rot, roi=None, parent_hw=None)` fits that model over the **whole**
+capture before cropping and returns it as `capture_field`; `_read_bf_arrays(path, roi=None)` crops
+after the grayscale conversion so the overview and contrast percentiles are computed over the well
+rather than the plate (otherwise a bright neighbouring well sets this well's contrast). The driver
+stores `fl_capture_field` and `well_origin` on the state; the readout call site passes the field
+through and logs which scope was used.
+
+**Rotation is refused for a crop.** Per-well regions are recorded in the capture's own frame, so
+rotating before cropping would take the wrong pixels. `_read_fl_arrays` raises rather than silently
+mis-cropping.
+
+`fl_capture_field` is runtime-only and re-derived on every materialize — deliberately not savable, so
+a stale model can never outlive the capture it was fitted on.
+
+### 16.1 The measurement that justifies all of it
+
+Synthetic capture, illumination rising 1× → 3× across the field, two wells of **equal** true
+intensity, one on each side:
+
+| strategy | well A (dim) | well B (bright) | B/A | truth |
+|---|---|---|---|---|
+| uncorrected | 687.6 | 1313.0 | **1.910** | 1.000 |
+| per-crop | 687.4 | 1312.9 | **1.910** | 1.000 |
+| capture-fitted | 934.7 | 1030.3 | **1.102** | 1.000 |
+
+Per-crop correction is indistinguishable from no correction for a between-well comparison. Pinned by
+`test_per_crop_flatfield_leaves_the_between_well_difference_uncorrected` (which asserts the ratio does
+**not** move — the test exists because that is the surprising part) and
+`test_a_capture_fitted_flatfield_recovers_two_equally_bright_wells`.
+
+**Correction to §9.2 as first written.** That section originally claimed per-crop correction *erases*
+a real between-well difference, flattening it toward 1.0. That was wrong in direction and has been
+rewritten. The mechanism is a **failure to remove** a spurious difference, not the erasure of a real
+one — which also means a real difference can stay masked when the gradient opposes it. The conclusion
+(fit once on the parent) is unchanged; the reasoning was corrected by the measurement above, not by
+argument.

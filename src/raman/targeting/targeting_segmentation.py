@@ -550,9 +550,16 @@ class SegmentationMixin(_Base):
                 img = stack[idx]
                 # Keep BOTH the raw and the (optionally) flat-field-corrected readout, and
                 # record the modification — the raw is never discarded (data traceability).
+                # A well cropped from a shared multi-well capture carries the model fitted over that
+                # whole capture. Passing it makes the wells comparable; refitting per crop would
+                # leave the between-well illumination difference entirely uncorrected.
                 raw, active, prov = _flc.compute_readouts_dual(
-                    cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method)
-                if prov["applied"]:
+                    cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method,
+                    field=self._state.get("fl_capture_field"))
+                if prov["applied"] and prov.get("scope") == "capture":
+                    self._log(f"Channel '{name}': flat-field corrected using the model fitted over "
+                              f"the whole capture (comparable across its wells).", color="gray")
+                elif prov["applied"]:
                     self._log(f"Channel '{name}': flat-field corrected (per image).",
                               color="gray")
                 elif flatfield_on:

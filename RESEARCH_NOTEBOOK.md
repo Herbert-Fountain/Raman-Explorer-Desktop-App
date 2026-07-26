@@ -347,18 +347,24 @@ crop.** This is the finding that shaped the storage model, and it affects quanti
 `imaging/fl_channels.estimate_flatfield` fits an illumination model from *whatever image it is
 handed*, and `flatfield_divisor` normalises that model by `model["mean"]` — the mean of the fitted
 field over that same image. Consequently, if wells are cropped out of a shared capture and each crop
-is flat-fielded independently, **each well's background is normalised to its own mean**, which erases
-precisely the between-well intensity difference that the shared exposure exists to preserve. A genuine
-difference would be flattened toward unity, silently, while `provenance.applied` reports success. The
+is flat-fielded independently, **each well's background is normalised to its own illumination level, so the BETWEEN-well
+difference is left exactly where it was.** Measured on a synthetic capture whose illumination rises
+1x to 3x across the field, holding two wells of *equal* true intensity: uncorrected they read 1.910x
+apart, per-crop correction leaves them 1.910x apart — identical to three decimal places, i.e. no
+better than applying no correction at all — and a model fitted over the whole capture brings them to
+1.102x against a truth of 1.000. Per-crop correction removes the gradient *within* each well and
+nothing between them, so a spurious difference survives and a real one can stay masked, while
+`provenance.applied` reports success either way.
+
+The
 rule adopted is therefore: for crop-sourced wells the illumination model is fitted **once on the
 parent capture** and each cell's divisor is looked up at **parent-frame coordinates** (cell centroid
 plus the well's region origin). This is also the argument for storing crops as `(capture, roi)` rather
 than exporting split tiff files: writing independent files discards the region origin and the parent
 link, making the correct lookup unreconstructable, whereas the stored pair makes comparability
-*structural* — a well cannot forget which exposure it came from. Because that model is not yet wired,
-the crop branch of the well materializer **refuses to open** rather than silently applying the wrong
-correction. Note this hazard is predicted from reading the correction code, not yet measured; the
-synthetic-gradient test that would confirm it lands with the capture work.
+*structural* — a well cannot forget which exposure it came from. The direction of this error was initially recorded WRONG in this
+notebook — as per-crop correction *erasing* a real difference — and the measurement above corrected
+it: the mechanism is a failure to remove, not an erasure. The numbers, not the reasoning, settled it.
 
 **Methodological decision — the cross-well contamination reset.** Opening a well that has images but
 no saved bundle runs the bare bright-field/fluorescence loaders, which, unlike a session load, have no

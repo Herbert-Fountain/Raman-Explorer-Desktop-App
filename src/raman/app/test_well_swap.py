@@ -161,8 +161,8 @@ class _FreshTW:
         self._state = _as.AppState()
         self._log_list = [] if log is None else log
 
-    def _read_bf_arrays(self, path):
-        self._log_list.append(("read_bf", path))
+    def _read_bf_arrays(self, path, roi=None):
+        self._log_list.append(("read_bf", path, roi))
         return {"path": path, "img": np.zeros((8, 8), dtype=np.float32)}
 
     def _apply_bf_loaded(self, res):
@@ -170,9 +170,10 @@ class _FreshTW:
         self._state["bf_img"] = res["img"]
         self._state["bf_path"] = res["path"]
 
-    def _read_fl_arrays(self, path, bf_hw, rot):
-        self._log_list.append(("read_fl", path, tuple(bf_hw), rot))
-        return {"path": path, "stack": np.zeros((8, 8), dtype=np.float32)}
+    def _read_fl_arrays(self, path, bf_hw, rot, roi=None, parent_hw=None):
+        self._log_list.append(("read_fl", path, tuple(bf_hw), rot, roi, parent_hw))
+        return {"path": path, "stack": np.zeros((8, 8), dtype=np.float32),
+                "capture_field": getattr(self, "fl_capture_field", None)}
 
     def _apply_fl_loaded(self, res, **kw):
         self._log_list.append(("apply_fl", res["path"]))
@@ -196,7 +197,7 @@ def test_materialize_of_an_images_only_well_reads_and_applies_the_brightfield():
     tw = _FreshTW(log=log)
     d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
     d.materialize(_images_only("A3"))
-    assert ("read_bf", "/img/A3_BF.tif") in log
+    assert ("read_bf", "/img/A3_BF.tif", None) in log   # roi=None: the well owns its file
     assert ("apply_bf", "/img/A3_BF.tif") in log
     assert log[-1] == ("autobuild", True), "the art must be built before materialize returns"
     assert tw._state["bf_path"] == "/img/A3_BF.tif"
@@ -263,16 +264,39 @@ def test_materialize_of_a_fresh_well_does_not_mark_the_session_dirty():
     assert marked == []
 
 
-def test_materialize_of_a_crop_source_is_refused_until_capture_scoped_flatfield_exists():
-    """Reading a crop is easy; reading it CORRECTLY is not. Per-crop flat-fielding normalises each
-    well's background to its own mean, erasing the between-well difference that shooting N wells in
-    one exposure exists to preserve — silently, while reporting the correction applied. So the crop
-    branch stays closed until the capture-scoped model is wired (design §9.2)."""
-    d = WellSwapDriver(_FreshTW(), _FakeEW(), confirm=lambda *a, **k: True)
-    h = WellHandle("A3", source={"kind": "crop", "capture": "cap_001", "roi": [0, 0, 4, 4]})
-    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate.tif"}}
-    with pytest.raises(NotImplementedError, match="flat-field"):
-        d.materialize(h)
+def test_materialize_of_a_crop_reads_the_parent_region_and_carries_the_origin():
+    """A crop well reads its region out of the shared capture and records where in that capture it
+    sat. The origin is not bookkeeping: it is what lets each cell be looked up at the right place in
+    the capture-wide illumination field."""
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif"}}
+    d._parent_hw = lambda _src: (400, 1600)          # avoid probing a file that does not exist
+    h = WellHandle("A3", source={"kind": "crop", "capture": "cap_001", "roi": [1100, 0, 400, 400]})
+    d.materialize(h)
+
+    bf_calls = [c for c in log if c[0] == "read_bf"]
+    assert bf_calls and bf_calls[0][1] == "/img/plate_BF.tif", "must read the CAPTURE, not the well"
+    assert tw._state["well_origin"] == (1100, 0), tw._state.get("well_origin")
+
+
+def test_materialize_of_a_crop_stores_the_capture_scoped_field_for_the_readouts():
+    """The per-cell readouts consume this. Without it they would refit per crop, which leaves the
+    between-well difference exactly as uncorrected."""
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif"}}
+    d._parent_hw = lambda _src: (400, 1600)
+    tw.fl_capture_field = {"model": {"ok": True}, "shape": (400, 1600), "origin": (1100, 0)}
+    d.materialize(WellHandle("A3", source={"kind": "crop", "capture": "cap_001",
+                                           "roi": [1100, 0, 400, 400]}))
+    field = tw._state.get("fl_capture_field")
+    assert field and field["origin"] == (1100, 0), field
+    fl_calls = [c for c in log if c[0] == "read_fl"]
+    # resolve_source normalises the region to a validated tuple.
+    assert fl_calls and fl_calls[0][4] == (1100, 0, 400, 400), "the roi must reach the FL reader"
 
 
 def test_materialize_of_a_well_with_neither_bundle_nor_source_is_refused():

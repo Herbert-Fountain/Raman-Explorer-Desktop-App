@@ -573,15 +573,35 @@ class DisplayMixin(_Base):
         from raman.core import qt_worker as _qw
         self._state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
 
-    def _read_fl_arrays(self, path, bf_hw, rot):
+    def _read_fl_arrays(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """Qt-free half of an FL load: read the tiff, collapse the single
         stain (per-pixel max over planes), rotate, and validate dimensions.
         Returns a dict; raises on a bad/mismatched FL. Safe on a worker
-        thread (no Qt, no _state mutation)."""
+        thread (no Qt, no _state mutation).
+
+        ``roi``/``parent_hw`` read a WELL out of a shared multi-well capture.
+        Two things then differ, and both matter quantitatively:
+
+        * the channel layout is resolved against the PARENT's dimensions
+          (``parent_hw``) before cropping, since the crop's own shape cannot
+          identify which axis is the channel axis; and
+        * the illumination model is fitted ONCE over the whole capture and
+          returned as ``capture_field``, with this well's parent-frame origin.
+          Fitting it per crop instead would normalise each well to its own
+          illumination level and leave the between-well difference exactly as
+          uncorrected — see ``fl_channels.compute_readouts_dual``.
+
+        A non-zero ``rot`` with a ``roi`` is REFUSED: the recorded regions are in
+        the capture's own frame, so rotating first would crop the wrong pixels.
+        """
         from raman.imaging import fl_channels as _flc
         import numpy as _np
+        if roi is not None and int(rot) % 4:
+            raise ValueError(
+                "a multi-well capture cannot be rotated: its per-well regions are recorded in the "
+                "capture's own frame, so rotating first would crop the wrong pixels")
         raw = _flc.load_fl_stack(path)
-        stack = _flc.as_channel_stack(raw, bf_hw)
+        stack = _flc.as_channel_stack(raw, parent_hw or bf_hw)
         # Single-stain workflow: a tiff with multiple color planes (e.g. an
         # RGB export of one Hoechst stain) is collapsed to a single intensity
         # channel by per-pixel max. Capture per-plane peaks first so a
@@ -591,10 +611,19 @@ class DisplayMixin(_Base):
         plane_peaks = ([int(_np.asarray(stack[i]).max())
                         for i in range(n_in)] if n_in > 1 else None)
         stack = _flc.collapse_single_stain(stack)
+        capture_field = None
+        if roi is not None:
+            # Fit the illumination model over the WHOLE capture, before cropping — one model spanning
+            # every well is what makes their fluorescence comparable. Then crop this well out of it.
+            model = _flc.estimate_flatfield(stack[0])
+            capture_field = {"model": model, "shape": tuple(stack.shape[1:3]),
+                             "origin": (int(roi[0]), int(roi[1]))}
+            from raman.session.well_source import apply_roi as _apply_roi
+            stack = _apply_roi(stack[0], roi)[None, ...]
         stack = _flc.rotate_stack(stack, rot)
         _flc.validate_fl_dims(stack, bf_hw)
-        return {"path": path, "stack": stack,
-                "n_in": n_in, "plane_peaks": plane_peaks}
+        return {"path": path, "stack": stack, "n_in": n_in, "plane_peaks": plane_peaks,
+                "capture_field": capture_field}
 
     def _load_fl_async(self, path):
         """Interactive FL load: read the (possibly multi-GB) tiff on a worker
@@ -647,10 +676,16 @@ class DisplayMixin(_Base):
         sld.valueChanged.connect(_changed)
         return sld
 
-    def _read_bf_arrays(self, path):
+    def _read_bf_arrays(self, path, roi=None):
         """Heavy, Qt-free half of a BF load: read the file, make a float32
         grayscale, build the display overview, and compute percentile
-        contrast. Returns a dict. Safe to run on a worker thread."""
+        contrast. Returns a dict. Safe to run on a worker thread.
+
+        ``roi`` ``(x, y, w, h)`` reads a WELL out of a shared multi-well capture:
+        the file is decoded whole (tiffs are not randomly addressable here) and
+        then cropped, so the overview and the contrast percentiles are computed
+        over the well rather than over the whole plate — otherwise a bright
+        neighbouring well would set the contrast for this one."""
         import numpy as _np
         from skimage.io import imread as _imread
         path = str(path)
@@ -660,6 +695,9 @@ class DisplayMixin(_Base):
         # with no meaningful precision loss. See _bf_gray_f32 for why the
         # accumulation is chained rather than a `.mean(axis=-1)` reduction.
         img = _bf_gray_f32(img)
+        if roi is not None:
+            from raman.session.well_source import apply_roi as _apply_roi
+            img = _apply_roi(img, roi)
         ov, ds, H_full, W_full = self._make_overview(img)
         lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
         hi = float(_np.percentile(ov, 98.0))

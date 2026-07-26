@@ -885,3 +885,128 @@ def test_fl_fits_bf_rejects_a_transposed_image():
 def test_fl_fits_bf_rejects_unusable_dimensionality():
     assert fl.fl_fits_bf((600, 800), (600,)) is False
     assert fl.fl_fits_bf((600, 800), (2, 3, 600, 800)) is False
+
+
+# =================================================================================================
+# Capture-scoped flat-field: correcting wells that were imaged in ONE exposure
+# =================================================================================================
+#
+# Imaging N wells in a single exposure makes their fluorescence comparable by construction — same
+# lamp, same gain, same instant. But the illumination is NOT uniform across that field, so a well at
+# the bright side reads higher than an identical well at the dim side.
+#
+# The trap is that correcting each cropped well SEPARATELY does not fix this. estimate_flatfield fits
+# from whatever image it is handed and flatfield_divisor normalises by that image's own mean, so a
+# per-crop correction flattens the gradient WITHIN each well and normalises each to its OWN level —
+# leaving the BETWEEN-well difference exactly where it was. Measured below: per-crop is identical to
+# no correction at all, to three decimal places. It cannot manufacture or erase a difference by
+# itself; it simply fails to remove the illumination one, so a spurious difference survives and a
+# real one can stay masked.
+
+def _gradient_capture():
+    """A capture whose illumination rises 1x -> 3x left to right, holding two wells of EQUAL true
+    intensity: one on the dim side, one on the bright side. Any honest correction must report them
+    as equal."""
+    H, W = 400, 1600
+    field = np.tile(1.0 + 2.0 * (np.arange(W, dtype=np.float64) / (W - 1)), (H, 1))
+    parent = field * 100.0                                   # background
+    wells, cells = {"A": (100, 500), "B": (1100, 1500)}, {}
+    for name, (x0, x1) in wells.items():
+        cs = []
+        for i, cx in enumerate(np.linspace(x0 + 60, x1 - 60, 6)):
+            cy, cxi = H // 2, int(cx)
+            cs.append({"id": i + 1, "x": float(cxi), "y": float(cy)})
+            parent[cy - 10:cy + 10, cxi - 10:cxi + 10] = 500.0 * field[cy, cxi]
+        cells[name] = cs
+    return parent, wells, cells
+
+
+def _raw(cells, img):
+    return {c["id"]: float(img[int(c["y"]), int(c["x"])]) for c in cells}
+
+
+def test_per_crop_flatfield_leaves_the_between_well_difference_uncorrected():
+    """The measurement that justifies the whole capture-scoped design. Two wells of EQUAL true
+    intensity read 1.91x apart because of where they sit in the field; correcting each crop on its own
+    leaves that 1.91x completely intact."""
+    parent, wells, cells = _gradient_capture()
+    means = {}
+    for name, (x0, x1) in wells.items():
+        crop = parent[:, x0:x1]
+        raw = _raw(cells[name], parent)
+        crop_model = fl.estimate_flatfield(crop, method="local")
+        crop_cells = [{"id": c["id"], "x": c["x"] - x0, "y": c["y"]} for c in cells[name]]
+        corrected = fl.correct_readouts(dict(raw), crop_cells, crop_model, crop.shape[:2])
+        means[name] = (np.mean(list(raw.values())), np.mean(list(corrected.values())))
+
+    uncorrected_ratio = means["B"][0] / means["A"][0]
+    per_crop_ratio = means["B"][1] / means["A"][1]
+    assert uncorrected_ratio > 1.8, f"the synthetic gradient must bite: {uncorrected_ratio}"
+    assert abs(per_crop_ratio - uncorrected_ratio) < 0.01, (
+        f"per-crop correction changed the between-well ratio ({per_crop_ratio:.3f} vs "
+        f"{uncorrected_ratio:.3f}); this test exists because it does NOT")
+
+
+def test_a_capture_fitted_flatfield_recovers_two_equally_bright_wells():
+    """The same two wells, corrected with ONE model fitted on the parent and looked up at
+    parent-frame coordinates: the spurious 1.91x collapses toward the true 1.0."""
+    parent, wells, cells = _gradient_capture()
+    model = fl.estimate_flatfield(parent, method="local")
+    assert model["ok"]
+    means = {}
+    for name in wells:
+        raw = _raw(cells[name], parent)
+        corrected = fl.correct_readouts(dict(raw), cells[name], model, parent.shape[:2])
+        means[name] = np.mean(list(corrected.values()))
+    ratio = means["B"] / means["A"]
+    assert ratio < 1.25, f"parent-fitted correction left a {ratio:.3f}x spurious difference"
+
+
+def test_correct_readouts_offsets_the_lookup_by_the_wells_origin():
+    """A crop's cells carry WELL coordinates; the capture model is indexed in PARENT coordinates.
+    The origin is what bridges them — without it every cell is looked up at the wrong place in the
+    illumination field, which is worse than not correcting."""
+    parent, wells, cells = _gradient_capture()
+    model = fl.estimate_flatfield(parent, method="local")
+    x0 = wells["B"][0]
+    raw = _raw(cells["B"], parent)
+    well_cells = [{"id": c["id"], "x": c["x"] - x0, "y": c["y"]} for c in cells["B"]]
+
+    with_origin = fl.correct_readouts(dict(raw), well_cells, model, parent.shape[:2],
+                                      origin=(x0, 0))
+    reference = fl.correct_readouts(dict(raw), cells["B"], model, parent.shape[:2])
+    for cid in reference:
+        assert with_origin[cid] == pytest.approx(reference[cid]), "origin did not restore parent coords"
+
+    without_origin = fl.correct_readouts(dict(raw), well_cells, model, parent.shape[:2])
+    assert np.mean(list(without_origin.values())) != pytest.approx(
+        np.mean(list(reference.values())), rel=0.05), "omitting the origin should be visibly wrong"
+
+
+def test_compute_readouts_dual_uses_an_injected_capture_field_instead_of_refitting(monkeypatch):
+    """When a capture-scoped field is supplied, the per-image fit must NOT run — refitting on the crop
+    is precisely the mistake."""
+    fitted = []
+    real = fl.estimate_flatfield
+    monkeypatch.setattr(fl, "estimate_flatfield",
+                        lambda *a, **k: (fitted.append(1), real(*a, **k))[1])
+    parent, wells, cells = _gradient_capture()
+    model = real(parent, method="local")
+    fitted.clear()
+
+    img = parent[:, wells["B"][0]:wells["B"][1]]
+    cs = [{"id": c["id"], "x": c["x"] - wells["B"][0], "y": c["y"],
+           "outline": None} for c in cells["B"]]
+    _raw_out, _active, prov = fl.compute_readouts_dual(
+        cs, img, flatfield_on=True,
+        field={"model": model, "shape": parent.shape[:2], "origin": (wells["B"][0], 0)})
+    assert fitted == [], "a capture-scoped field must not trigger a per-image fit"
+    assert prov["applied"] is True
+    assert prov.get("scope") == "capture", f"provenance must record the scope: {prov}"
+
+
+def test_compute_readouts_dual_still_fits_per_image_when_no_field_is_given():
+    parent, wells, cells = _gradient_capture()
+    cs = [{"id": c["id"], "x": c["x"], "y": c["y"], "outline": None} for c in cells["A"]]
+    _raw_out, _active, prov = fl.compute_readouts_dual(cs, parent, flatfield_on=True)
+    assert prov["applied"] is True and prov.get("scope") == "image"

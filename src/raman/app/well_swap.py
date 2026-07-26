@@ -210,18 +210,6 @@ class WellSwapDriver:
         from raman.session.well_source import resolve_source
 
         src = resolve_source(handle.source, self._captures())
-        if src.roi is not None:
-            # Reading a crop is easy; reading it CORRECTLY is not. estimate_flatfield fits from
-            # whatever image it is handed and normalises by that image's own mean, so correcting each
-            # crop separately would set every well's background to its own level — erasing exactly the
-            # between-well difference that shooting N wells in ONE exposure exists to preserve, and
-            # reporting applied=True while doing it. The branch stays closed until the model is fitted
-            # on the parent capture and looked up at parent-frame coordinates (design §9.2).
-            raise NotImplementedError(
-                f"well {handle.well_id!r} is a crop of capture {src.capture_id!r}; capture-scoped "
-                f"flat-field correction is not wired yet, and per-crop flat-field would erase the "
-                f"between-well fluorescence difference the shared capture exists to preserve")
-
         state = self._tw._state
         suspend = getattr(state, "suspend_dirty", None)
         if suspend is None:
@@ -243,14 +231,33 @@ class WellSwapDriver:
         # the reset keeps "pristine" meaning exactly "a new AppState".)
         state.setdefault("fl", _as.FLState.new_state_dict())
 
-        bf = self._tw._read_bf_arrays(src.bf_path)
+        # A crop reads its well out of a shared capture; roi is None for a well that owns its files.
+        bf = self._tw._read_bf_arrays(src.bf_path, roi=src.roi) if src.roi is not None \
+            else self._tw._read_bf_arrays(src.bf_path)
         self._tw._apply_bf_loaded(bf)
+        state["well_origin"] = tuple(src.origin)           # (0, 0) unless this well is a crop
         if not src.fl_path:
             return
         img = state.get("bf_img")
         bf_hw = img.shape[:2] if img is not None else None
-        fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, (state.get("fl") or {}).get("rot", 0))
+        rot = (state.get("fl") or {}).get("rot", 0)
+        if src.roi is None:
+            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot)
+        else:
+            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot, roi=src.roi,
+                                          parent_hw=self._parent_hw(src))
         self._tw._apply_fl_loaded(fl, orig_name=os.path.basename(str(src.fl_path)))
+        # The capture-scoped illumination model + this well's parent-frame origin, for the per-cell
+        # readouts. Runtime-only and re-derived on every materialize, so it is deliberately NOT a
+        # savable key — a stale model must never outlive the capture it was fitted on.
+        state["fl_capture_field"] = (fl or {}).get("capture_field")
+
+    def _parent_hw(self, src):
+        """The CAPTURE's (H, W). Needed before cropping so the fluorescence channel axis is resolved
+        against the parent's dimensions — a crop's own shape cannot identify which axis is which."""
+        from raman.imaging.image_probe import image_shape
+        shape = image_shape(src.bf_path)
+        return (int(shape[0]), int(shape[1]))
 
     def _captures(self) -> dict:
         """The experiment's shared multi-well captures, for resolving a ``crop`` source. Injected
