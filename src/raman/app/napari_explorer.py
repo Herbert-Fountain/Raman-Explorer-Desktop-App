@@ -1791,6 +1791,7 @@ def main():
             "targeting_session_ops": _targeting_session_ops,
             "targeting_shared": _targeting_shared,
             "targeting_window": _targeting_window_obj,   # capture-only: lets a scenario drive the controller
+            "experiment_controller": _experiment_controller,   # capture-only: create/open an experiment
             "explore_source": _explore_source,
             "open_targeting_setup_window": _open_targeting_setup_window,
             "open_explore_window": _open_explore_window,

@@ -393,10 +393,20 @@ an images-only well unreachable again. Coverage spans the index round-trip and f
 invalidation, source resolution for both kinds, the region-outside-image refusal, the header-only
 image probe, the channel-layout match predicate (including the transposed-image rejection), the panel
 wiring, and the view-record signature changing when a cell is excluded or the segmentation changes.
-The application could **not** be boot-verified in this session: it requires an OpenGL context that
-this environment does not provide, and a bare `napari.Viewer()` fails identically with none of the new
-code involved. The static structural guards that catch the corresponding failure class — dangling
-globals, self-attribute existence, closure conversion, function-length ceiling, title case — all pass.
+The build was also verified **against the running application**, not only through unit tests.
+`scripts/verify_multiwell.py` boots the real app the way `gui_capture` does — popping
+`QT_QPA_PLATFORM` so Qt uses the native platform and a real GPU, stubbing `napari.run` so construction
+does not enter the blocking loop, and taking over at `_CAPTURE_READY` — then drives the production
+Experiment widget with real tiffs written to a temporary folder. All nine checks pass: the experiment
+folder is created and adopted, three wells are attached and paint as `imaged`, the index on disk
+records their sources, a mis-sized fluorescence image is refused, opening an images-only well runs the
+real bright-field and fluorescence loaders and leaves no trace of the previous well's labels, cells,
+nucleus map or calibration, the ordinary Save is aimed at that well's slot in the folder, returning to
+the plate writes the comparison record, and the tab renders. (An earlier claim in this session that the
+application could not be launched was wrong: it was made after forcing `QT_QPA_PLATFORM=offscreen` and
+then `QT_OPENGL=software`, and it was those settings rather than the app that failed.) The static
+structural guards — dangling globals, self-attribute existence, closure conversion, function-length
+ceiling, title case — all pass as well.
 
 
 ## 2026-07-23 — Named well-groups: a middle cascade tier for treatment/control sets, with a group editor
