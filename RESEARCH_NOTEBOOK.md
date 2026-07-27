@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-304 entries across 2 months, newest first — the same order as the notebook itself.
+305 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 297 entries
+### 2026-07 — 298 entries
 
+- 2026-07-27 — [The sensitivity ladder reaches Cellpose's floor, and the first real-data measurement of what that costs](#2026-07-27--the-sensitivity-ladder-reaches-cellposes-floor-and-the-first-real-data-measurement-of-what-that-costs)
 - 2026-07-27 — [Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis](#2026-07-27--segmentation-moved-onto-the-apps-own-worker-and-two-counterexamples-to-yesterdays-diagnosis)
 - 2026-07-27 — [The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction](#2026-07-27--the-segmentation-crash-named-at-last-a-pooled-thread-a-stale-pybind11-pointer-and-a-retraction)
 - 2026-07-27 — [Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values](#2026-07-27--experiment-parameter-fields-sa-b-gal-in-the-vocabulary-and-a-truncation-that-misread-values)
@@ -332,6 +333,78 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — The sensitivity ladder reaches Cellpose's floor, and the first real-data measurement of what that costs
+
+**Motivation.** The operator reached flow 0.80 / detection −3.00 on well A5, at 9941 cells, and found
+*Find More Cells* greyed out with no explanation. The ladder had been built to stop there. Two things
+were wrong with that: the stop was well short of what Cellpose actually supports, and a disabled
+control that does not say why is indistinguishable from a broken one.
+
+**How far the knob really goes.** Cellpose's own tooltip documents `cellprob_threshold` as usable over
+`(-6, 6)`. The ladder stopped at −3, so half the usable range was never offered. Reading the source
+also corrected the direction of the other knob: `flow_threshold` is a maximum allowed flow error and
+cells *below* it are kept, so **higher is more permissive** — and `flow_threshold=0` disables the
+quality-control step altogether (`dynamics.py`: the QC runs only `if flow_threshold > 0`).
+
+**The measurement, on the operator's own image rather than a synthetic stand-in.** One full
+segmentation per rung on the real A5 brightfield (3526×3553, 20×, pHDFs). The first row reproduces the
+operator's reported state exactly, which is what makes the rest of the table trustworthy:
+
+| flow | cellprob | cells | median area (px) | <100 px | <50 px |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.4 | 0.0 | 5338 | 236 | 3.4% | 0.3% |
+| 0.8 | −3.0 | 9941 | 355 | 2.4% | 0.6% |
+| 0.9 | −4.0 | 11770 | 356 | 4.7% | 1.6% |
+| 1.0 | −5.0 | 16564 | 277 | 22.5% | 12.8% |
+| 1.0 | −6.0 | 18558 | 239 | 30.7% | 21.9% |
+| 0.0 (QC off) | −6.0 | 18792 | 235 | 31.4% | 22.6% |
+
+**Methodological decision — the ladder is not uniform, and the labels say so.** Object area is used as
+a debris proxy: a real pHDF at this magnification is hundreds to thousands of pixels, so a sub-100 px
+object is almost certainly not a cell. On that reading, −3 → −4 is nearly free: +18% cells while the
+small-object fraction moves 2.4% → 4.7%. **−4 → −5 is a cliff**: +41% cells, but the sub-100 px
+fraction quintuples to 22.5% and the sub-50 px fraction goes from 1.6% to 12.8%. Most of what arrives
+there is not cells. The operator is still allowed to go there — on a sparse well the trade may be
+worth it — but the rung labels now carry the measured number so the cliff is met before pressing
+rather than discovered afterwards in the outlines.
+
+**What was NOT adopted.** Disabling the flow QC entirely (`flow_threshold=0`) is technically the most
+permissive setting available, and it was measured: 18792 against 18558, a gain of 234 cells, or 1.3%.
+It was rejected. It would display as `0.00` in a box where every other value means *more* tolerant as
+it rises, and it would invert the comparison that `next_sensitivity_step` uses to decide what "more
+sensitive" means. Not worth the confusion for 1.3%.
+
+**Where the ladder ends, and why that is a fact rather than a preference.** The last rung is
+flow 1.0 / cellprob −6.0. The detection threshold is genuinely spent there — and, usefully, the
+spinbox already clamps at −6, so the ladder's end and the widget's bound now coincide. A test pins
+that coincidence: a rung below the widget minimum would be silently clamped on the way in, leaving the
+label claiming one setting while the widget held another and the button offering a rung that pressing
+could never reach.
+
+Because it is a real end, the button still disables — a control that runs a 45-second segmentation to
+change nothing is worse than one that stops. But it now explains itself in three places: the
+sensitivity label gains "this is the maximum", the button carries a tooltip, and pressing logs the
+same text. All three name the one lever that is genuinely unspent: **the cell diameter**. An
+auto-estimate that is too large is the usual reason small cells are never proposed at any threshold,
+and that is a different axis rather than more of the same one.
+
+**What this does NOT establish.** There is no ground truth for this well, so a higher count is not
+evidence of a better segmentation — the area distribution is a proxy for debris, not a measurement of
+it, and no one has checked the added objects against the image. The table says what each rung *does*,
+not which rung is *right*; that judgement needs the outlines and the operator's eye. Nothing about
+defaults changed: a fresh well still starts at Cellpose's own settings.
+
+**Verification.** Full suite green. Five new tests — the ladder reaches −6, every rung is strictly
+more sensitive than the last on both knobs, pressing advances from every rung until the floor, the
+rungs past the measured cliff carry a debris warning in their label, and the exhausted hint names the
+remaining lever. Three deliberate mutations each turned exactly one red: truncating the ladder back to
+−3 (the reported bug), stripping the debris warning, and inserting a rung that trades one knob for the
+other. Two pre-existing tests had their *examples* updated where the ladder had moved under them, with
+their assertions left intact. Then the real application, from the operator's exact reported state:
+button enabled again, three presses giving 9941 → 11770 → 16564 → 18558, matching the sweep, and a
+labelled, explained stop at the floor.
+
 
 ## 2026-07-27 — Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis
 

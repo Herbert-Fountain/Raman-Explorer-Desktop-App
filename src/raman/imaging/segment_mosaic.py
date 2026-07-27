@@ -311,6 +311,27 @@ def make_array_reader(arr):
 #:
 #: It ends. Past the last rung, lowering the threshold mostly admits debris, and a button that kept
 #: promising more cells would be lying. The values stay inside Cellpose's documented tuning range.
+#: MEASURED 2026-07-27 on the operator's real A5 brightfield (3526x3553, 20x, pHDFs), one full
+#: segmentation per rung. `small` is the fraction of accepted objects under 100 px — a stand-in for
+#: debris, since a real pHDF at this magnification is hundreds to thousands of px:
+#:
+#:     flow  cellprob   cells   median area   <100px   <50px
+#:     0.4     0.0       5338       236        3.4%     0.3%
+#:     0.8    -3.0       9941       355        2.4%     0.6%
+#:     0.9    -4.0      11770       356        4.7%     1.6%
+#:     1.0    -5.0      16564       277       22.5%    12.8%
+#:     1.0    -6.0      18558       239       30.7%    21.9%
+#:
+#: The ladder is NOT uniform and the labels say so. -3 -> -4 is nearly free (+18% cells, debris
+#: barely moves). -4 -> -5 is a cliff: +41% cells but the sub-100px fraction quintuples, so most of
+#: what arrives there is not cells. The operator is still allowed to go there — on a sparse well the
+#: trade may be worth it — but they should not discover the cliff by accident.
+#:
+#: -6.0 is the floor: Cellpose's own tooltip documents cellprob_threshold's usable range as (-6, 6).
+#: A `flow_threshold` of 0 would disable the flow QC entirely, which is technically more permissive
+#: still, but it was measured at +234 cells over flow 1.0 (18792 vs 18558) and it would display as
+#: "0.00" in a box where every other value means MORE tolerant as it rises. Not worth the confusion
+#: for 1.3%.
 SENSITIVITY_STEPS = (
     {"flow_threshold": 0.4, "cellprob_threshold": 0.0,
      "label": "Cellpose default"},
@@ -319,7 +340,21 @@ SENSITIVITY_STEPS = (
     {"flow_threshold": 0.6, "cellprob_threshold": -2.0,
      "label": "much more sensitive"},
     {"flow_threshold": 0.8, "cellprob_threshold": -3.0,
-     "label": "most sensitive — expect some debris"},
+     "label": "very sensitive — expect some debris"},
+    {"flow_threshold": 0.9, "cellprob_threshold": -4.0,
+     "label": "highly sensitive — measured +18% cells, little extra debris"},
+    {"flow_threshold": 1.0, "cellprob_threshold": -5.0,
+     "label": "extreme — measured 1 object in 5 under 100 px; check the outlines"},
+    {"flow_threshold": 1.0, "cellprob_threshold": -6.0,
+     "label": "maximum — Cellpose's floor; nearly 1 object in 3 under 100 px"},
+)
+
+#: What is left once the ladder is exhausted. The detection threshold is genuinely spent at -6, so
+#: telling the operator to keep pressing would be a lie; the honest next lever is a different axis.
+LADDER_EXHAUSTED_HINT = (
+    "Detection threshold is at Cellpose's floor (-6) — lowering it further is not possible. "
+    "If cells are still missing, set the cell diameter by hand: an auto-estimate that is too "
+    "large is the usual reason small cells are never proposed at any threshold."
 )
 
 

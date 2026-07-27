@@ -76,7 +76,10 @@ def test_at_the_top_it_stops_segmenting_and_says_why(_app):
     ns._on_find_more_cells()
     ns._on_find_more_cells()
     assert len(ns.segmented) == runs, "a press at the top must not re-segment"
-    assert any("most sensitive" in m for m in ns.logged)
+    # "Says why" must also say what to do NEXT. The operator hit this state, saw a grey button with
+    # no explanation, and had to ask — so the message names the one lever that is still unspent.
+    assert any("diameter" in m.lower() for m in ns.logged), ns.logged
+    assert any("-6" in m for m in ns.logged), ns.logged
     assert ns._btn_find_more_cells.isEnabled() is False
 
 
@@ -105,11 +108,24 @@ def test_from_hand_edited_settings_the_next_press_moves_forward_not_back(_app):
     assert ns._seg_flow_thr.value() >= 0.7 and ns._seg_prob_thr.value() <= -2.5
 
 
-def test_settings_already_past_the_ladder_are_left_alone(_app):
-    ns = _ns(flow=1.0, prob=-5.0)
+def test_the_ladder_ends_exactly_where_the_spinbox_does(_app):
+    """The last rung must be REACHABLE. The detection spinbox clamps at Cellpose's floor of -6, so a
+    ladder extended below it would be silently clamped on the way in — the label would say one thing,
+    the widget would hold another, and next_sensitivity_step would keep offering a rung that pressing
+    could never actually reach. (This test replaces a 'hand-tuned past the ladder' case that is no
+    longer reachable through the UI now that the two bounds coincide; the programmatic version lives
+    in test_segment_mosaic.)
+    """
+    ns = _ns()
+    floor = SENSITIVITY_STEPS[-1]
+    ns._seg_prob_thr.setValue(floor["cellprob_threshold"])
+    ns._seg_flow_thr.setValue(floor["flow_threshold"])
+    assert ns._seg_prob_thr.value() == floor["cellprob_threshold"], (
+        "the last rung is below the spinbox minimum and can never be reached")
+    assert ns._seg_flow_thr.value() == floor["flow_threshold"], (
+        "the last rung is above the spinbox maximum and can never be reached")
     ns._on_find_more_cells()
-    assert (ns._seg_flow_thr.value(), ns._seg_prob_thr.value()) == (1.0, -5.0)
-    assert ns.segmented == []
+    assert ns.segmented == [], "pressing at the floor must not re-segment"
 
 
 def test_the_message_reports_the_count_it_is_trying_to_beat(_app):

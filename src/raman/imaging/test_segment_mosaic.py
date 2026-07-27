@@ -425,9 +425,10 @@ def test_every_rung_is_strictly_more_sensitive_than_the_one_before():
 
 def test_the_ladder_is_bounded_and_stays_inside_cellpose_ranges():
     """It has to end. Past a point, lowering the threshold only adds debris, and a button that keeps
-    promising more cells would be lying."""
+    promising more cells would be lying. The ceiling here was raised from 6 rungs to 8 when the ladder
+    was extended to Cellpose's documented floor of -6 — the END is what this pins, not the length."""
     from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
-    assert 2 <= len(SENSITIVITY_STEPS) <= 6
+    assert 2 <= len(SENSITIVITY_STEPS) <= 8
     for s in SENSITIVITY_STEPS:
         assert 0.0 <= s["flow_threshold"] <= 1.0
         assert -6.0 <= s["cellprob_threshold"] <= 6.0
@@ -460,9 +461,13 @@ def test_the_top_rung_reports_no_further_step():
 
 def test_settings_beyond_the_top_rung_also_report_no_further_step():
     """Hand-tuned past the ladder: the button must not walk the operator BACKWARDS to a less sensitive
-    rung than the one they chose themselves."""
+    rung than the one they chose themselves.
+
+    The example used to be (1.0, -5.0), which is now rung 5 of the extended ladder rather than past
+    it. Past the floor is past -6.
+    """
     from raman.imaging.segment_mosaic import next_sensitivity_step
-    assert next_sensitivity_step(1.0, -5.0) is None
+    assert next_sensitivity_step(1.0, -7.0) is None
 
 
 def test_custom_settings_resume_at_the_first_genuinely_more_sensitive_rung():
@@ -707,3 +712,57 @@ def test_the_cancelled_sentinel_is_legible_if_it_ever_leaks():
     '<object object at 0x...>'."""
     from raman.imaging.segment_mosaic import CANCELLED
     assert "CANCEL" in repr(CANCELLED).upper()
+
+
+# --- the sensitivity ladder reaches Cellpose's floor ----------------------------------------------
+
+def test_the_ladder_runs_all_the_way_to_cellposes_documented_floor():
+    """The operator ran out of rungs at -3.0 and the button simply went grey. Cellpose's own tooltip
+    documents cellprob_threshold's usable range as (-6, 6), so -3 was leaving most of the range
+    unused. MEASURED on the real A5 well: -3 -> -6 takes 9941 cells to 18558."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    assert SENSITIVITY_STEPS[-1]["cellprob_threshold"] == -6.0, "the ladder stops short of the floor"
+
+
+def test_every_rung_is_strictly_more_sensitive_than_the_last():
+    """A rung that relaxes one knob while tightening the other is not 'more cells', and
+    next_sensitivity_step would either skip it or walk backwards."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for a, b in zip(SENSITIVITY_STEPS, SENSITIVITY_STEPS[1:]):
+        assert b["flow_threshold"] >= a["flow_threshold"], (a, b)
+        assert b["cellprob_threshold"] <= a["cellprob_threshold"], (a, b)
+        assert (b["flow_threshold"] > a["flow_threshold"]
+                or b["cellprob_threshold"] < a["cellprob_threshold"]), f"{a} and {b} are the same rung"
+
+
+def test_pressing_from_every_rung_advances_until_the_floor():
+    """The whole point of the button: from ANY rung there is a next one, until the floor. A gap here
+    is a button that stops working halfway up for no reason the operator can see."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    for i, step in enumerate(SENSITIVITY_STEPS[:-1]):
+        nxt = next_sensitivity_step(step["flow_threshold"], step["cellprob_threshold"])
+        assert nxt is not None, f"rung {i} ({step['label']}) is a dead end"
+        assert nxt[0] == i + 1, f"rung {i} skipped to {nxt[0]}"
+    last = SENSITIVITY_STEPS[-1]
+    assert next_sensitivity_step(last["flow_threshold"], last["cellprob_threshold"]) is None
+
+
+def test_the_rungs_past_the_measured_cliff_warn_about_debris():
+    """MEASURED: -4 -> -5 takes objects under 100 px from 4.7% to 22.5% of the total. Recall bought at
+    that price is a scientific choice, not a free win, and the label is where the operator learns it
+    before pressing rather than after."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for step in SENSITIVITY_STEPS:
+        if step["cellprob_threshold"] <= -5.0:
+            low = step["label"].lower()
+            assert any(w in low for w in ("debris", "under 100", "1 object in", "check")), (
+                f"rung {step['cellprob_threshold']} promises more cells without saying what else "
+                f"arrives: {step['label']!r}")
+
+
+def test_the_exhausted_hint_names_the_lever_that_is_left():
+    """'You are at the maximum' with no next step is a dead end. The detection threshold really is
+    spent at -6; the diameter is not."""
+    from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
+    assert "diameter" in LADDER_EXHAUSTED_HINT.lower()
+    assert "-6" in LADDER_EXHAUSTED_HINT

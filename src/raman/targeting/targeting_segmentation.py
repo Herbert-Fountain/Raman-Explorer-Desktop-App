@@ -175,9 +175,8 @@ class SegmentationMixin(_Base):
         knobs = self._segmentation_knobs()
         nxt = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
         if nxt is None:
-            self._log("Already at the most sensitive setting — going further mostly adds debris. "
-                      "If cells are still missing, the cell diameter or the image itself is the more "
-                      "likely cause.", color="orange")
+            from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
+            self._log(LADDER_EXHAUSTED_HINT, color="orange")
             self._refresh_sensitivity_label()
             return
         _idx, step = nxt
@@ -210,7 +209,18 @@ class SegmentationMixin(_Base):
         at_top = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"]) is None
         btn = getattr(self, "_btn_find_more_cells", None)
         if btn is not None:
+            # A greyed-out button with no explanation is the state the operator hit and could not
+            # interpret. It stays disabled — pressing it genuinely could not do anything, and a button
+            # that runs a 45-second segmentation to change nothing is worse — but it now SAYS why, on
+            # itself and in its tooltip, and names the lever that is left.
+            from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
             btn.setEnabled(not at_top)
+            btn.setToolTip(LADDER_EXHAUSTED_HINT if at_top else
+                           "Step the detector one rung more sensitive and segment again.")
+            if at_top:
+                # Visible without hovering: a disabled control the operator cannot interpret is what
+                # sent them to ask why the button had stopped working.
+                lbl.setText(lbl.text() + " — this is the maximum; see the button's tooltip")
 
     def _default_cell_diam_px(self):
         # Fallback until cellpose has measured real cells (e.g. Load-CSV
