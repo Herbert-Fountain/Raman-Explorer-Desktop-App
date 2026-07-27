@@ -1205,7 +1205,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         the method-top import). Stores the diameter/preview widgets on self for _on_segment_mosaic /
         _update_sample_preview."""
         from qtpy.QtWidgets import (QGroupBox, QVBoxLayout, QWidget, QLabel,
-                                    QPushButton, QHBoxLayout, QSpinBox, QCheckBox)
+                                    QPushButton, QHBoxLayout, QSpinBox, QCheckBox,
+                                    QDoubleSpinBox)
         # ---- Full-mosaic segmentation (independent of calibration) -----------
         grp_seg = QGroupBox("Segment Cells")
         grp_seg_layout = QVBoxLayout(grp_seg)
@@ -1219,6 +1220,43 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         seg_mosaic_diam.setKeyboardTracking(False)
         _seg_diam_h.addWidget(seg_mosaic_diam)
         grp_seg_layout.addWidget(_seg_diam_row)
+
+        # Cellpose's two recall levers, previously not reachable at all — the app passed only the
+        # diameter. Both DEFAULT TO CELLPOSE'S OWN defaults, so segmentation is unchanged until
+        # deliberately tuned; they are passed explicitly rather than omitted so a session records what
+        # was actually used. scripts/tune_segmentation.py measures their effect on a real image.
+        _seg_flow_row = QWidget()
+        _seg_flow_h = QHBoxLayout(_seg_flow_row)
+        _seg_flow_h.setContentsMargins(0, 0, 0, 0)
+        _seg_flow_h.addWidget(QLabel("Shape tolerance (flow):"))
+        seg_flow_thr = QDoubleSpinBox()
+        self._seg_flow_thr = seg_flow_thr
+        seg_flow_thr.setRange(0.0, 3.0); seg_flow_thr.setSingleStep(0.1); seg_flow_thr.setDecimals(2)
+        seg_flow_thr.setValue(0.4)                 # Cellpose default
+        seg_flow_thr.setKeyboardTracking(False)
+        seg_flow_thr.setToolTip(
+            "How irregular a shape Cellpose will accept as a cell. Cellpose default 0.4. RAISE it "
+            "(0.6-0.8) to keep long, thin, awkwardly-shaped cells that are otherwise rejected — "
+            "relevant for spindly fibroblasts. Lower it to be stricter.")
+        _seg_flow_h.addWidget(seg_flow_thr)
+        grp_seg_layout.addWidget(_seg_flow_row)
+
+        _seg_prob_row = QWidget()
+        _seg_prob_h = QHBoxLayout(_seg_prob_row)
+        _seg_prob_h.setContentsMargins(0, 0, 0, 0)
+        _seg_prob_h.addWidget(QLabel("Detection threshold:"))
+        seg_prob_thr = QDoubleSpinBox()
+        self._seg_prob_thr = seg_prob_thr
+        seg_prob_thr.setRange(-6.0, 6.0); seg_prob_thr.setSingleStep(0.5); seg_prob_thr.setDecimals(2)
+        seg_prob_thr.setValue(0.0)                 # Cellpose default
+        seg_prob_thr.setKeyboardTracking(False)
+        seg_prob_thr.setToolTip(
+            "How confident Cellpose must be before calling something a cell. Cellpose default 0.0. "
+            "LOWER it (-1, -2) to recover faint cells that are being missed; raise it to reject "
+            "debris. Check the result: a lower value finds more objects, and not all of them are cells.")
+        _seg_prob_h.addWidget(seg_prob_thr)
+        grp_seg_layout.addWidget(_seg_prob_row)
+
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(

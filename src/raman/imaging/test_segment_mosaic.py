@@ -307,3 +307,85 @@ def test_cells_to_stage_maps_coords_and_optional_area():
     # Originals untouched.
     assert "stage_x_um" not in cells[0]
     assert "area_um2" not in cells[0]
+
+# ==================================================================================================
+# Segmentation tuning knobs — the app used exactly one (diameter) of Cellpose's many
+# ==================================================================================================
+#
+# cellpose-SAM's eval() exposes flow_threshold, cellprob_threshold, normalize and min_size, and the
+# runner passed none of them. Those are the levers that decide whether a faint or elongated cell is
+# kept, which is the whole question when segmentation "misses a lot of cells".
+#
+# The contract that matters: a knob left unset must NOT be forwarded, so Cellpose's own default
+# applies and today's behaviour is bit-for-bit unchanged until someone deliberately tunes it.
+
+class _RecordingModel:
+    def __init__(self):
+        self.calls = []
+
+    def eval(self, img, **kw):
+        self.calls.append(kw)
+        import numpy as _np
+        return (_np.zeros((4, 4), dtype=_np.int32),)
+
+
+def _runner_with(monkeypatch, **kw):
+    """Build a runner over a recording stand-in for the Cellpose model."""
+    from raman.imaging import segment_mosaic as sm
+    model = _RecordingModel()
+
+    class _FakeModels:
+        CellposeModel = staticmethod(lambda **_kw: model)      # v4 shape: no `Cellpose` attribute
+
+    import sys, types
+    fake = types.ModuleType("cellpose.models")
+    fake.CellposeModel = _FakeModels.CellposeModel
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    run_seg, _gpu = sm.make_cellpose_runner(**kw)
+    return run_seg, model
+
+
+def test_unset_knobs_are_not_forwarded_so_cellpose_defaults_apply(monkeypatch):
+    """The no-argument call must stay byte-identical to today's, or every existing segmentation
+    silently changes the moment the knobs are added."""
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls == [{"diameter": None}]
+
+
+def test_each_knob_is_forwarded_when_set(monkeypatch):
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, diameter=30.0, flow_threshold=0.7,
+                                  cellprob_threshold=-1.5, normalize=False, min_size=40)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    kw = model.calls[0]
+    assert kw["diameter"] == 30.0
+    assert kw["flow_threshold"] == 0.7
+    assert kw["cellprob_threshold"] == -1.5
+    assert kw["normalize"] is False
+    assert kw["min_size"] == 40
+
+
+def test_a_zero_cellprob_threshold_is_forwarded_not_treated_as_unset(monkeypatch):
+    """0.0 IS Cellpose's default, but it is also a legitimate explicit choice — and it is falsy, which
+    is exactly how a knob gets silently dropped."""
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, cellprob_threshold=0.0)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls[0]["cellprob_threshold"] == 0.0
+
+
+def test_a_zero_flow_threshold_is_forwarded_not_treated_as_unset(monkeypatch):
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, flow_threshold=0.0)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls[0]["flow_threshold"] == 0.0
+
+
+def test_diameter_zero_still_means_auto(monkeypatch):
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, diameter=0.0)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls[0]["diameter"] is None, "0 is the app's 'auto' sentinel for diameter"

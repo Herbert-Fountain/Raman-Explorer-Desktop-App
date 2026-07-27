@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-297 entries across 2 months, newest first — the same order as the notebook itself.
+298 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 290 entries
+### 2026-07 — 291 entries
 
+- 2026-07-26 — [Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest](#2026-07-26--segmentation-tuning-the-app-was-using-one-of-cellposes-knobs-and-a-sweep-to-choose-the-rest)
 - 2026-07-26 — [The same display-vs-state fault again, one layer up: the image itself](#2026-07-26--the-same-display-vs-state-fault-again-one-layer-up-the-image-itself)
 - 2026-07-26 — [Clearing the state is not clearing the canvas: one well's cells drawn on another's image](#2026-07-26--clearing-the-state-is-not-clearing-the-canvas-one-wells-cells-drawn-on-anothers-image)
 - 2026-07-26 — [The tabs follow the selected well, and an empty well is openable](#2026-07-26--the-tabs-follow-the-selected-well-and-an-empty-well-is-openable)
@@ -325,6 +326,63 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest
+
+**Motivation.** Cellpose visibly misses cells on the pHDF wells — spindly fibroblasts on an uneven
+bright field. The question was why, and what can be tuned.
+
+**What the app was actually doing.** Cellpose 4.1.1 (cellpose-SAM), invoked as
+``model.eval(img, diameter=d)`` and nothing else. Its ``eval`` exposes ``flow_threshold``,
+``cellprob_threshold``, ``normalize``, ``min_size``, ``niter``, ``augment`` and ``rescale``; the app
+passed **none** of them, and the one knob it did expose was on auto. So there was a great deal of
+headroom and no way to reach it.
+
+Four candidates, in the order they are worth suspecting for these images:
+
+1. **``cellprob_threshold``** (Cellpose default 0.0) — the recall lever. Lowering it admits
+   lower-confidence masks, which is the direct answer to "faint cells are being missed".
+2. **``flow_threshold``** (default 0.4) — rejects masks whose flow field does not reconstruct cleanly,
+   which disproportionately penalises ELONGATED, irregular cells. That is precisely a pHDF.
+3. **Per-block normalisation.** Segmentation runs in blocks and Cellpose percentile-normalises each
+   input it is handed, so every block is normalised independently and the effective threshold drifts
+   across a mosaic with uneven illumination. This predicts *patchy* misses rather than uniform ones —
+   a hypothesis worth testing rather than a diagnosis.
+4. **The block margin**, ``max(128, diameter)`` — at auto-diameter that is 128 px, and a fibroblast
+   longer than the margin straddling a seam is at risk.
+
+**Methodological decision — measure before choosing, and do not judge by count alone.** There is no
+ground truth here, so a higher cell count cannot by itself mean a better setting: lowering a threshold
+finds more objects and some of those are debris. ``scripts/tune_segmentation.py`` therefore runs a grid
+of settings over one crop of a real bright field and reports, per setting, the count **plus** the area
+and elongation distributions **plus** a rendered overlay. Elongation is the statistic that separates
+the two explanations: recovering a spindly fibroblast raises the fraction of objects with a >3:1 axis
+ratio, whereas admitting noise raises the fraction of small round ones. The overlay is what actually
+decides it; the numbers only say where to look.
+
+On a synthetic control (140 elongated cells, a third of them deliberately faint) the sweep behaves as
+intended: baseline finds 106, ``cellprob -2 + flow 0.8`` finds 128 (+20.8%) with the elongated fraction
+holding at 95.3% and the small fraction at 1.6% — i.e. the recovered objects are still cell-shaped.
+**That number is from a synthetic image and says nothing about any real well**; it is evidence the
+instrument works, not a recommendation.
+
+**What changed in the app.** ``make_cellpose_runner`` accepts ``flow_threshold``,
+``cellprob_threshold``, ``normalize`` and ``min_size``. A knob left at ``None`` is not forwarded, so the
+untuned call stays byte-identical — and the check is ``is not None`` rather than truthiness, because
+``0.0`` is both Cellpose's default and a legitimate explicit choice, which is exactly how a knob gets
+silently dropped. The Segment Cells panel gained "Shape tolerance (flow)" and "Detection threshold",
+defaulting to Cellpose's own 0.4 and 0.0 so nothing changes until they are deliberately moved. They are
+passed explicitly rather than omitted, so a session records what it actually used — which is what makes
+a segmentation reproducible after the settings have been changed.
+
+**Verification.** The full suite passes. Six new tests pin the forwarding contract, including that an
+explicit ``0.0`` for either threshold is forwarded rather than treated as unset, and that a diameter of
+0 still means auto. The sweep script was run end to end on a synthetic image before being handed over.
+The knobs were confirmed to reach the runner in the **running** application, with the panel defaults
+verified equal to Cellpose's own. The dangling-globals guard earned its keep again, catching a
+``QDoubleSpinBox`` used in a method whose import list did not include it — a silent ``NameError`` on a
+path no unit test constructs.
+
 
 ## 2026-07-26 — The same display-vs-state fault again, one layer up: the image itself
 

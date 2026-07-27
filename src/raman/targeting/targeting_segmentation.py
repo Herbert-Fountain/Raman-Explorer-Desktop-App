@@ -96,6 +96,23 @@ class SegmentationMixin(_Base):
     def _pick_cell(self, x, y):
         return _tgeo.pick_cell(self._state.get("mosaic_cells") or [], x, y)
 
+    def _segmentation_knobs(self):
+        """The tuning knobs for this run, read from the panel on the GUI thread.
+
+        Returned as explicit values rather than omitted-when-default: the run then records exactly
+        what it used, which is what makes a segmentation reproducible after the settings are changed.
+        The panel's defaults ARE Cellpose's, so an untouched panel segments exactly as before.
+        """
+        def _val(name, fallback):
+            w = getattr(self, name, None)
+            try:
+                return float(w.value())
+            except Exception:
+                return fallback
+
+        return {"flow_threshold": _val("_seg_flow_thr", 0.4),
+                "cellprob_threshold": _val("_seg_prob_thr", 0.0)}
+
     def _default_cell_diam_px(self):
         # Fallback until cellpose has measured real cells (e.g. Load-CSV
         # path before any Run): assume a ~15 µm cell.
@@ -329,6 +346,8 @@ class SegmentationMixin(_Base):
             H, W = int(_bf.shape[0]), int(_bf.shape[1])
             read_block = _seg.make_array_reader(_bf)
         diam = float(self._seg_mosaic_diam.value())
+        # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
+        seg_knobs = self._segmentation_knobs()
         # The Cellpose model load, GPU/VRAM probe, block-size auto-tune and
         # segmentation ALL run inside the worker below, so the UI never
         # blocks — even the model load (a few seconds) is off the GUI thread.
@@ -384,7 +403,7 @@ class SegmentationMixin(_Base):
 
             @_tw
             def _job():
-                run_seg, gpu = _seg.make_cellpose_runner(diam)   # off-thread
+                run_seg, gpu = _seg.make_cellpose_runner(diam, **seg_knobs)   # off-thread
                 free_vram = _seg.gpu_free_bytes()
                 start = _seg.choose_block_size(W, H, gpu, free_vram)
                 block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
@@ -441,7 +460,7 @@ class SegmentationMixin(_Base):
         dlg.setWindowModality(_Qt3.WindowModality.WindowModal)
         _QApp3.processEvents()
         try:
-            run_seg, gpu = _seg.make_cellpose_runner(diam)
+            run_seg, gpu = _seg.make_cellpose_runner(diam, **seg_knobs)
         except Exception as exc:
             dlg.close(); import traceback; traceback.print_exc()
             self._log(f"ERROR loading Cellpose: {exc}", color="red")

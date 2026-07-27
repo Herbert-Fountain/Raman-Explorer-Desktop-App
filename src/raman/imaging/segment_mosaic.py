@@ -299,9 +299,28 @@ def make_array_reader(arr):
     return read_block
 
 
-def make_cellpose_runner(diameter: float = 0.0):
+def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
+                         cellprob_threshold=None, normalize=None, min_size=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).
-    Mirrors the app's v3/v4 API handling (cyto3 vs cellpose-SAM)."""
+    Mirrors the app's v3/v4 API handling (cyto3 vs cellpose-SAM).
+
+    The optional knobs are the ones that decide whether a faint or awkwardly-shaped cell survives —
+    exactly the question when segmentation misses cells:
+
+    * ``cellprob_threshold`` — the recall lever. Lower (e.g. ``-1``, ``-2``) admits lower-confidence
+      masks; raise it to reject debris. Cellpose's default is ``0.0``.
+    * ``flow_threshold`` — rejects masks whose flow field does not reconstruct cleanly, which
+      disproportionately penalises ELONGATED, irregular cells (spindly fibroblasts). Default ``0.4``;
+      raising it keeps more of them.
+    * ``normalize`` — Cellpose percentile-normalises each input by default. Segmentation here runs
+      per BLOCK, so each block is normalised independently and the effective threshold varies across
+      a mosaic with uneven illumination. Pass ``False`` after normalising the whole mosaic once.
+    * ``min_size`` — the smallest mask area kept.
+
+    A knob left at ``None`` is NOT forwarded, so Cellpose's own default applies and the untuned call
+    stays byte-identical to what it was before these existed. ``None`` rather than a falsy check
+    matters: ``0.0`` is a legitimate explicit value for both thresholds.
+    """
     from cellpose import models as _cpm
     try:
         from cellpose.core import use_gpu as _ug
@@ -315,12 +334,18 @@ def make_cellpose_runner(diameter: float = 0.0):
         model = _cpm.CellposeModel(gpu=gpu)
         api = "v4"
 
+    # Only explicitly-set knobs travel; see the docstring on why this is `is not None`.
+    _tuned = {k: v for k, v in (("flow_threshold", flow_threshold),
+                                ("cellprob_threshold", cellprob_threshold),
+                                ("normalize", normalize),
+                                ("min_size", min_size)) if v is not None}
+
     def run_seg(img):
-        d = diameter or None
+        d = diameter or None                      # 0 is the app's "auto" sentinel
         if api == "v3":
-            out = model.eval(img, diameter=d, channels=[0, 0])
+            out = model.eval(img, diameter=d, channels=[0, 0], **_tuned)
         else:
-            out = model.eval(img, diameter=d)
+            out = model.eval(img, diameter=d, **_tuned)
         return out[0] if isinstance(out, (tuple, list)) else out
 
     return run_seg, gpu
