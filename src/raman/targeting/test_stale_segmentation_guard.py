@@ -31,6 +31,7 @@ def _app():
 
 
 def _ns(active_well=None):
+    from qtpy.QtWidgets import QDoubleSpinBox
     ns = types.SimpleNamespace()
     ns._state = {"mosaic_cells": [], "active_well_id": active_well}
     ns.logged = []
@@ -38,8 +39,13 @@ def _ns(active_well=None):
     for name in ("_invalidate_sample_pts_cache", "_recompute_spatial_gates", "_show_mosaic_cells",
                  "_refresh_readouts_indicator"):
         setattr(ns, name, lambda *a, **k: None)
-    ns._apply_segmentation_result = types.MethodType(
-        SegmentationMixin._apply_segmentation_result, ns)
+    # Applying a result also records the settings that produced it, so the stand-in needs the knobs.
+    ns._seg_flow_thr = QDoubleSpinBox(); ns._seg_flow_thr.setRange(0.0, 3.0)
+    ns._seg_prob_thr = QDoubleSpinBox(); ns._seg_prob_thr.setRange(-6.0, 6.0)
+    ns._seg_mosaic_diam = QDoubleSpinBox(); ns._seg_mosaic_diam.setRange(0.0, 999.0)
+    for name in ("_apply_segmentation_result", "_record_segmentation_params",
+                 "_segmentation_knobs"):
+        setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
     return ns
 
 

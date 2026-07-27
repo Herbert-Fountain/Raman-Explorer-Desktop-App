@@ -105,6 +105,9 @@ class SegmentationMixin(_Base):
                             for_well, active)
             return
         self._state["mosaic_cells"] = cells
+        # Record the settings alongside the cells they produced. Without this the next session cannot
+        # tell what made them, and "find more cells" steps from Cellpose's defaults instead.
+        self._record_segmentation_params(len(cells))
         self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
         # The label MASK is keyed on cell id too, and is the one that bites hardest: consumers do
         # `labels[y, x] -> cid` (the Results BF click handler) and `labels == cid` (the BF overlays),
@@ -172,7 +175,13 @@ class SegmentationMixin(_Base):
             self._log("A segmentation is already running — wait for it to finish before asking for "
                       "more cells.", color="orange")
             return
-        knobs = self._segmentation_knobs()
+        # Step from what produced the cells ON SCREEN, not from whatever the widgets happen to show.
+        # MEASURED 2026-07-27: a saved well held 9941 cells made at flow 0.8 / cellprob -3.0, the
+        # manifest stored neither number, so reopening it left the knobs at Cellpose's defaults. This
+        # button then stepped to rung 1 (0.5 / -1.0) — LESS sensitive than what made those cells —
+        # re-segmented, and replaced 9941 with 6059. "Find more" delivered fewer.
+        knobs = self._segmentation_baseline()
+        before = len(self._state.get("mosaic_cells") or [])
         nxt = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
         if nxt is None:
             from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
@@ -180,13 +189,60 @@ class SegmentationMixin(_Base):
             self._refresh_sensitivity_label()
             return
         _idx, step = nxt
-        before = len(self._state.get("mosaic_cells") or [])
+        # The guarantee, independent of where the baseline came from: a pass that could only find
+        # fewer cells than are already on screen must not run at all. This holds even for a legacy
+        # session that carries no record, and even if restoring the parameters ever regresses.
+        if before and (step["cellprob_threshold"] > knobs["cellprob_threshold"]
+                       or step["flow_threshold"] < knobs["flow_threshold"]):
+            self._log(f"Refusing to re-segment: the {before} cells on screen were found at a MORE "
+                      f"sensitive setting (shape tolerance {knobs['flow_threshold']}, detection "
+                      f"{knobs['cellprob_threshold']}) than this would use. Running it would find "
+                      f"fewer cells, not more.", color="orange")
+            return
         self._seg_flow_thr.setValue(float(step["flow_threshold"]))
         self._seg_prob_thr.setValue(float(step["cellprob_threshold"]))
         self._refresh_sensitivity_label()
         self._log(f"Segmenting again, {step['label']}"
                   + (f" (was {before} cells)." if before else "."), color="gray")
         self._on_segment_mosaic()
+
+    def _segmentation_baseline(self):
+        """The settings to measure "more sensitive" AGAINST: those that produced the cells currently
+        on screen, falling back to the widgets.
+
+        The widgets are not authoritative. They are reset to Cellpose's defaults whenever a well is
+        opened, while the cells drawn over the image may have come from a far more sensitive run in an
+        earlier session — so trusting them makes "find more cells" walk backwards and destroy the
+        better result. ``seg_params`` is written when a segmentation completes and restored from the
+        manifest, so it survives the round trip that the widgets do not.
+
+        Falls back to the widgets when there is no record (a fresh well, or a session saved before
+        these were persisted) and when there are no cells to protect — in both cases there is nothing
+        the record could tell us that the widgets do not.
+        """
+        knobs = self._segmentation_knobs()
+        rec = self._state.get("seg_params") or {}
+        if not (self._state.get("mosaic_cells") or []):
+            return knobs
+        try:
+            flow = float(rec["flow_threshold"])
+            prob = float(rec["cellprob_threshold"])
+        except (KeyError, TypeError, ValueError):
+            return knobs
+        # Whichever is MORE sensitive wins: an operator who hand-raised the knobs above the recorded
+        # run means it, and the record must not drag them back down.
+        return {"flow_threshold": max(flow, knobs["flow_threshold"]),
+                "cellprob_threshold": min(prob, knobs["cellprob_threshold"])}
+
+    def _record_segmentation_params(self, n_cells):
+        """Remember what produced this cell set, so a later session can step forward from it."""
+        knobs = self._segmentation_knobs()
+        self._state["seg_params"] = {
+            "flow_threshold": float(knobs["flow_threshold"]),
+            "cellprob_threshold": float(knobs["cellprob_threshold"]),
+            "diameter_px": float(self._seg_mosaic_diam.value()),
+            "n_cells": int(n_cells),
+        }
 
     def _refresh_sensitivity_label(self):
         """Say which rung is in use, or 'custom' once the knobs no longer match one.

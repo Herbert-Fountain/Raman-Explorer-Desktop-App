@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-305 entries across 2 months, newest first — the same order as the notebook itself.
+306 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 298 entries
+### 2026-07 — 299 entries
 
+- 2026-07-27 — ["Find More Cells" found fewer: the settings were never saved with the cells they produced](#2026-07-27--find-more-cells-found-fewer-the-settings-were-never-saved-with-the-cells-they-produced)
 - 2026-07-27 — [The sensitivity ladder reaches Cellpose's floor, and the first real-data measurement of what that costs](#2026-07-27--the-sensitivity-ladder-reaches-cellposes-floor-and-the-first-real-data-measurement-of-what-that-costs)
 - 2026-07-27 — [Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis](#2026-07-27--segmentation-moved-onto-the-apps-own-worker-and-two-counterexamples-to-yesterdays-diagnosis)
 - 2026-07-27 — [The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction](#2026-07-27--the-segmentation-crash-named-at-last-a-pooled-thread-a-stale-pybind11-pointer-and-a-retraction)
@@ -333,6 +334,89 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — "Find More Cells" found fewer: the settings were never saved with the cells they produced
+
+**Motivation.** The operator reopened well A5 at roughly 9000 cells, pressed *Find More Cells*, and
+watched the count drop to roughly 6000. Their own diagnosis was right, and is the whole of the bug:
+the software did not take into account the parameters of the previous run, and those parameters need
+to be saved with the well.
+
+**The mechanism, measured rather than inferred.** Four facts, each checked directly:
+
+1. The saved bundle for A5 holds **9941 cells** and **no `flow_threshold` or `cellprob_threshold`
+   anywhere in its manifest**. The only segmentation field persisted was `avg_cell_diam_px`, itself
+   `None`.
+2. Those 9941 cells were produced at flow 0.8 / cellprob −3.0 (matching the previous entry's sweep,
+   where that setting yields exactly 9941 on this image).
+3. Reopening the well leaves the knobs at **Cellpose's defaults, 0.4 / 0.0**, because there is nothing
+   to restore them from. Probed in the running application: cells on screen 9941, knobs 0.4 / 0.0,
+   and no state key holding the parameters at all.
+4. *Find More Cells* stepped from the **widgets**, so from the defaults, giving rung 1 — flow 0.5 /
+   cellprob −1.0. Re-segmenting there was measured at **6059 cells**, which replaced the 9941. The
+   operator's "~6000" to the digit.
+
+So a button labelled "find more" ran a *less* sensitive pass than the one that produced the data
+already on screen, and overwrote a better result with a worse one.
+
+**This is a scientific-integrity problem before it is a usability one.** The displayed knobs are what
+an operator reads back when writing up their method. A well reopened showing "shape tolerance 0.40,
+detection 0.00" over cells that were actually produced at 0.80 / −3.00 misreports the analysis, and
+nothing in the interface contradicted it. The settings are part of the method and now travel with the
+data: `seg_params` is written whenever a segmentation completes, saved into the well manifest, and
+restored into both the application state and the widgets on load.
+
+**Two layers, deliberately, as with the cross-well stamp.**
+
+*Restoring the parameters* is the predictable behaviour, and fixes the reported symptom outright.
+
+*Refusing to step backwards* is the guarantee. `_segmentation_baseline` measures "more sensitive"
+against whichever is more sensitive — the record or the current widgets — so an operator who
+hand-raised the knobs is never dragged back down, and a well with no record falls back to the widgets
+rather than to a guess. On top of that, a pass that could only find fewer cells than are already on screen is
+refused with an explanation rather than run.
+
+**Methodological note on the second layer.** Given how the baseline is computed, the ladder cannot
+normally hand back a weaker rung, so that refusal is a backstop rather than a live path. That is worth
+stating plainly, because an untestable backstop is indistinguishable from dead code: it is therefore
+tested by handing the handler a deliberately weaker rung and asserting the run is refused.
+
+**What mutation testing caught, and it was most of the value.** The first pass of tests looked
+thorough and was not. Deleting the record call, deleting the restore call, and deleting the refusal
+branch each left every test green, because each test exercised a helper *directly* rather than the
+path a real run takes. A helper that works and is never called is indistinguishable from one that does
+not exist. One test was worse than useless: it searched every session method for the string
+`seg_params` and so passed even with the manifest entry deleted, because the *restore* method also
+mentions it — a guard that could not fail. All four were rewritten to pin the call sites, and all five
+mutations now turn exactly one test red.
+
+**A bug this fix introduced, caught by the codebase's own guard.** The first version of the restore
+assigned `seg_params` only when the payload carried one. `_state` is a single object mutated in place
+on every well open, so that means "keep whatever the PREVIOUSLY-OPEN well left here" — a well with no
+record would have silently inherited another well's settings and written them into its own manifest on
+the next save. It is the same carryover class that once put one well's labels, cells and nucleus mask
+under another well's image, and `test_no_conditional_state_restore` exists precisely so the next
+instance cannot be added silently. It failed on the full suite and was right to. The assignment is now
+unconditional, and the knobs fall back to Cellpose's defaults rather than to the last well's.
+
+**A note for existing data.** Every well saved before this change carries no record, including all
+three of the operator's. Nothing can recover what produced those cells, so the application says so on
+open rather than guessing: it reports that the settings are unknown and that the detector will start
+from its defaults, and recommends re-running Segment Cells at the intended setting before using Find
+More Cells.
+
+**Verification.** Full suite green. Seventeen new tests (9 → 26 in that file). Then the operator's own scenario end to end in
+the real application, against a COPY of their experiment: segment at 0.8 / −3.0 → 9941 cells; save →
+`wells/A5.zip` rewritten with `seg_params {flow 0.8, cellprob −3.0, diameter 0.0, n_cells 9941}` in
+its manifest; reopen the well → knobs read 0.8 / −3.0 rather than the defaults; press *Find More
+Cells* → **9941 → 11770**, up rather than down.
+
+An earlier attempt at that same verification reported success while the bundle on disk had never been
+rewritten — `save_experiment` only refreshes the experiment index, and the well bundle is written by
+the session save. The first run's "reopen" was reading state that had never left memory. Worth
+recording because the run *looked* like a passing round trip and was not one; only the file's
+modification time gave it away.
+
 
 ## 2026-07-27 — The sensitivity ladder reaches Cellpose's floor, and the first real-data measurement of what that costs
 

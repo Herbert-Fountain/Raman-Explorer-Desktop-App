@@ -26,6 +26,7 @@ from raman.core import scale_bar as _sb
 #: their own signal / a bridge callback.
 SAVABLE_KEYS = frozenset({
     "bf_img", "bf_path", "bf_orig_name", "fl", "landmarks", "avg_cell_diam_px", "mosaic_cells",
+    "seg_params",   # the Cellpose settings that produced mosaic_cells; part of the method
     "labels", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status", "region_polys",
     "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
     "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",

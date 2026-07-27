@@ -317,6 +317,11 @@ class SessionMixin(_Base):
             "output_csv": self._out_csv_edit.text().strip()
                           or self._out_csv_edit.placeholderText().strip(),
             "avg_cell_diam_px": self._state.get("avg_cell_diam_px"),
+            # The Cellpose settings that produced mosaic_cells. Saved with the cells because they are
+            # part of the method: a well reopened without them shows Cellpose's defaults over cells
+            # made at something else entirely, which misreports what was done AND made "Find More
+            # Cells" step backwards (measured: 9941 cells replaced by 6059).
+            "seg_params": self._state.get("seg_params"),
             "roi_source": str(self._cfg.get("targeting", {}).get("roi_source", "polygon")),
             "scan": (
                 {"filename": _os.path.basename(self._state["scan_path"]),
@@ -1217,6 +1222,61 @@ class SessionMixin(_Base):
             self._out_csv_edit.setText(manifest["output_csv"])
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
+        self._restore_seg_params(manifest.get("seg_params"))
+
+    def _restore_seg_params(self, rec):
+        """Put the Cellpose settings that produced this well's cells back into the state AND the
+        widgets.
+
+        Both matter, for different reasons. The state is what "Find More Cells" steps forward from.
+        The widgets are what an operator reads back when writing up their method — leaving them at
+        Cellpose's defaults over cells made at flow 0.8 / cellprob -3.0 misreports the analysis.
+
+        Assignment is UNCONDITIONAL, and that is load-bearing rather than stylistic. ``_state`` is one
+        object mutated in place across every session open, so "assign only if the payload has it"
+        means "keep whatever the PREVIOUSLY-OPEN well left here" — the carryover class that once put
+        one well's labels, cells and nucleus mask under another well's image. A well with no record
+        must end up with NO record, not the last well's, or its next save would inherit settings that
+        never produced its cells. Same reason the knobs fall back to Cellpose's defaults rather than
+        keeping whatever the previous well showed.
+
+        Sessions saved before these were persisted carry nothing, which is reported rather than
+        guessed at: the settings that made those cells are genuinely unknown.
+        """
+        from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+        parsed = None
+        if isinstance(rec, dict):
+            try:
+                parsed = dict(rec)
+                parsed["flow_threshold"] = float(rec["flow_threshold"])
+                parsed["cellprob_threshold"] = float(rec["cellprob_threshold"])
+            except (KeyError, TypeError, ValueError):
+                _logger.debug("session carried an unusable seg_params record: %r", rec)
+                parsed = None
+        self._state["seg_params"] = parsed          # UNCONDITIONAL — see the docstring
+        base = parsed or SENSITIVITY_STEPS[0]
+        for widget, value in ((getattr(self, "_seg_flow_thr", None), base["flow_threshold"]),
+                              (getattr(self, "_seg_prob_thr", None), base["cellprob_threshold"]),
+                              (getattr(self, "_seg_mosaic_diam", None),
+                               (parsed or {}).get("diameter_px"))):
+            if widget is None or value is None:
+                continue
+            try:
+                widget.blockSignals(True)      # a restore is not an edit
+                widget.setValue(float(value))
+            finally:
+                widget.blockSignals(False)
+        refresh = getattr(self, "_refresh_sensitivity_label", None)
+        if callable(refresh):
+            refresh()
+        if parsed is None and (self._state.get("mosaic_cells") or []):
+            # Saved before the settings travelled with the cells. Worth saying: "Find More Cells" has
+            # nothing to step forward FROM, so it starts from Cellpose's defaults and its first press
+            # may well find fewer cells than are already here.
+            self._log("These cells were saved without the Cellpose settings that produced them, so "
+                      "the detector starts from its defaults. Re-run Segment Cells at the setting you "
+                      "want before using Find More Cells, or the next pass may find fewer.",
+                      color="orange")
 
     def _restore_fl(self, bundle, manifest, names, path):
         # 14. FL image (after cells so restored readouts survive).

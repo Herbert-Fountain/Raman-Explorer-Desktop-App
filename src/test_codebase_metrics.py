@@ -207,7 +207,15 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 426       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+MAX_SUBSCRIPTS = 428       # 426→428 on 2026-07-27: `seg_params` — the Cellpose settings that produced
+                           # mosaic_cells — became a savable key, with the two write sites a savable key
+                           # needs: one where a finished run records them, one where a load restores them.
+                           # Not refactor bloat: without it a reopened well showed Cellpose's defaults over
+                           # cells made at flow 0.8/cellprob -3.0, so "Find More Cells" stepped BACKWARDS
+                           # and replaced 9941 cells with 6059. Every state key in this codebase is reached
+                           # by string, so a new savable field cannot be added without them. Raised on
+                           # purpose per this guard's own contract.
+                           # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
                            # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
                            # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure;
                            # 420→421 on 2026-07-11: the sticky-exclusion data-integrity FIX (task_68617e91) adds
