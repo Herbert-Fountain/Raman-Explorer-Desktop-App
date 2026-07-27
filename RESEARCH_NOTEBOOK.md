@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-301 entries across 2 months, newest first — the same order as the notebook itself.
+302 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 294 entries
+### 2026-07 — 295 entries
 
+- 2026-07-27 — [Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values](#2026-07-27--experiment-parameter-fields-sa-b-gal-in-the-vocabulary-and-a-truncation-that-misread-values)
 - 2026-07-27 — [The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it](#2026-07-27--the-segmentation-crash-recurred-what-the-breadcrumb-showed-and-closing-the-blind-spot-that-hid-it)
 - 2026-07-27 — [A crash on the second "Find More Cells": three measured GPU-memory faults](#2026-07-27--a-crash-on-the-second-find-more-cells-three-measured-gpu-memory-faults)
 - 2026-07-26 — ["Find More Cells": one ordered question instead of two unexplained numbers](#2026-07-26--find-more-cells-one-ordered-question-instead-of-two-unexplained-numbers)
@@ -329,6 +330,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values
+
+**Motivation.** Two operator requests against the Experiment window: the stain in current use was not
+in the stain list, and the parameter fields were far wider than anything typed into them, so the form
+band spanned the monitor and a passage number of `6` occupied roughly seven hundred pixels.
+
+**The stain vocabulary.** `SA-B-Gal` joins the `stain` list. Spelling matters here in a way that is
+easy to get wrong: it is recorded in ASCII, **not** `SA-β-Gal`. The three wells of the current plate
+already carry the exact string `SA-B-Gal`, typed by hand into what is an editable combo box, and
+`stain` is the platform's primary label variable — it must group, and it is offered as a
+colour-wells-by key. A Greek beta in the option list would have left those three wells matching
+nothing in their own dropdown and split one stain into two categories in every downstream grouping.
+Checked after the change: every stain value already on disk is now a listed option.
+
+**A width fix that exposed a real defect.** Capping the editors was meant to be cosmetic. It was not:
+with the stretch removed, an editable `QComboBox` falls back to a size hint narrower than its own
+current text, and an overflowing `QLineEdit` scrolls to the END of the string. The screenshot after
+the first attempt showed `pHDF` rendered as `-lDF` and `Complete DMEM` as `:te DMEM`.
+
+That is worse than a field that is merely too wide. A truncation that eats the *start* of a value does
+not look like a truncation — it looks like a different value, in a panel whose entire purpose is
+recording the experimental conditions a result will later be attributed to. Two changes: the editors
+now carry a minimum width as well as a maximum, and `_set_widget_value` returns the cursor to
+position 0 after writing, so a value too long for its field shows its beginning rather than a
+misleading tail.
+
+**Methodological note.** No stored value changed, and no field was made un-enterable — the widths are
+a (minimum, maximum) band, so a narrow window still shrinks them and a long value still scrolls rather
+than being clipped away.
+
+**Verification.** Screenshotted the real Experiment window at the operator's own window size with
+their real plate loaded, before and after, which is how the truncation was caught at all — it is
+invisible to the test suite, because the value in the widget was always correct and only its
+rendering was wrong. App tests 295 passed; the static guards (metrics, dangling globals, self-attrs,
+UI title case) pass.
+
 
 ## 2026-07-27 — The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it
 

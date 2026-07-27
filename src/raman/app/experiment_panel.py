@@ -98,7 +98,10 @@ FIELD_SECTIONS = (
         ("fixation", "Fixation", "categorical", ("Unfixed", "2% PFA", "4% PFA")),
         # Stain is the platform's PRIMARY label variable, so it must group (categorical), not free text —
         # 'Fixable Blue' vs 'fixable blue' must collapse and it must be selectable in Color-wells-by.
-        ("stain", "Stain / dye", "categorical", ("Fixable Blue", "Live/Dead", "DAPI", "None")),
+        # "SA-B-Gal" is spelled ASCII, not "SA-β-Gal", deliberately: wells already carry that exact
+        # string, and a Greek beta here would silently split one stain into two groups.
+        ("stain", "Stain / dye", "categorical",
+         ("SA-B-Gal", "Fixable Blue", "Live/Dead", "DAPI", "None")),
     )),
     ("Wash", (
         ("wash_buffer", "Wash buffer", "categorical", ("Water", "PBS", "Ammonium formate")),
@@ -112,6 +115,20 @@ _CATEGORICAL_KEYS = [k for k, (_l, kind, _o) in _FIELD_BY_KEY.items() if kind ==
 _NUMERIC_KEYS = [k for k, (_l, kind, _o) in _FIELD_BY_KEY.items() if kind in ("int", "float")]
 #: 24-well growth area (cm²) — the denominator for the derived cells/cm² (design §4.2). A plate property.
 _WELL_GROWTH_AREA_CM2 = 1.9
+
+#: Editor widths, as a (minimum, maximum) band. The longest real value is a media or buffer name
+#: ("Ammonium formate", "Complete DMEM"); numbers get less, because a wide box for "6" reads as an
+#: invitation to type a sentence.
+#:
+#: The MINIMUM is load-bearing, not cosmetic. An editable QComboBox left to its own size hint is
+#: narrower than its current text, and a QLineEdit that overflows scrolls to the END — so "pHDF"
+#: rendered as "-lDF" and "Complete DMEM" as ":te DMEM". Truncation that eats the START of a value is
+#: worse than a field that is merely too wide: it misreads as a different value entirely.
+_FIELD_MIN_W, _FIELD_W = 200, 260
+_NUM_FIELD_MIN_W, _NUM_FIELD_W = 110, 130
+#: Ceiling for the whole sectioned form. Without it the sections stretch to whatever the window is,
+#: which on a wide monitor left the labels marooned from their inputs.
+_FORM_MAX_W = 720
 
 # ---- light-theme tokens (the app hardcodes light everywhere) ---------------------------------------
 _ACCENT = "#2C6E8F"
@@ -707,9 +724,16 @@ class _ExperimentPanel:
         bv = QVBoxLayout(body)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(10)
+        # The form is a column of a readable width, not a band stretched across the monitor.
+        column = QWidget()
+        column.setMaximumWidth(_FORM_MAX_W)
+        cv = QVBoxLayout(column)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(10)
         for section, rows in FIELD_SECTIONS:
-            bv.addWidget(self._build_section(section, rows))
-        bv.addWidget(self._build_derived_box())
+            cv.addWidget(self._build_section(section, rows))
+        cv.addWidget(self._build_derived_box())
+        bv.addWidget(column, 0, Qt.AlignmentFlag.AlignLeft)
         bv.addStretch(1)
 
         sa = QScrollArea()
@@ -755,11 +779,19 @@ class _ExperimentPanel:
                 wdg.setValidator(QDoubleValidator(0.0, 1e12, 4, wdg))
                 wdg.setPlaceholderText("number")
             wdg.editingFinished.connect(lambda k=key: self._on_field_edit(k))
-        rl.addWidget(wdg, 1)
+        # Cap the editor instead of letting it grow. Every value here is short — a passage number, a
+        # volume, a stain name — so a field spanning the whole pane made "6" look like a paragraph and
+        # pushed the source badge far from the value it describes.
+        numeric = kind in ("int", "float")
+        wdg.setMinimumWidth(_NUM_FIELD_MIN_W if numeric else _FIELD_MIN_W)
+        wdg.setMaximumWidth(_NUM_FIELD_W if numeric else _FIELD_W)
+        rl.addWidget(wdg, 0)
         if kind == "float" and isinstance(opts, str):
             unit = QLabel(opts)
             unit.setStyleSheet(f"color:{_MUTED};")
             rl.addWidget(unit)
+        # Absorbs the leftover width so the badges still line up in one column at the right.
+        rl.addStretch(1)
         badge = QLabel("—")
         badge.setFixedWidth(52)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -804,8 +836,15 @@ class _ExperimentPanel:
         try:
             if kind == "categorical":
                 wdg.setCurrentText("" if value is None else str(value))
+                editor = wdg.lineEdit()
             else:
                 wdg.setText("" if value is None else str(value))
+                editor = wdg
+            # Show the START of a value too long for the field. A QLineEdit leaves the cursor at the
+            # end after setText, so it scrolls, and the visible text becomes a misleading tail —
+            # "Complete DMEM" reading as "te DMEM". A value must never be shown as a different value.
+            if editor is not None:
+                editor.setCursorPosition(0)
         finally:
             wdg.blockSignals(False)
 
