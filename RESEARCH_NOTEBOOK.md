@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-310 entries across 2 months, newest first — the same order as the notebook itself.
+311 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 303 entries
+### 2026-07 — 304 entries
 
+- 2026-07-27 — [Cross-well results, phase 1: one threshold, every well, and the caveat attached to it](#2026-07-27--cross-well-results-phase-1-one-threshold-every-well-and-the-caveat-attached-to-it)
 - 2026-07-27 — [Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced](#2026-07-27--cross-well-results-phase-0-repairing-the-records-and-the-first-cross-well-numbers-this-project-has-produced)
 - 2026-07-27 — [Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away](#2026-07-27--per-cell-fluorescence-is-a-per-channel-dict-and-the-cross-well-record-was-throwing-it-away)
 - 2026-07-27 — [Find Fewer Cells: the sensitivity ladder becomes reversible](#2026-07-27--find-fewer-cells-the-sensitivity-ladder-becomes-reversible)
@@ -338,6 +339,78 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Cross-well results, phase 1: one threshold, every well, and the caveat attached to it
+
+**Motivation.** Phase 1 of the cross-well design — the surface for the operator's second requirement:
+one fluorescence threshold applied across wells at once, with the number and percent of cells in each
+category per well. The arithmetic was built and tested in phase 0; this is where it becomes usable.
+
+**Where it went, and why not where the design first said.** The design proposed making the existing
+`Results` mode experiment-scoped. Reading it first showed that would have been wrong: `Results` is a
+well-scoped Raman analysis window — clustering, heatmaps, the open well's spectra — and a cross-well
+fluorescence gate has nothing to do with it. Two unrelated analyses under one name would confuse both.
+
+The gate went into the **Experiment** mode instead, as a second tab beside *Parameters*. That is
+already the experiment-scoped surface, and the plate sits immediately to its left, which is the well
+selector the operator is already using with ctrl/shift-click. "These wells, this threshold" then needs
+no second way to choose wells.
+
+**What it shows.** A threshold spin box and a *Measured on* selector (corrected or raw — they are
+different numbers, and which one a threshold was set on is part of the method); a pooled histogram
+with a draggable threshold line; a per-well table of cells, excluded, measured, no-reading, positive,
+percent positive and median; a running summary; and an export.
+
+**The three things it refuses to do**, each because the alternative misleads:
+
+*It never hides the comparability verdict.* The banner is part of the panel, not a dialog — a caveat
+that can be dismissed is a caveat that will be — and it is written into the exported CSV, because a
+file outlives the window it came from.
+
+*It never shows a percentage without its denominator.* Measured and no-reading are columns beside
+every percent, and a well with no readings at all shows an em dash rather than 0%. In the export that
+cell is left blank, so it cannot be averaged or plotted by accident.
+
+*It never picks the threshold.* The histogram exists so the number is chosen against the distribution
+it is cutting, but nothing suggests a value: the right cut depends on the stain, the exposure and the
+batch.
+
+**A defect the first screenshot showed.** The histogram binned over the full range, and fluorescence
+is heavily right-skewed — a handful of bright particles stretched the axis past 30000 while every cell
+a threshold would actually separate sat below 3000, squeezed into the left fifth of the plot. The
+control was useless for the decision it exists to support. It now bins over the 99th percentile with
+the tail **clipped into the last bin rather than dropped**, so the counts still add up and the excess
+is visible as a spike at the right edge; the view still follows the threshold if it is set out in the
+tail. Only visible by looking at it — the numbers were correct the whole time.
+
+**Two testing notes worth keeping.**
+
+`isVisible()` is useless in a headless widget test: a widget whose parent chain was never shown reports
+`False` no matter what was set on it, so asserting `isVisible() is True` on the banner would have
+passed whether the banner was shown or hidden — a guard that cannot fail. `isVisibleTo(parent)` asks
+the question actually intended.
+
+And while driving the panel through the harness, the tab index said one thing while the pixels showed
+another. The cause was **two `_ExperimentPanel` instances parented to the window at once**: the mode
+switch builds a fresh one and the previous stays attached, so the probe had been driving an orphan
+whose state nothing painted. Filed separately — no misbehaviour has been seen in normal use, but a
+stale panel still holding an `on_dirty` callback would be a data-integrity problem rather than a
+memory one.
+
+**The result on the operator's own three wells**, at a threshold of 2000 on corrected fluorescence:
+A1 (500 nM) 45.0% of 3813, A3 (250 nM) 25.3% of 2378, A5 (0 nM control) 8.8% of 9603, over 15794 cells
+with a reading. The banner reads amber: these wells were imaged separately, so the comparison is
+exploratory. As recorded in the previous entry, the ordering holding at every threshold is **not**
+reassurance about that — a gain difference is multiplicative and would preserve it at any cut.
+
+**Verification.** Full suite green, 3265 passed. Fourteen new tests on the panel: a row per well, one
+threshold recounting every well, the dash and the denominator, the banner shown for both tiers and
+hidden when there is nothing to qualify, the quantity switch actually changing the number gated on,
+the empty-experiment message, the export carrying the threshold and the verdict, exported rows
+matching the table, a blank rather than a zero for an unmeasured well, and the two histogram-range
+guards. Then the real application: the tab opened on the operator's repaired experiment, showing the
+table above.
+
 
 ## 2026-07-27 — Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced
 

@@ -257,3 +257,19 @@ def test_record_fl_stats_on_a_missing_or_broken_file_is_none(tmp_path):
     assert record_fl_stats(str(tmp_path / "nope.npz")) is None
     junk = tmp_path / "junk.npz"; junk.write_bytes(b"nope")
     assert record_fl_stats(str(junk)) is None
+
+
+def test_read_view_obs_skips_the_images(tmp_path):
+    """A gate over a plate reads 24 records; the thumbnails are most of their bytes and a count never
+    looks at them."""
+    import numpy as np
+    from raman.session.well_view import write_view_record, read_view_obs, read_view_record
+    state = {"bf_img": np.zeros((900, 900), np.uint16),
+             "fl": {"stack": np.zeros((900, 900), np.uint16)},
+             "mosaic_cells": [{"id": 1, "x": 1.0, "y": 2.0, "area_px": 5, "fl": {"0": 7.0}}]}
+    p = write_view_record(state, str(tmp_path / "A1.npz"), well_id="A1")
+    obs = read_view_obs(p)
+    assert "bf" not in obs and "fl_image" not in obs
+    assert list(obs["fl"]) == [7.0] and str(obs["well_id"]) == "A1"
+    # ...and the full reader still returns them, so nothing else changed.
+    assert "bf" in read_view_record(p)

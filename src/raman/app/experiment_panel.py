@@ -38,10 +38,12 @@ from qtpy.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from raman.app.gate_panel import build_gate_panel
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session.experiment import PLATE_ROWS, plate_well_ids, well_status
 
@@ -666,7 +668,7 @@ class _ExperimentPanel:
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(14)
         outer.addWidget(self._build_left_pane(), 0)
-        outer.addWidget(self._build_right_pane(), 1)   # the editor grows to fill the width
+        outer.addWidget(self._build_right_tabs(), 1)   # the editor grows to fill the width
 
         self._refresh_progress()
         self._refresh_save_hint()
@@ -682,6 +684,48 @@ class _ExperimentPanel:
         self.root = w
         # Anchor the controller to the root so its bound-method slots outlive the factory return.
         w._experiment_panel = self
+
+    def _build_right_tabs(self):
+        """Parameters and the cross-well gate, side by side under the same plate.
+
+        The gate lives HERE rather than in Results because Results is well-scoped — it analyses the
+        open well's spectra — while a gate is a statement about the whole experiment. This is the
+        experiment-scoped surface, and the plate beside it is already the well selector, so
+        "these wells, this threshold" needs no second way to choose wells.
+        """
+        tabs = QTabWidget()
+        tabs.addTab(self._build_right_pane(), "Parameters")
+        self._gate_panel = build_gate_panel(load_records=self._gate_records)
+        tabs.addTab(self._gate_panel, "Gate and counts")
+        # Re-read only when the tab is actually shown: a gate over a full plate touches 24 records,
+        # and doing it on every metadata keystroke would be work nobody asked for.
+        tabs.currentChanged.connect(
+            lambda i: self._gate_panel.reload() if tabs.widget(i) is self._gate_panel else None)
+        self._right_tabs = tabs
+        return tabs
+
+    def _gate_records(self, selected_only=False):
+        """Per-cell tables for the wells a gate should cover, images excluded.
+
+        Wells with no record are skipped silently — they have never been saved, so there is nothing
+        to count and nothing to warn about. A well whose record exists but holds no readings is kept,
+        because the gate reports it as measured-nothing rather than pretending it is not there.
+        """
+        from raman.session.well_view import read_view_obs
+        exp = self._get_experiment()
+        wanted = list(self._plate.selected_ids()) if selected_only and hasattr(
+            self._plate, "selected_ids") else list(plate_well_ids())
+        out = []
+        for wid in wanted:
+            handle = exp.wells.get(wid)
+            path = getattr(handle, "view_path", None) if handle is not None else None
+            if not path or not os.path.exists(str(path)):
+                continue
+            try:
+                out.append(read_view_obs(str(path)))
+            except Exception:
+                _logger.debug("could not read the view record for %s", wid, exc_info=True)
+        return out
 
     def _build_left_pane(self):
         pane = QWidget()

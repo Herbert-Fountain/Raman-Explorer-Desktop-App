@@ -222,3 +222,24 @@ def record_fl_stats(path: str):
         excluded = np.zeros(fl.size, dtype=bool)
     keep = fl[~excluded]
     return {"n_cells": int(keep.size), "n_fl": int(np.isfinite(keep).sum())}
+
+
+#: What a cross-well gate reads: the per-cell columns and the provenance, and NOT the thumbnails.
+_OBS_KEYS = ("well_id", "capture_id", "flatfield_scope", "um_per_px", "signature",
+             "cell_id", "x", "y", "area_px", "fl", "fl_raw", "excluded",
+             "fl_channels", "fl_all", "fl_raw_channels", "fl_raw_all")
+
+
+def read_view_obs(path: str) -> dict:
+    """Read a record's per-cell table and provenance WITHOUT its images.
+
+    A gate over a full plate touches 24 records. Most of a record's ~4.5 MB is the two thumbnails,
+    which a count never looks at — reading them would turn a table query into ~110 MB of image
+    decompression. ``np.load`` on an npz is lazy per key, so naming the columns is the whole trick.
+    """
+    out = {}
+    with np.load(path, allow_pickle=False) as z:
+        for key in _OBS_KEYS:
+            if key in z.files:
+                out[key] = z[key]
+    return out
