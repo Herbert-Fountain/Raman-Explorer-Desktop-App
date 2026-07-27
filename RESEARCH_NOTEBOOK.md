@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-298 entries across 2 months, newest first — the same order as the notebook itself.
+299 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 291 entries
+### 2026-07 — 292 entries
 
+- 2026-07-26 — ["Find More Cells": one ordered question instead of two unexplained numbers](#2026-07-26--find-more-cells-one-ordered-question-instead-of-two-unexplained-numbers)
 - 2026-07-26 — [Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest](#2026-07-26--segmentation-tuning-the-app-was-using-one-of-cellposes-knobs-and-a-sweep-to-choose-the-rest)
 - 2026-07-26 — [The same display-vs-state fault again, one layer up: the image itself](#2026-07-26--the-same-display-vs-state-fault-again-one-layer-up-the-image-itself)
 - 2026-07-26 — [Clearing the state is not clearing the canvas: one well's cells drawn on another's image](#2026-07-26--clearing-the-state-is-not-clearing-the-canvas-one-wells-cells-drawn-on-anothers-image)
@@ -326,6 +327,48 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — "Find More Cells": one ordered question instead of two unexplained numbers
+
+**Motivation.** The previous entry exposed Cellpose's two recall knobs in the Segment Cells panel. They
+are correctly named and completely unusable at a bench: "Shape tolerance (flow) 0.40" and "Detection
+threshold 0.00" say nothing about which direction helps, by how much, or what the trade is. An operator
+who can see that cells are missing still has no idea what to do about it.
+
+**What was built.** A single button, *Find More Cells*, sitting directly under *Segment Cells* — the
+order matters, since it is a follow-up to a result you have just looked at. One press moves the
+detector one defined rung more sensitive **and re-runs the segmentation**, because a button that only
+set two numbers would not have found anything. A line underneath names the current rung in plain
+language ("Sensitivity: much more sensitive"), and the log reports the count being beaten, so "more" has
+a baseline the operator can check against.
+
+**Methodological decisions.** The ladder collapses two knobs onto one ordered axis: each rung raises
+`flow_threshold` and lowers `cellprob_threshold` together, both in the direction Cellpose finds more.
+That deliberately conflates two different questions — which is the right trade for a button whose whole
+purpose is that the operator should not need to know which knob their missing cells need. Anyone who
+wants to know *which* one mattered has `scripts/tune_segmentation.py`, which varies them independently
+and shows the overlays.
+
+Three properties are load-bearing and each has a test. Rung 0 is *exactly* Cellpose's defaults, so the
+button changes nothing until pressed. **The ladder ends** — past the top rung, lowering the threshold
+mostly admits debris, and a button that kept promising more cells would be lying; at the top it
+disables, says so, and does not spend a full re-segmentation on an empty press. And it never walks
+*backwards*: from hand-tuned settings the next press must be more sensitive on both knobs, so an
+operator who has already gone further than the ladder is left alone rather than quietly reverted.
+
+The honest caveat rides along with the button rather than being left implicit: its tooltip and the top
+rung's own label both say that more cells eventually means more debris, and that the result should be
+checked rather than a bigger number assumed better. That is the same point the sweep report makes, in
+the one place someone who never runs the sweep will actually read it.
+
+**Verification.** The full suite passes. Nine ladder tests (monotonic, bounded, inside Cellpose's
+ranges, plain-language labels, no backwards step) plus nine behavioural tests against the real mixin
+methods. Confirmed in the **running application**: three presses walk 0.4/0.0 → 0.5/−1 → 0.6/−2 →
+0.8/−3, each triggering exactly one segmentation, the button disabling at the top with further presses
+costing nothing, and a hand-edited value reporting "custom (set by hand)" rather than claiming a rung
+the settings have drifted from — that label is what an operator reads back when writing up what they
+did.
+
 
 ## 2026-07-26 — Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest
 

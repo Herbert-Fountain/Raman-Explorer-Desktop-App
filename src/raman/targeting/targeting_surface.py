@@ -141,6 +141,8 @@ class _TargetingSurface(Protocol):
     _pts_per_cell_spin: "QSpinBox"
     _focal_tile_spin: "QSpinBox"              # hidden / legacy
     _seg_mosaic_diam: "QSpinBox"
+    _seg_flow_thr: "QDoubleSpinBox"      # Cellpose flow_threshold — shape tolerance
+    _seg_prob_thr: "QDoubleSpinBox"      # Cellpose cellprob_threshold — detection threshold
     _acq_obj_combo: "QComboBox"
     _fl_color_combo: "QComboBox"
     _bc_target_combo: "QComboBox"

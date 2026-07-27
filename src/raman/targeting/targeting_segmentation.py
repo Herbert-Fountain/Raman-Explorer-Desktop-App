@@ -113,6 +113,55 @@ class SegmentationMixin(_Base):
         return {"flow_threshold": _val("_seg_flow_thr", 0.4),
                 "cellprob_threshold": _val("_seg_prob_thr", 0.0)}
 
+    def _on_find_more_cells(self):
+        """Step the detector one rung more sensitive and segment again.
+
+        One press = one defined step + a re-run, because the button says "find more cells" and setting
+        two numbers without re-running would not have found anything. Every guard on the ordinary
+        Segment Cells path still applies — the committed-rounds hard lock and the re-segmentation
+        confirm both live in :meth:`_on_segment_mosaic`, which this calls rather than reimplements.
+        """
+        from raman.imaging.segment_mosaic import next_sensitivity_step
+        knobs = self._segmentation_knobs()
+        nxt = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
+        if nxt is None:
+            self._log("Already at the most sensitive setting — going further mostly adds debris. "
+                      "If cells are still missing, the cell diameter or the image itself is the more "
+                      "likely cause.", color="orange")
+            self._refresh_sensitivity_label()
+            return
+        _idx, step = nxt
+        before = len(self._state.get("mosaic_cells") or [])
+        self._seg_flow_thr.setValue(float(step["flow_threshold"]))
+        self._seg_prob_thr.setValue(float(step["cellprob_threshold"]))
+        self._refresh_sensitivity_label()
+        self._log(f"Segmenting again, {step['label']}"
+                  + (f" (was {before} cells)." if before else "."), color="gray")
+        self._on_segment_mosaic()
+
+    def _refresh_sensitivity_label(self):
+        """Say which rung is in use, or 'custom' once the knobs no longer match one.
+
+        Showing a rung the settings have drifted from would be worse than showing nothing — it is the
+        label an operator would read back when writing up what they did.
+        """
+        from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+        lbl = getattr(self, "_lbl_sensitivity", None)
+        if lbl is None:
+            return
+        knobs = self._segmentation_knobs()
+        match = next((s for s in SENSITIVITY_STEPS
+                      if s["flow_threshold"] == knobs["flow_threshold"]
+                      and s["cellprob_threshold"] == knobs["cellprob_threshold"]), None)
+        if match is None:
+            lbl.setText("Sensitivity: custom (set by hand)")
+        else:
+            lbl.setText(f"Sensitivity: {match['label']}")
+        at_top = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"]) is None
+        btn = getattr(self, "_btn_find_more_cells", None)
+        if btn is not None:
+            btn.setEnabled(not at_top)
+
     def _default_cell_diam_px(self):
         # Fallback until cellpose has measured real cells (e.g. Load-CSV
         # path before any Run): assume a ~15 µm cell.

@@ -299,6 +299,51 @@ def make_array_reader(arr):
     return read_block
 
 
+#: The "Find More Cells" ladder. Cellpose finds more when ``flow_threshold`` RISES (accept more
+#: irregular shapes) and ``cellprob_threshold`` FALLS (accept less confident ones), so each rung moves
+#: both in the sensitive direction. Rung 0 is exactly Cellpose's defaults — pressing the button once
+#: must be the first thing that changes a result.
+#:
+#: One ordered axis, deliberately. The two knobs answer different questions, but an operator at a bench
+#: has no way to know which one their missing cells need; a single "more than that" walks a defined
+#: path instead. Anyone who wants to know WHICH knob mattered has scripts/tune_segmentation.py, which
+#: varies them independently and shows the overlays.
+#:
+#: It ends. Past the last rung, lowering the threshold mostly admits debris, and a button that kept
+#: promising more cells would be lying. The values stay inside Cellpose's documented tuning range.
+SENSITIVITY_STEPS = (
+    {"flow_threshold": 0.4, "cellprob_threshold": 0.0,
+     "label": "Cellpose default"},
+    {"flow_threshold": 0.5, "cellprob_threshold": -1.0,
+     "label": "more sensitive"},
+    {"flow_threshold": 0.6, "cellprob_threshold": -2.0,
+     "label": "much more sensitive"},
+    {"flow_threshold": 0.8, "cellprob_threshold": -3.0,
+     "label": "most sensitive — expect some debris"},
+)
+
+
+def next_sensitivity_step(flow_threshold, cellprob_threshold):
+    """The next rung strictly more sensitive than the given settings, as ``(index, step)``.
+
+    ``None`` once nothing on the ladder would find more — either the top rung is in use, or the
+    operator has hand-tuned past it. Returning ``None`` rather than restarting matters: walking them
+    BACKWARDS to a less sensitive setting than the one they chose would be the opposite of what the
+    button says.
+
+    A rung qualifies only if it is at least as sensitive on BOTH knobs and strictly more on one, so a
+    hand-tuned setting resumes at a genuine improvement rather than trading one knob for the other.
+    """
+    for idx, step in enumerate(SENSITIVITY_STEPS):
+        at_least = (step["flow_threshold"] >= float(flow_threshold)
+                    and step["cellprob_threshold"] <= float(cellprob_threshold))
+        strictly = (step["flow_threshold"] > float(flow_threshold)
+                    or step["cellprob_threshold"] < float(cellprob_threshold))
+        if at_least and strictly:
+            return idx, step
+    return None
+
+
 def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
                          cellprob_threshold=None, normalize=None, min_size=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).

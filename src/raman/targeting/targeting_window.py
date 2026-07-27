@@ -1264,6 +1264,29 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "(tiled, with a progress bar). Does NOT need the stage calibration — "
             "do that after, then export targets.")
         grp_seg_layout.addWidget(btn_segment_mosaic)
+
+        # The plain-language front door to the two knobs above. "Shape tolerance" and "Detection
+        # threshold" are Cellpose's names for real quantities, but nothing about them tells an operator
+        # which way to move them or how far — so this walks a defined ladder instead, one rung a press.
+        btn_find_more = QPushButton("Find More Cells")
+        self._btn_find_more_cells = btn_find_more
+        btn_find_more.setToolTip(
+            "Make the detector more sensitive and segment again. Press repeatedly to keep going. "
+            "Each press finds more cells — and eventually more debris, so check the result rather "
+            "than assuming a bigger number is better.")
+        btn_find_more.clicked.connect(self._on_find_more_cells)
+        grp_seg_layout.addWidget(btn_find_more)
+
+        lbl_sensitivity = QLabel("Sensitivity: Cellpose default")
+        self._lbl_sensitivity = lbl_sensitivity
+        lbl_sensitivity.setWordWrap(True)
+        lbl_sensitivity.setStyleSheet("color: gray; font-size: 11px;")
+        grp_seg_layout.addWidget(lbl_sensitivity)
+        # Hand-editing either knob makes the ladder position meaningless, so the label stops claiming
+        # one rather than showing a rung the settings no longer match.
+        seg_flow_thr.valueChanged.connect(lambda *_a: self._refresh_sensitivity_label())
+        seg_prob_thr.valueChanged.connect(lambda *_a: self._refresh_sensitivity_label())
+
         chk_show_outlines = QCheckBox("Show cell outlines")
         chk_show_outlines.setChecked(True)
         chk_show_outlines.setToolTip(

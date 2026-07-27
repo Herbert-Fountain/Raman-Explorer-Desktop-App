@@ -389,3 +389,91 @@ def test_diameter_zero_still_means_auto(monkeypatch):
     run_seg, model = _runner_with(monkeypatch, diameter=0.0)
     run_seg(np.zeros((8, 8), dtype=np.float32))
     assert model.calls[0]["diameter"] is None, "0 is the app's 'auto' sentinel for diameter"
+
+
+# ==================================================================================================
+# The sensitivity ladder behind "Find More Cells"
+# ==================================================================================================
+#
+# "Shape tolerance (flow)" and "Detection threshold" are Cellpose's names for real quantities, but a
+# scientist at the bench has no way to know which direction helps or by how much. The ladder turns the
+# two-knob space into one ordered question — "find more cells than that" — with each rung strictly
+# more sensitive than the last, so repeated presses walk a defined path instead of wandering.
+
+def test_the_first_rung_is_exactly_cellpose_defaults():
+    """Rung 0 must be a no-op, or the button changes the result before it has been pressed."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    assert SENSITIVITY_STEPS[0]["flow_threshold"] == 0.4
+    assert SENSITIVITY_STEPS[0]["cellprob_threshold"] == 0.0
+
+
+def test_every_rung_is_strictly_more_sensitive_than_the_one_before():
+    """Cellpose finds more when flow_threshold RISES and cellprob_threshold FALLS. A rung that moved
+    either the other way would quietly find fewer cells on a button labelled 'find more'."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for prev, cur in zip(SENSITIVITY_STEPS, SENSITIVITY_STEPS[1:]):
+        assert cur["flow_threshold"] >= prev["flow_threshold"]
+        assert cur["cellprob_threshold"] <= prev["cellprob_threshold"]
+        assert (cur["flow_threshold"] > prev["flow_threshold"]
+                or cur["cellprob_threshold"] < prev["cellprob_threshold"]), "a rung that changes nothing"
+
+
+def test_the_ladder_is_bounded_and_stays_inside_cellpose_ranges():
+    """It has to end. Past a point, lowering the threshold only adds debris, and a button that keeps
+    promising more cells would be lying."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    assert 2 <= len(SENSITIVITY_STEPS) <= 6
+    for s in SENSITIVITY_STEPS:
+        assert 0.0 <= s["flow_threshold"] <= 1.0
+        assert -6.0 <= s["cellprob_threshold"] <= 6.0
+
+
+def test_next_step_from_the_defaults_is_the_second_rung():
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    idx, vals = next_sensitivity_step(0.4, 0.0)
+    assert idx == 1 and vals == SENSITIVITY_STEPS[1]
+
+
+def test_next_step_walks_the_ladder_one_rung_at_a_time():
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    flow, prob, seen = 0.4, 0.0, []
+    while True:
+        nxt = next_sensitivity_step(flow, prob)
+        if nxt is None:
+            break
+        idx, vals = nxt
+        seen.append(idx)
+        flow, prob = vals["flow_threshold"], vals["cellprob_threshold"]
+    assert seen == list(range(1, len(SENSITIVITY_STEPS))), seen
+
+
+def test_the_top_rung_reports_no_further_step():
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    top = SENSITIVITY_STEPS[-1]
+    assert next_sensitivity_step(top["flow_threshold"], top["cellprob_threshold"]) is None
+
+
+def test_settings_beyond_the_top_rung_also_report_no_further_step():
+    """Hand-tuned past the ladder: the button must not walk the operator BACKWARDS to a less sensitive
+    rung than the one they chose themselves."""
+    from raman.imaging.segment_mosaic import next_sensitivity_step
+    assert next_sensitivity_step(1.0, -5.0) is None
+
+
+def test_custom_settings_resume_at_the_first_genuinely_more_sensitive_rung():
+    """Hand-tuned to somewhere mid-ladder: the next press must move FORWARD from there, not restart."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    mid = SENSITIVITY_STEPS[1]
+    idx, vals = next_sensitivity_step(mid["flow_threshold"], mid["cellprob_threshold"])
+    assert idx == 2
+    # ...and from a setting more sensitive on one knob only, the next rung must beat it on BOTH.
+    idx2, vals2 = next_sensitivity_step(0.4, -1.5)
+    assert vals2["flow_threshold"] >= 0.4 and vals2["cellprob_threshold"] <= -1.5
+
+
+def test_each_rung_has_plain_language_for_the_operator():
+    """The button exists because 'flow threshold' means nothing at a bench."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for s in SENSITIVITY_STEPS:
+        assert s.get("label") and not any(t in s["label"].lower()
+                                          for t in ("flow", "cellprob", "threshold"))
