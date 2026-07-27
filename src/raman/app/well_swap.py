@@ -236,6 +236,9 @@ class WellSwapDriver:
     #: markers on top of the new bright field — the data was right and the picture was wrong, which is
     #: the more dangerous way round: nothing downstream disagrees, so nothing catches it.
     OVERLAY_REFRESHERS = (
+        "_clear_well_display",       # the BRIGHT FIELD + fluorescence images and the BF filename label
+        "_refresh_fl_status",        # the fluorescence filename label
+        "_refresh_readouts_indicator",   # "Readout Computed: N Cells"
         "_show_mosaic_cells",        # cell dots + outlines, excluded, measured, region, sample points
         "_refresh_blank_overlay",    # the orange blank squares
         "_redraw_region_polys",      # exclude-region polygons

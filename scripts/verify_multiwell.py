@@ -514,7 +514,18 @@ def run(objs, workdir):
         after = (drawn("_mosaic_cells_item"), drawn("_ts_blanks"))
         assert after == (0, 0), (
             f"the previous well's overlays are still drawn on the new well: cells/blanks {after}")
-        return f"cells+blanks drawn {before} -> {after}"
+
+        # ...and the IMAGES themselves, which is what the operator actually sees first. A pyqtgraph
+        # ImageItem keeps its pixels; the state being empty behind it changes nothing on screen.
+        def shown(name):
+            return getattr(getattr(tw, name, None), "image", None) is not None
+
+        assert not shown("_bf_item"), "the previous well's brightfield is still displayed"
+        assert not shown("_fl_item"), "the previous well's fluorescence is still displayed"
+        assert not shown("_bf_detail"), "the previous well's zoom-detail pixels are still displayed"
+        assert tw._lbl_bf_filename.text() == "(no file loaded)", tw._lbl_bf_filename.text()
+        assert tw._lbl_fl_status.text() == "(no file loaded)", tw._lbl_fl_status.text()
+        return f"cells+blanks {before} -> {after}; images and filenames cleared"
     check("opening another well leaves no overlays drawn from the previous one",
           _no_stale_overlays_on_the_new_well)
 

@@ -431,6 +431,33 @@ class DisplayMixin(_Base):
         self._ld_resyncers.append(_resync_chk)
         return chk
 
+    def _clear_well_display(self):
+        """Blank the images and filenames this view shows for a well, back to the launch state.
+
+        Clearing ``AppState`` does not clear the CANVAS: a pyqtgraph ``ImageItem`` keeps the pixels it
+        was last given, and a QLabel keeps its text, so a well opened after another showed the previous
+        well's bright field and its filename with an empty state behind them. The data was right and
+        only the picture was wrong — which is the failure mode nothing downstream can catch.
+
+        The status labels are NOT set here: ``_refresh_fl_status`` and ``_refresh_readouts_indicator``
+        already derive theirs from state, so calling them after a reset IS the clear. Only the two
+        image items and the bright-field filename have no state-derived refresher of their own.
+        """
+        # _bf_detail is the zoom-in layer holding full-res pixels cropped from bf_img — it survives
+        # independently of the overview item and would keep showing the previous well at high zoom.
+        for name in ("_bf_item", "_fl_item", "_bf_detail"):
+            item = getattr(self, name, None)
+            if item is None:
+                continue
+            try:
+                item.clear()
+            except Exception:
+                _logger.debug("clearing image item %s failed", name, exc_info=True)
+        lbl = getattr(self, "_lbl_bf_filename", None)
+        if lbl is not None:
+            lbl.setText("(no file loaded)")          # exactly what a fresh launch shows
+            lbl.setStyleSheet("color: gray;")
+
     def _refresh_fl_status(self):
         # Show JUST the fluorescence tiff's filename (like the brightfield name above it), not the
         # channel-count / dimensions / rotation detail.

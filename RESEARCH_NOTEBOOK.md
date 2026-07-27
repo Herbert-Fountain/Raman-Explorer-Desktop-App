@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-296 entries across 2 months, newest first — the same order as the notebook itself.
+297 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 289 entries
+### 2026-07 — 290 entries
 
+- 2026-07-26 — [The same display-vs-state fault again, one layer up: the image itself](#2026-07-26--the-same-display-vs-state-fault-again-one-layer-up-the-image-itself)
 - 2026-07-26 — [Clearing the state is not clearing the canvas: one well's cells drawn on another's image](#2026-07-26--clearing-the-state-is-not-clearing-the-canvas-one-wells-cells-drawn-on-anothers-image)
 - 2026-07-26 — [The tabs follow the selected well, and an empty well is openable](#2026-07-26--the-tabs-follow-the-selected-well-and-an-empty-well-is-openable)
 - 2026-07-26 — ["Is this an experiment or a session?" — making saving legible](#2026-07-26--is-this-an-experiment-or-a-session--making-saving-legible)
@@ -324,6 +325,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — The same display-vs-state fault again, one layer up: the image itself
+
+**Motivation.** Opening a saved experiment, clicking A1 and going to Targeting Setup showed A1
+correctly. Clicking A3 — which has no images at all — and going back showed **A1's bright field, A1's
+fluorescence filename, and "Readout Computed: 4100 Cells"**, with the title bar correctly reading
+"well A3". Reported the day after the overlay fix below, and it is the same fault one layer up.
+
+**What the previous fix missed.** The overlay repaint covered the scatter items found by grepping for
+the `_show_ / _refresh_ / _redraw_ / _rerender_` naming pattern. The **image items** do not follow that
+pattern and were not in the list, and neither were the two filename labels or the readout indicator.
+So the cell dots cleared and the picture underneath them did not. A probe against the running app:
+
+    AFTER-A3  bf_item_img=True  fl_item_img=True  fl_label='A1_FL.tif'  state_bf=False
+
+Finding the first instance by naming convention was the mistake. The convention described how the
+*overlays* happened to be named, not what the class of fault was — anything holding a copy of well
+state is exposed, whatever it is called.
+
+**What changed.** `targeting_display._clear_well_display` blanks the bright-field item, the
+fluorescence item, the zoom-detail item (which holds full-resolution pixels cropped from `bf_img` and
+survives independently of the overview) and the bright-field filename label, back to exactly what a
+fresh launch shows. It lives in the display module because that is where display knowledge belongs —
+the swap driver should not be reaching into image items. The two status labels are deliberately *not*
+set there: `_refresh_fl_status` and `_refresh_readouts_indicator` already derive theirs from state, so
+calling them after a reset is itself the clear. All three names joined `OVERLAY_REFRESHERS`, which the
+anti-drift test already pins against `TargetingWindow`.
+
+**On finding the rest.** Rather than reason about what else might hold a copy, the app was probed
+empirically: enumerate every `QLabel` / `QLineEdit` / image-bearing attribute on the targeting window,
+snapshot before and after opening an empty well, and report everything that did not change. Thirteen
+came back; all thirteen were static help text, instrument settings that *should* persist (numerical
+aperture), correct empty-state defaults ("(no scan loaded)"), or one false positive where `AppState`
+itself matched the image test. That is a much better answer than "I think I got them all", and it took
+one run.
+
+**Verification.** The full suite passes. The real-application check now asserts the images and both
+filename labels alongside the overlay counts, and is mutation-tested: suppressing the image clear fails
+with "the previous well's brightfield is still displayed", reproducing the report exactly.
+
 
 ## 2026-07-26 — Clearing the state is not clearing the canvas: one well's cells drawn on another's image
 
