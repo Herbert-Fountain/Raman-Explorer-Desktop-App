@@ -228,3 +228,32 @@ def test_the_round_trip_through_a_real_record_preserves_fluorescence(tmp_path):
     summary = well_summary(rec)
     assert summary["fl_n"] == 5, "the comparison still sees no fluorescence"
     assert summary["fl_median"] == pytest.approx(300.0)
+
+
+# --- a cheap "has this well got fluorescence yet?" ------------------------------------------------
+
+def test_record_fl_stats_counts_what_is_measured(tmp_path):
+    import numpy as np
+    from raman.session.well_view import write_view_record, record_fl_stats
+    cells = [{"id": 1, "fl": {"0": 10.0}}, {"id": 2, "fl": {"0": 20.0}}, {"id": 3, "fl": None}]
+    p = write_view_record({"bf_img": np.zeros((20, 20), np.uint16), "mosaic_cells": cells},
+                          str(tmp_path / "A1.npz"), well_id="A1")
+    assert record_fl_stats(p) == {"n_cells": 3, "n_fl": 2}
+
+
+def test_record_fl_stats_ignores_excluded_cells(tmp_path):
+    """Excluded cells are out of every statistic; counting them here would say a well is ready when
+    the cells that carry its readings have been thrown away."""
+    import numpy as np
+    from raman.session.well_view import write_view_record, record_fl_stats
+    cells = [{"id": 1, "fl": {"0": 10.0}, "excluded": True}, {"id": 2, "fl": {"0": 20.0}}]
+    p = write_view_record({"bf_img": np.zeros((20, 20), np.uint16), "mosaic_cells": cells},
+                          str(tmp_path / "A1.npz"), well_id="A1")
+    assert record_fl_stats(p) == {"n_cells": 1, "n_fl": 1}
+
+
+def test_record_fl_stats_on_a_missing_or_broken_file_is_none(tmp_path):
+    from raman.session.well_view import record_fl_stats
+    assert record_fl_stats(str(tmp_path / "nope.npz")) is None
+    junk = tmp_path / "junk.npz"; junk.write_bytes(b"nope")
+    assert record_fl_stats(str(junk)) is None

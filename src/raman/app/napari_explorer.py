@@ -861,7 +861,30 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
     def open_experiment_folder(folder):
         """File ▸ Open Experiment — read the index, adopt any bundle saved into it since, then activate."""
+        _repair_view_records(folder)
         return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
+
+    def _repair_view_records(folder):
+        """Rebuild any comparison record left holding NaN by the per-channel fluorescence bug.
+
+        Records regenerate on save, so the alternative is asking the operator to open and save all 24
+        wells to fix a writer's mistake. Checking is 0.7 ms a record — 17 ms for a full plate — so it
+        runs on every open and does nothing at all once a plate is healthy. Never fatal: a repair that
+        fails must not stop an experiment from opening.
+        """
+        try:
+            from raman.session.view_repair import repair_experiment_views
+            result = repair_experiment_views(str(folder))
+        except Exception:
+            _logger.debug("view-record repair failed", exc_info=True)
+            return
+        if result.get("repaired"):
+            _logger.info("repaired the comparison records for %s",
+                         ", ".join(result["repaired"]))
+        if result.get("unrepairable"):
+            _logger.warning("could not repair the comparison record for %s — the well bundle is "
+                            "missing, so its fluorescence will not appear in a comparison",
+                            ", ".join(result["unrepairable"]))
 
     def _on_meta_dirty():
         """An Experiment-tab edit -> persist it, and REPORT what happened.

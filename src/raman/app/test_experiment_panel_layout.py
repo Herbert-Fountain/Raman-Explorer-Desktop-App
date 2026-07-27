@@ -132,3 +132,65 @@ def test_a_section_never_exceeds_the_readable_width(_app):
     _app.processEvents()
     for s in flow._sections:
         assert s.maximumWidth() <= _FORM_MAX_W
+
+
+# --- "does this well carry fluorescence yet?" -----------------------------------------------------
+#
+# The question that decides whether a well can join a cross-well gate, and it is NOT the same question
+# as the status ladder: a well can be fully acquired with no readouts computed, and can carry readouts
+# long before it is measured on the Raman. So it is a colour-by variable, not a fifth rung.
+
+def _exp_with(view_paths):
+    import types
+    wells = {wid: types.SimpleNamespace(view_path=p) for wid, p in view_paths.items()}
+    return types.SimpleNamespace(wells=wells)
+
+
+def _panel_for(exp):
+    import types
+    from raman.app.experiment_panel import _ExperimentPanel
+    p = types.SimpleNamespace()
+    p._get_experiment = lambda: exp
+    p._fl_measured_of = types.MethodType(_ExperimentPanel._fl_measured_of, p)
+    return p
+
+
+def test_a_well_with_readings_reads_measured(_app, tmp_path):
+    import numpy as np
+    from raman.session.well_view import write_view_record
+    p = write_view_record({"bf_img": np.zeros((20, 20), np.uint16),
+                           "mosaic_cells": [{"id": 1, "fl": {"0": 10.0}}]},
+                          str(tmp_path / "A1.npz"), well_id="A1")
+    assert _panel_for(_exp_with({"A1": p}))._fl_measured_of("A1") == "measured"
+
+
+def test_a_segmented_well_with_no_readings_is_distinguished_from_an_unsegmented_one(_app, tmp_path):
+    """'No readings yet' is a to-do; 'no cells' is a different to-do. Painting them the same colour
+    would send the operator to the wrong tool."""
+    import numpy as np
+    from raman.session.well_view import write_view_record
+    bare = write_view_record({"bf_img": np.zeros((20, 20), np.uint16),
+                              "mosaic_cells": [{"id": 1, "fl": None}]},
+                             str(tmp_path / "A1.npz"), well_id="A1")
+    empty = write_view_record({"bf_img": np.zeros((20, 20), np.uint16), "mosaic_cells": []},
+                              str(tmp_path / "A2.npz"), well_id="A2")
+    panel = _panel_for(_exp_with({"A1": bare, "A2": empty}))
+    assert panel._fl_measured_of("A1") == "none"
+    assert panel._fl_measured_of("A2") == "no cells"
+
+
+def test_a_well_that_was_never_saved_reads_no_record(_app, tmp_path):
+    panel = _panel_for(_exp_with({"A1": str(tmp_path / "missing.npz")}))
+    assert panel._fl_measured_of("A1") == "no record"
+    assert _panel_for(_exp_with({}))._fl_measured_of("D6") == "no record"
+
+
+def test_the_option_is_offered_and_every_state_has_a_colour():
+    """A state with no colour would fall through to the generic 'missing' grey and be
+    indistinguishable from a well that was never saved."""
+    from raman.app.experiment_panel import (_FL_MEASURED_KEY, _FL_MEASURED_COLORS,
+                                            _FL_MEASURED_LEGEND)
+    assert _FL_MEASURED_KEY.startswith("__"), "must not collide with a metadata field key"
+    for state, _text in _FL_MEASURED_LEGEND:
+        assert state in _FL_MEASURED_COLORS
+    assert len(set(_FL_MEASURED_COLORS.values())) == len(_FL_MEASURED_COLORS), "duplicate colours"

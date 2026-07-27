@@ -114,6 +114,22 @@ FIELD_SECTIONS = (
 _FIELD_BY_KEY = {k: (label, kind, opts) for _sec, rows in FIELD_SECTIONS for (k, label, kind, opts) in rows}
 _CATEGORICAL_KEYS = [k for k, (_l, kind, _o) in _FIELD_BY_KEY.items() if kind == "categorical"]
 _NUMERIC_KEYS = [k for k, (_l, kind, _o) in _FIELD_BY_KEY.items() if kind in ("int", "float")]
+#: Colour-by variable answering "does this well carry per-cell fluorescence yet?" — the question that
+#: decides whether a well can join a cross-well gate. Deliberately NOT a fifth rung on the status
+#: ladder: that ladder is acquisition PROGRESS, and the two are independent (an acquired well may have
+#: no readouts; a well with readouts may never have been measured on the Raman).
+_FL_MEASURED_KEY = "__fl_measured"
+_FL_MEASURED_COLORS = {
+    "measured":  (44, 160, 44, 255),      # green — ready to gate
+    "none":      (214, 39, 40, 255),      # red — has cells, no readings
+    "no cells":  (200, 200, 206, 255),    # grey — nothing segmented, so nothing to measure
+    "no record": (225, 225, 230, 255),    # lighter grey — never saved
+}
+_FL_MEASURED_LEGEND = (("measured", "Fluorescence measured"),
+                       ("none", "Cells, no readings"),
+                       ("no cells", "No cells"),
+                       ("no record", "Not saved"))
+
 #: 24-well growth area (cm²) — the denominator for the derived cells/cm² (design §4.2). A plate property.
 _WELL_GROWTH_AREA_CM2 = 1.9
 
@@ -705,6 +721,7 @@ class _ExperimentPanel:
             self._color_combo.addItem(_pretty(k), k)
         for k in _NUMERIC_KEYS:
             self._color_combo.addItem(f"{_pretty(k)} (gradient)", k)   # quantitative → sequential ramp
+        self._color_combo.addItem("Fluorescence measured", _FL_MEASURED_KEY)
         self._color_combo.wheelEvent = lambda e: e.ignore()
         self._color_combo.currentIndexChanged.connect(self._on_color_by_changed)
         cbl.addWidget(self._color_combo, 1)
@@ -1397,12 +1414,51 @@ class _ExperimentPanel:
             self._plate.set_color_of(lambda wid: _status_color(self._status_of(wid)))
             self._set_legend([(text, _status_color(st)) for st, text in _STATUS_LEGEND])
             return
+        if self._color_by == _FL_MEASURED_KEY:
+            self._apply_fl_measured_color_by()
+            return
         key = self._color_by
         kind = _FIELD_BY_KEY.get(key, (None, "categorical", None))[1]
         if kind in ("int", "float"):
             self._apply_numeric_color_by(key)
         else:
             self._apply_categorical_color_by(key)
+
+    def _fl_measured_of(self, well_id):
+        """``'measured'`` / ``'none'`` / ``'no cells'`` / ``'no record'`` for one well.
+
+        Derived from the comparison record rather than from the live session, because only ONE well is
+        ever resident: asking the other 23 would mean materialising them.
+        """
+        from raman.session.well_view import record_fl_stats
+        handle = self._get_experiment().wells.get(well_id)
+        path = getattr(handle, "view_path", None) if handle is not None else None
+        if not path or not os.path.exists(str(path)):
+            return "no record"
+        stats = record_fl_stats(str(path))
+        if stats is None:
+            return "no record"
+        if not stats["n_cells"]:
+            return "no cells"
+        return "measured" if stats["n_fl"] else "none"
+
+    def _apply_fl_measured_color_by(self):
+        """Paint which wells actually carry per-cell fluorescence.
+
+        Orthogonal to the empty→configured→imaged→acquired ladder, which is about acquisition
+        PROGRESS: a well can be fully acquired and still have no readouts computed, and a well can
+        hold readouts long before it is measured on the Raman. Gating across wells needs the second
+        question, so it gets its own variable rather than a fifth rung on the first.
+        """
+        states = {wid: self._fl_measured_of(wid) for wid in plate_well_ids()}
+        self._plate.set_color_of(lambda wid: _FL_MEASURED_COLORS.get(
+            states.get(wid, "no record"), _MISSING_COLOR))
+        shown = [s for s in _FL_MEASURED_LEGEND if any(v == s[0] for v in states.values())]
+        self._set_legend([(text, _FL_MEASURED_COLORS[state]) for state, text in shown])
+        n = sum(1 for v in states.values() if v == "measured")
+        self._breadcrumb.setText(
+            f"{n} well(s) carry per-cell fluorescence and can be gated together."
+            if n else "No well carries per-cell fluorescence yet — compute readouts in Target Setup.")
 
     def _apply_categorical_color_by(self, key):
         """One hue per distinct level; missing renders neutral grey (so 'missing' never reads as a level)."""

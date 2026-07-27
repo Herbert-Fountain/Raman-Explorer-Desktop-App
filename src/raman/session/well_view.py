@@ -200,3 +200,25 @@ def read_view_record(path: str) -> dict:
     stores them — callers use ``str(...)`` / ``float(...)``)."""
     with np.load(path, allow_pickle=False) as z:
         return {k: z[k] for k in z.files}
+
+
+def record_fl_stats(path: str):
+    """``{"n_cells", "n_fl"}`` for a record, or ``None`` if it cannot be read.
+
+    Reads only the two columns it needs. A record is ~4.5 MB, nearly all of it thumbnails, and this
+    is called for every well of a plate to paint the map — decompressing the images to count a column
+    would make the answer cost more than it is worth.
+    """
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            if "fl" not in z.files:
+                return None
+            fl = np.asarray(z["fl"], dtype=float)
+            excluded = (np.asarray(z["excluded"], dtype=bool) if "excluded" in z.files
+                        else np.zeros(fl.size, dtype=bool))
+    except Exception:
+        return None
+    if excluded.size != fl.size:
+        excluded = np.zeros(fl.size, dtype=bool)
+    keep = fl[~excluded]
+    return {"n_cells": int(keep.size), "n_fl": int(np.isfinite(keep).sum())}

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-309 entries across 2 months, newest first — the same order as the notebook itself.
+310 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 302 entries
+### 2026-07 — 303 entries
 
+- 2026-07-27 — [Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced](#2026-07-27--cross-well-results-phase-0-repairing-the-records-and-the-first-cross-well-numbers-this-project-has-produced)
 - 2026-07-27 — [Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away](#2026-07-27--per-cell-fluorescence-is-a-per-channel-dict-and-the-cross-well-record-was-throwing-it-away)
 - 2026-07-27 — [Find Fewer Cells: the sensitivity ladder becomes reversible](#2026-07-27--find-fewer-cells-the-sensitivity-ladder-becomes-reversible)
 - 2026-07-27 — [The Experiment window: a narrow tall form inside a wide short window](#2026-07-27--the-experiment-window-a-narrow-tall-form-inside-a-wide-short-window)
@@ -337,6 +338,89 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced
+
+**Motivation.** Phase 0 of the cross-well design: make the per-well numbers exist, say what they are,
+and be visible. Smaller than first scoped, because the readouts turned out to exist all along — what
+was broken was the record that carried them (previous entry).
+
+**Repairing the records without reopening every well.** Records regenerate when a well is saved, so
+the nominal fix for the per-channel bug was "open and save all 24 wells" — an hour of clicking through
+~50 MB bundles to correct a writer's mistake. Everything a record needs is already in the bundle, so
+`view_repair` reads it directly: the per-cell CSV, the two images, and the manifest's flat-field
+provenance.
+
+Deliberately *not* routed through `session_io.read_session`, which wants reader callbacks, scratch
+directory management and the whole restore path to produce far more state than a record summarises.
+The repair builds a state-shaped dict and hands it to the existing `write_view_record`, so the
+flat-field scope is derived by the same rule a save uses rather than by a second implementation that
+would drift.
+
+Two decisions inside it. A well with **no cells** is not broken — nothing was segmented, so there is
+nothing to measure and rebuilding it is work with no change. And a record whose **bundle is missing**
+is reported rather than raised on: a record can outlive its bundle, and the other wells are still
+worth fixing.
+
+The staleness check reads **only the `fl` column** out of the archive. A record is ~4.5 MB, nearly all
+of it thumbnails, and the check runs over every well each time an experiment is opened; decompressing
+110 MB of images to look at one column would cost more than the repair. Measured: 0.7 ms per record,
+**17 ms for a full 24-well plate**, which is why it can run on every open and simply do nothing once a
+plate is healthy.
+
+**Result on the operator's own experiment** (on a copy): three records rebuilt in 1.3 s, and for the
+first time the comparison reports fluorescence — A1 median 1844, A3 1151, A5 604.
+
+**One threshold across wells, with a denominator that says what it is.** `well_gate.gate_wells`
+applies a single threshold to N records and returns per-well counts. The arithmetic is a comparison;
+the care is in what the number is allowed to imply.
+
+* A cell can have **no reading** — no outline, or a position outside the fluorescence frame. Those
+  cells are real and they are not negative, they are unmeasured. Percent positive is computed over
+  cells that *have* a reading, and the count that do not is reported beside it, along with the well's
+  full cell count so the well is still recoverable from the row.
+* A well with **no readings at all** reports `None`, not 0.0. Zero percent positive is a measurement;
+  "nothing was measured" is not, and a well never given a fluorescence image would otherwise plot as a
+  real zero beside wells that were.
+* The threshold is a **strict** lower bound. "Above 5000" is the operator's own wording, and a silent
+  `>=` would move every borderline cell.
+* Excluded cells are dropped, matching every other statistic in the application.
+* The comparability verdict travels **with** the counts rather than beside them, so a comparison
+  between separately-imaged wells cannot be detached from the fact that they were.
+
+**The first cross-well result, and what it is not.** Applying the gate to the three repaired wells:
+
+| threshold | A1 (500 nM Dox) | A3 (250 nM Dox) | A5 (0 nM, control) |
+| ---: | ---: | ---: | ---: |
+| 1000 | 82.9% | 57.0% | 29.3% |
+| 2000 | 45.0% | 25.3% | 8.8% |
+| 3000 | 22.9% | 12.2% | 3.4% |
+
+Monotonic with dose at every threshold tried, on 15794 included cells with readings.
+
+**This is not evidence of a dose response yet, and the robustness is not the reassurance it appears to
+be.** The verdict on these wells is `comparable: False` — they were imaged separately, so exposure and
+gain are unverified. A gain difference between acquisitions is *multiplicative*, so it shifts each
+well's whole distribution and would preserve the ordering at every possible cutoff. Threshold
+robustness therefore says nothing about that confound; it only rules out the ordering being an
+artefact of where the cut was placed. Establishing the trend needs the wells imaged in one capture, or
+an explicit cross-calibration. Recorded here because this is exactly the number that is tempting to
+over-read.
+
+**Making readiness visible.** The plate map gains a *Fluorescence measured* colour-by variable, with
+four states kept distinct on purpose: measured, cells-but-no-readings, no-cells, and no-record.
+"No readings yet" and "nothing segmented" are different to-do items and would send the operator to
+different tools, so they are not painted the same colour. It is a colour-by variable rather than a
+fifth rung on the status ladder because the two questions are independent: an acquired well may have
+no readouts, and a well may carry readouts long before it is measured on the Raman.
+
+**Verification.** Full suite green. Twenty-eight new tests across the three pieces — thirteen for the
+repair (what needs it, what does not, what cannot be repaired, and that a healthy record is left
+byte-identical rather than rewritten), twelve for the gate (the denominator cases above, the strict
+bound, the recorded quantity, and an unknown quantity refused rather than silently defaulted), and
+three for the plate states. Then the real experiment on a copy: three records repaired, A1/A3/A5
+reading `measured`, unsaved wells reading `no record`.
+
 
 ## 2026-07-27 — Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away
 
