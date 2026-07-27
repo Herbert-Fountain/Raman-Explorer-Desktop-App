@@ -226,6 +226,42 @@ class WellSwapDriver:
                 self._build_fresh(state, src)
         self._force_sync_rebuild()
 
+    #: Display refreshers driven by per-well state. Each re-reads the state it draws from, so calling
+    #: them after a reset CLEARS them — that is the contract this relies on (``_show_mosaic_cells``
+    #: explicitly empties every scatter when there are no cells; ``_refresh_blank_overlay`` sets empty
+    #: data). Order does not matter; each is independent.
+    #:
+    #: Clearing the state is NOT enough on its own. The scatter items keep whatever was last pushed
+    #: into them, so a well opened after a segmented one showed the PREVIOUS well's cell dots and blank
+    #: markers on top of the new bright field — the data was right and the picture was wrong, which is
+    #: the more dangerous way round: nothing downstream disagrees, so nothing catches it.
+    OVERLAY_REFRESHERS = (
+        "_show_mosaic_cells",        # cell dots + outlines, excluded, measured, region, sample points
+        "_refresh_blank_overlay",    # the orange blank squares
+        "_redraw_region_polys",      # exclude-region polygons
+        "_redraw_include_polys",     # include-region polygons
+        "_clear_nucleus_overlay",    # nucleus mask + hand-drawn nuclei
+        "_redraw_corners",           # landmark corner markers
+        "_rerender_coverage",        # laser-spot / coverage overlay
+        "_refresh_band_overlay",     # focal-band bands drawn on the image
+    )
+
+    def _clear_well_overlays(self) -> None:
+        """Re-render every overlay fed by per-well state, so a cleared state clears the canvas too.
+
+        Each refresher is called defensively: a display that cannot repaint must not abort a well
+        swap, and a stale overlay is a visible problem the operator will report — an aborted swap is a
+        broken application.
+        """
+        for name in self.OVERLAY_REFRESHERS:
+            fn = getattr(self._tw, name, None)
+            if not callable(fn):
+                continue
+            try:
+                fn()
+            except Exception:
+                _logger.debug("clearing overlay via %s failed", name, exc_info=True)
+
     def _reset_only(self, state) -> None:
         """Clear the workspace for a well that holds nothing yet, dirty-suppressed (preparing a well is
         not editing it)."""
@@ -234,10 +270,12 @@ class WellSwapDriver:
         if suspend is None:
             _as.reset_well_state(state)
             state.setdefault("fl", _as.FLState.new_state_dict())
+            self._clear_well_overlays()
             return
         with suspend():
             _as.reset_well_state(state)
             state.setdefault("fl", _as.FLState.new_state_dict())
+        self._clear_well_overlays()
 
     def _build_fresh(self, state, src) -> None:
         """Reset the shared state, then load this well's images into it. Split out so the
@@ -250,6 +288,7 @@ class WellSwapDriver:
         # so re-seed the default the window seeds at build time. (Re-seeding here rather than inside
         # the reset keeps "pristine" meaning exactly "a new AppState".)
         state.setdefault("fl", _as.FLState.new_state_dict())
+        self._clear_well_overlays()          # the bright-field loader does not repaint these
 
         # A crop reads its well out of a shared capture; roi is None for a well that owns its files.
         bf = self._tw._read_bf_arrays(src.bf_path, roi=src.roi) if src.roi is not None \

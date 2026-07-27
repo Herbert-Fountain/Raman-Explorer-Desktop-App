@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-295 entries across 2 months, newest first — the same order as the notebook itself.
+296 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 288 entries
+### 2026-07 — 289 entries
 
+- 2026-07-26 — [Clearing the state is not clearing the canvas: one well's cells drawn on another's image](#2026-07-26--clearing-the-state-is-not-clearing-the-canvas-one-wells-cells-drawn-on-anothers-image)
 - 2026-07-26 — [The tabs follow the selected well, and an empty well is openable](#2026-07-26--the-tabs-follow-the-selected-well-and-an-empty-well-is-openable)
 - 2026-07-26 — ["Is this an experiment or a session?" — making saving legible](#2026-07-26--is-this-an-experiment-or-a-session--making-saving-legible)
 - 2026-07-26 — [The window title names the experiment, and a launch no longer claims unsaved changes](#2026-07-26--the-window-title-names-the-experiment-and-a-launch-no-longer-claims-unsaved-changes)
@@ -323,6 +324,51 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — Clearing the state is not clearing the canvas: one well's cells drawn on another's image
+
+**Motivation.** Switching from a segmented well A1 to A3 and loading A3's bright field left A1's green
+cell dots and orange blank markers drawn on top of A3's image. Reported from the running application,
+with a screenshot showing several thousand of another well's cells over an unsegmented field.
+
+**Why the existing guard did not catch it.** The cross-well contamination reset works — a probe against
+the running app confirms `mosaic_cells` is `[]` and `blank_px` empty immediately after the swap. The
+scatter items are the problem: pyqtgraph keeps whatever was last pushed into it, and nothing asked the
+overlays to repaint from the now-empty state. So the measurement was `state cells: 0 | DRAWN: 12`.
+
+This is the more dangerous orientation of the fault. **The data was right and only the picture was
+wrong**, which means nothing downstream disagrees with anything else — no export is wrong, no
+statistic is off, no assertion anywhere fails. The operator is the only detector. And a picture showing
+thousands of cells on a well that has none is exactly the sort of thing that gets believed.
+
+The guard written for the original contamination bug asserted `mosaic_cells == []` and passed
+throughout. It checked the data and never looked at what was drawn from it — a distinction that had not
+mattered before, because every previous path into a well ran the `_restore_*` pipeline, which repaints
+as a side effect of restoring. The fresh-well and empty-well paths are the first that clear state
+without going through it.
+
+**What changed.** `WellSwapDriver.OVERLAY_REFRESHERS` names the eight display methods fed by per-well
+state — cells, blanks, exclude/include polygons, nuclei, landmark corners, coverage, focal bands — and
+`_clear_well_overlays` calls each after any reset, on both the empty-well and the images-only paths.
+Each is re-read from state rather than blanked directly, so calling them *is* the clear: `_show_mosaic_cells`
+already empties every scatter when there are no cells. They are called defensively — a display that
+cannot repaint must not abort a well swap, since a stale overlay is a visible problem the operator will
+report while an aborted swap is a broken application. Repaint happens **before** the new image is
+applied, so it cannot wipe anything the load itself draws.
+
+**Verification.** The full suite passes. Five new unit guards assert the refreshers are *called* on both
+fresh paths, in the right order, that a raising refresher does not abort the swap, and — anti-drift —
+that every name still exists on `TargetingWindow`, since a renamed display method would silently stop
+clearing its overlay with no visible failure until an operator saw one well's cells on another's image.
+The real-application check asserts the **canvas**: it draws 12 cells and 6 blanks into well A1, opens an
+untouched well, and requires both counts to be zero. Mutation-tested by removing the repaint — it fails
+with "the previous well's overlays are still drawn on the new well: cells/blanks (12, 6)", reproducing
+the report exactly.
+
+**The lesson, stated for next time.** A guard over GUI state must assert what is *rendered*, not only
+what is stored, wherever the two are held separately. Here they were, and the test that existed could
+never have failed.
+
 
 ## 2026-07-26 — The tabs follow the selected well, and an empty well is openable
 

@@ -184,6 +184,14 @@ class _FreshTW:
     def _hide_loading(self):
         self._log_list.append(("hide_loading",))
 
+    def __getattr__(self, name):
+        """Record any overlay refresher the driver calls. Defined via __getattr__ so the fake tracks
+        the real OVERLAY_REFRESHERS list without restating it — a name added there is covered here
+        automatically."""
+        if name in WellSwapDriver.OVERLAY_REFRESHERS:
+            return lambda: self._log_list.append(("overlay", name))
+        raise AttributeError(name)
+
 
 def _images_only(well_id="A3", fl=None):
     src = {"kind": "file", "bf": f"/img/{well_id}_BF.tif"}
@@ -590,3 +598,63 @@ def test_every_ungrouped_worker_is_classified_swap_safe():
         "— classify each as quiesced or documented-safe in _UNGROUPED_CLASSIFICATION")
     stale = set(_UNGROUPED_CLASSIFICATION) - seen_ungrouped
     assert not stale, f"stale un-grouped worker classification(s) (no call-site found): {sorted(stale)}"
+
+
+# --------------------------------------------------------------------------------------------------
+# Clearing the state is not enough — the CANVAS holds its own copy
+# --------------------------------------------------------------------------------------------------
+#
+# The scatter items keep whatever was last pushed into them. So a well opened after a segmented one
+# showed the PREVIOUS well's cell dots and blank markers on top of the new bright field: the state was
+# right and the picture was wrong. That is the more dangerous way round — nothing downstream disagrees,
+# so nothing catches it, and the operator is the only detector.
+#
+# The original contamination guard asserted on mosaic_cells == [] and passed throughout. It checked the
+# data and never looked at what was drawn from it.
+
+def _overlays_called(log):
+    return {c[1] for c in log if c and c[0] == "overlay"}
+
+
+def test_opening_an_empty_well_repaints_every_overlay():
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("A3"))
+    assert _overlays_called(log) == set(WellSwapDriver.OVERLAY_REFRESHERS)
+
+
+def test_opening_an_images_only_well_repaints_every_overlay():
+    """The bright-field loader does not repaint these either, so the images path has the same hazard."""
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert _overlays_called(log) == set(WellSwapDriver.OVERLAY_REFRESHERS)
+
+
+def test_the_cells_overlay_is_repainted_before_the_new_image_is_applied():
+    """Clear first, then draw: repainting after the load would wipe anything the load itself drew."""
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    names = [c[1] if c[0] == "overlay" else c[0] for c in log]
+    assert names.index("_show_mosaic_cells") < names.index("apply_bf")
+
+
+def test_a_refresher_that_raises_does_not_abort_the_swap():
+    """A stale overlay is a visible problem the operator reports; an aborted swap is a broken app."""
+    log = []
+    tw = _FreshTW(log=log)
+    tw._show_mosaic_cells = lambda: (_ for _ in ()).throw(RuntimeError("paint failed"))
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("A3"))                     # must not raise
+    assert log[-1] == ("autobuild", True), "the swap must still complete"
+
+
+def test_every_named_refresher_exists_on_the_real_targeting_window():
+    """Anti-drift: a renamed display method would silently stop clearing its overlay, and the failure
+    is invisible until an operator sees one well's cells on another well's image."""
+    from raman.targeting.targeting_window import TargetingWindow
+    missing = [n for n in WellSwapDriver.OVERLAY_REFRESHERS if not hasattr(TargetingWindow, n)]
+    assert not missing, f"OVERLAY_REFRESHERS names no longer on TargetingWindow: {missing}"

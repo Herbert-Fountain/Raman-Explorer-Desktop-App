@@ -484,6 +484,40 @@ def run(objs, workdir):
     check("switching tabs without changing the selection re-opens nothing",
           _staying_on_the_same_well_is_free)
 
+    def _no_stale_overlays_on_the_new_well():
+        """Herb's report: switch from a segmented A1 to A3, add A3's brightfield, and A1's cell dots
+        and blank markers are still drawn on top. Asserts the CANVAS, not the state — the state was
+        already correct when this shipped, which is exactly why nothing caught it."""
+        tw = objs["targeting_window"]
+        exp = ctl.get_experiment()
+
+        state["_dirty"] = False
+        ctl.on_open_well("A1")                            # a well with images
+        state["mosaic_cells"] = [{"id": i, "x": 20.0 + i * 3, "y": 30.0} for i in range(12)]
+        state["blank_px"] = [[10.0 + i * 5, 60.0] for i in range(6)]
+        tw._show_mosaic_cells()
+        tw._refresh_blank_overlay()
+
+        def drawn(item_name):
+            item = getattr(tw, item_name, None)
+            try:
+                xs = item.getData()[0]
+            except Exception:
+                return 0
+            return 0 if xs is None else len(xs)
+
+        assert drawn("_mosaic_cells_item") == 12, "the setup did not actually draw anything"
+        before = (drawn("_mosaic_cells_item"), drawn("_ts_blanks"))
+
+        state["_dirty"] = False
+        ctl.on_open_well("D5")                            # an untouched, empty well
+        after = (drawn("_mosaic_cells_item"), drawn("_ts_blanks"))
+        assert after == (0, 0), (
+            f"the previous well's overlays are still drawn on the new well: cells/blanks {after}")
+        return f"cells+blanks drawn {before} -> {after}"
+    check("opening another well leaves no overlays drawn from the previous one",
+          _no_stale_overlays_on_the_new_well)
+
     # --- 11. screenshot the Experiment tab ----------------------------------------------------
     def _shot():
         from raman.app import gui_probe
