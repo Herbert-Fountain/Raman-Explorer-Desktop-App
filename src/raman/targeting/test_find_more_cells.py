@@ -352,3 +352,79 @@ def test_the_backstop_refuses_a_rung_that_would_find_fewer(_app, monkeypatch):
     ns._on_find_more_cells()
     assert ns.segmented == [], "ran a pass that could only find fewer cells than are on screen"
     assert any("fewer" in m.lower() for m in ns.logged), ns.logged
+
+
+# --- Find Fewer Cells: the same ladder, walked back --------------------------------------------
+#
+# Requested after a run at the "extreme" rung (flow 1.00 / detection -5.00, 16564 cells) — exactly the
+# rung whose measured cost is 1 object in 5 under 100 px. Going up is one press; coming back must be
+# too, or the operator is left retyping two numbers to undo a button.
+
+def _ns_fewer(flow, prob, cells=0):
+    ns = _ns(flow=flow, prob=prob, cells=cells)
+    ns._btn_find_fewer_cells = QPushButton()
+    ns._on_find_fewer_cells = types.MethodType(SegmentationMixin._on_find_fewer_cells, ns)
+    return ns
+
+
+def test_one_press_steps_back_one_rung_and_re_runs(_app):
+    top = SENSITIVITY_STEPS[-1]
+    below = SENSITIVITY_STEPS[-2]
+    ns = _ns_fewer(top["flow_threshold"], top["cellprob_threshold"], cells=18558)
+    ns._on_find_fewer_cells()
+    assert (ns._seg_flow_thr.value(), ns._seg_prob_thr.value()) == (
+        below["flow_threshold"], below["cellprob_threshold"])
+    assert ns.segmented == [(below["flow_threshold"], below["cellprob_threshold"])]
+
+
+def test_repeated_presses_walk_all_the_way_back_to_the_defaults(_app):
+    top = SENSITIVITY_STEPS[-1]
+    ns = _ns_fewer(top["flow_threshold"], top["cellprob_threshold"], cells=18558)
+    for _ in range(len(SENSITIVITY_STEPS) - 1):
+        ns._on_find_fewer_cells()
+    base = SENSITIVITY_STEPS[0]
+    assert (ns._seg_flow_thr.value(), ns._seg_prob_thr.value()) == (
+        base["flow_threshold"], base["cellprob_threshold"])
+
+
+def test_at_cellposes_defaults_it_stops_and_says_why(_app):
+    """Rung 0 is Cellpose's own default; there is nothing below it to offer."""
+    base = SENSITIVITY_STEPS[0]
+    ns = _ns_fewer(base["flow_threshold"], base["cellprob_threshold"], cells=5338)
+    ns._on_find_fewer_cells()
+    assert ns.segmented == [], "re-segmented at a rung that does not exist"
+    assert ns.logged, "silently did nothing"
+    assert ns._btn_find_fewer_cells.isEnabled() is False
+
+
+def test_it_is_not_blocked_by_the_never_find_fewer_guarantee(_app):
+    """THE interaction that could break it. Find More refuses a pass that would find fewer cells than
+    are on screen — which is exactly what this button is FOR. The guarantee must be scoped to the
+    forward walk, not to any re-segmentation."""
+    top = SENSITIVITY_STEPS[-1]
+    ns = _ns_fewer(0.4, 0.0, cells=18558)                # knobs reset, cells from the top rung
+    ns._state["seg_params"] = {"flow_threshold": top["flow_threshold"],
+                               "cellprob_threshold": top["cellprob_threshold"], "n_cells": 18558}
+    ns._segmentation_baseline = types.MethodType(SegmentationMixin._segmentation_baseline, ns)
+    ns._on_find_fewer_cells()
+    assert ns.segmented, "the never-find-fewer guarantee blocked the button whose job is to find fewer"
+    used_prob = ns.segmented[-1][1]
+    assert used_prob > top["cellprob_threshold"], "stepped back to a MORE sensitive rung"
+
+
+def test_stepping_back_starts_from_what_made_the_cells_not_the_widgets(_app):
+    """Same reasoning as the forward walk: after reopening a well the knobs read Cellpose's defaults
+    while the cells came from somewhere else. Stepping back from the widgets would jump the operator
+    to the bottom of the ladder in one press."""
+    ns = _ns_fewer(0.4, 0.0, cells=16564)
+    ns._state["seg_params"] = {"flow_threshold": 1.0, "cellprob_threshold": -5.0, "n_cells": 16564}
+    ns._segmentation_baseline = types.MethodType(SegmentationMixin._segmentation_baseline, ns)
+    ns._on_find_fewer_cells()
+    assert ns.segmented == [(0.9, -4.0)], ns.segmented
+
+
+def test_the_message_reports_the_count_it_is_stepping_down_from(_app):
+    top = SENSITIVITY_STEPS[-1]
+    ns = _ns_fewer(top["flow_threshold"], top["cellprob_threshold"], cells=18558)
+    ns._on_find_fewer_cells()
+    assert any("18558" in m for m in ns.logged), ns.logged

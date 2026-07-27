@@ -349,6 +349,33 @@ SENSITIVITY_STEPS = (
      "label": "maximum — Cellpose's floor; nearly 1 object in 3 under 100 px"},
 )
 
+def prev_sensitivity_step(flow_threshold, cellprob_threshold):
+    """The nearest rung strictly LESS sensitive than the given settings, as ``(index, step)``.
+
+    The mirror of :func:`next_sensitivity_step`, and the reason it exists: pressing one rung too far
+    is easy — the cost of a rung is not uniform, and the step past the measured cliff roughly
+    quintuples the small-object fraction — but undoing it meant working out which two numbers to
+    retype. A step down is a step, not a reset.
+
+    ``None`` at rung 0, which IS Cellpose's own default. Below that there is nothing to offer: a
+    setting less sensitive than the tool ships with is not "fewer cells", it is a different question
+    (the diameter, or the image).
+
+    Symmetrically with the forward walk, a rung qualifies only if it is at most as sensitive on BOTH
+    knobs and strictly less on one, and the ladder is scanned from the top so a hand-tuned setting
+    lands on the closest rung BELOW it rather than at the bottom.
+    """
+    for idx in range(len(SENSITIVITY_STEPS) - 1, -1, -1):
+        step = SENSITIVITY_STEPS[idx]
+        at_most = (step["flow_threshold"] <= float(flow_threshold)
+                   and step["cellprob_threshold"] >= float(cellprob_threshold))
+        strictly = (step["flow_threshold"] < float(flow_threshold)
+                    or step["cellprob_threshold"] > float(cellprob_threshold))
+        if at_most and strictly:
+            return idx, step
+    return None
+
+
 #: What is left once the ladder is exhausted. The detection threshold is genuinely spent at -6, so
 #: telling the operator to keep pressing would be a lie; the honest next lever is a different axis.
 LADDER_EXHAUSTED_HINT = (

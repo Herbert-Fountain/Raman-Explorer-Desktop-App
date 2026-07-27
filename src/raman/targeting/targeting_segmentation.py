@@ -206,6 +206,42 @@ class SegmentationMixin(_Base):
                   + (f" (was {before} cells)." if before else "."), color="gray")
         self._on_segment_mosaic()
 
+    def _on_find_fewer_cells(self):
+        """Step the detector one rung LESS sensitive and segment again — the mirror of the button
+        above.
+
+        Overshooting is easy, because the ladder's rungs do not cost the same: past the measured
+        cliff a single press roughly quintuples the fraction of sub-100 px objects. Undoing it should
+        cost one press too, not a trip back to two numbers the operator would have to look up.
+
+        Deliberately NOT subject to the never-find-fewer refusal in :meth:`_on_find_more_cells`.
+        Finding fewer cells is this button's entire purpose; the refusal exists to stop a button
+        labelled "more" from delivering less, and applying it here would disable the undo.
+        """
+        from raman.imaging.segment_mosaic import prev_sensitivity_step
+        if self._segmentation_in_flight():
+            self._log("A segmentation is already running — wait for it to finish before stepping "
+                      "back.", color="orange")
+            return
+        # Same baseline as the forward walk: step down from what produced the cells on screen, not
+        # from whatever the widgets happen to show after a well was reopened.
+        knobs = self._segmentation_baseline()
+        prev = prev_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
+        if prev is None:
+            self._log("Already at Cellpose's own default sensitivity — there is no less sensitive "
+                      "rung below it. If too much is still being detected, exclude regions or set "
+                      "the cell diameter by hand.", color="orange")
+            self._refresh_sensitivity_label()
+            return
+        _idx, step = prev
+        before = len(self._state.get("mosaic_cells") or [])
+        self._seg_flow_thr.setValue(float(step["flow_threshold"]))
+        self._seg_prob_thr.setValue(float(step["cellprob_threshold"]))
+        self._refresh_sensitivity_label()
+        self._log(f"Segmenting again, one rung back — {step['label']}"
+                  + (f" (was {before} cells)." if before else "."), color="gray")
+        self._on_segment_mosaic()
+
     def _segmentation_baseline(self):
         """The settings to measure "more sensitive" AGAINST: those that produced the cells currently
         on screen, falling back to the widgets.
@@ -273,6 +309,15 @@ class SegmentationMixin(_Base):
             btn.setEnabled(not at_top)
             btn.setToolTip(LADDER_EXHAUSTED_HINT if at_top else
                            "Step the detector one rung more sensitive and segment again.")
+            back = getattr(self, "_btn_find_fewer_cells", None)
+            if back is not None:
+                from raman.imaging.segment_mosaic import prev_sensitivity_step
+                at_bottom = prev_sensitivity_step(knobs["flow_threshold"],
+                                                  knobs["cellprob_threshold"]) is None
+                back.setEnabled(not at_bottom)
+                back.setToolTip("Already at Cellpose's own default — there is nothing less "
+                                "sensitive to step back to." if at_bottom else
+                                "Step the detector one rung LESS sensitive and segment again.")
             if at_top:
                 # Visible without hovering: a disabled control the operator cannot interpret is what
                 # sent them to ask why the button had stopped working.
@@ -452,9 +497,9 @@ class SegmentationMixin(_Base):
         return getattr(self, "_seg_running", False) is True
 
     def _set_segmentation_running(self, running: bool):
-        """Mark the run and reflect it on both buttons that can start one."""
+        """Mark the run and reflect it on every button that can start one."""
         self._seg_running = bool(running)
-        for name in ("_btn_segment_mosaic", "_btn_find_more_cells"):
+        for name in ("_btn_segment_mosaic", "_btn_find_more_cells", "_btn_find_fewer_cells"):
             btn = getattr(self, name, None)
             if btn is not None:
                 btn.setEnabled(not running)

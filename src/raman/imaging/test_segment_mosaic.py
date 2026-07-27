@@ -766,3 +766,45 @@ def test_the_exhausted_hint_names_the_lever_that_is_left():
     from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
     assert "diameter" in LADDER_EXHAUSTED_HINT.lower()
     assert "-6" in LADDER_EXHAUSTED_HINT
+
+
+# --- stepping BACK down the ladder ----------------------------------------------------------------
+
+def test_previous_step_walks_the_ladder_back_one_rung_at_a_time():
+    """The mirror of next_sensitivity_step. Going up is easy to undo only if going down is defined —
+    an operator who pressed one rung too far should not have to work out which two numbers to retype."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, prev_sensitivity_step
+    for i, step in enumerate(SENSITIVITY_STEPS):
+        if i == 0:
+            continue
+        prev = prev_sensitivity_step(step["flow_threshold"], step["cellprob_threshold"])
+        assert prev is not None, f"rung {i} ({step['label']}) cannot be undone"
+        assert prev[0] == i - 1, f"rung {i} stepped back to {prev[0]}, not {i - 1}"
+
+
+def test_there_is_nothing_below_cellposes_own_defaults():
+    """Rung 0 IS Cellpose's default. Going below it would be inventing a setting less sensitive than
+    the tool ships with, which is not what "fewer" means here."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, prev_sensitivity_step
+    base = SENSITIVITY_STEPS[0]
+    assert prev_sensitivity_step(base["flow_threshold"], base["cellprob_threshold"]) is None
+
+
+def test_stepping_back_from_hand_tuned_settings_lands_below_them():
+    """Hand-tuned between rungs: stepping back must go DOWN from where they are, never up."""
+    from raman.imaging.segment_mosaic import prev_sensitivity_step
+    got = prev_sensitivity_step(0.85, -3.5)
+    assert got is not None
+    _idx, step = got
+    assert step["flow_threshold"] <= 0.85 and step["cellprob_threshold"] >= -3.5
+    assert step["flow_threshold"] < 0.85 or step["cellprob_threshold"] > -3.5
+
+
+def test_up_then_down_returns_to_the_same_rung():
+    """The two must compose, or the buttons disagree about where the operator is."""
+    from raman.imaging.segment_mosaic import (SENSITIVITY_STEPS, next_sensitivity_step,
+                                              prev_sensitivity_step)
+    for i, step in enumerate(SENSITIVITY_STEPS[:-1]):
+        up = next_sensitivity_step(step["flow_threshold"], step["cellprob_threshold"])
+        back = prev_sensitivity_step(up[1]["flow_threshold"], up[1]["cellprob_threshold"])
+        assert back is not None and back[0] == i, f"rung {i} did not survive a round trip"

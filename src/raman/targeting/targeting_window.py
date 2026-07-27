@@ -1277,6 +1277,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_find_more.clicked.connect(self._on_find_more_cells)
         grp_seg_layout.addWidget(btn_find_more)
 
+        # The undo. The rungs do not cost the same — past the measured cliff one press roughly
+        # quintuples the fraction of sub-100 px objects — so overshooting is easy, and coming back
+        # should cost one press rather than looking up two numbers.
+        btn_find_fewer = QPushButton("Find Fewer Cells")
+        self._btn_find_fewer_cells = btn_find_fewer
+        btn_find_fewer.setToolTip(
+            "Step the detector one rung LESS sensitive and segment again — the exact reverse of "
+            "Find More Cells. Stops at Cellpose's own default.")
+        btn_find_fewer.clicked.connect(self._on_find_fewer_cells)
+        grp_seg_layout.addWidget(btn_find_fewer)
+
         lbl_sensitivity = QLabel("Sensitivity: Cellpose default")
         self._lbl_sensitivity = lbl_sensitivity
         lbl_sensitivity.setWordWrap(True)

@@ -19,10 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-306 entries across 2 months, newest first — the same order as the notebook itself.
+308 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 299 entries
+### 2026-07 — 301 entries
 
+- 2026-07-27 — [Find Fewer Cells: the sensitivity ladder becomes reversible](#2026-07-27--find-fewer-cells-the-sensitivity-ladder-becomes-reversible)
+- 2026-07-27 — [The Experiment window: a narrow tall form inside a wide short window](#2026-07-27--the-experiment-window-a-narrow-tall-form-inside-a-wide-short-window)
 - 2026-07-27 — ["Find More Cells" found fewer: the settings were never saved with the cells they produced](#2026-07-27--find-more-cells-found-fewer-the-settings-were-never-saved-with-the-cells-they-produced)
 - 2026-07-27 — [The sensitivity ladder reaches Cellpose's floor, and the first real-data measurement of what that costs](#2026-07-27--the-sensitivity-ladder-reaches-cellposes-floor-and-the-first-real-data-measurement-of-what-that-costs)
 - 2026-07-27 — [Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis](#2026-07-27--segmentation-moved-onto-the-apps-own-worker-and-two-counterexamples-to-yesterdays-diagnosis)
@@ -334,6 +336,117 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Find Fewer Cells: the sensitivity ladder becomes reversible
+
+**Motivation.** Requested from the "extreme" rung — flow 1.00 / detection −5.00, 16564 cells on well
+A5 — which is precisely the rung whose measured cost is one object in five under 100 px. Going up the
+ladder had been one press since the button was built; coming back down meant working out which two
+Cellpose numbers to retype. That asymmetry is the problem: overshooting is *easy*, because the rungs
+do not cost the same, and the step past the measured cliff roughly quintuples the small-object
+fraction in a single press.
+
+**What was added.** `prev_sensitivity_step` mirrors `next_sensitivity_step`, and a *Find Fewer Cells*
+button sits beneath *Find More Cells* and walks the same ladder backwards, one rung a press,
+re-segmenting each time. It stops at rung 0, which IS Cellpose's own default: below that there is
+nothing to offer, because a setting less sensitive than the tool ships with is not "fewer cells", it
+is a different question — the diameter, or an excluded region — and the disabled button says so.
+
+**Two decisions worth recording.**
+
+*It steps back from what produced the cells, not from the widgets.* The same baseline the forward walk
+uses. After a well is reopened the knobs read whatever was restored, and stepping down from the widget
+values rather than from the settings behind the cells on screen would jump the operator several rungs
+in one press.
+
+*It is deliberately exempt from the never-find-fewer refusal.* The previous entry added a guarantee
+that a pass which could only find fewer cells than are already on screen is refused — the fix for a
+button labelled "more" delivering less. Finding fewer cells is this button's entire purpose, so
+applying that guard here would have disabled the undo. The refusal is scoped to the forward walk, and
+a test pins that scoping, because the two features are one edit away from silently cancelling each
+other.
+
+**Verification.** Full suite green. Eleven new tests across the two layers: the ladder walks back one
+rung at a time, there is nothing below Cellpose's defaults, a hand-tuned setting lands on the closest
+rung *below* it, up-then-down composes back to the same rung, and the button is not blocked by the
+never-find-fewer guarantee.
+
+Then the real application, from the operator's reported state. Up one rung and back again returned the
+**same** count — 11770 → 16564 → 11770 — which is the property that matters, since two buttons that
+disagreed about position would leave the ladder unusable. Walking all the way down gave
+11770 → 9941 → 6848 → 6059 → 5338, landing exactly on Cellpose's defaults with the button disabled and
+an explanatory tooltip. Every one of those counts matches the measured sweep in the earlier entry to
+the digit, which is the useful cross-check: the ladder is reversible in the sense that a rung means the
+same thing whichever direction it is reached from.
+
+
+## 2026-07-27 — The Experiment window: a narrow tall form inside a wide short window
+
+**Motivation.** The operator described the Experiment window's spacing as awkward. Measuring it rather
+than eyeballing it made the cause specific: on their 2000×1250 window the parameter panel was
+**1532 px wide**, the sections inside it were **457 px wide**, and the content was **1108 px tall and
+scrolling**. Roughly 70% of the panel was empty while they scrolled past the bottom of a window that
+had room to spare. The form was a narrow tall column inside a wide short space, and the left column
+carried a ~375 px void between the plate and the buttons that act on it.
+
+**Three changes, in order of how much they mattered.**
+
+*The form flows into columns.* Sections are now laid out in as many columns as the width allows,
+computed from the actual width rather than a breakpoint guess — one column on a laptop, exactly as
+before, three at the operator's width. All six sections became visible at once with no scrolling at
+all.
+
+*The columns are independent, not a grid.* The first attempt used a `QGridLayout`, which gives every
+cell in a row the height of the tallest section in that row — so a short section beside a tall one
+grew a void underneath it, which is the same awkward spacing one level up. Each column now stacks its
+own sections tightly and ends in its own stretch, and sections are placed into whichever column is
+currently shortest so the columns finish level.
+
+*The buttons moved up under the plate.* All four act on the SELECTED well, so they belong with the
+plate, the legend and the selection line that say which well that is. Pinning them to the window's
+bottom edge put a void through the middle of one group of related controls and left the primary
+action in the far corner.
+
+**A fourth change, about signal rather than space.** Every field carried a coloured provenance badge,
+and on a per-well sheet every one of them reads "well" — fifteen identical pills competing with the
+values they annotate. The information is worth keeping, but not at that volume: "well" now renders as
+quiet grey text, and the coloured pill is reserved for *plate* and *group*, which are the cases that
+actually warn you that editing here overrides something shared. Same information, proportionate
+emphasis.
+
+**Two defects the tests caught, both mine.**
+
+The reflow was initially **one-way**. Once two columns exist the layout imposes its own minimum width
+on the widget — measured at 1454 px — and `minimumSizeHint` is only a hint, so it loses. The widget
+could not then be squeezed narrow enough to trigger the reflow back, and a narrowed window would have
+got a horizontal scrollbar instead of a single column. Fixed with `SetNoConstraint` on the layout, so
+the squeeze can happen and the squeeze is what drives the reflow.
+
+The column-width divisor was **unclamped**. A widget that has not been laid out yet reports
+`sizeHint().width() == -1`, and that divisor gives every section its own column, each far too narrow
+to read a labelled field in. A floor of 340 px fixes it — and writing the guard forced a correction to
+my own comment, which had claimed the bug produced "a hundred columns": the section count already caps
+that on its own, so what the floor really buys is columns wide enough to read.
+
+**Mutation testing, again earning its place.** Four deliberate mutations; two turned a test red
+immediately, two did not. "Pack every section into column 0" passed because the balance test grouped
+sections by x-position, so a single group gave a spread of zero — it could not fail on the very thing
+it was written for. The unclamped divisor passed because the test asserted against the section count,
+which is capped anyway, rather than against the bound the floor implies. Both rewritten; all four
+mutations now turn exactly one test red.
+
+**What is NOT claimed.** This is a layout change: no stored value, no field, and no behaviour of the
+cascade changed. Whether three columns reads better than one at a given window size is a judgement,
+not a measurement — what was measured is the 70% empty panel, the 1108 px of scrolling content, and
+the 375 px gap, all of which are gone.
+
+**Verification.** Full suite green, seven new tests: a narrow window keeps one column; a wide one uses
+more; widening and narrowing returns to the same layout without orphaning a section; every section
+survives a reflow; the columns stay balanced; a section never exceeds the readable width; and a
+layout-less section cannot produce cramped columns. Screenshotted before and after at the operator's
+own window size, which is how both the truncation in the earlier entry and the grid-row voids here
+were caught — neither is visible to an assertion on state.
+
 
 ## 2026-07-27 — "Find More Cells" found fewer: the settings were never saved with the cells they produced
 
