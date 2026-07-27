@@ -562,6 +562,15 @@ _UNGROUPED_CLASSIFICATION = {
     "perp-gif-export": "renders a GIF to a user-chosen file on disk; writes no _state",
     "perp-gif-save":   "writes savable _state['tsne_gif_store']; a user save-to-session action, sequential "
                        "with a swap",
+    "cell-segmentation":
+                       "writes savable _state['mosaic_cells'], and is un-grouped ON PURPOSE: group "
+                       "supersession cancels the previous task, and qt_worker suppresses EVERY "
+                       "callback for a cancelled task — which would strand _seg_running=True and "
+                       "block all further swaps. Swap-safe by two independent mechanisms instead: "
+                       "_open_well REFUSES to swap while a segmentation is in flight, and the result "
+                       "carries a for_well stamp that discards it if the active well changed anyway "
+                       "(measured: 77 of A1's cells once landed in A3). Cancellation travels by the "
+                       "run's own Event, so the terminal callback always fires and always unlocks.",
 }
 
 

@@ -171,6 +171,12 @@ class Task:
     def __init__(self, *, name=None, group=None, owner=None, sync=False):
         self.name = name
         self.group = group
+        #: The worker thread, kept so shutdown can actually WAIT for it. A daemon thread nobody joins
+        #: is fine for pure Python, but this one may be inside a CUDA call when the window closes.
+        self._thread = None
+        #: Optional "please stop" hook, called at shutdown before joining. Cooperative: the work
+        #: itself decides where it is safe to stop.
+        self._on_quit = None
         # `owner` is accepted for API stability but currently carries no behavior: keep-alive uses the
         # module live-set, not owner scoping. (An earlier owner.destroyed->cancel wiring was reverted —
         # it leaked a connection + the result-closure's captured arrays per run on a long-lived panel,
@@ -256,7 +262,7 @@ class Task:
 
 
 def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
-             owner=None, name=None, group=None, busy=None):
+             owner=None, name=None, group=None, busy=None, on_quit=None):
     """Run ``fn`` on a daemon thread (or inline in synchronous mode); deliver its result to ``on_done``,
     a raised ``Exception`` to ``on_error`` (or ``on_done`` if no ``on_error``), and ``task.report(v)``
     progress to ``on_progress`` — all on the MAIN thread. ``group`` auto-cancels the prior in-flight task
@@ -267,6 +273,7 @@ def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
     task._on_done = on_done
     task._on_error = on_error
     task._on_progress = on_progress
+    task._on_quit = on_quit
     task._busy = _coerce_busy(busy)
 
     # Group supersession: cancel the prior in-flight task in this group, then claim the slot.
@@ -305,7 +312,8 @@ def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
     if sync:
         _work()                       # inline: callbacks already fired before we return
     else:
-        threading.Thread(target=_work, daemon=True, name=name).start()
+        task._thread = threading.Thread(target=_work, daemon=True, name=name)
+        task._thread.start()
     return task
 
 
@@ -314,6 +322,48 @@ def run_in_thread(fn, on_done, *, name=None):
     ``Exception`` it raised — to ``on_done`` on the main thread. Returns the ``Task`` (kept alive by the
     module registry, so storing it is no longer required, though harmless)."""
     return run_task(fn, on_done=on_done, name=name)
+
+
+def await_live_tasks(timeout_s: float = 20.0) -> int:
+    """Ask every in-flight task to stop, then WAIT for its thread to actually exit. Call at shutdown.
+
+    Returns the number of tasks still running when the deadline expired (0 is the clean case).
+
+    This exists because moving segmentation off napari's ``thread_worker`` removed a guarantee that
+    has to be put back. napari wires ``app.aboutToQuit`` to superqt's ``await_workers``, which quits
+    every worker and then blocks on ``QThreadPool.waitForDone(-1)`` — so closing the window
+    mid-segmentation stopped the run and held the exit until the thread was gone. ``run_task`` starts
+    a DAEMON thread that nothing joins; without this, the interpreter would begin finalising while a
+    Cellpose/CUDA call was still executing on it, which is its own class of fatal error.
+
+    Bounded on purpose. A worker stuck inside a native call cannot be interrupted at all, and an
+    unbounded wait would mean a scientist closing the window needs Task Manager. Past the deadline we
+    report and let the process go — a daemon thread does not hold the interpreter open.
+    """
+    import time as _time
+    tasks = [t for t in list(_LIVE) if getattr(t, "_thread", None) is not None]
+    for t in tasks:
+        hook = getattr(t, "_on_quit", None)
+        if hook is None:
+            continue
+        try:
+            hook()
+        except Exception:
+            _logger.debug("on_quit hook raised for task %r", t.name, exc_info=True)
+    deadline = _time.perf_counter() + max(0.0, float(timeout_s))
+    for t in tasks:
+        remaining = deadline - _time.perf_counter()
+        if remaining <= 0:
+            break
+        try:
+            t._thread.join(timeout=remaining)
+        except Exception:
+            _logger.debug("joining task %r", t.name, exc_info=True)
+    still = [t for t in tasks if t._thread.is_alive()]
+    if still:
+        _logger.warning("%d background task(s) still running at exit: %s",
+                        len(still), ", ".join(str(t.name) for t in still))
+    return len(still)
 
 
 def _global_threadpool():

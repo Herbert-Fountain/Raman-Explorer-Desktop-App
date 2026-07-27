@@ -235,7 +235,8 @@ _t_mark("top-level imports complete (numpy + local modules + heavy deps)")
 from raman.core.crash_logging import (install_crash_logging as _install_crash_logging,
                            wrap_excepthook as _wrap_excepthook,
                            write_session_end as _write_session_end)
-from raman.core.qt_worker import harden_global_threadpool as _harden_global_threadpool
+from raman.core.qt_worker import (harden_global_threadpool as _harden_global_threadpool,
+                           await_live_tasks as _await_live_tasks)
 
 # `_logger` is bound near the top of this module, above `_t_mark`'s first call site.
 
@@ -1328,6 +1329,24 @@ def _make_ml_controller(*, show_central_override, set_active_mode_style, explore
     return SimpleNamespace(switch=switch, build_widget=build_widget)
 
 
+def _quiesce_background_work():
+    """Stop and WAIT for in-flight background tasks, after the event loop has returned.
+
+    napari used to provide this for the segmentation worker: it wires ``aboutToQuit`` to superqt's
+    ``await_workers``, which quits every worker and then blocks on ``QThreadPool.waitForDone(-1)``.
+    Segmentation no longer runs there — it goes through ``qt_worker.run_task``, whose thread is a
+    daemon that nothing joins — so without this the interpreter could begin finalising while a
+    Cellpose/CUDA call was still executing on it, which is its own class of fatal error.
+
+    Bounded inside ``await_live_tasks``; never raises, because failing to exit cleanly must not
+    become failing to exit.
+    """
+    try:
+        _await_live_tasks()
+    except Exception:
+        _logger.debug("waiting for background tasks at exit", exc_info=True)
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -2121,6 +2140,7 @@ def main():
     except Exception:
         _logger.debug("re-chaining crash-log excepthook wrapper", exc_info=True)
     napari.run()
+    _quiesce_background_work()
     # Clean exit: napari.run() returned normally (the user closed the window). Mark
     # it so a real crash — a "session start" with no matching "session end" — is
     # unambiguous in logs/crash.log, vs a normal close.

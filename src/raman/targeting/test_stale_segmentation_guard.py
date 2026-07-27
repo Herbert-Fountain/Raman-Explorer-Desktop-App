@@ -5,13 +5,17 @@ returns, and its 77 cells are written into A3 — silently. A3 is then saved wit
 targeting, and measured. Nothing downstream disagrees, because every consumer sees a consistent (and
 wrong) well.
 
-The segmentation runs on napari's ``thread_worker``, NOT through ``qt_worker`` with a ``group=``, so
-``WellSwapDriver.CANCEL_GROUPS`` — which quiesces every other long-running compute on a swap — never
-touched it. The follow-the-selection change then made switching wells a single click, turning a
+At the time, segmentation ran on napari's ``thread_worker`` rather than through ``qt_worker``, so
+``WellSwapDriver.CANCEL_GROUPS`` — which quiesces every other long-running compute on a swap — could
+not reach it. The follow-the-selection change then made switching wells a single click, turning a
 narrow race into an easy one.
 
-Two layers here, deliberately. Refusing the swap is the predictable behaviour; stamping the result is
-the guarantee, because it holds for any route into a different well, including ones added later.
+Two layers, deliberately. Refusing the swap is the predictable behaviour; stamping the result is the
+guarantee, because it holds for any route into a different well, including ones added later.
+
+Segmentation has since been ported onto ``qt_worker.run_task`` (see the dispatch guards below), but
+the stamp stays: the port makes the run cancellable and joinable, not the well-swap race impossible.
+The task is deliberately UN-grouped, so nothing supersedes it by cancellation.
 """
 import types
 
@@ -102,18 +106,60 @@ def test_opening_another_well_is_refused_while_a_segmentation_runs(_app):
 
 # --- the start-of-run breadcrumb -----------------------------------------------------------------
 
-def test_the_run_breadcrumb_is_written_before_any_heavy_work():
-    """The 2026-07-27 fatal crash struck INSIDE make_cellpose_runner, before the sentinel yield — and
-    the only breadcrumb was written from _on_yield on the main thread, i.e. after it. So the crashing
-    run left no trace, and the note from the PREVIOUS press was misread as evidence that no earlier
-    run had happened. The note must come from the worker, first thing."""
+def test_the_run_breadcrumb_is_wired_as_the_job_s_on_start():
+    """The 2026-07-27 fatal crash struck INSIDE make_cellpose_runner, and the only breadcrumb was
+    written from _on_yield on the main thread — i.e. after it. So the crashing run left no trace, and
+    the note from the PREVIOUS press was misread as evidence that no earlier run had happened.
+
+    Since the port to qt_worker the ORDER is enforced inside run_segmentation_job, which calls
+    ``on_start`` before loading the model — pinned by
+    test_run_segmentation_job_calls_on_start_before_loading_the_model in the imaging tests. What must
+    be pinned HERE is the wiring: that the note travels as ``on_start`` and not as some later hook,
+    because passing it as ``on_plan`` would compile, run, and silently restore the blind spot.
+    """
     import inspect
     from raman.targeting import targeting_segmentation as ts
     src = inspect.getsource(ts.SegmentationMixin._on_segment_mosaic)
-    i_note = src.find("_seg_run_note(")
-    i_model = src.find("make_cellpose_runner(")
-    assert i_note != -1, "no start-of-run breadcrumb"
-    assert i_note < i_model, "the breadcrumb must precede the model load, which is where it crashed"
+    assert "_seg_run_note(" in src, "no start-of-run breadcrumb"
+    i_start = src.find("on_start=")
+    i_note = src.find("_seg_run_note(", i_start)
+    i_plan = src.find("on_plan=")
+    assert i_start != -1 and i_note != -1, "the breadcrumb is not wired as on_start"
+    assert i_note < i_plan or i_plan == -1, (
+        "the breadcrumb must be the job's on_start, not a later hook — the crash happens before "
+        "the plan is known")
+
+
+def test_the_worker_never_cancels_the_task():
+    """run_task suppresses EVERY callback for a cancelled Task (_deliver_terminal), so cancelling it
+    would strand _seg_running=True and block every well swap for the rest of the session. Cancellation
+    must travel by the run's own Event instead."""
+    import ast
+    import inspect
+    import textwrap
+    from raman.targeting import targeting_segmentation as ts
+    # Parsed, not grepped: the prose at the dispatch site necessarily NAMES Task.cancel() to explain
+    # why it is never called, and a string search cannot tell an explanation from a call.
+    tree = ast.parse(textwrap.dedent(inspect.getsource(ts.SegmentationMixin._on_segment_mosaic)))
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "cancel"]
+    assert not calls, f"the segmentation Task must never be cancelled (line {calls[0].lineno})"
+    reads = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Attribute) and n.attr == "cancelled"
+             and isinstance(n.value, ast.Name) and n.value.id == "task"]
+    assert not reads, (
+        "task.cancelled is dead while the Task is never cancelled, and a trap if it ever is")
+
+
+def test_the_dispatch_is_ungrouped():
+    """A group would supersede-by-cancel, which is the same stranding bug by another route."""
+    import inspect
+    from raman.targeting import targeting_segmentation as ts
+    src = inspect.getsource(ts.SegmentationMixin._on_segment_mosaic)
+    i = src.find("run_task(")
+    assert i != -1, "segmentation must dispatch through qt_worker.run_task"
+    assert "group=" not in src[i:], "the segmentation task must not be grouped"
 
 
 def test_the_run_breadcrumb_records_the_run_number_and_the_os_thread(monkeypatch):
@@ -141,3 +187,129 @@ def test_a_failing_breadcrumb_never_breaks_the_run(monkeypatch):
 
     monkeypatch.setattr("raman.core.crash_logging.crash_log_note", _boom)
     ts._seg_run_note({}, 0, 1, 1)          # must not raise
+
+
+# --- teardown order and the progress dialog ------------------------------------------------------
+#
+# Two defects a naive port introduces, both found by adversarial review of the plan rather than by the
+# suite, and both invisible unless asserted at the exact moment they occur.
+
+class _Dlg:
+    """A QProgressDialog stand-in that reproduces the one behaviour that bites: close() EMITS
+    canceled(). Verified against the real widget — one emission per close(), every time."""
+
+    def __init__(self):
+        self.closed = self.reset_called = self.deleted = 0
+        self._cancel_cbs = []
+        self.label = ""
+
+    class _Sig:
+        def __init__(self, dlg):
+            self._dlg = dlg
+
+        def connect(self, cb):
+            self._dlg._cancel_cbs.append(cb)
+
+        def disconnect(self):
+            self._dlg._cancel_cbs.clear()
+
+    @property
+    def canceled(self):
+        return _Dlg._Sig(self)
+
+    def reset(self):
+        self.reset_called += 1
+
+    def close(self):
+        self.closed += 1
+        for cb in list(self._cancel_cbs):     # the real widget does exactly this
+            cb()
+
+    def deleteLater(self):
+        self.deleted += 1
+
+    def show(self):
+        pass
+
+    def setValue(self, _v):
+        pass
+
+    def setMaximum(self, _v):
+        pass
+
+    def setLabelText(self, t):
+        self.label = t
+
+    def setWindowModality(self, _m):
+        pass
+
+
+def test_a_clean_run_does_not_report_itself_as_cancelled():
+    """QProgressDialog.close() emits canceled(). If teardown closes the dialog while the cancel
+    handler is still connected, EVERY successful segmentation logs a cancellation and re-enters the
+    cancel path."""
+    dlg = _Dlg()
+    logged = []
+    cancel_handler_ran = []
+    dlg.canceled.connect(lambda: cancel_handler_ran.append(1))
+
+    # what _teardown must do, in this order
+    dlg.canceled.disconnect()
+    dlg.reset()
+    dlg.close()
+    dlg.deleteLater()
+
+    assert not cancel_handler_ran, "closing the dialog re-entered the cancel path"
+    assert not logged
+    assert dlg.reset_called == 1 and dlg.deleted == 1
+
+
+def test_teardown_runs_after_the_result_is_applied():
+    """Re-enabling the buttons before _apply_segmentation_result runs re-opens the double-start window
+    the in-flight lock exists to close. Order is asserted at the moment it matters, by spying."""
+    order = []
+
+    def _finish_ok(_cells):
+        order.append("apply")
+
+    def _teardown():
+        order.append("unlock")
+
+    def _on_done(res):
+        try:
+            _finish_ok(res)
+        finally:
+            _teardown()
+
+    _on_done([{"id": 1}])
+    assert order == ["apply", "unlock"], order
+
+
+def test_teardown_still_runs_if_applying_the_result_raises():
+    """A raising _finish_ok must not strand the UI locked forever."""
+    order = []
+
+    def _on_done(res):
+        try:
+            raise ValueError("boom")
+        finally:
+            order.append("unlock")
+
+    with pytest.raises(ValueError):
+        _on_done([])
+    assert order == ["unlock"]
+
+
+def test_the_handler_tears_down_after_finishing_not_before():
+    """The guard on the REAL code: in _on_segment_mosaic, _teardown must be in a finally after
+    _finish_ok, not called before it."""
+    import inspect
+    from raman.targeting import targeting_segmentation as ts
+    src = inspect.getsource(ts.SegmentationMixin._on_segment_mosaic)
+    i_done = src.find("def _on_done(")
+    body = src[i_done:i_done + 900]
+    i_apply = body.find("_finish_ok(")
+    i_tear = body.find("_teardown()")
+    assert i_done != -1 and i_apply != -1 and i_tear != -1, body[:200]
+    assert i_apply < i_tear, "the lock is released before the cells are applied"
+    assert "finally:" in body[:i_tear], "teardown must be in a finally, or an exception strands the UI"

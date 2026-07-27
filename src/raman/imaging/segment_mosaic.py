@@ -391,6 +391,78 @@ def release_cellpose_model():
     _empty_cuda()
 
 
+class _Cancelled:
+    """Sentinel type for :data:`CANCELLED`. A class rather than a bare ``object()`` so that if it ever
+    leaks into a cell list through a bug, the traceback says ``CANCELLED`` instead of
+    ``<object object at 0x...>``."""
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return "CANCELLED"
+
+
+#: Returned by :func:`run_segmentation_job` when the operator cancelled. Distinct from ``[]``, which
+#: is the legitimate "this well has no cells" answer and must still be applied.
+CANCELLED = _Cancelled()
+
+
+def run_segmentation_job(read_block, W, H, *, diameter, knobs, margin,
+                         on_start=None, on_plan=None, progress=None, is_cancelled=None):
+    """Run one whole segmentation — model load, VRAM probe, block sizing, autotune, every block.
+
+    Deliberately free of Qt, of the GUI, and of this application's logging: it takes plain callbacks
+    and returns a value. That is what lets the caller dispatch it through ``qt_worker.run_task`` like
+    every other background job in the app, and lets these steps be tested without a window or a GPU.
+
+    ``on_start()``   — called FIRST, before anything that can take the process down. The 2026-07-27
+                       fatal thread-state error struck inside ``make_cellpose_runner``; a breadcrumb
+                       written after that point records nothing about the run that died, which is how
+                       one crash came to be misread as a different run entirely.
+    ``on_plan(block, gpu, free_vram)`` — the chosen plan, replacing the old sentinel yield.
+    ``progress(done, total)``          — after each block.
+    ``is_cancelled()``                 — polled before the model load and at every block boundary.
+
+    Cancellation is cooperative and observed BETWEEN blocks: a segmentation block is a single Cellpose
+    call holding a GPU allocation, and there is no safe way to interrupt it part-way. Returns
+    :data:`CANCELLED` rather than ``[]`` so the caller can tell "stopped early" from "found nothing" —
+    conflating them would silently overwrite a good cell list with an empty one.
+    """
+    def _stop():
+        try:
+            return bool(is_cancelled()) if is_cancelled is not None else False
+        except Exception:
+            _logger.debug("cancellation check failed; continuing", exc_info=True)
+            return False
+
+    if on_start is not None:
+        on_start()
+    if _stop():
+        return CANCELLED                       # the model load alone is seconds long
+    run_seg, gpu = make_cellpose_runner(diameter, **knobs)
+    free_vram = gpu_free_bytes()
+    # The block has to be planned for THIS run's threshold: a more sensitive run needs more memory per
+    # pixel, so the same block that fit at the default may not fit here.
+    start = choose_block_size(W, H, gpu, free_vram,
+                              cellprob_threshold=knobs.get("cellprob_threshold", 0.0))
+    block = autotune_block(read_block, run_seg, W, H, gpu, start, margin=margin)
+    if on_plan is not None:
+        on_plan(block, bool(gpu), float(free_vram or 0))
+    if _stop():
+        return CANCELLED
+    gen = segment_mosaic_iter(read_block, W, H, run_seg, block=block, margin=margin, outlines=True)
+    while True:
+        try:
+            done, total = next(gen)
+        except StopIteration as done_exc:
+            return done_exc.value
+        if progress is not None:
+            progress(int(done), int(total))
+        if _stop():
+            gen.close()                        # let the generator run its own cleanup
+            return CANCELLED
+
+
 def _enable_sparse_invariant_checks():
     """Turn on torch's sparse-tensor invariant checking before any Cellpose work.
 

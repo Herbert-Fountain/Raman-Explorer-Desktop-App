@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-303 entries across 2 months, newest first — the same order as the notebook itself.
+304 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 296 entries
+### 2026-07 — 297 entries
 
+- 2026-07-27 — [Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis](#2026-07-27--segmentation-moved-onto-the-apps-own-worker-and-two-counterexamples-to-yesterdays-diagnosis)
 - 2026-07-27 — [The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction](#2026-07-27--the-segmentation-crash-named-at-last-a-pooled-thread-a-stale-pybind11-pointer-and-a-retraction)
 - 2026-07-27 — [Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values](#2026-07-27--experiment-parameter-fields-sa-b-gal-in-the-vocabulary-and-a-truncation-that-misread-values)
 - 2026-07-27 — [The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it](#2026-07-27--the-segmentation-crash-recurred-what-the-breadcrumb-showed-and-closing-the-blind-spot-that-hid-it)
@@ -331,6 +332,99 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis
+
+**Motivation.** Segmentation was the last background job in the application still dispatched through
+napari's `thread_worker`; everything else goes through `qt_worker.run_task`. That divergence had
+consequences beyond tidiness, and a review of the proposed change surfaced two defects in the
+*existing* code and three that a literal port would have introduced.
+
+**First, a correction to the previous entry.** That entry attributed the crash to a pooled OS thread
+carrying a stale pybind11 thread-state pointer, and shipped a one-line fix. The mechanism is still
+the best-supported one, but the log contains two measured counterexamples that were not accounted
+for. Sessions pid=52692 (`02:05:07`, `02:05:58`) and pid=2848 (`02:18:21`, `02:18:59`) each ran the
+same two-press sequence back-to-back — gaps far inside Qt's 30-second thread expiry, so both presses
+certainly shared one pooled thread — and **neither crashed**. Thread reuse is therefore not
+sufficient. Worse, the crashing session logged its first run at `03:34:06` and the next application
+start at `03:45:04`, leaving an eleven-minute window in which the second press could have fallen; if
+the operator paused more than thirty seconds to read the new cell count, the pooled thread had
+already expired and the second press got a fresh thread anyway — in which case reuse was not even
+present. **The inter-run gap is the variable the three observations differ on, and nobody had
+recorded it.** What can still be said: the shipped expiry setting makes every run take a fresh
+thread, so it is now a discriminating experiment in its own right — a recurrence exonerates thread
+reuse outright.
+
+**What the port is actually justified by**, independent of any crash theory:
+
+*The well-swap driver could not reach it.* `WellSwapDriver` quiesces long-running compute by
+cancelling worker groups. A `thread_worker` is not a `qt_worker` task and has no group, so a running
+segmentation was structurally unreachable — which is precisely why the `for_well` stamp on the result
+had to be invented. The stamp stays, but the run is now a real, cancellable task.
+
+*A second implementation had silently drifted.* The synchronous fallback taken when `thread_worker`
+is unavailable had diverged from the async path: it never called `_set_segmentation_running`, never
+called `release_cellpose_model()` on error, and never wrote the crash breadcrumb. It is deleted. One
+dispatch now serves both cases, because `run_task` already has a synchronous mode.
+
+**The shape of the change.** The entire off-thread body — model load, VRAM probe, block sizing,
+autotune, the block loop — moved into `run_segmentation_job` in `segment_mosaic.py`, deliberately
+free of Qt, of the GUI and of this application's logging: it takes plain callbacks and returns a
+value. That is what makes the order of operations testable without a window or a GPU, which is how
+the crash-diagnosis guarantee is now pinned rather than asserted.
+
+**Three ways a literal port breaks silently, all found by review before implementation.**
+
+*Cancelling the task strands the interface.* `run_task._deliver_terminal` wraps `on_done`, `on_error`
+and the busy indicator in `if not cancelled:`. A cancelled task therefore delivers **no callback at
+all** — so the obvious implementation, `Task.cancel()`, would leave `_seg_running` True forever, and
+with it the swap guard would refuse **every** well swap for the rest of the session. The invariant
+adopted instead: nothing in the segmentation path ever cancels the task. Cancellation travels on an
+`Event` owned by the run, the job returns a `CANCELLED` sentinel, and `on_done` always fires and is
+the single teardown site — exactly the role napari's `finished` signal used to play. The task is also
+deliberately **un-grouped**, because group supersession cancels the previous task and is the same bug
+by another route.
+
+*Releasing the lock before applying the result re-opens the window it exists to close.* The two
+halves used to arrive as separate signals: `returned` applied the cells with both buttons still
+disabled, and only then `finished` released the lock. Collapsed into one callback, the naive order
+re-enables the buttons before `_apply_segmentation_result` runs. It is now `try: finish / finally:
+teardown` — result first, lock last, and released even if applying the result raises.
+
+*`QProgressDialog.close()` emits `canceled()`.* Verified empirically: one emission per `close()`,
+every time. Teardown therefore disconnects the signal before closing, or every **successful** run
+would report itself as cancelled and re-enter the cancel path.
+
+**A guarantee the port removed, put back.** napari wires `aboutToQuit` to superqt's `await_workers`,
+which quits every worker and then blocks on `QThreadPool.waitForDone(-1)`. Closing the window
+mid-segmentation therefore stopped the run *and* held the exit until the thread was gone.
+`run_task` starts a daemon thread that nothing joins, so without intervention the interpreter would
+begin finalising while a Cellpose/CUDA call was still executing on it — its own class of fatal error.
+`await_live_tasks()` now asks every in-flight task to stop and waits for it, bounded: a worker stuck
+inside a native call cannot be interrupted, and a scientist closing the window must never need Task
+Manager.
+
+**Methodological decision — cancellation is observed between blocks.** A segmentation block is a
+single Cellpose call holding a GPU allocation, and there is no safe way to interrupt it part-way, so
+Cancel means "stop at the next block boundary" and the dialog says so. The interface stays locked
+until the worker actually returns: unlocking while Cellpose still owns the GPU is the double-start
+that takes the process down. Measured on the real well: cancel to unlocked took 18 seconds, which is
+one block.
+
+**A quantitative point.** `CANCELLED` is a sentinel, not an empty list. Conflating "stopped early"
+with "found nothing" would silently overwrite a good cell list with an empty one — the operator would
+lose a completed segmentation by pressing Cancel on the next one. Verified on the real well: cells
+before 5228, cancel mid-run, cells after 5228.
+
+**Verification.** Full suite green. Eleven new tests, each mutation-proved — teardown order, the
+never-cancel invariant, the un-grouped dispatch, the breadcrumb's position relative to the model load,
+cancellation at a block boundary and before the model loads, the joinable thread handle, and the
+bounded shutdown join. Four deliberate mutations (teardown before result, `task.cancelled`
+reintroduced, breadcrumb moved after the model load, cancel check deleted) each turned exactly one
+test red. Then the real application on the operator's own well: two consecutive *Find More Cells*
+presses gave 5228 → 6059 → 6848 cells, **identical to the pre-port numbers**, and a cancel mid-run
+unlocked the interface, preserved the existing cells and left the next well swap working.
+
 
 ## 2026-07-27 — The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction
 

@@ -365,3 +365,76 @@ def test_harden_global_threadpool_never_raises_without_qt():
         qt_worker.harden_global_threadpool()          # must not raise
     finally:
         qt_worker._global_threadpool = real
+
+
+# --- shutdown join ------------------------------------------------------------------------------
+#
+# Moving segmentation off napari's thread_worker removed a shutdown guarantee that has to be put
+# back. napari wires app.aboutToQuit -> superqt await_workers -> QThreadPool.waitForDone(-1), so
+# closing the window mid-segmentation aborted the worker at the next block boundary AND blocked exit
+# until it was gone. run_task starts a DAEMON thread that nothing joins: without this, the
+# interpreter would finalise while a Cellpose/CUDA call is still running on it.
+
+@pytest.fixture
+def _async_worker():
+    """conftest sets RAMAN_SYNC_COMPUTE=1 so background work runs inline and deterministically. These
+    tests are ABOUT the thread, so they must opt back into the real thing."""
+    from raman.core import qt_worker
+    prev = qt_worker.set_synchronous(False)
+    try:
+        yield
+    finally:
+        qt_worker.set_synchronous(prev)
+
+
+def test_run_task_keeps_a_joinable_handle_on_its_thread(_async_worker):
+    import time
+    from raman.core.qt_worker import run_task
+    t = run_task(lambda: time.sleep(0.05))
+    assert getattr(t, "_thread", None) is not None, "nothing can join a thread nobody kept"
+    t._thread.join(timeout=5)
+    assert not t._thread.is_alive()
+
+
+def test_await_live_tasks_asks_a_task_to_stop_and_waits_for_it(_async_worker):
+    import threading
+    from raman.core.qt_worker import run_task, await_live_tasks
+    stop = threading.Event()
+    ran = threading.Event()
+
+    def _work():
+        ran.set()
+        while not stop.is_set():          # only ends when asked
+            time.sleep(0.01)
+        return "clean"
+
+    import time
+    t = run_task(_work, on_quit=stop.set)
+    assert ran.wait(5), "worker never started"
+    left = await_live_tasks(timeout_s=10)
+    assert left == 0, f"{left} task(s) still running after the shutdown join"
+    assert not t._thread.is_alive()
+
+
+def test_await_live_tasks_is_bounded_and_does_not_hang_on_a_stuck_task(_async_worker):
+    """A worker stuck inside a native call cannot be interrupted. Exit must still proceed — a
+    scientist closing the window must not need Task Manager."""
+    import threading
+    import time
+    from raman.core.qt_worker import run_task, await_live_tasks
+    release = threading.Event()
+    started = threading.Event()
+
+    def _stuck():
+        started.set()
+        release.wait(30)                  # ignores the quit request entirely
+        return None
+
+    run_task(_stuck, on_quit=lambda: None)
+    assert started.wait(5)
+    t0 = time.perf_counter()
+    left = await_live_tasks(timeout_s=0.5)
+    elapsed = time.perf_counter() - t0
+    release.set()
+    assert left >= 1, "a stuck task should be reported, not silently ignored"
+    assert elapsed < 5, f"the shutdown join blocked for {elapsed:.1f}s — it must be bounded"

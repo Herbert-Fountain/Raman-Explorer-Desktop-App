@@ -618,3 +618,92 @@ def test_segmentation_enables_torch_sparse_invariant_checks():
     finally:
         if was:
             torch.sparse.check_sparse_tensor_invariants.enable()
+
+
+# --- run_segmentation_job: the whole off-thread body, Qt-free ------------------------------------
+#
+# Extracted from the napari thread_worker generator so segmentation could move onto the project's own
+# qt_worker.run_task like every other background job. Being Qt-free, the order of operations that
+# matters for crash diagnosis is testable without a GPU, a window, or a thread.
+
+def _fake_runner(_img):
+    """Stand-in for Cellpose: label two blobs so a block yields cells."""
+    import numpy as _np
+    m = _np.zeros(_img.shape[:2], dtype=_np.int32)
+    m[2:8, 2:8] = 1
+    return m
+
+
+def _job_env(monkeypatch, n_px=64, block=32):
+    import numpy as _np
+    from raman.imaging import segment_mosaic as sm
+    monkeypatch.setattr(sm, "make_cellpose_runner", lambda d, **k: (_fake_runner, False))
+    monkeypatch.setattr(sm, "gpu_free_bytes", lambda: None)
+    monkeypatch.setattr(sm, "autotune_block", lambda *a, **k: block)
+    img = _np.zeros((n_px, n_px), dtype=_np.uint16)
+    return sm, sm.make_array_reader(img), n_px, n_px
+
+
+def test_run_segmentation_job_calls_on_start_before_loading_the_model(monkeypatch):
+    """THE crash-diagnosis guard. The 2026-07-27 fatal thread-state error struck INSIDE
+    make_cellpose_runner. A breadcrumb written after it records nothing about the run that died, which
+    is exactly how one earlier crash was misread. on_start must fire first, always."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    seen = []
+    monkeypatch.setattr(sm, "make_cellpose_runner",
+                        lambda d, **k: (seen.append("model"), (_fake_runner, False))[1])
+    sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8,
+                            on_start=lambda: seen.append("start"))
+    assert seen[0] == "start", seen
+    assert "model" in seen, seen
+
+
+def test_run_segmentation_job_reports_the_plan_before_any_block(monkeypatch):
+    """The block size / GPU / free-VRAM line replaces the old sentinel yield; it must arrive before
+    the first block, because it is what a crash mid-run is diagnosed from."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    events = []
+    sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8,
+                            on_plan=lambda blk, gpu, vram: events.append(("plan", blk)),
+                            progress=lambda d, t: events.append(("progress", d, t)))
+    assert events[0][0] == "plan", events[:3]
+    assert any(e[0] == "progress" for e in events), events
+
+
+def test_run_segmentation_job_returns_cells(monkeypatch):
+    sm, read_block, W, H = _job_env(monkeypatch)
+    cells = sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8)
+    assert cells is not sm.CANCELLED
+    assert isinstance(cells, list) and cells
+
+
+def test_run_segmentation_job_stops_at_a_block_boundary_when_cancelled(monkeypatch):
+    """Cancellation is cooperative and must be observed BETWEEN blocks, not by killing a thread mid
+    CUDA call."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    seen = []
+    out = sm.run_segmentation_job(
+        read_block, W, H, diameter=0, knobs={}, margin=8,
+        progress=lambda d, t: seen.append(d),
+        is_cancelled=lambda: len(seen) >= 1)          # cancel after the first block
+    assert out is sm.CANCELLED, out
+    assert len(seen) < 9, f"kept going after cancel: {seen}"
+
+
+def test_run_segmentation_job_can_be_cancelled_before_the_model_loads(monkeypatch):
+    """The model load is seconds long; a cancel during it must not be ignored until it finishes."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    loaded = []
+    monkeypatch.setattr(sm, "make_cellpose_runner",
+                        lambda d, **k: (loaded.append(1), (_fake_runner, False))[1])
+    out = sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8,
+                                  is_cancelled=lambda: True)
+    assert out is sm.CANCELLED
+    assert not loaded, "loaded the model despite being cancelled first"
+
+
+def test_the_cancelled_sentinel_is_legible_if_it_ever_leaks():
+    """It can only reach a cell list through a bug, and 'CANCELLED' in a traceback beats
+    '<object object at 0x...>'."""
+    from raman.imaging.segment_mosaic import CANCELLED
+    assert "CANCEL" in repr(CANCELLED).upper()

@@ -444,9 +444,9 @@ class SegmentationMixin(_Base):
                  f"cells are renumbered. (The exclusions_log.csv history is "
                  f"preserved.)", color="red")
         self._mark_dirty()                            # (re)segmentation changes the saved cell set
-        from qtpy.QtWidgets import QApplication as _QApp3
         from qtpy.QtCore import Qt as _Qt3
         from raman.app import dialogs as _dialogs
+        from raman.core import qt_worker as _qt_worker
         import time as _t
         # Source of the image to segment: either a restored stitched mosaic
         # (composite blocks from its tiles via the plan) or — the normal case
@@ -518,144 +518,127 @@ class SegmentationMixin(_Base):
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
 
-        # Run on a background thread (napari thread_worker) so the window
-        # stays responsive and can be brought to the front while a long
-        # segmentation runs. Progress/result are delivered to the main
-        # thread via Qt signals. Falls back to a synchronous run if
-        # thread_worker is unavailable.
-        try:
-            from napari.qt.threading import thread_worker as _tw
-        except Exception:
-            _tw = None
+        # Dispatched through qt_worker.run_task, like every other background job in this application.
+        # It was the last handler on napari's thread_worker, which runs its workers as QRunnables on
+        # the shared QThreadPool — a pooled OS thread that outlives the job. run_task uses a fresh
+        # threading.Thread that exits when it is done. That also gives the well-swap driver something
+        # it can actually quiesce; the thread_worker was structurally unreachable from it, which is
+        # why the for_well stamp on the result exists.
+        dlg.setWindowModality(_Qt3.WindowModality.NonModal)
+        # Cancellation is signalled with an Event owned by THIS run, never with Task.cancel():
+        # run_task suppresses every callback for a cancelled Task, so cancelling it would strand
+        # _seg_running=True and, with it, block every well swap for the rest of the session.
+        # Because the Task is never cancelled, on_done always fires and is the single teardown site —
+        # the role napari's `finished` signal played before.
+        import threading as _threading
+        cancel_ev = _threading.Event()
+        self._seg_cancel = cancel_ev
 
-        if _tw is not None:
-            dlg.setWindowModality(_Qt3.WindowModality.NonModal)
-            _segstate = {"cancelled": False, "done": False}
+        def _on_plan(blk, gpu, vram):
+            """The chosen plan, on the GUI thread. Replaces the old sentinel yield."""
+            self._log(f"  auto block size = {blk}px (GPU={gpu}"
+                      + (f", free VRAM {vram/1e9:.1f} GB" if vram else "") + ")")
+            dlg.setLabelText(f"Segmenting cells (block {blk}px)")
 
-            @_tw
-            def _job():
+        def _plan_note(blk, gpu, vram):
+            """...and to disk, because a hard GPU crash takes the in-app log with it. Written from the
+            WORKER thread on purpose: task.report is marshalled by a queued Qt connection that only
+            lands when the GUI thread next spins, so it cannot outrun a native abort. crash_log_note
+            is a synchronous line-buffered write."""
+            try:
+                from raman.core.crash_logging import crash_log_note
+                crash_log_note(
+                    f"segmenting: block={blk}px gpu={gpu} free_vram={vram/1e9:.1f}GB "
+                    f"diameter={diam or 'auto'} "
+                    f"flow={seg_knobs.get('flow_threshold')} "
+                    f"cellprob={seg_knobs.get('cellprob_threshold')} "
+                    f"image={W}x{H}")
+            except Exception:
+                _logger.debug("crash-log breadcrumb failed", exc_info=True)
+
+        def _work(task):
+            return _seg.run_segmentation_job(
+                read_block, W, H, diameter=diam, knobs=seg_knobs, margin=margin,
                 # FIRST thing on the worker thread, before anything that can take the process down.
-                # The other breadcrumb is written from _on_yield on the MAIN thread, i.e. only after
-                # the sentinel yield below — so a crash inside make_cellpose_runner (which is exactly
-                # where the 2026-07-27 fatal thread-state error struck) left NO note at all, and the
-                # single note from the PREVIOUS press was misread as proof that no earlier run had
-                # happened. Recording the run number and the OS thread here is what distinguishes a
-                # first run from a second, and a fresh worker thread from a recycled one.
-                _seg_run_note(seg_knobs, diam, W, H)
-                run_seg, gpu = _seg.make_cellpose_runner(diam, **seg_knobs)   # off-thread
-                free_vram = _seg.gpu_free_bytes()
-                # The block has to be planned for THIS run's threshold: a more sensitive run needs
-                # more memory per pixel, so the same block that fit at the default may not fit here.
-                start = _seg.choose_block_size(
-                    W, H, gpu, free_vram,
-                    cellprob_threshold=seg_knobs.get("cellprob_threshold", 0.0))
-                block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
-                                            start, margin=margin)
-                # sentinel: chosen block size + gpu flag + free VRAM
-                yield (-1, block, int(bool(gpu)), float(free_vram or 0))
-                gen = _seg.segment_mosaic_iter(read_block, W, H, run_seg,
-                                               block=block, margin=margin,
-                                               outlines=True)
-                cells = yield from gen
-                return cells
+                on_start=lambda: _seg_run_note(seg_knobs, diam, W, H),
+                on_plan=lambda blk, gpu, vram: (_plan_note(blk, gpu, vram),
+                                                task.report(("plan", blk, gpu, vram)))[0],
+                progress=lambda done, total: task.report(("block", done, total)),
+                # NOT `or task.cancelled`: the Task is never cancelled by design, so that term is dead
+                # in the happy path and a trap if anything ever cancels it — the job would stop while
+                # run_task suppressed the callback that unlocks the UI.
+                is_cancelled=cancel_ev.is_set)
 
-            worker = _job()
-            self._set_segmentation_running(True)
+        def _on_progress(msg):
+            kind = msg[0]
+            if kind == "plan":
+                _on_plan(msg[1], msg[2], msg[3])
+            else:
+                _upd(int(msg[1]), int(msg[2]))
 
-            def _on_return(cells):
-                _segstate["done"] = True
-                _finish_ok(cells)
+        def _teardown():
+            """Release the UI lock and dispose of the dialog. Runs LAST, and exactly once."""
+            self._seg_cancel = None
+            self._set_segmentation_running(False)
+            try:
+                # QProgressDialog.close() EMITS canceled() — verified, once per close. Without this
+                # disconnect every successful run would log a cancellation and re-enter the cancel
+                # path. reset() before close() is the same teardown the nucleus dialog uses.
+                dlg.canceled.disconnect()
+            except Exception:
+                pass
+            try:
+                dlg.reset()
+                dlg.close()
+                dlg.deleteLater()
+            except Exception:
+                _logger.debug("closing the segmentation dialog", exc_info=True)
 
-            def _on_error(exc):
-                _segstate["done"] = True
+        def _on_done(res):
+            # Result FIRST, lock released LAST: re-enabling the buttons before the cells are applied
+            # would re-open the double-start window this lock exists to close. `finally` so the lock
+            # is released even if applying the result raises.
+            try:
+                if res is _seg.CANCELLED:
+                    self._log("Segmentation cancelled.", color="red")
+                    return
+                _finish_ok(res)
+            finally:
+                _teardown()
+
+        def _on_error(exc):
+            try:
                 import traceback; traceback.print_exc()
                 self._log(f"ERROR during segmentation: {exc}", color="red")
                 # A failed run can leave the GPU model in a bad state; drop it so the next run
                 # rebuilds rather than inheriting it.
                 from raman.imaging.segment_mosaic import release_cellpose_model
                 release_cellpose_model()
+            finally:
+                _teardown()
 
-            def _on_finished():
-                self._set_segmentation_running(False)   # always, however the run ended
-                dlg.close()
-                if _segstate["cancelled"] and not _segstate["done"]:
-                    self._log("Segmentation cancelled.", color="red")
+        def _on_cancel():
+            """Ask the run to stop at the next block boundary. Deliberately does NOT unlock the UI:
+            Cellpose still owns the GPU until the current block returns, and starting a second run
+            while the first holds its allocation is the double-start that takes the process down."""
+            if not cancel_ev.is_set():
+                cancel_ev.set()
+                self._log("Cancelling — finishing the current block first…", color="gray")
 
-            def _on_cancel():
-                _segstate["cancelled"] = True
-                worker.quit()
-
-            def _on_yield(dt):
-                if int(dt[0]) < 0:            # sentinel: block, gpu, vram
-                    _blk = int(dt[1])
-                    _gpu = bool(dt[2]) if len(dt) > 2 else False
-                    _vr = float(dt[3]) if len(dt) > 3 else 0.0
-                    vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
-                    self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
-                    # ...and to disk, because a hard GPU crash takes the in-app log with it. This is
-                    # the line that was missing when segmentation died with no traceback.
-                    try:
-                        from raman.core.crash_logging import crash_log_note
-                        crash_log_note(
-                            f"segmenting: block={_blk}px gpu={_gpu} free_vram={_vr/1e9:.1f}GB "
-                            f"diameter={diam or 'auto'} "
-                            f"flow={seg_knobs.get('flow_threshold')} "
-                            f"cellprob={seg_knobs.get('cellprob_threshold')} "
-                            f"image={W}x{H}")
-                    except Exception:
-                        _logger.debug("crash-log breadcrumb failed", exc_info=True)
-                    dlg.setLabelText(f"Segmenting cells (block {_blk}px)")
-                    return
-                _upd(int(dt[0]), int(dt[1]))
-
-            worker.yielded.connect(_on_yield)
-            worker.returned.connect(_on_return)
-            worker.errored.connect(_on_error)
-            worker.finished.connect(_on_finished)
-            dlg.canceled.connect(_on_cancel)
-            dlg.show()
-            worker.start()
-            return
-
-        # ---- synchronous fallback (no thread_worker available) ----
-        dlg.setWindowModality(_Qt3.WindowModality.WindowModal)
-        _QApp3.processEvents()
-        try:
-            run_seg, gpu = _seg.make_cellpose_runner(diam, **seg_knobs)
-        except Exception as exc:
-            dlg.close(); import traceback; traceback.print_exc()
-            self._log(f"ERROR loading Cellpose: {exc}", color="red")
-            return
-        _free_vram = _seg.gpu_free_bytes()
-        _blk = _seg.autotune_block(
-            read_block, run_seg, W, H, gpu,
-            _seg.choose_block_size(
-                W, H, gpu, _free_vram,
-                cellprob_threshold=seg_knobs.get("cellprob_threshold", 0.0)), margin=margin)
-        self._log(f"  auto block size = {_blk}px (GPU={gpu})")
-
-        class _Cancel(Exception):
-            pass
-
-        def _p(done, total):
-            _upd(done, total)
-            _QApp3.processEvents()
-            if dlg.wasCanceled():
-                raise _Cancel()
-
-        try:
-            cells = _seg.segment_mosaic(read_block, W, H, run_seg,
-                                        block=_blk, margin=margin, progress=_p,
-                                        outlines=True)
-        except _Cancel:
-            dlg.close(); self._log("Segmentation cancelled.", color="red")
-            return
-        except Exception as exc:
-            dlg.close(); import traceback; traceback.print_exc()
-            self._log(f"ERROR during segmentation: {exc}", color="red")
-            return
-        dlg.close()
-        _finish_ok(cells)
+        dlg.canceled.connect(_on_cancel)
+        dlg.show()
+        self._set_segmentation_running(True)
+        # Un-grouped on purpose: group supersession calls cancel() on the previous task, and a
+        # cancelled Task delivers no callbacks at all. The in-flight guard already prevents a second
+        # run, so there is nothing for a group to supersede.
+        self._seg_task = _qt_worker.run_task(
+            _work, on_done=_on_done, on_error=_on_error, on_progress=_on_progress,
+            name="cell-segmentation",
+            # Closing the window mid-run asks the job to stop at the next block boundary, and exit
+            # then WAITS for it — the guarantee napari's thread_worker used to provide via
+            # aboutToQuit -> waitForDone. Finalising the interpreter under a live CUDA call is its
+            # own class of fatal error.
+            on_quit=cancel_ev.set)
 
     def _on_flatfield_method_changed(self, *_):
         """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it
