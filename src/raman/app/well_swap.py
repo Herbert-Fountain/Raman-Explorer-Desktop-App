@@ -209,8 +209,15 @@ class WellSwapDriver:
         from raman.core import app_state as _as
         from raman.session.well_source import resolve_source
 
-        src = resolve_source(handle.source, self._captures())
         state = self._tw._state
+        if not handle.source:
+            # An empty well: the correct materialization is a CLEAN workspace belonging to this well.
+            # The reset is the same contamination guard the images path uses — without it the previous
+            # well's cells and labels would sit under whatever is loaded next.
+            self._reset_only(state)
+            self._force_sync_rebuild()
+            return
+        src = resolve_source(handle.source, self._captures())
         suspend = getattr(state, "suspend_dirty", None)
         if suspend is None:
             self._build_fresh(state, src)
@@ -218,6 +225,19 @@ class WellSwapDriver:
             with suspend():
                 self._build_fresh(state, src)
         self._force_sync_rebuild()
+
+    def _reset_only(self, state) -> None:
+        """Clear the workspace for a well that holds nothing yet, dirty-suppressed (preparing a well is
+        not editing it)."""
+        from raman.core import app_state as _as
+        suspend = getattr(state, "suspend_dirty", None)
+        if suspend is None:
+            _as.reset_well_state(state)
+            state.setdefault("fl", _as.FLState.new_state_dict())
+            return
+        with suspend():
+            _as.reset_well_state(state)
+            state.setdefault("fl", _as.FLState.new_state_dict())
 
     def _build_fresh(self, state, src) -> None:
         """Reset the shared state, then load this well's images into it. Split out so the

@@ -464,7 +464,8 @@ class _ExperimentPanel:
     container. Everything reads the container fresh through ``self._get_experiment()``."""
 
     def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None,
-                 pick_images=None, probe_shape=None, pick_capture=None, split_capture=None, show_comparison=None):
+                 pick_images=None, probe_shape=None, pick_capture=None, split_capture=None,
+                 show_comparison=None, on_select_well=None):
         self._get_experiment = get_experiment
         self._on_open_well = on_open_well
         self._cluster_palette = list(cluster_palette or [])
@@ -478,6 +479,9 @@ class _ExperimentPanel:
                                else self._default_split_capture)
         self._show_comparison = (show_comparison if show_comparison is not None
                                  else self._default_show_comparison)
+        # The plate widget is rebuilt on every mode switch, so the selection cannot live only inside
+        # it — whoever owns the tabs needs to hear about it to follow the operator to that well.
+        self._on_select_well = on_select_well
         self.root = None
         self._selected = None
         self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all 24)
@@ -1309,6 +1313,11 @@ class _ExperimentPanel:
     # --- selection wiring ---------------------------------------------------
     def _on_well_selected(self, well_id):
         self._selected = well_id
+        if self._on_select_well is not None and well_id:
+            try:
+                self._on_select_well(well_id)
+            except Exception:                    # a listener must never break selection
+                _logger.debug("on_select_well listener raised", exc_info=True)
         if self._edit_scope == "well":               # plate-scope inputs are plate-wide → don't reload
             n = len(self._plate.selected_wells)
             self._editor_heading.setText(
@@ -1343,13 +1352,16 @@ class _ExperimentPanel:
         it, so gating on the bundle alone left it permanently unreachable."""
         exp = self._get_experiment()
         h = exp.wells.get(well_id) if well_id else None
-        openable = bool(h is not None and (h.bundle_path or h.source))
+        # ANY well of an open experiment can be opened — an empty one included, because opening it is
+        # how it gets its images. With no experiment there is nowhere to put anything.
+        openable = bool(well_id and getattr(exp, "folder", None)) or bool(
+            h is not None and (h.bundle_path or h.source))
         self._open_btn.setEnabled(openable)
         if openable:
             self._open_btn.setText(f"Open {well_id} in Targeting →")
             self._open_btn.setStyleSheet(_PRIMARY_BTN_QSS)
         else:
-            self._open_btn.setText("Select a well with images to open")
+            self._open_btn.setText("Select a well to open")
             self._open_btn.setStyleSheet("")
 
     def _update_setup_button(self):
@@ -1414,7 +1426,8 @@ class _ExperimentPanel:
         return out
 
 
-def build_experiment_widget(*, get_experiment, on_open_well, cluster_palette, on_dirty=None) -> QWidget:
+def build_experiment_widget(*, get_experiment, on_open_well, cluster_palette, on_dirty=None,
+                            on_select_well=None) -> QWidget:
     """Thin factory (panel class-wrap): build the controller and return its assembled ``.root`` widget, so
     the ``main()`` mode wiring stays a one-liner. ``on_dirty`` (optional) fires whenever metadata is edited,
     so the app can mark the session dirty / persist the entered parameters."""
@@ -1423,4 +1436,5 @@ def build_experiment_widget(*, get_experiment, on_open_well, cluster_palette, on
         on_open_well=on_open_well,
         cluster_palette=cluster_palette,
         on_dirty=on_dirty,
+        on_select_well=on_select_well,
     ).root

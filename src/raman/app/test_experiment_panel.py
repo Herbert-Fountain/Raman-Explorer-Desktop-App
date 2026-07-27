@@ -229,11 +229,11 @@ def test_open_button_is_primary_when_enabled_and_helper_text_when_not(_app):
     panel._plate.select("A1")            # acquired -> enabled + primary accent styling
     assert panel._open_btn.isEnabled() is True
     assert panel._open_btn.styleSheet() != ""
-    panel._plate.select("C3")            # empty -> disabled + a "why" helper label
+    panel._plate.select("C3")            # empty, and no experiment open -> disabled + a "why" label
     assert panel._open_btn.isEnabled() is False
-    # The precondition is having IMAGES, not being acquired — an images-only well is openable, and is
-    # in fact the one the operator wants next, to segment it.
-    assert "images" in panel._open_btn.text().lower()
+    # With no experiment there is nowhere to put anything, so nothing is openable. (Inside an
+    # experiment the rule is the opposite — see test_open_is_offered_for_any_well_of_an_open_experiment.)
+    assert "select a well" in panel._open_btn.text().lower()
     assert panel._open_btn.styleSheet() == ""
 
 
@@ -678,8 +678,10 @@ def test_open_button_is_enabled_for_a_well_that_has_images_but_no_bundle(_app):
     panel._plate.select("A3")
     assert panel._open_btn.isEnabled() is True
     assert "A3" in panel._open_btn.text()
-    panel._plate.select("A5")                            # still nothing to open
-    assert panel._open_btn.isEnabled() is False
+    # A5 is empty, but this experiment has a folder — so it IS openable, and opening it is how it
+    # gets its images.
+    panel._plate.select("A5")
+    assert panel._open_btn.isEnabled() is True
 
 
 def test_set_up_well_refuses_when_the_experiment_has_no_folder(_app):
@@ -947,3 +949,50 @@ def test_a_folder_backed_panel_states_where_it_saves_before_any_edit(_app):
     exp = _imaged_exp(folder="/tmp/Plate A Experiment.rexp")
     panel = _status_panel(exp, None)
     assert "Plate A Experiment.rexp" in panel._save_lbl.text()
+
+
+
+# ==================================================================================================
+# The selection has to leave the widget — other tabs need to follow it
+# ==================================================================================================
+
+def test_selecting_a_well_reports_it(_app):
+    """The plate widget is rebuilt on every mode switch, so the selection cannot live only inside it.
+    Whoever owns the tabs needs to hear about it."""
+    picked = []
+    exp = _imaged_exp()
+    ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
+                        cluster_palette=PALETTE, on_select_well=picked.append)._plate.select("A5")
+    assert picked and picked[-1] == "A5"
+
+
+def test_a_multi_selection_reports_the_primary_well(_app):
+    picked = []
+    exp = _imaged_exp()
+    panel = ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
+                                cluster_palette=PALETTE, on_select_well=picked.append)
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("A5", ctrl=True, shift=False)
+    assert picked[-1] == "A5", "the last-touched well is the one the tabs should follow"
+
+
+def test_open_is_offered_for_any_well_of_an_open_experiment(_app):
+    """An empty well is openable — that is how it gets its images. Gating on images left the operator
+    unable to reach the well they had just selected."""
+    exp = _imaged_exp(folder="/tmp/e.rexp")
+    panel = _panel_with_folder(exp)
+    panel._plate.select("A5")                       # empty
+    assert panel._open_btn.isEnabled() is True
+    assert "A5" in panel._open_btn.text()
+
+
+def test_open_is_not_offered_without_an_experiment(_app):
+    exp = _imaged_exp(folder=None)
+    panel = _panel_with_folder(exp)
+    panel._plate.select("A5")                       # empty, and nowhere to put anything
+    assert panel._open_btn.isEnabled() is False
+
+
+def _panel_with_folder(exp):
+    return ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
+                               cluster_palette=PALETTE)

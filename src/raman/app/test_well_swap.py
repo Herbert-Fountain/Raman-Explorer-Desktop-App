@@ -299,10 +299,19 @@ def test_materialize_of_a_crop_stores_the_capture_scoped_field_for_the_readouts(
     assert fl_calls and fl_calls[0][4] == (1100, 0, 400, 400), "the roi must reach the FL reader"
 
 
-def test_materialize_of_a_well_with_neither_bundle_nor_source_is_refused():
-    d = WellSwapDriver(_FreshTW(), _FakeEW(), confirm=lambda *a, **k: True)
-    with pytest.raises(ValueError):
-        d.materialize(WellHandle("A3"))
+def test_materialize_of_an_empty_well_clears_the_workspace_for_it():
+    """An empty well is not an error — it is a well waiting for images. Materializing it means giving
+    it a CLEAN workspace, so a brightfield loaded next belongs to it and not to whatever was open."""
+    log = []
+    tw = _FreshTW(log=log)
+    tw._state["labels"] = "PREVIOUS-WELL-LABELS"
+    tw._state["mosaic_cells"] = [{"id": 7}]
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("A3"))
+    assert tw._state.get("labels") is None, "the previous well's labels survived into an empty well"
+    assert tw._state.get("mosaic_cells") == []
+    assert not any(c[0] == "read_bf" for c in log), "there is no image to read"
+    assert log[-1] == ("autobuild", True), "the art must still be rebuilt for the empty well"
 
 
 # --------------------------------------------------------------------------------------------------

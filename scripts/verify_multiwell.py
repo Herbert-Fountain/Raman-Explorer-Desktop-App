@@ -79,6 +79,11 @@ def run(objs, workdir):
     from raman.app import experiment_panel as ep
     from raman.session import experiment_store as store
 
+    # No modal may ever be reached headlessly — an unanswerable dialog hangs the run instead of
+    # failing it, which is far harder to diagnose. gui_capture patches confirm for the same reason.
+    from raman.app import dialogs as _dlg
+    _dlg.confirm = lambda *a, **k: True
+
     st0 = objs["targeting_window"]._state
     boot = {"dirty": bool(st0.get("_dirty")), "title": str(objs["viewer"].title)}
 
@@ -424,7 +429,62 @@ def run(objs, workdir):
         return "falls back to the ordinary Save As"
     check("with no experiment open the session workflow is unchanged", _no_experiment_falls_back)
 
-    # --- 10. screenshot the Experiment tab ----------------------------------------------------
+    # --- 10. the tabs follow the selected well ------------------------------------------------
+    def _tabs_follow_selection():
+        """Herb's report: enter A1's details, select A3, click Targeting Setup — and see A1's images.
+        Selecting a well then switching tabs must land on THAT well."""
+        exp = ctl.get_experiment()
+        panel3 = ctl.build_widget()._experiment_panel
+
+        state["_dirty"] = False
+        ctl.on_open_well("A1")                       # A1 is active and showing
+        assert exp.active_well_id == "A1", exp.active_well_id
+        a1_bf = str(state.get("bf_path") or "")
+        assert a1_bf.endswith("A1_BF.tif"), a1_bf
+
+        panel3._plate.select("A3")                   # ...operator picks A3 on the plate
+        state["_dirty"] = False                      # (the modal dirty prompt cannot be answered here)
+        router.switch("Targeting Setup")             # ...and clicks another tab
+
+        assert exp.active_well_id == "A3", \
+            f"the tab did not follow the selection: still on {exp.active_well_id}"
+        now = str(state.get("bf_path") or "")
+        assert now.endswith("A3_BF.tif"), f"showing {now!r}, expected A3's brightfield"
+        return f"selected A3 -> Targeting Setup shows {os.path.basename(now)}"
+    check("selecting a well then switching tabs lands on THAT well", _tabs_follow_selection)
+
+    def _empty_well_opens_clean():
+        """The other half of the report: how do you give a well its images? Select it and go — an empty
+        well opens as a clean workspace belonging to it, with nothing of the previous well left."""
+        exp = ctl.get_experiment()
+        panel3 = ctl.build_widget()._experiment_panel
+        assert exp.well_status_of("D3") in ("empty", "configured"), exp.well_status_of("D3")
+        panel3._plate.select("D3")
+        state["_dirty"] = False
+        router.switch("Targeting Setup")
+        assert exp.active_well_id == "D3", exp.active_well_id
+        assert state.get("bf_img") is None, "the previous well's image survived into an empty well"
+        assert state.get("mosaic_cells") == [], "the previous well's cells survived"
+        assert state.get("labels") is None
+        # ...and a save now goes to D3, not to a loose session file.
+        assert str(state.get("session_path") or "").endswith("D3.zip"), state.get("session_path")
+        return "clean workspace, save aimed at wells/D3.zip"
+    check("an empty well opens as a clean workspace aimed at itself", _empty_well_opens_clean)
+
+    def _staying_on_the_same_well_is_free():
+        """No swap when the selection already IS the active well — otherwise every tab click would
+        re-materialize the well."""
+        exp = ctl.get_experiment()
+        before = exp.active_well_id
+        state["_dirty"] = False
+        router.switch("Explore")
+        router.switch("Targeting Setup")
+        assert exp.active_well_id == before
+        return f"stayed on {before}"
+    check("switching tabs without changing the selection re-opens nothing",
+          _staying_on_the_same_well_is_free)
+
+    # --- 11. screenshot the Experiment tab ----------------------------------------------------
     def _shot():
         from raman.app import gui_probe
         qtw = objs["viewer"].window._qt_window

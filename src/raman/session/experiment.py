@@ -297,12 +297,11 @@ def swap_active(exp: "Experiment", well_id: str, driver, *,
     if well_id not in exp.wells:
         raise ValueError(f"cannot swap to unknown well {well_id!r}")
     dest = exp.wells[well_id]
-    # A well is openable once it HOLDS something: a saved bundle, or images not yet saved into one.
-    # (The old rule — bundle only — made an images-only well permanently unopenable, which is exactly
-    # the state a well sits in between setup and measurement.)
-    if not dest.bundle_path and not dest.source:
-        raise ValueError(
-            f"cannot swap to well {well_id!r}: it has no session bundle and no image source")
+    # ANY well of this experiment is openable, including one that holds nothing yet — opening an empty
+    # well is how it GETS something: it becomes active and the workspace is cleared for it, so the
+    # bright field loaded next belongs to that well. Refusing here left the operator selecting an empty
+    # well, switching to Targeting Setup, and seeing the PREVIOUS well's images with no way to build the
+    # new one. The driver decides what "materialize" means for each case (bundle / images / clean).
 
     # 1. Dirty guard — a decline leaves the active well untouched.
     if driver.is_dirty() and not driver.confirm():

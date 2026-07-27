@@ -254,15 +254,26 @@ def test_swap_active_restores_the_destinations_own_stored_snapshot():
     assert d.restored == [{"snap": "B-prior"}]          # B's own snapshot comes back, not A's
 
 
-def test_swap_active_rejects_unknown_and_empty_wells():
+def test_swap_active_rejects_an_unknown_well():
     e = _AB_experiment()
     d = _FakeDriver()
     with pytest.raises(ValueError):
-        swap_active(e, "C1", d)                          # not a member
-    e.add_well(WellHandle("C1"))                         # member but holds NOTHING — no bundle, no images
-    with pytest.raises(ValueError):
-        swap_active(e, "C1", d)                          # nothing to materialize
+        swap_active(e, "C1", d)                          # not a member of this experiment
     assert d.materialized == [] and e.active_well_id == "A1"
+
+
+def test_swap_active_opens_an_empty_well_as_a_clean_slate():
+    """Opening a well that holds nothing is how it GETS something: it becomes active and the workspace
+    is cleared for it, so a brightfield loaded next belongs to that well. Refusing here left the
+    operator selecting an empty well, switching to Targeting Setup, and seeing the PREVIOUS well's
+    images — with no way to build the new one."""
+    e = _AB_experiment()
+    e.add_well(WellHandle("C1"))                         # no bundle, no images
+    d = _FakeDriver()
+    out = swap_active(e, "C1", d)
+    assert out is not None
+    assert [h.well_id for h in d.materialized] == ["C1"]
+    assert e.active_well_id == "C1", "the empty well must become the active one"
 
 
 def test_swap_active_materializes_a_well_that_has_images_but_no_bundle():

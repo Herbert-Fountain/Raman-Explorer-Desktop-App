@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-294 entries across 2 months, newest first — the same order as the notebook itself.
+295 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 287 entries
+### 2026-07 — 288 entries
 
+- 2026-07-26 — [The tabs follow the selected well, and an empty well is openable](#2026-07-26--the-tabs-follow-the-selected-well-and-an-empty-well-is-openable)
 - 2026-07-26 — ["Is this an experiment or a session?" — making saving legible](#2026-07-26--is-this-an-experiment-or-a-session--making-saving-legible)
 - 2026-07-26 — [The window title names the experiment, and a launch no longer claims unsaved changes](#2026-07-26--the-window-title-names-the-experiment-and-a-launch-no-longer-claims-unsaved-changes)
 - 2026-07-26 — [A shipped crash in New Experiment, and why the verification missed it](#2026-07-26--a-shipped-crash-in-new-experiment-and-why-the-verification-missed-it)
@@ -322,6 +323,67 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — The tabs follow the selected well, and an empty well is openable
+
+**Motivation.** After entering A1's parameters, selecting A3 on the plate and clicking Targeting Setup
+showed **A1's** images. The operator was looking at one well while believing they were working in
+another — and anything loaded next would have been filed under the wrong well. The accompanying
+question was the practical one: *how is one supposed to input the bright field and fluorescence for
+each well, then?*
+
+**The cause was a deliberate design decision that did not survive contact with the bench.** The plate
+architecture separates *selecting* wells (choosing what to edit metadata for, possibly several at once)
+from *opening* one (binding it to Targeting Setup / Explore / Results). That separation is defensible
+on paper and wrong in practice: nothing about clicking a well and then clicking a tab suggests the two
+are unrelated, and the failure is silent — the wrong well's data simply appears.
+
+A second, compounding fault: `swap_active` **refused** a well holding neither a bundle nor images. So
+the well the operator had just configured — metadata entered, no images yet — was precisely the well
+that could not be opened. There was no route from "I selected A3" to "A3 now has its images", which is
+what made the first fault a dead end rather than a detour.
+
+**What changed.**
+
+*Opening an empty well is now how it gets its contents.* `swap_active` accepts any well of the
+experiment; the driver decides what materialising means for each case — load the bundle, build from the
+images, or (new) reset to a **clean workspace belonging to that well**. The reset is the same
+contamination guard the images path uses, which matters here more than anywhere: without it the
+previous well's cells and label mask would sit under whatever bright field is loaded next, and a
+stranded label map attributes one well's cells to another.
+
+*`ModeRouter` grew a pre-switch hook.* It is the one place that sees every mode change, so it is where
+a hook belongs; it stays generic and knows nothing about wells. A hook returning `False` vetoes the
+switch — used when a swap is aborted by its own guards, because landing on a tab showing a different
+well than the one selected is exactly what this exists to prevent. A hook that *raises* is logged and
+ignored rather than allowed to veto: a broken hook must not strand the operator on the current tab.
+
+*The Experiment panel reports its selection.* The plate widget is rebuilt on every mode switch, so the
+selection cannot live inside it; the controller holds it and the pre-switch hook reads it. Switching to
+Targeting Setup, Explore or Results now activates the selected well first — and does nothing at all
+when the selection already is the active well, so an ordinary tab click never re-materialises a well.
+
+*Any well of an open experiment is openable*, empty included; with no experiment open, none are,
+because there is nowhere to put anything.
+
+**The resulting workflow**, which is the answer to the question asked: select a well, go to Targeting
+Setup, load its bright field and fluorescence, save — the save is already aimed at that well's slot. Or
+stay on the plate and use "Set Up Well…", which attaches the images without leaving it. Both routes now
+end in the same place.
+
+**A note on the harness.** The first run of the extended verification **hung** rather than failed: the
+swap's unsaved-changes prompt is modal and cannot be answered headlessly. `gui_capture` patches
+`dialogs.confirm` for exactly this reason and the verification script now does the same. This is the
+second time in two days that a wrong-dialog assumption produced a hang instead of a failure — an
+unanswerable modal is much harder to diagnose than an assertion, because nothing names the test that
+stopped.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` is at 28 checks against the
+running application, three of them new and written directly from the report: selecting A3 and switching
+tabs shows `A3_BF.tif` (not A1's); an empty well opens to a clean workspace with the previous well's
+cells, labels and image gone and the save already aimed at `wells/D3.zip`; and switching tabs without
+changing the selection re-opens nothing.
+
 
 ## 2026-07-26 — "Is this an experiment or a session?" — making saving legible
 

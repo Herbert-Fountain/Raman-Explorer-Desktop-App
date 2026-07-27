@@ -789,7 +789,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     # "exp"/"path": the legacy bootstrap (the open session read as a 1-well experiment), keyed by
     # session path. "folder": set once a real experiment FOLDER is opened or created, after which it
     # is the container and the session-derived bootstrap is bypassed entirely.
-    _holder = {"exp": None, "path": None, "folder": None}
+    _holder = {"exp": None, "path": None, "folder": None, "selected": None}
     _driver = {"obj": None}
 
     def _state():
@@ -1013,22 +1013,57 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return
         st["session_path"] = _store.bundle_path_for(exp, well_id)
 
-    def _on_open_well(well_id):
+    def _open_well(well_id):
+        """Make ``well_id`` the active well. True once it is; False if a swap guard aborted.
+
+        Does NOT change mode — the caller decides. Keeping the two apart is what lets the pre-switch
+        hook activate a well without re-entering the router.
+        """
         open_targeting_setup_window()              # ensure the single-session load/save surface exists
         open_explore_window()                      # ensure the Explore transient-state/build surface exists
         exp = _get_experiment()
+        exp.ensure_well(well_id)                   # an empty well is openable: that is how it gets images
         _write_active_view()                       # snapshot the OUTGOING well while it is still resident
-        res = _exp_mod.swap_active(exp, well_id, _swap_driver())
-        if res is None:
-            return                                 # guarded abort — leave the active well + mode unchanged
+        if _exp_mod.swap_active(exp, well_id, _swap_driver()) is None:
+            return False                           # guarded abort — active well unchanged
         _aim_session_at_the_well(exp, well_id)
         if _holder["folder"] is not None:
             _publish_title_context(exp.name, well_id)
-        router.switch("Targeting Setup")
+        _holder["selected"] = well_id
+        return True
+
+    def _on_open_well(well_id):
+        if _open_well(well_id):
+            router.switch("Targeting Setup")
+
+    def _on_select_well(well_id):
+        """Remember which well the operator picked on the plate. The plate widget is rebuilt on every
+        mode switch, so the selection cannot live inside it."""
+        _holder["selected"] = well_id
+
+    def follow_selection(mode_name):
+        """Pre-switch hook: leaving the plate for a well-bound tab lands on the SELECTED well.
+
+        Selecting A3 and clicking Targeting Setup used to show whichever well happened to be active —
+        usually A1 — so the operator saw one well's images while believing they were working in
+        another, and had no route to build the well they had just picked. Anything loaded next would
+        have gone to the wrong well.
+
+        Returns False (vetoing the switch) only when the swap itself was aborted by its own guards —
+        an unsaved-changes decline or a save that would not settle. Landing on a tab showing a
+        different well than the one selected is exactly what this exists to prevent.
+        """
+        if mode_name not in _WELL_BOUND_MODES or _holder["folder"] is None:
+            return True
+        exp, selected = _holder["exp"], _holder["selected"]
+        if not selected or selected == exp.active_well_id:
+            return True
+        return _open_well(selected)
 
     def build_widget():
         return build_experiment_widget(get_experiment=_get_experiment, on_open_well=_on_open_well,
-                                       cluster_palette=cluster_palette, on_dirty=_on_meta_dirty)
+                                       cluster_palette=cluster_palette, on_dirty=_on_meta_dirty,
+                                       on_select_well=_on_select_well)
 
     def switch():
         # Returning to the plate is the operator leaving the active well: snapshot its comparison
@@ -1049,7 +1084,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            open_experiment=open_experiment_folder,
                            default_location=default_location,
                            save_experiment=save_experiment,
-                           claim_session_for_well=claim_session_for_well)
+                           claim_session_for_well=claim_session_for_well,
+                           follow_selection=follow_selection)
 
 
 def _build_file_menu(file_menu, menubar, save_handler, load_handler):
@@ -1121,6 +1157,12 @@ def _aim_save_at_experiment(hook_holder) -> bool:
     except Exception:
         _logger.exception("aiming the save into the experiment failed")
         return False
+
+
+#: Modes that render the ACTIVE well's data. Switching to one of these must land on whichever well the
+#: operator selected on the plate — otherwise they are looking at one well while believing they are in
+#: another, and anything they load goes to the wrong place.
+_WELL_BOUND_MODES = ("Targeting Setup", "Explore", "Results")
 
 
 def _well_id_in(text) -> str:
@@ -1936,6 +1978,8 @@ def main():
     # actions need the controller, which cannot be built until the two windows exist.
     _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
     _exp_save_hook["fn"] = _experiment_controller.claim_session_for_well
+    # Switching to a well-bound tab activates the well selected on the plate.
+    _mode_router.add_pre_switch(_experiment_controller.follow_selection)
     # Machine Learning mode (right of Results); switch/build live in _make_ml_controller to keep main() lean.
     _ml_controller = _make_ml_controller(
         show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style,
