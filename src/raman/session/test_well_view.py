@@ -156,3 +156,75 @@ def test_a_well_with_no_cells_still_records_its_image(tmp_path):
     write_view_record(_state(cells=[]), str(p), well_id="A3")
     rec = read_view_record(str(p))
     assert rec["bf"].shape == (40, 60) and len(rec["cell_id"]) == 0
+
+
+# --- per-cell fluorescence is a PER-CHANNEL dict, not a scalar -------------------------------------
+#
+# Found 2026-07-27 after the operator said they could see fluorescence in Explore while the
+# cross-well comparison reported none. They were right. A cell carries
+# ``fl = {"0": 6368.21}`` — keyed by channel index, because the platform is multi-stain — and this
+# module flattened it with ``float(...)``, which raises and became NaN. Every view record ever
+# written therefore stored NaN for every cell, and well_summary reported fl_median=None for every
+# well: the side-by-side comparison had been silently blind to fluorescence.
+
+def test_a_per_channel_fl_dict_is_read_not_flattened_to_nan():
+    """THE bug. The real on-disk shape, straight out of the operator's A5 bundle."""
+    from raman.session.well_view import _obs_arrays
+    cells = [{"id": 1, "fl": {"0": 6368.21}, "fl_raw": {"0": 6368.21}},
+             {"id": 2, "fl": {"0": 2069.52}, "fl_raw": {"0": 2069.52}}]
+    out = _obs_arrays(cells)
+    assert list(out["fl"]) == pytest.approx([6368.21, 2069.52])
+    assert list(out["fl_raw"]) == pytest.approx([6368.21, 2069.52])
+
+
+def test_every_channel_is_kept_not_just_the_first():
+    """The platform predicts MANY stains; a record that kept only one channel would have to be
+    rewritten the first time a second stain is imaged."""
+    from raman.session.well_view import _obs_arrays
+    cells = [{"id": 1, "fl": {"0": 10.0, "1": 20.0}},
+             {"id": 2, "fl": {"0": 30.0, "1": 40.0}}]
+    out = _obs_arrays(cells)
+    assert list(out["fl_channels"]) == ["0", "1"]
+    assert out["fl_all"].shape == (2, 2)
+    assert out["fl_all"][1, 1] == pytest.approx(40.0)
+    # ...and the flat column stays the FIRST channel, which is what well_summary reads.
+    assert list(out["fl"]) == pytest.approx([10.0, 30.0])
+
+
+def test_a_cell_missing_a_channel_is_nan_not_zero():
+    """A missing reading is unknown, not dark. Zero would be counted as a real negative by a gate."""
+    from raman.session.well_view import _obs_arrays
+    import numpy as np
+    out = _obs_arrays([{"id": 1, "fl": {"0": 10.0, "1": 20.0}}, {"id": 2, "fl": {"0": 30.0}}])
+    assert np.isnan(out["fl_all"][1, 1])
+
+
+def test_a_legacy_scalar_fl_still_reads():
+    """Older sessions stored a bare float; they must not become NaN on the way to a comparison."""
+    from raman.session.well_view import _obs_arrays
+    out = _obs_arrays([{"id": 1, "fl": 1234.5, "fl_raw": 1234.5}])
+    assert out["fl"][0] == pytest.approx(1234.5)
+
+
+def test_a_cell_with_no_fl_at_all_is_nan():
+    from raman.session.well_view import _obs_arrays
+    import numpy as np
+    out = _obs_arrays([{"id": 1}, {"id": 2, "fl": None}, {"id": 3, "fl": {}}])
+    assert np.isnan(out["fl"]).all()
+
+
+def test_the_round_trip_through_a_real_record_preserves_fluorescence(tmp_path):
+    """End to end, because the flattening happened on the WRITE side and nothing downstream could
+    tell the difference between 'no fluorescence measured' and 'measured and lost'."""
+    import numpy as np
+    from raman.session.well_view import write_view_record, read_view_record
+    from raman.session.well_compare import well_summary
+    state = {"bf_img": np.zeros((40, 40), np.uint16),
+             "mosaic_cells": [{"id": i, "x": 1.0, "y": 2.0, "area_px": 300,
+                               "fl": {"0": 100.0 * i}, "fl_raw": {"0": 100.0 * i}}
+                              for i in range(1, 6)]}
+    p = write_view_record(state, str(tmp_path / "A5.npz"), well_id="A5")
+    rec = read_view_record(p)
+    summary = well_summary(rec)
+    assert summary["fl_n"] == 5, "the comparison still sees no fluorescence"
+    assert summary["fl_median"] == pytest.approx(300.0)

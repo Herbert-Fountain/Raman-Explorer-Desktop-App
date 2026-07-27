@@ -35,6 +35,8 @@ VIEW_MAX_EDGE = 768
 #: preserves the raw readout alongside the corrected one), and flattening them here would quietly
 #: discard values a cross-well comparison may need to re-derive.
 _NUMERIC_COLUMNS = ("x", "y", "area_px", "fl", "fl_raw")
+#: Of those, the ones a cell stores PER CHANNEL as a dict rather than as a scalar.
+_FL_COLUMNS = ("fl", "fl_raw")
 
 
 def _downsample(img):
@@ -95,12 +97,61 @@ def view_signature(state) -> str:
     return h.hexdigest()[:32]
 
 
+def _fl_channels(cells, key) -> list:
+    """Channel keys present on ``key`` across ``cells``, in a stable order."""
+    seen = []
+    for c in cells:
+        v = c.get(key)
+        if isinstance(v, dict):
+            for ch in v:
+                if ch not in seen:
+                    seen.append(ch)
+    return sorted(seen, key=lambda s: (len(str(s)), str(s)))
+
+
+def _fl_matrix(cells, key, channels):
+    """``(n_cells, n_channels)`` of per-channel readouts; NaN where a cell has no reading.
+
+    A cell's fluorescence is a dict keyed by CHANNEL — ``{"0": 6368.21}`` — because the platform
+    images more than one stain. Flattening it with ``float()`` raises, and the previous code turned
+    that into NaN silently: every view record ever written stored NaN for every cell, so the
+    side-by-side comparison reported no fluorescence for wells that had plenty. The operator spotted
+    it by seeing values in Explore that the comparison denied.
+
+    A missing channel stays NaN rather than 0.0 — a reading that was never taken is unknown, and a
+    gate would count a zero as a real negative.
+    """
+    if not cells or not channels:
+        return np.zeros((len(cells), len(channels)), dtype=np.float64)
+    out = np.full((len(cells), len(channels)), np.nan, dtype=np.float64)
+    index = {ch: i for i, ch in enumerate(channels)}
+    for r, c in enumerate(cells):
+        v = c.get(key)
+        if isinstance(v, dict):
+            for ch, val in v.items():
+                if ch in index:
+                    out[r, index[ch]] = _as_float(val)
+        else:                                    # legacy sessions stored a bare float
+            out[r, 0] = _as_float(v)
+    return out
+
+
 def _obs_arrays(cells) -> dict:
     out = {"cell_id": np.array([c.get("id") for c in cells], dtype=np.int64) if cells
            else np.zeros(0, dtype=np.int64)}
     for key in _NUMERIC_COLUMNS:
+        if key in _FL_COLUMNS:
+            continue                             # per-channel; handled below
         out[key] = np.array([_as_float(c.get(key)) for c in cells], dtype=np.float64) if cells \
             else np.zeros(0, dtype=np.float64)
+    for key in _FL_COLUMNS:
+        channels = _fl_channels(cells, key) or ([""] if cells else [])
+        matrix = _fl_matrix(cells, key, channels)
+        out[f"{key}_channels"] = np.array([str(c) for c in channels])
+        out[f"{key}_all"] = matrix
+        # The flat column is the FIRST channel: what every existing consumer reads, and the right
+        # answer for the single-stain workflow that is all there is today.
+        out[key] = matrix[:, 0] if matrix.size else np.zeros(len(cells), dtype=np.float64)
     out["excluded"] = np.array([1 if c.get("excluded") else 0 for c in cells], dtype=np.int8) \
         if cells else np.zeros(0, dtype=np.int8)
     return out

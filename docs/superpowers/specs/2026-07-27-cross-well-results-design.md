@@ -31,19 +31,40 @@ reason written for the operator and a separate caveat for flat-field scope.
 **`fl_channels.compute_readouts_dual`** already keeps `raw` and `active` (corrected) side by side
 with a provenance record, and already distinguishes `scope='image'` from `scope='capture'`.
 
-## What does NOT exist, and blocks requirement 2
+## A bug this design work uncovered — since fixed
 
-Measured on the operator's own experiment, 2026-07-27:
+The first draft of this document claimed no fluorescence had been measured in any well, because every
+view record stored NaN for every cell. **That was wrong, and the operator said so:** they could see
+fluorescence in Explore. They were right, and the discrepancy was the finding.
 
-| well | cells | per-cell FL values | `capture_id` | `flatfield_scope` |
-| --- | ---: | ---: | --- | --- |
-| A1 | 4100 | **0** | *(empty)* | *(empty)* |
-| A3 | 2474 | **0** | *(empty)* | *(empty)* |
-| A5 | 9941 | **0** | *(empty)* | *(empty)* |
+A cell's fluorescence is a **dict keyed by channel** — `fl = {"0": 6368.21}` — because the platform
+images more than one stain. `well_view._obs_arrays` flattened it with `float()`, which raises on a
+dict and was silently turned into NaN. So:
 
-No fluorescence has been measured per cell in any well. Computing readouts is an explicit action
-(`_on_compute_readouts`) requiring a loaded FL image and segmented cells, and it has not been run.
-Until it is, a threshold has nothing to threshold.
+* every view record ever written stored NaN for every cell's fluorescence, and
+* `well_summary` returned `fl_median: None` for every well, which means **the existing side-by-side
+  comparison has been blind to fluorescence since it was built.**
+
+Fixed 2026-07-27: per-channel readouts are read properly, every channel is kept (`fl_all` +
+`fl_channels`) with the first channel as the flat column existing consumers read, and a missing
+channel stays NaN rather than 0.0 — a reading never taken is unknown, and a gate would count a zero
+as a real negative. Verified against the operator's real A5 bundle: 9603 included cells with
+fluorescence, median 604, where the comparison previously reported none.
+
+**Records already on disk still hold NaN** — they are regenerated when a well is saved, so each well
+must be opened and saved once to repair its record.
+
+## What is still missing
+
+Two things remain true and still shape the design:
+
+* **The readouts are RAW.** A5's manifest records
+  `readout_flatfield = {'0': {'applied': False, 'scope': None}}` — no illumination correction was
+  applied. So today's values are uncorrected, and `flatfield_scope` is empty.
+* **`capture_id` is empty** on every well: they were imported as separate images, so every comparison
+  between them is Tier B (below).
+
+Neither blocks building. Both must be visible in the interface rather than assumed.
 
 ## The comparability model
 
@@ -80,11 +101,13 @@ must say so on the table, on the graph, and in every export — not once, in a d
 2. **Trends**
 3. **Figure board**
 
-## Phase 0 — make the numbers exist and say what they are
+## Phase 0 — make the numbers say what they are
 
-Nothing downstream means anything without this.
+Smaller than the first draft assumed, now that the readouts are known to exist and the view record
+carries them.
 
-* Per-well FL readouts computed and stored (they already flow into the view record once computed).
+* Re-save each existing well once, so its view record is rewritten with real fluorescence instead of
+  the NaN the old writer stored.
 * The plate map gains a **"FL measured"** state, so it is visible at a glance which wells are ready —
   the same way `imaged` was added.
 * Wells missing readouts are listed by name when a gate is opened, never silently excluded from a
@@ -152,10 +175,13 @@ does not.
 * **Tier B temptation.** The exploratory path is the one that will get used most, precisely because it
   always works. The warning has to be informative rather than nagging, or it will be tuned out —
   which is the failure mode that matters most here.
-* Segmentation settings now travel with the cells (`seg_params`); wells gated together should
-  probably report whether they were segmented at the same sensitivity, since a well found at
-  detection −5 has a different debris population than one found at 0. Not blocking, but a real
-  confound for "% positive" and worth surfacing in the table.
+**Not a concern, on the operator's judgement:** segmentation sensitivity as a confound for
+"% positive". Raised in an earlier draft and overruled, correctly — the researcher sets the
+sensitivity they judge right and removes artefacts with the quality-control tools that already exist
+(exclude cell, include/exclude regions), and percent positive is a ratio, so differing totals are
+expected and self-normalising. A sample with 270 positive of 3543 is 7.08% whether or not another
+well found more cells in total. The per-well sensitivity may still be worth showing as provenance,
+but it is not a caveat on the number.
 
 ## What would be verified, and how
 

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-308 entries across 2 months, newest first — the same order as the notebook itself.
+309 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 301 entries
+### 2026-07 — 302 entries
 
+- 2026-07-27 — [Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away](#2026-07-27--per-cell-fluorescence-is-a-per-channel-dict-and-the-cross-well-record-was-throwing-it-away)
 - 2026-07-27 — [Find Fewer Cells: the sensitivity ladder becomes reversible](#2026-07-27--find-fewer-cells-the-sensitivity-ladder-becomes-reversible)
 - 2026-07-27 — [The Experiment window: a narrow tall form inside a wide short window](#2026-07-27--the-experiment-window-a-narrow-tall-form-inside-a-wide-short-window)
 - 2026-07-27 — ["Find More Cells" found fewer: the settings were never saved with the cells they produced](#2026-07-27--find-more-cells-found-fewer-the-settings-were-never-saved-with-the-cells-they-produced)
@@ -336,6 +337,67 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away
+
+**Motivation.** While planning the cross-well results feature I inspected the per-well view records
+and reported that no fluorescence had been measured in any well. The operator contradicted it
+immediately: they could see fluorescence in Explore, and asked whether I was looking in the wrong
+place or whether something was not being stored correctly. They were right on both counts, and the
+discrepancy between the two views was the finding.
+
+**What is actually stored.** Every cell in the A5 bundle carries a fluorescence readout, but not as a
+number:
+
+    fl = {"0": 6368.21}      fl_raw = {"0": 6368.21}
+
+It is a dict keyed by **channel index**, because the platform images more than one stain — the whole
+point of the multichannel FL work. Explore reads it that way (`fl.get(chan)`), which is why the values
+were visible there.
+
+**The bug.** `well_view._obs_arrays` built its arrays with `_as_float(c.get("fl"))`. `float()` on a
+dict raises, `_as_float` swallows that and returns NaN, so **every view record ever written stored NaN
+for every cell's fluorescence**. Downstream, `well_summary` reported `fl_median: None` and `fl_n: 0`
+for every well — which means the side-by-side comparison built for exactly this purpose has been blind
+to fluorescence since it was written. Nothing failed; the numbers were simply absent, and absent looks
+identical to "not measured yet". That is what made my first reading of it wrong.
+
+**The fix, and one decision inside it.** Readouts are now read per channel: `fl_channels` records the
+channel keys, `fl_all` is the full `(n_cells, n_channels)` matrix, and `fl`/`fl_raw` stay as the first
+channel so every existing consumer keeps working. Keeping all channels rather than only the one in use
+matters here specifically — the stated goal is predicting MANY stains from Raman, so a record that
+kept one channel would need rewriting the first time a second stain is imaged.
+
+A cell missing a channel stays **NaN, not 0.0**. A reading that was never taken is unknown, and a gate
+asked "is this cell above 5000?" would count a zero as a confident negative. Legacy sessions that
+stored a bare float still read correctly.
+
+**Verified on the operator's own data**, not a fixture: rebuilding A5's record from its real bundle
+gives 9603 included cells with fluorescence and a median of 604, where the comparison previously
+reported none. As a side observation, a threshold of 5000 marks 0.6% of that well positive — A5 is the
+negative control, so the working threshold will be far below the example figure, which is the argument
+for making it an adjustable control rather than a constant.
+
+**Two things this did NOT fix, both still true.** A5's manifest records
+`readout_flatfield = {'0': {'applied': False, 'scope': None}}` — no illumination correction was
+applied, so the values are raw. And `capture_id` is empty on every well, since they were imported as
+separate images. Both matter for comparing wells and both must be visible in the interface rather than
+assumed; neither is a defect in the readouts themselves.
+
+**Records already on disk still hold NaN.** They are regenerated when a well is saved, so each well
+needs opening and saving once to repair its record.
+
+**Verification.** Full suite green, 3218 passed. Six new tests: the real dict shape reads back, every
+channel is kept, a missing channel is NaN rather than zero, a legacy scalar still reads, a cell with no
+readout at all is NaN, and a full write/read/summarise round trip reports the fluorescence instead of
+`None`.
+
+**Worth recording as method, not just as a fix.** I inferred "not measured" from "no values in the
+record", and the operator's contradiction was the only reason the real cause surfaced. The lesson
+generalises, and matches an earlier one in this notebook: a value that is *absent* downstream is not
+evidence that it was never *produced* upstream — the two states look identical, and only reading both
+ends distinguishes them.
+
 
 ## 2026-07-27 — Find Fewer Cells: the sensitivity ladder becomes reversible
 
