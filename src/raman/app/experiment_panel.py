@@ -33,6 +33,7 @@ from qtpy.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -126,9 +127,114 @@ _WELL_GROWTH_AREA_CM2 = 1.9
 #: worse than a field that is merely too wide: it misreads as a different value entirely.
 _FIELD_MIN_W, _FIELD_W = 200, 260
 _NUM_FIELD_MIN_W, _NUM_FIELD_W = 110, 130
-#: Ceiling for the whole sectioned form. Without it the sections stretch to whatever the window is,
-#: which on a wide monitor left the labels marooned from their inputs.
+#: Ceiling for one column of the sectioned form. Without it the sections stretch to whatever the
+#: window is, which on a wide monitor left the labels marooned from their inputs.
 _FORM_MAX_W = 720
+#: Gap between flowed columns.
+_COL_GAP = 14
+#: Floor for one column's width — narrower than this and a labelled field stops being readable. Also
+#: the guard against a not-yet-laid-out section reporting sizeHint().width() == -1, which unclamped
+#: would give every section its own cramped column.
+_COL_MIN_W = 340
+
+
+class _SectionFlow(QWidget):
+    """Lay the parameter sections out in as many columns as the width allows.
+
+    MEASURED on the operator's own 2000x1250 window: the form panel was 1532 px wide, its sections
+    were 457 px wide, and the content was 1108 px TALL and scrolling. Roughly 70% of the panel was
+    empty while the operator scrolled past the bottom of a window that had room to spare — the
+    layout was a narrow tall column inside a wide short space.
+
+    Columns are chosen from the ACTUAL width rather than a breakpoint guess, so the same code fits a
+    laptop (one column, exactly as before) and a wide desktop (three). Sections keep their reading
+    order; each is placed in whichever column is currently shortest, so the columns end up level
+    instead of one running far past the others.
+    """
+
+    def __init__(self, sections, parent=None):
+        super().__init__(parent)
+        self._sections = list(sections)
+        self._cols = 0
+        self._hbox = QHBoxLayout(self)
+        self._hbox.setContentsMargins(0, 0, 0, 0)
+        self._hbox.setSpacing(_COL_GAP)
+        # Without this the LAYOUT imposes its own minimum on the widget — measured at 1454 px once
+        # two columns exist — and `minimumSizeHint` below is only a hint, so it loses. The widget
+        # then cannot be squeezed narrow enough to trigger the reflow back to one column, and a
+        # narrowed window gets a horizontal scrollbar instead. The reflow must work both ways.
+        self._hbox.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        for s in self._sections:
+            s.setMaximumWidth(_FORM_MAX_W)
+        self._relayout(1)
+
+    def _fits(self, width):
+        """How many columns of a section fit in ``width``.
+
+        The column width is clamped into ``[_COL_MIN_W, _FORM_MAX_W]``. A widget that has not been
+        laid out yet reports ``sizeHint().width() == -1``; unclamped, that divisor gives every
+        section its own column, each far too narrow to read a labelled field in. The section count
+        caps the absurd case on its own, so the floor is what keeps the columns WIDE ENOUGH.
+        """
+        widest = max((s.sizeHint().width() for s in self._sections), default=_FORM_MAX_W)
+        one = min(_FORM_MAX_W, max(_COL_MIN_W, widest))
+        return max(1, min(len(self._sections), (int(width) + _COL_GAP) // (one + _COL_GAP)))
+
+    def _relayout(self, ncols):
+        """Repack into ``ncols`` independent columns.
+
+        Independent columns, NOT a grid. A grid gives every cell in a row the height of the tallest
+        section in that row, so a short section beside a tall one grows a void underneath it — the
+        same awkward spacing this layout exists to remove, reintroduced one level up. Each column
+        here stacks its own sections tightly and ends in its own stretch.
+        """
+        if ncols == self._cols:
+            return
+        self._cols = ncols
+        while self._hbox.count():                    # tear down, keeping the sections alive
+            item = self._hbox.takeAt(0)
+            sub = item.layout()
+            if sub is None:
+                continue
+            while sub.count():
+                inner = sub.takeAt(0)
+                w = inner.widget()
+                if w is not None:
+                    w.setParent(self)
+            sub.deleteLater()
+        columns = []
+        for _ in range(ncols):
+            cv = QVBoxLayout()
+            cv.setContentsMargins(0, 0, 0, 0)
+            cv.setSpacing(10)
+            self._hbox.addLayout(cv)
+            columns.append([cv, 0])
+        for s in self._sections:
+            col = min(columns, key=lambda c: c[1])   # shortest column so far, so they end up level
+            col[0].addWidget(s)
+            col[1] += s.sizeHint().height() + 10
+        for cv, _h in columns:
+            cv.addStretch(1)
+        # Trailing slack, so the form stays left-aligned rather than smeared across the width.
+        self._hbox.addStretch(1)
+
+    def minimumSizeHint(self):                       # noqa: N802 (Qt naming)
+        """One column's width, whatever the current column count.
+
+        Without this the widget cannot be squeezed back down: a two-column layout reports a minimum
+        of two columns, so narrowing the window would leave a HORIZONTAL SCROLLBAR rather than
+        reflowing to one — the reflow would be one-way, which is worse than not having it. Reporting
+        a single column's minimum lets the squeeze happen, and the squeeze is what triggers the
+        reflow.
+        """
+        from qtpy.QtCore import QSize
+        widest = max((s.minimumSizeHint().width() for s in self._sections), default=_COL_MIN_W)
+        w = min(_FORM_MAX_W, max(_COL_MIN_W, widest))
+        return QSize(w, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):                    # noqa: N802 (Qt naming)
+        super().resizeEvent(event)
+        self._relayout(self._fits(self.width()))
 
 # ---- light-theme tokens (the app hardcodes light everywhere) ---------------------------------------
 _ACCENT = "#2C6E8F"
@@ -623,7 +729,10 @@ class _ExperimentPanel:
         self._breadcrumb.setStyleSheet(f"color:{_INK}; font-size:12px;")
         v.addWidget(self._breadcrumb)
 
-        v.addStretch(1)                              # collect all vertical slack in ONE place, not around
+        # The four buttons act on the SELECTED well, so they belong directly under the plate, the
+        # legend and the selection line that say which well that is. Pinning them to the bottom edge
+        # instead put a ~375 px void through the middle of one group of related controls, and left
+        # the primary action floating at the far corner of the window.
         self._compare_btn = QPushButton("Compare Wells…")
         self._compare_btn.setToolTip("Show the selected wells side by side, with an explicit "
                                      "statement of whether their fluorescence is comparable.")
@@ -646,6 +755,7 @@ class _ExperimentPanel:
         self._open_btn.setEnabled(False)
         self._open_btn.clicked.connect(self._on_open_clicked)
         v.addWidget(self._open_btn)
+        v.addStretch(1)                              # all vertical slack in ONE place, below the group
         return pane
 
     def _build_legend_container(self):
@@ -719,21 +829,15 @@ class _ExperimentPanel:
         self._scope_banner.setVisible(False)
         ov.addWidget(self._scope_banner)
 
-        # The scrollable sectioned form.
+        # The scrollable sectioned form, laid out in as many columns as the window allows.
         body = QWidget()
         bv = QVBoxLayout(body)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(10)
-        # The form is a column of a readable width, not a band stretched across the monitor.
-        column = QWidget()
-        column.setMaximumWidth(_FORM_MAX_W)
-        cv = QVBoxLayout(column)
-        cv.setContentsMargins(0, 0, 0, 0)
-        cv.setSpacing(10)
-        for section, rows in FIELD_SECTIONS:
-            cv.addWidget(self._build_section(section, rows))
-        cv.addWidget(self._build_derived_box())
-        bv.addWidget(column, 0, Qt.AlignmentFlag.AlignLeft)
+        sections = [self._build_section(section, rows) for section, rows in FIELD_SECTIONS]
+        sections.append(self._build_derived_box())
+        self._section_flow = _SectionFlow(sections)
+        bv.addWidget(self._section_flow, 0, Qt.AlignmentFlag.AlignTop)
         bv.addStretch(1)
 
         sa = QScrollArea()
@@ -874,9 +978,16 @@ class _ExperimentPanel:
             badge.setStyleSheet("")
             badge.setToolTip("")
             return
-        bg, fg, bd = pal
         badge.setText(text)
         badge.setToolTip(tip)
+        if text == "well":
+            # The unremarkable case, and on a per-well sheet it is EVERY row: fifteen identical
+            # coloured pills that all say the same thing, competing with the values they annotate.
+            # Same information, quietly — so that a plate or group inheritance, which warns that
+            # editing here overrides something SHARED, is the thing that stands out.
+            badge.setStyleSheet(f"color:{_MUTED}; font-size:10px; padding:1px 0;")
+            return
+        bg, fg, bd = pal
         badge.setStyleSheet(f"background:{bg}; color:{fg}; border:1px solid {bd}; border-radius:8px; "
                             f"font-size:10px; font-weight:600; padding:1px 0;")
 
