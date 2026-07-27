@@ -36,7 +36,12 @@ def _ns(flow=0.4, prob=0.0, cells=0):
     ns.segmented = []
     ns._on_segment_mosaic = lambda: ns.segmented.append(
         (ns._seg_flow_thr.value(), ns._seg_prob_thr.value()))
-    for name in ("_segmentation_knobs", "_on_find_more_cells", "_refresh_sensitivity_label"):
+    ns._seg_running = False
+    ns._btn_segment_mosaic = QPushButton()
+    ns._refresh_segment_lock = lambda: None
+    ns._refresh_cell_edit_lock = lambda: None
+    for name in ("_segmentation_knobs", "_on_find_more_cells", "_refresh_sensitivity_label",
+                 "_segmentation_in_flight", "_set_segmentation_running"):
         setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
     return ns
 

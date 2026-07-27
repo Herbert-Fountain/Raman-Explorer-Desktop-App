@@ -258,10 +258,12 @@ def test_choose_block_size_cpu_and_clamping():
 def test_choose_block_size_gpu_scales_and_snaps_to_512():
     """On GPU the side scales with free VRAM, snaps down to a 512 multiple, and
     stays within [min_block, max_block] (and <= image)."""
-    # Ample VRAM on a large image: raw side ~4290 snaps to 4096 (a 512-multiple)
-    # and stays below max_block=6144.
+    # Ample VRAM on a large image: the side snaps to a 512-multiple and stays below max_block=6144.
+    # This was 4096 while the estimator assumed 700 bytes per block pixel; the MEASURED figure is 971
+    # at Cellpose's defaults (see BYTES_PER_BLOCK_PX), so an honest estimate plans a smaller block —
+    # about 23% fewer pixels. The old number was the optimism that let a block outgrow the card.
     assert choose_block_size(10000, 10000, gpu=True,
-                             free_bytes=24 * 1024 ** 3) == 4096
+                             free_bytes=24 * 1024 ** 3) == 3584
 
     # Tiny VRAM would compute a sub-min side -> floored to min_block.
     assert choose_block_size(10000, 10000, gpu=True,
@@ -342,6 +344,9 @@ def _runner_with(monkeypatch, **kw):
     fake.CellposeModel = _FakeModels.CellposeModel
     monkeypatch.setitem(sys.modules, "cellpose.models", fake)
     monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    # The model cache is PROCESS-WIDE by design (one resident model, reused across runs), so a test
+    # that does not clear it first would silently exercise a model built under another test's fake.
+    sm.release_cellpose_model()
     run_seg, _gpu = sm.make_cellpose_runner(**kw)
     return run_seg, model
 
@@ -477,3 +482,109 @@ def test_each_rung_has_plain_language_for_the_operator():
     for s in SENSITIVITY_STEPS:
         assert s.get("label") and not any(t in s["label"].lower()
                                           for t in ("flow", "cellprob", "threshold"))
+
+
+# ==================================================================================================
+# GPU memory: the model was rebuilt per run, and the block estimate was optimistic
+# ==================================================================================================
+#
+# MEASURED on the operator's card (24 GiB), 2026-07-27, after a crash on a second "Find More Cells"
+# press. Three things stacked:
+#   * every segmentation built a NEW CellposeModel and the old one stayed resident in the worker
+#     closure — 3 runs consumed 4.25 GiB where one consumes 3.25 (~0.5 GiB leaked per run);
+#   * a 1536x1536 block peaked at 971 bytes/px at Cellpose's defaults and 1216 bytes/px at the top
+#     sensitivity rung — against a K of 700 the estimator assumed;
+#   * so the block chosen from free VRAM was too big, and got bigger relative to the truth exactly as
+#     sensitivity rose.
+
+def test_the_measured_bytes_per_pixel_is_not_the_old_optimistic_700():
+    from raman.imaging.segment_mosaic import BYTES_PER_BLOCK_PX
+    assert BYTES_PER_BLOCK_PX >= 971, (
+        "a 1536x1536 block measured 971 bytes/px at Cellpose defaults; an estimate below that plans "
+        "blocks the card cannot hold")
+
+
+def test_higher_sensitivity_reserves_more_memory_per_pixel():
+    """A lower threshold puts more pixels above it, so mask reconstruction allocates more: measured
+    971 -> 1216 bytes/px between the default and the top rung."""
+    from raman.imaging.segment_mosaic import bytes_per_block_px
+    at_default = bytes_per_block_px(0.0)
+    at_top = bytes_per_block_px(-3.0)
+    assert at_top > at_default
+    assert at_top / at_default >= 1.2, "the measured ratio was 1216/971 = 1.25"
+
+
+def test_the_memory_estimate_is_monotonic_in_sensitivity():
+    from raman.imaging.segment_mosaic import bytes_per_block_px
+    vals = [bytes_per_block_px(t) for t in (0.0, -1.0, -2.0, -3.0)]
+    assert vals == sorted(vals), "reserving LESS as sensitivity rises is backwards"
+
+
+def test_a_raised_threshold_never_reserves_less_than_the_default():
+    """Above 0 there are fewer masks, but the weights and workspace still dominate — going below the
+    measured default would re-introduce the crash from the other side."""
+    from raman.imaging.segment_mosaic import BYTES_PER_BLOCK_PX, bytes_per_block_px
+    assert bytes_per_block_px(3.0) >= BYTES_PER_BLOCK_PX
+
+
+def test_choose_block_size_shrinks_the_block_as_sensitivity_rises():
+    from raman.imaging.segment_mosaic import choose_block_size
+    free = 8 * 2 ** 30
+    default = choose_block_size(20000, 20000, True, free, cellprob_threshold=0.0)
+    sensitive = choose_block_size(20000, 20000, True, free, cellprob_threshold=-3.0)
+    assert sensitive < default, "a more sensitive run needs a smaller block, not the same one"
+
+
+def test_choose_block_size_is_unchanged_on_cpu():
+    """The CPU path has no VRAM ceiling to plan against; only the GPU branch uses the estimate."""
+    from raman.imaging.segment_mosaic import choose_block_size
+    assert (choose_block_size(20000, 20000, False, None, cellprob_threshold=0.0)
+            == choose_block_size(20000, 20000, False, None, cellprob_threshold=-3.0))
+
+
+def test_the_model_is_reused_across_runners_rather_than_rebuilt(monkeypatch):
+    """The leak: each run built a new model and the previous stayed resident in the worker closure.
+    Construction is also seconds long, so reuse is faster as well as safer."""
+    from raman.imaging import segment_mosaic as sm
+    import sys, types
+    built = []
+
+    class _M:
+        def eval(self, img, **kw):
+            import numpy as _np
+            return (_np.zeros((4, 4), dtype=_np.int32),)
+
+    fake = types.ModuleType("cellpose.models")
+    fake.CellposeModel = lambda **kw: (built.append(kw), _M())[1]
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    sm.release_cellpose_model()                      # start from a known-empty cache
+    sm.make_cellpose_runner(0.0)
+    sm.make_cellpose_runner(0.0, cellprob_threshold=-2.0)
+    sm.make_cellpose_runner(30.0, flow_threshold=0.8)
+    assert len(built) == 1, f"a model was rebuilt per run ({len(built)} built)"
+    sm.release_cellpose_model()
+
+
+def test_releasing_the_model_lets_the_next_run_rebuild_it(monkeypatch):
+    """The cache must be droppable — a GPU left in a bad state has to be recoverable without a
+    restart."""
+    from raman.imaging import segment_mosaic as sm
+    import sys, types
+    built = []
+
+    class _M:
+        def eval(self, img, **kw):
+            import numpy as _np
+            return (_np.zeros((4, 4), dtype=_np.int32),)
+
+    fake = types.ModuleType("cellpose.models")
+    fake.CellposeModel = lambda **kw: (built.append(kw), _M())[1]
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    sm.release_cellpose_model()
+    sm.make_cellpose_runner(0.0)
+    sm.release_cellpose_model()
+    sm.make_cellpose_runner(0.0)
+    assert len(built) == 2
+    sm.release_cellpose_model()

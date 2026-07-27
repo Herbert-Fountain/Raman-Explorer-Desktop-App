@@ -61,3 +61,43 @@ def test_wrap_excepthook_wraps_once_and_chains(monkeypatch):
     wrapped(ValueError, ValueError("z"), None)
     assert called.get("base") is True
     assert "unhandled exception" in buf.getvalue()
+
+
+# --- breadcrumbs: what the app was ATTEMPTING when it died -----------------------------------------
+#
+# A hard native crash (a CUDA abort, a driver reset, an OOM kill) leaves no Python traceback — the
+# 2026-07-27 segmentation crash produced a "session start" line with no end and nothing else, so there
+# was no record of what it was trying to do. A flushed one-line note survives that, because the crash
+# handle is line-buffered and flushed on every write.
+
+def test_a_note_lands_in_the_crash_log_and_is_flushed(tmp_path, monkeypatch):
+    from raman.core import crash_logging as cl
+    path = tmp_path / "crash.log"
+    fh = open(path, "a", buffering=1, encoding="utf-8")
+    monkeypatch.setattr(cl, "_CRASH_FH", fh)
+    cl.crash_log_note("segmentation: block=2048px free=8.1GB cellprob=-2.0")
+    # Read WITHOUT closing: the point is that it is already on disk, not merely buffered.
+    assert "block=2048px" in path.read_text(encoding="utf-8")
+    fh.close()
+
+
+def test_a_note_without_crash_logging_installed_is_a_silent_no_op(monkeypatch):
+    """Unit tests and the headless harness never install it; a breadcrumb must never be the thing
+    that breaks a run."""
+    from raman.core import crash_logging as cl
+    monkeypatch.setattr(cl, "_CRASH_FH", None)
+    cl.crash_log_note("nothing should happen")
+
+
+def test_a_failing_write_is_swallowed(monkeypatch):
+    from raman.core import crash_logging as cl
+
+    class _Broken:
+        def write(self, _s):
+            raise OSError("disk full")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(cl, "_CRASH_FH", _Broken())
+    cl.crash_log_note("still must not raise")

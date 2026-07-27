@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-299 entries across 2 months, newest first — the same order as the notebook itself.
+300 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 292 entries
+### 2026-07 — 293 entries
 
+- 2026-07-27 — [A crash on the second "Find More Cells": three measured GPU-memory faults](#2026-07-27--a-crash-on-the-second-find-more-cells-three-measured-gpu-memory-faults)
 - 2026-07-26 — ["Find More Cells": one ordered question instead of two unexplained numbers](#2026-07-26--find-more-cells-one-ordered-question-instead-of-two-unexplained-numbers)
 - 2026-07-26 — [Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest](#2026-07-26--segmentation-tuning-the-app-was-using-one-of-cellposes-knobs-and-a-sweep-to-choose-the-rest)
 - 2026-07-26 — [The same display-vs-state fault again, one layer up: the image itself](#2026-07-26--the-same-display-vs-state-fault-again-one-layer-up-the-image-itself)
@@ -327,6 +328,68 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — A crash on the second "Find More Cells": three measured GPU-memory faults
+
+**Motivation.** Pressing *Find More Cells* on an already-segmented well worked; the count rose but not
+enough, so a second press started and the application died. `crash.log` recorded a session start with
+no session end **and no traceback** — which is itself the first piece of evidence: a Python exception
+would have been captured, so this was a hard process kill, i.e. native code (CUDA / the driver), not
+application logic.
+
+**Three contributors, each measured on the operator's own 24 GiB card rather than reasoned about.**
+
+*The model was rebuilt every run and never released.* `make_cellpose_runner` constructed a fresh
+`CellposeModel` per segmentation, and the previous one stayed alive in the previous run's worker
+closure. Three runs consumed **4.25 GiB** where one consumes 3.25 — about **0.5 GiB leaked per run**.
+
+*A more sensitive run needs more memory.* A lower detection threshold puts more pixels above it, and
+mask reconstruction allocates per foreground pixel. On a 1536×1536 block: **2.29 GiB at Cellpose's
+defaults (639 masks) against 2.87 GiB at the top rung (814 masks)**, a 25% increase.
+
+*The block-size estimator was optimistic.* It planned blocks assuming **700 bytes per block pixel**.
+The measurements above are **971 bytes/px at the defaults and 1216 at the top rung** — a 39%
+underestimate at rest and 74% at the setting the new button reaches in three presses. The 0.5 safety
+fraction just about covered the default case; at the top rung the margin nearly vanished. And
+`torch.max_memory_allocated` *undercounts*, since it excludes allocator fragmentation and anything
+allocated outside torch.
+
+None of the three is individually fatal on a 24 GiB card. They stack precisely on the second press: a
+leaked model has taken VRAM, the new threshold demands 25% more, and the block was sized by a constant
+that was already 39% low.
+
+**What changed.** One Cellpose model is now constructed and reused across runs — which is also faster,
+since construction takes seconds — with `release_cellpose_model()` to drop it, called automatically
+when a run errors so a GPU left in a bad state does not poison the next attempt. `BYTES_PER_BLOCK_PX`
+is set from the measurement (1000, rounded up from 971) and `bytes_per_block_px()` scales it with the
+detection threshold, so a more sensitive run plans a smaller block: at 8 GiB free, 2048 px at the
+default and 1536 px at the top rung. Verified after the change: three runs now consume a flat 3.25 GiB.
+
+**A defect the button made easy to hit.** The segmentation progress dialog is deliberately non-modal so
+a run can be cancelled — which also leaves every other control live, including both buttons that start
+a segmentation. Starting a second Cellpose run over a gigapixel mosaic while the first still holds its
+allocation is not a recoverable Python error. Before, that took two deliberate clicks on *Segment
+Cells*; the new button put it one click away. Both buttons are now disabled while a run is in flight,
+and both handlers refuse independently of the buttons.
+
+**Making the next one diagnosable.** This crash left nothing to work from. `crash_log_note()` writes a
+flushed one-line breadcrumb to `crash.log` — the handle is line-buffered, so it survives a hard kill —
+and each segmentation now records the block size, GPU flag, free VRAM, diameter, both thresholds and
+the image dimensions immediately before the heavy work starts. Confirmed present on disk after a real
+application run.
+
+**What is NOT established.** The crash could not be reproduced — there was no traceback, and the
+proximate cause may have been a CUDA abort, an allocator failure, or a Windows driver timeout on a
+long kernel. These are three measured faults that would each make such a crash more likely at exactly
+the moment it happened; that they were *the* cause is unproven. If it recurs, the breadcrumb will say
+what was being attempted.
+
+**Verification.** The full suite passes. Fourteen new tests cover the memory model (monotonic in
+sensitivity, never below the measured floor, block shrinks as sensitivity rises, unchanged on CPU),
+model reuse and release, and the crash-log breadcrumb. The leak fix and the block-size change were both
+re-measured on the real GPU afterwards. One pre-existing test pinned the old block size for a given
+VRAM (4096 px) and now pins 3584 — the old number *was* the optimism.
+
 
 ## 2026-07-26 — "Find More Cells": one ordered question instead of two unexplained numbers
 

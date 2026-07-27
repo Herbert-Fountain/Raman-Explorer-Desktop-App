@@ -122,6 +122,10 @@ class SegmentationMixin(_Base):
         confirm both live in :meth:`_on_segment_mosaic`, which this calls rather than reimplements.
         """
         from raman.imaging.segment_mosaic import next_sensitivity_step
+        if self._segmentation_in_flight():
+            self._log("A segmentation is already running — wait for it to finish before asking for "
+                      "more cells.", color="orange")
+            return
         knobs = self._segmentation_knobs()
         nxt = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
         if nxt is None:
@@ -325,6 +329,31 @@ class SegmentationMixin(_Base):
                   "acquiring; nucleus editing is still available.", color="red")
         return True
 
+    def _segmentation_in_flight(self) -> bool:
+        """True while a segmentation worker is running.
+
+        The progress dialog is deliberately non-modal so the run can be cancelled, which also leaves
+        both segmentation buttons clickable. Starting a second Cellpose run over a gigapixel mosaic
+        while the first still holds its GPU allocation is not a recoverable Python error — it takes
+        the process down with no traceback.
+        """
+        return getattr(self, "_seg_running", False) is True
+
+    def _set_segmentation_running(self, running: bool):
+        """Mark the run and reflect it on both buttons that can start one."""
+        self._seg_running = bool(running)
+        for name in ("_btn_segment_mosaic", "_btn_find_more_cells"):
+            btn = getattr(self, name, None)
+            if btn is not None:
+                btn.setEnabled(not running)
+        if not running:
+            # Restore whatever the committed-rounds lock and the ladder position say. The cell-edit
+            # lock is refreshed alongside it because the two move together under the one-pass rule —
+            # an invariant the suite pins (test_cell_edit_lock).
+            self._refresh_segment_lock()
+            self._refresh_cell_edit_lock()
+            self._refresh_sensitivity_label()
+
     def _on_segment_mosaic(self):
         # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
         # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
@@ -340,6 +369,10 @@ class SegmentationMixin(_Base):
         # already-acquired Raman and cells (spectra are keyed to this run's label
         # ids). If Raman has been collected, require an explicit confirmation —
         # this is not a recoverable operation for the measured data.
+        if self._segmentation_in_flight():
+            self._log("A segmentation is already running — wait for it to finish, or cancel it.",
+                      color="orange")
+            return
         import numpy as _np
         _has_raman = (self._state.get("band_results") is not None
                       or bool(self._state.get("measured_ids")))
@@ -454,7 +487,11 @@ class SegmentationMixin(_Base):
             def _job():
                 run_seg, gpu = _seg.make_cellpose_runner(diam, **seg_knobs)   # off-thread
                 free_vram = _seg.gpu_free_bytes()
-                start = _seg.choose_block_size(W, H, gpu, free_vram)
+                # The block has to be planned for THIS run's threshold: a more sensitive run needs
+                # more memory per pixel, so the same block that fit at the default may not fit here.
+                start = _seg.choose_block_size(
+                    W, H, gpu, free_vram,
+                    cellprob_threshold=seg_knobs.get("cellprob_threshold", 0.0))
                 block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
                                             start, margin=margin)
                 # sentinel: chosen block size + gpu flag + free VRAM
@@ -466,6 +503,7 @@ class SegmentationMixin(_Base):
                 return cells
 
             worker = _job()
+            self._set_segmentation_running(True)
 
             def _on_return(cells):
                 _segstate["done"] = True
@@ -475,8 +513,13 @@ class SegmentationMixin(_Base):
                 _segstate["done"] = True
                 import traceback; traceback.print_exc()
                 self._log(f"ERROR during segmentation: {exc}", color="red")
+                # A failed run can leave the GPU model in a bad state; drop it so the next run
+                # rebuilds rather than inheriting it.
+                from raman.imaging.segment_mosaic import release_cellpose_model
+                release_cellpose_model()
 
             def _on_finished():
+                self._set_segmentation_running(False)   # always, however the run ended
                 dlg.close()
                 if _segstate["cancelled"] and not _segstate["done"]:
                     self._log("Segmentation cancelled.", color="red")
@@ -492,6 +535,18 @@ class SegmentationMixin(_Base):
                     _vr = float(dt[3]) if len(dt) > 3 else 0.0
                     vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
                     self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
+                    # ...and to disk, because a hard GPU crash takes the in-app log with it. This is
+                    # the line that was missing when segmentation died with no traceback.
+                    try:
+                        from raman.core.crash_logging import crash_log_note
+                        crash_log_note(
+                            f"segmenting: block={_blk}px gpu={_gpu} free_vram={_vr/1e9:.1f}GB "
+                            f"diameter={diam or 'auto'} "
+                            f"flow={seg_knobs.get('flow_threshold')} "
+                            f"cellprob={seg_knobs.get('cellprob_threshold')} "
+                            f"image={W}x{H}")
+                    except Exception:
+                        _logger.debug("crash-log breadcrumb failed", exc_info=True)
                     dlg.setLabelText(f"Segmenting cells (block {_blk}px)")
                     return
                 _upd(int(dt[0]), int(dt[1]))
@@ -517,7 +572,9 @@ class SegmentationMixin(_Base):
         _free_vram = _seg.gpu_free_bytes()
         _blk = _seg.autotune_block(
             read_block, run_seg, W, H, gpu,
-            _seg.choose_block_size(W, H, gpu, _free_vram), margin=margin)
+            _seg.choose_block_size(
+                W, H, gpu, _free_vram,
+                cellprob_threshold=seg_knobs.get("cellprob_threshold", 0.0)), margin=margin)
         self._log(f"  auto block size = {_blk}px (GPU={gpu})")
 
         class _Cancel(Exception):

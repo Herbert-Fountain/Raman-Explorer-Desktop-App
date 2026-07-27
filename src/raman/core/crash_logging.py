@@ -103,6 +103,29 @@ def install_crash_logging():
     return crash_path
 
 
+def crash_log_note(text):
+    """Record one line of "what the app is about to attempt" in crash.log.
+
+    A hard native crash — a CUDA abort, a driver reset, an OOM kill — produces no Python traceback and
+    no clean session end, so the log shows a start line and nothing else. That is what happened to a
+    segmentation crash on 2026-07-27, leaving no record of the block size, free VRAM or thresholds it
+    was attempting. A note written before the risky work survives, because the handle is line-buffered
+    and flushed here.
+
+    Silent no-op when crash logging was never installed (unit tests, the headless harness), and a
+    failed write is swallowed: a breadcrumb must never be the thing that breaks a run.
+    """
+    fh = _CRASH_FH
+    if fh is None:
+        return
+    import datetime as _dt
+    try:
+        fh.write(f"[{_dt.datetime.now().isoformat(timespec='seconds')}] {text}" + chr(10))
+        fh.flush()
+    except Exception:
+        pass
+
+
 def write_session_end():
     """Mark a clean exit in crash.log. No-op if crash logging was never installed."""
     fh = _CRASH_FH

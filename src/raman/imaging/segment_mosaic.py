@@ -344,6 +344,53 @@ def next_sensitivity_step(flow_threshold, cellprob_threshold):
     return None
 
 
+#: Peak GPU bytes per block PIXEL at Cellpose's default thresholds. MEASURED 2026-07-27 on a 24 GiB
+#: card: a 1536x1536 block peaked at 2.29 GiB torch-allocated = 971 bytes/px. The previous estimate was
+#: 700, a 39% underestimate — so the block chosen from free VRAM was bigger than the card could hold,
+#: and the shortfall grew with sensitivity. Rounded up, because torch's peak counter excludes allocator
+#: fragmentation and any non-torch allocation.
+BYTES_PER_BLOCK_PX = 1000.0
+
+#: How much more is needed at the most sensitive rung. MEASURED on the same block: 1216 bytes/px at
+#: cellprob -3 against 971 at the default, a ratio of 1.25 — a lower threshold puts more pixels above
+#: it, and mask reconstruction allocates per foreground pixel.
+_SENSITIVITY_MEMORY_FACTOR = 1.30
+#: The threshold at which that full factor applies; between 0 and here it scales linearly.
+_SENSITIVITY_MEMORY_FLOOR = -3.0
+
+
+def bytes_per_block_px(cellprob_threshold=0.0) -> float:
+    """Peak GPU bytes per block pixel to plan for at this detection threshold.
+
+    Never returns less than :data:`BYTES_PER_BLOCK_PX`: above 0 there are fewer masks, but the weights
+    and workspace still dominate, and planning a BIGGER block there would re-introduce the same crash
+    from the other side.
+    """
+    t = float(cellprob_threshold or 0.0)
+    if t >= 0.0:
+        return BYTES_PER_BLOCK_PX
+    frac = min(1.0, abs(t) / abs(_SENSITIVITY_MEMORY_FLOOR))
+    return BYTES_PER_BLOCK_PX * (1.0 + (_SENSITIVITY_MEMORY_FACTOR - 1.0) * frac)
+
+
+#: The ONE Cellpose model, kept across runs. Rebuilding per segmentation leaked it: the previous
+#: model stayed alive in the previous run's closure, and three runs consumed 4.25 GiB where one
+#: consumes 3.25. Construction is also seconds long, so reuse is faster as well as safer. Keyed on the
+#: only thing that changes what gets BUILT — the thresholds are per-``eval`` arguments, not model
+#: properties.
+_MODEL_CACHE = {}
+
+
+def release_cellpose_model():
+    """Drop the cached model and free its GPU memory.
+
+    Exists so a GPU left in a bad state is recoverable without restarting the application, and so
+    tests can start from a known-empty cache.
+    """
+    _MODEL_CACHE.clear()
+    _empty_cuda()
+
+
 def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
                          cellprob_threshold=None, normalize=None, min_size=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).
@@ -372,12 +419,14 @@ def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
         gpu = bool(_ug())
     except Exception:
         gpu = False
-    if hasattr(_cpm, "Cellpose"):           # v3
-        model = _cpm.Cellpose(gpu=gpu, model_type="cyto3")
-        api = "v3"
-    else:                                   # v4 (cellpose-SAM)
-        model = _cpm.CellposeModel(gpu=gpu)
-        api = "v4"
+    api = "v3" if hasattr(_cpm, "Cellpose") else "v4"
+    cached = _MODEL_CACHE.get((api, gpu))
+    if cached is None:
+        cached = (_cpm.Cellpose(gpu=gpu, model_type="cyto3") if api == "v3"
+                  else _cpm.CellposeModel(gpu=gpu))
+        _MODEL_CACHE.clear()                # only ever ONE model resident
+        _MODEL_CACHE[(api, gpu)] = cached
+    model = cached
 
     # Only explicitly-set knobs travel; see the docstring on why this is `is not None`.
     _tuned = {k: v for k, v in (("flow_threshold", flow_threshold),
@@ -409,7 +458,7 @@ def gpu_free_bytes():
 
 
 def choose_block_size(W, H, gpu, free_bytes=None, margin=128,
-                      min_block=1024, max_block=6144):
+                      min_block=1024, max_block=6144, cellprob_threshold=0.0):
     """Pick a starting segmentation block size that adapts to the GPU and image.
 
     On GPU it scales with free VRAM (so a big card uses big blocks → fewer
@@ -419,8 +468,11 @@ def choose_block_size(W, H, gpu, free_bytes=None, margin=128,
     import math
     img_max = max(int(W), int(H))
     if gpu and free_bytes:
-        # Rough Cellpose peak ≈ K bytes per block pixel; 0.5 safety fraction.
-        K = 700.0
+        # Cellpose peak ≈ K bytes per block pixel, MEASURED rather than guessed, and raised as the
+        # detection threshold drops because more foreground means more mask reconstruction. The 0.5
+        # safety fraction stays: the measurement is a torch-allocated peak and excludes allocator
+        # fragmentation and anything allocated outside torch.
+        K = bytes_per_block_px(cellprob_threshold)
         side = int(math.sqrt(max(1.0, free_bytes * 0.5 / K)))
     else:
         side = 3072
