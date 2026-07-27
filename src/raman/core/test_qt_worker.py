@@ -317,3 +317,51 @@ def test_busy_context_manager(_app):
         assert w.calls == [False]
         assert lbl.text == "Working…"
     assert w.calls == [False, True]
+
+
+# --- the global thread pool must not hand back a reused OS thread -------------------------------
+
+def test_harden_global_threadpool_retires_pooled_threads():
+    """MEASURED 2026-07-27, and the cause of a reproducible crash on a second "Find More Cells".
+
+    napari/superqt run segmentation as a QRunnable on QThreadPool.globalInstance(). With Qt's default
+    30 s expiry, SIX consecutive runs all executed on ONE OS thread (native id 61988) while CPython
+    built a NEW foreign _DummyThread for each — so the Python thread state was torn down and recreated
+    on a thread that never exits.
+
+    torch 2.11's bundled pybind11 uses the non-simple GIL path: gil_scoped_acquire reads a cached
+    PyThreadState* out of a per-OS-thread Win32 TLS slot that has NO destructor, and calls
+    PyEval_AcquireThread(that pointer) whenever it differs from the attached state — which is
+    _PyThreadState_Attach, the exact function in "Fatal Python error: _PyThreadState_Attach: non-NULL
+    old thread state". A stale pointer requires the OS thread to have survived a previous run.
+
+    Setting the expiry to 0 retires an idle pooled thread immediately: measured 6 distinct OS threads
+    over 6 runs. That removes the substrate without touching the generator, the yields, the cancel
+    semantics or the progress plumbing.
+    """
+    pytest.importorskip("qtpy")
+    from qtpy.QtCore import QThreadPool
+    from qtpy.QtWidgets import QApplication
+    from raman.core.qt_worker import harden_global_threadpool
+
+    QApplication.instance() or QApplication([])
+    pool = QThreadPool.globalInstance()
+    before = pool.expiryTimeout()
+    try:
+        pool.setExpiryTimeout(30000)          # Qt's default: the crashing configuration
+        harden_global_threadpool()
+        assert pool.expiryTimeout() == 0, (
+            "a pooled thread that outlives a run is what carries the stale pybind11 tstate pointer")
+    finally:
+        pool.setExpiryTimeout(before)
+
+
+def test_harden_global_threadpool_never_raises_without_qt():
+    """Startup hardening must never be the thing that stops the application from booting."""
+    from raman.core import qt_worker
+    real = qt_worker._global_threadpool
+    try:
+        qt_worker._global_threadpool = lambda: (_ for _ in ()).throw(RuntimeError("no Qt"))
+        qt_worker.harden_global_threadpool()          # must not raise
+    finally:
+        qt_worker._global_threadpool = real

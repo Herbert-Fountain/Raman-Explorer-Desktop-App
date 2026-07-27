@@ -314,3 +314,50 @@ def run_in_thread(fn, on_done, *, name=None):
     ``Exception`` it raised — to ``on_done`` on the main thread. Returns the ``Task`` (kept alive by the
     module registry, so storing it is no longer required, though harmless)."""
     return run_task(fn, on_done=on_done, name=name)
+
+
+def _global_threadpool():
+    """The Qt global thread pool. Split out so a test can make it fail."""
+    from qtpy.QtCore import QThreadPool
+    return QThreadPool.globalInstance()
+
+
+def harden_global_threadpool():
+    """Stop Qt's global thread pool from handing a job a thread that outlived a previous job.
+
+    Nothing in this package uses ``QThreadPool`` — ``run_task`` above deliberately uses a fresh
+    ``threading.Thread`` that exits when it is done. But napari/superqt run their workers as
+    ``QRunnable`` on ``QThreadPool.globalInstance()``, and the segmentation dispatch still goes
+    through that path.
+
+    MEASURED 2026-07-27: with Qt's default 30 s expiry, six consecutive ``thread_worker`` runs all
+    executed on ONE OS thread (native id 61988), while CPython created a NEW foreign ``_DummyThread``
+    for each of them. So a Python thread state was built and torn down six times on an OS thread that
+    never exits and whose thread-local slots are never cleared.
+
+    That is the substrate for the crash the operator hit repeatedly on a second "Find More Cells":
+
+        Fatal Python error: _PyThreadState_Attach: non-NULL old thread state
+
+    torch 2.11 bundles pybind11's NON-simple GIL path. ``gil_scoped_acquire`` reads a cached
+    ``PyThreadState*`` from a per-OS-thread Win32 TLS slot that has no destructor, and when that
+    pointer differs from the currently attached state it calls ``PyEval_AcquireThread`` on it — which
+    is ``_PyThreadState_Attach``, the exact function that aborts. Its guard short-circuits only when
+    the two pointers are EQUAL; a stale-but-different pointer walks straight into the abort. A stale
+    pointer can only exist if the OS thread survived an earlier run.
+
+    Setting the expiry to 0 retires an idle pooled thread immediately: measured 6 distinct OS threads
+    over 6 runs. It is one setting, and it leaves the generator, the progress yields and the cancel
+    semantics of the existing worker completely untouched — which is why it is preferred over
+    restructuring that worker, a change that would move several variables at once.
+
+    Cost: a thread creation (tens of microseconds) per background job, against jobs that run for
+    tens of seconds. Never raises — a failure here must not stop the application from starting.
+    """
+    try:
+        _global_threadpool().setExpiryTimeout(0)
+        _logger.debug("global QThreadPool expiry set to 0 (no thread outlives a job)")
+        return True
+    except Exception:
+        _logger.debug("could not harden the global QThreadPool", exc_info=True)
+        return False

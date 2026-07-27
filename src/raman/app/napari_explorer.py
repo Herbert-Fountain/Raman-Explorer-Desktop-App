@@ -235,6 +235,7 @@ _t_mark("top-level imports complete (numpy + local modules + heavy deps)")
 from raman.core.crash_logging import (install_crash_logging as _install_crash_logging,
                            wrap_excepthook as _wrap_excepthook,
                            write_session_end as _write_session_end)
+from raman.core.qt_worker import harden_global_threadpool as _harden_global_threadpool
 
 # `_logger` is bound near the top of this module, above `_t_mark`'s first call site.
 
@@ -1414,6 +1415,7 @@ def main():
     # blank canvas painting while main() builds all the panels. We show the
     # fully-built window (and drop the splash) right before napari.run().
     viewer = napari.Viewer(title="Raman Cell Explorer", show=False)
+    _harden_global_threadpool()   # no pooled thread may outlive a job; see qt_worker for the crash
     _t_mark("napari.Viewer() object constructed")
     # Light theme by default — switch with viewer.theme = "dark" in console
     # if you prefer the dark UI later.

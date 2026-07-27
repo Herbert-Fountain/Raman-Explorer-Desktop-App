@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-302 entries across 2 months, newest first — the same order as the notebook itself.
+303 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 295 entries
+### 2026-07 — 296 entries
 
+- 2026-07-27 — [The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction](#2026-07-27--the-segmentation-crash-named-at-last-a-pooled-thread-a-stale-pybind11-pointer-and-a-retraction)
 - 2026-07-27 — [Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values](#2026-07-27--experiment-parameter-fields-sa-b-gal-in-the-vocabulary-and-a-truncation-that-misread-values)
 - 2026-07-27 — [The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it](#2026-07-27--the-segmentation-crash-recurred-what-the-breadcrumb-showed-and-closing-the-blind-spot-that-hid-it)
 - 2026-07-27 — [A crash on the second "Find More Cells": three measured GPU-memory faults](#2026-07-27--a-crash-on-the-second-find-more-cells-three-measured-gpu-memory-faults)
@@ -330,6 +331,93 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction
+
+**Motivation.** The crash recurred a third time, on the same action — a second *Find More Cells* on
+well A5. This time the descriptor-2 capture added a few hours earlier (previous entry) was in place,
+and it recorded what every previous occurrence had hidden.
+
+**What the log finally said.**
+
+    Fatal Python error: _PyThreadState_Attach: non-NULL old thread state
+
+    Current thread 0x0000e14c [Thread (pooled)] (most recent call first):
+      File "cellpose/core.py", line 49 in _use_gpu_torch
+      File "raman/imaging/segment_mosaic.py", line 446 in make_cellpose_runner
+      File "raman/targeting/targeting_segmentation.py", line 509 in _job
+      File "superqt/utils/_qthreading.py", line 441 in work
+
+Not a CUDA fault and not memory: a **CPython runtime fatal error**, on a **pooled** worker thread.
+
+**A retraction, because it changes what an earlier conclusion was worth.** The previous entry argued
+that the crash before this one was "the session's only note, therefore the process's FIRST Cellpose
+run, so neither the model leak nor a shared model can apply." That inference was **invalid**, and the
+traceback above is what exposes it. `crash_log_note` was emitted from `_on_yield`, on the main thread,
+which runs only after the worker's sentinel yield — and the sentinel comes *after* `make_cellpose_runner`.
+A crash inside `make_cellpose_runner` on a second press therefore writes **no second note**. One note
+is not evidence that only one run occurred; it is exactly what a second-press crash looks like. The
+independent observation in that entry — 21.7 GB of VRAM free — still stands on its own and still rules
+out exhaustion for the run that *was* logged. The claim about which run crashed does not.
+
+**The mechanism, measured rather than reasoned.** Two facts, each established by direct measurement
+on this machine:
+
+*Pooled threads are reused totally, not occasionally.* Six consecutive `thread_worker` runs all
+executed on **one** OS thread (native id 61988), while CPython created a **new** foreign
+`_DummyThread` object for each of them. So a Python thread state is built and torn down six times on
+an OS thread that never exits and whose thread-local slots are never cleared. The same loop through
+this project's own `qt_worker.run_task` gives six distinct OS threads and real `Thread` objects,
+because it uses a fresh `threading.Thread` that exits when done.
+
+*There is a specific consumer of a stale pointer on that thread.* torch 2.11 bundles pybind11's
+non-simple GIL path. `gil_scoped_acquire` reads a cached `PyThreadState*` out of a per-OS-thread Win32
+TLS slot **which has no destructor**, and when that pointer differs from the currently attached state
+it calls `PyEval_AcquireThread` on it — which *is* `_PyThreadState_Attach`, the exact function that
+aborted. Its guard short-circuits only when the two pointers are equal; a stale-but-different pointer
+walks straight into the abort. A stale pointer can only exist if the OS thread survived an earlier
+run. That is a complete causal chain from a design choice to the observed fatal error.
+
+**The change is one line.** `QThreadPool.globalInstance().setExpiryTimeout(0)` retires an idle pooled
+thread immediately. Measured: six runs, six distinct OS threads, against one thread for all six at
+Qt's 30-second default.
+
+**Methodological decision — why not the larger fix.** The obvious repair is to move segmentation onto
+`qt_worker.run_task` like every other background job in the application. It was deliberately NOT done.
+That port changes thread reuse, Python-versus-foreign thread creation, and the progress/cancel
+plumbing all at once, and three separate reproduction attempts have already shown this failure to be
+timing-sensitive — so "it stopped crashing" afterwards would have been weak evidence about which
+change mattered. A review of the port also found three ways a literal translation breaks silently:
+`run_task` would treat the worker's generator object as the result and never run it; a cancelled task
+delivers no callback at all, so the segment buttons would stay disabled forever; and `worker.quit()`
+interrupts at the next yield where `Task.cancel()` only sets a flag the compute must poll. The
+one-line setting isolates thread reuse as a single variable and leaves the generator, the yields and
+the cancel semantics untouched. The port remains available if this proves insufficient.
+
+**Closing the blind spot that caused the retraction.** A breadcrumb is now written as the first
+statement on the worker thread, before anything that can take the process down, and it records two
+facts that were missing: the **run number** within the process, and the **OS thread id**. The run
+number is what distinguishes a second press from a first — the ambiguity that produced the wrong
+inference above. The thread id is a standing check on the fix itself: if a future crash log ever shows
+two runs sharing one thread id, the pool hardening has regressed.
+
+**What is NOT established.** The crash has still never been reproduced on demand — three faithful
+replays of the operator's own image, including two consecutive presses through the real application,
+all completed cleanly. So the fix cannot be demonstrated by making a reproducible failure stop. What
+*is* demonstrated is that the mechanism's precondition is gone: runs no longer share an OS thread.
+Two alternatives survive and are worth naming — a sticky CUDA context from the previous run, which a
+fresh thread would not reset, and any fault that does not depend on thread identity at all. The
+`gpu_free_bytes` / `autotune_block` / per-block `eval` calls remain torch entry points on the worker,
+and cellpose's redundant CUDA re-probe was deliberately left in place rather than cached, so that a
+recurrence lands in the same recognisable frame instead of a new one.
+
+**Verification.** Full suite green. Five new tests: the pool hardening sets the expiry and never
+raises without Qt; the breadcrumb precedes the model load, carries an advancing run number and the
+thread id, and survives a failing write. Then the real application, two consecutive *Find More Cells*
+presses on the real well: 5228 to 6059 to 6848 cells, unchanged from before, and the log now reads
+`run #1 ... thread=40644` followed by `run #2 ... thread=62392` — different threads, which is the
+whole point, and the first time that fact has ever been visible.
+
 
 ## 2026-07-27 — Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values
 

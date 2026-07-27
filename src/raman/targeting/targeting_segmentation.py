@@ -18,6 +18,34 @@ else:
     _Base = object
 
 
+#: How many segmentation runs this PROCESS has started. The crash that mattered only ever happened on
+#: a second press, and the log could not tell a second run from a first — so the count is recorded.
+_SEG_RUN_COUNT = 0
+
+
+def _seg_run_note(knobs, diam, W, H):
+    """Write the "a segmentation is starting" breadcrumb, from the worker thread, before any heavy
+    work. Records the run number and the OS thread, because both were the missing facts.
+
+    The OS thread id is here because a POOLED thread reused across runs is what carried the stale
+    pybind11 thread-state pointer behind "Fatal Python error: _PyThreadState_Attach". If a future
+    crash log ever shows two runs sharing one thread id, the pool hardening has regressed.
+
+    Never raises: a breadcrumb must not be the thing that breaks a run.
+    """
+    global _SEG_RUN_COUNT
+    try:
+        import threading
+        from raman.core.crash_logging import crash_log_note
+        _SEG_RUN_COUNT += 1
+        crash_log_note(
+            f"segmentation run #{_SEG_RUN_COUNT} starting: thread={threading.get_native_id()} "
+            f"diameter={diam or 'auto'} flow={knobs.get('flow_threshold')} "
+            f"cellprob={knobs.get('cellprob_threshold')} image={W}x{H}")
+    except Exception:
+        _logger.debug("could not write the segmentation start breadcrumb", exc_info=True)
+
+
 class SegmentationMixin(_Base):
     def _ensure_blank_labels(self):
         """Return the label mask, reconstructing it from the cell outlines (and
@@ -506,6 +534,14 @@ class SegmentationMixin(_Base):
 
             @_tw
             def _job():
+                # FIRST thing on the worker thread, before anything that can take the process down.
+                # The other breadcrumb is written from _on_yield on the MAIN thread, i.e. only after
+                # the sentinel yield below — so a crash inside make_cellpose_runner (which is exactly
+                # where the 2026-07-27 fatal thread-state error struck) left NO note at all, and the
+                # single note from the PREVIOUS press was misread as proof that no earlier run had
+                # happened. Recording the run number and the OS thread here is what distinguishes a
+                # first run from a second, and a fresh worker thread from a recycled one.
+                _seg_run_note(seg_knobs, diam, W, H)
                 run_seg, gpu = _seg.make_cellpose_runner(diam, **seg_knobs)   # off-thread
                 free_vram = _seg.gpu_free_bytes()
                 # The block has to be planned for THIS run's threshold: a more sensitive run needs

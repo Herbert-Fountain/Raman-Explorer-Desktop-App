@@ -98,3 +98,46 @@ def test_opening_another_well_is_refused_while_a_segmentation_runs(_app):
     assert "_segmentation_in_flight" in src, (
         "the well swap must consult the segmentation lock; otherwise a run started on one well "
         "finishes while another is open")
+
+
+# --- the start-of-run breadcrumb -----------------------------------------------------------------
+
+def test_the_run_breadcrumb_is_written_before_any_heavy_work():
+    """The 2026-07-27 fatal crash struck INSIDE make_cellpose_runner, before the sentinel yield — and
+    the only breadcrumb was written from _on_yield on the main thread, i.e. after it. So the crashing
+    run left no trace, and the note from the PREVIOUS press was misread as evidence that no earlier
+    run had happened. The note must come from the worker, first thing."""
+    import inspect
+    from raman.targeting import targeting_segmentation as ts
+    src = inspect.getsource(ts.SegmentationMixin._on_segment_mosaic)
+    i_note = src.find("_seg_run_note(")
+    i_model = src.find("make_cellpose_runner(")
+    assert i_note != -1, "no start-of-run breadcrumb"
+    assert i_note < i_model, "the breadcrumb must precede the model load, which is where it crashed"
+
+
+def test_the_run_breadcrumb_records_the_run_number_and_the_os_thread(monkeypatch):
+    """Both facts were the ones missing. The run number distinguishes a second press from a first;
+    the OS thread id would show a POOLED thread being reused, which is what carried the stale
+    pybind11 thread-state pointer into _PyThreadState_Attach."""
+    from raman.targeting import targeting_segmentation as ts
+    written = []
+    monkeypatch.setattr("raman.core.crash_logging.crash_log_note", written.append)
+    ts._seg_run_note({"flow_threshold": 0.5, "cellprob_threshold": -1.0}, 0, 3526, 3553)
+    ts._seg_run_note({"flow_threshold": 0.6, "cellprob_threshold": -2.0}, 0, 3526, 3553)
+    assert len(written) == 2, written
+    assert "run #" in written[0] and "thread=" in written[0], written[0]
+    # The counter must ADVANCE, or a second press is indistinguishable from a first.
+    n0 = int(written[0].split("run #")[1].split()[0])
+    n1 = int(written[1].split("run #")[1].split()[0])
+    assert n1 == n0 + 1, (written[0], written[1])
+
+
+def test_a_failing_breadcrumb_never_breaks_the_run(monkeypatch):
+    from raman.targeting import targeting_segmentation as ts
+
+    def _boom(_msg):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("raman.core.crash_logging.crash_log_note", _boom)
+    ts._seg_run_note({}, 0, 1, 1)          # must not raise
