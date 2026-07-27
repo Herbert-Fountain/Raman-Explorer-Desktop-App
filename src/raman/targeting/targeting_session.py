@@ -51,18 +51,63 @@ class SessionMixin(_Base):
             self._state["_dirty"] = False
             self._update_window_title()
 
+    def _settle_launch_state(self):
+        """Clear the dirty flag left by construction-time defaulting, so a freshly launched app does
+        not claim unsaved changes before the operator has touched anything.
+
+        Seeding a default is not an edit, but some of those defaults live under savable keys (the
+        ``"fl"`` glue dict is seeded with ``setdefault`` during panel construction, and ``"fl"`` is in
+        ``SAVABLE_KEYS``), so the shared-state hook fires and the title reads
+        "Untitled session — Unsaved changes" on launch. A title that lies the moment the window opens
+        is a title nobody reads afterwards.
+
+        Only a launch with **nothing open** is provably clean. If a session is already named, its flag
+        was set by the load/save path and is not ours to clear.
+        """
+        if self._state.get("session_path"):
+            return
+        self._mark_clean()
+
     def _update_window_title(self):
-        """Set the napari window title to
-        ``Raman Cell Explorer — <session file> — <Saved | Unsaved changes>``. A never-saved,
-        never-edited launch shows the plain app name; unsaved new work before its first save shows
-        "Untitled session"."""
+        """Set the napari window title.
+
+        With an experiment open the EXPERIMENT is the document and the session is a well inside it::
+
+            Raman Cell Explorer — Plate A Experiment
+            Raman Cell Explorer — Plate A Experiment — well A3 — Unsaved changes
+
+        With a well open the indicator describes that well's SESSION. With no well open it describes
+        the EXPERIMENT's own last write, which happens on every edit — "Saved" once the index is
+        written, "NOT SAVED" if that write failed — rather than staying silent and leaving the operator
+        to guess whether their typing landed. The well's
+        bundle filename is deliberately not shown: inside an experiment ``wells/A3.zip`` is an
+        implementation detail, and the operator is looking for the plate they named.
+
+        Without an experiment the historical single-session form is unchanged::
+
+            Raman Cell Explorer — <session file> — <Saved | Unsaved changes>
+            Raman Cell Explorer — Untitled session — Unsaved changes
+            Raman Cell Explorer
+        """
         import os as _os
         _v = getattr(self, "_viewer", None)
         if _v is None:
             return
         _p = self._state.get("session_path")
         _dirty = bool(self._state.get("_dirty"))
-        if _p:
+        _exp = self._state.get("experiment_name")
+        _well = self._state.get("active_well_id")
+        if _exp:
+            _parts = [str(_exp)]
+            if _well:
+                _parts.append(f"well {_well}")
+                _parts.append("Unsaved changes" if _dirty else "Saved")
+            elif self._state.get("experiment_saved") is True:
+                _parts.append("Saved")
+            elif self._state.get("experiment_saved") is False:
+                _parts.append("NOT SAVED")
+            _title = "Raman Cell Explorer — " + " — ".join(_parts)
+        elif _p:
             _title = (f"Raman Cell Explorer — {_os.path.basename(_p)} — "
                       f"{'Unsaved changes' if _dirty else 'Saved'}")
         elif _dirty:

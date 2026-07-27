@@ -885,3 +885,65 @@ def test_wells_from_one_capture_are_reported_as_comparable(_app, tmp_path):
     panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
     panel._compare_btn.click()
     assert shown[0][0]["comparability"]["comparable"] is True
+
+
+# ==================================================================================================
+# Save feedback — the parameters are written on every edit, but nothing said so
+# ==================================================================================================
+#
+# Every field commit rewrites experiment.json, so entered parameters are already on disk. The operator
+# had no way to know that: nothing on the panel mentioned saving, and File > Save As / the floppy icon
+# are SESSION actions that refuse ("load a Bright Field image first") when only metadata exists. Silent
+# success is indistinguishable from silent failure.
+
+def _status_panel(exp, status):
+    return ep._ExperimentPanel(
+        get_experiment=lambda: exp, on_open_well=lambda _w: None, cluster_palette=PALETTE,
+        on_dirty=lambda: status)
+
+
+def test_editing_a_field_reports_that_it_was_saved(_app):
+    exp = _imaged_exp()
+    panel = _status_panel(exp, {"saved": True, "note": "All changes saved to Plate A.rexp"})
+    panel._plate.select("A1")
+    panel._field_inputs["passage"][0].setText("6")
+    panel._on_field_edit("passage")
+    assert "saved" in panel._save_lbl.text().lower()
+    assert "Plate A.rexp" in panel._save_lbl.text()
+
+
+def test_a_failed_write_is_reported_not_swallowed(_app):
+    """A save that failed must never read as saved — that is the one thing worse than no indicator."""
+    exp = _imaged_exp()
+    panel = _status_panel(exp, {"saved": False, "note": "Could not save: permission denied"})
+    panel._plate.select("A1")
+    panel._field_inputs["passage"][0].setText("6")
+    panel._on_field_edit("passage")
+    assert "could not save" in panel._save_lbl.text().lower()
+
+
+def test_the_saved_and_failed_states_are_visually_distinct(_app):
+    exp = _imaged_exp()
+    ok = _status_panel(exp, {"saved": True, "note": "All changes saved"})
+    bad = _status_panel(exp, {"saved": False, "note": "Could not save: disk full"})
+    for p in (ok, bad):
+        p._plate.select("A1")
+        p._field_inputs["passage"][0].setText("6")
+        p._on_field_edit("passage")
+    assert ok._save_lbl.styleSheet() != bad._save_lbl.styleSheet(), \
+        "a failure must not look like a success"
+
+
+def test_a_panel_with_no_experiment_folder_says_so_up_front(_app):
+    """Before any edit: entering parameters with no experiment open stores them only in the session,
+    and the operator should know that before typing a screenful."""
+    exp = _imaged_exp(folder=None)
+    panel = _status_panel(exp, None)
+    assert panel._save_lbl.text(), "the save state must be stated without waiting for an edit"
+    assert "experiment" in panel._save_lbl.text().lower()
+
+
+def test_a_folder_backed_panel_states_where_it_saves_before_any_edit(_app):
+    exp = _imaged_exp(folder="/tmp/Plate A Experiment.rexp")
+    panel = _status_panel(exp, None)
+    assert "Plate A Experiment.rexp" in panel._save_lbl.text()

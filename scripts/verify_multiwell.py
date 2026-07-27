@@ -79,6 +79,9 @@ def run(objs, workdir):
     from raman.app import experiment_panel as ep
     from raman.session import experiment_store as store
 
+    st0 = objs["targeting_window"]._state
+    boot = {"dirty": bool(st0.get("_dirty")), "title": str(objs["viewer"].title)}
+
     images = make_images(os.path.join(workdir, "images"))
     ctl = objs["experiment_controller"]
     router = objs["mode_router"]
@@ -127,6 +130,26 @@ def run(objs, workdir):
         assert "sessions" in loc.replace(chr(92), "/"), loc
         return loc
     check("new experiments default to the session-bundle folder", _default_location)
+
+    def _launch_title():
+        """A freshly launched app must not claim unsaved changes: construction seeds defaults under
+        savable keys, which fires the dirty hook."""
+        # The menu handler above already adopted an experiment, so re-check the launch invariant from
+        # the state the app booted with, recorded before anything was created.
+        assert boot["dirty"] is False, f"the app booted dirty ({boot['dirty']!r})"
+        assert boot["title"] == "Raman Cell Explorer", boot["title"]
+        return f"launch title = {boot['title']!r}"
+    check("a freshly launched app claims no unsaved changes", _launch_title)
+
+    def _title_names_experiment():
+        st = objs["targeting_window"]._state
+        assert st.get("experiment_name") == "Via menu", st.get("experiment_name")
+        title = str(objs["viewer"].title)
+        assert "Via menu" in title, title
+        assert "Untitled session" not in title, title
+        assert "Unsaved" not in title, f"an experiment with no open well claims unsaved work: {title}"
+        return title
+    check("the window title names the open experiment", _title_names_experiment)
 
     # Re-adopt the experiment this run is actually about.
     ctl.open_experiment(exp_folder)
@@ -203,6 +226,13 @@ def run(objs, workdir):
         assert state.get("um_per_px") is None, "the previous well's calibration survived"
         return f"bf {state['bf_img'].shape}, fl loaded={state.get('fl', {}).get('stack') is not None}"
     check("opening an images-only well loads it and leaves no trace of the previous one", _open_fresh)
+
+    def _title_names_well():
+        title = str(objs["viewer"].title)
+        assert "well A3" in title, title
+        assert "A3.zip" not in title, f"the bundle filename leaked into the title: {title}"
+        return title
+    check("the window title names the open well alongside the experiment", _title_names_well)
 
     def _save_target():
         want = store.bundle_path_for(ctl.get_experiment(), "A3")
@@ -306,7 +336,95 @@ def run(objs, workdir):
         return verdict["reason"][:70] + "..."
     check("a separately-imaged well is reported as NOT comparable", _not_comparable)
 
-    # --- 8. screenshot the Experiment tab -----------------------------------------------------
+    # --- 9. save clarity: is it an experiment or a session? -----------------------------------
+    def _panel_states_where_it_saves():
+        exp = ctl.get_experiment()
+        panel2 = ctl.build_widget()._experiment_panel
+        text = panel2.save_status_text()
+        assert text, "the panel says nothing about where entries are saved"
+        assert os.path.basename(str(exp.folder)) in text, text
+        return text
+    check("the panel states where parameters are saved, before any edit", _panel_states_where_it_saves)
+
+    def _edit_reports_saved():
+        panel2 = ctl.build_widget()._experiment_panel
+        panel2._plate.select("D1")
+        wdg, _kind = panel2._field_inputs["cell_type"]
+        wdg.setCurrentText("pHDF")
+        panel2._on_field_edit("cell_type")
+        text = panel2.save_status_text()
+        assert "saved" in text.lower(), text
+        # ...and it really is on disk, not merely claimed.
+        import json
+        raw = json.load(open(os.path.join(str(ctl.get_experiment().folder), "experiment.json"),
+                             encoding="utf-8"))
+        assert raw["wells"]["D1"]["metadata"]["cell_type"] == "pHDF", raw["wells"].get("D1")
+        return f"{text!r} and confirmed on disk"
+    check("an edit reports saved AND is on disk", _edit_reports_saved)
+
+    def _save_experiment_confirms():
+        status = ctl.save_experiment()
+        assert status and status.get("saved") is True, status
+        return status["note"]
+    check("File > Save Experiment confirms rather than erroring about a brightfield",
+          _save_experiment_confirms)
+
+    def _herbs_scenario():
+        """Herb's report: load BF/FL in Targeting Setup while an experiment is open, then Save — and be
+        prompted to invent a SESSION filename. Inside an experiment the save must go to a WELL."""
+        from raman.app import dialogs
+        exp = ctl.get_experiment()
+        state["session_path"] = None                    # as a fresh direct BF load leaves it
+        state["bf_orig_name"] = "A5_BF.tif"             # the operator's own filename
+        asked = {}
+        real_item, real_confirm = dialogs.choose_item, dialogs.confirm
+
+        def _item(owner, title, label, items, current=0):
+            asked["label"] = label
+            asked["default"] = items[current]
+            return items[current], True                 # accept the suggested well
+
+        dialogs.choose_item = _item
+        dialogs.confirm = lambda *a, **k: True
+        try:
+            aimed = ctl.claim_session_for_well()
+        finally:
+            dialogs.choose_item, dialogs.confirm = real_item, real_confirm
+
+        assert aimed is True, "the save was not aimed into the experiment"
+        assert "which well" in asked["label"].lower(), asked["label"]
+        assert asked["default"].startswith("A5"), \
+            f"the well was not pre-selected from the filename: {asked['default']!r}"
+        want = store.bundle_path_for(exp, "A5")
+        assert state.get("session_path") == want, f"{state.get('session_path')!r} != {want!r}"
+        return f"asked {asked['label']!r}, suggested {asked['default']!r} -> wells/A5.zip"
+    check("a save inside an experiment goes to a WELL, not a new session file", _herbs_scenario)
+
+    def _already_aimed_asks_nothing():
+        """Once aimed, a re-save must be silent — no repeat prompt on every Ctrl+S."""
+        from raman.app import dialogs
+        real = dialogs.choose_item
+        dialogs.choose_item = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("asked again for an already-aimed save"))
+        try:
+            assert ctl.claim_session_for_well() is True
+        finally:
+            dialogs.choose_item = real
+        return "no repeat prompt"
+    check("an already-aimed save does not ask again", _already_aimed_asks_nothing)
+
+    def _no_experiment_falls_back():
+        """With no experiment open the plain single-session workflow must be untouched."""
+        import types as _types
+        from raman.app import napari_explorer as ne
+        assert ne._aim_save_at_experiment({"fn": None}) is False
+        assert ne._aim_save_at_experiment({"fn": lambda: False}) is False
+        boom = {"fn": lambda: (_ for _ in ()).throw(RuntimeError("x"))}
+        assert ne._aim_save_at_experiment(boom) is False, "a failure must not block Save-As"
+        return "falls back to the ordinary Save As"
+    check("with no experiment open the session workflow is unchanged", _no_experiment_falls_back)
+
+    # --- 10. screenshot the Experiment tab ----------------------------------------------------
     def _shot():
         from raman.app import gui_probe
         qtw = objs["viewer"].window._qt_window

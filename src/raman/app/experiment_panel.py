@@ -64,6 +64,11 @@ _STATUS_LEGEND = (("empty", "Empty"), ("configured", "Configured"),
                   ("imaged", "Imaged"), ("acquired", "Acquired"))
 #: A well whose color-by value is missing renders neutral grey — so "missing" never reads as "low".
 _MISSING_COLOR = (214, 214, 218, 255)
+#: Save-state text colours. Green states a completed write; amber states that entries are NOT on disk.
+#: Distinct in wording AND colour — a failure that merely reads differently is too easy to skim past.
+_SAVED_FG = "#237A54"
+_UNSAVED_FG = "#6B5A1E"
+_UNSAVED_BG = "#FBF3DD"
 
 # ---- the typed field catalog (plate-architecture design §4.2) --------------------------------------
 # (key, label, kind, options-or-unit). kinds: 'categorical' (an editable combo of suggestions),
@@ -521,6 +526,7 @@ class _ExperimentPanel:
         outer.addWidget(self._build_right_pane(), 1)   # the editor grows to fill the width
 
         self._refresh_progress()
+        self._refresh_save_hint()
         self._apply_color_by()
 
         exp = self._get_experiment()
@@ -549,6 +555,13 @@ class _ExperimentPanel:
         title.setObjectName("exp_title")
         v.addWidget(title)
         self._title_lbl = title
+
+        # Where these parameters go, stated BEFORE any typing and updated after every edit. The
+        # entries are written to the experiment index on each commit, but silent success is
+        # indistinguishable from silent failure — so it is said out loud either way.
+        self._save_lbl = QLabel()
+        self._save_lbl.setWordWrap(True)
+        v.addWidget(self._save_lbl)
 
         self._progress_lbl = QLabel()
         self._progress_lbl.setStyleSheet(f"color:{_MUTED}; font-weight:600;")
@@ -911,11 +924,54 @@ class _ExperimentPanel:
         self._fire_dirty()
 
     def _fire_dirty(self):
-        if self._on_dirty is not None:
-            try:
-                self._on_dirty()
-            except Exception:                    # never let a persistence hook crash the editor
-                _logger.debug("on_dirty hook raised", exc_info=True)
+        """Persist the edit and SHOW what happened. The hook reports ``{"saved": bool, "note": str}``;
+        anything else (a legacy hook, or a raise) falls back to describing where the panel saves."""
+        if self._on_dirty is None:
+            return
+        try:
+            status = self._on_dirty()
+        except Exception:                        # never let a persistence hook crash the editor
+            _logger.debug("on_dirty hook raised", exc_info=True)
+            self._show_save_status({"saved": False,
+                                    "note": "Could not save — see the log for details."})
+            return
+        self._show_save_status(status if isinstance(status, dict) else None)
+
+    def _show_save_status(self, status):
+        """Paint the save state. A failure must never look like a success, so the two get different
+        colours as well as different words — colour alone is not a message, and words alone are easy
+        to skim past."""
+        if not status:
+            self._refresh_save_hint()
+            return
+        note = str(status.get("note") or "")
+        saved = status.get("saved")
+        if saved is True:
+            css = f"color:{_SAVED_FG}; font-size:11px;"
+        elif saved is False:
+            css = (f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; font-size:11px; "
+                   f"font-weight:600; padding:3px 6px; border-radius:3px;")
+        else:
+            css = f"color:{_MUTED}; font-size:11px;"
+        self._save_lbl.setText(note)
+        self._save_lbl.setStyleSheet(css)
+
+    def _refresh_save_hint(self):
+        """The resting message: where an edit will land, said before the operator types a screenful."""
+        folder = getattr(self._get_experiment(), "folder", None)
+        if folder:
+            self._save_lbl.setText(f"Saving to {os.path.basename(str(folder))} — every entry is "
+                                   f"written as you make it.")
+            self._save_lbl.setStyleSheet(f"color:{_SAVED_FG}; font-size:11px;")
+        else:
+            self._save_lbl.setText("No experiment open — entries are held in the session only. "
+                                   "File ▸ New Experiment to store them on disk.")
+            self._save_lbl.setStyleSheet(f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; "
+                                         f"font-size:11px; padding:3px 6px; border-radius:3px;")
+
+    def save_status_text(self):
+        """The save state as shown — a read-only surface for tests and diagnostics."""
+        return self._save_lbl.text()
 
     # --- scope / colour-by handlers -----------------------------------------
     def _on_scope_changed(self, _idx):

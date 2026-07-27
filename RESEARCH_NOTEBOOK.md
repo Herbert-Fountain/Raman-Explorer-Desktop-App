@@ -19,10 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-292 entries across 2 months, newest first — the same order as the notebook itself.
+294 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 285 entries
+### 2026-07 — 287 entries
 
+- 2026-07-26 — ["Is this an experiment or a session?" — making saving legible](#2026-07-26--is-this-an-experiment-or-a-session--making-saving-legible)
+- 2026-07-26 — [The window title names the experiment, and a launch no longer claims unsaved changes](#2026-07-26--the-window-title-names-the-experiment-and-a-launch-no-longer-claims-unsaved-changes)
 - 2026-07-26 — [A shipped crash in New Experiment, and why the verification missed it](#2026-07-26--a-shipped-crash-in-new-experiment-and-why-the-verification-missed-it)
 - 2026-07-26 — [Shared multi-well captures, capture-scoped illumination correction, and an honest cross-well comparison](#2026-07-26--shared-multi-well-captures-capture-scoped-illumination-correction-and-an-honest-cross-well-comparison)
 - 2026-07-26 — [Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures](#2026-07-26--multi-well-experiments-per-well-images-an-experiment-folder-and-the-flat-field-rule-for-shared-captures)
@@ -320,6 +322,115 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-26 — "Is this an experiment or a session?" — making saving legible
+
+**Motivation.** Three related reports from the running application, all versions of one question. A
+screenful of plate parameters was entered with no indication it had been saved. The window title named
+a session while the panel named an experiment. And loading a bright field in Targeting Setup while an
+experiment was open, then pressing Save, prompted for a **session filename** — leaving the operator to
+ask, reasonably, which of the two things they were working in.
+
+**What was actually true.** The parameters were already saved. A probe against the running app
+confirmed that a single field commit leaves `{'metadata': {'cell_type': 'pHDF'}}` in `experiment.json`
+immediately — the index is rewritten on every edit. Nothing anywhere said so, and `File ▸ Save As`
+(a session action) refuses without a bright field, so the one control the operator reached for reported
+failure while the data was already on disk. Silent success is indistinguishable from silent failure,
+and here it was actively contradicted by the only feedback available.
+
+**The model, stated.** Inside an experiment it is both, hierarchically: the **experiment** is the
+document (a folder), and each **well's** work is a session bundle within it. The operator should
+therefore never be asked to name a session file while an experiment is open — they should be asked
+which *well* they just imaged, which is a question about their bench work rather than about the file
+layout. That is the change.
+
+**What changed.**
+
+*Saving is now stated, not implied.* The Experiment panel carries a save line under the title that says
+where entries go **before** any typing ("Saving to Plate A.rexp — every entry is written as you make
+it"), and after each edit reports the actual outcome of the write. Success and failure differ in
+wording *and* colour: a failed write must never read as a success, and colour alone is not a message.
+The outcome comes from the write itself rather than from an assumption that it worked.
+
+*The window title names the experiment.* `Raman Cell Explorer — Plate A Experiment — Saved`, and with a
+well open `— well A3 — Unsaved changes`. With a well open the indicator describes that well's session;
+with no well open it describes the experiment's own last write. The well's bundle filename is
+deliberately not shown — inside an experiment `wells/A3.zip` is an implementation detail.
+
+*A save inside an experiment goes to a well.* `claim_session_for_well` intercepts the save while an
+experiment is open: if the pending path already points inside the experiment folder it saves silently,
+and otherwise it asks which well, then aims the save at that well's slot. The well is **pre-selected**
+from the bright-field filename (`A1_BF.tif` → A1) as a suggestion the operator confirms — never an
+automatic assignment, because filing one well's data under another to save a click is not a trade worth
+making. Overwriting a well that already holds measurements asks first. Declining falls back to the
+ordinary Save-As prompt rather than erroring, and with no experiment open the single-session workflow is
+byte-for-byte unchanged.
+
+*`File ▸ Save Experiment`* confirms the index is written, so "did that save?" has an answer that does
+not depend on trusting an invisible mechanism.
+
+**A note on the earlier tuple bug.** The `(text, ok)` defect recorded in the previous entry left a real
+folder on disk named `('Plate A', True).rexp` — a declined experiment, materialised under a Python
+literal. Worth recording because it shows the blast radius of that class of bug: it did not merely
+crash, it wrote. The new `dialogs.choose_item` returns the same `(item, ok)` shape and its docstring
+states plainly that callers must unpack it.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` is at 25 checks against the
+running application, six of them new — the panel states its save target before any edit; an edit
+reports saved *and* is confirmed present in `experiment.json`; `Save Experiment` confirms rather than
+erroring; Herb's exact scenario aims the save at `wells/A5.zip` after suggesting A5 from the filename;
+an already-aimed save does not prompt again; and with no experiment open the fallback is the ordinary
+Save As, including when the aiming hook itself raises.
+
+
+## 2026-07-26 — The window title names the experiment, and a launch no longer claims unsaved changes
+
+**Motivation.** Creating an experiment called "Plate A Experiment" left the title bar reading
+`Raman Cell Explorer — Untitled session — Unsaved changes`. It named nothing the operator had just
+done, and asserted unsaved work that did not exist.
+
+**Two separate faults.** The first is a gap in the multi-well work: the title only ever described the
+*session*, and the session is a well **inside** an experiment. With the experiment now being the
+document, the title had nothing to say about it. The second is older — the app has always launched
+claiming unsaved changes. Panel construction seeds a default with
+`_state.setdefault("fl", FLState.new_state_dict())`, and `"fl"` is in `SAVABLE_KEYS`; unlike a routed
+key, a missing `_extra` key really is inserted, so the shared state's dirty hook fires during
+construction. This was **verified as pre-existing** by running a boot probe against `d63dd4a`, the last
+commit before any of the multi-well code — it reported `_dirty = True` there too. Worth stating
+plainly rather than assuming: the two faults arrived from different directions and only looked like one
+bug because they appear in the same string.
+
+**What changed.** The title now reads, with an experiment open::
+
+    Raman Cell Explorer — Plate A Experiment
+    Raman Cell Explorer — Plate A Experiment — well A3 — Unsaved changes
+
+Three decisions inside that. The saved/unsaved indicator appears **only once a well is open**, because
+that flag describes the well's session; an experiment on its own has nothing pending, since its index
+is rewritten on every edit, so claiming "Unsaved changes" there would describe work that does not
+exist. The well's bundle filename is deliberately **not** shown — inside an experiment `wells/A3.zip`
+is an implementation detail and the operator is looking for the plate they named. And the
+single-session form is untouched when no experiment is open, so the older workflow reads exactly as
+before.
+
+The experiment name and open well are published into the shared state under `experiment_name` and
+`active_well_id`, both deliberately absent from `SAVABLE_KEYS`: they describe what is on screen rather
+than what is in the file, so writing them cannot mark the session dirty, and they survive the per-well
+state reset on a swap, which clears only savable and well-derived keys.
+
+`_settle_launch_state` clears the construction-time flag, guarded so that it only ever fires for a
+launch with **nothing open** — if a session is already named, its flag was set by the load/save path
+and is not ours to clear. It is called *before* the `_CAPTURE_READY` branch rather than after, so the
+headless harness settles identically and can verify it; placed after, the check would have passed in
+the real app and been invisible to the script meant to prove it.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` is now at 19 checks against the
+running application, three of them new: the launch title is exactly `Raman Cell Explorer` with the
+dirty flag clear, the title names an open experiment without claiming unsaved work, and it names the
+open well (`Raman Cell Explorer — Dox verify — well A3 — Saved`) without leaking the bundle filename.
+The launch state is captured from the booted app before anything is created, so the assertion is about
+the real launch rather than a reconstruction of it.
+
 
 ## 2026-07-26 — A shipped crash in New Experiment, and why the verification missed it
 

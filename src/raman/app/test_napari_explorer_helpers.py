@@ -397,7 +397,8 @@ class TestWireExperimentFileActions:
         menu = _FakeMenu()
         acts = ne._build_file_menu(menu, None, lambda: None, lambda: None)
         ne._wire_experiment_file_actions(menu, None, acts, self._controller())
-        assert [a.text for a in menu.added][-2:] == ["New Experiment", "Open Experiment"]
+        assert ([a.text for a in menu.added][-3:]
+                == ["New Experiment", "Open Experiment", "Save Experiment"])
         # Registering into the prune set is what stops them being hidden on the next show — the set is
         # re-read by the closure, so a late addition survives.
         menu.show_menu()

@@ -812,11 +812,32 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             _holder["path"] = path
         return _holder["exp"]
 
+    def _publish_title_context(exp_name=None, well_id=None):
+        """Tell the window title which experiment (and well) is open.
+
+        Both keys are deliberately absent from ``SAVABLE_KEYS`` — they describe what is on screen, not
+        what is in the file — so writing them cannot mark the session dirty, and they survive the
+        per-well state reset on a swap, which only clears savable and well-derived keys."""
+        st = _state()
+        if st is None:
+            return
+        st["experiment_name"] = exp_name
+        st["active_well_id"] = well_id
+        refresh = getattr(targeting_window, "_update_window_title", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                _logger.debug("refreshing the window title failed", exc_info=True)
+
     def _adopt(exp):
         """Make a folder-backed experiment the active container and land on the plate."""
         _holder["exp"] = exp
         _holder["folder"] = exp.folder
         _holder["path"] = None
+        # A newly adopted experiment has no open well yet, so the title names the experiment alone.
+        _publish_title_context(exp.name, None)
+        _publish_save_state(True, f"Saved to {exp.name}.")
         router.switch("Experiment")
         return exp
 
@@ -841,19 +862,114 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
 
     def _on_meta_dirty():
-        """An Experiment-tab edit → persist it. A folder-backed experiment writes its index (the
-        container's own record); the legacy 1-well case still folds the metadata into the SAVABLE
-        session key, whose whole-value write fires the AppState dirty hook."""
+        """An Experiment-tab edit -> persist it, and REPORT what happened.
+
+        A folder-backed experiment writes its index immediately, so entries are on disk the moment they
+        are made; the legacy 1-well case folds them into the savable session key instead, where they
+        wait for a Save. Returns ``{"saved": bool, "note": str}`` so the panel can say which — a write
+        that silently failed is otherwise indistinguishable from one that silently succeeded.
+        """
+        import os as _os
         exp = _get_experiment()
         if _holder["folder"] is not None:
+            where = _os.path.basename(str(_holder["folder"]))
             try:
                 _store.write_index(exp)
-            except Exception:
+            except Exception as exc:
                 _logger.exception("could not write the experiment index")
-            return
+                return _publish_save_state(False, f"Could not save to {where}: {exc}")
+            return _publish_save_state(True, f"All changes saved to {where}.")
         st = _state()
         if st is not None:
             st["experiment_meta"] = _exp_mod.experiment_meta_dict(exp)
+        return _publish_save_state(None, "Held in the session only — File ▸ New Experiment to "
+                                         "store these parameters on disk.")
+
+    def _publish_save_state(saved, note):
+        """Record the outcome for the window title, and hand it back for the panel."""
+        st = _state()
+        if st is not None:
+            st["experiment_saved"] = saved
+        _refresh_title()
+        return {"saved": saved, "note": note}
+
+    def _refresh_title():
+        refresh = getattr(targeting_window, "_update_window_title", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                _logger.debug("refreshing the window title failed", exc_info=True)
+
+    def save_experiment():
+        """File ▸ Save Experiment — a confirmation rather than a necessity, since the index is
+        rewritten on every edit. "Did that save?" deserves an answer that does not require trusting an
+        invisible mechanism."""
+        if _holder["folder"] is None:
+            return {"saved": None,
+                    "note": "No experiment is open. File ▸ New Experiment creates one."}
+        return _on_meta_dirty()
+
+    def claim_session_for_well():
+        """Aim a session save INTO the open experiment, asking which well it belongs to.
+
+        Answers the question "is this an experiment or a session?". Inside an experiment it is both:
+        the experiment is the document, and each well's work is a session bundle within it. So while an
+        experiment is open the operator is never asked to name a session file — they are asked which
+        WELL they just imaged, which is the question they can actually answer.
+
+        Returns True once ``session_path`` points inside the experiment, so the caller can save
+        silently. False means no experiment is open, or the operator declined — and then the ordinary
+        Save-As prompt is the correct fallback, not an error.
+        """
+        import os as _os
+        if _holder["folder"] is None:
+            return False
+        st = _state()
+        if st is None:
+            return False
+        exp = _holder["exp"]
+        folder = _os.path.abspath(str(_holder["folder"]))
+        current = st.get("session_path")
+        if current and _os.path.abspath(str(current)).startswith(folder):
+            return True                            # already aimed at a well in this experiment
+        well_id = _ask_which_well(exp, st)
+        if not well_id:
+            return False
+        exp.ensure_well(well_id)
+        st["session_path"] = _store.bundle_path_for(exp, well_id)
+        _publish_title_context(exp.name, well_id)
+        _logger.info("session save aimed at well %s of %s", well_id, exp.name)
+        return True
+
+    def _ask_which_well(exp, st):
+        """Ask which well the loaded images belong to. Defaults to a well id found in the bright-field
+        filename — a suggestion the operator confirms, never an automatic assignment, because getting
+        it wrong would file one well's data under another."""
+        from raman.app import dialogs
+        labels, ids = [], []
+        for wid in _exp_mod.plate_well_ids():
+            status = exp.well_status_of(wid)
+            labels.append(f"{wid}  —  {status}")
+            ids.append(wid)
+        default = 0
+        guess = _well_id_in(st.get("bf_orig_name") or st.get("bf_path") or "")
+        if guess in ids:
+            default = ids.index(guess)
+        choice, ok = dialogs.choose_item(
+            targeting_window, "Save into experiment",
+            f"Which well of “{exp.name}” did you just image?", labels, default)
+        if not ok or not choice:
+            return None
+        well_id = ids[labels.index(choice)]
+        if exp.well_status_of(well_id) == "acquired" and not dialogs.confirm(
+                targeting_window,
+                f"Well {well_id} already holds measurements. Overwrite its saved data?",
+                destructive=True):
+            return None
+        return well_id
+
+
 
     def _swap_driver():
         if _driver["obj"] is None:                 # the two windows must be BUILT before it is exercised
@@ -906,6 +1022,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         if res is None:
             return                                 # guarded abort — leave the active well + mode unchanged
         _aim_session_at_the_well(exp, well_id)
+        if _holder["folder"] is not None:
+            _publish_title_context(exp.name, well_id)
         router.switch("Targeting Setup")
 
     def build_widget():
@@ -929,7 +1047,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
                            get_experiment=_get_experiment, new_experiment=new_experiment_folder,
                            open_experiment=open_experiment_folder,
-                           default_location=default_location)
+                           default_location=default_location,
+                           save_experiment=save_experiment,
+                           claim_session_for_well=claim_session_for_well)
 
 
 def _build_file_menu(file_menu, menubar, save_handler, load_handler):
@@ -984,6 +1104,40 @@ _UNSAFE_NAME_CHARS = '<>:"/\\|?*'
 #: Suffix marking an experiment folder. A plain suffix (not a real archive) — the folder must stay
 #: browsable so a well bundle can be copied out of it with no special tooling.
 EXPERIMENT_SUFFIX = ".rexp"
+
+
+def _aim_save_at_experiment(hook_holder) -> bool:
+    """Point the pending session save at a well of the open experiment. True once it is aimed.
+
+    False means no experiment is open, or the operator declined the well prompt — and then the ordinary
+    Save-As dialog is the right fallback, not an error. A failure here must never block a save, so it is
+    logged and treated as "not aimed": the operator still gets a working Save-As.
+
+    Module scope because ``main()`` is at the CI function-length ceiling.
+    """
+    hook = (hook_holder or {}).get("fn")
+    try:
+        return bool(hook and hook())
+    except Exception:
+        _logger.exception("aiming the save into the experiment failed")
+        return False
+
+
+def _well_id_in(text) -> str:
+    """The first 24-well plate id appearing in ``text`` (e.g. "A1" in "A1_BF.tif"), else "".
+
+    Used only to PRE-SELECT the well in the save prompt. It is a suggestion the operator confirms —
+    filing one well's data under another because a filename looked right is not a mistake worth
+    risking for one saved click.
+    """
+    import re as _re
+    from raman.session.experiment import plate_well_ids as _ids
+    valid = set(_ids())
+    for token in _re.findall(r"[A-Da-d][1-6]", str(text)):
+        upper = token.upper()
+        if upper in valid:
+            return upper
+    return ""
 
 
 def _experiment_folder_name(name: str) -> str:
@@ -1059,14 +1213,30 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             _logger.exception("could not open the experiment folder")
             dialogs.error(owner, f"Could not open the experiment: {exc}")
 
+    def _save_experiment():
+        """Confirm the experiment is written. The session's Save As refuses without a bright field,
+        which is right for a session but told an operator entering plate parameters that nothing had
+        saved — when in fact every entry had."""
+        saver = getattr(controller, "save_experiment", None)
+        if not callable(saver):
+            return
+        status = saver() or {}
+        note = str(status.get("note") or "")
+        if status.get("saved") is False:
+            dialogs.error(owner, note)
+        elif note:
+            dialogs.info(owner, note)
+
     if file_menu is not None:
         acts = (file_menu.addAction("New Experiment", _new_experiment),
-                file_menu.addAction("Open Experiment", _open_experiment))
+                file_menu.addAction("Open Experiment", _open_experiment),
+                file_menu.addAction("Save Experiment", _save_experiment))
         if session_acts is not None:
             session_acts.update(acts)             # so the prune-on-show keeps them visible
     elif menubar is not None:
         menubar.addAction("New Experiment", _new_experiment)
         menubar.addAction("Open Experiment", _open_experiment)
+        menubar.addAction("Save Experiment", _save_experiment)
     return _new_experiment, _open_experiment
 
 
@@ -1458,17 +1628,25 @@ def main():
         """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
         return _analysis_panel.build(ctx, parent)
 
+    # Filled once the experiment controller exists (it is built after this point in main()). While an
+    # experiment is open, a save belongs to one of its WELLS — the operator is asked which well, not
+    # asked to invent a session filename.
+    _exp_save_hook = {"fn": None}
+
     def _menu_save_session():
         _open_targeting_setup_window()       # ensure panel + handlers exist
         op = _targeting_session_ops.get("save")
         if op:
-            op(save_as=True)                 # "Save As": always prompt, so the user can rename the file
+            # Aimed at a well -> save straight there; otherwise prompt as before so the plain
+            # single-session workflow is unchanged.
+            op(save_as=not _aim_save_at_experiment(_exp_save_hook))
 
     def _toolbar_save_session():
         # Floppy icon / Ctrl+S: save silently to the already-named file. _save_session still prompts on
         # the FIRST save (session_path unset) via its `not _existing` branch, so this only skips the
         # dialog once the session has a name.
         _open_targeting_setup_window()       # ensure panel + handlers exist
+        _aim_save_at_experiment(_exp_save_hook)   # aim at a well first, if an experiment is open
         op = _targeting_session_ops.get("save")
         if op:
             op(save_as=False)
@@ -1757,6 +1935,7 @@ def main():
     # File ▸ New/Open Experiment. Wired HERE (not with the rest of the File menu above) because the
     # actions need the controller, which cannot be built until the two windows exist.
     _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
+    _exp_save_hook["fn"] = _experiment_controller.claim_session_for_well
     # Machine Learning mode (right of Results); switch/build live in _make_ml_controller to keep main() lean.
     _ml_controller = _make_ml_controller(
         show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style,
@@ -1813,6 +1992,15 @@ def main():
     # fully-wired app and return WITHOUT showing the window or entering napari.run(). The window is
     # flagged WA_DontShowOnScreen first so the capture tool can render it (and every panel) at full
     # fidelity with nothing ever appearing on screen. Normal runs skip this block entirely.
+    # Construction seeds defaults under savable keys (the "fl" glue dict is seeded with setdefault and
+    # IS savable), which fires the shared state's dirty hook — so without this the window opens
+    # claiming "Unsaved changes" before the operator has touched anything. Placed BEFORE the capture
+    # branch so the headless harness settles identically and can verify it.
+    try:
+        _targeting_window_obj._settle_launch_state()
+    except Exception:
+        _logger.debug("settling the launch dirty state failed", exc_info=True)
+
     if _CAPTURE_READY is not None:
         try:
             from qtpy.QtCore import Qt as _Qt_cap

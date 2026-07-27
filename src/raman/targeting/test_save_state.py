@@ -29,6 +29,9 @@ def _ns():
     ns._viewer = MagicMock()
     # Bind the REAL title updater so _mark_dirty/_mark_clean drive real title code, not a mock no-op.
     ns._update_window_title = types.MethodType(SessionMixin._update_window_title, ns)
+    # _settle_launch_state delegates to _mark_clean, so bind that for real too — a mock would report
+    # success without clearing anything.
+    ns._mark_clean = types.MethodType(SessionMixin._mark_clean, ns)
     return ns
 
 
@@ -140,7 +143,11 @@ def test_save_icon_saves_silently_when_named_while_menu_save_as_still_prompts():
     # _toolbar_save_session there instead — the original bug — still fails the second assertion.
     assert 'file_menu.addAction("Save As", save_handler)' in src
     assert ("_build_file_menu(_file_menu, _menubar, _menu_save_session, _menu_load_session)" in src)
-    assert "op(save_as=True)" in src
+    # File > Save As still PROMPTS — unless the save was already aimed at a well of an open experiment,
+    # in which case prompting for a session filename is the confusing thing this replaced. So the
+    # prompt is now conditional on that, and the floppy remains unconditionally silent.
+    assert "op(save_as=not _aim_save_at_experiment(_exp_save_hook))" in src
+    assert "def _aim_save_at_experiment(hook_holder)" in src
 
 
 def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():
@@ -154,3 +161,84 @@ def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():
     # fl['gates'] AND marks dirty per keystroke; editingFinished keeps the expensive BF recolor on commit.
     ex = open(os.path.join(_HERE, "..", "app", "explore_window.py"), encoding="utf-8").read()
     assert "_w.textEdited.connect(lambda *_a: self._write_fl_gate_config())" in ex
+
+
+# ---- the title names the EXPERIMENT once one is open (multi-well) -------------------------------
+#
+# The title used to describe only the session — the well INSIDE an experiment. So creating an
+# experiment named "Plate A Experiment" left the bar reading "Untitled session — Unsaved changes",
+# which named nothing the operator had just done and claimed unsaved work that did not exist. An
+# experiment is the document now; a session is a well within it.
+
+def test_the_title_names_an_open_experiment(_app):
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment"}
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer — Plate A Experiment"
+
+
+def test_an_experiment_with_no_open_well_claims_no_save_state(_app):
+    """Nothing is pending: the experiment index is rewritten on every edit. Saying "Unsaved changes"
+    with no well open describes work that does not exist."""
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment", "_dirty": True}
+    SessionMixin._update_window_title(ns)
+    assert "Unsaved" not in ns._viewer.title and "Saved" not in ns._viewer.title
+
+
+def test_the_title_names_the_open_well_and_its_save_state(_app):
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment", "active_well_id": "A3", "_dirty": True}
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer — Plate A Experiment — well A3 — Unsaved changes"
+    ns._state["_dirty"] = False
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title.endswith("well A3 — Saved")
+
+
+def test_the_experiment_name_wins_over_the_wells_bundle_filename(_app):
+    """Inside an experiment the bundle path is an implementation detail — wells/A3.zip means nothing
+    to the operator, who is looking for the plate they named."""
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment", "active_well_id": "A3",
+                 "session_path": "/x/Plate A Experiment.rexp/wells/A3.zip", "_dirty": False}
+    SessionMixin._update_window_title(ns)
+    assert "Plate A Experiment" in ns._viewer.title and "A3.zip" not in ns._viewer.title
+
+
+def test_a_plain_session_with_no_experiment_titles_exactly_as_before(_app):
+    """The single-session workflow is untouched."""
+    ns = _ns()
+    ns._state = {"session_path": "/a/b/cells.zip", "_dirty": False}
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer — cells.zip — Saved"
+
+
+def test_a_non_string_experiment_name_does_not_break_the_title(_app):
+    ns = _ns()
+    ns._state = {"experiment_name": ("Plate A", True)}
+    SessionMixin._update_window_title(ns)
+    assert isinstance(ns._viewer.title, str)
+
+
+# ---- a freshly launched app has no unsaved work -------------------------------------------------
+
+def test_the_launch_title_does_not_claim_unsaved_changes(_app):
+    """Seeding a default at construction (the "fl" glue dict is a savable key) fires the dirty hook,
+    so the app launched reading "Untitled session — Unsaved changes" before the operator had touched
+    anything. Verified at d63dd4a that this predates the multi-well work. A title that lies on launch
+    is a title nobody reads."""
+    ns = _ns()
+    ns._state = {"_dirty": True}                       # as construction leaves it
+    SessionMixin._settle_launch_state(ns)
+    assert ns._state["_dirty"] is False
+    assert ns._viewer.title == "Raman Cell Explorer"
+
+
+def test_settling_the_launch_state_leaves_a_loaded_session_alone(_app):
+    """Only a launch with nothing open is provably clean. If a session is already named, its flag is
+    whatever the load/save path set and must not be overwritten."""
+    ns = _ns()
+    ns._state = {"session_path": "/x/well1.zip", "_dirty": True}
+    SessionMixin._settle_launch_state(ns)
+    assert ns._state["_dirty"] is True, "a named session's dirty flag is not ours to clear"
