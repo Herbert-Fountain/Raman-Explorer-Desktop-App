@@ -1013,12 +1013,30 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return
         st["session_path"] = _store.bundle_path_for(exp, well_id)
 
+    def _segmentation_running():
+        """True while a segmentation worker is in flight on the targeting window."""
+        check = getattr(targeting_window, "_segmentation_in_flight", None)
+        try:
+            return bool(check()) if callable(check) else False
+        except Exception:
+            return False
+
     def _open_well(well_id):
         """Make ``well_id`` the active well. True once it is; False if a swap guard aborted.
 
         Does NOT change mode — the caller decides. Keeping the two apart is what lets the pre-switch
         hook activate a well without re-entering the router.
         """
+        if _segmentation_running():
+            # Leaving a well mid-segmentation means the result is computed for one well and discarded
+            # on arrival (the stamp in _apply_segmentation_result). Refusing here is the predictable
+            # behaviour — the operator keeps the run they started rather than losing it silently.
+            _logger.info("well swap to %s refused: a segmentation is running", well_id)
+            from raman.app import dialogs
+            dialogs.warn(targeting_window,
+                         "A segmentation is still running on the current well. Wait for it to "
+                         "finish, or cancel it, before switching wells.")
+            return False
         open_targeting_setup_window()              # ensure the single-session load/save surface exists
         open_explore_window()                      # ensure the Explore transient-state/build surface exists
         exp = _get_experiment()

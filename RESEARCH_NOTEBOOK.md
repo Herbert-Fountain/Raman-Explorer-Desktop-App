@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-300 entries across 2 months, newest first — the same order as the notebook itself.
+301 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 293 entries
+### 2026-07 — 294 entries
 
+- 2026-07-27 — [The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it](#2026-07-27--the-segmentation-crash-recurred-what-the-breadcrumb-showed-and-closing-the-blind-spot-that-hid-it)
 - 2026-07-27 — [A crash on the second "Find More Cells": three measured GPU-memory faults](#2026-07-27--a-crash-on-the-second-find-more-cells-three-measured-gpu-memory-faults)
 - 2026-07-26 — ["Find More Cells": one ordered question instead of two unexplained numbers](#2026-07-26--find-more-cells-one-ordered-question-instead-of-two-unexplained-numbers)
 - 2026-07-26 — [Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest](#2026-07-26--segmentation-tuning-the-app-was-using-one-of-cellposes-knobs-and-a-sweep-to-choose-the-rest)
@@ -328,6 +329,98 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it
+
+**Motivation.** The GPU-memory work earlier the same day (previous entry) was written up honestly as
+three measured faults that would each make such a crash more likely, with causation explicitly
+unproven. The operator then hit the crash again. This entry is what the new breadcrumb revealed, why
+the earlier diagnosis does not explain it, and the two changes that follow.
+
+**What the breadcrumb said.** The line written immediately before the heavy work survived the kill:
+
+    ===== session start 2026-07-27T01:42:40 pid=47808 =====
+    [01:45:02] segmenting: block=3072px gpu=True free_vram=21.7GB diameter=auto
+               flow=0.5 cellprob=-1.0 image=3526x3553
+
+Two things in it rule out the earlier explanation. **21.7 GB of VRAM was free** on a 12.5-megapixel
+image, so this was not memory exhaustion. And it was the **only** `segmenting:` note in that session,
+meaning it was the process's first Cellpose run — so neither the model leak nor a shared model
+between runs could apply. The memory faults fixed earlier were real and measured, but they were not
+what killed it here. `image=3526x3553` identifies the well exactly: A5, whose brightfield is
+3553x3526.
+
+**The crash could not be reproduced, in three attempts of increasing fidelity.** Because the well
+bundles store the brightfield they were built from, the operator's actual image was available rather
+than a stand-in. Replayed standalone at the logged parameters: 6059 cells, clean exit. Replayed
+inside the real application — real napari canvas, real OpenGL context, the same `thread_worker`, the
+same button — 5228 to 6059 cells, clean. Replayed as the operator described it, two consecutive
+presses stepping the sensitivity ladder: 5228 to 6059 to 6848 cells, VRAM flat at 0.58 GiB, clean.
+The failure is therefore data- or timing-dependent, not a deterministic property of that
+configuration.
+
+**The diagnostic itself had a hole, which is why there was nothing to read.** Rather than keep
+guessing at a cause, the crash logger was tested by deliberately crashing it four ways. The result
+corrects an assumption that had gone unexamined:
+
+| How the process dies | Recorded in `crash.log`? |
+| --- | --- |
+| Access violation | Yes — Windows fatal exception, C stack, Python traceback |
+| `os.abort()` (Python's own C runtime) | Yes — "Fatal Python error: Aborted" |
+| A foreign DLL's `abort()` / `TerminateProcess` / driver reset | **No. Nothing at all.** |
+| A native library's error text on the way down | **No. Invisible to every mechanism present.** |
+
+`faulthandler` covers more than it was given credit for. What it cannot see is a process ended from
+outside Python's C runtime — and that bottom pair is exactly the observed signature: a session start,
+a breadcrumb, silence. An asynchronous CUDA fault fits it precisely, because an illegal memory access
+inside a kernel surfaces at an unrelated later synchronisation point, on a thread Python may not own.
+
+The fourth row is the one that was costing information. CUDA prints its diagnosis to **file
+descriptor 2 directly**; reassigning `sys.stderr` cannot see it, because the C library never consults
+that object. So descriptor 2 now points at `crash.log`, with `sys.stderr` rebound to the saved
+descriptor so console output is unaffected. Confirmed by triggering a real device-side assert: the
+message `IndexKernel.cu:111 ... "index out of bounds" failed` now lands in the log, where previously
+nothing appeared at all.
+
+**Methodological decision — the file, not a pipe.** The obvious implementation tees descriptor 2
+through a pipe drained by a background thread, which preserves console output. It was rejected: the
+write worth capturing happens microseconds before the process dies, and a daemon thread is not
+guaranteed to be scheduled again, so that design would reliably lose the single most important line.
+Writing to the file is synchronous on the crashing thread and cannot deadlock the way a full pipe
+buffer can. A test pins this by writing and then calling `os._exit`, with no opportunity to flush or
+schedule anything.
+
+**A named, documented crash mechanism sitting in the segmentation path.** Cellpose reconstructs masks
+by building a `torch.sparse_coo_tensor` from flow-following point coordinates, and torch emits a
+warning on *every* run saying it does so with invariant checks disabled, and that memory errors and
+SEGFAULTs occur when an invariant is violated. On GPU a bad index is an illegal memory access inside
+a kernel — the asynchronous, tracebackless death described above. This is a hypothesis consistent
+with all the evidence, not a demonstrated cause; it has not been shown to be what fired.
+
+The checks are now enabled before any Cellpose work, which converts that native death into a
+catchable Python error naming the offending tensor. **This does not change any segmentation result.**
+Measured on the operator's real A5 brightfield at the crashed parameters: 34.6 s to 35.8 s, a 3.5%
+overhead, for an identical 6059 cells. Given that the alternative outcome is losing the application
+and the run, the trade is not close.
+
+**What is NOT established.** The crash still has not been reproduced, and no direct evidence names
+its cause. The sparse-tensor path is the leading candidate because it is a documented native-crash
+mechanism in the exact code that runs, it is data-dependent (which explains three clean replays), and
+it becomes more likely as the detection threshold drops (more foreground points admitted) — but that
+is a coherent story, not a measurement. Enabling the checks is defensible independently: running with
+them off is running the documented SEGFAULT path for no measured benefit. If the crash recurs, the
+descriptor-2 capture should record what CUDA said, which is the piece that has been missing every
+time so far.
+
+**Verification.** Full suite green. Five new tests: four for native capture (a raw descriptor-2 write
+reaches the log; the final write before `os._exit` survives, proving capture is synchronous; an
+800 KB burst neither deadlocks nor truncates; Python-level stderr still reaches the console exactly
+once) and one pinning that segmentation never runs with the invariant checks off. Both changes were
+then exercised through the real application: two consecutive *Find More Cells* presses produced
+5228 to 6059 to 6848 cells, identical to the run before the changes, and `crash.log` grew 319 bytes
+across the whole session — the redirect does not flood it, because application logging goes to
+stdout.
+
 
 ## 2026-07-27 — A crash on the second "Find More Cells": three measured GPU-memory faults
 

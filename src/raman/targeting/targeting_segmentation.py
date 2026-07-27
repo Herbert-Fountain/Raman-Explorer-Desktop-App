@@ -46,7 +46,7 @@ class SegmentationMixin(_Base):
                 labels = None
         return labels
 
-    def _apply_segmentation_result(self, cells):
+    def _apply_segmentation_result(self, cells, for_well=None):
         """Install a fresh segmentation result into state, invalidating everything keyed to the OLD
         cell numbering.
 
@@ -57,7 +57,25 @@ class SegmentationMixin(_Base):
         ``segment_mosaic_iter`` renumbers every cell ``i + 1``, so cell id 7 after a re-segmentation
         is a DIFFERENT physical cell from id 7 before it. Anything keyed on the old ids is therefore
         not merely stale but actively WRONG, and must be dropped here rather than left for a
-        consumer to trip over."""
+        consumer to trip over.
+
+        ``for_well`` is the well the run was STARTED for. If the active well has changed since — the
+        operator switched wells while the segmentation was still running — the result is discarded.
+        Measured 2026-07-27: without this, 77 of well A1's cells were written into A3, silently, and
+        A3 would then be saved with them, exported for targeting and measured. Nothing downstream
+        disagrees, because every consumer sees one consistent and wrong well.
+
+        The segmentation runs on napari's ``thread_worker`` rather than through ``qt_worker`` with a
+        ``group=``, so the swap's worker quiesce never reached it. This stamp holds regardless of how
+        the well changed, including routes added later.
+        """
+        active = self._state.get("active_well_id")
+        if for_well and active and for_well != active:
+            self._log(f"Discarded a segmentation computed for well {for_well} — well {active} is "
+                      f"open now. Re-run it on {active} if you still want it.", color="orange")
+            _logger.warning("dropped stale segmentation: computed for %s, active is %s",
+                            for_well, active)
+            return
         self._state["mosaic_cells"] = cells
         self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
         # The label MASK is keyed on cell id too, and is the one that bites hardest: consumers do
@@ -430,6 +448,9 @@ class SegmentationMixin(_Base):
         diam = float(self._seg_mosaic_diam.value())
         # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
         seg_knobs = self._segmentation_knobs()
+        # The well this run belongs to. Captured NOW so a result that arrives after a well swap can be
+        # recognised as belonging elsewhere and discarded rather than applied to whatever is open.
+        seg_for_well = self._state.get("active_well_id")
         # The Cellpose model load, GPU/VRAM probe, block-size auto-tune and
         # segmentation ALL run inside the worker below, so the UI never
         # blocks — even the model load (a few seconds) is off the GUI thread.
@@ -464,7 +485,7 @@ class SegmentationMixin(_Base):
             dlg.setValue(done)
 
         def _finish_ok(cells):
-            self._apply_segmentation_result(cells)
+            self._apply_segmentation_result(cells, for_well=seg_for_well)
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")

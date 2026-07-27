@@ -588,3 +588,33 @@ def test_releasing_the_model_lets_the_next_run_rebuild_it(monkeypatch):
     sm.make_cellpose_runner(0.0)
     assert len(built) == 2
     sm.release_cellpose_model()
+
+
+# --- sparse-invariant checks --------------------------------------------------------------------
+
+def test_segmentation_enables_torch_sparse_invariant_checks():
+    """Cellpose reconstructs masks through a torch sparse COO tensor built with invariant checks
+    DISABLED — it warns on every single run that this causes memory errors and SEGFAULTs when an
+    invariant is violated. On GPU a bad index is an illegal memory access inside a kernel: it is
+    asynchronous, it surfaces at an unrelated synchronisation point, and it ends the process with no
+    Python traceback. That is the signature of the crash reported 2026-07-27, which logged nothing at
+    all — not even faulthandler's "Fatal Python error".
+
+    Enabling the checks converts that native death into a catchable Python error. MEASURED cost on
+    the operator's real A5 brightfield: 34.6s -> 35.8s (3.5%), with identical output (6059 cells
+    either way). Cheap enough that the trade is not close.
+    """
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("cellpose")
+    from raman.imaging.segment_mosaic import make_cellpose_runner
+    was = torch.sparse.check_sparse_tensor_invariants.is_enabled()
+    try:
+        if was:
+            torch.sparse.check_sparse_tensor_invariants.disable()
+        make_cellpose_runner(0.0)
+        assert torch.sparse.check_sparse_tensor_invariants.is_enabled(), (
+            "segmentation must not run with sparse invariant checks off — that is the documented "
+            "SEGFAULT path")
+    finally:
+        if was:
+            torch.sparse.check_sparse_tensor_invariants.enable()

@@ -391,6 +391,32 @@ def release_cellpose_model():
     _empty_cuda()
 
 
+def _enable_sparse_invariant_checks():
+    """Turn on torch's sparse-tensor invariant checking before any Cellpose work.
+
+    Cellpose reconstructs masks by building a ``torch.sparse_coo_tensor`` from the flow-following
+    point coordinates (``dynamics.py``), and torch warns on EVERY run that it does so with invariant
+    checks implicitly disabled — "Memory errors (e.g. SEGFAULT) will occur when operating on a sparse
+    tensor which violates the invariants". On GPU, an out-of-range index is an illegal memory access
+    inside a kernel: asynchronous, surfacing at some unrelated later synchronisation, killing the
+    process with no Python traceback and no faulthandler dump.
+
+    That is precisely the crash reported 2026-07-27, which left a breadcrumb and nothing else. With
+    checks on, the same condition raises a catchable ``RuntimeError`` naming the bad tensor, so the
+    run fails with a message instead of taking the application down.
+
+    MEASURED cost on the operator's real A5 brightfield (3526x3553, block 3072, flow 0.5,
+    cellprob -1.0): 34.6s -> 35.8s, a 3.5% overhead, for an identical 6059 cells. Idempotent, and a
+    torch too old to have the API is simply left alone.
+    """
+    try:
+        import torch
+        if not torch.sparse.check_sparse_tensor_invariants.is_enabled():
+            torch.sparse.check_sparse_tensor_invariants.enable()
+    except Exception:
+        _logger.debug("could not enable sparse invariant checks", exc_info=True)
+
+
 def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
                          cellprob_threshold=None, normalize=None, min_size=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).
@@ -414,6 +440,7 @@ def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
     matters: ``0.0`` is a legitimate explicit value for both thresholds.
     """
     from cellpose import models as _cpm
+    _enable_sparse_invariant_checks()
     try:
         from cellpose.core import use_gpu as _ug
         gpu = bool(_ug())
