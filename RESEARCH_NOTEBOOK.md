@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-315 entries across 2 months, newest first — the same order as the notebook itself.
+316 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 308 entries
+### 2026-07 — 309 entries
 
+- 2026-07-28 — [Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window](#2026-07-28--named-well-groups-removed-a-middle-tier-nobody-used-taken-out-of-the-data-model-as-well-as-the-window)
 - 2026-07-27 — [Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained](#2026-07-27--experiment-window-second-pass-a-comparison-tab-a-legend-that-reads-against-the-plate-and-the-grey-strip-explained)
 - 2026-07-27 — [Painting well parameters, and a pass over the Experiment window's wording](#2026-07-27--painting-well-parameters-and-a-pass-over-the-experiment-windows-wording)
 - 2026-07-27 — [Scrolling a dropdown crashed the application: the wheel guard fed itself](#2026-07-27--scrolling-a-dropdown-crashed-the-application-the-wheel-guard-fed-itself)
@@ -343,6 +344,81 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-28 — Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window
+
+**Motivation.** Reviewing the Experiment window, the operator asked what the "Editing scope" selector
+and the "Make Group" button were for and whether they were redundant. They were. Rather than hide the
+controls and leave the concept in the file format, the tier was removed properly — a saved structure
+that no interface can create is worse than no structure, because it persists in files, is read back on
+every open, and the next person to touch the cascade has to reason about a case that can no longer
+arise.
+
+**What groups were.** The parameter cascade had three tiers: a plate default, then a *named group* of
+wells, then the individual well, with the most specific value winning. A group was a saved set — "the
+treated column", "the controls" — that could carry its own metadata and cascade it to its members.
+The idea was reasonable and the implementation worked; it simply never earned its keep, because two
+things built since do the same job more directly. Painting copies one well's parameters across its
+neighbours by dragging, which is how a plate actually gets laid out. Selecting several wells and
+typing once writes all of them. Neither requires naming a set first, and naming was the part the
+operator never did.
+
+**What was removed.** The `groups` field on `Experiment` and its four methods (`add_group`,
+`set_group_field`, `remove_group`, `groups_of_well`); the middle clause of `resolve_field`, which is
+now two-tier; the group branch of `well_status_of`; the `groups` entry in `to_dict` and in the written
+index. In the window: the "Make Group" button and its handler, the group branch of the per-field
+provenance badge, and the scope selector's per-group entries — it now offers exactly two, "This Well"
+and "All Wells". The "Cascade: a plate default → …" explanatory sentence went with the tier it
+described.
+
+**Reading an experiment saved before today.** This is the part that needed care rather than deletion.
+An `experiment.json` written by an earlier build still carries a `groups` key, and a plate whose
+parameters were configured *at group scope* has real values living there. Silently ignoring the key
+would drop those values with no trace — the wells would open with parameters missing and nothing
+would say why. Both the loader and `apply_experiment_meta` therefore read the key, and log a warning
+naming each group that carries metadata, so a plate that loses values says so at the point of loading.
+The key is not rewritten: the tier is gone, so re-emitting it would be inventing structure. Groups
+that exist but carry no metadata — the common case, a named selection with nothing configured on it —
+are dropped without comment, since there is nothing to lose.
+
+For this project's own data the question is empirical, and the answer is nothing: the working plate
+opens with all twenty-four wells intact, every parameter resolving from the well tier
+(`A1` cell type `pHDF`, source `well`), and no warning raised. Groups were never used on it.
+
+**A defect this exposed.** Removing the tier left a dangling reference in the scope-change handler —
+`setVisible(plate or group)`, where `group` no longer existed. It raised `NameError` at the top of the
+handler, which aborted the scope switch *before* the editor refreshed, so the window kept showing the
+previous scope's values while the model had already changed. Worth recording because of what did and
+did not catch it: the repository's dangling-globals guard is a symtable check for module-level names
+and cannot see a dead *local*, and the exception surfaced only as a wrong displayed value in a test
+that was checking something else entirely. A stale local in a Qt slot is quiet in a way a stale global
+is not, because Qt swallows the traceback and the operator sees a control that simply does not
+respond.
+
+**Verification.** Full suite green. The four tests that exercised group behaviour were replaced rather
+than deleted, by tests for the contract that succeeded them: the scope selector offers exactly two
+scopes and no more, `Make Group` and its handler are absent, a multi-well selection still writes every
+selected well, and an All-Wells edit still reaches a well that carries no override. The last two are
+the capabilities that made groups redundant, so they are now pinned — if either regressed, the
+argument for removing the tier would no longer hold. On the disk side, the loader's warning is tested
+against an index carrying a group with metadata and against one carrying an empty group, since only
+the first should say anything.
+
+**A warning test that could not fail, and how it was caught.** Those two loader tests were written
+with pytest's `caplog` first, and both passed. They were worthless. This application configures its
+own logging and sets `propagate = False` on the `raman` logger, so `caplog` — which attaches to the
+true root — captured nothing at all: `caplog.text` was the empty string. The positive test failed
+loudly, which is how the problem surfaced, but the negative one ("an empty group stays quiet") passed
+for the worst possible reason, since *nothing* is trivially quiet. Mutating the loader to warn on
+every group left it green.
+
+Both are now rewritten onto a handler attached to the logger itself, and both were re-checked by
+mutation in each direction: warning unconditionally reddens the empty-group test, and disabling the
+warning reddens the values-reported one. The sibling module's tests already carried this helper with a
+docstring describing the same trap, which is the actual lesson — the failure mode was known, written
+down, and repeated anyway, because `caplog` is the obvious first reach. A log assertion in this
+codebase is unfalsifiable unless it captures at `raman.<module>`, and a passing "it stays silent"
+test proves nothing until a mutation has made it speak.
 
 ## 2026-07-27 — Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained
 

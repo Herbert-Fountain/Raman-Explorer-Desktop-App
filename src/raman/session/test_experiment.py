@@ -62,12 +62,14 @@ def test_a_bundle_of_undetermined_content_still_reads_acquired():
     assert well_status(h) == "acquired"
 
 
-def test_well_status_of_reports_imaged_and_still_counts_group_membership():
+def test_well_status_of_reports_imaged_then_acquired():
+    """The content ladder. Named well-groups used to make a well 'configured' by membership alone;
+    they were removed 2026-07-27, so 'configured' now means the well has metadata of its own."""
     e = new_experiment("x", experiment_id="e")
-    e.add_group("G", ["A1"])
-    assert e.well_status_of("A1") == "configured"                     # group membership only
+    e.ensure_well("A1").metadata["cell_type"] = "pHDF"
+    assert e.well_status_of("A1") == "configured"                     # its own metadata
     e.ensure_well("A1").source = {"kind": "file", "bf": "/img/A1.tif"}
-    assert e.well_status_of("A1") == "imaged"                         # images outrank the group tier
+    assert e.well_status_of("A1") == "imaged"                         # images outrank metadata
     e.ensure_well("A1").bundle_path = "/x/A1.zip"
     e.ensure_well("A1").has_spectra = False
     assert e.well_status_of("A1") == "imaged"                         # saved, still unmeasured
@@ -365,61 +367,71 @@ def test_experiment_meta_dict_roundtrips_through_apply():
     assert e2.well("A1").bundle_path == "/a.zip"          # heavy ref preserved
 
 
-# --- named well-groups: the middle cascade tier (plate < group < well) -----------------------------
+# --- named well-groups were REMOVED -----------------------------------------------------------------
+#
+# The cascade was plate < group < well. Groups went on operator request 2026-07-27: painting parameters
+# across wells and editing a multi-well selection together cover what they were for, and a three-tier
+# cascade the operator could not describe is worse than a two-tier one they can.
 
-def test_group_field_cascades_to_members_between_plate_and_well():
+def test_the_cascade_is_two_tiers():
+    """A well's own value beats the plate default, and there is nothing in between."""
     e = new_experiment("x", experiment_id="e")
-    e.set_field("A1", "cell_type", "Huh7", scope="plate")     # plate default
-    e.add_group("Dox", ["B1", "B2"])
-    e.set_group_field("Dox", "treatment", "Dox 200nM")
-    assert e.resolve_field("B1", "treatment") == ("Dox 200nM", "group:Dox")   # group value + named source
-    e.set_group_field("Dox", "cell_type", "pHDF")
-    assert e.resolve_field("B1", "cell_type") == ("pHDF", "group:Dox")        # group beats plate
-    e.set_field("B1", "cell_type", "Huh7", scope="well")
-    assert e.resolve_field("B1", "cell_type") == ("Huh7", "well")             # well beats group
-    assert e.resolve_field("A1", "cell_type") == ("Huh7", "plate")            # non-member → plate
+    e.set_field("A1", "cell_type", "Huh7", scope="plate")
+    assert e.resolve_field("A1", "cell_type") == ("Huh7", "plate")
+    e.set_field("A1", "cell_type", "pHDF")
+    assert e.resolve_field("A1", "cell_type") == ("pHDF", "well")
 
 
-def test_last_defined_group_wins_when_a_well_is_in_several():
+def test_the_group_api_is_gone():
+    """Left behind, it would be a second way to write metadata that nothing displays."""
     e = new_experiment("x", experiment_id="e")
-    e.add_group("EarlyG", ["C1"]); e.set_group_field("EarlyG", "treatment", "A")
-    e.add_group("LaterG", ["C1"]); e.set_group_field("LaterG", "treatment", "B")
-    assert e.resolve_field("C1", "treatment") == ("B", "group:LaterG")        # later-defined wins
+    for name in ("add_group", "set_group_field", "remove_group", "groups_of_well"):
+        assert not hasattr(e, name), f"{name} survived the removal"
+    assert not hasattr(e, "groups")
 
 
-def test_remove_group_drops_the_group_tier():
+def _warnings_from(fn):
+    """Run ``fn`` and return the WARNING records this package emitted.
+
+    A handler attached directly to the logger, rather than ``caplog``: the application configures
+    its own logging, so a fixture that hangs off the root logger captured nothing here and the test
+    passed against a warning that was never emitted — a guard that could not fail.
+    """
+    import logging
+    records = []
+
+    class _Sink(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("raman.experiment")
+    sink = _Sink(level=logging.WARNING)
+    logger.addHandler(sink)
+    try:
+        fn()
+    finally:
+        logger.removeHandler(sink)
+    return " ".join(records)
+
+
+def test_an_index_written_before_the_removal_still_loads():
+    """A .rexp saved with groups must open. Groups with VALUES are reported, not dropped in silence:
+    those values used to cascade to their member wells and now do not, so a quiet drop would change
+    resolved metadata with nothing to point at."""
+    from raman.session.experiment import apply_experiment_meta
     e = new_experiment("x", experiment_id="e")
-    e.add_group("G", ["D1"]); e.set_group_field("G", "media", "DMEM")
-    assert e.resolve_field("D1", "media") == ("DMEM", "group:G")
-    e.remove_group("G")
-    assert e.resolve_field("D1", "media") == (None, "")
-    assert e.groups_of_well("D1") == []
+    said = _warnings_from(lambda: apply_experiment_meta(
+        e, {"name": "P", "plate_meta": {}, "wells": {},
+            "groups": {"Dosed": {"wells": ["A1"], "metadata": {"cell_type": "pHDF"}}}}))
+    assert e.name == "P"
+    assert "Dosed" in said, said
 
 
-def test_well_status_of_counts_group_membership_not_plate_defaults():
+def test_an_empty_group_record_passes_without_comment():
+    """Every experiment written by the previous build carries "groups": {} — warning on that would
+    cry wolf on every open."""
+    from raman.session.experiment import apply_experiment_meta
     e = new_experiment("x", experiment_id="e")
-    e.set_field("A1", "media", "DMEM", scope="plate")         # a plate default...
-    assert e.well_status_of("A1") == "empty"                  # ...does NOT make A1 'configured'
-    e.add_group("G", ["A1"])
-    assert e.well_status_of("A1") == "configured"             # group membership does
-    e.add_well(WellHandle("A2", bundle_path="/x.zip"))
-    assert e.well_status_of("A2") == "acquired"
-
-
-def test_add_group_validates_ids_and_dedupes():
-    e = new_experiment("x", experiment_id="e")
-    with pytest.raises(ValueError):
-        e.add_group("bad", ["Z9"])
-    g = e.add_group("G", ["A1", "A1", "A2"])
-    assert g["wells"] == ["A1", "A2"]                         # de-duped, order preserved
-
-
-def test_experiment_meta_roundtrips_groups():
-    e = new_experiment("Dox #3", experiment_id="e")
-    e.add_group("Dox 200nM", ["B1", "B2"])
-    e.set_group_field("Dox 200nM", "treatment", "Doxorubicin")
-    d = experiment_meta_dict(e)
-    assert d["groups"]["Dox 200nM"] == {"wells": ["B1", "B2"], "metadata": {"treatment": "Doxorubicin"}}
-    e2 = new_experiment("", experiment_id="e")
-    apply_experiment_meta(e2, d)
-    assert e2.resolve_field("B1", "treatment") == ("Doxorubicin", "group:Dox 200nM")
+    said = _warnings_from(lambda: apply_experiment_meta(
+        e, {"name": "P", "plate_meta": {}, "wells": {}, "groups": {}}))
+    assert "group" not in said.lower(), said

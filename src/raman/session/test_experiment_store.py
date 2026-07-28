@@ -4,7 +4,7 @@ This is the piece whose absence pinned the app to one well: with the plate map s
 single session's .zip, an experiment could not reference sibling wells. The store is that container —
 ``experiment.json`` alongside ``wells/`` and ``views/`` — and the properties that matter are:
 
-* it round-trips everything the in-memory container holds (metadata cascade, groups, captures, sources),
+* it round-trips everything the in-memory container holds (metadata cascade, captures, sources),
 * the folder is MOVABLE (internal references are relative), and
 * painting the plate never opens 24 zips: the expensive fact (does this well hold spectra?) is cached
   with a file stamp that invalidates it when the bundle changes underneath.
@@ -31,8 +31,10 @@ def _exp_with_wells(folder):
     e.ensure_well("A1").source = {"kind": "file", "bf": "/img/A1_BF.tif", "fl": "/img/A1_FL.tif"}
     e.ensure_well("A3").source = {"kind": "file", "bf": "/img/A3_BF.tif"}
     e.set_field("A3", "treatment_agent", "Doxorubicin", scope="well")
-    e.add_group("Dox", ["A3", "A5"])
-    e.set_group_field("Dox", "concentration", 200)
+    # Named well-groups were removed 2026-07-27; the fixture used to build one here. What it was
+    # really covering — that a per-well value and a plate default both survive a round trip — is
+    # still covered by the two set_field calls above.
+    e.set_field("A5", "concentration", 200, scope="well")
     return e
 
 
@@ -58,7 +60,7 @@ def test_create_experiment_refuses_to_overwrite_an_existing_experiment(tmp_path)
 
 # --- round trip -----------------------------------------------------------------------------------
 
-def test_round_trip_preserves_the_whole_cascade_groups_and_sources(tmp_path):
+def test_round_trip_preserves_the_whole_cascade_and_its_sources(tmp_path):
     e = _exp_with_wells(tmp_path / "e.rexp")
     write_index(e)
     back = load_experiment(str(tmp_path / "e.rexp"))
@@ -66,7 +68,7 @@ def test_round_trip_preserves_the_whole_cascade_groups_and_sources(tmp_path):
     assert back.experiment_id == e.experiment_id and back.name == "Dox dose-response #3"
     assert back.resolve_field("A1", "cell_type") == ("Huh7", "plate")
     assert back.resolve_field("A3", "treatment_agent") == ("Doxorubicin", "well")
-    assert back.resolve_field("A5", "concentration") == (200, "group:Dox")
+    assert back.resolve_field("A5", "concentration") == (200, "well")
     assert back.well("A1").source == {"kind": "file", "bf": "/img/A1_BF.tif", "fl": "/img/A1_FL.tif"}
     assert back.well("A3").source == {"kind": "file", "bf": "/img/A3_BF.tif"}
     assert well_status(back.well("A3")) == "imaged"
@@ -320,3 +322,66 @@ def test_sync_wells_ignores_a_folder_with_no_saved_bundles(tmp_path):
     e.ensure_well("A3").source = {"kind": "file", "bf": "/img/A3.tif"}
     sync_wells(e)
     assert e.well("A3").bundle_path is None and well_status(e.well("A3")) == "imaged"
+
+
+# --- opening a folder written before named well-groups were removed --------------------------------
+
+def _warnings_from(fn):
+    """Run ``fn`` and return the WARNING messages the store emitted.
+
+    A handler on the logger itself, NOT ``caplog``. The application configures its own logging with
+    ``propagate = False``, so caplog — which hangs off the true root — captures nothing here. Both of
+    these tests were written with caplog first and BOTH passed; mutating the loader to warn
+    unconditionally left the "stays quiet" test green, which is how the empty capture was found.
+    """
+    import logging
+    records = []
+
+    class _Sink(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("raman.experiment_store")
+    sink = _Sink(level=logging.WARNING)
+    logger.addHandler(sink)
+    try:
+        fn()
+    finally:
+        logger.removeHandler(sink)
+    return " ".join(records)
+
+def _write_raw(folder, **extra):
+    """Write an index by hand, so a key this build no longer emits can still be put on disk."""
+    e = create_experiment(str(folder), name="Old plate")
+    raw = json.loads((folder / INDEX_NAME).read_text(encoding="utf-8"))
+    raw.update(extra)
+    (folder / INDEX_NAME).write_text(json.dumps(raw), encoding="utf-8")
+    return e
+
+
+def test_a_folder_saved_with_groups_still_opens(tmp_path):
+    """The compatibility floor. An experiment written by the previous build must not fail to load
+    because a key it carries no longer has a home."""
+    _write_raw(tmp_path, groups={"Dosed": {"wells": ["A1"], "metadata": {"cell_type": "pHDF"}}})
+    exp = load_experiment(str(tmp_path))
+    assert exp.name == "Old plate"
+
+
+def test_group_values_that_no_longer_apply_are_reported_on_load(tmp_path):
+    """Those values USED to cascade to the group's member wells and now do not. Dropping them in
+    silence would change what a well resolves to with nothing to point at, so loading says so.
+
+    This is the on-disk path — apply_experiment_meta covers the in-memory one, but a real .rexp
+    reaches the operator through here.
+    """
+    _write_raw(tmp_path, groups={"Dosed": {"wells": ["A1"], "metadata": {"cell_type": "pHDF"}}})
+    said = _warnings_from(lambda: load_experiment(str(tmp_path)))
+    assert "Dosed" in said and "group" in said.lower(), said
+
+
+def test_an_empty_group_record_loads_without_comment(tmp_path):
+    """The COMMON case — every folder the previous build wrote carries "groups", usually with nothing
+    in it. Warning on that would cry wolf on every open and train the operator to ignore the real one."""
+    _write_raw(tmp_path, groups={"Selection": {"wells": ["A1"], "metadata": {}}})
+    said = _warnings_from(lambda: load_experiment(str(tmp_path)))
+    assert "group" not in said.lower(), said

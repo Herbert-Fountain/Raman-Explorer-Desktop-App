@@ -9,6 +9,8 @@ import time as _time
 import uuid as _uuid
 from dataclasses import dataclass, field
 
+from raman.core.app_logging import get_logger as _get_logger
+
 PLATE_ROWS = "ABCD"           # 24-well plate: rows A-D
 PLATE_COLS = range(1, 7)      # cols 1-6
 
@@ -16,6 +18,8 @@ PLATE_COLS = range(1, 7)      # cols 1-6
 def plate_well_ids() -> list[str]:
     """The 24 well ids of a 24-well plate, row-major: A1..A6, B1..B6, C1..C6, D1..D6."""
     return [f"{r}{c}" for r in PLATE_ROWS for c in PLATE_COLS]
+
+_logger = _get_logger("experiment")
 
 
 @dataclass
@@ -81,12 +85,6 @@ class Experiment:
     wells: dict = field(default_factory=dict)         # well_id -> WellHandle, insertion-ordered
     active_well_id: str | None = None
     plate_meta: dict = field(default_factory=dict)    # plate-default metadata / timeline (later)
-    groups: dict = field(default_factory=dict)        # name -> {"wells":[id...], "metadata":{...}} — a
-                                                      # MIDDLE cascade tier (plate < group < well); a group
-                                                      # is a reusable named set of wells (treatment/control)
-    # Shared multi-well image acquisitions: capture_id -> {"bf", "fl", "um_per_px", "acquired_at", ...}.
-    # One capture = ONE exposure over N wells, which is what makes those wells' fluorescence comparable
-    # by construction; wells reference a capture through a {"kind": "crop"} source. See design §9.
     captures: dict = field(default_factory=dict)
     # Where this experiment lives on disk (the .rexp folder), or None for an unsaved/in-memory one.
     # Set by experiment_store on create/load. Not serialised — the folder is WHERE it is, not data.
@@ -125,18 +123,19 @@ class Experiment:
         return h
 
     def resolve_field(self, well_id: str, key: str):
-        """Cascade lookup for one field: a well override beats a named-GROUP value beats the plate default
-        (most-specific wins, like CSS). Among multiple groups containing the well, the LAST-DEFINED group
-        that sets the field wins — a documented precedence (later groups are treated as more specific).
-        Returns ``(value, source)`` with source ``'well'`` / ``'group:<name>'`` / ``'plate'`` / ``''``."""
+        """Cascade lookup for one field: a well override beats the plate default (most-specific wins).
+        Returns ``(value, source)`` with source ``'well'`` / ``'plate'`` / ``''``.
+
+        There used to be a middle tier — named well-GROUPS between the plate and the well. It was
+        removed on operator request 2026-07-27: painting parameters across wells and editing a
+        multi-well selection together cover what groups were for, and a three-tier cascade the
+        operator could not describe is worse than a two-tier one they can. Two tiers is also the
+        whole of what the interface now offers: This Well, or All Wells.
+        """
         h = self.wells.get(well_id)
         wm = h.metadata if (h is not None and h.metadata) else {}
         if key in wm:
             return wm[key], "well"
-        for gname in reversed(list(self.groups)):          # last-defined group wins
-            g = self.groups[gname]
-            if well_id in (g.get("wells") or []) and key in (g.get("metadata") or {}):
-                return g["metadata"][key], f"group:{gname}"
         if key in self.plate_meta:
             return self.plate_meta[key], "plate"
         return None, ""
@@ -159,50 +158,14 @@ class Experiment:
             h.metadata[key] = value
         h.status = well_status(h)
 
-    # ---- named well-groups (the middle cascade tier: plate < group < well) --------------------
-    def add_group(self, name: str, wells) -> dict:
-        """Create (or replace the MEMBERSHIP of) a named well-group — a reusable set of wells that share a
-        condition (a treatment group, a control set). Validates the ids; de-dupes, preserving order."""
-        wells = list(wells)
-        valid = set(plate_well_ids())
-        for w in wells:
-            if w not in valid:
-                raise ValueError(f"{w!r} is not a 24-well plate id (A1..D6)")
-        g = self.groups.get(name)
-        if g is None:
-            g = {"wells": [], "metadata": {}}
-            self.groups[name] = g
-        g["wells"] = list(dict.fromkeys(wells))
-        return g
-
-    def set_group_field(self, name: str, key: str, value) -> None:
-        """Set/clear a field on a named group — it cascades to every member without its own override."""
-        g = self.groups.get(name)
-        if g is None:
-            raise ValueError(f"unknown group {name!r}")
-        meta = g.setdefault("metadata", {})
-        if value in (None, ""):
-            meta.pop(key, None)
-        else:
-            meta[key] = value
-
-    def remove_group(self, name: str) -> None:
-        """Delete a named group; its members simply lose the group tier (own overrides / plate stay)."""
-        self.groups.pop(name, None)
-
-    def groups_of_well(self, well_id: str) -> list:
-        """Names of the groups containing ``well_id`` (definition order)."""
-        return [n for n, g in self.groups.items() if well_id in (g.get("wells") or [])]
-
     def well_status_of(self, well_id: str) -> str:
-        """Derived status accounting for group membership. Same content-derived ladder as
-        :func:`well_status` — 'acquired' / 'imaged' from what the well HOLDS — except that belonging
-        to a named group also counts as 'configured'. (Plate defaults are a background default, NOT
-        per-well configuration, so they do not count.)"""
+        """Derived status: the same content ladder as :func:`well_status` — 'acquired' / 'imaged'
+        from what the well HOLDS, 'configured' from its own metadata. Plate defaults are a background
+        default, NOT per-well configuration, so they do not make a well 'configured'."""
         h = self.wells.get(well_id)
         if h is not None and (h.bundle_path or h.source):
             return well_status(h)                 # the content rungs are decided by the handle alone
-        if (h is not None and h.metadata) or self.groups_of_well(well_id):
+        if h is not None and h.metadata:
             return "configured"
         return "empty"
 
@@ -215,8 +178,6 @@ def experiment_meta_dict(exp: "Experiment") -> dict:
         "name": exp.name,
         "plate_meta": dict(exp.plate_meta),
         "wells": {wid: dict(h.metadata) for wid, h in exp.wells.items() if h.metadata},
-        "groups": {n: {"wells": list(g.get("wells") or []), "metadata": dict(g.get("metadata") or {})}
-                   for n, g in exp.groups.items()},
     }
 
 
@@ -229,9 +190,15 @@ def apply_experiment_meta(exp: "Experiment", d: dict) -> "Experiment":
     if d.get("name"):
         exp.name = d["name"]
     exp.plate_meta = dict(d.get("plate_meta") or {})
-    exp.groups = {n: {"wells": list((g or {}).get("wells") or []),
-                      "metadata": dict((g or {}).get("metadata") or {})}
-                  for n, g in (d.get("groups") or {}).items()}
+    # Named well-groups were removed 2026-07-27. An index written before that may still carry some,
+    # and their values will no longer cascade to their member wells — so a NON-EMPTY one is reported
+    # rather than dropped in silence, which would change resolved metadata with no trace.
+    stale = {n: g for n, g in (d.get("groups") or {}).items() if (g or {}).get("metadata")}
+    if stale:
+        _logger.warning(
+            "this experiment carries %d named well-group(s) with values (%s). Groups were removed; "
+            "those values no longer apply to their member wells. Re-enter them on the wells "
+            "themselves, or as a plate default.", len(stale), ", ".join(sorted(stale)))
     for wid, meta in (d.get("wells") or {}).items():
         h = exp.ensure_well(wid)
         h.metadata = dict(meta or {})

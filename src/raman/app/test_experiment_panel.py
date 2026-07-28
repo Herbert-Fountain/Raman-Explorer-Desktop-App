@@ -479,70 +479,9 @@ def _fresh_wells(exp, ids):
         exp.add_well(WellHandle(w))
 
 
-def test_make_group_from_selection_creates_it_and_switches_scope(_app, monkeypatch):
-    from qtpy.QtWidgets import QInputDialog
-    exp = new_experiment("x", experiment_id="e")
-    _fresh_wells(exp, ("B1", "B2", "B3"))
-    exp.set_active("B1")
-    panel = _panel(exp=exp)
-    panel._plate.select("B1")
-    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
-    panel._plate._apply_click_selection("B3", ctrl=True, shift=False)
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Dox 200nM", True)))
-    panel._on_make_group()
-    assert exp.groups.get("Dox 200nM", {}).get("wells") == ["B1", "B2", "B3"]
-    assert panel._edit_scope == "group:Dox 200nM"                          # editor switched to the group
-    assert "Group defaults — Dox 200nM" in panel._editor_heading.text()
-    assert panel._scope_combo.findData("group:Dox 200nM") >= 0             # selectable in the scope combo
 
 
-def test_editing_at_group_scope_cascades_to_all_members(_app, monkeypatch):
-    from qtpy.QtWidgets import QInputDialog
-    exp = new_experiment("x", experiment_id="e")
-    _fresh_wells(exp, ("B1", "B2"))
-    exp.set_active("B1")
-    panel = _panel(exp=exp)
-    panel._plate.select("B1")
-    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("G", True)))
-    panel._on_make_group()                                                 # now in group scope
-    wdg, _kind = panel._field_inputs["treatment_agent"]
-    wdg.setCurrentText("Doxorubicin")
-    panel._on_field_edit("treatment_agent")
-    assert exp.groups["G"]["metadata"]["treatment_agent"] == "Doxorubicin"
-    assert exp.resolve_field("B1", "treatment_agent") == ("Doxorubicin", "group:G")
-    assert exp.resolve_field("B2", "treatment_agent") == ("Doxorubicin", "group:G")
-    assert panel._source_badges["treatment_agent"].text() == "set"        # group edit-mode badge
 
-
-def test_well_scope_badge_shows_group_inheritance(_app):
-    exp = new_experiment("x", experiment_id="e")
-    exp.add_well(WellHandle("B1"))
-    exp.set_active("B1")
-    exp.add_group("G", ["B1"])
-    exp.set_group_field("G", "media", "DMEM")
-    panel = _panel(exp=exp)
-    panel._plate.select("B1")                                             # well scope
-    assert panel._source_badges["media"].text() == "group"               # value came from the group
-
-
-def test_group_member_reads_as_configured_on_the_plate(_app):
-    exp = new_experiment("x", experiment_id="e")
-    exp.add_well(WellHandle("C1"))                                        # empty well...
-    exp.set_active("C1")
-    exp.add_group("G", ["C1"])                                            # ...but in a group
-    panel = _panel(exp=exp)
-    assert panel._plate.color_for("C1") == ep._status_color("configured")  # configured, not empty
-
-
-# ==================================================================================================
-# "Set up well…" — attaching images to a well (multi-well design §7)
-# ==================================================================================================
-#
-# This is the action whose absence pinned the app to one well: with no way to attach a brightfield to
-# A3, the only well that could ever hold data was whichever session happened to be open. The panel
-# stays Qt-only — the file picker and the header probe are INJECTED, so this runs headless with no
-# tiffs on disk.
 
 def _imaged_exp(folder="/tmp/fake.rexp"):
     """A1 acquired, A3 imaged (brightfield only), A5 empty. Folder-backed by default — attaching
@@ -1005,3 +944,49 @@ def test_open_is_not_offered_without_an_experiment(_app):
 def _panel_with_folder(exp):
     return ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
                                cluster_palette=PALETTE)
+
+
+# --- named well-groups were REMOVED -----------------------------------------------------------------
+#
+# The scope selector offered This well / Plate default / a "Group: <name>" per named group, and Make
+# Group saved a selection as a reusable set. Both went on operator request 2026-07-27: they did not
+# make sense to them, and what groups were for is covered by painting parameters across wells and by
+# editing a multi-well selection together.
+
+def test_the_scope_selector_offers_exactly_two_scopes(_app):
+    panel = _panel()
+    assert [panel._scope_combo.itemData(i) for i in range(panel._scope_combo.count())] ==         ["well", "plate"]
+    assert [panel._scope_combo.itemText(i) for i in range(panel._scope_combo.count())] ==         ["This Well", "All Wells"]
+
+
+def test_make_group_is_gone(_app):
+    """Left behind, it would create records nothing reads."""
+    panel = _panel()
+    assert not hasattr(panel, "_make_group_btn")
+    assert not hasattr(panel, "_on_make_group")
+
+
+def test_a_multi_well_edit_still_writes_every_selected_well(_app):
+    """What groups were FOR. Selecting several wells and typing once must still set them all — this is
+    the capability that made the group tier redundant, so it is pinned here."""
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
+    wdg, _kind = panel._field_inputs["treatment_agent"]
+    wdg.setCurrentText("Doxorubicin")
+    panel._on_field_edit("treatment_agent")
+    assert exp.resolve_field("A1", "treatment_agent") == ("Doxorubicin", "well")
+    assert exp.resolve_field("B2", "treatment_agent") == ("Doxorubicin", "well")
+
+
+def test_an_all_wells_edit_still_reaches_a_well_with_no_override(_app):
+    """The other survivor: one value for the whole plate, which the well tier can still override."""
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    panel._scope_combo.setCurrentIndex(1)                 # All Wells
+    wdg, _kind = panel._field_inputs["media"]
+    wdg.setCurrentText("RPMI-1640")
+    panel._on_field_edit("media")
+    assert exp.resolve_field("C3", "media") == ("RPMI-1640", "plate")

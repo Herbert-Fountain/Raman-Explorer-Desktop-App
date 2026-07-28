@@ -136,9 +136,6 @@ def index_dict(exp: "Experiment") -> dict:
         "experiment_id": exp.experiment_id,
         "name": exp.name,
         "plate_meta": dict(exp.plate_meta or {}),
-        "groups": {n: {"wells": list((g or {}).get("wells") or []),
-                       "metadata": dict((g or {}).get("metadata") or {})}
-                   for n, g in (exp.groups or {}).items()},
         "captures": {c: dict(v or {}) for c, v in (exp.captures or {}).items()},
         "wells": {wid: _well_entry(folder, h) for wid, h in exp.wells.items()},
     }
@@ -269,9 +266,15 @@ def load_experiment(folder: str) -> "Experiment":
                      name=str(raw.get("name") or ""))
     exp.folder = folder
     exp.plate_meta = dict(raw.get("plate_meta") or {})
-    exp.groups = {n: {"wells": list((g or {}).get("wells") or []),
-                      "metadata": dict((g or {}).get("metadata") or {})}
-                  for n, g in (raw.get("groups") or {}).items()}
+    # Named well-groups were removed 2026-07-27; an index written before that still carries the key.
+    # A group with VALUES is reported, because those values used to cascade to its member wells and
+    # now do not — a silent drop would change resolved metadata with nothing to point at.
+    _stale = {n: g for n, g in (raw.get("groups") or {}).items() if (g or {}).get("metadata")}
+    if _stale:
+        _logger.warning(
+            "%s carries %d named well-group(s) with values (%s). Groups were removed; those values "
+            "no longer apply to their member wells — re-enter them on the wells, or as a plate "
+            "default.", folder, len(_stale), ", ".join(sorted(_stale)))
     exp.captures = {c: dict(v or {}) for c, v in (raw.get("captures") or {}).items()}
 
     valid = set(plate_well_ids())
