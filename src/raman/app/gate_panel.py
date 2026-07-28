@@ -98,7 +98,7 @@ class GatePanel(QWidget):
         self._summary.setWordWrap(True)
         self._summary.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
         foot.addWidget(self._summary, 1)
-        self._export_btn = QPushButton("Export Counts…")
+        self._export_btn = QPushButton("Export Counts")
         self._export_btn.setToolTip("Write the per-well table to CSV, with the threshold and the "
                                     "comparability verdict recorded in it.")
         self._export_btn.clicked.connect(self._on_export)
@@ -289,7 +289,7 @@ class GatePanel(QWidget):
     def _on_export(self):
         if not self._result or not self._result["wells"]:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export counts", "gate_counts.csv",
+        path, _ = QFileDialog.getSaveFileName(self, "Export Counts", "gate_counts.csv",
                                               "CSV (*.csv)")
         if not path:
             return

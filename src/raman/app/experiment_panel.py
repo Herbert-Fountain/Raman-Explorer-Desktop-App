@@ -63,8 +63,10 @@ _STATUS_COLORS = {
     "acquired": (46, 170, 100, 255),      # green
 }
 _STATUS_FALLBACK = (150, 150, 150, 255)
+#: Legend labels, spelled out. "Raman Acquired" rather than "Acquired": on a plate that also carries
+#: fluorescence and brightfield, "acquired" alone does not say acquired WHAT.
 _STATUS_LEGEND = (("empty", "Empty"), ("configured", "Configured"),
-                  ("imaged", "Imaged"), ("acquired", "Acquired"))
+                  ("imaged", "Imaged"), ("acquired", "Raman Acquired"))
 #: A well whose color-by value is missing renders neutral grey — so "missing" never reads as "low".
 _MISSING_COLOR = (214, 214, 218, 255)
 #: Save-state text colours. Green states a completed write; amber states that entries are NOT on disk.
@@ -79,23 +81,23 @@ _UNSAVED_BG = "#FBF3DD"
 # container; labels follow the project style (spelled out, first letter capitalised).
 FIELD_SECTIONS = (
     ("Identity", (
-        ("cell_type", "Cell type", "categorical", ("Huh7", "pHDF")),
-        ("passage", "Passage number", "int", None),
+        ("cell_type", "Cell Type", "categorical", ("Huh7", "pHDF")),
+        ("passage", "Passage Number", "int", None),
     )),
     ("Culture", (
-        ("media", "Culture media", "categorical", ("DMEM", "RPMI-1640", "MEM", "DMEM/F-12")),
-        ("media_volume", "Media volume", "float", "mL"),
-        ("seeding_density", "Live cells seeded per well", "int", None),
-        ("confluency", "Confluency at acquisition", "float", "%"),
+        ("media", "Culture Media", "categorical", ("DMEM", "RPMI-1640", "MEM", "DMEM/F-12")),
+        ("media_volume", "Media Volume", "float", "mL"),
+        ("seeding_density", "Live Cells Seeded Per Well", "int", None),
+        ("confluency", "Confluency At Acquisition", "float", "%"),
     )),
     ("Treatment", (
-        ("treatment_role", "Treatment role", "categorical",
+        ("treatment_role", "Treatment Role", "categorical",
          ("Treatment", "Positive control", "Negative control", "Technical control")),
-        ("treatment_agent", "Treatment agent", "categorical", ("Doxorubicin", "Staurosporine", "DMSO")),
+        ("treatment_agent", "Treatment Agent", "categorical", ("Doxorubicin", "Staurosporine", "DMSO")),
         ("concentration", "Concentration", "float", None),
-        ("concentration_unit", "Concentration unit", "categorical", ("nM", "µM", "µg/mL", "%")),
-        ("treatment_volume", "Treatment volume", "float", "mL"),
-        ("treatment_duration", "Treatment duration", "float", "h"),
+        ("concentration_unit", "Concentration Unit", "categorical", ("nM", "µM", "µg/mL", "%")),
+        ("treatment_volume", "Treatment Volume", "float", "mL"),
+        ("treatment_duration", "Treatment Duration", "float", "h"),
     )),
     ("Fixation and Stain", (
         ("fixation", "Fixation", "categorical", ("Unfixed", "2% PFA", "4% PFA")),
@@ -103,13 +105,13 @@ FIELD_SECTIONS = (
         # 'Fixable Blue' vs 'fixable blue' must collapse and it must be selectable in Color-wells-by.
         # "SA-B-Gal" is spelled ASCII, not "SA-β-Gal", deliberately: wells already carry that exact
         # string, and a Greek beta here would silently split one stain into two groups.
-        ("stain", "Stain / dye", "categorical",
+        ("stain", "Stain", "categorical",
          ("SA-B-Gal", "Fixable Blue", "Live/Dead", "DAPI", "None")),
     )),
     ("Wash", (
-        ("wash_buffer", "Wash buffer", "categorical", ("Water", "PBS", "Ammonium formate")),
-        ("wash_count", "Number of washes", "int", None),
-        ("wash_volume", "Wash volume", "float", "mL"),
+        ("wash_buffer", "Wash Buffer", "categorical", ("Water", "PBS", "Ammonium formate")),
+        ("wash_count", "Number Of Washes", "int", None),
+        ("wash_volume", "Wash Volume", "float", "mL"),
     )),
 )
 #: Flat (key -> (label, kind, opts)) for quick lookup, and the categorical keys (color-by candidates).
@@ -143,17 +145,70 @@ _WELL_GROWTH_AREA_CM2 = 1.9
 #: narrower than its current text, and a QLineEdit that overflows scrolls to the END — so "pHDF"
 #: rendered as "-lDF" and "Complete DMEM" as ":te DMEM". Truncation that eats the START of a value is
 #: worse than a field that is merely too wide: it misreads as a different value entirely.
-_FIELD_MIN_W, _FIELD_W = 200, 260
+_FIELD_MIN_W, _FIELD_W = 170, 220
 _NUM_FIELD_MIN_W, _NUM_FIELD_W = 110, 130
+#: The unit selector that shares a line with its quantity.
+_UNIT_FIELD_W = 90
+
+def _brush_icon(size=18):
+    """A simple black-and-white paint brush, drawn rather than shipped.
+
+    No asset file: the repository tracks source, not binaries, and a two-colour glyph at one size is
+    a few lines of QPainter. Black on transparent so it reads on the light panel and in a pressed
+    button alike.
+    """
+    from qtpy.QtGui import QIcon, QPainter, QPen, QPixmap, QPolygonF
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    q = QPainter(pm)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    q.setPen(QPen(Qt.GlobalColor.black, 1.4))
+    q.setBrush(Qt.GlobalColor.black)
+    q.drawLine(int(size * 0.62), int(size * 0.18), int(size * 0.86), int(size * 0.42))  # handle
+    q.drawPolygon(QPolygonF([QPointF(size * 0.20, size * 0.80), QPointF(size * 0.34, size * 0.46),
+                             QPointF(size * 0.60, size * 0.72), QPointF(size * 0.30, size * 0.86)]))
+    q.end()
+    return QIcon(pm)
+
+
+def _eraser_icon(size=18):
+    """A simple black-and-white eraser — an outlined block, deliberately hollow so it never reads as
+    the solid brush at a glance."""
+    from qtpy.QtGui import QIcon, QPainter, QPen, QPixmap, QPolygonF
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    q = QPainter(pm)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    q.setPen(QPen(Qt.GlobalColor.black, 1.4))
+    q.setBrush(Qt.GlobalColor.white)
+    q.drawPolygon(QPolygonF([QPointF(size * 0.16, size * 0.70), QPointF(size * 0.52, size * 0.22),
+                             QPointF(size * 0.84, size * 0.46), QPointF(size * 0.48, size * 0.86)]))
+    q.drawLine(int(size * 0.36), int(size * 0.80), int(size * 0.70), int(size * 0.36))
+    q.end()
+    return QIcon(pm)
+
+
+#: Units spelled out for the colour legend. A legend reading "1.5 / 24 / 500" says nothing about what
+#: is being compared, and the abbreviations that fit beside an input box ("h", "mL") are not what a
+#: key beneath a plate should say. The INPUT rows keep the short forms — there the label names the
+#: quantity, so the unit only has to disambiguate.
+_UNIT_WORDS = {
+    "mL": "milliliters", "%": "percent", "h": "hours",
+    "nM": "nanomolar", "µM": "micromolar", "µg/mL": "micrograms per milliliter",
+}
+
+#: Fields whose UNIT is a separate field but belongs on the same line — a concentration and its unit
+#: are one quantity, not two properties of the well.
+_INLINE_UNIT = {"concentration": "concentration_unit"}
 #: Ceiling for one column of the sectioned form. Without it the sections stretch to whatever the
 #: window is, which on a wide monitor left the labels marooned from their inputs.
-_FORM_MAX_W = 720
+_FORM_MAX_W = 560
 #: Gap between flowed columns.
 _COL_GAP = 14
 #: Floor for one column's width — narrower than this and a labelled field stops being readable. Also
 #: the guard against a not-yet-laid-out section reporting sizeHint().width() == -1, which unclamped
 #: would give every section its own cramped column.
-_COL_MIN_W = 340
+_COL_MIN_W = 300
 
 
 class _SectionFlow(QWidget):
@@ -306,7 +361,9 @@ def _pretty(key: str) -> str:
     known = _FIELD_BY_KEY.get(key)
     if known is not None:
         return known[0]
-    return str(key).replace("_", " ").strip().capitalize() or str(key)
+    # Title Case, not capitalize(): the latter lowercases every word after the first, so an unknown
+    # key rendered "Treatment agent" beside the catalog's "Treatment Agent" in the same dropdown.
+    return str(key).replace("_", " ").strip().title() or str(key)
 
 
 class _PlateWidget(QWidget):
@@ -332,13 +389,20 @@ class _PlateWidget(QWidget):
 
     _ASPECT = 3.0 / 2.0
 
-    def __init__(self, *, well_ids, status_of, cluster_palette, on_select, on_open=None, parent=None):
+    def __init__(self, *, well_ids, status_of, cluster_palette, on_select, on_open=None,
+                 on_paint=None, parent=None):
         super().__init__(parent)
         self.well_ids = list(well_ids)
         self._status_of = status_of
         self._palette = list(cluster_palette or [])
         self._on_select = on_select
         self._on_open = on_open
+        #: ``on_paint(well_id, is_first)`` while a paint/erase stroke crosses a well. ``is_first``
+        #: marks the well the stroke STARTED on — for the brush that is the source whose values are
+        #: being copied, not a destination.
+        self._on_paint = on_paint
+        self._tool = "select"
+        self._stroke = None              # the set of wells this drag has already visited
         self._selected = None            # the PRIMARY (last-clicked) well — drives the editor context
         self._selected_wells = []        # the full selection SET (multi-select); primary is included
         self._hovered = None
@@ -567,8 +631,23 @@ class _PlateWidget(QWidget):
             return pt.toPoint() if hasattr(pt, "toPoint") else pt
         return ev.pos()
 
+    def set_tool(self, tool):
+        """``'select'`` (default), ``'paint'`` or ``'erase'``. Changes what a press-and-drag DOES."""
+        self._tool = tool if tool in ("select", "paint", "erase") else "select"
+        self.setCursor(Qt.CursorShape.ArrowCursor if self._tool == "select"
+                       else Qt.CursorShape.PointingHandCursor)
+        self.update()
+
     def mousePressEvent(self, ev):
         wid = self._well_at(self._event_pos(ev))
+        if wid is not None and self._tool != "select":
+            # A stroke, not a selection. Each well is visited ONCE per stroke however many move
+            # events cross it, so dragging back and forth cannot apply the same edit repeatedly.
+            self._stroke = {wid}
+            if self._on_paint is not None:
+                self._on_paint(wid, True)
+            self.update()
+            return
         if wid is not None:
             mods = ev.modifiers()
             self._apply_click_selection(wid, bool(mods & Qt.ControlModifier),
@@ -587,10 +666,21 @@ class _PlateWidget(QWidget):
 
     def mouseMoveEvent(self, ev):
         wid = self._well_at(self._event_pos(ev))
+        if (self._tool != "select" and self._stroke is not None
+                and ev.buttons() & Qt.MouseButton.LeftButton):
+            if wid is not None and wid not in self._stroke:
+                self._stroke.add(wid)
+                if self._on_paint is not None:
+                    self._on_paint(wid, False)
+                self.update()
         if wid != self._hovered:
             self._hovered = wid
             self.update()
         super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        self._stroke = None                      # the stroke ends; the next press starts a new one
+        super().mouseReleaseEvent(ev)
 
     def leaveEvent(self, ev):
         if self._hovered is not None:
@@ -627,6 +717,9 @@ class _ExperimentPanel:
         self._selected = None
         self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all 24)
         self._color_by = "Status"          # 'Status' or a categorical field key
+        self._tool = "select"              # 'select' | 'paint' | 'erase' — what a drag on the plate does
+        self._paint_source = None          # the parameters the brush picked up at the stroke's start
+        self._paint_skipped = []           # wells a stroke declined to touch, reported afterwards
         self._field_inputs = {}            # key -> (widget, kind)
         self._source_badges = {}           # key -> QLabel badge
         self._legend = None
@@ -736,40 +829,43 @@ class _ExperimentPanel:
         v.setSpacing(8)
 
         exp = self._get_experiment()
-        # str() defensively: a QLabel raises on a non-string, and an experiment name arrives from a
-        # dialog. A bad name must degrade to a bad LABEL, never take the whole tab down.
-        title = QLabel(str(exp.name) if exp.name else "Experiment")
+        # The plate's name is EDITABLE in place. It was a read-only label, so renaming meant creating
+        # a new experiment; str() defensively, because the name arrives from a dialog and a bad one
+        # must degrade to a bad label rather than take the tab down.
+        title = QLineEdit(str(exp.name) if exp.name else "")
         title.setObjectName("exp_title")
+        title.setPlaceholderText("Name this plate")
+        title.setToolTip("The name of this plate. Renaming here renames the experiment.")
+        title.editingFinished.connect(self._on_rename_experiment)
         v.addWidget(title)
         self._title_lbl = title
 
-        # Where these parameters go, stated BEFORE any typing and updated after every edit. The
-        # entries are written to the experiment index on each commit, but silent success is
-        # indistinguishable from silent failure — so it is said out loud either way.
-        self._save_lbl = QLabel()
+        # The save hint and the acquired-progress line both lived here and are gone on request: the
+        # index is written on every edit, so "saving to …" said the same thing forever, and the
+        # progress count duplicated what the plate itself shows in colour.
+        self._save_lbl = QLabel()                    # retained: still the channel for a save FAILURE
         self._save_lbl.setWordWrap(True)
+        self._save_lbl.setVisible(False)
         v.addWidget(self._save_lbl)
-
-        self._progress_lbl = QLabel()
-        self._progress_lbl.setStyleSheet(f"color:{_MUTED}; font-weight:600;")
-        v.addWidget(self._progress_lbl)
 
         # Color-by selector — paint the plate by status or any recorded categorical variable.
         cby = QWidget()
         cbl = QHBoxLayout(cby)
         cbl.setContentsMargins(0, 0, 0, 0)
-        cbl.addWidget(QLabel("Color wells by:"))
+        cbl.addWidget(QLabel("Color Wells By:"))
         self._color_combo = QComboBox()
         self._color_combo.addItem("Status", "Status")
         for k in _CATEGORICAL_KEYS:
             self._color_combo.addItem(_pretty(k), k)
         for k in _NUMERIC_KEYS:
-            self._color_combo.addItem(f"{_pretty(k)} (gradient)", k)   # quantitative → sequential ramp
-        self._color_combo.addItem("Fluorescence measured", _FL_MEASURED_KEY)
+            self._color_combo.addItem(f"{_pretty(k)} (Gradient)", k)   # quantitative → sequential ramp
+        self._color_combo.addItem("Fluorescence Measured", _FL_MEASURED_KEY)
         self._color_combo.wheelEvent = lambda e: e.ignore()
         self._color_combo.currentIndexChanged.connect(self._on_color_by_changed)
         cbl.addWidget(self._color_combo, 1)
         v.addWidget(cby)
+
+        v.addWidget(self._build_tool_bar())
 
         self._plate = _PlateWidget(
             well_ids=plate_well_ids(),
@@ -777,6 +873,7 @@ class _ExperimentPanel:
             cluster_palette=self._cluster_palette,
             on_select=self._on_well_selected,
             on_open=self._maybe_open,
+            on_paint=self._on_paint_well,
         )
         self._plate.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._plate.setMinimumHeight(310)
@@ -785,28 +882,32 @@ class _ExperimentPanel:
         self._legend = self._build_legend_container()
         v.addWidget(self._legend)
 
-        self._breadcrumb = QLabel("No well selected.")
+        # Kept as the channel for things the operator must ACT on ("select exactly one well…"), but no
+        # longer echoes the current selection: the plate already shows which well is selected, and the
+        # metadata is on screen beside it, so the line only restated what was visible.
+        self._breadcrumb = QLabel("")
         self._breadcrumb.setWordWrap(True)
         self._breadcrumb.setStyleSheet(f"color:{_INK}; font-size:12px;")
+        self._breadcrumb.setVisible(False)
         v.addWidget(self._breadcrumb)
 
         # The four buttons act on the SELECTED well, so they belong directly under the plate, the
         # legend and the selection line that say which well that is. Pinning them to the bottom edge
         # instead put a ~375 px void through the middle of one group of related controls, and left
         # the primary action floating at the far corner of the window.
-        self._compare_btn = QPushButton("Compare Wells…")
+        self._compare_btn = QPushButton("Compare Wells")
         self._compare_btn.setToolTip("Show the selected wells side by side, with an explicit "
                                      "statement of whether their fluorescence is comparable.")
         self._compare_btn.setEnabled(False)
         self._compare_btn.clicked.connect(self._on_compare_wells)
         v.addWidget(self._compare_btn)
-        self._capture_btn = QPushButton("Add Multi-Well Capture…")
+        self._capture_btn = QPushButton("Add Multi-Well Capture")
         self._capture_btn.setToolTip(
             "Load one image covering several wells — shot in a single exposure, so those wells' "
             "fluorescence is comparable — then draw a region for each well in it.")
         self._capture_btn.clicked.connect(self._on_add_capture)
         v.addWidget(self._capture_btn)
-        self._setup_btn = QPushButton("Set Up Well…")
+        self._setup_btn = QPushButton("Add Well Images")
         self._setup_btn.setToolTip("Attach this well's bright field image (and optionally its "
                                    "fluorescence image). The well can then be opened and segmented.")
         self._setup_btn.setEnabled(False)
@@ -819,12 +920,165 @@ class _ExperimentPanel:
         v.addStretch(1)                              # all vertical slack in ONE place, below the group
         return pane
 
+    def _on_paint_well(self, well_id, is_first):
+        """One well touched by a paint or erase stroke.
+
+        **Brush.** The well the stroke STARTS on is the source: its parameters are picked up, not
+        overwritten. Every well the stroke then crosses inherits them — unless it already has
+        parameters of its own, which the brush leaves alone. That asymmetry is the operator's: a
+        brush that overwrote would make a mis-drag destructive, and the eraser is how you clear a
+        well deliberately.
+
+        **Eraser.** Clears a well's parameters outright, including wells that already have them —
+        that is the whole point of it. It does NOT touch images or measurements: "reset to an empty
+        well" means the metadata, and deleting a bundle from a drag would be unrecoverable.
+
+        A well holding acquired Raman is skipped by BOTH tools. Its parameters describe measured
+        spectra, and silently rewriting them from a neighbouring well — or blanking them — would
+        leave real data with the wrong description or none at all. Reported rather than done.
+        """
+        exp = self._get_experiment()
+        if is_first:
+            self._paint_skipped = []
+            self._paint_source = None
+        if self._status_of(well_id) == "acquired":
+            self._paint_skipped.append(well_id)
+            self._announce_paint()
+            return
+        if self._tool == "paint":
+            if is_first:
+                self._paint_source = dict(getattr(exp.wells.get(well_id), "metadata", None) or {})
+                self._announce_paint()
+                return
+            if not self._paint_source:
+                return                                   # nothing picked up; a no-op, not an error
+            if (getattr(exp.wells.get(well_id), "metadata", None) or {}):
+                self._paint_skipped.append(well_id)      # already configured — the brush skips it
+                self._announce_paint()
+                return
+            for key, value in self._paint_source.items():
+                exp.set_field(well_id, key, value)
+        else:                                            # erase
+            handle = exp.wells.get(well_id)
+            if not (getattr(handle, "metadata", None) or {}):
+                return                                   # nothing to clear
+            for key in list(handle.metadata):
+                exp.set_field(well_id, key, None)
+        self._refresh_after_paint(well_id)
+
+    def _refresh_after_paint(self, well_id):
+        """Repaint the plate and persist, after a well was painted or erased."""
+        self._refresh_progress()
+        self._apply_color_by()
+        self._plate.refresh()
+        if well_id == self._selected:
+            self._refresh_editor()
+        if self._on_dirty is not None:
+            self._on_dirty()
+
+    def _announce_paint(self):
+        """Say which wells a stroke declined to touch, so a brush that appears to do nothing is
+        explained rather than mysterious."""
+        if not self._paint_skipped:
+            return
+        names = ", ".join(self._paint_skipped[:8])
+        more = "" if len(self._paint_skipped) <= 8 else f" and {len(self._paint_skipped) - 8} more"
+        self._breadcrumb.setText(f"Left alone: {names}{more} — already set up, or holding measurements.")
+        self._breadcrumb.setVisible(True)
+
+    def _on_tool_changed(self):
+        """Brush and eraser are mutually exclusive; neither pressed means ordinary selection."""
+        if self._brush_btn.isChecked():
+            self._tool = "paint"
+        elif self._eraser_btn.isChecked():
+            self._tool = "erase"
+        else:
+            self._tool = "select"
+        self._plate.set_tool(self._tool)
+        if self._tool == "select":
+            self._breadcrumb.setVisible(False)
+        else:
+            self._breadcrumb.setText(
+                "Drag across wells to copy the first well's parameters onto empty ones."
+                if self._tool == "paint" else
+                "Drag across wells to clear their parameters. Images and measurements are kept.")
+            self._breadcrumb.setVisible(True)
+
+    def _on_rename_experiment(self):
+        """Commit an edited plate name onto the experiment.
+
+        A blank name is REFUSED rather than stored: an unnamed plate is indistinguishable from a bug
+        in every list that shows it, and the folder on disk keeps the old name regardless. The field
+        is put back to what the experiment still says, so the interface never claims a rename that
+        did not happen.
+        """
+        exp = self._get_experiment()
+        typed = self._title_lbl.text().strip()
+        current = str(getattr(exp, "name", "") or "")
+        if not typed:
+            self._title_lbl.setText(current)
+            return
+        if typed == current:
+            return
+        exp.name = typed
+        if self._on_dirty is not None:
+            self._on_dirty()
+
+    def _build_tool_bar(self):
+        """Brush and eraser, beside the plate they act on.
+
+        Checkable and mutually exclusive: a tool that is armed changes what a drag DOES, so it has to
+        be visible at a glance that one is. Neither pressed is ordinary selection.
+        """
+        bar = QWidget()
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(4)
+        self._brush_btn = QPushButton()
+        self._brush_btn.setIcon(_brush_icon())
+        self._brush_btn.setCheckable(True)
+        self._brush_btn.setFixedWidth(34)
+        self._brush_btn.setToolTip(
+            "Copy one well's parameters onto others. Press a well to pick its parameters up, then "
+            "drag across the wells to receive them. Wells that already have parameters are left "
+            "alone — use the eraser to clear those first.")
+        self._eraser_btn = QPushButton()
+        self._eraser_btn.setIcon(_eraser_icon())
+        self._eraser_btn.setCheckable(True)
+        self._eraser_btn.setFixedWidth(34)
+        self._eraser_btn.setToolTip(
+            "Clear parameters. Drag across wells to reset them, including wells that already have "
+            "parameters. Images and measurements are kept.")
+        for btn, other in ((self._brush_btn, "_eraser_btn"), (self._eraser_btn, "_brush_btn")):
+            btn.clicked.connect(
+                lambda checked, o=other: (getattr(self, o).setChecked(False) if checked else None,
+                                          self._on_tool_changed()))
+        h.addWidget(self._brush_btn)
+        h.addWidget(self._eraser_btn)
+        h.addStretch(1)
+        return bar
+
     def _build_legend_container(self):
         box = QWidget()
         self._legend_layout = QHBoxLayout(box)
         self._legend_layout.setContentsMargins(0, 0, 0, 0)
         self._legend_layout.setSpacing(4)
         return box
+
+    def _refresh_legend(self):
+        """Show only the states some well is actually in.
+
+        A legend entry for a state nothing on the plate has is not a key, it is clutter — and on a
+        plate with three imaged wells and nothing measured, "Configured" and "Raman Acquired" were
+        explaining colours that were nowhere to be seen. Only meaningful while the plate is coloured
+        BY STATUS; the other colour-by modes build their own legend from their own values.
+        """
+        if getattr(self, "_color_by", "Status") != "Status":
+            return
+        exp = self._get_experiment()
+        present = {exp.well_status_of(w) for w in plate_well_ids()}
+        self._set_legend([(text, _status_color(state)) for state, text in _STATUS_LEGEND
+                          if state in present])
 
     def _set_legend(self, entries):
         """Repopulate the legend with ``[(label, rgba), ...]`` swatches, recording them for tests."""
@@ -834,6 +1088,7 @@ class _ExperimentPanel:
             if wdg is not None:
                 wdg.deleteLater()
         self._legend_entries = []
+        self._legend_layout.addStretch(1)            # ...and one after, so the row sits CENTRED
         for text, rgba in entries:
             r, g, b, _a = rgba
             swatch = QLabel()
@@ -867,7 +1122,7 @@ class _ExperimentPanel:
         self._rebuild_scope_combo()                  # This well / Plate default / a "Group: <name>" per group
         self._scope_combo.currentIndexChanged.connect(self._on_scope_changed)
         sb.addWidget(self._scope_combo)
-        self._make_group_btn = QPushButton("Make Group…")
+        self._make_group_btn = QPushButton("Make Group")
         self._make_group_btn.setToolTip("Create a named group from the selected wells (Ctrl/Shift-click) — "
                                         "a reusable treatment/control set whose fields cascade to members.")
         self._make_group_btn.clicked.connect(self._on_make_group)
@@ -913,13 +1168,25 @@ class _ExperimentPanel:
         form = QFormLayout(box)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        consumed = set()
         for key, label, kind, opts in rows:
-            form.addRow(f"{label}:", self._build_field_row(key, kind, opts))
+            if key in consumed:
+                continue                             # already drawn as another field's unit
+            partner = _INLINE_UNIT.get(key)
+            if partner and partner in _FIELD_BY_KEY:
+                consumed.add(partner)
+            form.addRow(f"{label}:", self._build_field_row(key, kind, opts, unit_key=partner))
         return box
 
-    def _build_field_row(self, key, kind, opts):
+    def _build_field_row(self, key, kind, opts, unit_key=None):
         """One editable field: [input] [unit?] [source badge]. The input writes into the container at the
-        current scope; the badge shows plate/well/unset."""
+        current scope; the badge shows plate/group provenance.
+
+        ``unit_key`` puts a SECOND field — the unit that qualifies this one — on the same line. A
+        concentration and its unit are one quantity; splitting them across two rows made the number
+        readable as a bare figure, and left "Concentration Unit" sitting on its own row as though it
+        were an independent property of the well.
+        """
         row = QWidget()
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
@@ -955,6 +1222,8 @@ class _ExperimentPanel:
             unit = QLabel(opts)
             unit.setStyleSheet(f"color:{_MUTED};")
             rl.addWidget(unit)
+        if unit_key:
+            rl.addWidget(self._build_unit_editor(unit_key))
         # Absorbs the leftover width so the badges still line up in one column at the right.
         rl.addStretch(1)
         badge = QLabel("—")
@@ -964,6 +1233,27 @@ class _ExperimentPanel:
         self._field_inputs[key] = (wdg, kind)
         self._source_badges[key] = badge
         return row
+
+    def _build_unit_editor(self, key):
+        """The compact unit selector that rides alongside its quantity.
+
+        Registered in ``_field_inputs`` under its own key, so refresh, editing and the cascade treat
+        it exactly like any other field — it has simply lost its own row. Deliberately given NO source
+        badge: two badges on one line would say less than one, and a unit that disagrees in
+        provenance with the number it qualifies is not a case worth a permanent column.
+        """
+        _label, _kind, opts = _FIELD_BY_KEY[key]
+        wdg = QComboBox()
+        wdg.setEditable(True)
+        wdg.addItem("")
+        for o in (opts or ()):
+            wdg.addItem(o)
+        wdg.setMaximumWidth(_UNIT_FIELD_W)
+        wdg.wheelEvent = lambda e: e.ignore()
+        wdg.activated.connect(lambda _i, k=key: self._on_field_edit(k))
+        wdg.lineEdit().editingFinished.connect(lambda k=key: self._on_field_edit(k))
+        self._field_inputs[key] = (wdg, "categorical")
+        return wdg
 
     def _build_derived_box(self):
         box = QGroupBox("Derived")
@@ -1039,9 +1329,18 @@ class _ExperimentPanel:
             badge.setStyleSheet("")
             badge.setToolTip("")
             return
+        if text == "well":
+            # The unremarkable case, and on a per-well sheet it is EVERY row: the same word repeated
+            # down the whole form, annotating nothing. Blank here, so what remains visible is the
+            # case that MATTERS — a value inherited from the plate or a group, where an edit
+            # overrides something shared. The provenance is still in the tooltip.
+            badge.setText("")
+            badge.setToolTip(tip)
+            badge.setStyleSheet("")
+            return
         badge.setText(text)
         badge.setToolTip(tip)
-        if text == "well":
+        if False:
             # The unremarkable case, and on a per-well sheet it is EVERY row: fifteen identical
             # coloured pills that all say the same thing, competing with the values they annotate.
             # Same information, quietly — so that a plate or group inheritance, which warns that
@@ -1172,17 +1471,23 @@ class _ExperimentPanel:
         self._save_lbl.setStyleSheet(css)
 
     def _refresh_save_hint(self):
-        """The resting message: where an edit will land, said before the operator types a screenful."""
+        """Say something only when there is something to say.
+
+        The resting "Saving to <folder> — every entry is written as you make it" is gone on request:
+        it was true from the moment an experiment opened and never changed, so it was permanent
+        furniture rather than information. The NO-experiment case still shows, because there the
+        entries really are going nowhere durable and the operator has an action to take.
+        """
         folder = getattr(self._get_experiment(), "folder", None)
         if folder:
-            self._save_lbl.setText(f"Saving to {os.path.basename(str(folder))} — every entry is "
-                                   f"written as you make it.")
-            self._save_lbl.setStyleSheet(f"color:{_SAVED_FG}; font-size:11px;")
+            self._save_lbl.setText("")
+            self._save_lbl.setVisible(False)
         else:
             self._save_lbl.setText("No experiment open — entries are held in the session only. "
                                    "File ▸ New Experiment to store them on disk.")
             self._save_lbl.setStyleSheet(f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; "
                                          f"font-size:11px; padding:3px 6px; border-radius:3px;")
+            self._save_lbl.setVisible(True)
 
     def save_status_text(self):
         """The save state as shown — a read-only surface for tests and diagnostics."""
@@ -1290,7 +1595,7 @@ class _ExperimentPanel:
     def _on_setup_well(self):
         wells = self._plate.selected_wells
         if len(wells) != 1:
-            self._breadcrumb.setText("Select exactly one well, then “Set Up Well…”.")
+            self._breadcrumb.setText("Select exactly one well, then “Add Well Images”.")
             return
         well_id = wells[0]
         if self._status_of(well_id) == "acquired":
@@ -1456,7 +1761,7 @@ class _ExperimentPanel:
         variable's hue map, or a quantitative variable's sequential ramp."""
         if self._color_by == "Status":
             self._plate.set_color_of(lambda wid: _status_color(self._status_of(wid)))
-            self._set_legend([(text, _status_color(st)) for st, text in _STATUS_LEGEND])
+            self._refresh_legend()
             return
         if self._color_by == _FL_MEASURED_KEY:
             self._apply_fl_measured_color_by()
@@ -1557,8 +1862,40 @@ class _ExperimentPanel:
             return self._ramp((_vals[wid] - _lo) / _span)
 
         self._plate.set_color_of(_color)
-        self._set_legend([(f"{lo:g}", self._ramp(0.0)), (f"{hi:g}", self._ramp(1.0)),
-                          ("unset", _MISSING_COLOR)])
+        unit = self._legend_unit(key)
+        suffix = f" {unit}" if unit else ""
+        self._set_legend([(f"{lo:g}{suffix}", self._ramp(0.0)),
+                          (f"{hi:g}{suffix}", self._ramp(1.0)),
+                          ("Unset", _MISSING_COLOR)])
+
+    def _legend_unit(self, key):
+        """The spelled-out unit for a numeric field's legend, or "" when there is not one to state.
+
+        Most fields carry their unit in the catalog. ``concentration`` does not — its unit is a
+        SEPARATE per-well field, so it is only quoted when every well that has a value agrees on it.
+        A plate mixing nanomolar and micromolar has no single legend unit, and inventing one would
+        mislabel half the wells.
+        """
+        _label, _kind, opts = _FIELD_BY_KEY.get(key, (None, None, None))
+        if isinstance(opts, str) and opts:
+            return _UNIT_WORDS.get(opts, opts)
+        partner = _INLINE_UNIT.get(key)
+        if not partner:
+            return ""
+        exp = self._get_experiment()
+        units = set()
+        for wid in plate_well_ids():
+            value, _s = exp.resolve_field(wid, key)
+            try:
+                float(value)
+            except (TypeError, ValueError):
+                continue                          # no value here, so its unit says nothing
+            unit, _s2 = exp.resolve_field(wid, partner)
+            if unit:
+                units.add(str(unit))
+        if len(units) != 1:
+            return ""
+        return _UNIT_WORDS.get(units.pop(), "")
 
     # --- selection wiring ---------------------------------------------------
     def _on_well_selected(self, well_id):
@@ -1580,21 +1917,23 @@ class _ExperimentPanel:
         self._update_compare_button()
 
     def _update_breadcrumb(self, well_id):
+        """Say something only when the operator cannot already see it.
+
+        The single-selection echo ("Selected: A1 · imaged — pHDF · Doxorubicin · Treatment") is gone
+        on request: the plate rings the selected well and its parameters are on screen beside it, so
+        the line restated what was already visible. A MULTI-selection is different — an edit is about
+        to apply to wells that are not the one being looked at, and that is worth saying.
+        """
+        if self._tool != "select":
+            return                                   # a stroke owns the line while a tool is armed
         wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []
         if len(wells) > 1:
             shown = ", ".join(wells[:8]) + ("…" if len(wells) > 8 else "")
             self._breadcrumb.setText(f"{len(wells)} wells selected ({shown}) — an edit applies to all.")
+            self._breadcrumb.setVisible(True)
             return
-        if not well_id:
-            self._breadcrumb.setText("No well selected.")
-            return
-        bits = []
-        for key in ("cell_type", "treatment_agent", "treatment_role"):
-            v, _s = self._resolve(well_id, key)
-            if v not in (None, ""):
-                bits.append(str(v))
-        summary = " · ".join(bits) if bits else "no metadata yet"
-        self._breadcrumb.setText(f"Selected: {well_id} · {self._status_of(well_id)} — {summary}")
+        self._breadcrumb.setText("")
+        self._breadcrumb.setVisible(False)
 
     def _update_open_button(self, well_id):
         """A well is openable once it HOLDS something — a saved bundle OR images not yet saved into
@@ -1623,17 +1962,11 @@ class _ExperimentPanel:
         self._setup_btn.setEnabled(bool(ok))
 
     def _refresh_progress(self):
-        exp = self._get_experiment()
-        total = len(plate_well_ids())
-        statuses = [exp.well_status_of(w) for w in exp.wells]
-        acquired = sum(1 for s in statuses if s == "acquired")
-        imaged = sum(1 for s in statuses if s == "imaged")
-        # Imaged wells are reported too: a morning spent attaching images to three wells must not
-        # read as "Acquired 0 of 24" with nothing else, which tells the operator none of it landed.
-        text = f"Acquired {acquired} of {total}"
-        if imaged:
-            text += f"  ·  {imaged} imaged, not yet measured"
-        self._progress_lbl.setText(text)
+        """Re-derive what the plate shows. The counted line it used to paint ("Acquired 0 of 24 · 3
+        imaged, not yet measured") is gone on request — the plate already says the same thing in
+        colour, and the legend below it names the states. Kept as the one place that reacts to a
+        status change, because the legend now hides states no well is in."""
+        self._refresh_legend()
 
     # --- open ---------------------------------------------------------------
     def _on_open_clicked(self):

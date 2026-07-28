@@ -87,10 +87,17 @@ def test_plate_has_24_wells_with_right_ids(_app):
     assert ids[-1] == "D6"
 
 
-def test_progress_counts_acquired_wells(_app):
-    # Only A1 has a bundle_path -> exactly one acquired well of the 24.
+def test_the_legend_names_only_the_states_the_plate_is_actually_in(_app):
+    """Replaces a test of the counted "Acquired 1 of 24" line, removed on operator request: the plate
+    already says the same thing in colour, so the line was restating what was visible.
+
+    What survives is the question that line answered — can the operator tell what is on the plate —
+    now answered by the legend, which names a state only when some well is in it."""
     panel = _panel()
-    assert "Acquired 1 of 24" in panel._progress_lbl.text()
+    labels = [text for text, _rgba in panel.legend_entries()]
+    present = {panel._get_experiment().well_status_of(w) for w in plate_well_ids()}
+    assert ("Raman Acquired" in labels) is ("acquired" in present)
+    assert ("Empty" in labels) is ("empty" in present)
 
 
 def test_selecting_a_well_shows_its_metadata_and_source(_app):
@@ -162,18 +169,29 @@ def test_wells_are_coloured_by_status(_app):
 
 
 def test_status_legend_is_present(_app):
+    """The legend still keys the plate's colours — but only for states some well is in. A legend
+    entry for a state nothing on the plate has is not a key, it is clutter.
+
+    'Imaged' sits between Configured and Acquired: a well holds images for the whole interval between
+    setup and measurement, and the legend has to name that state for the plate to be read.
+    """
     panel = _panel()
     assert panel._legend is not None
     entries = panel.legend_entries()
     labels = [text for text, _rgba in entries]
-    # 'Imaged' sits between Configured and Acquired: a well holds images for the whole interval
-    # between setup and measurement, and the legend has to name that state for the plate to be read.
-    assert labels == ["Empty", "Configured", "Imaged", "Acquired"]
-    # Each legend swatch colour matches the plate's status colour for that status.
+    present = {panel._get_experiment().well_status_of(w) for w in plate_well_ids()}
+    assert labels, "the legend went empty"
+    assert set(labels) <= {"Empty", "Configured", "Imaged", "Raman Acquired"}
+    # Order is preserved, and only present states appear.
+    assert labels == [t for st, t in
+                      (("empty", "Empty"), ("configured", "Configured"),
+                       ("imaged", "Imaged"), ("acquired", "Raman Acquired")) if st in present]
+    # Each legend swatch colour still matches the plate's status colour for that status.
     by_label = {text: rgba for text, rgba in entries}
-    assert by_label["Acquired"] == tuple(panel._plate.color_for("A1"))
-    assert by_label["Configured"] == tuple(panel._plate.color_for("B2"))
-    assert by_label["Empty"] == tuple(panel._plate.color_for("C3"))
+    if "Raman Acquired" in by_label:
+        assert by_label["Raman Acquired"] == tuple(panel._plate.color_for("A1"))
+    if "Empty" in by_label:
+        assert by_label["Empty"] == tuple(panel._plate.color_for("C3"))
 
 
 def test_select_sets_selected_and_fires_on_select(_app):
@@ -259,7 +277,7 @@ def test_editing_a_field_writes_a_well_override(_app):
     wdg.setCurrentText("Doxorubicin")            # a categorical combo
     panel._on_field_edit("treatment_agent")
     assert exp.resolve_field("A1", "treatment_agent") == ("Doxorubicin", "well")
-    assert panel._source_badges["treatment_agent"].text() == "well"
+    assert panel._source_badges["treatment_agent"].text() == ""          # a well's own value: no badge
 
 
 def test_editing_at_plate_scope_cascades_to_other_wells(_app):
@@ -276,12 +294,34 @@ def test_editing_at_plate_scope_cascades_to_other_wells(_app):
     assert exp.resolve_field("B1", "cell_type") == ("Huh7", "plate")   # cascaded to a well never edited
 
 
-def test_source_badge_shows_well_or_blank_when_unset(_app):
+def test_the_badge_marks_inherited_values_and_stays_quiet_for_a_well_s_own(_app):
+    """A per-well sheet is per-well, so a badge reading "well" on every row annotated nothing — the
+    same word repeated down the whole form. Blank there on operator request; the provenance stays in
+    the tooltip. What must NOT go quiet is a value inherited from the plate or a group, where editing
+    overrides something SHARED — pinned in the plate/group tests below.
+    """
     exp = _fake_exp()                            # A1 metadata {cell_type: Huh7}
     panel = _panel(exp=exp)
     panel._plate.select("A1")
-    assert panel._source_badges["cell_type"].text() == "well"
-    assert panel._source_badges["media"].text() == ""                  # unset → blank (no noisy pill)
+    assert panel._source_badges["cell_type"].text() == ""              # its own value → no badge
+    assert "well" in panel._source_badges["cell_type"].toolTip().lower(), "provenance lost entirely"
+    assert panel._source_badges["media"].text() == ""                  # unset → blank
+
+
+def test_a_value_inherited_from_the_plate_still_shows_its_badge(_app):
+    """The case the badge now EXISTS for, and which had no test until the "well" text was removed.
+
+    A value the well did not set itself comes from the plate default, and editing it here creates a
+    per-well override of something shared across all 24. That is worth a mark; a well's own value is
+    not.
+    """
+    exp = _fake_exp()
+    exp.plate_meta["media"] = "RPMI-1640"        # a plate default the well does not override
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    assert panel._field_inputs["media"][0].currentText() == "RPMI-1640"
+    assert panel._source_badges["media"].text() == "plate", (
+        "an inherited value is indistinguishable from the well's own")
 
 
 def test_int_field_stores_a_number_and_configures_an_empty_well(_app):
@@ -367,7 +407,7 @@ def test_plate_scope_edit_does_not_shadow_a_well_override(_app):
     assert wdg.currentText() == "pHDF"                      # input == stored plate value (no shadow flip)
     panel._scope_combo.setCurrentIndex(0)                   # back to well scope
     assert panel._field_inputs["cell_type"][0].currentText() == "Huh7"   # A1's own override still wins
-    assert panel._source_badges["cell_type"].text() == "well"
+    assert panel._source_badges["cell_type"].text() == ""                # its own value → no badge
 
 
 def test_stain_is_categorical_and_selectable_in_color_by(_app):
@@ -663,13 +703,15 @@ def test_the_legend_names_the_imaged_rung(_app):
     assert "Imaged" in labels
 
 
-def test_progress_reports_imaged_wells_alongside_acquired(_app):
-    """Three wells with images and none measured must not read as "Acquired 0 of 24" with nothing
-    else — that is the plate telling the operator their morning's work did not register."""
+def test_imaged_wells_are_named_by_the_legend(_app):
+    """A morning spent attaching images must be visible on the plate. The counted line that used to
+    say so was removed on request, so the legend carries it: 'Imaged' appears exactly when some well
+    holds images and has not been measured."""
     panel = _setup_panel()
-    text = panel._progress_lbl.text()
-    assert "Acquired 1 of 24" in text
-    assert "1 imaged" in text
+    labels = [text for text, _rgba in panel.legend_entries()]
+    present = {panel._get_experiment().well_status_of(w) for w in plate_well_ids()}
+    assert ("Imaged" in labels) is ("imaged" in present)
+    assert "imaged" in present, "the fixture no longer has an imaged well to key on"
 
 
 def test_open_button_is_enabled_for_a_well_that_has_images_but_no_bundle(_app):
@@ -945,10 +987,15 @@ def test_a_panel_with_no_experiment_folder_says_so_up_front(_app):
     assert "experiment" in panel._save_lbl.text().lower()
 
 
-def test_a_folder_backed_panel_states_where_it_saves_before_any_edit(_app):
+def test_a_folder_backed_panel_says_nothing_about_saving(_app):
+    """The resting "Saving to <folder> — every entry is written as you make it" is gone on request.
+    It was true from the moment the experiment opened and never changed, so it was furniture. What
+    must NOT be lost is the other case, pinned just below: no experiment means entries are going
+    nowhere durable, and that is worth interrupting for."""
     exp = _imaged_exp(folder="/tmp/Plate A Experiment.rexp")
     panel = _status_panel(exp, None)
-    assert "Plate A Experiment.rexp" in panel._save_lbl.text()
+    assert panel._save_lbl.text() == ""
+    assert panel._save_lbl.isVisibleTo(panel.root) is False
 
 
 

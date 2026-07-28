@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-313 entries across 2 months, newest first — the same order as the notebook itself.
+314 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 306 entries
+### 2026-07 — 307 entries
 
+- 2026-07-27 — [Painting well parameters, and a pass over the Experiment window's wording](#2026-07-27--painting-well-parameters-and-a-pass-over-the-experiment-windows-wording)
 - 2026-07-27 — [Scrolling a dropdown crashed the application: the wheel guard fed itself](#2026-07-27--scrolling-a-dropdown-crashed-the-application-the-wheel-guard-fed-itself)
 - 2026-07-27 — [A mode that rebuilds its widget was leaking one panel per visit](#2026-07-27--a-mode-that-rebuilds-its-widget-was-leaking-one-panel-per-visit)
 - 2026-07-27 — [Cross-well results, phase 1: one threshold, every well, and the caveat attached to it](#2026-07-27--cross-well-results-phase-1-one-threshold-every-well-and-the-caveat-attached-to-it)
@@ -341,6 +342,90 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Painting well parameters, and a pass over the Experiment window's wording
+
+**Motivation.** A batch of operator feedback on the Experiment window, one substantial feature and a
+long list of wording and layout corrections. The feature: setting up a plate meant retyping the same
+dozen parameters into well after well, when what the operator actually wanted was to say "these wells
+are like that one".
+
+**Painting.** A brush and an eraser sit above the plate. With the brush armed, pressing a well picks
+up its parameters and dragging across neighbours copies them; with the eraser, dragging clears them.
+Each well is visited once per stroke, so dragging back and forth cannot apply an edit twice.
+
+Three rules, and the reasoning matters more than the mechanism:
+
+*The brush never overwrites.* A well that already has parameters is skipped. The operator asked for
+this and it is right: a slipped drag across a configured row would otherwise be silently destructive,
+and there is no undo. Clearing a well is what the eraser is for — doing it requires deliberately
+picking up the other tool.
+
+*The eraser clears parameters, not data.* "Reset to an empty well" means the metadata. It leaves the
+well's images and any measurements alone, because deleting a bundle from a drag gesture would be
+unrecoverable and is not what was asked for.
+
+*Neither tool touches a well holding acquired Raman.* This one was not requested and is a judgement
+call, so it is recorded as such. A measured well's parameters DESCRIBE its spectra — the cell type,
+the dose, the fixation that a later analysis will attribute those measurements to. Overwriting them
+from a neighbouring well, or blanking them, would leave real data carrying the wrong description or
+none. The application already refuses to re-point an acquired well's images for exactly this reason,
+so the tools follow the same rule and say which wells they left alone.
+
+A stroke that appears to do nothing always explains itself: the wells it declined to touch are named.
+A brush that silently skips is indistinguishable from a broken one.
+
+**The icons are drawn, not shipped.** A brush and an eraser in a few lines of QPainter, because the
+repository tracks source rather than binaries and a two-colour glyph at one size does not need an
+asset file.
+
+**The wording and layout pass.** The plate's name became an editable field — it was a read-only
+label, so renaming a plate meant creating a new experiment. Removed: the "Acquired 0 of 24 · 3
+imaged" counter, the "Selected: A1 · imaged — …" echo, and the resting "Saving to <folder> — every
+entry is written as you make it". Each was removed for the same reason, worth stating once: they were
+permanent furniture that restated what the interface already showed. The plate rings the selected
+well and its parameters are on screen beside it; the plate's colours already say what has been
+acquired; and a message that is true from the moment an experiment opens and never changes is not
+information. What survives is the case that ISN'T visible elsewhere — a multi-well selection, where
+an edit is about to apply to wells the operator is not looking at, and the no-experiment warning,
+where entries really are going nowhere durable.
+
+The legend is centred, "Acquired" became "Raman Acquired" (on a plate carrying brightfield and
+fluorescence too, "acquired" alone does not say acquired *what*), and it now hides states no well is
+in — on a plate with three imaged wells and nothing measured, "Configured" and "Raman Acquired" were
+keys to colours that appear nowhere. The numeric colour legend gained spelled-out units: it read
+"1.5 / 24 / 500" with no indication of what was being compared. Concentration is the awkward case,
+because its unit is a separate per-well field — it is quoted only when every well that has a value
+agrees, since a plate mixing nanomolar and micromolar has no single legend unit and inventing one
+would mislabel half the wells.
+
+Field labels are Title Case, "Stain / dye" is "Stain", the concentration unit moved onto the same line
+as the concentration it qualifies (they are one quantity, not two properties), the input columns are
+narrower, and no button carries an ellipsis.
+
+**Two judgement calls worth recording.**
+
+The per-field provenance badge read "well" on every row of a per-well sheet — the same word repeated
+down the form, annotating nothing. It is now blank there, with the provenance kept in the tooltip, and
+the visible badge reserved for *plate* and *group*: the cases where editing overrides something
+SHARED. Writing that up exposed a gap — the inherited-from-plate badge, now the badge's whole reason
+to exist, had no test at all. It has one.
+
+"Set Up Well" was queried as possibly redundant. It is not: it is the attach-images-without-leaving-
+the-plate path, which was itself an earlier operator requirement ("import one well at a time, stay on
+the plate"). The real problem was that the name did not say what it did, so it is now "Add Well
+Images" and the capability stays.
+
+**Verification.** Full suite green. Fifteen new tests for painting — the copy, the source being picked
+up rather than overwritten, the skip and its report, the eraser clearing what the brush will not, the
+images surviving an erase, both tools refusing a measured well, the tools being mutually exclusive,
+and a well being visited once per stroke. Four deliberate mutations each turned a test red: a brush
+that overwrites, no protection for a measured well, an eraser that also deletes images, and a source
+well reported as skipped — the last of which passed at first and needed its own assertion. Five
+existing tests were moved to the new contract rather than deleted, each carrying why the old
+behaviour went. Screenshotted at the operator's own window size throughout, which is the only way the
+layout items could be checked at all.
+
 
 ## 2026-07-27 — Scrolling a dropdown crashed the application: the wheel guard fed itself
 
