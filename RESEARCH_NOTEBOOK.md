@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-311 entries across 2 months, newest first — the same order as the notebook itself.
+312 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 304 entries
+### 2026-07 — 305 entries
 
+- 2026-07-27 — [A mode that rebuilds its widget was leaking one panel per visit](#2026-07-27--a-mode-that-rebuilds-its-widget-was-leaking-one-panel-per-visit)
 - 2026-07-27 — [Cross-well results, phase 1: one threshold, every well, and the caveat attached to it](#2026-07-27--cross-well-results-phase-1-one-threshold-every-well-and-the-caveat-attached-to-it)
 - 2026-07-27 — [Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced](#2026-07-27--cross-well-results-phase-0-repairing-the-records-and-the-first-cross-well-numbers-this-project-has-produced)
 - 2026-07-27 — [Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away](#2026-07-27--per-cell-fluorescence-is-a-per-channel-dict-and-the-cross-well-record-was-throwing-it-away)
@@ -339,6 +340,61 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — A mode that rebuilds its widget was leaking one panel per visit
+
+**Motivation.** Noticed while driving the new Gate tab through the screenshot harness: the tab index
+said one thing and the pixels showed another, because there were **two** `_ExperimentPanel` instances
+parented to the window and the probe had been driving the one nothing painted. Filed as a suspicion;
+measuring it turned it into a defect worth fixing immediately.
+
+**What was actually happening.** Six visits to the Experiment tab left **seven** live panels, one per
+visit, none freed — unbounded in the length of a session. Each holds a plate widget and, since this
+morning, a gate panel that caches per-well arrays, so the cost per leaked copy is no longer trivial.
+
+And they were not inert. A hidden panel was handed a field edit and **accepted it, firing
+`on_dirty`** — so a stale copy could write experiment metadata that nothing on screen reflects. No
+route to that has been observed in normal use (a hidden panel's widgets cannot be clicked), but the
+capability existing at all is a data-integrity exposure rather than a memory one, which is why it was
+worth doing before the next feature.
+
+**Why the swapper was the wrong place to fix it.** `CentralWidgetSwapper._stash` parks every
+swapped-out central widget under a permanently hidden holder, and that is deliberate twice over: it
+keeps the widget from becoming a parentless top-level (the ghosted-pixels bug the holder exists for),
+and the persistent modes — Targeting Setup, Explore — reuse ONE widget each, so destroying theirs
+would take the whole session's state with it. A blanket "delete the outgoing widget" would have
+converted a leak into a crash.
+
+Only a mode that builds a *fresh* widget on every entry has anything disposable, and it knows it. So
+disposal belongs there. Two modes qualify: Experiment, and Machine Learning, which rebuilds for the
+same reason (to re-read the session's runs) and leaked identically. Both now route their swap through
+one helper.
+
+**Order is load-bearing.** The new widget is shown first, so the outgoing one is no longer the central
+widget when its destruction is requested. `deleteLater` rather than an immediate delete, and
+deliberately no reparenting: the widget is already hidden under the holder, and making it briefly
+parentless to "clean up" would recreate the exact independent-top-level problem the holder prevents.
+
+**What mutation testing caught this time.** Five deliberate mutations, four turning the right test red
+immediately. The fifth — reordering the implementation to destroy *before* showing — was caught only
+incidentally by an unrelated test, because the ordering guard watched the `destroyed` signal, and a
+deferred delete arrives after both calls whichever order they were made in. That guard could not tell
+the two implementations apart. Rewritten to record when `deleteLater` is *called* rather than when the
+destruction lands, it now fails on that mutation directly.
+
+A second trap in the same file, worth recording because it would silently invalidate any future test
+of this kind: `QApplication.processEvents()` does **not** deliver `DeferredDelete` events. Every
+assertion here failed against a correct implementation until the settle helper added
+`sendPostedEvents(None, DeferredDelete)`.
+
+**Verification.** Full suite green. Nine new tests: the previous widget is destroyed, the new one is
+shown before the old one's destruction is requested, repeated swaps leave exactly one alive, re-showing
+the SAME widget does not destroy it (the persistent-mode case, which would be a crash), children go
+with their parent, disposal survives a widget already destroyed elsewhere, both rebuilding modes are
+wired to it, and the persistent modes are not. Then the original probe, unchanged apart from actually
+delivering deferred deletes: **flat at one live panel across six visits**, where it had climbed to
+seven, with no hidden-but-alive panel left to accept an edit.
+
 
 ## 2026-07-27 — Cross-well results, phase 1: one threshold, every well, and the caveat attached to it
 

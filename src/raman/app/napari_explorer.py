@@ -760,6 +760,38 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
         results_tab_state=_results_tab_state)
 
 
+def _show_and_dispose(show_central_override, slot, widget):
+    """Swap ``widget`` in as the central widget, then destroy the one this mode built last time.
+
+    Only for modes that build a FRESH widget on every entry — Experiment and Machine Learning. The
+    persistent modes (Targeting Setup, Explore) reuse one widget each and must never come through
+    here: destroying theirs would take the whole session's state with it.
+
+    MEASURED 2026-07-27: six visits to the Experiment tab left seven live ``_ExperimentPanel``
+    instances parented to the window, one per visit and none freed, each holding a plate widget and a
+    gate panel that caches per-well arrays. A hidden one accepted a field edit and fired ``on_dirty``,
+    so they were not inert — a stale panel could write metadata nobody could see.
+
+    ``CentralWidgetSwapper`` is deliberately not the place to fix this: it parks swapped-out widgets
+    under a hidden holder ON PURPOSE, precisely because the persistent modes rely on theirs surviving.
+    Only a mode that rebuilds knows it has something disposable.
+
+    Order is load-bearing. The new widget is shown FIRST, so the outgoing one is no longer the central
+    widget when it is destroyed. ``deleteLater`` rather than an immediate delete, and no reparenting:
+    the widget is already hidden under the holder, and making it briefly parentless would turn it into
+    an independent top-level — the ghosted-pixels bug the holder exists to avoid.
+    """
+    show_central_override(widget)
+    previous = slot.get("widget")
+    slot["widget"] = widget
+    if previous is None or previous is widget:
+        return
+    try:
+        previous.deleteLater()
+    except RuntimeError:
+        pass                    # already destroyed elsewhere; the swap still stands
+
+
 def _make_experiment_controller(*, cluster_palette, show_central_override, set_active_mode_style,
                                 open_targeting_setup_window, open_explore_window, router,
                                 targeting_window, explore_window):
@@ -1103,6 +1135,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return True
         return _open_well(selected)
 
+    #: The widget this mode built last time, so the next build can destroy it.
+    _built = {}
+
     def build_widget():
         return build_experiment_widget(get_experiment=_get_experiment, on_open_well=_on_open_well,
                                        cluster_palette=cluster_palette, on_dirty=_on_meta_dirty,
@@ -1119,7 +1154,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                 _store.write_index(_holder["exp"])   # persist adopted bundles + view refs
             except Exception:
                 _logger.exception("could not re-scan the experiment folder")
-        show_central_override(build_widget())
+        _show_and_dispose(show_central_override, _built, build_widget())
         set_active_mode_style("Experiment")
 
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
@@ -1345,8 +1380,11 @@ def _make_ml_controller(*, show_central_override, set_active_mode_style, explore
         return build_ml_widget(None, _explore_source=explore_source, _targeting_bridge=targeting_bridge,
                                cfg=cfg, _label_css=label_css)
 
+    _built = {}                                    # the widget built last time; destroyed on rebuild
+
     def switch():
-        show_central_override(build_widget())      # rebuild → reads the current session's ml_runs
+        # rebuild → reads the current session's ml_runs; the previous one is destroyed, not stashed
+        _show_and_dispose(show_central_override, _built, build_widget())
         set_active_mode_style("Machine Learning")
 
     return SimpleNamespace(switch=switch, build_widget=build_widget)
