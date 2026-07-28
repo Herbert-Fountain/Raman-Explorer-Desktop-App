@@ -190,10 +190,10 @@ def test_the_title_names_the_open_well_and_its_save_state(_app):
     ns = _ns()
     ns._state = {"experiment_name": "Plate A Experiment", "active_well_id": "A3", "_dirty": True}
     SessionMixin._update_window_title(ns)
-    assert ns._viewer.title == "Raman Cell Explorer — Plate A Experiment — well A3 — Unsaved changes"
+    assert ns._viewer.title == "Raman Cell Explorer — Plate A Experiment — Well A3 — Unsaved changes"
     ns._state["_dirty"] = False
     SessionMixin._update_window_title(ns)
-    assert ns._viewer.title.endswith("well A3 — Saved")
+    assert ns._viewer.title.endswith("Well A3 — Saved")
 
 
 def test_the_experiment_name_wins_over_the_wells_bundle_filename(_app):

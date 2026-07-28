@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-314 entries across 2 months, newest first — the same order as the notebook itself.
+315 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 307 entries
+### 2026-07 — 308 entries
 
+- 2026-07-27 — [Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained](#2026-07-27--experiment-window-second-pass-a-comparison-tab-a-legend-that-reads-against-the-plate-and-the-grey-strip-explained)
 - 2026-07-27 — [Painting well parameters, and a pass over the Experiment window's wording](#2026-07-27--painting-well-parameters-and-a-pass-over-the-experiment-windows-wording)
 - 2026-07-27 — [Scrolling a dropdown crashed the application: the wheel guard fed itself](#2026-07-27--scrolling-a-dropdown-crashed-the-application-the-wheel-guard-fed-itself)
 - 2026-07-27 — [A mode that rebuilds its widget was leaking one panel per visit](#2026-07-27--a-mode-that-rebuilds-its-widget-was-leaking-one-panel-per-visit)
@@ -342,6 +343,72 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained
+
+**Motivation.** A second round of operator feedback after using the reworked window. Most of it was
+wording and placement; two items were substantive, and one turned out to be a small regression the
+first pass had hidden.
+
+**Comparing wells became a tab.** It was a modal dialog, which is the wrong shape for something the
+operator returns to while working rather than dismisses. The comparison content was split out of the
+dialog into a plain `WellCompareView`, and the dialog kept as a thin window around it for any caller
+that still wants one. The tab rebuilds on being shown, for the plate's current selection, and says so
+when fewer than two wells are selected. Its tests moved onto the view, which is what both surfaces
+now show.
+
+**The concentration legend.** Three faults, all of which made it harder to read against the plate it
+keys:
+
+*It showed only the extremes.* A min/max ramp key left every level between them unnamed — a plate
+carrying 0, 250 and 500 nM showed 0 and 500, so the middle dose had a colour and no label. Every
+distinct value now gets its own entry; there are only ever as many as were typed.
+
+*It was ordered by magnitude.* Ascending order put 0 at the top while the plate showed 500 in its
+top-left corner, so the eye had to invert one to match the other. Entries are now ordered by where
+each value first appears on the plate, in reading order.
+
+*It did not name the drug.* "500 nM" does not say of what, and the answer was already on every well.
+The agent now heads the legend — but only when the plate agrees on exactly one, because a plate
+carrying two agents has no single heading and choosing one would caption half the wells wrongly.
+
+**A units decision reversed, and worth recording.** An earlier round spelled units out ("500
+nanomolar"). The operator asked for the abbreviation back, and they are right: "nM" is how it is
+written, read and published, and expanding it made the legend longer without making it clearer. The
+expansion table now covers only genuinely opaque abbreviations and is deliberately not general —
+mapping units to words by table is exactly where a thousand-fold mislabel comes from, since
+micromolar is µM and not mM. Fixing this exposed a real bug in the same code: the fallback returned
+an EMPTY string for any unit missing from the table, so removing "nM" from it silently dropped the
+unit from the legend entirely rather than falling back to the unit as typed.
+
+**The grey strip beside every input.** Reported as awkward and unnecessary, and it was neither
+decorative nor intentional: each form row is a plain widget inside a white group box, so wherever the
+editor did not cover it, the row painted the panel's own grey. It read as a second, disabled field.
+Three changes together: the rows size to their content instead of stretching to the group box, every
+editor shares one width so the right-hand edges line up down a column, and the row is explicitly
+transparent. The provenance badge is now HIDDEN rather than merely blanked when it has nothing to say
+— an empty label still occupies its slot and paints that same background.
+
+**Two buttons removed, and one regression they were hiding.** "Open in Targeting" and "Add Well
+Images" both went: selecting a well and switching to the Targeting Setup tab does the same thing, and
+a second route to one place is one more thing to explain. But the Open button and the plate's
+double-click had DIFFERENT rules — the button allowed any well of an open experiment, on the grounds
+that opening an empty well is how it gets its images, while double-click refused a well that held
+nothing. Removing the button would have quietly deleted the looser rule with it and left an empty
+well unreachable from the plate. The two are now one rule, on the surviving route.
+
+**Smaller items.** The plate name is prefaced "Plate Name:"; the paint and erase tools moved to a
+vertical column beside the plate they act on rather than a row above it; the title bar capitalises
+"Well"; and the "Cascade: a plate default → …" sentence is gone.
+
+**Verification.** Full suite green. Five new tests for the concentration legend — every distinct
+value present, the abbreviation not the word, plate reading order, the drug heading, and no heading
+when the plate carries more than one agent. Roughly twenty existing tests were moved off the removed
+buttons and onto the handlers they drove, which is where the guards actually live; the assertions that
+were purely about button state went, and the ones that encoded a rule stayed. Screenshotted at the
+operator's own window size after each change, which is the only way the strip could be chased at all —
+it took four passes to find, because each fix removed one contributor and left the next visible.
+
 
 ## 2026-07-27 — Painting well parameters, and a pass over the Experiment window's wording
 

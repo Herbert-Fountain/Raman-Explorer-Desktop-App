@@ -145,10 +145,10 @@ _WELL_GROWTH_AREA_CM2 = 1.9
 #: narrower than its current text, and a QLineEdit that overflows scrolls to the END — so "pHDF"
 #: rendered as "-lDF" and "Complete DMEM" as ":te DMEM". Truncation that eats the START of a value is
 #: worse than a field that is merely too wide: it misreads as a different value entirely.
-_FIELD_MIN_W, _FIELD_W = 170, 220
+_FIELD_MIN_W, _FIELD_W = 170, 190
 _NUM_FIELD_MIN_W, _NUM_FIELD_W = 110, 130
 #: The unit selector that shares a line with its quantity.
-_UNIT_FIELD_W = 90
+_UNIT_FIELD_W = 78
 
 def _brush_icon(size=18):
     """A simple black-and-white paint brush, drawn rather than shipped.
@@ -192,10 +192,11 @@ def _eraser_icon(size=18):
 #: is being compared, and the abbreviations that fit beside an input box ("h", "mL") are not what a
 #: key beneath a plate should say. The INPUT rows keep the short forms — there the label names the
 #: quantity, so the unit only has to disambiguate.
-_UNIT_WORDS = {
-    "mL": "milliliters", "%": "percent", "h": "hours",
-    "nM": "nanomolar", "µM": "micromolar", "µg/mL": "micrograms per milliliter",
-}
+#: Only units whose ABBREVIATION is genuinely opaque get spelled out. Concentration units do not:
+#: "nM" is how the operator writes it, reads it and publishes it, and expanding it to "nanomolar"
+#: made the legend longer without making it clearer. Deliberately NOT a general expansion table —
+#: mapping a unit to a word is where a 1000x mislabel would come from (micromolar is µM, not mM).
+_UNIT_WORDS = {"mL": "milliliters", "%": "percent", "h": "hours"}
 
 #: Fields whose UNIT is a separate field but belongs on the same line — a concentration and its unit
 #: are one quantity, not two properties of the well.
@@ -790,12 +791,52 @@ class _ExperimentPanel:
         tabs.addTab(self._build_right_pane(), "Parameters")
         self._gate_panel = build_gate_panel(load_records=self._gate_records)
         tabs.addTab(self._gate_panel, "Gate and counts")
-        # Re-read only when the tab is actually shown: a gate over a full plate touches 24 records,
-        # and doing it on every metadata keystroke would be work nobody asked for.
-        tabs.currentChanged.connect(
-            lambda i: self._gate_panel.reload() if tabs.widget(i) is self._gate_panel else None)
+        # Comparing wells is somewhere the operator RETURNS to while working, not a one-shot answer
+        # to dismiss, so it sits beside the other two rather than in a modal window.
+        self._compare_host = QWidget()
+        QVBoxLayout(self._compare_host).setContentsMargins(0, 0, 0, 0)
+        tabs.addTab(self._compare_host, "Compare Wells")
+        # Both the gate and the comparison re-read on being SHOWN: each touches every selected well's
+        # record, and doing that on every metadata keystroke would be work nobody asked for.
+        tabs.currentChanged.connect(self._on_right_tab_changed)
         self._right_tabs = tabs
         return tabs
+
+    def _on_right_tab_changed(self, index):
+        widget = self._right_tabs.widget(index)
+        if widget is self._gate_panel:
+            self._gate_panel.reload()
+        elif widget is self._compare_host:
+            self._refresh_comparison()
+
+    def _refresh_comparison(self):
+        """Rebuild the Compare Wells tab for the plate's current selection."""
+        from raman.app.well_compare_dialog import WellCompareView
+        from raman.session.well_compare import compare_wells
+        from raman.session.well_view import read_view_record
+        lay = self._compare_host.layout()
+        while lay.count():                        # the previous comparison goes with its wells
+            item = lay.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        pairs = self._selected_view_paths()
+        if len(pairs) < 2:
+            note = QLabel("Select two or more wells on the plate — Ctrl-click or Shift-click — to "
+                          "compare them here. A well has to have been opened at least once.")
+            note.setWordWrap(True)
+            note.setStyleSheet(f"color:{_MUTED}; padding:12px;")
+            lay.addWidget(note)
+            lay.addStretch(1)
+            return
+        result = compare_wells([path for _w, path in pairs])
+        images = {}
+        for well_id, path in pairs:
+            try:
+                rec = read_view_record(path)
+                images[well_id] = {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
+            except Exception:
+                _logger.debug("could not read the view record for %s", well_id, exc_info=True)
+        lay.addWidget(WellCompareView(result, images=images))
 
     def _gate_records(self, selected_only=False):
         """Per-cell tables for the wells a gate should cover, images excluded.
@@ -832,12 +873,18 @@ class _ExperimentPanel:
         # The plate's name is EDITABLE in place. It was a read-only label, so renaming meant creating
         # a new experiment; str() defensively, because the name arrives from a dialog and a bad one
         # must degrade to a bad label rather than take the tab down.
+        name_row = QWidget()
+        nr = QHBoxLayout(name_row)
+        nr.setContentsMargins(0, 0, 0, 0)
+        nr.setSpacing(6)
+        nr.addWidget(QLabel("Plate Name:"))
         title = QLineEdit(str(exp.name) if exp.name else "")
         title.setObjectName("exp_title")
         title.setPlaceholderText("Name this plate")
         title.setToolTip("The name of this plate. Renaming here renames the experiment.")
         title.editingFinished.connect(self._on_rename_experiment)
-        v.addWidget(title)
+        nr.addWidget(title, 1)
+        v.addWidget(name_row)
         self._title_lbl = title
 
         # The save hint and the acquired-progress line both lived here and are gone on request: the
@@ -865,8 +912,6 @@ class _ExperimentPanel:
         cbl.addWidget(self._color_combo, 1)
         v.addWidget(cby)
 
-        v.addWidget(self._build_tool_bar())
-
         self._plate = _PlateWidget(
             well_ids=plate_well_ids(),
             status_of=self._status_of,
@@ -877,7 +922,15 @@ class _ExperimentPanel:
         )
         self._plate.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._plate.setMinimumHeight(310)
-        v.addWidget(self._plate)                     # stretch 0 → no symmetric dead space around the plate
+        # The tools sit BESIDE the plate they act on, stacked, so the column reads as a small
+        # toolbar attached to the thing it edits rather than another row of controls above it.
+        with_tools = QWidget()
+        wt = QHBoxLayout(with_tools)
+        wt.setContentsMargins(0, 0, 0, 0)
+        wt.setSpacing(6)
+        wt.addWidget(self._plate, 1)
+        wt.addWidget(self._build_tool_bar(), 0, Qt.AlignmentFlag.AlignTop)
+        v.addWidget(with_tools)
 
         self._legend = self._build_legend_container()
         v.addWidget(self._legend)
@@ -907,16 +960,9 @@ class _ExperimentPanel:
             "fluorescence is comparable — then draw a region for each well in it.")
         self._capture_btn.clicked.connect(self._on_add_capture)
         v.addWidget(self._capture_btn)
-        self._setup_btn = QPushButton("Add Well Images")
-        self._setup_btn.setToolTip("Attach this well's bright field image (and optionally its "
-                                   "fluorescence image). The well can then be opened and segmented.")
-        self._setup_btn.setEnabled(False)
-        self._setup_btn.clicked.connect(self._on_setup_well)
-        v.addWidget(self._setup_btn)
-        self._open_btn = QPushButton("Open in Targeting →")
-        self._open_btn.setEnabled(False)
-        self._open_btn.clicked.connect(self._on_open_clicked)
-        v.addWidget(self._open_btn)
+        # "Add Well Images" and "Open in Targeting" are gone: clicking a well and going to the
+        # Targeting Setup tab does both, and a second route to the same place is one more thing to
+        # explain. The setup button's guards live on in _on_setup_well for the menu path.
         v.addStretch(1)                              # all vertical slack in ONE place, below the group
         return pane
 
@@ -1031,7 +1077,7 @@ class _ExperimentPanel:
         be visible at a glance that one is. Neither pressed is ordinary selection.
         """
         bar = QWidget()
-        h = QHBoxLayout(bar)
+        h = QVBoxLayout(bar)                         # a column beside the plate, brush above eraser
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(4)
         self._brush_btn = QPushButton()
@@ -1090,6 +1136,15 @@ class _ExperimentPanel:
         self._legend_entries = []
         self._legend_layout.addStretch(1)            # ...and one after, so the row sits CENTRED
         for text, rgba in entries:
+            if rgba is None:
+                # A heading, not a key: the treatment agent a concentration legend is about. No
+                # swatch, because it names the axis rather than one of its levels.
+                head = QLabel(text)
+                head.setStyleSheet(f"color:{_INK}; font-weight:600;")
+                self._legend_layout.addWidget(head)
+                self._legend_layout.addSpacing(8)
+                self._legend_entries.append((text, None))
+                continue
             r, g, b, _a = rgba
             swatch = QLabel()
             swatch.setFixedSize(12, 12)
@@ -1128,13 +1183,6 @@ class _ExperimentPanel:
         self._make_group_btn.clicked.connect(self._on_make_group)
         sb.addWidget(self._make_group_btn)
         ov.addWidget(scope_bar)
-        hint = QLabel("Cascade: a plate default → a named group → a per-well entry (most-specific wins); the "
-                      "badge on each field shows where its value comes from. Ctrl/Shift-click the plate to "
-                      "select several wells — edit them together, or “Make Group…” to save them as a "
-                      "reusable set.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
-        ov.addWidget(hint)
 
         # Shown ONLY in plate scope — an unmistakable amber banner so a plate-wide edit is never a surprise.
         self._scope_banner = QLabel("Editing PLATE DEFAULTS — every entry here applies to all 24 wells. "
@@ -1167,7 +1215,10 @@ class _ExperimentPanel:
         box = QGroupBox(title)
         form = QFormLayout(box)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        # Rows size to their CONTENT. Growing them stretched each row widget to the group box's full
+        # width, and the strip of row background left behind a short editor read as a second, greyed
+        # field rather than as empty space — the "darker space to the right of the drop down boxes".
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         consumed = set()
         for key, label, kind, opts in rows:
             if key in consumed:
@@ -1188,6 +1239,10 @@ class _ExperimentPanel:
         were an independent property of the well.
         """
         row = QWidget()
+        # Transparent, explicitly. The row sits inside a white group box but is a plain QWidget, so
+        # it painted the panel's own grey wherever the editor did not cover it — which is the block
+        # that appeared beside every input and behind every unit.
+        row.setStyleSheet("background: transparent;")
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(6)
@@ -1214,20 +1269,22 @@ class _ExperimentPanel:
         # Cap the editor instead of letting it grow. Every value here is short — a passage number, a
         # volume, a stain name — so a field spanning the whole pane made "6" look like a paragraph and
         # pushed the source badge far from the value it describes.
-        numeric = kind in ("int", "float")
-        wdg.setMinimumWidth(_NUM_FIELD_MIN_W if numeric else _FIELD_MIN_W)
-        wdg.setMaximumWidth(_NUM_FIELD_W if numeric else _FIELD_W)
+        # ONE width for every editor in the form, numeric or not. Different widths per type made the
+        # right-hand edges ragged down a column, and the leftover row space behind a short editor
+        # showed as a darker strip that read as a disabled second field rather than as nothing.
+        wdg.setFixedWidth(_FIELD_W)
         rl.addWidget(wdg, 0)
         if kind == "float" and isinstance(opts, str):
             unit = QLabel(opts)
-            unit.setStyleSheet(f"color:{_MUTED};")
+            unit.setStyleSheet(f"color:{_MUTED}; background: transparent;")
             rl.addWidget(unit)
         if unit_key:
             rl.addWidget(self._build_unit_editor(unit_key))
-        # Absorbs the leftover width so the badges still line up in one column at the right.
-        rl.addStretch(1)
+        # A fixed gap, not a stretch: a stretch pushed the badge to the pane's right edge and left a
+        # band of empty row between the value and its provenance mark.
+        rl.addSpacing(8)
         badge = QLabel("—")
-        badge.setFixedWidth(52)
+        badge.setFixedWidth(40)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         rl.addWidget(badge)
         self._field_inputs[key] = (wdg, kind)
@@ -1324,22 +1381,26 @@ class _ExperimentPanel:
             text, pal, tip = "group", _BADGE_GROUP, f"Inherited from group “{info[6:]}”"
         elif info == "plate":
             text, pal, tip = "plate", _BADGE_PLATE, "Inherited from the plate default"
-        if not text:                                 # unset → blank, so a mostly-empty plate stays quiet
+        if not text:                                 # unset → nothing to say
             badge.setText("")
             badge.setStyleSheet("")
             badge.setToolTip("")
+            badge.setVisible(False)
             return
         if text == "well":
-            # The unremarkable case, and on a per-well sheet it is EVERY row: the same word repeated
-            # down the whole form, annotating nothing. Blank here, so what remains visible is the
-            # case that MATTERS — a value inherited from the plate or a group, where an edit
+            # The unremarkable case, and on a per-well sheet it is EVERY row. HIDDEN, not merely
+            # emptied: an empty label still occupies its slot and paints the panel background, which
+            # is the grey block that appeared to the right of every input. What stays visible is the
+            # case that matters — a value inherited from the plate or a group, where an edit
             # overrides something shared. The provenance is still in the tooltip.
             badge.setText("")
             badge.setToolTip(tip)
             badge.setStyleSheet("")
+            badge.setVisible(False)
             return
         badge.setText(text)
         badge.setToolTip(tip)
+        badge.setVisible(True)
         if False:
             # The unremarkable case, and on a per-well sheet it is EVERY row: fifteen identical
             # coloured pills that all say the same thing, competing with the values they annotate.
@@ -1862,11 +1923,58 @@ class _ExperimentPanel:
             return self._ramp((_vals[wid] - _lo) / _span)
 
         self._plate.set_color_of(_color)
+        self._set_legend(self._numeric_legend(key, vals, lo, span))
+
+    def _numeric_legend(self, key, vals, lo, span):
+        """One entry per DISTINCT value, in the order the plate reads.
+
+        A two-entry min/max key left every level in between unlabelled — a plate carrying 0, 250 and
+        500 nM showed only 0 and 500, so the middle dose had a colour and no name. Every distinct
+        value gets its own swatch instead; there are only ever as many as the operator typed.
+
+        Ordered by where the values first appear on the PLATE, not by magnitude. The legend is read
+        against the plate beside it, and ascending order put 0 first while the plate showed 500 in
+        its top-left corner — the eye had to invert one to match the other.
+
+        The drug is named when the plate agrees on one, because "500 nM" alone does not say of what.
+        """
+        first_seen = {}
+        for wid in plate_well_ids():              # plate_well_ids is row-major: the reading order
+            v = vals.get(wid)
+            if v is not None and v not in first_seen:
+                first_seen[v] = len(first_seen)
         unit = self._legend_unit(key)
         suffix = f" {unit}" if unit else ""
-        self._set_legend([(f"{lo:g}{suffix}", self._ramp(0.0)),
-                          (f"{hi:g}{suffix}", self._ramp(1.0)),
-                          ("Unset", _MISSING_COLOR)])
+        entries = [(f"{value:g}{suffix}", self._ramp((value - lo) / span))
+                   for value in sorted(first_seen, key=first_seen.get)]
+        agent = self._legend_agent(key)
+        if agent:
+            entries.insert(0, (agent, None))      # a heading, not a swatch
+        if any(wid not in vals for wid in plate_well_ids()):
+            entries.append(("Unset", _MISSING_COLOR))
+        return entries
+
+    def _legend_agent(self, key):
+        """The treatment agent to head a concentration legend, when the plate agrees on exactly one.
+
+        "500 nM" does not say of what, and on this plate the answer is on every well already. Only
+        stated when it is unambiguous: a plate carrying two agents has no single heading, and
+        choosing one would caption half the wells wrongly.
+        """
+        if key != "concentration":
+            return ""
+        exp = self._get_experiment()
+        agents = set()
+        for wid in plate_well_ids():
+            value, _s = exp.resolve_field(wid, key)
+            try:
+                float(value)
+            except (TypeError, ValueError):
+                continue
+            agent, _s2 = exp.resolve_field(wid, "treatment_agent")
+            if agent:
+                agents.add(str(agent))
+        return agents.pop() if len(agents) == 1 else ""
 
     def _legend_unit(self, key):
         """The spelled-out unit for a numeric field's legend, or "" when there is not one to state.
@@ -1895,7 +2003,10 @@ class _ExperimentPanel:
                 units.add(str(unit))
         if len(units) != 1:
             return ""
-        return _UNIT_WORDS.get(units.pop(), "")
+        # Fall back to the unit AS TYPED, not to nothing: the expansion table only covers the few
+        # abbreviations worth spelling out, and a unit missing from it is still the right label.
+        unit = units.pop()
+        return _UNIT_WORDS.get(unit, unit)
 
     # --- selection wiring ---------------------------------------------------
     def _on_well_selected(self, well_id):
@@ -1936,30 +2047,20 @@ class _ExperimentPanel:
         self._breadcrumb.setVisible(False)
 
     def _update_open_button(self, well_id):
-        """A well is openable once it HOLDS something — a saved bundle OR images not yet saved into
-        one. The images-only well is precisely the one the operator wants to open next, to segment
-        it, so gating on the bundle alone left it permanently unreachable."""
-        exp = self._get_experiment()
-        h = exp.wells.get(well_id) if well_id else None
-        # ANY well of an open experiment can be opened — an empty one included, because opening it is
-        # how it gets its images. With no experiment there is nowhere to put anything.
-        openable = bool(well_id and getattr(exp, "folder", None)) or bool(
-            h is not None and (h.bundle_path or h.source))
-        self._open_btn.setEnabled(openable)
-        if openable:
-            self._open_btn.setText(f"Open {well_id} in Targeting →")
-            self._open_btn.setStyleSheet(_PRIMARY_BTN_QSS)
-        else:
-            self._open_btn.setText("Select a well to open")
-            self._open_btn.setStyleSheet("")
+        """No-op: the Open-in-Targeting button is gone.
+
+        Selecting a well and switching to the Targeting Setup tab does the same thing — the tab
+        follows the selection — so the button was a second route to one place. Kept as a method
+        because the selection path calls it and a future affordance may want it back.
+        """
 
     def _update_setup_button(self):
-        """Enabled for exactly one selected well that is not already acquired. Re-pointing an
-        acquired well at raw images would orphan its segmentation and measurements behind a source
-        that knows nothing about them."""
-        wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []
-        ok = len(wells) == 1 and self._status_of(wells[0]) != "acquired"
-        self._setup_btn.setEnabled(bool(ok))
+        """No-op: the Add-Well-Images button is gone; the Targeting Setup tab loads them.
+
+        The guard it used to apply — never re-point an ACQUIRED well at raw images, which would
+        orphan its segmentation and measurements behind a source that knows nothing about them —
+        still lives in :meth:`_on_setup_well`, which is where the work actually happens.
+        """
 
     def _refresh_progress(self):
         """Re-derive what the plate shows. The counted line it used to paint ("Acquired 0 of 24 · 3
@@ -1974,10 +2075,19 @@ class _ExperimentPanel:
             self._maybe_open(self._selected)
 
     def _maybe_open(self, well_id):
+        """Open a well in Targeting. The double-click route, and now the only one on the plate.
+
+        ANY well of an open experiment opens, empty ones included — that is how a well gets its
+        images. This used to be two rules: the Open button allowed an empty well while double-click
+        refused it, and removing the button would have quietly dropped the looser rule with it.
+        Outside an experiment there is nowhere to put anything, so a well must already hold something.
+        """
         exp = self._get_experiment()
         h = exp.wells.get(well_id)
-        if h is None or not (h.bundle_path or h.source):
-            _logger.debug("open ignored for well %s — it holds nothing", well_id)
+        holds_something = h is not None and (h.bundle_path or h.source)
+        if not (getattr(exp, "folder", None) or holds_something):
+            _logger.debug("open ignored for well %s — it holds nothing and there is no experiment",
+                          well_id)
             return
         try:
             self._on_open_well(well_id)

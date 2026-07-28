@@ -61,8 +61,13 @@ def _pixmap(arr, max_edge=_THUMB_MAX):
                                          Qt.TransformationMode.SmoothTransformation)
 
 
-class _WellCompareDialog(QDialog):
+class WellCompareView(QWidget):
     """Side-by-side wells with the comparability verdict on top.
+
+    A plain widget rather than a dialog, so the comparison can sit in a TAB beside Parameters and
+    Gate and counts — which is where it belongs: comparing wells is a thing the operator returns to
+    while working, not a one-shot answer to dismiss. The dialog below is kept as a thin shell for
+    any caller that still wants it in a window.
 
     ``result_dict`` is :func:`raman.session.well_compare.compare_wells` output. ``images`` maps a
     well id to ``{"bf": array, "fl": array|None}``; omit it and only the numbers are shown.
@@ -70,7 +75,6 @@ class _WellCompareDialog(QDialog):
 
     def __init__(self, result_dict, *, images=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Compare wells")
         self._result = result_dict or {}
         self._images = images or {}
         self._build()
@@ -107,10 +111,7 @@ class _WellCompareDialog(QDialog):
             warn.setWordWrap(True)
             outer.addWidget(warn)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        buttons.accepted.connect(self.accept)
-        outer.addWidget(buttons)
+
 
     # --- the verdict, first ---------------------------------------------------
     def _apply_banner(self):
@@ -177,3 +178,18 @@ class _WellCompareDialog(QDialog):
         v.addWidget(note)
         v.addStretch(1)
         return col
+
+
+class _WellCompareDialog(QDialog):
+    """A window around :class:`WellCompareView`, for callers that want the comparison in a dialog."""
+
+    def __init__(self, result_dict, *, images=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Compare Wells")
+        outer = QVBoxLayout(self)
+        self.view = WellCompareView(result_dict, images=images, parent=self)
+        outer.addWidget(self.view, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        outer.addWidget(buttons)

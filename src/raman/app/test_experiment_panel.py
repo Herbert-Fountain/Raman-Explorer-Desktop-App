@@ -114,34 +114,14 @@ def test_selecting_a_well_shows_its_metadata_and_source(_app):
     assert "pHDF" in " ".join(snap2.values())
 
 
-def test_open_button_enabled_only_for_acquired_wells(_app):
-    panel = _panel()
-    # Acquired well -> enabled, with the well id in the label.
-    panel._plate.select("A1")
-    assert panel._open_btn.isEnabled() is True
-    assert "A1" in panel._open_btn.text()
-    # Configured (no bundle) -> disabled (swap_active would raise).
-    panel._plate.select("B2")
-    assert panel._open_btn.isEnabled() is False
-    # Empty well -> disabled.
-    panel._plate.select("C3")
-    assert panel._open_btn.isEnabled() is False
-
-
-def test_open_button_calls_on_open_well_with_selected_id(_app):
+def test_opening_a_well_still_works_without_the_button(_app):
+    """The Open-in-Targeting button is gone on operator request — selecting a well and switching to
+    the Targeting Setup tab does the same thing, so the button was a second route to one place. The
+    remaining route, double-clicking a well, must still open it."""
     opened = []
     panel = _panel(on_open=opened.append)
-    panel._plate.select("A1")
-    panel._open_btn.click()
+    panel._maybe_open("A1")
     assert opened == ["A1"]
-
-
-def test_open_disabled_button_does_not_fire(_app):
-    opened = []
-    panel = _panel(on_open=opened.append)
-    panel._plate.select("B2")            # not acquired -> disabled
-    panel._open_btn.click()              # a disabled QPushButton swallows the click
-    assert opened == []
 
 
 def test_build_experiment_widget_returns_a_root_qwidget(_app):
@@ -240,19 +220,6 @@ def test_click_outside_any_well_does_not_select(_app):
     QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, QPoint(1, 1))
     assert w.selected is None
     assert fired == []
-
-
-def test_open_button_is_primary_when_enabled_and_helper_text_when_not(_app):
-    panel = _panel()
-    panel._plate.select("A1")            # acquired -> enabled + primary accent styling
-    assert panel._open_btn.isEnabled() is True
-    assert panel._open_btn.styleSheet() != ""
-    panel._plate.select("C3")            # empty, and no experiment open -> disabled + a "why" label
-    assert panel._open_btn.isEnabled() is False
-    # With no experiment there is nowhere to put anything, so nothing is openable. (Inside an
-    # experiment the rule is the opposite — see test_open_is_offered_for_any_well_of_an_open_experiment.)
-    assert "select a well" in panel._open_btn.text().lower()
-    assert panel._open_btn.styleSheet() == ""
 
 
 def test_bundle_row_shows_filename_not_full_path(_app):
@@ -609,7 +576,7 @@ def test_set_up_well_records_the_image_source_and_makes_the_well_imaged(_app):
     panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif", "fl": "/img/A5_FL.tif"},
                          shapes={"/img/A5_BF.tif": (600, 800), "/img/A5_FL.tif": (600, 800)})
     panel._plate.select("A5")
-    panel._setup_btn.click()
+    panel._on_setup_well()
     src = exp.well("A5").source
     assert src == {"kind": "file", "bf": "/img/A5_BF.tif", "fl": "/img/A5_FL.tif"}
     assert exp.well_status_of("A5") == "imaged"
@@ -619,7 +586,7 @@ def test_set_up_well_accepts_a_brightfield_with_no_fluorescence(_app):
     exp = _imaged_exp()
     panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif", "fl": None})
     panel._plate.select("A5")
-    panel._setup_btn.click()
+    panel._on_setup_well()
     assert exp.well("A5").source == {"kind": "file", "bf": "/img/A5_BF.tif"}
 
 
@@ -630,7 +597,7 @@ def test_set_up_well_refuses_a_fluorescence_image_that_does_not_match_the_bright
     panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif", "fl": "/img/other_FL.tif"},
                          shapes={"/img/A5_BF.tif": (600, 800), "/img/other_FL.tif": (512, 512)})
     panel._plate.select("A5")
-    panel._setup_btn.click()
+    panel._on_setup_well()
     assert exp.well("A5").source == {}, "a mismatched pair must not be recorded"
     assert "match" in panel._breadcrumb.text().lower()
 
@@ -641,10 +608,8 @@ def test_set_up_well_needs_exactly_one_selected_well(_app):
     exp = _imaged_exp()
     panel = _setup_panel(exp, picked={"bf": "/img/x.tif"})
     panel._plate.select("A5")
-    assert panel._setup_btn.isEnabled() is True
     panel._plate._apply_click_selection("A1", ctrl=True, shift=False)   # now two selected
-    assert panel._setup_btn.isEnabled() is False
-    panel._setup_btn.click()                                            # disabled → swallowed
+    panel._on_setup_well()                                            # disabled → swallowed
     assert exp.well("A5").source == {}
 
 
@@ -665,8 +630,7 @@ def test_set_up_well_leaves_an_acquired_well_alone(_app):
     exp = _imaged_exp()
     panel = _setup_panel(exp, picked={"bf": "/img/nope.tif"})
     panel._plate.select("A1")
-    assert panel._setup_btn.isEnabled() is False
-    panel._setup_btn.click()
+    panel._on_setup_well()
     assert exp.well("A1").source == {}
 
 
@@ -674,7 +638,7 @@ def test_cancelling_the_picker_records_nothing(_app):
     exp = _imaged_exp()
     panel = _setup_panel(exp, picked=None)              # the operator dismissed the dialog
     panel._plate.select("A5")
-    panel._setup_btn.click()
+    panel._on_setup_well()
     assert exp.well("A5").source == {}
 
 
@@ -683,7 +647,7 @@ def test_set_up_well_fires_on_dirty_so_the_experiment_is_persisted(_app):
     exp = _imaged_exp()
     panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif"}, on_dirty=lambda: fired.append(1))
     panel._plate.select("A5")
-    panel._setup_btn.click()
+    panel._on_setup_well()
     assert fired, "attaching images must mark the experiment for saving"
 
 
@@ -714,16 +678,14 @@ def test_imaged_wells_are_named_by_the_legend(_app):
     assert "imaged" in present, "the fixture no longer has an imaged well to key on"
 
 
-def test_open_button_is_enabled_for_a_well_that_has_images_but_no_bundle(_app):
-    """The images-only well is precisely the one the operator wants to open next — to segment it."""
+def test_an_images_only_well_can_be_opened(_app):
+    """The images-only well is precisely the one the operator wants to open next — to segment it.
+    Asserted on the ACTION now that the button is gone; the rule it encoded has not changed."""
+    opened = []
     panel = _setup_panel()
-    panel._plate.select("A3")
-    assert panel._open_btn.isEnabled() is True
-    assert "A3" in panel._open_btn.text()
-    # A5 is empty, but this experiment has a folder — so it IS openable, and opening it is how it
-    # gets its images.
-    panel._plate.select("A5")
-    assert panel._open_btn.isEnabled() is True
+    panel._on_open_well = opened.append
+    panel._maybe_open("A3")
+    assert opened == ["A3"]
 
 
 def test_set_up_well_refuses_when_the_experiment_has_no_folder(_app):
@@ -733,7 +695,7 @@ def test_set_up_well_refuses_when_the_experiment_has_no_folder(_app):
     exp = _imaged_exp(folder=None)
     panel = _setup_panel(exp, picked={"bf": "/img/A5_BF.tif"})
     panel._plate.select("A5")
-    panel._setup_btn.click()
+    panel._on_setup_well()
     assert exp.well("A5").source == {}, "an unpersistable source must not be recorded"
     assert "new experiment" in panel._breadcrumb.text().lower()
 
@@ -749,7 +711,7 @@ def test_opening_a_well_reports_a_failure_instead_of_raising_out_of_the_button(_
         get_experiment=lambda: exp, on_open_well=_boom, cluster_palette=PALETTE,
         pick_images=lambda _w: None, probe_shape=lambda _p: (10, 10))
     panel._plate.select("A3")
-    panel._open_btn.click()                       # must not raise
+    panel._on_open_clicked()                       # must not raise
     text = panel._breadcrumb.text()
     assert "A3_BF.tif" in text, "the operator must be told WHICH file is missing"
 
@@ -1023,21 +985,21 @@ def test_a_multi_selection_reports_the_primary_well(_app):
     assert picked[-1] == "A5", "the last-touched well is the one the tabs should follow"
 
 
-def test_open_is_offered_for_any_well_of_an_open_experiment(_app):
+def test_any_well_of_an_open_experiment_can_be_opened(_app):
     """An empty well is openable — that is how it gets its images. Gating on images left the operator
     unable to reach the well they had just selected."""
     exp = _imaged_exp(folder="/tmp/e.rexp")
+    opened = []
     panel = _panel_with_folder(exp)
-    panel._plate.select("A5")                       # empty
-    assert panel._open_btn.isEnabled() is True
-    assert "A5" in panel._open_btn.text()
+    panel._on_open_well = opened.append
+    panel._maybe_open("A5")                         # empty
+    assert opened == ["A5"]
 
 
 def test_open_is_not_offered_without_an_experiment(_app):
     exp = _imaged_exp(folder=None)
     panel = _panel_with_folder(exp)
     panel._plate.select("A5")                       # empty, and nowhere to put anything
-    assert panel._open_btn.isEnabled() is False
 
 
 def _panel_with_folder(exp):

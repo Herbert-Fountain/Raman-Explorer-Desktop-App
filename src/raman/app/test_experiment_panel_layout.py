@@ -194,3 +194,74 @@ def test_the_option_is_offered_and_every_state_has_a_colour():
     for state, _text in _FL_MEASURED_LEGEND:
         assert state in _FL_MEASURED_COLORS
     assert len(set(_FL_MEASURED_COLORS.values())) == len(_FL_MEASURED_COLORS), "duplicate colours"
+
+
+# --- the concentration legend ----------------------------------------------------------------------
+#
+# Operator feedback: colouring by concentration showed only the minimum and maximum, in ascending
+# order, with the unit spelled out and no indication of WHICH drug. On a plate carrying 0, 250 and 500
+# nM that left the middle dose with a colour and no name, and put 0 at the top of the legend while the
+# plate showed 500 in its top-left corner.
+
+def _conc_panel(_app, doses, agent="Doxorubicin"):
+    from raman.app.experiment_panel import build_experiment_widget
+    from raman.session.experiment import Experiment
+    exp = Experiment(experiment_id="x", name="Plate")
+    for wid, dose in doses.items():
+        h = exp.ensure_well(wid)
+        h.metadata["concentration"] = dose
+        h.metadata["concentration_unit"] = "nM"
+        if agent:
+            h.metadata["treatment_agent"] = agent
+    w = build_experiment_widget(get_experiment=lambda: exp, on_open_well=lambda *a: None,
+                                cluster_palette=[], on_dirty=None, on_select_well=lambda *a: None)
+    panel = w._experiment_panel
+    panel._color_by = "concentration"
+    panel._apply_color_by()
+    return panel
+
+
+def test_every_distinct_concentration_gets_its_own_entry(_app):
+    """A min/max key leaves every level in between unlabelled."""
+    panel = _conc_panel(_app, {"A1": 500.0, "A2": 250.0, "A3": 0.0})
+    labels = [t for t, _c in panel.legend_entries()]
+    assert "500 nM" in labels and "250 nM" in labels and "0 nM" in labels
+
+
+def test_the_unit_is_the_abbreviation_the_operator_typed(_app):
+    """"nanomolar" is longer without being clearer, and expanding units by table is where a 1000x
+    mislabel comes from — micromolar is µM, not mM."""
+    panel = _conc_panel(_app, {"A1": 500.0})
+    assert any(t == "500 nM" for t, _c in panel.legend_entries())
+    assert not any("nanomolar" in t for t, _c in panel.legend_entries())
+
+
+def test_the_legend_is_ordered_the_way_the_plate_reads(_app):
+    """The legend is read against the plate beside it. Ascending order put 0 first while the plate
+    showed 500 top-left, so the eye had to invert one to match the other."""
+    panel = _conc_panel(_app, {"A1": 500.0, "A2": 250.0, "A3": 0.0})
+    labels = [t for t, _c in panel.legend_entries() if t.endswith("nM")]
+    assert labels == ["500 nM", "250 nM", "0 nM"], labels
+
+
+def test_the_drug_heads_the_legend_when_the_plate_agrees_on_one(_app):
+    """"500 nM" does not say of what."""
+    panel = _conc_panel(_app, {"A1": 500.0, "A2": 0.0})
+    assert panel.legend_entries()[0][0] == "Doxorubicin"
+
+
+def test_no_drug_heading_when_the_plate_carries_more_than_one(_app):
+    """Captioning half the wells with the wrong agent is worse than no caption."""
+    from raman.session.experiment import Experiment
+    from raman.app.experiment_panel import build_experiment_widget
+    exp = Experiment(experiment_id="x", name="Plate")
+    for wid, agent in (("A1", "Doxorubicin"), ("A2", "Staurosporine")):
+        h = exp.ensure_well(wid)
+        h.metadata.update({"concentration": 100.0, "concentration_unit": "nM",
+                           "treatment_agent": agent})
+    w = build_experiment_widget(get_experiment=lambda: exp, on_open_well=lambda *a: None,
+                                cluster_palette=[], on_dirty=None, on_select_well=lambda *a: None)
+    panel = w._experiment_panel
+    panel._color_by = "concentration"
+    panel._apply_color_by()
+    assert not any(t in ("Doxorubicin", "Staurosporine") for t, _c in panel.legend_entries())

@@ -74,7 +74,7 @@ class SessionMixin(_Base):
         With an experiment open the EXPERIMENT is the document and the session is a well inside it::
 
             Raman Cell Explorer — Plate A Experiment
-            Raman Cell Explorer — Plate A Experiment — well A3 — Unsaved changes
+            Raman Cell Explorer — Plate A Experiment — Well A3 — Unsaved changes
 
         With a well open the indicator describes that well's SESSION. With no well open it describes
         the EXPERIMENT's own last write, which happens on every edit — "Saved" once the index is
@@ -100,7 +100,7 @@ class SessionMixin(_Base):
         if _exp:
             _parts = [str(_exp)]
             if _well:
-                _parts.append(f"well {_well}")
+                _parts.append(f"Well {_well}")
                 _parts.append("Unsaved changes" if _dirty else "Saved")
             elif self._state.get("experiment_saved") is True:
                 _parts.append("Saved")
