@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-312 entries across 2 months, newest first — the same order as the notebook itself.
+313 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 305 entries
+### 2026-07 — 306 entries
 
+- 2026-07-27 — [Scrolling a dropdown crashed the application: the wheel guard fed itself](#2026-07-27--scrolling-a-dropdown-crashed-the-application-the-wheel-guard-fed-itself)
 - 2026-07-27 — [A mode that rebuilds its widget was leaking one panel per visit](#2026-07-27--a-mode-that-rebuilds-its-widget-was-leaking-one-panel-per-visit)
 - 2026-07-27 — [Cross-well results, phase 1: one threshold, every well, and the caveat attached to it](#2026-07-27--cross-well-results-phase-1-one-threshold-every-well-and-the-caveat-attached-to-it)
 - 2026-07-27 — [Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced](#2026-07-27--cross-well-results-phase-0-repairing-the-records-and-the-first-cross-well-numbers-this-project-has-produced)
@@ -340,6 +341,61 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-27 — Scrolling a dropdown crashed the application: the wheel guard fed itself
+
+**Motivation.** Reported: opening the "Color Wells By" dropdown and scrolling it took the whole
+application down. A hard crash on an ordinary interaction, and the second one this project has had
+where the process simply vanished.
+
+**The log answered it immediately, which is the point of the log.** `crash.log` held one frame
+repeated to stack exhaustion:
+
+    File ".../wheel_guard.py", line 49 in eventFilter
+    File ".../wheel_guard.py", line 49 in eventFilter
+    ... (hundreds more)
+
+Line 49 is the redirect: `QApplication.sendEvent(area.viewport(), event)`.
+
+**The cycle, recovered rather than guessed.** Reproducing it in isolation killed the process too, so
+the trace was recovered by installing a counting filter that BROKE the cycle at a fixed depth and
+recorded which object the guard saw at each level:
+
+    QComboBox -> viewport -> QScrollBar -> viewport -> QScrollBar -> ...
+
+The guard exists to stop a stray wheel changing a spin box, slider or combo, and it redirects the
+wheel to the enclosing scroll area so panels still scroll under the cursor. Qt forwards a wheel
+arriving at a scroll area's viewport to that area's own **`QScrollBar`** — and `QScrollBar` subclasses
+`QAbstractSlider`, so the guard matched it as a value widget to protect and redirected it *back* to
+the same viewport. A loop closed by inheritance.
+
+**Two changes.** `QScrollBar` is excluded from the guarded types, which breaks the loop where it
+starts and is correct independently: a scroll bar is not a recorded value, it *is* the scrolling
+control, and swallowing its wheel broke the very scrolling the guard tries to preserve. Excluding it
+had to be done without exempting `QAbstractSlider`, since real brightness and contrast sliders must
+stay guarded — that was the original 2026-07-17 complaint.
+
+Second, a re-entrancy flag: the guard now refuses to start a redirect while one is in flight. The
+first change fixes the known cycle; this one closes the class, so no widget pairing discovered later
+can make the guard feed itself. The flag is cleared in a `finally`, because a stuck one would silently
+disable panel scrolling for the rest of the session.
+
+**A note on how this is tested, because the obvious test is worse than no test.** The first version
+reproduced the loop by sending a real wheel event and asserting the guard was not re-entered. Against
+the buggy code it did not fail — it **took the test runner down**, because every level of the cycle
+holds a C++ `sendEvent` frame and the native stack overflows long before any Python-side depth limit
+can break it. A crashed runner reports nothing and takes the rest of the suite with it.
+
+So the tests pin the two properties that make the loop impossible — a scroll bar is not a guarded
+widget, and the guard declines to redirect re-entrantly — rather than staging the crash. An earlier
+draft also had the opposite failure: a fixture whose scroll area did not overflow had no scroll bar
+for the wheel to bounce off, so the recursion test passed against the bug. Both directions were worth
+recording: a guard that crashes instead of failing, and a guard that cannot fail at all.
+
+**Verification.** Full suite green, 3281 passed. Seven new tests. The original reproducer, which
+previously killed the process on the first event, now completes both cases cleanly, and the cycle
+trace terminates at three events (`QComboBox -> viewport -> QScrollBar`) where it had been unbounded.
+
 
 ## 2026-07-27 — A mode that rebuilds its widget was leaking one panel per visit
 
