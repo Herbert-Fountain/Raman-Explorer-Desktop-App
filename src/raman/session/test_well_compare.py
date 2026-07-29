@@ -8,7 +8,12 @@ letting a viewer imply it by putting two pictures next to each other.
 import numpy as np
 import pytest
 
-from raman.session.well_compare import compare_wells, fl_comparability, well_summary
+from raman.session.well_compare import (
+    compare_records,
+    compare_wells,
+    fl_comparability,
+    well_summary,
+)
 from raman.session.well_view import read_view_record, write_view_record
 
 
@@ -137,3 +142,19 @@ def test_compare_wells_skips_a_record_that_cannot_be_read(tmp_path):
     out = compare_wells([good, str(bad)])
     assert [w["well_id"] for w in out["wells"]] == ["A1"]
     assert out["unreadable"] == [str(bad)]
+
+
+def test_summarising_already_read_records_gives_the_same_answer_as_reading_them(tmp_path):
+    """The Compare Wells tab needs the records themselves (the thumbnails are in them), so it reads
+    them ONCE and summarises what it read instead of handing the paths to ``compare_wells`` and paying
+    for a second read of every well. The two routes must not be able to drift apart: whatever the
+    path-taking one reports, the record-taking one reports identically.
+    """
+    paths = [_write(tmp_path, "A1", [10.0, 12.0], capture_id="cap_001"),
+             _write(tmp_path, "A3", [20.0, 22.0], capture_id="cap_001")]
+    bad = tmp_path / "A5.npz"
+    bad.write_bytes(b"not an npz")
+
+    from_paths = compare_wells(paths + [str(bad)])
+    from_records = compare_records([read_view_record(p) for p in paths], unreadable=[str(bad)])
+    assert from_records == from_paths

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 
-from qtpy.QtCore import QPoint, QPointF, QRectF, Qt
+from qtpy.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
 from qtpy.QtGui import QColor, QDoubleValidator, QIntValidator, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QComboBox,
@@ -74,6 +74,44 @@ _MISSING_COLOR = (214, 214, 218, 255)
 _SAVED_FG = "#237A54"
 _UNSAVED_FG = "#6B5A1E"
 _UNSAVED_BG = "#FBF3DD"
+
+# ---- the Compare Wells tab's reads -----------------------------------------------------------
+#: How long a burst of plate clicks is allowed to settle before the comparison re-reads (ms).
+#: Ctrl-clicking four wells is ONE act of selecting, not four, and each refresh reads every selected
+#: well's record off disk (measured: ~19 ms per 2.25 MB record). Short enough that a single click
+#: still feels immediate, long enough that a burst collapses into one read of the final selection.
+_COMPARE_DEBOUNCE_MS = 150
+#: ``qt_worker`` group for the comparison read, so a superseded read is cancelled and its result
+#: suppressed rather than painted over the newer one. The ``run_task`` call-site passes THIS constant:
+#: ``test_well_swap``'s scanner used to read ``group=`` as a static literal, which is why the call-site
+#: once spelled the string out, but it now resolves module-level string constants
+#: (``test_a_constant_named_group_is_scanned_out_of_a_real_file``), so the duplicate literal is no
+#: longer load-bearing. ``test_the_comparison_worker_names_the_group_the_swap_scan_reads`` pins the two.
+_COMPARE_GROUP = "well-comparison"
+
+
+def _read_comparison_records(pairs, task=None):
+    """Read each selected well's view record ONCE: ``([(well_id, record)], [unreadable path])``.
+
+    Runs on a worker thread (``qt_worker.run_task``), so it touches no Qt and no panel state — only
+    the ``(well_id, path)`` pairs snapshotted when the refresh was requested. A record that cannot be
+    read is reported rather than raised: one damaged well must not take the other wells' comparison
+    down with it.
+
+    Returns ``None`` when the task was superseded mid-read — the operator has already selected
+    something else, and the remaining records are work nobody is waiting for.
+    """
+    from raman.session.well_view import read_view_record
+    records, unreadable = [], []
+    for well_id, path in pairs:
+        if task is not None and task.cancelled:
+            return None
+        try:
+            records.append((well_id, read_view_record(path)))
+        except Exception:
+            _logger.debug("could not read the view record for %s", well_id, exc_info=True)
+            unreadable.append(str(path))
+    return records, unreadable
 
 # ---- the typed field catalog (plate-architecture design §4.2) --------------------------------------
 # (key, label, kind, options-or-unit). kinds: 'categorical' (an editable combo of suggestions),
@@ -696,7 +734,7 @@ class _ExperimentPanel:
 
     def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None,
                  pick_images=None, probe_shape=None, pick_capture=None, split_capture=None,
-                 show_comparison=None, on_select_well=None):
+                 on_select_well=None):
         self._get_experiment = get_experiment
         self._on_open_well = on_open_well
         self._cluster_palette = list(cluster_palette or [])
@@ -708,8 +746,6 @@ class _ExperimentPanel:
         self._pick_capture = pick_capture if pick_capture is not None else self._default_pick_capture
         self._split_capture = (split_capture if split_capture is not None
                                else self._default_split_capture)
-        self._show_comparison = (show_comparison if show_comparison is not None
-                                 else self._default_show_comparison)
         # The plate widget is rebuilt on every mode switch, so the selection cannot live only inside
         # it — whoever owns the tabs needs to hear about it to follow the operator to that well.
         self._on_select_well = on_select_well
@@ -724,6 +760,10 @@ class _ExperimentPanel:
         self._source_badges = {}           # key -> QLabel badge
         self._legend = None
         self._legend_entries = []
+        # Bumped on every comparison refresh; a read that comes back carrying an older token is a
+        # superseded selection and is dropped rather than painted. Set BEFORE _build, which builds
+        # the Compare Wells tab and can refresh it during construction.
+        self._compare_generation = 0
         self._build()
 
     # --- container reads / cascade resolution -------------------------------
@@ -789,12 +829,21 @@ class _ExperimentPanel:
         tabs = QTabWidget()
         tabs.addTab(self._build_right_pane(), "Parameters")
         self._gate_panel = build_gate_panel(load_records=self._gate_records)
-        tabs.addTab(self._gate_panel, "Gate and counts")
+        tabs.addTab(self._gate_panel, "Gate and Counts")
         # Comparing wells is somewhere the operator RETURNS to while working, not a one-shot answer
-        # to dismiss, so it sits beside the other two rather than in a modal window.
+        # to dismiss, so it sits beside the other two rather than in a modal window. It is the ONLY
+        # route to a comparison: the "Compare Wells" button that opened a modal is gone, because a
+        # second way into one place is one more thing to explain — and the button's eligibility rule
+        # was character-for-character the tab's (two or more selected wells that each have a view
+        # record), so nothing the operator could do has been narrowed by removing it.
         self._compare_host = QWidget()
         QVBoxLayout(self._compare_host).setContentsMargins(0, 0, 0, 0)
         tabs.addTab(self._compare_host, "Compare Wells")
+        # Coalesces a burst of plate clicks into one refresh (see _COMPARE_DEBOUNCE_MS). Parented to
+        # the host so it dies with the tab it serves rather than outliving it as a bare QObject.
+        self._compare_debounce = QTimer(self._compare_host)
+        self._compare_debounce.setSingleShot(True)
+        self._compare_debounce.timeout.connect(self._on_compare_debounce_elapsed)
         # Both the gate and the comparison re-read on being SHOWN: each touches every selected well's
         # record, and doing that on every metadata keystroke would be work nobody asked for.
         tabs.currentChanged.connect(self._on_right_tab_changed)
@@ -808,33 +857,139 @@ class _ExperimentPanel:
         elif widget is self._compare_host:
             self._refresh_comparison()
 
-    def _refresh_comparison(self):
-        """Rebuild the Compare Wells tab for the plate's current selection."""
-        from raman.app.well_compare_dialog import WellCompareView
-        from raman.session.well_compare import compare_wells
-        from raman.session.well_view import read_view_record
-        lay = self._compare_host.layout()
+    def _comparison_is_showing(self):
+        """Is the Compare Wells tab the one on screen?
+
+        Asked of the tab widget rather than of ``isVisible()`` deliberately: a headless (offscreen)
+        panel is never "visible" in Qt's sense, so an ``isVisible()`` guard would make the
+        refresh-on-selection path untestable — and untested — while behaving differently in the two
+        environments. "Which tab is current" is the same answer in both.
+        """
+        tabs = getattr(self, "_right_tabs", None)
+        host = getattr(self, "_compare_host", None)
+        return tabs is not None and host is not None and tabs.currentWidget() is host
+
+    def _refresh_comparison_if_showing(self):
+        """Follow the plate selection, but only while the comparison is the tab being looked at, and
+        only once a burst of clicks has settled.
+
+        Selecting wells with Parameters or Gate on screen must not pay for reading every selected
+        well's record; switching TO the tab rebuilds it anyway (``_on_right_tab_changed``).
+
+        The debounce is the other half: Ctrl-clicking a run of wells is one act of selecting, and
+        refreshing per click read (and threw away) every previously selected well's record each time.
+        """
+        if not self._comparison_is_showing():
+            return
+        self._compare_debounce.start(_COMPARE_DEBOUNCE_MS)   # restarting is what coalesces the burst
+
+    def _on_compare_debounce_elapsed(self):
+        """The selection has settled. Re-check the tab: it may have been switched away from while the
+        debounce was running, and a refresh then would read every record for a tab nobody is on."""
+        if self._comparison_is_showing():
+            self._refresh_comparison()
+
+    def _clear_comparison(self):
+        """Empty the Compare Wells tab and hand back its layout — ``None`` if the host is gone.
+
+        The ``None`` matters because the reading is off-thread now: a result can arrive after the
+        panel was torn down (a mode switch rebuilds the tab), and writing into a deleted widget takes
+        the app down. Asking here, once, keeps that check off every caller.
+        """
+        host = getattr(self, "_compare_host", None)
+        try:
+            lay = host.layout() if host is not None else None
+        except RuntimeError:                      # the widget's C++ half was deleted under us
+            return None
+        if lay is None:
+            return None
         while lay.count():                        # the previous comparison goes with its wells
             item = lay.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            old = item.widget()
+            if old is not None:
+                # Reparent BEFORE deleteLater: taking a widget out of a layout leaves it parented and
+                # painted at its last geometry, and the delete only lands when the event loop next
+                # spins. Without this the previous comparison can still be on screen underneath the
+                # new one — and is still a child of the host, so "what is in the tab" cannot be
+                # answered by looking.
+                old.setParent(None)
+                old.deleteLater()
+        return lay
+
+    def _compare_note(self, text):
+        note = QLabel(text)
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{_MUTED}; padding:12px;")
+        return note
+
+    def _refresh_comparison(self):
+        """Rebuild the Compare Wells tab for the plate's current selection.
+
+        Reading the records is the whole cost (~19 ms each, and the tab shows up to 24 of them), so
+        it happens on a worker thread through ``qt_worker.run_task`` — the app's one background
+        primitive — and the widgets are built from the result back on the main thread. What lands
+        while the read is in flight is a line saying so, not an empty tab.
+        """
+        from raman.core.qt_worker import cancel_group, run_task
+        self._compare_debounce.stop()             # an immediate refresh answers any pending one
         pairs = self._selected_view_paths()
+        self._compare_generation += 1
+        token = self._compare_generation
+        lay = self._clear_comparison()
+        if lay is None:
+            return
         if len(pairs) < 2:
-            note = QLabel("Select two or more wells on the plate — Ctrl-click or Shift-click — to "
-                          "compare them here. A well has to have been opened at least once.")
-            note.setWordWrap(True)
-            note.setStyleSheet(f"color:{_MUTED}; padding:12px;")
-            lay.addWidget(note)
+            # Cancel as well as guard by token: an in-flight read must not paint a comparison over
+            # the note that says there is nothing to compare.
+            cancel_group(_COMPARE_GROUP)
+            lay.addWidget(self._compare_note(
+                "Select two or more wells on the plate — Ctrl-click or Shift-click — to compare "
+                "them here. A well has to have been opened at least once."))
             lay.addStretch(1)
             return
-        result = compare_wells([path for _w, path in pairs])
-        images = {}
-        for well_id, path in pairs:
-            try:
-                rec = read_view_record(path)
-                images[well_id] = {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
-            except Exception:
-                _logger.debug("could not read the view record for %s", well_id, exc_info=True)
+        lay.addWidget(self._compare_note(
+            f"Reading the records for {', '.join(w for w, _p in pairs)}…"))
+        lay.addStretch(1)
+        run_task(lambda task: _read_comparison_records(pairs, task),
+                 on_done=lambda payload: self._paint_comparison(token, payload),
+                 on_error=lambda exc: self._paint_comparison(token, None, error=exc),
+                 group="well-comparison", name="well-comparison")
+
+    def _paint_comparison(self, token, payload, error=None):
+        """Draw a finished read into the tab — on the main thread, and only if it is still wanted.
+
+        Both the numbers and the pictures for a well come off the SAME record, so a column cannot be
+        captioned with one well's median and drawn with another well's pixels. They are keyed by the
+        record's own ``well_id`` for the same reason: that is the id ``well_summary`` puts on the
+        column the view looks the images up by.
+        """
+        from raman.app.well_compare_dialog import WellCompareView
+        from raman.session.well_compare import compare_records
+        if token != self._compare_generation:
+            return                                # a newer selection has already been asked for
+        lay = self._clear_comparison()
+        if lay is None:
+            return                                # the panel went away while the read was in flight
+        if error is not None or payload is None:
+            _logger.debug("the comparison read did not complete: %r", error)
+            lay.addWidget(self._compare_note(
+                "The selected wells' records could not be read. Re-open the experiment to rebuild "
+                "them."))
+            lay.addStretch(1)
+            return
+        records, unreadable = payload
+        result = compare_records([rec for _w, rec in records], unreadable=unreadable)
+        images = {(str(rec.get("well_id", "")) or well_id):
+                  {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
+                  for well_id, rec in records}
+        # Kept from the button path this replaced: the comparability verdict is a claim about the
+        # data, so which wells were put side by side and what the app said about them belongs in the
+        # log the operator can hand to someone else.
+        # A well whose record could not be read is not in the comparison, so it is not in the list of
+        # wells compared — but it WAS selected, so its absence is stated rather than left to inference.
+        dropped = f" ({len(unreadable)} unreadable)" if unreadable else ""
+        _logger.info("comparing %s%s — comparable=%s", ", ".join(w for w, _r in records), dropped,
+                     (result.get("comparability") or {}).get("comparable"))
         lay.addWidget(WellCompareView(result, images=images))
 
     def _gate_records(self, selected_only=False):
@@ -943,24 +1098,20 @@ class _ExperimentPanel:
         self._breadcrumb.setVisible(False)
         v.addWidget(self._breadcrumb)
 
-        # The four buttons act on the SELECTED well, so they belong directly under the plate, the
-        # legend and the selection line that say which well that is. Pinning them to the bottom edge
-        # instead put a ~375 px void through the middle of one group of related controls, and left
-        # the primary action floating at the far corner of the window.
-        self._compare_btn = QPushButton("Compare Wells")
-        self._compare_btn.setToolTip("Show the selected wells side by side, with an explicit "
-                                     "statement of whether their fluorescence is comparable.")
-        self._compare_btn.setEnabled(False)
-        self._compare_btn.clicked.connect(self._on_compare_wells)
-        v.addWidget(self._compare_btn)
+        # "Add Multi-Well Capture" is EXPERIMENT-scoped — one image covering several wells — so it
+        # sits under the plate as a whole rather than under any well on it. (It used to share this
+        # spot with per-well buttons, and the note here still explained THEIR placement.) Pinning it
+        # to the bottom edge instead put a ~375 px void through the middle of one group of related
+        # controls, and left the primary action floating at the far corner of the window.
         self._capture_btn = QPushButton("Add Multi-Well Capture")
         self._capture_btn.setToolTip(
             "Load one image covering several wells — shot in a single exposure, so those wells' "
             "fluorescence is comparable — then draw a region for each well in it.")
         self._capture_btn.clicked.connect(self._on_add_capture)
         v.addWidget(self._capture_btn)
-        # "Add Well Images" and "Open in Targeting" are gone: clicking a well and going to the
-        # Targeting Setup tab does both, and a second route to the same place is one more thing to
+        # "Add Well Images", "Open in Targeting" and "Compare Wells" are gone: clicking a well and
+        # going to the Targeting Setup tab does the first two, the Compare Wells TAB beside the
+        # parameter editor does the third, and a second route to the same place is one more thing to
         # explain. The setup button's guards live on in _on_setup_well for the menu path.
         v.addStretch(1)                              # all vertical slack in ONE place, below the group
         return pane
@@ -1523,7 +1674,7 @@ class _ExperimentPanel:
             self._save_lbl.setVisible(False)
         else:
             self._save_lbl.setText("No experiment open — entries are held in the session only. "
-                                   "File ▸ New Experiment to store them on disk.")
+                                   "File ▸ Save Experiment As to store them on disk.")
             self._save_lbl.setStyleSheet(f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; "
                                          f"font-size:11px; padding:3px 6px; border-radius:3px;")
             self._save_lbl.setVisible(True)
@@ -1617,7 +1768,7 @@ class _ExperimentPanel:
             # Without an experiment folder there is nowhere to persist an image source: the legacy
             # single-session carrier (experiment_meta) does not serialise it, so the attachment would
             # silently vanish on save. Refuse and say what to do instead.
-            self._breadcrumb.setText("Create an experiment first (File ▸ New Experiment) so this "
+            self._breadcrumb.setText("Create an experiment first (File ▸ Save Experiment As) so this "
                                      "well's images have somewhere to live.")
             return
         picked = self._pick_images(well_id) or {}
@@ -1659,35 +1810,9 @@ class _ExperimentPanel:
                 out.append((well_id, str(path)))
         return out
 
-    def _update_compare_button(self):
-        self._compare_btn.setEnabled(len(self._selected_view_paths()) >= 2)
-
-    def _default_show_comparison(self, result, images):
-        from raman.app.well_compare_dialog import _WellCompareDialog
-        dlg = _WellCompareDialog(result, images=images, parent=self.root)
-        dlg.resize(1000, 720)
-        dlg.exec()
-
-    def _on_compare_wells(self):
-        """Compare the selected wells from their view records — never by materializing them, since
-        only one well is ever resident."""
-        from raman.session.well_compare import compare_wells
-        from raman.session.well_view import read_view_record
-        pairs = self._selected_view_paths()
-        if len(pairs) < 2:
-            self._breadcrumb.setText("Select two or more wells that have been opened at least once.")
-            return
-        result = compare_wells([p for _w, p in pairs])
-        images = {}
-        for well_id, path in pairs:
-            try:
-                rec = read_view_record(path)
-                images[well_id] = {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
-            except Exception:
-                _logger.debug("could not read images for %s", well_id, exc_info=True)
-        _logger.info("comparing %s — comparable=%s", ", ".join(w for w, _p in pairs),
-                     (result.get("comparability") or {}).get("comparable"))
-        self._show_comparison(result, images)
+    # There is no _on_compare_wells / _show_comparison hook any more. The comparison is built in
+    # place by _refresh_comparison, so the only thing a caller could have injected — "where does the
+    # comparison get drawn" — no longer has two possible answers.
 
     # --- shared multi-well captures (multi-well design §9) --------------------
     def _default_pick_capture(self):
@@ -1722,7 +1847,7 @@ class _ExperimentPanel:
         from raman.session import capture_split as _cs
         exp = self._get_experiment()
         if not getattr(exp, "folder", None):
-            self._breadcrumb.setText("Create an experiment first (File ▸ New Experiment) so this "
+            self._breadcrumb.setText("Create an experiment first (File ▸ Save Experiment As) so this "
                                      "capture has somewhere to live.")
             return
         picked = self._pick_capture() or {}
@@ -1818,7 +1943,8 @@ class _ExperimentPanel:
         n = sum(1 for v in states.values() if v == "measured")
         self._breadcrumb.setText(
             f"{n} well(s) carry per-cell fluorescence and can be gated together."
-            if n else "No well carries per-cell fluorescence yet — compute readouts in Target Setup.")
+            if n else
+            "No well carries per-cell fluorescence yet — compute readouts in Targeting Setup.")
 
     def _apply_categorical_color_by(self, key):
         """One hue per distinct level; missing renders neutral grey (so 'missing' never reads as a level)."""
@@ -1975,7 +2101,11 @@ class _ExperimentPanel:
         self._update_breadcrumb(well_id)
         self._update_open_button(well_id)
         self._update_setup_button()
-        self._update_compare_button()
+        # The comparison is ABOUT the selection, so it follows it — but only while it is the tab on
+        # screen. Before this it refreshed on tab-shown alone, so Ctrl-clicking a third well with the
+        # comparison open left a two-well comparison sitting there, silently describing a selection
+        # that no longer existed.
+        self._refresh_comparison_if_showing()
 
     def _update_breadcrumb(self, well_id):
         """Say something only when the operator cannot already see it.

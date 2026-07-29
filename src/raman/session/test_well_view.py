@@ -106,7 +106,122 @@ def test_fluorescence_is_included_when_present_and_omitted_when_not(tmp_path):
 
     p2 = tmp_path / "with_fl.npz"
     write_view_record(_state(fl_stack=np.ones((40, 60), dtype=np.float32)), str(p2), well_id="A3")
-    assert read_view_record(str(p2))["fl_image"].shape == (40, 60)
+    # THE CONTRACT: always a leading channel axis, even for the single-stain workflow, so a consumer
+    # never has to guess whether a 3-plane thumbnail is 3 channels or 3 rows.
+    assert read_view_record(str(p2))["fl_image"].shape == (1, 40, 60)
+
+
+# --- the fluorescence thumbnail's SHAPE CONTRACT ---------------------------------------------------
+#
+# Found 2026-07-28. `_downsample` assumed a 2-D image, and the fluorescence it is handed is a
+# channels-first STACK. Striding it with 2-D logic decimated the CHANNEL and HEIGHT axes and left
+# WIDTH at full resolution — the operator's A1 record holds bf=(694, 723) beside
+# fl_image=(1, 694, 3612), a 5:1 stretch — and derived the step from max(C, H) rather than max(H, W).
+# Every fl_image written before that date is wrong, and the comparison panel drew a caption with no
+# image beneath it, so the damage read as missing data rather than as a broken array.
+#
+# The contract these pin: fl_image is ALWAYS (C, h, w), channels first, h and w equal to bf's.
+
+def test_the_fluorescence_thumbnail_has_the_brightfield_thumbnail_s_geometry(tmp_path):
+    """The two thumbnails are the same field of view at the same scale — that is the record's whole
+    claim — so their spatial dimensions must be equal, not merely both 'downsampled'."""
+    bf = np.zeros((1600, 800), dtype=np.uint16)          # non-square, and big enough to force a step
+    fl = np.zeros((1, 1600, 800), dtype=np.uint16)
+    p = tmp_path / "A3.npz"
+    write_view_record(_state(bf=bf, fl_stack=fl), str(p), well_id="A3")
+    rec = read_view_record(str(p))
+    assert rec["fl_image"].ndim == 3, "the channel axis must survive even for one channel"
+    assert rec["fl_image"].shape[1:] == rec["bf"].shape, "the thumbnails are not the same size"
+    h, w = rec["fl_image"].shape[1:]
+    assert h / w == pytest.approx(bf.shape[0] / bf.shape[1]), "the aspect ratio did not survive"
+    assert max(h, w) <= VIEW_MAX_EDGE, "a view record must never embed the full mosaic"
+
+
+def test_a_multichannel_stack_keeps_each_channel_s_own_pixels(tmp_path):
+    """Distinct values per channel AND per pixel: an equal-valued probe would let a stack that was
+    strided on the wrong axis, or transposed, pass by coincidence."""
+    c, h, w = 3, 1600, 800
+    ch, y, x = np.meshgrid(np.arange(c), np.arange(h), np.arange(w), indexing="ij")
+    fl = (1_000_000 * ch + 1000 * y + x).astype(np.float32)   # every voxel a different exact integer
+    p = tmp_path / "A3.npz"
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_stack=fl), str(p), well_id="A3")
+    got = read_view_record(str(p))["fl_image"]
+    assert got.shape[0] == c, "channels were decimated away"
+    step = int(np.ceil(max(h, w) / VIEW_MAX_EDGE))
+    for probe in ((0, 0, 0), (1, 7, 11), (2, got.shape[1] - 1, got.shape[2] - 1)):
+        k, i, j = probe
+        assert got[k, i, j] == 1_000_000 * k + 1000 * (i * step) + (j * step), f"wrong pixel at {probe}"
+
+
+def test_a_channels_last_stack_is_stored_channels_first(tmp_path):
+    """The repair path reads the operator's ORIGINAL tiff out of a bundle, and that is (H, W, 3) —
+    channels LAST. The record must not store one layout from a save and the other from a repair."""
+    h, w = 100, 60
+    fl_last = np.zeros((h, w, 3), dtype=np.float32)
+    for k in range(3):
+        fl_last[:, :, k] = 10.0 * (k + 1)
+    p = tmp_path / "A3.npz"
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_stack=fl_last), str(p), well_id="A3")
+    got = read_view_record(str(p))["fl_image"]
+    assert got.shape == (3, h, w)
+    assert [float(got[k].max()) for k in range(3)] == [10.0, 20.0, 30.0]
+
+
+def test_the_thumbnail_is_decimation_not_rescaling(tmp_path):
+    """A record is a scientific artifact: the surviving pixels must be the instrument's own values.
+    Normalising or clipping them to 'look right' would put numbers in a saved file that mean
+    something other than intensity."""
+    h, w = 900, 900
+    fl = np.zeros((1, h, w), dtype=np.uint16)
+    fl[0, ::2, :] = 65535                                # full-scale rows, alternating
+    fl[0, 1::2, :] = 7
+    p = tmp_path / "A3.npz"
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_stack=fl), str(p), well_id="A3")
+    got = read_view_record(str(p))["fl_image"]
+    assert set(np.unique(got)) <= {7.0, 65535.0}, "values were altered, not just sampled"
+    assert float(got.max()) == 65535.0, "the full-scale value was rescaled away"
+
+
+def _warnings_from(fn):
+    """Run ``fn`` and return the WARNING messages well_view emitted.
+
+    A handler on the logger ITSELF, not caplog: the app configures ``propagate = False`` on the
+    ``raman`` logger, so caplog — which hangs off the true root — captures nothing here and a
+    "stayed quiet" assertion would be unfalsifiable.
+    """
+    import logging
+    records = []
+
+    class _Sink(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("raman.well_view")
+    sink = _Sink(level=logging.WARNING)
+    logger.addHandler(sink)
+    try:
+        fn()
+    finally:
+        logger.removeHandler(sink)
+    return " ".join(records)
+
+
+def test_a_fluorescence_stack_in_the_wrong_frame_is_dropped_and_said_out_loud(tmp_path):
+    """Better no thumbnail than a mis-framed one: the record's claim is that its two images are the
+    same field of view, and a wrong-sized one would be drawn over the wrong cells. It is announced
+    because a silently missing image reads as 'this well has no fluorescence'."""
+    bad = _state(bf=np.zeros((40, 60), np.uint16), fl_stack=np.zeros((1, 40, 61), np.uint16))
+    p_bad = tmp_path / "bad.npz"
+    said = _warnings_from(lambda: write_view_record(bad, str(p_bad), well_id="A3"))
+    assert "fl_image" not in read_view_record(str(p_bad)), "a mis-framed thumbnail was stored"
+    assert "A3" in said and "fluorescence" in said.lower(), said
+
+    # ...and the control, so the assertion above can distinguish "refused" from "always warns".
+    ok = _state(bf=np.zeros((40, 60), np.uint16), fl_stack=np.zeros((1, 40, 60), np.uint16))
+    p_ok = tmp_path / "ok.npz"
+    quiet = _warnings_from(lambda: write_view_record(ok, str(p_ok), well_id="A5"))
+    assert read_view_record(str(p_ok))["fl_image"].shape == (1, 40, 60)
+    assert quiet == "", quiet
 
 
 # --- the staleness signature -----------------------------------------------------------------------
@@ -137,6 +252,18 @@ def test_the_written_record_carries_its_signature(tmp_path):
     st = _state()
     write_view_record(st, str(p), well_id="A3")
     assert str(read_view_record(str(p))["signature"]) == view_signature(st)
+
+
+def test_a_caller_can_hand_the_writer_a_signature_to_preserve(tmp_path):
+    """For ``view_repair``, which rewrites a record's encoding without the well having changed and
+    rebuilds from a bundle that carries no label image. Probed with a token that is NOT what this
+    state hashes to, so an override that quietly fell back to the computed value fails here."""
+    p = tmp_path / "A3.npz"
+    st = _state()
+    kept = "carried-forward-token"
+    assert kept != view_signature(st)
+    write_view_record(st, str(p), well_id="A3", signature=kept)
+    assert str(read_view_record(str(p))["signature"]) == kept
 
 
 # --- refusals --------------------------------------------------------------------------------------
@@ -273,3 +400,50 @@ def test_read_view_obs_skips_the_images(tmp_path):
     assert list(obs["fl"]) == [7.0] and str(obs["well_id"]) == "A1"
     # ...and the full reader still returns them, so nothing else changed.
     assert "bf" in read_view_record(p)
+
+
+# --- the BRIGHT-FIELD half of the shape contract ----------------------------------------------------
+#
+# The fl_image half was enforced (refuse + warn) while the bf half was only DOCUMENTED. A 3-D bright
+# field therefore went to disk 3-D, nothing flagged it, and the comparison panel drew the first third
+# of its interleaved RGB as the picture with no error. Enforced 2026-07-28.
+
+def _state_with_bf(bf, fl=None):
+    st = {"bf_img": bf, "um_per_px": 0.5, "mosaic_cells": []}
+    if fl is not None:
+        st["fl"] = {"stack": fl}
+    return st
+
+
+def test_a_colour_bright_field_is_stored_two_dimensional(tmp_path):
+    """The contract every consumer relies on. Storing it 3-D renders a wrong picture, silently."""
+    import numpy as np
+    from raman.session.well_view import write_view_record, read_view_record
+    bf = np.zeros((80, 60, 3), dtype=np.uint16)
+    path = str(tmp_path / "A1.npz")
+    write_view_record(_state_with_bf(bf), path, well_id="A1")
+    assert read_view_record(path)["bf"].ndim == 2
+
+
+def test_a_colour_bright_field_keeps_its_field_of_view(tmp_path):
+    """Reducing channels must not also reshape the frame — the two thumbnails claim one field of view.
+
+    Distinct values per channel (house rule 4): a reduction that silently picked one channel, or that
+    reshaped instead of averaging, cannot pass on a coincidence of equal values."""
+    import numpy as np
+    from raman.session.well_view import write_view_record, read_view_record
+    bf = np.zeros((80, 60, 3), dtype=np.float32)
+    bf[..., 0], bf[..., 1], bf[..., 2] = 30.0, 60.0, 90.0
+    path = str(tmp_path / "A1.npz")
+    write_view_record(_state_with_bf(bf), path, well_id="A1")
+    got = read_view_record(path)["bf"]
+    assert got.shape[0] * 60 == got.shape[1] * 80, f"aspect changed: {got.shape}"
+    assert abs(float(got.mean()) - 60.0) < 1e-3, "not the luminance of all three channels"
+
+
+def test_a_grayscale_bright_field_is_unchanged_by_the_new_guard(tmp_path):
+    """The control. The ordinary path must be bit-identical to what it was."""
+    import numpy as np
+    from raman.session.well_view import _bf_thumbnail, _downsample
+    bf = np.arange(80 * 60, dtype=np.float32).reshape(80, 60)
+    assert np.array_equal(_bf_thumbnail(bf), _downsample(bf))

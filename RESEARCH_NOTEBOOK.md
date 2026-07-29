@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-316 entries across 2 months, newest first — the same order as the notebook itself.
+317 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 309 entries
+### 2026-07 — 310 entries
 
+- 2026-07-28 — [Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support](#2026-07-28--round-three-every-fluorescence-thumbnail-on-disk-was-malformed-and-two-claims-the-interface-was-making-that-it-could-not-support)
 - 2026-07-28 — [Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window](#2026-07-28--named-well-groups-removed-a-middle-tier-nobody-used-taken-out-of-the-data-model-as-well-as-the-window)
 - 2026-07-27 — [Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained](#2026-07-27--experiment-window-second-pass-a-comparison-tab-a-legend-that-reads-against-the-plate-and-the-grey-strip-explained)
 - 2026-07-27 — [Painting well parameters, and a pass over the Experiment window's wording](#2026-07-27--painting-well-parameters-and-a-pass-over-the-experiment-windows-wording)
@@ -344,6 +345,141 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-28 — Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support
+
+**Motivation.** A third batch of operator feedback on the Experiment window. Most of it was layout and
+wording, but one item — "it only displays the bright field and not the fluorescence, and really I want
+to compare by fluorescence side by side" — turned out not to be a missing feature at all. It was a
+data-corruption bug that had been writing broken records since the comparison view was built.
+
+**The fluorescence thumbnails were never downsampled.** `well_view._downsample` assumed a 2-D image.
+The fluorescence thumbnail is written from a `(channels, height, width)` stack, so the function
+decimated the CHANNEL and HEIGHT axes and left WIDTH whole, deriving its step from `max(C, H)` instead
+of `max(H, W)`. The operator's A1 record held `bf=(694, 723)` beside `fl_image=(1, 694, 3612)` — a
+five-to-one stretch. The comparison panel drew the caption and no picture, so the damage presented as
+missing data rather than as a broken array, which is how it survived: nobody looks for a bug behind a
+feature that appears simply not to be finished.
+
+`_downsample` now takes an explicit `spatial=(y_axis, x_axis)` and never infers it from `ndim`. The
+intensity semantics are untouched — decimation, not interpolation, no rescale, clip or normalise; the
+rebuilt A1 thumbnail is bit-identical to an independent max-projection-then-stride and still tops out
+at 65535.
+
+**The record's shape contract, stated once and now enforced at both halves.** `fl_image` is ALWAYS 3-D
+`(C, h, w)`, channels first, even for a single channel, and its trailing two axes equal `bf`'s exactly;
+the key is ABSENT when the well has no fluorescence or when the stack was not in the bright field's
+frame. Never present-but-2-D, never present-but-mis-framed, so no consumer has to guess which axis is
+which. The leading channel axis was chosen over reducing to 2-D because this is a multi-stain platform:
+dropping channels would lose data from a scientific record and projecting them would change the
+intensities.
+
+The `bf` half of that same contract was documented and NOT enforced, which is a distinction that turns
+out to matter. A 3-D bright field went to disk 3-D, nothing flagged it — the malformed-image check
+returns "no" the moment there is no `fl_image` to compare against, and `bf` is the one thumbnail every
+record has — and the display then failed silently all the way to the screen: `_pixmap` reads
+`h, w = buf.shape[:2]` and hands Qt a grayscale image of `h*w` bytes from a buffer holding `h*w*3`, so
+the first third of the interleaved RGB is drawn AS the bright field, with no error at any layer. This
+is not hypothetical; it is what the old repair path produced from the operator's channels-last original
+tiff. The writer now reduces a colour bright field to luminance (it is a backdrop, not a measurement),
+the repair detects a non-2-D `bf` independently of the fluorescence check, and `_pixmap` refuses
+anything but 2-D and says so rather than drawing it.
+
+**Two claims the interface could not support.** Both were caught by adversarial review rather than by
+the suite, and both are the same class of fault: a sentence whose truth condition is narrower than the
+condition it is printed under.
+
+*The shared display range overclaimed in the default configuration.* Comparing wells by fluorescence
+requires ONE display range across every panel — per-panel auto-scaling makes identical wells look
+different and different wells look identical, which would defeat the comparison entirely. Having built
+that, the caption said "a brighter panel is a brighter well". It was gated on `comparable` alone, while
+the banner directly above it is gated on `comparable and not caveat`. Flat-field correction ships OFF,
+so the common case is `comparable=True` WITH the caveat that the between-well illumination difference
+has not been removed — the banner turns amber and says exactly that, and two widgets below it the
+caption asserted the opposite. Measured end to end from the real writer: overclaim present, qualifier
+absent. All three surfaces now call one `_verdict_ok()` so a fourth cannot reopen the gap, and the
+ratio line — which had the identical fault, and whose docstring was cited as the precedent for the
+caption being fine — was fixed with it.
+
+*The repair instruction was advice that could not work.* The panel told the operator to re-open the
+experiment to rebuild the record, but opening the experiment is precisely what runs the repair — so the
+only situation in which that sentence is visible is the one in which following it does nothing. It now
+names what actually rewrites a record. Relatedly, the message asserted one specific diagnosis ("the
+stored image is not the shape of this well's bright field") while being returned for five conditions,
+three of which leave the shape perfectly correct. It no longer diagnoses what it cannot know.
+
+**A repair that refused its own founding case.** Guarding the rebuild with "never leave a record
+poorer" made it abort whenever a record carried an image the bundle could not reproduce — which
+stranded exactly the records holding the original all-NaN per-cell fluorescence bug, the defect this
+module was written for. Repairing the per-cell table is now independent of rebuilding the picture. Two
+further faults in the same path: the bundle's `fluorescence.tif` is the operator's ORIGINAL tiff
+(channels-last, uncollapsed, with a second thumbnail series), which the repair fed straight to the
+record writer, so a repaired record would have differed from a live-saved one in geometry AND in
+values; and the manifest's recorded rotation was ignored entirely. The repair now replays the real
+loader. Both matter quantitatively, because the per-cell readouts inside the same bundle were measured
+on the collapsed, rotated image.
+
+**The rest of the batch.** The per-well table sizes to its contents with the panel scrolling around it
+(105 px showing about two rows at 24 wells, now 1143 px), and the summary and Export footer stay pinned
+outside the scroll area so they are not pushed a thousand pixels down. The threshold line is given an
+explicit z above the bars, having been added to the plot before them and painted over ever since.
+"Excluded" became "Omitted" and "% positive" became "% of Measured", both with tooltips — the operator
+flagged "Excluded" as the wrong word, and the fault is precise: in a gating table it reads as "failed
+the gate", which is a different population from "the operator removed it in Targeting Setup". The
+percentage now names its denominator, which is the convention their flow cytometry software uses
+("% Parent"). Comparison is a tab and only a tab; the modal is deleted rather than merely unreferenced,
+because a dialog nobody constructs is a live re-entry point for the UX just removed. Following the
+selection was doing 2N full record reads synchronously per click — about 830 ms of frozen interface at
+24 wells — and now reads once, off the UI thread, debounced.
+
+**The File menu, and a check that should have come first.** The operator asked for exactly two entries.
+Implementing that literally would have removed the only route that creates an experiment and the only
+route that opens a saved session — a fact available from two greps, which were run only after the work
+had been queued. Recorded because the ordering is the lesson: the concern was written up before it was
+checked, when checking was cheaper than writing. Presented with it, the operator chose to repoint
+"Save As" to write the experiment folder and move session-opening to the toolbar beside the floppy.
+The entry is labelled "Save Experiment As" rather than "Save As" because the toolbar now also carries
+"Save the session under a new name", and two Save-As affordances producing very different artifacts —
+one of them an all-or-nothing copy of up to 24 well bundles — must not be told apart only by which
+surface they sit on. The app also now opens on the Experiment page.
+
+**Verification.** Full suite green. Every guard in this entry was mutation-tested: the writer storing a
+3-D bright field again, the repair losing its independent `bf` detection, and `_pixmap` drawing a 3-D
+buffer each turn their own test red, with a control proving the ordinary path is untouched. That
+discipline earned its keep — the round's first pass shipped four tests that could not fail, including
+one that stayed green when the "Omitted" column was rewired to show cells that FAILED THE GATE (the
+precise misreading the rename exists to prevent) and one that stayed green when every well was handed
+the FIRST well's images. A static guard that scans user-visible strings for "File ▸ …" entries and
+checks they exist caught eight operator-facing messages still naming the old label, which is a better
+outcome than the rename passing quietly.
+
+**An intermediate build wrote NaN over the operator's real records, and what that taught.** Partway
+through this work the repair ran against the live experiment rather than a copy, using a version of
+`rebuild_view_record` that recomputed `um_per_px` from the bundle instead of carrying it forward. It
+recomputed it as `NaN`, and wrote that to A1, A3 and A5. The later fix — carry the field forward from
+the record being overwritten — then preserved the `NaN` perfectly faithfully, which is the failure mode
+worth recording: **a repair built only to avoid LOSING a value cannot recover one that is already
+lost.** Three records were one code change away from carrying no scale at all, permanently, in a
+directory that is gitignored and therefore has no history to restore from.
+
+The value was never actually gone. A bundle manifest records the same number as `pixel_size_um`, and
+`raman.analysis.calibration.session_probe` already maps `"um_per_px": manifest.get("pixel_size_um")`.
+The reason nobody reached for it is written down in the function's own docstring, which asserted that
+`um_per_px` "is read off the live AppState at save time, not stored in the bundle, so recomputing it
+here yields NaN" — a confident, checkable, false statement, and the direct cause of the fallback being
+absent. `_existing_provenance` now declines a non-finite value rather than treating it as provenance,
+and `_manifest_um_per_px` supplies the bundle's copy behind it. The three records were rebuilt: a
+field-by-field diff shows exactly one field changed in each, `um_per_px` from `NaN` to `0.363`, with
+every thumbnail, every per-cell column and every provenance field byte-identical.
+
+Two process notes, both cheaper to learn here than later. Agents doing destructive verification must be
+pointed at a copy and *checked* against that, not merely told; and a diagnosis of the form "the source
+does not have it" deserves the same scepticism as any other measurement, because a docstring is an
+assertion about the code and not evidence about the data.
+
+**Consequence for existing data.** Every record on disk predates the shape fix, so the first plate open
+after this lands rebuilds all of them — about half a second per well. It is idempotent; a second pass
+reports nothing.
 
 ## 2026-07-28 — Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window
 

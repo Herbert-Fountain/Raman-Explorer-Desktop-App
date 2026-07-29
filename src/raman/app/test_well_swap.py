@@ -514,16 +514,49 @@ def test_offscreen_swap_round_trip_no_bleed_and_restores_groups(_app):
 # --------------------------------------------------------------------------------------------------
 
 _CALL_RE = re.compile(r"(?:run_task|run_in_thread)\s*\(")
-_NAME_RE = re.compile(r"""name\s*=\s*["']([\w\-]+)["']""")
-_GROUP_RE = re.compile(r"""group\s*=\s*["']([\w\-]+)["']""")
+#: ``name=`` / ``group=`` in either form the codebase writes them: a string literal, or a bare
+#: identifier naming a module-level constant. Group 1 is the literal, group 2 the identifier.
+_NAME_RE = re.compile(r"""name\s*=\s*(?:["']([\w\-]+)["']|([A-Za-z_]\w*))""")
+_GROUP_RE = re.compile(r"""group\s*=\s*(?:["']([\w\-]+)["']|([A-Za-z_]\w*))""")
+#: A module-level ``_SOME_CONST = "literal"`` — what a ``group=_SOME_CONST`` resolves against.
+_CONST_RE = re.compile(r"""^(_?[A-Za-z]\w*)\s*=\s*["']([\w\-]+)["']\s*(?:#.*)?$""", re.M)
 # qt_worker.py DEFINES run_task/run_in_thread (and re-calls run_task internally) — it is the framework,
 # not a call-site that writes provenance; exclude it from the scan.
 _SKIP = {"qt_worker.py"}
 
 
+def _resolved(match, consts):
+    """The value a ``name=``/``group=`` match denotes, or ``None`` when the argument is absent.
+
+    An identifier the file does not define as a module-level string constant comes back as
+    ``"<unresolved:IDENT>"`` rather than ``None``. That distinction is the whole point: ``None`` means
+    "this worker declares no group", which the coverage tests read as *un-grouped and therefore fine
+    to classify by name*, while an unresolvable identifier means the scanner does not KNOW — and a
+    scanner that quietly answers "no group" to a question it cannot answer turns a coverage guard into
+    a rubber stamp. The sentinel is not in any classification set, so it fails the guard loudly.
+    """
+    if match is None:
+        return None
+    literal, ident = match.group(1), match.group(2)
+    if literal is not None:
+        return literal
+    if ident in ("None", "_group", "group"):
+        return None                              # explicitly no group / a pass-through parameter
+    return consts.get(ident, f"<unresolved:{ident}>")
+
+
 def _scan_worker_callsites():
     """Static scan of every run_task / run_in_thread call-site under src/raman (tests excluded), pairing
-    each with its ``name=`` and ``group=`` literals. Returns a list of (relpath, name, group)."""
+    each with its ``name=`` and ``group=``. Returns a list of (relpath, name, group).
+
+    Resolves a constant reference (``group=_COMPARE_GROUP``) against the module-level constants of the
+    same file, not just a bare literal. A literal-only scanner mis-read exactly that call-site on
+    2026-07-28: it reported the well-comparison worker as *un-grouped*, so the group-coverage test
+    never saw it and the un-grouped test demanded a classification for a worker that has a group. The
+    silent half is worse — a call-site with a constant group and no ``name=`` resolves to
+    ``(None, None)``, which both coverage tests filter out, so a brand-new worker could be added
+    without either guard noticing it exists.
+    """
     from raman.session import experiment as _exp
     root = pathlib.Path(_exp.__file__).resolve().parents[1]     # .../src/raman
     sites = []
@@ -531,20 +564,27 @@ def _scan_worker_callsites():
         if py.name in _SKIP or py.name.startswith("test_"):
             continue
         text = py.read_text(encoding="utf-8")
+        consts = {m.group(1): m.group(2) for m in _CONST_RE.finditer(text)}
         starts = [m.start() for m in _CALL_RE.finditer(text)]
         for i, start in enumerate(starts):
             end = starts[i + 1] if i + 1 < len(starts) else len(text)
             window = text[start:min(end, start + 400)]
-            nm = _NAME_RE.search(window)
-            gp = _GROUP_RE.search(window)
-            sites.append((str(py.relative_to(root)), nm.group(1) if nm else None,
-                          gp.group(1) if gp else None))
+            sites.append((str(py.relative_to(root)),
+                          _resolved(_NAME_RE.search(window), consts),
+                          _resolved(_GROUP_RE.search(window), consts)))
     return sites
 
 
-# Grouped workers the swap treats as documented-safe WITHOUT quiescing (none today; kept so a future
-# grouped worker can be classified here instead of quiesced, forcing an explicit decision).
-_SAFE_GROUPS: set[str] = set()
+# Grouped workers the swap treats as documented-safe WITHOUT quiescing, each with its rationale.
+_SAFE_GROUPS: set[str] = {
+    # The Compare Wells tab's record read. Scoped to the plate SELECTION, not to the active well: it
+    # reads per-well view records off disk and writes only into that tab, never into savable _state
+    # or _art, so a swap cannot make its result land on the wrong well. It is deliberately NOT
+    # quiesced — qt_worker suppresses every callback of a cancelled task, so cancelling this one on a
+    # swap would leave the tab showing its "Reading the records…" line for ever. Supersession within
+    # the group (a newer selection) plus the panel's own generation token handle staleness.
+    "well-comparison",
+}
 
 # Un-grouped run_task workers, each classified swap-safe. A worker that writes SAVABLE _state/_art must
 # have a rationale here; adding a new un-grouped worker without classifying it fails this test.
@@ -562,6 +602,14 @@ _UNGROUPED_CLASSIFICATION = {
     "perp-gif-export": "renders a GIF to a user-chosen file on disk; writes no _state",
     "perp-gif-save":   "writes savable _state['tsne_gif_store']; a user save-to-session action, sequential "
                        "with a swap",
+    "experiment-save-as":
+                       "the File ▸ Save As folder copy. Touches no _state and no _art at all — it "
+                       "reads files off disk and writes files to a NEW folder — and it cannot overlap "
+                       "a swap in the first place: it runs under an application-modal progress "
+                       "dialog, so the plate cannot be clicked while it is in flight. Un-grouped ON "
+                       "PURPOSE for the cell-segmentation reason: group supersession suppresses the "
+                       "superseded task's callbacks, and this one's caller waits in a nested event "
+                       "loop for exactly those callbacks, so a second Save As would hang the window.",
     "cell-segmentation":
                        "writes savable _state['mosaic_cells'], and is un-grouped ON PURPOSE: group "
                        "supersession cancels the previous task, and qt_worker suppresses EVERY "
@@ -582,6 +630,51 @@ def test_scan_finds_the_known_worker_callsites():
     groups = {g for (_, _, g) in sites if g}
     assert "band-build" in groups and "ask" in groups          # grouped compute workers resolved
     assert "session-save" in names and "bf-load" in names      # un-grouped workers resolved
+
+
+def test_the_scanner_resolves_a_group_named_by_a_constant():
+    """A ``group=_SOME_CONSTANT`` must resolve to the string it stands for.
+
+    Found 2026-07-28: the comparison worker was written ``group=_COMPARE_GROUP, name="well-comparison"``
+    and a literal-only scanner reported it as UN-grouped, which failed the un-grouped coverage test on
+    a worker that has a group. The silent half is the dangerous one — the same call-site with no
+    ``name=`` resolves to ``(None, None)`` and both coverage tests filter it out, so a new worker could
+    be added with neither guard ever seeing it.
+
+    DISTINCT probe values throughout, so a resolver that returned the identifier, the wrong constant,
+    or the name in place of the group cannot pass.
+    """
+    consts = {"_ALPHA_GROUP": "alpha-group", "_BETA_NAME": "beta-name"}
+    assert _resolved(_GROUP_RE.search('group=_ALPHA_GROUP,'), consts) == "alpha-group"
+    assert _resolved(_NAME_RE.search('name=_BETA_NAME,'), consts) == "beta-name"
+    assert _resolved(_GROUP_RE.search('group="literal-group",'), consts) == "literal-group"
+    assert _resolved(_GROUP_RE.search("no group here"), consts) is None
+    assert _resolved(_GROUP_RE.search("group=None,"), consts) is None
+    # ...and an identifier it cannot resolve is reported as UNKNOWN, never as "no group": the
+    # coverage sets contain no such entry, so the guard fails loudly instead of passing vacuously.
+    unknown = _resolved(_GROUP_RE.search("group=_WHO_KNOWS,"), consts)
+    assert unknown == "<unresolved:_WHO_KNOWS>", unknown
+    assert unknown not in set(WellSwapDriver.QUIESCED_GROUPS) | _SAFE_GROUPS
+
+
+def test_a_constant_named_group_is_scanned_out_of_a_real_file(tmp_path, monkeypatch):
+    """End to end through :func:`_scan_worker_callsites`, on a file it actually reads off disk — the
+    helper test above pins the resolver, this pins that the scanner USES it.
+
+    Rooted at a temporary tree rather than the real package so the assertion is about the scanner and
+    not about whatever the codebase happens to contain today.
+    """
+    pkg = tmp_path / "raman"
+    (pkg / "session").mkdir(parents=True)
+    (pkg / "session" / "experiment.py").write_text("", encoding="utf-8")
+    (pkg / "fake_panel.py").write_text(
+        '_PROBE_GROUP = "probe-group"\n'
+        'def go():\n'
+        '    run_task(work, group=_PROBE_GROUP, name="probe-worker")\n', encoding="utf-8")
+    import raman.session.experiment as _exp
+    monkeypatch.setattr(_exp, "__file__", str(pkg / "session" / "experiment.py"))
+    sites = [s for s in _scan_worker_callsites() if "fake_panel" in s[0]]
+    assert sites == [("fake_panel.py", "probe-worker", "probe-group")], sites
 
 
 def test_every_worker_group_is_quiesced_by_the_swap_driver():

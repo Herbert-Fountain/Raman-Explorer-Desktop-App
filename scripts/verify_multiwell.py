@@ -127,7 +127,7 @@ def run(objs, workdir):
         panel = ctl.build_widget()._experiment_panel
         assert panel._title_lbl.text() == "Via menu", panel._title_lbl.text()
         return f"name={exp.name!r} (a {type(exp.name).__name__}), title renders"
-    check("File > New Experiment via the MENU HANDLER yields a usable experiment", _menu_handler)
+    check("File > Save Experiment As via the MENU HANDLER yields a usable experiment", _menu_handler)
 
     def _default_location():
         loc = ctl.default_location()

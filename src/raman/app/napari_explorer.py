@@ -665,29 +665,169 @@ def _bw_save_icon():
     return QIcon(pm)
 
 
-def _install_save_button(menubar, qt_window, on_save):
-    """Add the save button to the LEFT of the File menu (menubar top-left corner) + a Ctrl+S shortcut.
-    The QToolButton is set DIRECTLY as the corner widget (napari's menubar renders that; a QWidget+layout
-    wrapper did NOT, and the icon vanished). A stylesheet margin nudges it in from the window edge, and a
-    roomy icon size makes it easy to hit."""
+def _bw_open_icon():
+    """A crisp BLACK-AND-WHITE 'open folder' QIcon — the session-open companion to
+    :func:`_bw_save_icon`. Hand-drawn for the same two reasons: the repository tracks source and not
+    binary assets, and an OS-theme icon would not stay monochrome beside the floppy. Same 48 px
+    canvas, same 3 px near-black outline, so the pair reads as one set.
+
+    An open folder rather than an upward arrow or a document: it is the conventional counterpart to a
+    floppy, and the arrow glyphs all mean 'import' somewhere else in this app."""
+    from qtpy.QtCore import Qt, QPointF
+    from qtpy.QtGui import QPixmap, QPainter, QPen, QColor, QPolygonF, QIcon
+    _n = 48
+    pm = QPixmap(_n, _n)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    _blk = QColor(25, 25, 25)
+    pen = QPen(_blk); pen.setWidthF(3.0); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
+    L, T, R, B = _n * 0.12, _n * 0.20, _n * 0.88, _n * 0.80
+    w, h = R - L, B - T
+    # Back panel with the folder tab: up the left edge, across the tab, down to the back's top edge.
+    p.drawPolygon(QPolygonF([QPointF(L, B), QPointF(L, T),
+                             QPointF(L + w * 0.34, T), QPointF(L + w * 0.46, T + h * 0.18),
+                             QPointF(R - w * 0.10, T + h * 0.18), QPointF(R - w * 0.10, T + h * 0.44),
+                             QPointF(L, T + h * 0.44)]))
+    # Front flap, splayed open to the right — the parallelogram is what reads as "open".
+    p.drawPolygon(QPolygonF([QPointF(L, B), QPointF(L + w * 0.14, T + h * 0.44),
+                             QPointF(R, T + h * 0.44), QPointF(R - w * 0.14, B)]))
+    p.end()
+    return QIcon(pm)
+
+
+def _bw_save_as_icon():
+    """A crisp BLACK-AND-WHITE 'save a copy' QIcon — two floppies, one behind the other.
+
+    The third member of the hand-drawn set (:func:`_bw_save_icon`, :func:`_bw_open_icon`): same 48 px
+    canvas, same near-black outline, so all three read as one family. Two overlapping copies of a
+    thing is the conventional "make another one of these" glyph, which is exactly what Save As does to
+    a session bundle — and it stays legible at 24 px, where a floppy-plus-pencil or a floppy-plus-plus
+    turns to mush.
+    """
+    from qtpy.QtCore import Qt, QRectF, QPointF
+    from qtpy.QtGui import QPixmap, QPainter, QPen, QColor, QPolygonF, QBrush, QIcon
+    _n = 48
+    pm = QPixmap(_n, _n)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    _blk = QColor(25, 25, 25)
+    pen = QPen(_blk); pen.setWidthF(3.0); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+
+    def _floppy(left, top, size, *, label):
+        right, bottom = left + size, top + size
+        cut = size * 0.26
+        p.setBrush(QBrush(Qt.GlobalColor.white))     # opaque, so the front floppy hides the back one
+        p.drawPolygon(QPolygonF([QPointF(left, top), QPointF(right - cut, top),
+                                 QPointF(right, top + cut), QPointF(right, bottom),
+                                 QPointF(left, bottom)]))
+        if not label:
+            return
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(QRectF(left + size * 0.16, top, size * 0.42, size * 0.28))
+        p.setBrush(QBrush(_blk))
+        p.drawRect(QRectF(left + size * 0.18, bottom - size * 0.42, size * 0.64, size * 0.30))
+
+    side = _n * 0.56
+    _floppy(_n * 0.10, _n * 0.08, side, label=False)     # the copy behind, up and to the left
+    _floppy(_n * 0.34, _n * 0.34, side, label=True)      # the one in front, fully drawn
+    p.end()
+    return QIcon(pm)
+
+
+def _install_save_button(menubar, qt_window, on_save, on_open_session=None, on_save_as=None):
+    """Put the session buttons at the menubar's top-left corner, to the LEFT of the File menu, and
+    bind their shortcuts. Returns ``(save_button, open_button_or_None)``; the Save As button, added
+    2026-07-28, hangs off ``menubar._save_as_button`` beside the other two kept references, which is
+    where every one of these widgets has always been reachable from.
+
+    Session ``.zip`` files are saved and opened HERE and nowhere else: the File menu is two entries
+    and both act on the experiment folder (operator decision 2026-07-28). Save and open therefore have
+    to sit together — an app that can write a file it cannot read back is a trap — which is why the
+    open button is beside the floppy rather than in some other corner.
+
+    **All THREE session verbs, for the same reason.** The 2026-07-28 File-menu rewrite deleted
+    ``_menu_save_session``, the only caller of ``targeting_session._save_session(save_as=True)``, and
+    replaced it with nothing: the toolbar floppy hard-codes ``save_as=False``, so once a session had a
+    name the operator could ONLY overwrite it. No rename, no save-a-copy, no keeping the pre-edit
+    bundle beside the edited one — and a session ``.zip`` is a lab data record, so "fork it before I
+    change it" is an ordinary thing to want and silently losing the route is not an ordinary thing to
+    do. The replacement lives here rather than back on the File menu because the menu now belongs to
+    the experiment folder; the session verbs belong to this corner.
+
+    **Why a wrapper widget now.** ``QMenuBar`` takes ONE corner widget per corner, so two buttons need
+    a container. An older note here recorded that "a QWidget+layout wrapper did NOT [render] and the
+    icon vanished"; that was re-measured on 2026-07-28 by rendering the menubar to a QImage and
+    counting ink inside each button's rect, under BOTH bindings this repo runs (PyQt5 5.15 and
+    PySide6), and it did not reproduce — both buttons paint, identically to the single bare button.
+    The plausible original cause is a wrapper that collapsed to zero width, so the two defences
+    against exactly that are kept: the wrapper is parented to the menubar at construction, and it is
+    given an explicit minimum size from its layout's own hint, so it cannot be laid out away.
+    ``test_napari_explorer_helpers.TestSessionToolbarButtons`` re-runs the ink measurement, so the
+    claim stays checked rather than remembered.
+
+    No keyboard shortcut on the open button, deliberately: Ctrl+O is napari's own "Open File(s)",
+    whose action is hidden but not deleted, and two actions claiming one sequence resolve to an
+    ambiguous shortcut that fires NEITHER. Save As takes Ctrl+Shift+S, which napari does not claim.
+    """
     from qtpy.QtCore import Qt, QSize
     from qtpy.QtGui import QKeySequence
-    from qtpy.QtWidgets import QToolButton, QShortcut
-    btn = QToolButton(menubar)
-    btn.setIcon(_bw_save_icon())
-    btn.setIconSize(QSize(24, 24))
-    btn.setToolTip("Save session (Ctrl+S)")
-    btn.setAutoRaise(True)
-    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    # Left/right breathing room so the icon sits IN from the window edge, not flush against it.
-    btn.setStyleSheet("QToolButton { margin-left: 12px; margin-right: 6px; padding: 2px; }")
+    from qtpy.QtWidgets import QToolButton, QShortcut, QWidget, QHBoxLayout
+
+    corner = QWidget(menubar)
+    lay = QHBoxLayout(corner)
+    # Left/right breathing room so the icons sit IN from the window edge, not flush against it.
+    lay.setContentsMargins(12, 0, 6, 0)
+    lay.setSpacing(2)
+
+    def _tool_button(icon, tip):
+        # Parented to the CORNER WIDGET, not the menubar: a button parented to the menubar renders
+        # even when nothing lays it out — at the menubar's own origin, on top of its neighbour — so
+        # "it painted" would stop meaning "it is where it belongs".
+        b = QToolButton(corner)
+        b.setIcon(icon)
+        b.setIconSize(QSize(24, 24))
+        b.setToolTip(tip)
+        b.setAutoRaise(True)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setStyleSheet("QToolButton { padding: 2px; }")
+        return b
+
+    btn = _tool_button(_bw_save_icon(), "Save session (Ctrl+S)")
     btn.clicked.connect(lambda: on_save())
-    menubar.setCornerWidget(btn, Qt.Corner.TopLeftCorner)
-    menubar._save_button = btn     # keep refs so they aren't garbage-collected
+    save_as_btn = None
+    if on_save_as is not None:
+        save_as_btn = _tool_button(_bw_save_as_icon(),
+                                   "Save the session under a new name (Ctrl+Shift+S)")
+        save_as_btn.clicked.connect(lambda: on_save_as())
+    open_btn = None
+    if on_open_session is not None:
+        open_btn = _tool_button(_bw_open_icon(), "Open a saved session bundle (.zip)")
+        open_btn.clicked.connect(lambda: on_open_session())
+
+    # Save, Save As, Open — the order the verbs are reached for, with the two writers together.
+    for widget in (btn, save_as_btn, open_btn):
+        if widget is not None:
+            lay.addWidget(widget)
+    corner.setMinimumSize(lay.sizeHint())      # cannot be laid out down to nothing
+    menubar.setCornerWidget(corner, Qt.Corner.TopLeftCorner)
+    # Keep refs so nothing is garbage-collected out from under the menubar.
+    menubar._save_button = btn
+    menubar._save_as_button = save_as_btn
+    menubar._open_session_button = open_btn
+    menubar._session_corner_widget = corner
     _sc = QShortcut(QKeySequence.StandardKey.Save, qt_window)
     _sc.activated.connect(lambda: on_save())
     menubar._save_shortcut = _sc
-    return btn
+    menubar._save_as_shortcut = None
+    if on_save_as is not None:
+        _sc_as = QShortcut(QKeySequence("Ctrl+Shift+S"), qt_window)
+        _sc_as.activated.connect(lambda: on_save_as())
+        menubar._save_as_shortcut = _sc_as
+    return btn, open_btn
 
 
 def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targeting_shared, cfg,
@@ -792,6 +932,253 @@ def _show_and_dispose(show_central_override, slot, widget):
         pass                    # already destroyed elsewhere; the swap still stands
 
 
+#: Suffix for the half-built copy a Save As assembles before it publishes. Sits BESIDE the
+#: destination, never inside it, so a folder called ``X.rexp`` is only ever created complete.
+_PARTIAL_SUFFIX = ".part"
+
+#: Bytes per read while copying a bundle. A well is ~1.6 GB, so this is ~200 chunks: often enough
+#: that a Cancel is felt within a fraction of a second, large enough that the syscalls are noise.
+_COPY_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+class _CopyCancelled(Exception):
+    """The operator cancelled a Save As copy. Not an error — nothing was written."""
+
+
+def _discard_tree(path):
+    """Delete ``path`` and everything under it, never raising.
+
+    Cleanup runs on failure paths, where raising would replace the real failure with a second one and
+    lose the first. A leftover ``.part`` folder is untidy; a swallowed cause is unfixable.
+    """
+    import shutil as _shutil
+    try:
+        _shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        _logger.debug("could not discard the partial copy at %s", path, exc_info=True)
+
+
+def _copy_one_file(src, dest, *, task=None, on_bytes=None):
+    """Copy one file in chunks, checking for cancellation between them.
+
+    Chunked rather than ``shutil.copy2`` for one reason: a well bundle is ~1.6 GB and ``copy2`` is a
+    single uninterruptible call, so a Cancel offered during it would be a button that does nothing
+    for minutes. Metadata is copied afterwards, as ``copy2`` would.
+    """
+    import shutil as _shutil
+    with open(src, "rb") as fh_in, open(dest, "wb") as fh_out:
+        while True:
+            if task is not None and task.cancelled:
+                raise _CopyCancelled()
+            chunk = fh_in.read(_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            fh_out.write(chunk)
+            if on_bytes is not None:
+                on_bytes(len(chunk))
+    _shutil.copystat(src, dest)
+
+
+def _tree_contents(src):
+    """``(relative_dirs, [(absolute_file, relative_file)], total_bytes)`` for everything under ``src``.
+
+    Directories are listed separately so an EMPTY one still comes across: a fresh experiment's
+    ``wells/`` and ``views/`` are empty, and a copy that dropped them would hand the reader a folder
+    the store then has to re-create. ``total_bytes`` is what makes the progress bar a fraction rather
+    than a spinner; a file whose size cannot be read counts as zero rather than aborting the copy.
+    """
+    import os as _os
+    dirs, files, total = [], [], 0
+    for root, _subdirs, names in _os.walk(src):
+        rel_root = _os.path.relpath(root, src)
+        if rel_root != ".":
+            dirs.append(rel_root)
+        for name in names:
+            full = _os.path.join(root, name)
+            files.append((full, _os.path.join(rel_root, name) if rel_root != "." else name))
+            try:
+                total += _os.path.getsize(full)
+            except OSError:
+                _logger.debug("could not size %s", full, exc_info=True)
+    return dirs, files, total
+
+
+def _publish_copied_tree(staged, dest):
+    """Move a fully built ``staged`` copy into place at ``dest``. Returns ``dest``.
+
+    ONE RENAME when ``dest`` does not exist, which is the ordinary case: the folder appears whole, so
+    there is no instant at which it holds an index and only some of its wells.
+
+    ``dest`` can exist while holding no ``experiment.json`` — the caller refuses one that does — and
+    then the tree is merged in with THE INDEX WRITTEN LAST. That order is the point: the index is the
+    file that makes a folder read as an experiment, so a merge that dies part-way leaves bundles and
+    no index. Such a folder is not a complete-looking experiment, and it is still a legal Save As
+    destination, so the operator can simply retry into it.
+    """
+    import os as _os
+    import shutil as _shutil
+    from raman.session import experiment_store as _store
+    if not _os.path.exists(dest):
+        _os.replace(staged, dest)
+        return dest
+    index_name = _os.path.basename(_store.index_path(dest))
+    held = staged + ".index"                    # a SIBLING of the staging folder, so it is not merged
+    staged_index = _os.path.join(staged, index_name)
+    if _os.path.exists(staged_index):
+        _os.replace(staged_index, held)
+    try:
+        _shutil.copytree(staged, dest, dirs_exist_ok=True)
+        if _os.path.exists(held):
+            _os.replace(held, _os.path.join(dest, index_name))
+    finally:
+        # A merge that raised leaves the index parked outside the staging folder, where the caller's
+        # ``_discard_tree(staged)`` cannot reach it. Put it back inside so the discard takes it —
+        # otherwise every failed Save As leaves an orphaned ``<dest>.part.index`` next to the folder.
+        if _os.path.exists(held):
+            _os.replace(held, staged_index)
+    _discard_tree(staged)
+    return dest
+
+
+def _copy_experiment_tree(src, dest, *, task=None, on_progress=None):
+    """Copy an experiment folder to ``dest``, ALL OR NOTHING. Returns ``dest``.
+
+    The predecessor was one ``shutil.copytree(src, dest, dirs_exist_ok=True)``, writing straight into
+    the destination. Reproduced 2026-07-28: an ``OSError`` part-way left ``dest`` holding a complete
+    ``experiment.json`` next to ONE of three well bundles, the app still pointed at the source, and
+    the retry was refused with "already contains an experiment. Open it instead" — advice that opens
+    an index whose bundle refs name files that were never copied. That is precisely the outcome
+    :func:`_make_experiment_controller`'s ``save_experiment_as`` says copying exists to prevent, and
+    it is not exotic: a real plate is 24 × ~1.6 GB, so a full disk, a dropped network share or a
+    force-quit during a multi-minute copy all land here.
+
+    So the copy is built in a sibling ``<dest>.part`` folder and only then published
+    (:func:`_publish_copied_tree`). ANY failure — including a cancel — discards the staging and leaves
+    ``dest`` exactly as it was, which also leaves it a legal destination for the retry.
+
+    No Qt, no shared state: this is the body handed to ``qt_worker.run_task``. ``task`` is the run
+    handle (cancellation), ``on_progress`` takes a 0-1 fraction and is called ON THE WORKER THREAD —
+    ``run_task`` marshals it to the main thread via ``task.report``.
+    """
+    import os as _os
+    staged = str(dest).rstrip("\\/") + _PARTIAL_SUFFIX
+    _discard_tree(staged)
+    dirs, files, total = _tree_contents(src)
+    copied = [0]
+
+    def _advance(n):
+        copied[0] += n
+        if on_progress is not None and total:
+            on_progress(min(1.0, copied[0] / float(total)))
+
+    try:
+        _os.makedirs(staged, exist_ok=True)
+        for rel in dirs:
+            _os.makedirs(_os.path.join(staged, rel), exist_ok=True)
+        for full, rel in files:
+            _copy_one_file(full, _os.path.join(staged, rel), task=task, on_bytes=_advance)
+        if task is not None and task.cancelled:
+            raise _CopyCancelled()
+        _publish_copied_tree(staged, dest)
+    except BaseException:
+        _discard_tree(staged)
+        raise
+    return dest
+
+
+def _copy_experiment_tree_off_thread(src, dest, *, parent=None):
+    """Run :func:`_copy_experiment_tree` on a worker, with a modal progress dialog and a Cancel.
+    ``True`` when the folder was copied, ``False`` when the operator cancelled; anything the copy
+    raised is re-raised here, on the main thread, for the caller's own error reporting.
+
+    A whole-folder copy used to run inline in the QAction handler. On the module's own figures — up to
+    24 wells at ~1.6 GB — that is many minutes of a frozen, non-repainting window, which reads as a
+    crash and invites the force-quit that produces a half-written destination. The project's rule is
+    that background work goes through ``qt_worker.run_task``; this is that rule applied.
+
+    WHY A NESTED EVENT LOOP rather than a callback. ``save_experiment_as`` must adopt the copy
+    afterwards — load the index, rename, switch mode, refresh the title — all main-thread work, and
+    its callers (the menu handler, the tests) read a status dict back. Splitting it across a callback
+    would make the return value mean different things in synchronous and asynchronous mode, which is
+    the sort of mode-dependent contract that hides bugs. An APPLICATION-MODAL dialog plus a nested
+    loop keeps one synchronous contract while the event loop really does run, so the window repaints
+    and the Cancel button is live.
+
+    In synchronous mode (``RAMAN_SYNC_COMPUTE=1``, which the test conftest sets) ``run_task`` has
+    already finished before it returns, so no dialog is ever built and no loop is ever entered.
+
+    A cancel returns as soon as it is asked for. The worker notices ``task.cancelled`` within one
+    chunk and discards its own staging; nothing in ``dest`` was ever touched, so there is nothing to
+    wait for.
+    """
+    from raman.core.qt_worker import run_task
+    outcome, ui = {}, {"dialog": None, "loop": None}
+
+    def _settle(key, value):
+        outcome.setdefault(key, value)
+        if ui["loop"] is not None:
+            ui["loop"].quit()
+
+    def _progress(frac):
+        if ui["dialog"] is not None:
+            ui["dialog"].setValue(int(max(0.0, min(1.0, float(frac))) * 1000))
+
+    # NO ``group=``, deliberately. A group auto-cancels the previous task in it AND SUPPRESSES ITS
+    # CALLBACKS — so a second Save As would leave the first one's nested loop with nothing left to
+    # quit it, hanging the window on a modal dialog. The dialog is what makes a second Save As
+    # impossible anyway; the group would only add the failure mode.
+    task = run_task(lambda handle: _copy_experiment_tree(src, dest, task=handle,
+                                                         on_progress=handle.report),
+                    on_done=lambda res: _settle("ok", res),
+                    on_error=lambda exc: _settle("error", exc),
+                    on_progress=_progress, name="experiment-save-as")
+    if not outcome:                              # still in flight => asynchronous mode
+        _wait_for_copy(task, outcome, ui, src, dest, parent)
+    if "error" in outcome:
+        raise outcome["error"]
+    return "ok" in outcome
+
+
+def _wait_for_copy(task, outcome, ui, src, dest, parent):
+    """Show the modal progress dialog and spin a nested event loop until ``task`` settles.
+
+    Split out of :func:`_copy_experiment_tree_off_thread` to keep both readable; it is never called
+    on its own. The task's callbacks were installed by the caller and write into ``outcome``; this
+    hands them the dialog and the loop through ``ui`` so they can drive and then quit them.
+
+    ``outcome`` is re-checked immediately before ``exec()``: a modal ``QProgressDialog.setValue``
+    pumps the event queue itself, which can deliver the task's terminal callback early — and
+    ``QEventLoop.quit()`` before ``exec()`` is a no-op, so entering the loop after that would hang
+    the application on a dialog with nothing left to close it.
+    """
+    import os as _os
+    from qtpy.QtCore import QEventLoop, Qt
+    from qtpy.QtWidgets import QProgressDialog
+    dlg = QProgressDialog(f"Copying {_os.path.basename(str(src))} to "
+                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000, parent)
+    dlg.setWindowTitle("Saving the experiment")
+    dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+    dlg.setMinimumDuration(0)
+    dlg.setAutoClose(False)
+    dlg.setAutoReset(False)
+    loop = QEventLoop()
+    ui["dialog"], ui["loop"] = dlg, loop
+
+    def _cancelled():
+        task.cancel()             # the worker discards its own staging; dest was never touched
+        outcome.setdefault("cancelled", True)
+        loop.quit()
+
+    dlg.canceled.connect(_cancelled)
+    try:
+        dlg.setValue(0)
+        if not outcome:
+            loop.exec() if hasattr(loop, "exec") else loop.exec_()
+    finally:
+        ui["loop"] = None
+        dlg.close()
+
+
 def _make_experiment_controller(*, cluster_palette, show_central_override, set_active_mode_style,
                                 open_targeting_setup_window, open_explore_window, router,
                                 targeting_window, explore_window):
@@ -888,8 +1275,104 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return ""
 
     def new_experiment_folder(folder, name=""):
-        """File ▸ New Experiment — lay out the folder, then make it active."""
-        return _adopt(_store.create_experiment(str(folder), name=name))
+        """Lay out a NEW experiment folder, carry across whatever is already held, then make it active.
+
+        Reached from File ▸ Save Experiment As while nothing is open — the app's only creation route.
+
+        **The carry-across is the point, not a nicety.** Until a folder exists the Experiment page is
+        fully usable: plate defaults and per-well parameters typed there live on the derived in-memory
+        experiment and in ``state["experiment_meta"]``, and the page tells the operator they are "held
+        in the session only" until they save. ``create_experiment`` mints a BRAND-NEW empty
+        ``Experiment``, so adopting it verbatim would throw those entries away at the exact moment the
+        operator asked for them to be written — the page's own message would have been a lie. So the
+        metadata snapshot is taken BEFORE the container changes and re-applied afterwards.
+
+        The typed folder name wins over the carried one: ``apply_experiment_meta`` restores the
+        snapshot's ``name``, which is the placeholder the bootstrap was given ("Experiment" /
+        "Imported experiment"), and the operator just told us what this experiment is called.
+
+        Well REFERENCES are carried too, and by reference rather than by copy: the only well a
+        bootstrap can hold is the loaded session read as ``A1``, whose bundle is an existing ``.zip``
+        somewhere else on disk. Copying it would silently duplicate ~1.6 GB; dropping it would blank a
+        well the operator can currently see. The index keeps out-of-folder paths absolute, so the
+        reference resolves, and the next save through the well prompt brings it inside the folder.
+        """
+        bootstrap = _get_experiment()
+        held = _exp_mod.experiment_meta_dict(bootstrap)
+        carried = list(bootstrap.wells.items())
+        exp = _store.create_experiment(str(folder), name=name)
+        _exp_mod.apply_experiment_meta(exp, held)
+        exp.name = str(name or exp.name)
+        for wid, handle in carried:
+            if not (handle.bundle_path or handle.source):
+                continue          # metadata-only wells already came across with the snapshot
+            kept = exp.ensure_well(wid)
+            kept.bundle_path = kept.bundle_path or handle.bundle_path
+            kept.source = kept.source or dict(handle.source or {})
+            kept.has_spectra = handle.has_spectra
+            kept.bundle_stamp = handle.bundle_stamp
+            kept.status = _exp_mod.well_status(kept)
+        _store.write_index(exp)
+        return _adopt(exp)
+
+    def save_experiment_as(folder, name=""):
+        """File ▸ Save Experiment As — write the experiment to ``folder``. Returns ``{"saved", "note"}``.
+
+        Two cases, and the one that matters is the first:
+
+        * **Nothing open** — CREATE the experiment there. This is the app's only creation route, so it
+          has to work from a cold start, and it has to keep the parameters the operator already typed
+          (see :func:`new_experiment_folder`).
+        * **An experiment IS open** — COPY the whole folder to the new one and continue in the copy.
+
+        **Why copy and not re-point.** An experiment is a folder — an index plus ``wells/<id>.zip``
+        (~1.6 GB each) and ``views/<id>.npz``. Re-pointing would write a fresh index at the new
+        location while every bundle stayed at the old one, so the new folder would look like a
+        complete experiment and hold no data: the plate would paint 24 wells from an index whose
+        bundle refs pointed outside, and moving or archiving that folder — the ordinary reason to
+        Save As — would break every well in it. Copying is slower and honest; losing bundles silently
+        is neither. The index is flushed first so the copy carries the entries made this session.
+
+        Saving onto the folder already open is a plain Save (flush the index) rather than a
+        copy-onto-itself. A destination that already holds an ``experiment.json`` is REFUSED with
+        ``FileExistsError``, the same rule ``create_experiment`` applies, so a Save As can never merge
+        into somebody else's experiment; a destination inside the source is refused for the same
+        reason a folder cannot contain itself.
+
+        The copy itself is ALL-OR-NOTHING and runs OFF the UI thread — see
+        :func:`_copy_experiment_tree` for what a part-written destination used to look like, and
+        :func:`_copy_experiment_tree_off_thread` for why a multi-minute copy must not freeze the
+        window. A cancelled copy leaves the app in the source folder and still reports ``saved`` —
+        the index flush already happened, nothing was written to the destination, and a cancel the
+        operator asked for is not an error to report.
+        """
+        import os as _os
+        dest = _os.path.abspath(str(folder))
+        if _holder["folder"] is None:
+            new_experiment_folder(dest, name=name)
+            return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
+        src = _os.path.abspath(str(_holder["folder"]))
+        status = save_experiment()                 # flush the index BEFORE anything is copied
+        if status.get("saved") is False:
+            return status                          # a failed write must not be copied over
+        if _os.path.normcase(src) == _os.path.normcase(dest):
+            return status                    # Save-As onto the open folder is just a Save
+        if _os.path.normcase(dest).startswith(_os.path.normcase(src) + _os.sep):
+            raise ValueError("an experiment cannot be saved inside itself — choose a folder outside "
+                             f"{_os.path.basename(src)}.")
+        if _os.path.exists(_store.index_path(dest)):
+            raise FileExistsError(f"{dest!r} already contains an experiment")
+        if not _copy_experiment_tree_off_thread(src, dest, parent=targeting_window):
+            # ``saved=True``, not ``None``: the index flush above DID happen, so the open experiment
+            # really is saved and the title must go on saying so. Only the copy did not happen, and
+            # the operator is the one who stopped it.
+            return _publish_save_state(True, f"Save As was cancelled — {_os.path.basename(src)} is "
+                                             f"still open, and saved.")
+        copied = _store.sync_wells(_store.load_experiment(dest))
+        copied.name = str(name or copied.name)     # the folder the operator just named IS the name
+        _store.write_index(copied)
+        _adopt(copied)
+        return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
 
     def open_experiment_folder(folder):
         """File ▸ Open Experiment — read the index, adopt any bundle saved into it since, then activate."""
@@ -914,8 +1397,11 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             _logger.info("repaired the comparison records for %s",
                          ", ".join(result["repaired"]))
         if result.get("unrepairable"):
-            _logger.warning("could not repair the comparison record for %s — the well bundle is "
-                            "missing, so its fluorescence will not appear in a comparison",
+            # Two causes, and the repair logs which per well: the bundle is missing (a record can
+            # outlive it), or the bundle cannot redraw a thumbnail the record already has — in which
+            # case the record is left EXACTLY as it was rather than rewritten without its picture.
+            _logger.warning("could not repair the comparison record for %s — those wells are left as "
+                            "they were; see the per-well reason above",
                             ", ".join(result["unrepairable"]))
 
     def _on_meta_dirty():
@@ -939,8 +1425,11 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         st = _state()
         if st is not None:
             st["experiment_meta"] = _exp_mod.experiment_meta_dict(exp)
-        return _publish_save_state(None, "Held in the session only — File ▸ New Experiment to "
-                                         "store these parameters on disk.")
+        # Names the route that EXISTS. The File menu is two entries from 2026-07-28 — Save As and Open
+        # Experiment — and Save As with nothing open creates the folder AND carries these entries into
+        # it (see new_experiment_folder), so this sentence stays true rather than merely current.
+        return _publish_save_state(None, "Held in the session only — File ▸ Save Experiment As to store these "
+                                         "parameters on disk.")
 
     def _publish_save_state(saved, note):
         """Record the outcome for the window title, and hand it back for the panel."""
@@ -959,12 +1448,18 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                 _logger.debug("refreshing the window title failed", exc_info=True)
 
     def save_experiment():
-        """File ▸ Save Experiment — a confirmation rather than a necessity, since the index is
-        rewritten on every edit. "Did that save?" deserves an answer that does not require trusting an
-        invisible mechanism."""
+        """Flush the open experiment's index and REPORT the outcome as ``{"saved", "note"}``.
+
+        Its File-menu entry was removed on 2026-07-28 (the index is rewritten on every Experiment-tab
+        edit, so the entry only ever confirmed a write that had already happened), which briefly left
+        this with no caller at all. It has one again, and a load-bearing one:
+        :func:`save_experiment_as` flushes through it before copying a folder, and refuses to copy
+        when the flush reports ``saved is False`` — a Save As that duplicated a stale index would put
+        an out-of-date plate map next to up-to-date bundles. (``scripts/verify_multiwell.py`` also
+        drives it, on a GL box.)"""
         if _holder["folder"] is None:
             return {"saved": None,
-                    "note": "No experiment is open. File ▸ New Experiment creates one."}
+                    "note": "No experiment is open. File ▸ Save Experiment As creates one."}
         return _on_meta_dirty()
 
     def claim_session_for_well():
@@ -1162,34 +1657,45 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            open_experiment=open_experiment_folder,
                            default_location=default_location,
                            save_experiment=save_experiment,
+                           save_experiment_as=save_experiment_as,
+                           experiment_folder=lambda: _holder["folder"],
                            claim_session_for_well=claim_session_for_well,
                            follow_selection=follow_selection)
 
 
-def _build_file_menu(file_menu, menubar, save_handler, load_handler):
-    """Populate the File menu with this app's session entries and hide napari's own.
+def _build_file_menu(file_menu):
+    """Style the File menu and hide napari's own entries. Adds nothing itself.
 
-    Adds "Save As" / "Open Session", then hides every OTHER File entry — this workflow does not need
-    napari's layer / IO / screenshot actions. Entries are HIDDEN rather than removed so napari's
-    internals and keyboard shortcuts stay intact, and the prune re-runs on ``aboutToShow`` in case
-    napari repopulates the menu.
+    Every OTHER File entry is hidden — this workflow does not need napari's layer / IO / screenshot
+    actions. Entries are HIDDEN rather than removed so napari's internals and keyboard shortcuts stay
+    intact, and the prune re-runs on ``aboutToShow`` in case napari repopulates the menu.
 
-    Returns the set of actions that stay visible. The caller adds to it later — the experiment
-    actions cannot be built until their controller exists — and the prune closure re-reads the set on
-    every show, so late additions survive. When napari gave us no File menu, the handlers go straight
-    on the menubar and the returned set is simply unused.
+    **The File menu is EXACTLY two entries from 2026-07-28 (operator decision): "Save Experiment As"
+    and "Open
+    Experiment", both of which act on the EXPERIMENT FOLDER.** Both are therefore added by
+    :func:`_wire_experiment_file_actions`, which runs later in ``main()`` once the experiment
+    controller exists — this function is called before that and so has nothing left to add. It still
+    runs first because the prune and the frame styling must be installed on the menu regardless, and
+    the visible-action set it returns is what the later entries register into.
+
+    **Sessions moved off this menu, they did not go away.** A session ``.zip`` is saved by the
+    toolbar's floppy button (Ctrl+S) and opened by the folder button beside it — see
+    :func:`_install_save_button`. Both routes must exist: ``targeting_session_ops["load"]`` is the
+    only way into a loose bundle (the Targeting Setup drop widget takes images only), and every
+    ``.zip`` saved before experiments existed is such a bundle. An earlier pass deleted the menu entry
+    without providing the replacement and made those files unopenable; the toolbar button is the
+    replacement.
+
+    Returns the set of actions that stay visible — empty on return, filled by the caller once the
+    experiment actions exist. The prune closure re-reads the set on every show, so those late
+    additions survive. When napari gave us no File menu there is nothing to prune and the returned set
+    is simply unused (``_wire_experiment_file_actions`` falls back to the menubar itself).
 
     Module scope so ``main()`` stays under the CI function-length ceiling.
     """
     session_acts = set()
     if file_menu is None:
-        if menubar is not None:
-            menubar.addAction("Save Session", save_handler)
-            menubar.addAction("Open Session", load_handler)
         return session_acts
-
-    session_acts.update({file_menu.addAction("Save As", save_handler),
-                         file_menu.addAction("Open Session", load_handler)})
 
     # Square corners + a little wider. A stylesheet makes Qt draw the menu frame itself (square
     # border), and min-width widens it.
@@ -1237,6 +1743,40 @@ def _aim_save_at_experiment(hook_holder) -> bool:
         return False
 
 
+def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, exp_save_hook):
+    """The two session-``.zip`` WRITE handlers behind the menubar's corner buttons: ``(save, save_as)``.
+
+    BOTH exist, and the difference between them is the point. The floppy re-saves SILENTLY to the file
+    the session already has — the operator names it once — while Save As always prompts, so a session
+    can be renamed, or forked before an edit, without overwriting the original. The 2026-07-28 File
+    menu rewrite deleted ``_menu_save_session``, which was the only caller of
+    ``targeting_session._save_session(save_as=True)``, and gave the operator no replacement: from then
+    until this was restored, a named session ``.zip`` — a lab data record — could only be overwritten.
+
+    The silent one aims the save at a WELL of the open experiment first, so inside an experiment the
+    operator is asked which well they imaged rather than asked to invent a filename. Save As
+    deliberately does NOT: aiming points the save into the experiment folder under a canonical name,
+    which is precisely what a Save As is asking not to do.
+
+    Module scope, taking main()'s three captures as parameters, because ``main()`` is at the CI
+    function-length ceiling — the same reason :func:`_aim_save_at_experiment` lives out here.
+    """
+    def _save():
+        open_targeting_setup_window()             # ensure panel + handlers exist
+        _aim_save_at_experiment(exp_save_hook)    # aim at a well first, if an experiment is open
+        op = session_ops.get("save")
+        if op:
+            op(save_as=False)                     # _save_session still prompts on the FIRST save
+
+    def _save_as():
+        open_targeting_setup_window()
+        op = session_ops.get("save")
+        if op:
+            op(save_as=True)
+
+    return _save, _save_as
+
+
 #: Modes that render the ACTIVE well's data. Switching to one of these must land on whichever well the
 #: operator selected on the plate — otherwise they are looking at one well while believing they are in
 #: another, and anything they load goes to the wrong place.
@@ -1266,16 +1806,31 @@ def _experiment_folder_name(name: str) -> str:
     return f"{cleaned or 'Experiment'}{EXPERIMENT_SUFFIX}"
 
 
+#: The File menu, in order, exactly as the operator decided it on 2026-07-28. Both entries act on the
+#: EXPERIMENT FOLDER; session ``.zip`` save/open live on the toolbar (see ``_install_save_button``).
+FILE_MENU_ENTRIES = ("Save Experiment As", "Open Experiment")
+
+
 def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None):
-    """Add File ▸ New Experiment / Open Experiment.
+    """Add the whole File menu: ▸ Save As, ▸ Open Experiment. Nothing else goes on it.
 
-    Called AFTER the experiment controller is built, because the File menu is assembled earlier in
-    ``main()`` — the actions are appended then registered with the prune set, which the menu's
-    ``aboutToShow`` handler re-reads, so they survive napari repopulating the menu.
+    Called AFTER the experiment controller is built, because both entries need it and it cannot exist
+    when ``_build_file_menu`` runs. The actions are appended then registered with the prune set, which
+    the menu's ``aboutToShow`` handler re-reads, so they survive napari repopulating the menu.
 
-    An experiment is a FOLDER (index + per-well bundles), so "new" asks ONE save-file question — the
+    **Two entries, decided 2026-07-28.** "Save Experiment" is gone and stays gone — every
+    Experiment-tab edit calls the controller's ``on_dirty``, which rewrites the index immediately, so
+    the entry only ever confirmed a write that had already happened. "New Experiment" is gone too, but
+    only because **Save As absorbed it**: creating an experiment is what Save As does when none is
+    open. That is not a detail — ``experiment_store.create_experiment`` is the only writer of an
+    ``experiment.json``, and this is now its only caller, so if Save As did not create, the app could
+    open an experiment folder and never make one, on the very page it launches onto.
+
+    An experiment is a FOLDER (index + per-well bundles), so Save As asks ONE save-file question — the
     typed name IS the folder — starting in the directory where session bundles already live, which is
-    where the operator looks for their data.
+    where the operator looks for their data. What happens to the folder afterwards (create, or copy
+    the open one) is :func:`_make_experiment_controller`'s ``save_experiment_as``; this layer only
+    asks the question and reports the answer.
 
     **One prompt, deliberately.** The first cut asked for a name via ``dialogs.text_input`` and then a
     directory, which shipped two bugs in one line: ``text_input`` returns ``(text, ok)`` — a TUPLE —
@@ -1299,10 +1854,21 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             _logger.debug("could not resolve the default experiment location", exc_info=True)
             return ""
 
-    def _new_experiment():
+    def _suggested_name():
+        """The open experiment's name as a folder name, so Save As offers something recognisable.
+        Falls back to ``Experiment.rexp`` — including on a cold start, where there is nothing to
+        suggest and that is the right default."""
+        try:
+            getter = getattr(controller, "get_experiment", None)
+            exp = getter() if callable(getter) else None
+            return _experiment_folder_name(getattr(exp, "name", "") or "Experiment")
+        except Exception:
+            _logger.debug("could not resolve the current experiment name", exc_info=True)
+            return f"Experiment{EXPERIMENT_SUFFIX}"
+
+    def _save_as():
         path = dialogs.get_save_file(
-            owner, "New experiment", start_dir=_start_dir(),
-            name=f"Experiment{EXPERIMENT_SUFFIX}",
+            owner, "Save experiment as", start_dir=_start_dir(), name=_suggested_name(),
             filt=f"Experiment folder (*{EXPERIMENT_SUFFIX})")
         if not path:
             return
@@ -1312,13 +1878,18 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
         # The folder stem IS the name — always a str, and always what the operator typed.
         name = _os.path.basename(folder)[:-len(EXPERIMENT_SUFFIX)]
         try:
-            controller.new_experiment(folder, name=name)
+            status = controller.save_experiment_as(folder, name=name) or {}
         except FileExistsError:
             dialogs.error(owner, f"{folder} already contains an experiment. Open it instead, or "
                                  f"choose a different name.")
         except Exception as exc:
-            _logger.exception("could not create the experiment folder")
-            dialogs.error(owner, f"Could not create the experiment: {exc}")
+            _logger.exception("could not save the experiment folder")
+            dialogs.error(owner, f"Could not save the experiment: {exc}")
+        else:
+            # A write that failed reports itself rather than raising, and must not pass for a save.
+            if status.get("saved") is False:
+                dialogs.error(owner, str(status.get("note")
+                                         or "The experiment could not be saved."))
 
     def _open_experiment():
         folder = dialogs.get_directory(owner, "Open experiment folder", start_dir=_start_dir())
@@ -1333,31 +1904,17 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             _logger.exception("could not open the experiment folder")
             dialogs.error(owner, f"Could not open the experiment: {exc}")
 
-    def _save_experiment():
-        """Confirm the experiment is written. The session's Save As refuses without a bright field,
-        which is right for a session but told an operator entering plate parameters that nothing had
-        saved — when in fact every entry had."""
-        saver = getattr(controller, "save_experiment", None)
-        if not callable(saver):
-            return
-        status = saver() or {}
-        note = str(status.get("note") or "")
-        if status.get("saved") is False:
-            dialogs.error(owner, note)
-        elif note:
-            dialogs.info(owner, note)
-
-    if file_menu is not None:
-        acts = (file_menu.addAction("New Experiment", _new_experiment),
-                file_menu.addAction("Open Experiment", _open_experiment),
-                file_menu.addAction("Save Experiment", _save_experiment))
-        if session_acts is not None:
+    # Zipped against FILE_MENU_ENTRIES rather than keyed by label, so renaming an entry cannot leave a
+    # handler dict keyed on the old string and raise KeyError at wiring time. Order is the contract.
+    handlers = (_save_as, _open_experiment)
+    assert len(handlers) == len(FILE_MENU_ENTRIES), "a File entry has no handler"
+    target = file_menu if file_menu is not None else menubar
+    if target is not None:
+        acts = tuple(target.addAction(text, fn)
+                     for text, fn in zip(FILE_MENU_ENTRIES, handlers))
+        if file_menu is not None and session_acts is not None:
             session_acts.update(acts)             # so the prune-on-show keeps them visible
-    elif menubar is not None:
-        menubar.addAction("New Experiment", _new_experiment)
-        menubar.addAction("Open Experiment", _open_experiment)
-        menubar.addAction("Save Experiment", _save_experiment)
-    return _new_experiment, _open_experiment
+    return _save_as, _open_experiment
 
 
 def _make_ml_controller(*, show_central_override, set_active_mode_style, explore_source,
@@ -1406,6 +1963,85 @@ def _quiesce_background_work():
         _await_live_tasks()
     except Exception:
         _logger.debug("waiting for background tasks at exit", exc_info=True)
+
+
+#: The mode the app opens on, and the one it falls back to if that mode cannot be entered.
+_STARTUP_MODE = "Experiment"
+_STARTUP_FALLBACK_MODE = "Targeting Setup"
+
+#: Returned by ``getattr(router, "current", …)`` when the router does not track a current mode at all
+#: (a stand-in in a test). Distinct from ``None``, which a REAL router reports before its first
+#: successful switch — and which is exactly what a vetoed first switch leaves behind.
+_CURRENT_UNKNOWN = object()
+
+
+def _switched_to(mode_router, name) -> bool:
+    """``mode_router.switch(name)``, reporting whether the mode was actually ENTERED.
+
+    ``ModeRouter.switch`` returns **silently** when a pre-switch hook returns ``False``: the veto is
+    the hook's whole purpose, so it is not an error and nothing is raised, and the mode's ``enter()``
+    simply never runs (``app_shell.ModeRouter.switch``). A caller that reads "did not raise" as
+    "landed" therefore reports a screen the operator never got — and at startup that means skipping
+    the fallback and leaving napari's bare canvas up while claiming success.
+
+    ``current`` is assigned only after ``enter()`` returns, so it is the veto's one observable. A
+    router that does not expose ``current`` at all cannot be interrogated, and then "did not raise" is
+    the best answer available.
+    """
+    mode_router.switch(name)
+    current = getattr(mode_router, "current", _CURRENT_UNKNOWN)
+    return current is _CURRENT_UNKNOWN or current == name
+
+
+def _land_on_startup_mode(mode_router, build_targeting_setup):
+    """Show the Experiment plate as the app's first screen. Returns the mode actually entered.
+
+    **Why the plate and not Targeting Setup** (changed 2026-07-28, operator request): the plate is the
+    front door. Targeting Setup configures ONE well, so opening on it showed a well's panel before any
+    well had been chosen — with no experiment open that well is an implicit "A1" nobody picked, and
+    anything loaded into it lands there.
+
+    **Targeting Setup is still BUILT first, and deliberately not shown.** Its ``open()`` is what
+    creates the shared ``AppState`` and publishes it (``targeting_shared["state"]``, the
+    unsaved-changes hook, the window-title refresher). The Experiment page reads that SAME state: it
+    is where typed plate parameters are held while no experiment folder is open, and where the window
+    title gets the experiment/well names from. Land on Experiment without building it and
+    ``_make_experiment_controller._state()`` returns ``None``, so parameters typed before the
+    operator's first visit to Targeting Setup are silently dropped, and ``_settle_launch_state`` has
+    no state to settle (the title then reads napari's default). Building is not showing — the swap
+    below decides what is central — and the main window is still hidden at this point in ``main()``,
+    so nothing about the two-step reaches the screen.
+
+    A fresh launch with **no experiment open** is a legitimate first screen, not an empty one: with no
+    session path and no experiment folder the controller derives a brand-new in-memory ``Experiment``
+    and the page draws the full 24-well grid with every well un-acquired (Open disabled).
+
+    Nothing else calls ``switch`` during startup — the session-restore path
+    (``_menu_load_session`` → Targeting Setup) is an operator action long after this — so landing here
+    cannot override a restore that should have gone elsewhere.
+
+    Never fatal: a startup that cannot reach the plate falls back to Targeting Setup rather than
+    leaving napari's bare canvas as the first thing the operator sees. **Two ways the plate can fail
+    to open, and both take the fallback**: the switch raises, or a pre-switch hook VETOES it — which
+    raises nothing at all (see :func:`_switched_to`). No hook vetoes at startup today, since
+    ``follow_selection`` returns True while no experiment folder is open, but the contract this helper
+    advertises is that it always lands somewhere, and "the router returned" does not establish that.
+    """
+    try:
+        build_targeting_setup()          # build only; publishes the shared state the plate reads
+        if _switched_to(mode_router, _STARTUP_MODE):
+            return _STARTUP_MODE
+        _logger.warning("[startup] the switch to %s was vetoed by a pre-switch hook; falling back "
+                        "to %s", _STARTUP_MODE, _STARTUP_FALLBACK_MODE)
+    except Exception as exc:
+        _logger.warning("[startup] could not open %s: %s", _STARTUP_MODE, exc)
+    try:
+        if _switched_to(mode_router, _STARTUP_FALLBACK_MODE):
+            return _STARTUP_FALLBACK_MODE
+        _logger.warning("[startup] the switch to %s was vetoed too", _STARTUP_FALLBACK_MODE)
+    except Exception as exc:
+        _logger.warning("[startup] could not open %s either: %s", _STARTUP_FALLBACK_MODE, exc)
+    return None
 
 
 def main():
@@ -1734,13 +2370,13 @@ def main():
     except Exception as _exc:
         _logger.debug(f"[analysis] import pre-warm skipped: {_exc}")
 
-    # Targeting Setup action is wired to its switch fn further below, once the
-    # switch fn (which depends on the panel builder) is defined.
-    _set_active_mode_style("Targeting Setup")
+    # Provisional bullet on the mode we intend to land on; the startup switch re-asserts it (or the
+    # fallback's) once the switch fns — which depend on the panel builders — are defined further below.
+    _set_active_mode_style(_STARTUP_MODE)
 
-    # Save/Load Session live as entries in the File menu. The actual handlers
-    # are defined when the Targeting Setup panel is first built and registered
-    # here; these menu wrappers ensure the panel exists, then invoke them.
+    # Session save/load live on the menubar's corner buttons (the File menu is two experiment-folder
+    # entries). The actual handlers are defined when the Targeting Setup panel is first built and
+    # registered here; the wrappers below ensure the panel exists, then invoke them.
     _targeting_session_ops = {}
     # Shared handle to the Targeting Setup panel's live state dict (bf_img,
     # labels, scan_path, point_list_path, …), so the Explore panel can read the
@@ -1775,33 +2411,17 @@ def main():
     # asked to invent a session filename.
     _exp_save_hook = {"fn": None}
 
-    def _menu_save_session():
-        _open_targeting_setup_window()       # ensure panel + handlers exist
-        op = _targeting_session_ops.get("save")
-        if op:
-            # Aimed at a well -> save straight there; otherwise prompt as before so the plain
-            # single-session workflow is unchanged.
-            op(save_as=not _aim_save_at_experiment(_exp_save_hook))
-
-    def _toolbar_save_session():
-        # Floppy icon / Ctrl+S: save silently to the already-named file. _save_session still prompts on
-        # the FIRST save (session_path unset) via its `not _existing` branch, so this only skips the
-        # dialog once the session has a name.
-        _open_targeting_setup_window()       # ensure panel + handlers exist
-        _aim_save_at_experiment(_exp_save_hook)   # aim at a well first, if an experiment is open
-        op = _targeting_session_ops.get("save")
-        if op:
-            op(save_as=False)
-
     def _menu_load_session():
         _mode_router.switch("Targeting Setup")   # build + show the panel, then load
         op = _targeting_session_ops.get("load")
         if op:
             op()
 
-    # The session entries + the prune-on-show that hides napari's own File actions. Returns the
-    # visible-action set, which the experiment actions register into once the controller exists.
-    _session_acts = _build_file_menu(_file_menu, _menubar, _menu_save_session, _menu_load_session)
+    # The frame styling + the prune-on-show that hides napari's own File actions. Adds no entries of
+    # its own — both of the menu's two entries act on the experiment folder and are added by
+    # _wire_experiment_file_actions once the controller exists. Returns the visible-action set they
+    # register into.
+    _session_acts = _build_file_menu(_file_menu)
 
     # ---- Targeting Setup window --------------------------------------------
     # Drag-and-drop a BF mosaic, click 4 outer grid corners, type 4 stage
@@ -2074,8 +2694,8 @@ def main():
         cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
         open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
-    # File ▸ New/Open Experiment. Wired HERE (not with the rest of the File menu above) because the
-    # actions need the controller, which cannot be built until the two windows exist.
+    # File ▸ Save Experiment As and File ▸ Open Experiment. Wired HERE (not with the rest of the File menu above)
+    # because the actions need the controller, which cannot be built until the two windows exist.
     _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
     _exp_save_hook["fn"] = _experiment_controller.claim_session_for_well
     # Switching to a well-bound tab activates the well selected on the plate.
@@ -2119,18 +2739,26 @@ def main():
     except Exception as _exc:
         _logger.debug(f"[menu-cleanup] could not remove legacy menus: {_exc}")
 
-    # Save button (black-and-white floppy) to the LEFT of the File menu — one click saves the whole
-    # session (same as File ▸ Save Session: prompt for a name on the first save, then re-save silently).
-    try:
-        _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session)
-    except Exception as _exc:
-        _logger.debug(f"[toolbar] could not add the save button: {_exc}")
+    # The floppy (silent re-save) and the two-floppies Save As (always prompts), from a module-level
+    # factory — main() is at the CI function-length ceiling, and that factory is where the reason BOTH
+    # exist is written down. Built HERE, not up with the other session closures: it takes
+    # _open_targeting_setup_window BY VALUE, and that name is not bound until further down main()
+    # (a boot caught the UnboundLocalError the earlier placement produced).
+    _toolbar_save_session, _toolbar_save_session_as = _make_session_toolbar_ops(
+        _open_targeting_setup_window, _targeting_session_ops, _exp_save_hook)
 
-    # Land on Targeting Setup at startup (instead of the default Setup view).
+    # The three session buttons (floppy, two-floppies, open folder) to the LEFT of the File menu.
+    # This trio is the WHOLE session .zip surface — the File menu's two entries act on the experiment
+    # folder — so save, save-under-a-new-name and open must all be here or one of them is unreachable.
     try:
-        _mode_router.switch("Targeting Setup")
+        _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session,
+                             _menu_load_session, _toolbar_save_session_as)
     except Exception as _exc:
-        _logger.warning(f"[startup] could not open Targeting Setup: {_exc}")
+        _logger.debug(f"[toolbar] could not add the session buttons: {_exc}")
+
+    # First screen: the Experiment plate (Targeting Setup is built, not shown). See
+    # _land_on_startup_mode for why the plate is the front door and why the build still happens here.
+    _land_on_startup_mode(_mode_router, _open_targeting_setup_window)
 
     # Headless GUI-capture seam: if a ready-callback was registered (gui_capture.py), hand it the live,
     # fully-wired app and return WITHOUT showing the window or entering napari.run(). The window is
@@ -2168,9 +2796,11 @@ def main():
         })
         return
 
-    # Everything is built and Targeting Setup is showing — reveal the
-    # fully-built window, then drop the splash. The window was created hidden
-    # (show=False) so the user never saw the blank canvas during startup.
+    # Everything is built and the Experiment plate is showing — reveal the
+    # fully-built window, then drop the splash. (Targeting Setup is BUILT by the
+    # startup landing but deliberately not shown; see _land_on_startup_mode.)
+    # The window was created hidden (show=False) so the user never saw the blank
+    # canvas during startup.
     _t_mark("ALL panels/docks/analysis tabs built; revealing window")
     try:
         # Open maximized (fills the screen) rather than at the 1800x1050 restore

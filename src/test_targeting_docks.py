@@ -94,7 +94,8 @@ def _gl_context_available() -> bool:
 
 Ctx = namedtuple(
     "Ctx",
-    ["viewer", "qt_window", "menubar", "ts_central", "startup_active_targeting"],
+    ["viewer", "qt_window", "menubar", "startup_central", "startup_active_experiment",
+     "startup_plate_wells", "startup_targeting_panels", "startup_central_is_targeting"],
 )
 
 
@@ -123,6 +124,38 @@ def _dock_by_title(qt_window, title: str):
         if (dw.windowTitle() or "").strip().lower() == title.strip().lower():
             return dw
     return None
+
+
+def _plate_wells_in(widget):
+    """The 24-well plate's well ids, if ``widget`` contains an Experiment plate; ``None`` if not.
+
+    Positive identification of the Experiment page. Keys on the widget CLASS NAME (the same
+    ``_PlateWidget`` the a11y golden keys on) rather than on some group box's absence — an absence is
+    true of any number of widgets, including the one it is meant to rule out.
+    """
+    from qtpy.QtWidgets import QWidget
+
+    if widget is None:
+        return None
+    for w in [widget] + list(widget.findChildren(QWidget)):
+        if type(w).__name__ == "_PlateWidget":
+            return list(getattr(w, "well_ids", []) or [])
+    return None
+
+
+def _targeting_central_widgets():
+    """Every Targeting Setup central widget the application holds, shown or not.
+
+    ``TargetingWindow.open()`` builds its central ``_DropWidget`` PARENTLESS and hands it to the mode
+    router, so while another mode is central the panel is not anywhere in the main window's Qt tree —
+    the application's widget list is the only place that can answer "was it built at all". Used to
+    prove the launch built Targeting Setup without showing it.
+    """
+    from qtpy.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    return [w for w in (app.allWidgets() if app is not None else [])
+            if type(w).__name__ == "_DropWidget"]
 
 
 def _has_groupbox(widget, title_prefix: str) -> bool:
@@ -168,15 +201,25 @@ def ctx():
         assert v is not None, "main() did not create a napari viewer"
         qt_window = v.window._qt_window
         menubar = qt_window.menuBar()
-        # main() lands on Targeting Setup, so the startup central widget IS the
-        # Targeting Setup panel. Record whether it's the active mode, and capture
-        # that panel as the reference the swap tests compare the other modes against
-        # (there is no longer a bare-canvas mode to switch to).
-        startup_active_targeting = (
-            _action(menubar, "Targeting Setup").text().startswith("●")
+        # main() lands on the Experiment plate (operator request 2026-07-28), so the
+        # startup central widget IS the Experiment panel. Record whether it's the
+        # active mode, and capture that panel as the reference the swap tests compare
+        # the other modes against (there is no longer a bare-canvas mode to switch to).
+        startup_active_experiment = (
+            _action(menubar, "Experiment").text().startswith("●")
         )
-        ts_central = qt_window.centralWidget()
-        yield Ctx(v, qt_window, menubar, ts_central, startup_active_targeting)
+        startup_central = qt_window.centralWidget()
+        # Captured HERE, not in the test: both facts are about the LAUNCH, and the tests below run
+        # after other tests have triggered mode switches that would build the very panels these
+        # measure. `startup_targeting_panels` is how many Targeting Setup central widgets exist at
+        # this moment — the launch builds it parentless and does not show it, so 1 is "built, not
+        # shown" and 0 is "the build was skipped".
+        startup_plate_wells = _plate_wells_in(startup_central)
+        targeting_panels = _targeting_central_widgets()
+        startup_targeting_panels = len(targeting_panels)
+        startup_central_is_targeting = startup_central in targeting_panels
+        yield Ctx(v, qt_window, menubar, startup_central, startup_active_experiment,
+                  startup_plate_wells, startup_targeting_panels, startup_central_is_targeting)
     finally:
         sys.argv = orig_argv
         napari.run = orig_run
@@ -201,9 +244,54 @@ def test_mode_actions(ctx):
         )
 
 
-def test_startup_lands_on_targeting_setup(ctx):
-    assert ctx.startup_active_targeting, (
-        "the app should open on Targeting Setup (it wasn't the active mode at startup)"
+def test_startup_lands_on_the_experiment_page(ctx):
+    assert ctx.startup_active_experiment, (
+        "the app should open on the Experiment plate (it wasn't the active mode at startup)"
+    )
+
+
+def test_the_plate_and_not_targeting_setup_is_the_startup_central_widget(ctx):
+    """Identified POSITIVELY — the central widget holds the 24-well plate — and negatively against the
+    Targeting Setup panel by identity, not by a missing group box.
+
+    The first version of this test asserted ``not _has_groupbox(central, "1. Load Bright Field")``.
+    The Targeting Setup central widget is a ``_DropWidget`` that carries no such group box either (it
+    only appears once a bright field has been loaded), so the assertion was true in BOTH modes:
+    mutating the launch to land on Targeting Setup left this test green while the regression it is
+    named for was present.
+    """
+    assert ctx.startup_central is not None, "no central widget after startup"
+    assert ctx.startup_central_is_targeting is False, (
+        "the Targeting Setup panel was central at startup, not the Experiment plate"
+    )
+    assert ctx.startup_plate_wells is not None, (
+        f"the startup central widget ({type(ctx.startup_central).__name__}) holds no 24-well plate — "
+        "the app did not open on the Experiment page"
+    )
+    assert len(ctx.startup_plate_wells) == 24, ctx.startup_plate_wells
+    assert ctx.startup_plate_wells[0] == "A1" and ctx.startup_plate_wells[-1] == "D6"
+
+
+def test_the_targeting_setup_panel_is_still_built_at_startup(ctx):
+    """Landing on the plate must not skip BUILDING Targeting Setup.
+
+    Its ``open()`` is what creates and publishes the shared ``AppState`` — the object the Experiment
+    page holds typed plate parameters in, and the one the window title is refreshed from. The panel is
+    built PARENTLESS and simply not shown, so the main window's Qt tree cannot answer this; the
+    application's widget list can, and a launch that skipped the build has no Targeting Setup central
+    widget in existence at all.
+
+    Not the window title, which is what this test used to read: ``napari.Viewer(title="Raman Cell
+    Explorer", show=False)`` sets that string unconditionally at viewer construction, long before any
+    panel exists, and the no-session/no-experiment title ``_update_window_title`` produces is that
+    same bare string. Deleting ``build_targeting_setup()`` from the launch left the title assertion
+    GREEN on a real boot while ``targeting_shared["state"]`` was None — the exact silent
+    parameter-loss this guards.
+    """
+    assert ctx.startup_targeting_panels == 1, (
+        f"{ctx.startup_targeting_panels} Targeting Setup panel(s) existed at startup; expected "
+        "exactly one — built (so the shared AppState the Experiment page writes into exists) and "
+        "not shown"
     )
 
 
@@ -216,22 +304,27 @@ def test_targeting_setup_is_immediately_after_file(ctx):
     )
 
 
-def test_session_actions_live_in_file_menu(ctx):
+def test_the_file_menu_shows_exactly_this_apps_entries(ctx):
+    """The File menu is exactly ``napari_explorer.FILE_MENU_ENTRIES`` — two entries, both acting on
+    the EXPERIMENT FOLDER (operator decision 2026-07-28). Session ``.zip`` save/open moved to the
+    menubar's corner buttons; napari's own File actions stay hidden (still present, just not shown).
+
+    Read from the module constant rather than re-typed here: a literal list in this file, which SKIPS
+    on any box without a GL context, is a copy that silently rots. What the entries actually DO — and
+    that the session buttons still exist — is asserted in ``test_napari_explorer_helpers.py``; this is
+    the boot-level check that they reach the real menu and that napari's do not.
+    """
+    from raman.app import napari_explorer as _ne
     file_menu = None
     for a in ctx.menubar.actions():
         if a.menu() and _norm(a.text()).lower() == "file":
             file_menu = a.menu()
             break
     assert file_menu is not None, "could not find the File menu"
-    # Only our two session entries should be VISIBLE; napari's built-in File
-    # actions are hidden (still present in the menu, just not shown).
+    file_menu.aboutToShow.emit()            # the prune runs on show; assert what the operator sees
     visible = [_norm(a.text()) for a in file_menu.actions()
                if a.isVisible() and not a.isSeparator()]
-    assert any("Save Session" in t for t in visible), visible
-    assert any("Open Session" in t for t in visible), visible
-    assert all("Session" in t for t in visible), (
-        f"napari's built-in File entries should be hidden; visible = {visible}"
-    )
+    assert visible == list(_ne.FILE_MENU_ENTRIES), visible
 
 
 def test_targeting_setup_takes_over_central_and_marks_active(ctx):
@@ -259,7 +352,7 @@ def test_explore_mode_builds_and_swaps_central(ctx):
 
     act.trigger()
     central = ctx.qt_window.centralWidget()
-    assert central is not ctx.ts_central, "Explore did not take over the central area"
+    assert central is not ctx.startup_central, "Explore did not take over the central area"
     button_texts = [(b.text() or "") for b in central.findChildren(QPushButton)]
     assert any("Build" in t and "scan" in t.lower() for t in button_texts), (
         f"Explore panel missing its 'Build … from current scan' button; "
@@ -290,7 +383,7 @@ def test_results_mode_builds_and_swaps_central(ctx):
 
     act.trigger()
     central = ctx.qt_window.centralWidget()
-    assert central is not ctx.ts_central, "Results did not take over the central area"
+    assert central is not ctx.startup_central, "Results did not take over the central area"
 
     tab_titles = []
     for tw in central.findChildren(QTabWidget):

@@ -18,13 +18,31 @@ Two fields carry more weight than their size suggests:
   on showing the old one; an excluded cell is dropped from every downstream statistic, so that would
   misreport the well. A mismatch means recompute, never display.
 
-Pure: numpy + hashlib only. No Qt, no session_io.
+THE IMAGE SHAPE CONTRACT
+------------------------
+``bf`` is a 2-D ``(h, w)`` thumbnail. ``fl_image`` is ALWAYS 3-D, ``(C, h, w)``, channels FIRST, even
+when there is only one channel — and its trailing two axes equal ``bf``'s exactly. The key is absent
+when the well has no fluorescence; it is never present-but-2-D and never present-but-mis-framed.
+
+One axis order, always, because the alternative is a consumer guessing: a 3-plane thumbnail is
+indistinguishable from a 3-pixel-tall one by shape alone. Not reduced to 2-D because this platform
+predicts MANY stains from one Raman spectrum — dropping channels would lose data from a scientific
+record, and projecting them into one plane would change the intensities, which this module must not
+do (see :func:`_downsample`).
+
+Pure at import: numpy + hashlib + the app logger. No Qt, no session_io. (``raman.imaging.fl_channels``
+is imported lazily, only to resolve a fluorescence stack's channel axis — the one place that rule
+already lives.)
 """
 from __future__ import annotations
 
 import hashlib
 
 import numpy as np
+
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("well_view")
 
 #: Longest edge of a stored thumbnail. A view record must never embed a full ~800 Mpx mosaic — the
 #: whole point is that N of them can be opened at once.
@@ -39,17 +57,92 @@ _NUMERIC_COLUMNS = ("x", "y", "area_px", "fl", "fl_raw")
 _FL_COLUMNS = ("fl", "fl_raw")
 
 
-def _downsample(img):
-    """Stride-subsample to at most :data:`VIEW_MAX_EDGE` on the long edge, preserving aspect. Striding
-    (not interpolation) keeps this dependency-free and exact; a thumbnail is for looking at, and any
-    quantitative question is answered from the per-cell table, never from these pixels."""
+def _downsample(img, *, spatial=(0, 1)):
+    """Stride-subsample ``img``'s SPATIAL axes to at most :data:`VIEW_MAX_EDGE` on the long edge,
+    preserving aspect. Every other axis is passed through whole.
+
+    ``spatial`` names which two axes are (height, width): ``(0, 1)`` for a plain image, ``(1, 2)`` for
+    a channels-first ``(C, H, W)`` stack. It is an explicit argument rather than something inferred
+    from ``ndim``, because inferring it is the bug this replaces. A fluorescence stack was handed to
+    the 2-D form, so ``arr[::step, ::step]`` decimated the CHANNEL and HEIGHT axes and left WIDTH at
+    full resolution: every ``fl_image`` written before 2026-07-28 is ``(C, H/step, W)``, a ~5:1
+    stretched array the comparison view could not draw. The step was mis-derived too — from
+    ``max(C, H)`` instead of ``max(H, W)``.
+
+    Striding (decimation), NOT interpolation, and deliberately so: it keeps this dependency-free, and
+    every surviving pixel is an ORIGINAL measured value rather than a blend of its neighbours. No
+    rescaling, clipping or normalisation happens here — the float32 cast changes the storage type,
+    not the numbers (the camera's uint16 range is exact in float32's 24-bit mantissa), so the stored
+    thumbnail carries the instrument's own intensity units and a 65535 stays 65535. A thumbnail is
+    for looking at, and any quantitative question is answered from
+    the per-cell table; but a record is a scientific artifact, and pixels that silently mean
+    something else would be worse than no pixels.
+    """
     arr = np.asarray(img)
-    longest = max(arr.shape[0], arr.shape[1])
+    y_axis, x_axis = int(spatial[0]), int(spatial[1])
+    longest = max(arr.shape[y_axis], arr.shape[x_axis])
     if longest <= VIEW_MAX_EDGE:
         step = 1
     else:
         step = int(np.ceil(longest / float(VIEW_MAX_EDGE)))
-    return np.ascontiguousarray(arr[::step, ::step]).astype(np.float32, copy=False)
+    take = [slice(None)] * arr.ndim
+    take[y_axis] = slice(None, None, step)
+    take[x_axis] = slice(None, None, step)
+    return np.ascontiguousarray(arr[tuple(take)]).astype(np.float32, copy=False)
+
+
+def _fl_thumbnail(fl_stack, bf_hw):
+    """The ``fl_image`` a record stores: the fluorescence decimated to thumbnail size, ALWAYS
+    channels-first ``(C, h, w)``. ``None`` when the stack is not in the bright field's frame.
+
+    The channel axis is resolved with :func:`raman.imaging.fl_channels.as_channel_stack`, the same
+    rule the FL loader uses (the channel axis is the one whose length is not a bright-field spatial
+    dimension), rather than a second copy of that rule here — the two would drift, and this module
+    receives stacks from two places that do not agree on layout. A live save passes the app's
+    collapsed channels-FIRST ``(1, H, W)``; :mod:`raman.session.view_repair` reads the operator's
+    original tiff out of a bundle, which is channels-LAST ``(H, W, 3)``.
+
+    A stack that still does not match the bright field after normalisation is REFUSED rather than
+    stored. The record's whole claim is that its two thumbnails are the same field of view at the same
+    scale; a mis-framed one would be drawn over the wrong cells, and dropping it degrades the record
+    to "this well has no fluorescence recorded", which is at least true.
+    """
+    from raman.imaging.fl_channels import as_channel_stack
+    try:
+        stack = np.asarray(as_channel_stack(fl_stack, bf_hw))
+    except (ValueError, IndexError, TypeError):
+        return None
+    if stack.ndim != 3 or tuple(int(n) for n in stack.shape[1:3]) != tuple(int(n) for n in bf_hw):
+        return None
+    return _downsample(stack, spatial=(1, 2))
+
+
+def _bf_thumbnail(bf):
+    """The ``bf`` a record stores: the bright field decimated to thumbnail size, ALWAYS 2-D ``(h, w)``.
+
+    The 2-D half of the contract used to be DOCUMENTED and not enforced, while the ``fl_image`` half
+    was — an asymmetry that let a 3-D bright field through. That is not a hypothetical: the old
+    :mod:`raman.session.view_repair` reconstructed one from the operator's original tiff, which is
+    channels-LAST. Nothing downstream noticed, because the failure is silent all the way to the
+    screen: :func:`raman.app.well_compare_dialog._pixmap` reads ``h, w = buf.shape[:2]`` and hands Qt
+    a grayscale image of ``h*w`` bytes from a buffer holding ``h*w*3``, so the first third of the
+    interleaved RGB is drawn AS the bright field, with no error and no warning.
+
+    A colour bright field is reduced to luminance rather than refused, because unlike a mis-framed
+    fluorescence stack there is no ambiguity about what it depicts and the bright field carries no
+    quantity anyone reads off the pixels — it is the backdrop the cells are looked at against. The
+    fluorescence, which IS measured, is still refused rather than coerced.
+    """
+    a = np.asarray(bf)
+    if a.ndim == 3 and a.shape[2] in (3, 4):          # channels-LAST colour: reduce to luminance
+        a = a[..., :3].mean(axis=2)
+    elif a.ndim == 3 and a.shape[0] in (3, 4):        # channels-FIRST colour
+        a = a[:3].mean(axis=0)
+    elif a.ndim != 2:
+        a = np.squeeze(a)
+    if a.ndim != 2:                                   # nothing sensible left; store the first plane
+        a = np.asarray(a).reshape(a.shape[0], -1) if a.ndim else a
+    return _downsample(np.ascontiguousarray(a))
 
 
 def _flatfield_scope(state) -> str:
@@ -165,31 +258,57 @@ def _as_float(v):
 
 
 def write_view_record(state, path: str, *, well_id: str, capture_id: str | None = None,
-                      origin=(0, 0)) -> str | None:
+                      origin=(0, 0), signature: str | None = None) -> str | None:
     """Write this well's comparison record to ``path``; return the path, or ``None`` if there is
     nothing to record.
 
     A well with no bright field writes NOTHING rather than an empty record — an empty one would read
     as a real but blank well. A well with no cells still writes: segmentation may not have run yet,
     and the images are worth comparing on their own.
+
+    ``signature`` overrides the computed content token, and exists for exactly one caller:
+    :func:`raman.session.view_repair.rebuild_view_record`, which rewrites a record's ENCODING without
+    the well it describes having changed. That rebuild reconstructs its state from a saved bundle,
+    which carries no ``labels`` image, so :func:`view_signature` would hash a different set of inputs
+    and move the token although the segmentation, the cells and the readouts are all the same ones the
+    record already described. A moved token means "recompute, never display" to every future consumer,
+    so a repair must carry the old one forward rather than mint a new one. Left ``None`` — every other
+    caller — the token is computed from ``state`` as usual.
+
+    IMAGE SHAPES (the contract every consumer may rely on):
+
+    * ``bf`` — 2-D ``(h, w)``.
+    * ``fl_image`` — 3-D ``(C, h, w)``, channels FIRST, ALWAYS, even for a single channel; its
+      ``h, w`` equal ``bf``'s exactly, because both are decimated from the same field of view at the
+      same size. Channel ``i`` is ``rec["fl_image"][i]``. The key is ABSENT when the well has no
+      fluorescence, or when the stack it was given is not in the bright field's frame; it is never
+      present-but-2-D, so a consumer never has to guess which axis is which.
     """
     bf = state.get("bf_img")
     if bf is None:
         return None
+    bf_hw = tuple(int(n) for n in np.asarray(bf).shape[:2])
     cells = _cells_of(state)
     payload = {
         "well_id": np.array(str(well_id)),
         "capture_id": np.array(str(capture_id or "")),
         "origin": np.asarray(origin, dtype=np.int64),
-        "full_shape": np.asarray(np.asarray(bf).shape[:2], dtype=np.int64),
+        "full_shape": np.asarray(bf_hw, dtype=np.int64),
         "um_per_px": np.array(_as_float(state.get("um_per_px"))),
-        "signature": np.array(view_signature(state)),
+        "signature": np.array(str(signature) if signature else view_signature(state)),
         "flatfield_scope": np.array(_flatfield_scope(state)),
-        "bf": _downsample(bf),
+        "bf": _bf_thumbnail(bf),
     }
     fl_stack = (state.get("fl") or {}).get("stack")
     if fl_stack is not None:
-        payload["fl_image"] = _downsample(fl_stack)
+        thumbnail = _fl_thumbnail(fl_stack, bf_hw)
+        if thumbnail is None:
+            _logger.warning(
+                "well %s: the fluorescence stack %s is not in the bright field's %s frame, so the "
+                "view record is written WITHOUT a fluorescence thumbnail rather than with a "
+                "mis-framed one", well_id, tuple(np.asarray(fl_stack).shape), bf_hw)
+        else:
+            payload["fl_image"] = thumbnail
     payload.update(_obs_arrays(cells))
     np.savez_compressed(path, **payload)
     return path

@@ -128,25 +128,33 @@ def test_save_and_load_clear_the_dirty_flag_and_save_remembers_the_name():
 
 # ---- request batch 2026-07-18: silent Save icon (C) + fast FL-name dirty flip (D) ---------------
 
-def test_save_icon_saves_silently_when_named_while_menu_save_as_still_prompts():
+def test_save_icon_saves_silently_when_named():
+    """The floppy is the session ``.zip`` SAVE route, and it re-saves without a dialog.
+
+    Rewritten 2026-07-28. The original also pinned "File ▸ Save As still prompts", which stopped being
+    a fact about sessions when the operator cut the File menu to two entries — Save As now writes the
+    EXPERIMENT FOLDER, and session save/open moved onto the menubar's corner buttons. The half of the
+    guard that is still about sessions (silent re-save, aimed at a well when an experiment is open)
+    stays here; the File menu's own contents are guarded in
+    ``raman/app/test_napari_explorer_helpers.py``.
+    """
+    from raman.app import napari_explorer as _ne
     src = open(os.path.join(_HERE, "..", "app", "napari_explorer.py"), encoding="utf-8").read()
     # the floppy icon (and Ctrl+S) route through a SILENT handler: op(save_as=False), which re-saves
-    # to the named file without a dialog (and still prompts on the first/unnamed save inside _save_session).
-    assert "def _toolbar_save_session():" in src
-    assert "op(save_as=False)" in src
-    # the icon is wired to that silent handler, NOT the always-prompt one (the bug was save_as=True)
-    assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session)" in src
-    # File ▸ "Save As" still opens the dialog every time (rename), via the save_as=True handler.
-    # The File-menu assembly moved to the module-level _build_file_menu when main() hit the
-    # function-length ceiling, so the wiring is pinned in two halves: the builder attaches "Save As"
-    # to ITS save handler, and main() passes the PROMPTING handler into that slot. Wiring the silent
-    # _toolbar_save_session there instead — the original bug — still fails the second assertion.
-    assert 'file_menu.addAction("Save As", save_handler)' in src
-    assert ("_build_file_menu(_file_menu, _menubar, _menu_save_session, _menu_load_session)" in src)
-    # File > Save As still PROMPTS — unless the save was already aimed at a well of an open experiment,
-    # in which case prompting for a session filename is the confusing thing this replaced. So the
-    # prompt is now conditional on that, and the floppy remains unconditionally silent.
-    assert "op(save_as=not _aim_save_at_experiment(_exp_save_hook))" in src
+    # to the named file without a dialog (and still prompts on the first/unnamed save inside
+    # _save_session). Exercised rather than grepped since 2026-07-28: the two handlers moved out of
+    # main() into _make_session_toolbar_ops, and the SECOND one now passes save_as=True on purpose, so
+    # "the file contains op(save_as=False) somewhere" stopped being evidence about the floppy.
+    seen = []
+    silent, _prompting = _ne._make_session_toolbar_ops(
+        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None})
+    silent()
+    assert seen == [False], seen
+    # the icon is wired to that silent handler, NOT an always-prompt one (the bug was save_as=True)
+    assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session," in src
+    # ...and the save is aimed at a WELL first when an experiment is open, so the operator is asked
+    # which well they imaged rather than asked to invent a session filename.
+    assert "_aim_save_at_experiment(exp_save_hook)" in src
     assert "def _aim_save_at_experiment(hook_holder)" in src
 
 
