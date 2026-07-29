@@ -1637,7 +1637,8 @@ def _aim_save_at_experiment(hook_holder) -> bool:
         return False
 
 
-def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, exp_save_hook):
+def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, exp_save_hook,
+                              *, targeting_shared=None, controller=None):
     """The two session-``.zip`` WRITE handlers behind the menubar's corner buttons: ``(save, save_as)``.
 
     BOTH exist, and the difference between them is the point. The floppy re-saves SILENTLY to the file
@@ -1655,12 +1656,51 @@ def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, exp_save
     Module scope, taking main()'s three captures as parameters, because ``main()`` is at the CI
     function-length ceiling — the same reason :func:`_aim_save_at_experiment` lives out here.
     """
+    def _session_holds_images():
+        """Is there a session worth writing? Read WITHOUT building anything.
+
+        ``targeting_shared`` is populated when the Targeting Setup panel is built, so an empty handle
+        means the operator has not been there and a bright field cannot be loaded. Checked BEFORE
+        ``open_targeting_setup_window``, which is the whole point: that call CONSTRUCTS the panel and
+        its state, so asking afterwards would always find a session, because it had just made one.
+        """
+        state = (targeting_shared or {}).get("state") or {}
+        try:
+            return state.get("bf_img") is not None
+        except Exception:                          # a stand-in state that is not a mapping
+            _logger.debug("could not read the targeting state", exc_info=True)
+            return False
+
     def _save():
+        """Save what the operator is looking at.
+
+        OPERATOR REPORT 2026-07-29: with an experiment open and a gate threshold just changed, this
+        button asked "Which well of <name> did you just image?". It was the SESSION save, and it built
+        a targeting session out of nothing to ask the question: ``open_targeting_setup_window`` came
+        FIRST, then the save was aimed at a well, and aiming is what prompts. The operator had imaged
+        nothing, so the question was about a workflow they were not in, and answering it would have
+        filed an empty session against a real well.
+
+        A session save now requires a session. With no bright field loaded there is nothing a ``.zip``
+        could hold, so the button saves the EXPERIMENT instead, which on that page is what "save"
+        means. With a bright field loaded nothing changes: the session is the thing in front of the
+        operator and the well prompt is the right question.
+        """
+        if not _session_holds_images():
+            save_exp = getattr(controller, "save_experiment", None)
+            folder = getattr(controller, "experiment_folder", None)
+            try:
+                if callable(save_exp) and callable(folder) and folder():
+                    return save_exp()
+            except Exception:
+                _logger.exception("could not save the experiment from the toolbar")
+            return None
         open_targeting_setup_window()             # ensure panel + handlers exist
         _aim_save_at_experiment(exp_save_hook)    # aim at a well first, if an experiment is open
         op = session_ops.get("save")
         if op:
             op(save_as=False)                     # _save_session still prompts on the FIRST save
+        return None
 
     def _save_as():
         open_targeting_setup_window()
@@ -2639,7 +2679,8 @@ def main():
     # _open_targeting_setup_window BY VALUE, and that name is not bound until further down main()
     # (a boot caught the UnboundLocalError the earlier placement produced).
     _toolbar_save_session, _toolbar_save_session_as = _make_session_toolbar_ops(
-        _open_targeting_setup_window, _targeting_session_ops, _exp_save_hook)
+        _open_targeting_setup_window, _targeting_session_ops, _exp_save_hook,
+        targeting_shared=_targeting_shared, controller=_experiment_controller)
 
     # The three session buttons (floppy, two-floppies, open folder) to the LEFT of the File menu.
     # This trio is the WHOLE session .zip surface — the File menu's two entries act on the experiment

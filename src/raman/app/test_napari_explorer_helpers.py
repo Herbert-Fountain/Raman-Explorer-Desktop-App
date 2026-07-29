@@ -1718,3 +1718,89 @@ class TestSessionToolbar:
         assert bar._save_as_shortcut is None
         assert bar._open_session_shortcut is None
         assert bar._save_button is not None
+
+
+class TestTheSaveButtonSavesWhatIsInFront:
+    """``_make_session_toolbar_ops`` — what the menubar floppy actually saves.
+
+    OPERATOR REPORT 2026-07-29: they opened an experiment, changed the gate threshold from 1000 to
+    5000, saw no unsaved marker, pressed the floppy to be safe, and were asked "Which well of 'Plate A
+    Experiment' did you just image?".
+
+    Two separate faults met there. The threshold HAD saved (the experiment index is written on the
+    edit), so the title was honest, but nothing said so. And the floppy is the SESSION save: it called
+    ``open_targeting_setup_window()`` FIRST, which builds the panel and its state, then aimed the save
+    at a well, which asks that question. So pressing save on the Experiment page CONSTRUCTED a
+    targeting session out of nothing and then asked the operator to file it against a well they had
+    not imaged.
+
+    The rule these tests pin: the floppy saves a session only when a session HOLDS something. With no
+    bright field loaded there is nothing a .zip could contain, and the question is about a workflow
+    the operator is not in.
+    """
+
+    @staticmethod
+    def _ops(*, bf_loaded, experiment_open=True):
+        calls = {"opened": 0, "aimed": 0, "session_saved": 0, "experiment_saved": 0}
+        shared = {"state": {"bf_img": object()}} if bf_loaded else {"state": {}}
+
+        def _open():
+            calls["opened"] += 1
+
+        def _aim():
+            calls["aimed"] += 1
+            return True
+
+        session_ops = {"save": lambda save_as=False: calls.__setitem__(
+            "session_saved", calls["session_saved"] + 1)}
+
+        class _Ctl:
+            def experiment_folder(self):
+                return "/somewhere.rexp" if experiment_open else None
+
+            def save_experiment(self):
+                calls["experiment_saved"] += 1
+                return {"saved": True, "note": "written"}
+
+        save, save_as = ne._make_session_toolbar_ops(
+            _open, session_ops, {"fn": _aim}, targeting_shared=shared, controller=_Ctl())
+        return save, save_as, calls
+
+    def test_with_no_images_loaded_the_floppy_does_not_ask_which_well_was_imaged(self):
+        """THE REPORTED BUG. Nothing may aim the save at a well when nothing was imaged."""
+        save, _save_as, calls = self._ops(bf_loaded=False)
+        save()
+        assert calls["aimed"] == 0, "it asked which well was imaged with no image loaded"
+
+    def test_with_no_images_loaded_the_floppy_does_not_build_a_targeting_session(self):
+        """Constructing the panel is what MAKES a session out of nothing, so it must not happen."""
+        save, _save_as, calls = self._ops(bf_loaded=False)
+        save()
+        assert calls["opened"] == 0, "it built a targeting session nobody asked for"
+        assert calls["session_saved"] == 0, "it wrote a session .zip holding no images"
+
+    def test_with_no_images_loaded_it_saves_the_experiment_instead(self):
+        """The operator pressed save meaning "save what I am looking at". On the Experiment page with
+        nothing loaded, that is the experiment."""
+        save, _save_as, calls = self._ops(bf_loaded=False)
+        save()
+        assert calls["experiment_saved"] == 1
+
+    def test_with_images_loaded_the_session_save_is_unchanged(self):
+        """THE CONTROL. The whole point of the floppy is still the session; a guard that saved the
+        experiment always would pass every test above and delete the feature."""
+        save, _save_as, calls = self._ops(bf_loaded=True)
+        save()
+        assert calls["opened"] == 1 and calls["aimed"] == 1 and calls["session_saved"] == 1
+        assert calls["experiment_saved"] == 0, "it saved the experiment instead of the session"
+
+    def test_with_no_images_and_no_experiment_nothing_is_invented(self):
+        save, _save_as, calls = self._ops(bf_loaded=False, experiment_open=False)
+        save()
+        assert calls == {"opened": 0, "aimed": 0, "session_saved": 0, "experiment_saved": 0}
+
+    def test_save_as_still_prompts_for_a_session_regardless(self):
+        """Save As is an explicit "write a session .zip somewhere", so it is not rerouted."""
+        _save, save_as, calls = self._ops(bf_loaded=True)
+        save_as()
+        assert calls["session_saved"] == 1
