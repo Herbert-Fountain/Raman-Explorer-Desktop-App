@@ -1674,7 +1674,7 @@ class _ExperimentPanel:
             self._save_lbl.setVisible(False)
         else:
             self._save_lbl.setText("No experiment open — entries are held in the session only. "
-                                   "File ▸ Save Experiment As to store them on disk.")
+                                   "File ▸ Save As to store them on disk.")
             self._save_lbl.setStyleSheet(f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; "
                                          f"font-size:11px; padding:3px 6px; border-radius:3px;")
             self._save_lbl.setVisible(True)
@@ -1768,7 +1768,7 @@ class _ExperimentPanel:
             # Without an experiment folder there is nowhere to persist an image source: the legacy
             # single-session carrier (experiment_meta) does not serialise it, so the attachment would
             # silently vanish on save. Refuse and say what to do instead.
-            self._breadcrumb.setText("Create an experiment first (File ▸ Save Experiment As) so this "
+            self._breadcrumb.setText("Create an experiment first (File ▸ Save As) so this "
                                      "well's images have somewhere to live.")
             return
         picked = self._pick_images(well_id) or {}
@@ -1847,7 +1847,7 @@ class _ExperimentPanel:
         from raman.session import capture_split as _cs
         exp = self._get_experiment()
         if not getattr(exp, "folder", None):
-            self._breadcrumb.setText("Create an experiment first (File ▸ Save Experiment As) so this "
+            self._breadcrumb.setText("Create an experiment first (File ▸ Save As) so this "
                                      "capture has somewhere to live.")
             return
         picked = self._pick_capture() or {}

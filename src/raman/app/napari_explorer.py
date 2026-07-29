@@ -665,160 +665,49 @@ def _bw_save_icon():
     return QIcon(pm)
 
 
-def _bw_open_icon():
-    """A crisp BLACK-AND-WHITE 'open folder' QIcon — the session-open companion to
-    :func:`_bw_save_icon`. Hand-drawn for the same two reasons: the repository tracks source and not
-    binary assets, and an OS-theme icon would not stay monochrome beside the floppy. Same 48 px
-    canvas, same 3 px near-black outline, so the pair reads as one set.
-
-    An open folder rather than an upward arrow or a document: it is the conventional counterpart to a
-    floppy, and the arrow glyphs all mean 'import' somewhere else in this app."""
-    from qtpy.QtCore import Qt, QPointF
-    from qtpy.QtGui import QPixmap, QPainter, QPen, QColor, QPolygonF, QIcon
-    _n = 48
-    pm = QPixmap(_n, _n)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    _blk = QColor(25, 25, 25)
-    pen = QPen(_blk); pen.setWidthF(3.0); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
-    L, T, R, B = _n * 0.12, _n * 0.20, _n * 0.88, _n * 0.80
-    w, h = R - L, B - T
-    # Back panel with the folder tab: up the left edge, across the tab, down to the back's top edge.
-    p.drawPolygon(QPolygonF([QPointF(L, B), QPointF(L, T),
-                             QPointF(L + w * 0.34, T), QPointF(L + w * 0.46, T + h * 0.18),
-                             QPointF(R - w * 0.10, T + h * 0.18), QPointF(R - w * 0.10, T + h * 0.44),
-                             QPointF(L, T + h * 0.44)]))
-    # Front flap, splayed open to the right — the parallelogram is what reads as "open".
-    p.drawPolygon(QPolygonF([QPointF(L, B), QPointF(L + w * 0.14, T + h * 0.44),
-                             QPointF(R, T + h * 0.44), QPointF(R - w * 0.14, B)]))
-    p.end()
-    return QIcon(pm)
-
-
-def _bw_save_as_icon():
-    """A crisp BLACK-AND-WHITE 'save a copy' QIcon — two floppies, one behind the other.
-
-    The third member of the hand-drawn set (:func:`_bw_save_icon`, :func:`_bw_open_icon`): same 48 px
-    canvas, same near-black outline, so all three read as one family. Two overlapping copies of a
-    thing is the conventional "make another one of these" glyph, which is exactly what Save As does to
-    a session bundle — and it stays legible at 24 px, where a floppy-plus-pencil or a floppy-plus-plus
-    turns to mush.
-    """
-    from qtpy.QtCore import Qt, QRectF, QPointF
-    from qtpy.QtGui import QPixmap, QPainter, QPen, QColor, QPolygonF, QBrush, QIcon
-    _n = 48
-    pm = QPixmap(_n, _n)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    _blk = QColor(25, 25, 25)
-    pen = QPen(_blk); pen.setWidthF(3.0); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    p.setPen(pen)
-
-    def _floppy(left, top, size, *, label):
-        right, bottom = left + size, top + size
-        cut = size * 0.26
-        p.setBrush(QBrush(Qt.GlobalColor.white))     # opaque, so the front floppy hides the back one
-        p.drawPolygon(QPolygonF([QPointF(left, top), QPointF(right - cut, top),
-                                 QPointF(right, top + cut), QPointF(right, bottom),
-                                 QPointF(left, bottom)]))
-        if not label:
-            return
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(QRectF(left + size * 0.16, top, size * 0.42, size * 0.28))
-        p.setBrush(QBrush(_blk))
-        p.drawRect(QRectF(left + size * 0.18, bottom - size * 0.42, size * 0.64, size * 0.30))
-
-    side = _n * 0.56
-    _floppy(_n * 0.10, _n * 0.08, side, label=False)     # the copy behind, up and to the left
-    _floppy(_n * 0.34, _n * 0.34, side, label=True)      # the one in front, fully drawn
-    p.end()
-    return QIcon(pm)
-
-
 def _install_save_button(menubar, qt_window, on_save, on_open_session=None, on_save_as=None):
-    """Put the session buttons at the menubar's top-left corner, to the LEFT of the File menu, and
-    bind their shortcuts. Returns ``(save_button, open_button_or_None)``; the Save As button, added
-    2026-07-28, hangs off ``menubar._save_as_button`` beside the other two kept references, which is
-    where every one of these widgets has always been reachable from.
+    """Put the session Save button at the menubar's top-left corner, to the LEFT of the File menu, and
+    bind the session shortcuts. Returns ``(save_button, None)``.
 
-    Session ``.zip`` files are saved and opened HERE and nowhere else: the File menu is two entries
-    and both act on the experiment folder (operator decision 2026-07-28). Save and open therefore have
-    to sit together — an app that can write a file it cannot read back is a trap — which is why the
-    open button is beside the floppy rather than in some other corner.
+    **One button, two more verbs, no more icons.** A Save-As and an Open button were added here on
+    2026-07-28 when the File-menu rewrite left session ``.zip`` saving and opening with no route at
+    all; the operator removed both icons the same day. The VERBS are kept, on shortcuts, because the
+    reason they were added has not gone away: the File menu is two entries and both act on the
+    experiment FOLDER, the toolbar floppy hard-codes ``save_as=False`` (so without Save As a named
+    session can only ever be overwritten — no fork-before-I-edit on a lab data record), and
+    ``targeting_session_ops["load"]`` is the only route into a loose bundle. An app that can write a
+    file it cannot read back is a trap, so the read stays reachable even with nothing drawn for it.
 
-    **All THREE session verbs, for the same reason.** The 2026-07-28 File-menu rewrite deleted
-    ``_menu_save_session``, the only caller of ``targeting_session._save_session(save_as=True)``, and
-    replaced it with nothing: the toolbar floppy hard-codes ``save_as=False``, so once a session had a
-    name the operator could ONLY overwrite it. No rename, no save-a-copy, no keeping the pre-edit
-    bundle beside the edited one — and a session ``.zip`` is a lab data record, so "fork it before I
-    change it" is an ordinary thing to want and silently losing the route is not an ordinary thing to
-    do. The replacement lives here rather than back on the File menu because the menu now belongs to
-    the experiment folder; the session verbs belong to this corner.
+    Ctrl+Shift+S saves under a new name; Ctrl+Shift+O opens a bundle. Ctrl+O is deliberately NOT used:
+    it is napari's own "Open File(s)", hidden but not deleted, and two actions claiming one sequence
+    resolve to an ambiguous shortcut that fires NEITHER.
 
-    **Why a wrapper widget now.** ``QMenuBar`` takes ONE corner widget per corner, so two buttons need
-    a container. An older note here recorded that "a QWidget+layout wrapper did NOT [render] and the
-    icon vanished"; that was re-measured on 2026-07-28 by rendering the menubar to a QImage and
-    counting ink inside each button's rect, under BOTH bindings this repo runs (PyQt5 5.15 and
-    PySide6), and it did not reproduce — both buttons paint, identically to the single bare button.
-    The plausible original cause is a wrapper that collapsed to zero width, so the two defences
-    against exactly that are kept: the wrapper is parented to the menubar at construction, and it is
-    given an explicit minimum size from its layout's own hint, so it cannot be laid out away.
-    ``test_napari_explorer_helpers.TestSessionToolbarButtons`` re-runs the ink measurement, so the
-    claim stays checked rather than remembered.
-
-    No keyboard shortcut on the open button, deliberately: Ctrl+O is napari's own "Open File(s)",
-    whose action is hidden but not deleted, and two actions claiming one sequence resolve to an
-    ambiguous shortcut that fires NEITHER. Save As takes Ctrl+Shift+S, which napari does not claim.
+    A shortcut with no visible affordance is not discoverable, and that is a real cost recorded here
+    rather than hidden — it is the operator's call, and the verbs are one line from being visible
+    again if they want them somewhere else.
     """
     from qtpy.QtCore import Qt, QSize
     from qtpy.QtGui import QKeySequence
-    from qtpy.QtWidgets import QToolButton, QShortcut, QWidget, QHBoxLayout
+    from qtpy.QtWidgets import QToolButton, QShortcut
 
-    corner = QWidget(menubar)
-    lay = QHBoxLayout(corner)
-    # Left/right breathing room so the icons sit IN from the window edge, not flush against it.
-    lay.setContentsMargins(12, 0, 6, 0)
-    lay.setSpacing(2)
-
-    def _tool_button(icon, tip):
-        # Parented to the CORNER WIDGET, not the menubar: a button parented to the menubar renders
-        # even when nothing lays it out — at the menubar's own origin, on top of its neighbour — so
-        # "it painted" would stop meaning "it is where it belongs".
-        b = QToolButton(corner)
-        b.setIcon(icon)
-        b.setIconSize(QSize(24, 24))
-        b.setToolTip(tip)
-        b.setAutoRaise(True)
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.setStyleSheet("QToolButton { padding: 2px; }")
-        return b
-
-    btn = _tool_button(_bw_save_icon(), "Save session (Ctrl+S)")
+    # Back to ONE bare button, no wrapper: QMenuBar takes one corner widget, and with a single button
+    # there is nothing for a container to add — and nothing for it to collapse to zero width, which an
+    # older note here suspected of hiding the icon.
+    btn = QToolButton(menubar)
+    btn.setIcon(_bw_save_icon())
+    btn.setIconSize(QSize(24, 24))
+    btn.setToolTip("Save session (Ctrl+S)")
+    btn.setAutoRaise(True)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    btn.setStyleSheet("QToolButton { padding: 2px; margin-left: 12px; margin-right: 6px; }")
     btn.clicked.connect(lambda: on_save())
-    save_as_btn = None
-    if on_save_as is not None:
-        save_as_btn = _tool_button(_bw_save_as_icon(),
-                                   "Save the session under a new name (Ctrl+Shift+S)")
-        save_as_btn.clicked.connect(lambda: on_save_as())
-    open_btn = None
-    if on_open_session is not None:
-        open_btn = _tool_button(_bw_open_icon(), "Open a saved session bundle (.zip)")
-        open_btn.clicked.connect(lambda: on_open_session())
-
-    # Save, Save As, Open — the order the verbs are reached for, with the two writers together.
-    for widget in (btn, save_as_btn, open_btn):
-        if widget is not None:
-            lay.addWidget(widget)
-    corner.setMinimumSize(lay.sizeHint())      # cannot be laid out down to nothing
-    menubar.setCornerWidget(corner, Qt.Corner.TopLeftCorner)
-    # Keep refs so nothing is garbage-collected out from under the menubar.
+    menubar.setCornerWidget(btn, Qt.Corner.TopLeftCorner)
+    # Keep refs so nothing is garbage-collected out from under the menubar. The two button attributes
+    # stay, as None: callers and tests read them to assert the icons are ABSENT.
     menubar._save_button = btn
-    menubar._save_as_button = save_as_btn
-    menubar._open_session_button = open_btn
-    menubar._session_corner_widget = corner
+    menubar._save_as_button = None
+    menubar._open_session_button = None
+    menubar._session_corner_widget = None
     _sc = QShortcut(QKeySequence.StandardKey.Save, qt_window)
     _sc.activated.connect(lambda: on_save())
     menubar._save_shortcut = _sc
@@ -827,7 +716,13 @@ def _install_save_button(menubar, qt_window, on_save, on_open_session=None, on_s
         _sc_as = QShortcut(QKeySequence("Ctrl+Shift+S"), qt_window)
         _sc_as.activated.connect(lambda: on_save_as())
         menubar._save_as_shortcut = _sc_as
-    return btn, open_btn
+    menubar._open_session_shortcut = None
+    if on_open_session is not None:
+        # NOT Ctrl+O — napari owns that, and an ambiguous sequence fires neither action.
+        _sc_open = QShortcut(QKeySequence("Ctrl+Shift+O"), qt_window)
+        _sc_open.activated.connect(lambda: on_open_session())
+        menubar._open_session_shortcut = _sc_open
+    return btn, None
 
 
 def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targeting_shared, cfg,
@@ -1277,7 +1172,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     def new_experiment_folder(folder, name=""):
         """Lay out a NEW experiment folder, carry across whatever is already held, then make it active.
 
-        Reached from File ▸ Save Experiment As while nothing is open — the app's only creation route.
+        Reached from File ▸ Save As while nothing is open — the app's only creation route.
 
         **The carry-across is the point, not a nicety.** Until a folder exists the Experiment page is
         fully usable: plate defaults and per-well parameters typed there live on the derived in-memory
@@ -1316,7 +1211,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _adopt(exp)
 
     def save_experiment_as(folder, name=""):
-        """File ▸ Save Experiment As — write the experiment to ``folder``. Returns ``{"saved", "note"}``.
+        """File ▸ Save As — write the experiment to ``folder``. Returns ``{"saved", "note"}``.
 
         Two cases, and the one that matters is the first:
 
@@ -1428,7 +1323,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # Names the route that EXISTS. The File menu is two entries from 2026-07-28 — Save As and Open
         # Experiment — and Save As with nothing open creates the folder AND carries these entries into
         # it (see new_experiment_folder), so this sentence stays true rather than merely current.
-        return _publish_save_state(None, "Held in the session only — File ▸ Save Experiment As to store these "
+        return _publish_save_state(None, "Held in the session only — File ▸ Save As to store these "
                                          "parameters on disk.")
 
     def _publish_save_state(saved, note):
@@ -1459,7 +1354,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         drives it, on a GL box.)"""
         if _holder["folder"] is None:
             return {"saved": None,
-                    "note": "No experiment is open. File ▸ Save Experiment As creates one."}
+                    "note": "No experiment is open. File ▸ Save As creates one."}
         return _on_meta_dirty()
 
     def claim_session_for_well():
@@ -1670,8 +1565,7 @@ def _build_file_menu(file_menu):
     actions. Entries are HIDDEN rather than removed so napari's internals and keyboard shortcuts stay
     intact, and the prune re-runs on ``aboutToShow`` in case napari repopulates the menu.
 
-    **The File menu is EXACTLY two entries from 2026-07-28 (operator decision): "Save Experiment As"
-    and "Open
+    **The File menu is EXACTLY two entries from 2026-07-28 (operator decision): "Save As" and "Open
     Experiment", both of which act on the EXPERIMENT FOLDER.** Both are therefore added by
     :func:`_wire_experiment_file_actions`, which runs later in ``main()`` once the experiment
     controller exists — this function is called before that and so has nothing left to add. It still
@@ -1808,7 +1702,7 @@ def _experiment_folder_name(name: str) -> str:
 
 #: The File menu, in order, exactly as the operator decided it on 2026-07-28. Both entries act on the
 #: EXPERIMENT FOLDER; session ``.zip`` save/open live on the toolbar (see ``_install_save_button``).
-FILE_MENU_ENTRIES = ("Save Experiment As", "Open Experiment")
+FILE_MENU_ENTRIES = ("Save As", "Open Experiment")
 
 
 def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None):
@@ -2694,7 +2588,7 @@ def main():
         cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
         open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
-    # File ▸ Save Experiment As and File ▸ Open Experiment. Wired HERE (not with the rest of the File menu above)
+    # File ▸ Save As and File ▸ Open Experiment. Wired HERE (not with the rest of the File menu above)
     # because the actions need the controller, which cannot be built until the two windows exist.
     _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
     _exp_save_hook["fn"] = _experiment_controller.claim_session_for_well

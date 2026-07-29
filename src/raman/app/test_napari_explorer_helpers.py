@@ -433,7 +433,7 @@ class TestWireExperimentFileActions:
         menu = _FakeMenu()
         acts = ne._build_file_menu(menu)
         ne._wire_experiment_file_actions(menu, None, acts, self._controller())
-        assert [a.text for a in menu.added] == ["Save Experiment As", "Open Experiment"]
+        assert [a.text for a in menu.added] == ["Save As", "Open Experiment"]
         # Registering into the prune set is what stops them being hidden on the next show — the set is
         # re-read by the closure, so a late addition survives.
         menu.show_menu()
@@ -442,7 +442,7 @@ class TestWireExperimentFileActions:
     def test_the_menubar_fallback_adds_both_actions(self):
         bar = _FakeMenu()
         ne._wire_experiment_file_actions(None, bar, None, self._controller())
-        assert [a.text for a in bar.added] == ["Save Experiment As", "Open Experiment"]
+        assert [a.text for a in bar.added] == ["Save As", "Open Experiment"]
 
     def test_save_as_reaches_the_controller_with_the_folder_the_operator_named(self, monkeypatch):
         """Asserts the entry SAVES, not that a label exists: the controller records the call. Driven
@@ -456,13 +456,13 @@ class TestWireExperimentFileActions:
         acts = ne._build_file_menu(menu)
         ne._wire_experiment_file_actions(menu, None, acts, ctl)
         by_text = {a.text: a for a in menu.added}
-        assert "Save Experiment As" in by_text, f"no way to save an experiment: {list(by_text)}"
-        by_text["Save Experiment As"].handler()
+        assert "Save As" in by_text, f"no way to save an experiment: {list(by_text)}"
+        by_text["Save As"].handler()
         (kind, folder, name), = ctl.calls
         assert kind == "save_as" and name == "Dox #3"
         assert folder.replace("\\", "/").endswith("/plates/Dox #3.rexp")
         # ...and it is NOT the same action as Open Experiment — distinct handlers, distinct effects.
-        assert by_text["Save Experiment As"].handler is not by_text["Open Experiment"].handler
+        assert by_text["Save As"].handler is not by_text["Open Experiment"].handler
 
     def test_the_suffix_is_appended_when_the_operator_leaves_it_off(self, monkeypatch):
         from raman.app import dialogs
@@ -560,7 +560,7 @@ def _menu_routes_named_in_source():
     import re
     found = {}
     root = pathlib.Path(ne.__file__).resolve().parent
-    # "File ▸ Save Experiment As to store…" / "(File ▸ Save Experiment As)" — take the words up to the first token that
+    # "File ▸ Save As to store…" / "(File ▸ Save As)" — take the words up to the first token that
     # cannot be part of a menu entry (lower-case word, punctuation, end of string).
     pattern = re.compile(r"File\s*▸\s*((?:[A-Z][A-Za-z]*)(?:\s+[A-Z][A-Za-z]*)*)")
     for py in sorted(root.glob("*.py")):
@@ -616,7 +616,7 @@ class TestFileMenuContents:
                                                 open_experiment=lambda *a, **k: None))
         return menu
 
-    _EXPECTED = ["Save Experiment As", "Open Experiment"]
+    _EXPECTED = ["Save As", "Open Experiment"]
 
     def test_the_file_menu_is_exactly_these_two_entries(self, monkeypatch):
         menu = self._build(monkeypatch)
@@ -648,7 +648,7 @@ class TestFileMenuContents:
         menu = self._build(monkeypatch, controller=ctl)
         by_text = {a.text: a for a in menu.added}
         assert sorted(by_text) == sorted(self._EXPECTED), sorted(by_text)
-        by_text["Save Experiment As"].handler()
+        by_text["Save As"].handler()
         by_text["Open Experiment"].handler()
         assert fired == ["save_as", "open"]
         assert len({id(by_text[t].handler) for t in self._EXPECTED}) == 2, (
@@ -982,7 +982,7 @@ def _cold_start_controller(monkeypatch):
 
 
 class TestSaveAsRoundTrip:
-    """File ▸ Save Experiment As, against REAL disk, through the REAL controller and the REAL menu action.
+    """File ▸ Save As, against REAL disk, through the REAL controller and the REAL menu action.
 
     Save As is the app's only route to an experiment folder from 2026-07-28 — "New Experiment" was
     removed and absorbed into it — so the case that has to work is a cold start: no session, no
@@ -1014,7 +1014,7 @@ class TestSaveAsRoundTrip:
         dest = str(tmp_path / "Cold Start.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
         shown = []
-        self._menu(monkeypatch, ctrl, shown)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
         assert shown == [], shown
         assert os.path.isfile(os.path.join(dest, "experiment.json")), os.listdir(tmp_path)
         assert os.path.isdir(os.path.join(dest, "wells"))
@@ -1030,7 +1030,7 @@ class TestSaveAsRoundTrip:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         dest = str(tmp_path / "Round Trip.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
-        self._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
 
         reopened, _c = _cold_start_controller(monkeypatch)
         assert reopened.get_experiment().name != "Round Trip", "the control: nothing is open yet"
@@ -1055,7 +1055,7 @@ class TestSaveAsRoundTrip:
         held.set_field("B4", "dose_uM", "200", scope="well")
         dest = str(tmp_path / "Held.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
-        self._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
 
         raw = _read_index(dest)
         assert raw["plate_meta"]["cell_type"] == "Huh7", raw
@@ -1086,7 +1086,7 @@ class TestSaveAsRoundTrip:
         dest = str(tmp_path / "From Session.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
         shown = []
-        self._menu(monkeypatch, ctrl, shown)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
         assert shown == [], shown
 
         reloaded = _store.load_experiment(dest)
@@ -1106,7 +1106,7 @@ class TestSaveAsRoundTrip:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         first = str(tmp_path / "First.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
-        self._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
         # a well bundle, as an ordinary save would leave behind
         exp = ctrl.get_experiment()
         bundle = _store.bundle_path_for(exp, "C2")
@@ -1117,7 +1117,7 @@ class TestSaveAsRoundTrip:
         second = str(tmp_path / "Second.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: second)
         shown = []
-        self._menu(monkeypatch, ctrl, shown)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
         assert shown == [], shown
 
         copied = os.path.join(second, "wells", "C2.zip")
@@ -1138,12 +1138,12 @@ class TestSaveAsRoundTrip:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         first = str(tmp_path / "First.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
-        self._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
         other = str(tmp_path / "Other.rexp")
         _store.create_experiment(other, name="Other")
 
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: other)
-        self._menu(monkeypatch, ctrl, shown)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
         assert shown and "already contains an experiment" in shown[0]
         assert _read_index(other)["name"] == "Other", "the other experiment's index was overwritten"
         assert os.path.abspath(str(ctrl.experiment_folder())) == os.path.abspath(first)
@@ -1156,7 +1156,7 @@ class TestSaveAsRoundTrip:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         dest = str(tmp_path / "Same.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
-        self._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
         ctrl.get_experiment().set_field("A2", "cell_type", "pHDF", scope="well")
 
         status = ctrl.save_experiment_as(dest, name="Same")
@@ -1170,7 +1170,7 @@ class TestSaveAsRoundTrip:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         outer = str(tmp_path / "Outer.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: outer)
-        self._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
         with pytest.raises(ValueError, match="inside itself"):
             ctrl.save_experiment_as(str(tmp_path / "Outer.rexp" / "Inner.rexp"), name="Inner")
 
@@ -1184,7 +1184,7 @@ class TestSaveAsRoundTrip:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         first = str(tmp_path / "First.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
-        self._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
 
         def _boom(_exp):
             raise OSError("disk is full")
@@ -1276,7 +1276,7 @@ class TestSaveAsIsAllOrNothing:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         first = str(tmp_path / "First.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
-        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
         with open(os.path.join(first, "wells", "C2.zip"), "wb") as fh:
             fh.write(b"PK\x03\x04 real bytes")
 
@@ -1302,7 +1302,7 @@ class TestSaveAsIsAllOrNothing:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         first = str(tmp_path / "First.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
-        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
         with open(os.path.join(first, "wells", "C2.zip"), "wb") as fh:
             fh.write(b"PK\x03\x04 real bytes")
 
@@ -1463,7 +1463,7 @@ class TestSaveAsRunsOffTheUiThread:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         first = str(tmp_path / "First.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
-        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save Experiment As"].handler()
+        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
 
         scheduled = []
         real = qt_worker.run_task
@@ -1602,13 +1602,14 @@ print("LEFTOVERS", [n for n in os.listdir({parent!r}) if ".part" in n])
             assert banned not in body, f"the worker body references {banned}"
 
 
-class TestSessionToolbarButtons:
-    """``_install_save_button`` — the menubar's corner buttons, which are the WHOLE session ``.zip``
-    surface now that the File menu is two experiment-folder entries.
 
-    Saving and opening must BOTH be here: an app that can write a file it cannot read back is a trap,
-    and ``targeting_session_ops["load"]`` is the only route into a loose bundle (the Targeting Setup
-    drop widget takes images only).
+class TestSessionToolbar:
+    """``_install_save_button`` — ONE corner button, and the session verbs that have no icon.
+
+    A Save-As and an Open button were added here on 2026-07-28, when the File-menu rewrite left
+    session ``.zip`` saving-under-a-new-name and opening with no route at all. The operator removed
+    both icons the same day. The VERBS are kept on shortcuts, because the reason they were added has
+    not gone away — so these tests pin BOTH halves: the icons are gone AND the capability is not.
     """
 
     @staticmethod
@@ -1623,332 +1624,97 @@ class TestSessionToolbarButtons:
         win.setAttribute(Qt.WA_DontShowOnScreen, True)
         return win, bar
 
-    def test_both_buttons_exist_and_each_reaches_its_own_handler(self):
-        """DISTINCT probes: equal values would hide a crossed wiring, and clicking save must never
-        open, nor open save."""
-        fired = []
+    def _install(self, saves=None, opens=None, save_as=None):
+        # `sink is not None`, NOT `sink or []` — an EMPTY list is falsy, so `sink or []` binds a fresh
+        # list and every append lands in the discarded one. That made all three handler tests assert
+        # [] == [1] against working code.
+        def _sink(target):
+            return None if target is None else (lambda: target.append(1))
         win, bar = self._window()
-        save_btn, open_btn = ne._install_save_button(
-            bar, win, lambda: fired.append("save"), lambda: fired.append("open"))
-        assert open_btn is not None, "there is no way to open a session bundle"
-        save_btn.click()
-        open_btn.click()
-        assert fired == ["save", "open"]
-        win.close()
+        ne._install_save_button(bar, win, _sink(saves if saves is not None else []),
+                                _sink(opens), _sink(save_as))
+        return win, bar
 
-    def test_the_open_button_says_what_it_opens(self):
-        win, bar = self._window()
-        _save_btn, open_btn = ne._install_save_button(bar, win, lambda: None, lambda: None)
-        tip = open_btn.toolTip()
-        assert "session" in tip.lower() and ".zip" in tip.lower(), tip
-        assert tip[:1] == tip[:1].upper() and not tip.endswith("..."), tip
-        win.close()
+    # ---- the icons are gone ------------------------------------------------------------------
+    def test_only_the_save_icon_is_drawn(self):
+        """The operator removed the other two. A corner widget holding three buttons would put them
+        back, so this asserts on what is actually PARENTED into the menubar corner, not on a flag."""
+        from qtpy.QtWidgets import QToolButton
+        _win, bar = self._install(saves=[], opens=[], save_as=[])
+        corner = bar.cornerWidget(__import__("qtpy.QtCore", fromlist=["Qt"]).Qt.Corner.TopLeftCorner)
+        assert isinstance(corner, QToolButton), type(corner)
+        assert corner is bar._save_button
+        assert len(corner.findChildren(QToolButton)) == 0, "the corner still nests more buttons"
 
-    def test_the_save_button_and_its_shortcut_both_still_work(self):
-        """The floppy is the only session SAVE route; the operator decision moved sessions here, it did
-        not remove them."""
-        fired = []
-        win, bar = self._window()
-        save_btn, _open = ne._install_save_button(bar, win, lambda: fired.append("save"),
-                                                  lambda: None)
-        save_btn.click()
-        bar._save_shortcut.activated.emit()
-        assert fired == ["save", "save"]
-        win.close()
+    def test_the_removed_buttons_report_absent(self):
+        _win, bar = self._install(saves=[], opens=[], save_as=[])
+        assert bar._save_as_button is None and bar._open_session_button is None
 
-    def test_no_open_handler_leaves_the_save_button_alone(self):
-        """The parameter is optional so the helper keeps working for any caller that has no loader."""
-        fired = []
-        win, bar = self._window()
-        save_btn, open_btn = ne._install_save_button(bar, win, lambda: fired.append("save"))
-        assert open_btn is None
-        save_btn.click()
-        assert fired == ["save"]
-        win.close()
+    def test_the_icons_nobody_draws_are_deleted_too(self):
+        """Dead painters left behind get re-wired by a later edit that assumes they are in use."""
+        for gone in ("_bw_open_icon", "_bw_save_as_icon"):
+            assert not hasattr(ne, gone), f"{gone} survived"
 
-    def test_both_icons_actually_paint_inside_the_menubar(self):
-        """Measured, not assumed. An older note in this helper claimed a QWidget+layout corner widget
-        did not render and "the icon vanished"; two buttons need such a wrapper, so the claim is
-        re-measured here rather than trusted — render the menubar and count non-background pixels
-        inside each button's rect. Zero ink for either button is the failure that note describes.
-        """
-        from qtpy.QtCore import QPoint, Qt
-        from qtpy.QtGui import QColor, QImage, QPainter
-        app = _qapp()
-        win, bar = self._window()
-        save_btn, open_btn = ne._install_save_button(bar, win, lambda: None, lambda: None)
-        win.show()
-        app.processEvents()
+    def test_the_save_icon_still_paints_inside_the_menubar(self):
+        """The one surviving button must still be visible — removing its two neighbours changed the
+        corner from a laid-out wrapper back to a bare widget, which is exactly where an icon vanishes.
 
+        Counts INK inside the button's rect rather than trusting isVisible(), which is true for a
+        widget laid out to zero width."""
+        from qtpy.QtGui import QImage
+        _win, bar = self._install(saves=[])
+        bar.resize(900, bar.sizeHint().height())
+        btn = bar._save_button
         img = QImage(bar.size(), QImage.Format_ARGB32)
-        img.fill(Qt.transparent)
-        p = QPainter(img)
-        bar.render(p, QPoint(0, 0))
-        p.end()
+        img.fill(0xFFFFFFFF)
+        bar.render(img)          # render(QPaintDevice); render(painter) needs a target offset too
+        r = btn.geometry()
+        assert r.width() > 4 and r.height() > 4, r
+        ink = sum(1 for y in range(r.top(), min(r.bottom() + 1, img.height()))
+                  for x in range(r.left(), min(r.right() + 1, img.width()))
+                  if img.pixelColor(x, y).lightness() < 200)
+        assert ink > 50, f"the save icon did not paint ({ink} px)"
 
-        def _ink(btn):
-            origin = btn.mapTo(bar, btn.rect().topLeft())
-            n = 0
-            for y in range(origin.y(), min(origin.y() + btn.height(), img.height())):
-                for x in range(origin.x(), min(origin.x() + btn.width(), img.width())):
-                    px = img.pixel(x, y)
-                    if (px >> 24) & 0xFF and sum(QColor(px).getRgb()[:3]) < 600:
-                        n += 1
-            return n
-
-        assert bar.width() > 0 and img.width() > 0
-        save_ink, open_ink = _ink(save_btn), _ink(open_btn)
-        assert save_ink > 50, f"the save icon did not paint ({save_ink} px)"
-        assert open_ink > 50, f"the open icon did not paint ({open_ink} px)"
-        # ...SIDE BY SIDE, not stacked. Ink alone is not enough: a button parented to the menubar and
-        # never laid out still paints — at the origin, underneath its neighbour — so this pins that
-        # each one occupies its own rectangle inside the corner widget.
-        corner = bar._session_corner_widget
-        assert save_btn.parent() is corner and open_btn.parent() is corner
-        assert not save_btn.geometry().intersects(open_btn.geometry()), (
-            f"the two buttons overlap: {save_btn.geometry()} vs {open_btn.geometry()}")
-        for b in (save_btn, open_btn):
-            assert corner.rect().contains(b.geometry()), (
-                f"{b.toolTip()!r} is outside the corner widget: {b.geometry()} in {corner.rect()}")
-        # ...and they are two DIFFERENT glyphs. Compared as PIXELS: every QIcon built here is a fresh
-        # object, so identity or ``cacheKey()`` would differ even if both buttons drew the same floppy,
-        # which is exactly the confusion this rules out.
-        def _glyph(icon):
-            im = QImage(48, 48, QImage.Format_ARGB32)
-            im.fill(Qt.transparent)
-            q = QPainter(im)
-            icon.paint(q, 0, 0, 48, 48)
-            q.end()
-            return tuple(im.pixel(x, y) for y in range(0, 48, 2) for x in range(0, 48, 2))
-
-        assert _glyph(save_btn.icon()) != _glyph(open_btn.icon()), (
-            "both toolbar buttons draw the same glyph")
-        win.close()
-
-    def test_the_corner_widget_cannot_collapse_to_nothing(self):
-        """The defence against the failure mode the old note describes: a wrapper laid out to zero
-        width would render nothing at all, whatever its children say."""
-        win, bar = self._window()
-        ne._install_save_button(bar, win, lambda: None, lambda: None)
-        corner = bar._session_corner_widget
-        assert corner.minimumWidth() > 0 and corner.minimumHeight() > 0
-        assert corner.sizeHint().width() >= corner.minimumWidth()
-        win.close()
-
-    def test_main_hands_the_open_button_the_session_loader(self):
-        """The wiring the unit tests above cannot see: ``main()`` must pass the loader in, or the
-        button exists in the helper and never in the app."""
-        import inspect
-        import re
-        src = inspect.getsource(ne.main)
-        call = re.search(r"_install_save_button\((.*?)\)", src, re.S)
-        assert call, "main() no longer installs the session buttons"
-        assert "_menu_load_session" in call.group(1), (
-            f"main() does not hand _install_save_button the session loader: {call.group(1)!r}")
-
-
-class TestSessionSaveAsIsReachable:
-    """Saving a session under a NEW name — the route the 2026-07-28 File-menu rewrite deleted.
-
-    ``_menu_save_session`` was the only caller of ``targeting_session._save_session(save_as=True)``.
-    Removing it left the floppy, which hard-codes ``save_as=False``, so once a session had a name the
-    operator could only overwrite it: no rename, no save-a-copy, no keeping the pre-edit bundle beside
-    the edited one. A session ``.zip`` is a lab data record and forking one before an edit is an
-    ordinary thing to want; the loss was silent, so it needs a guard and not just a fix.
-    """
-
-    def test_the_prompting_save_still_has_a_caller_somewhere_in_the_app(self):
-        """The regression itself, stated as a fact about the codebase: if nothing calls
-        ``save_as=True`` then ``targeting_session._save_session``'s prompt branch is dead code and the
-        operator has no way to name a session twice. Scans the shipped sources, so it fails whichever
-        route is deleted next."""
-        import ast
-        import pathlib
-        root = pathlib.Path(ne.__file__).resolve().parents[1]      # .../src/raman
-        callers = []
-        for py in sorted(root.rglob("*.py")):
-            if py.name.startswith("test_"):
-                continue
-            # PARSED, not grepped. The prose around this code says "save_as=True" repeatedly — the
-            # docstring explaining why the route exists, the comment on the handler — so a substring
-            # search would go on passing after the last real call site was deleted, which is the exact
-            # failure it is here to catch.
-            for node in ast.walk(ast.parse(py.read_text(encoding="utf-8"))):
-                if not isinstance(node, ast.Call):
-                    continue
-                for kw in node.keywords:
-                    if kw.arg == "save_as" and getattr(kw.value, "value", None) is True:
-                        callers.append(f"{py.relative_to(root)}:{node.lineno}")
-        assert callers, ("nothing in the app calls _save_session(save_as=True) — session Save As is "
-                         "unreachable and a named session can only be overwritten")
-
-    @staticmethod
-    def _ops(aimed):
-        """The two handlers built over recording stand-ins. ``aimed`` collects every aim attempt, so
-        "Save As does not aim" is measured rather than read off the source."""
-        calls = []
+    # ---- the capability is NOT gone ----------------------------------------------------------
+    def test_opening_a_session_is_still_reachable_without_an_icon(self):
+        """``targeting_session_ops['load']`` is the only route into a loose .zip, and the File menu is
+        two experiment-folder entries. With no button, the shortcut IS the route — firing it is the
+        only way to prove the route exists at all."""
         opened = []
-        hook = {"fn": lambda: (aimed.append(True), True)[1]}
-        save, save_as = ne._make_session_toolbar_ops(
-            lambda: opened.append(True), {"save": lambda save_as=False: calls.append(save_as)}, hook)
-        return save, save_as, calls, opened
+        _win, bar = self._install(saves=[], opens=opened)
+        sc = bar._open_session_shortcut
+        assert sc is not None, "no route left to open a session bundle"
+        sc.activated.emit()
+        assert opened == [1]
 
-    def test_the_floppy_saves_silently_and_save_as_prompts(self):
-        """DISTINCT arguments, not two handlers that merely look different: the floppy must pass
-        ``save_as=False`` and the new one ``save_as=True``, or the pair collapses back into the single
-        overwrite-only behaviour the defect describes."""
-        aimed = []
-        save, save_as, calls, opened = self._ops(aimed)
-        save()
-        save_as()
-        assert calls == [False, True], calls
-        assert opened == [True, True], "a handler fired without building the Targeting Setup panel"
-
-    def test_save_as_does_not_aim_the_save_at_a_well_of_the_open_experiment(self):
-        """``_aim_save_at_experiment`` points the save at a WELL inside the open experiment so the
-        floppy can write silently. Doing that on a Save As would defeat the whole request — the
-        operator asked to name the file, not to file it under a well.
-
-        The floppy is fired FIRST as the control, so "no aim" is a difference between the two and not
-        a hook that was never reachable in this fixture.
-        """
-        aimed = []
-        save, save_as, _calls, _opened = self._ops(aimed)
-        save()
-        assert aimed == [True], "the control failed: the silent save did not aim at a well either"
-        save_as()
-        assert aimed == [True], "Save As filed the session under a well instead of asking for a name"
-
-    def test_main_installs_both_handlers_on_the_toolbar(self):
-        """The wiring a unit test on the factory cannot see: ``main()`` must build the pair AND hand
-        the Save As one to the toolbar, or it exists and is unreachable — which is the defect."""
-        import inspect
-        import re
-        src = inspect.getsource(ne.main)
-        assert "_make_session_toolbar_ops(" in src, "main() no longer builds the session handlers"
-        call = re.search(r"_install_save_button\((.*?)\)", src, re.S)
-        assert call and "_toolbar_save_session_as" in call.group(1), (
-            f"main() builds the Save As handler but never installs it: {call.group(1)!r}")
-
-    def test_the_factory_is_called_after_its_arguments_exist(self):
-        """The factory takes ``_open_targeting_setup_window`` BY VALUE, and ``main()`` binds that name
-        far down its body — so calling the factory where the old inline closures sat raised
-        ``UnboundLocalError`` before the window ever appeared. The fast suite never boots ``main()``,
-        so nothing but a real launch caught it (2026-07-28); this is the cheap standing guard.
-
-        Ordering only, in ``main()``'s own source: a closure defers its lookups to call time and an
-        argument does not, and that difference is invisible to every other test here.
-        """
-        import inspect
-        src = inspect.getsource(ne.main)
-        for dependency in ("def _open_targeting_setup_window(", "_targeting_session_ops = {}",
-                           '_exp_save_hook = {"fn": None}'):
-            where = src.find(dependency)
-            assert where >= 0, f"main() no longer contains {dependency!r}"
-            assert where < src.find("_make_session_toolbar_ops("), (
-                f"main() calls _make_session_toolbar_ops before binding {dependency!r} — that is an "
-                "UnboundLocalError at startup, not a test failure")
-
-    def test_the_three_session_buttons_each_reach_their_own_handler(self):
-        """DISTINCT probes: equal values would hide a crossed wiring, and a Save As button that
-        silently overwrote would be worse than no button."""
-        fired = []
-        win, bar = TestSessionToolbarButtons._window()
-        save_btn, open_btn = ne._install_save_button(
-            bar, win, lambda: fired.append("save"), lambda: fired.append("open"),
-            lambda: fired.append("save_as"))
-        save_as_btn = bar._save_as_button
-        assert save_as_btn is not None, "there is no way to save a session under a new name"
-        save_btn.click()
-        save_as_btn.click()
-        open_btn.click()
-        assert fired == ["save", "save_as", "open"]
-        win.close()
-
-    def test_ctrl_shift_s_saves_as_and_ctrl_s_does_not(self):
-        """The two shortcuts must not be the same action wearing two hats — and Ctrl+S must keep
-        saving silently, which is what makes the pair worth having."""
-        fired = []
-        win, bar = TestSessionToolbarButtons._window()
-        ne._install_save_button(bar, win, lambda: fired.append("save"), lambda: fired.append("open"),
-                                lambda: fired.append("save_as"))
-        bar._save_shortcut.activated.emit()
+    def test_saving_under_a_new_name_is_still_reachable_without_an_icon(self):
+        """The floppy hard-codes save_as=False, so without this a named session can only be
+        OVERWRITTEN — no forking a lab data record before editing it."""
+        forked = []
+        _win, bar = self._install(saves=[], save_as=forked)
+        assert bar._save_as_shortcut is not None
         bar._save_as_shortcut.activated.emit()
-        assert fired == ["save", "save_as"]
-        assert bar._save_as_shortcut.key().toString().lower() == "ctrl+shift+s", (
-            bar._save_as_shortcut.key().toString())
-        win.close()
+        assert forked == [1]
 
-    def test_the_save_as_button_says_what_it_does(self):
-        win, bar = TestSessionToolbarButtons._window()
-        ne._install_save_button(bar, win, lambda: None, lambda: None, lambda: None)
-        tip = bar._save_as_button.toolTip()
-        assert "session" in tip.lower() and "new name" in tip.lower(), tip
-        assert tip[:1] == tip[:1].upper() and not tip.endswith("..."), tip
-        win.close()
+    def test_the_three_verbs_reach_three_different_handlers(self):
+        """Distinct sinks, so a crossed wiring cannot pass on equal values (house rule 4)."""
+        saved, opened, forked = [], [], []
+        _win, bar = self._install(saves=saved, opens=opened, save_as=forked)
+        bar._save_button.click()
+        assert (saved, opened, forked) == ([1], [], [])
+        bar._open_session_shortcut.activated.emit()
+        assert (saved, opened, forked) == ([1], [1], [])
+        bar._save_as_shortcut.activated.emit()
+        assert (saved, opened, forked) == ([1], [1], [1])
 
-    def test_omitting_the_handler_leaves_the_other_two_buttons_alone(self):
-        """The parameter is optional, like the loader's, so any caller without a Save As route still
-        gets a working pair rather than an exception."""
-        fired = []
-        win, bar = TestSessionToolbarButtons._window()
-        save_btn, open_btn = ne._install_save_button(bar, win, lambda: fired.append("save"),
-                                                     lambda: fired.append("open"))
-        assert bar._save_as_button is None and bar._save_as_shortcut is None
-        save_btn.click()
-        open_btn.click()
-        assert fired == ["save", "open"]
-        win.close()
+    def test_open_does_not_claim_ctrl_o(self):
+        """napari's own hidden "Open File(s)" owns Ctrl+O; two actions on one sequence resolve to an
+        ambiguous shortcut that fires NEITHER."""
+        _win, bar = self._install(saves=[], opens=[])
+        assert bar._open_session_shortcut.key().toString().lower() == "ctrl+shift+o"
 
-    def test_all_three_buttons_paint_side_by_side_with_three_different_glyphs(self):
-        """Measured, not assumed — the same ink-and-geometry check the two-button case gets, extended
-        to the third. A button that paints nothing, sits under its neighbour, or draws the SAME floppy
-        as the plain save is not a route the operator can find."""
-        from qtpy.QtCore import QPoint, Qt
-        from qtpy.QtGui import QColor, QImage, QPainter
-        app = _qapp()
-        win, bar = TestSessionToolbarButtons._window()
-        save_btn, open_btn = ne._install_save_button(bar, win, lambda: None, lambda: None,
-                                                     lambda: None)
-        save_as_btn = bar._save_as_button
-        win.show()
-        app.processEvents()
-
-        img = QImage(bar.size(), QImage.Format_ARGB32)
-        img.fill(Qt.transparent)
-        p = QPainter(img)
-        bar.render(p, QPoint(0, 0))
-        p.end()
-
-        def _ink(btn):
-            origin = btn.mapTo(bar, btn.rect().topLeft())
-            n = 0
-            for y in range(origin.y(), min(origin.y() + btn.height(), img.height())):
-                for x in range(origin.x(), min(origin.x() + btn.width(), img.width())):
-                    px = img.pixel(x, y)
-                    if (px >> 24) & 0xFF and sum(QColor(px).getRgb()[:3]) < 600:
-                        n += 1
-            return n
-
-        buttons = (save_btn, save_as_btn, open_btn)
-        for b in buttons:
-            assert _ink(b) > 50, f"{b.toolTip()!r} did not paint ({_ink(b)} px)"
-        corner = bar._session_corner_widget
-        for b in buttons:
-            assert b.parent() is corner and corner.rect().contains(b.geometry()), b.geometry()
-        for i, a in enumerate(buttons):
-            for b in buttons[i + 1:]:
-                assert not a.geometry().intersects(b.geometry()), (
-                    f"{a.toolTip()!r} overlaps {b.toolTip()!r}")
-
-        def _glyph(icon):
-            im = QImage(48, 48, QImage.Format_ARGB32)
-            im.fill(Qt.transparent)
-            q = QPainter(im)
-            icon.paint(q, 0, 0, 48, 48)
-            q.end()
-            return tuple(im.pixel(x, y) for y in range(0, 48, 2) for x in range(0, 48, 2))
-
-        glyphs = [_glyph(b.icon()) for b in buttons]
-        assert len(set(glyphs)) == 3, "two of the three toolbar buttons draw the same glyph"
-        win.close()
+    def test_omitting_a_handler_leaves_no_dangling_shortcut(self):
+        _win, bar = self._install(saves=[])
+        assert bar._save_as_shortcut is None
+        assert bar._open_session_shortcut is None
+        assert bar._save_button is not None

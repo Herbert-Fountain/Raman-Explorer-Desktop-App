@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-317 entries across 2 months, newest first — the same order as the notebook itself.
+318 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 310 entries
+### 2026-07 — 311 entries
 
+- 2026-07-28 — [The two new toolbar icons removed, and where their verbs went](#2026-07-28--the-two-new-toolbar-icons-removed-and-where-their-verbs-went)
 - 2026-07-28 — [Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support](#2026-07-28--round-three-every-fluorescence-thumbnail-on-disk-was-malformed-and-two-claims-the-interface-was-making-that-it-could-not-support)
 - 2026-07-28 — [Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window](#2026-07-28--named-well-groups-removed-a-middle-tier-nobody-used-taken-out-of-the-data-model-as-well-as-the-window)
 - 2026-07-27 — [Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained](#2026-07-27--experiment-window-second-pass-a-comparison-tab-a-legend-that-reads-against-the-plate-and-the-grey-strip-explained)
@@ -345,6 +346,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-28 — The two new toolbar icons removed, and where their verbs went
+
+**Motivation.** The operator did not like the two icons added to the menubar corner earlier the same
+day, and asked for the File entry to read "Save As" rather than "Save Experiment As". Both are
+straightforward; the interesting part is what happens to the capabilities the icons carried.
+
+**Why the icons existed at all.** The File-menu rewrite a few hours earlier reduced the menu to two
+entries that both act on the experiment FOLDER, which silently deleted the only route to two session
+verbs: opening a loose `.zip` bundle (`targeting_session_ops["load"]` has no other caller) and saving
+a session under a NEW name (the toolbar floppy hard-codes `save_as=False`, so a named session could
+only ever be overwritten — no forking a lab data record before editing it). The buttons were the
+replacement.
+
+**What was kept, and the cost of keeping it that way.** The icons are gone; the verbs are not.
+Ctrl+Shift+S saves a session under a new name, Ctrl+Shift+O opens a bundle. Not Ctrl+O, deliberately:
+that is napari's own "Open File(s)", hidden but not deleted, and two actions claiming one sequence
+resolve to an ambiguous shortcut that fires NEITHER. A shortcut with no visible affordance is not
+discoverable, and that is recorded here as a real cost rather than glossed — but an app that can write
+a file it cannot read back is a trap, so the read stays reachable even with nothing drawn for it. The
+two hand-drawn icon painters were deleted rather than left in place, since a dead painter is what a
+later edit re-wires on the assumption it is still in use.
+
+The corner went back to a single bare button. An older note in this function suspected that a
+QWidget+layout wrapper was what made the icon vanish once; with one button there is no wrapper and
+nothing to collapse, and the ink measurement that has guarded the claim since is kept.
+
+**Two bugs in the new tests, both mine, both worth the line.** The handler tests asserted `[] == [1]`
+against working code: the fixture passed sinks as `lambda: (target or []).append(1)`, and an EMPTY
+list is FALSY, so `target or []` bound a fresh list and every append landed in the discarded one. And
+the ink test called `QWidget.render(painter)`, which PySide6 rejects without a target offset — the
+resulting `TypeError` left a `QPainter` un-`end()`ed on a `QImage`, and Qt aborted the whole process at
+teardown. That abort presented as a segfault with no traceback and no failure list, which is worth
+knowing: pytest died before it could print WHY, so the crash looked like a problem with the change
+rather than with the test that failed three tests earlier.
+
+**Verification.** Full suite green; the app and session packages 903 passed; six static guards. Three
+mutations each reddened their own test: putting a second button back into the corner, dropping the
+open-session shortcut, and letting open claim Ctrl+O. The reachability tests FIRE the shortcuts rather
+than asserting they exist, because with no button the shortcut IS the route and its mere presence
+proves nothing.
 
 ## 2026-07-28 — Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support
 
