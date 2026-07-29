@@ -5,11 +5,13 @@ just holds the plate map. See specs/2026-07-20-phase1-container-design-decisions
 """
 from __future__ import annotations
 
+import math as _math
 import time as _time
 import uuid as _uuid
 from dataclasses import dataclass, field
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.session.timeline import Timeline, timeline_from_dict, timeline_to_dict
 
 PLATE_ROWS = "ABCD"           # 24-well plate: rows A-D
 PLATE_COLS = range(1, 7)      # cols 1-6
@@ -76,6 +78,104 @@ def well_status(handle: "WellHandle") -> str:
     return "empty"
 
 
+# ---- the cross-well fluorescence gate ---------------------------------------------------------------
+#
+# The gate is a property of the EXPERIMENT, not of a well: its whole purpose is that one threshold is
+# applied to every well at once so the comparison between them is consistent. It is stored here rather
+# than in ``plate_meta`` because ``plate_meta`` is the per-well parameter cascade (cell type, treatment,
+# ...), and a gate is not a well parameter — putting it there would make it show up in the well editor
+# as a field to type into each well, which is exactly the opposite of what it is for.
+
+#: Which stored readout a threshold can be set on. MIRRORS ``raman.session.well_gate.QUANTITIES`` and is
+#: duplicated rather than imported so this module stays dependency-free (``well_gate`` pulls in numpy and
+#: the comparability machinery). ``test_experiment`` pins the two tuples equal, so they cannot drift.
+GATE_QUANTITIES = ("fl", "fl_raw")
+
+#: The gate an experiment starts on, and the fallback for anything stored that cannot be read. The
+#: threshold matches the Gate and Counts panel's own starting value, so an experiment saved before the
+#: gate was persisted opens on exactly the gate it used to open on.
+#:
+#: There is no ``wells`` here, and that is deliberate: a gate that was not narrowed covered every well
+#: that carries fluorescence, and that is the ordinary case. The key appears only when the operator
+#: ticked "Selected wells only", where the set is the third part of the gate and nothing else in the
+#: file records it. Absent means "every well", never "unknown".
+DEFAULT_GATE = {"threshold": 1000.0, "quantity": "fl", "selected_only": False}
+
+
+def normalize_gate(d) -> dict:
+    """A complete, usable gate dict from anything that was stored — including ``None``.
+
+    Every field falls back INDEPENDENTLY to :data:`DEFAULT_GATE`, and presence is tested with ``in``,
+    never with truthiness: ``0.0`` is a perfectly legitimate threshold (fluorescence values straddle
+    zero once a background is subtracted), and ``if d.get("threshold"):`` would silently replace it
+    with 1000.0 — a stored scientific claim quietly turned into a different one.
+
+    A gate that is **absent** is the ordinary case (every experiment written before the gate was
+    persisted) and passes without comment. A gate that is **present but unusable** is reported: falling
+    back in silence would show the operator a threshold their file does not contain.
+
+    A non-finite threshold is rejected along with the unparseable ones. NaN compares false against
+    everything, so a NaN gate reports every cell as negative — a plausible-looking plate of zeros
+    rather than an error.
+    """
+    if not isinstance(d, dict):
+        if d is not None:
+            _logger.warning("the stored gate is %r, not a set of gate settings; using the default "
+                            "gate (above %s on %s).", d, DEFAULT_GATE["threshold"],
+                            DEFAULT_GATE["quantity"])
+        return dict(DEFAULT_GATE)
+    out = dict(DEFAULT_GATE)
+    if "threshold" in d:
+        try:
+            value = float(d["threshold"])
+        except (TypeError, ValueError):
+            value = None
+        if value is None or not _math.isfinite(value):
+            _logger.warning("the stored gate threshold %r is not a usable number; falling back to "
+                            "%s.", d["threshold"], DEFAULT_GATE["threshold"])
+        else:
+            out["threshold"] = value
+    if "quantity" in d:
+        quantity = str(d["quantity"])
+        if quantity in GATE_QUANTITIES:
+            out["quantity"] = quantity
+        else:
+            _logger.warning("the stored gate was measured on %r, which this build does not know "
+                            "(expected one of %s); falling back to %s.", d["quantity"],
+                            ", ".join(GATE_QUANTITIES), DEFAULT_GATE["quantity"])
+    if "selected_only" in d:
+        out["selected_only"] = bool(d["selected_only"])
+    wells = _gate_wells(d.get("wells"))
+    if wells:
+        # Present only when there is a set to name — see :data:`DEFAULT_GATE`. A gate that covered the
+        # whole plate says so by not naming wells, and the shape of the default dict does not change.
+        out["wells"] = wells
+    return out
+
+
+def _gate_wells(raw) -> list:
+    """The well ids a narrowed gate counted, as a clean list. Anything unusable is dropped and said.
+
+    Ids are checked against the plate for the same reason ``add_event`` checks them: an id that is not
+    a well makes the recorded set silently wrong about which cells produced the percentages, and a
+    reader has no way to notice. Order is the order given, duplicates removed.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, (str, bytes)) or not hasattr(raw, "__iter__"):
+        _logger.warning("the stored gate names %r as its wells, which is not a list of well ids; "
+                        "the gate is recorded as covering every well.", raw)
+        return []
+    valid = set(plate_well_ids())
+    listed = [str(w) for w in raw]
+    kept = list(dict.fromkeys(w for w in listed if w in valid))
+    dropped = [w for w in listed if w not in valid]
+    if dropped:
+        _logger.warning("the stored gate names %s, which is not on this plate; those are dropped "
+                        "from its well list.", ", ".join(sorted(set(dropped))))
+    return kept
+
+
 @dataclass
 class Experiment:
     """A 24-well plate = one experiment. Holds lightweight WellHandles; only the active well is
@@ -86,6 +186,21 @@ class Experiment:
     active_well_id: str | None = None
     plate_meta: dict = field(default_factory=dict)    # plate-default metadata / timeline (later)
     captures: dict = field(default_factory=dict)
+    # The plate-wide fluorescence gate: {'threshold', 'quantity', 'selected_only'} (+ 'wells' when it
+    # was narrowed). Read it with gate_settings(), write it with set_gate_settings().
+    #
+    # None means NO GATE HAS EVER BEEN APPLIED, and that is a different fact from "the gate is the
+    # default". gate_settings() reports the default either way — that is what the panel opens on — but
+    # only a gate that was actually applied is written to disk, so a file that names a threshold means
+    # somebody set it. Storing the default here instead would make every experiment.json assert a
+    # method nobody used, which is exactly what it did until 2026-07-29.
+    gate: dict | None = None
+    # The experiment's TIME COURSE: numbered days anchored to real dates, and the events that
+    # happened on them (see raman.session.timeline). Plate-level like the gate, and for the same
+    # reason: "Day 5, wells A1/A3/A5 harvested" is a statement about the plate, not a parameter to
+    # type into a well. Ask it what day a well is on rather than reading the plate's last day —
+    # a harvested well stopped accumulating time course when it left.
+    timeline: "Timeline" = field(default_factory=Timeline)
     # Where this experiment lives on disk (the .rexp folder), or None for an unsaved/in-memory one.
     # Set by experiment_store on create/load. Not serialised — the folder is WHERE it is, not data.
     folder: str | None = None
@@ -169,22 +284,119 @@ class Experiment:
             return "configured"
         return "empty"
 
+    # ---- the cross-well fluorescence gate ------------------------------------------------------
+    def gate_settings(self) -> dict:
+        """The plate-wide gate, as a complete ``{'threshold', 'quantity', 'selected_only'}`` dict.
+
+        A fresh dict every call, so a caller cannot mutate the experiment's gate by editing what it
+        was handed — a gate changed without going through :meth:`set_gate_settings` would never be
+        reported as an unsaved change, and would be written or not depending on what else happened.
+        """
+        return normalize_gate(self.gate)
+
+    def gate_is_set(self) -> bool:
+        """Has a gate ever been APPLIED to this experiment?
+
+        Not "is the gate the default": those are different facts and only this one can be read off the
+        stored value. It is what decides whether the gate is written to the index at all, so a file
+        that names a threshold means an operator applied it.
+        """
+        return self.gate is not None
+
+    def set_gate_settings(self, *, threshold=None, quantity=None, selected_only=None,
+                          wells=None) -> bool:
+        """Write the gate and report **whether it actually changed**.
+
+        ``None`` for a field means "leave that one as it is", so a caller can move the threshold
+        without restating which quantity it is measured on. ``threshold=0.0`` and
+        ``selected_only=False`` are real values and are applied — the check is ``is not None``, not
+        truthiness.
+
+        The return value is what drives unsaved-change tracking: a gate is re-applied to the widgets
+        every time the panel is shown or an experiment is opened, and marking the experiment dirty
+        for a value that did not move would rewrite the index on every visit and report changes the
+        operator never made.
+
+        The quantity is stored **beside** the threshold because it is part of the same claim: 1500 on
+        corrected fluorescence and 1500 on raw fluorescence are different cuts through different
+        numbers, and a percent-positive figure cannot be reproduced from the threshold alone.
+
+        ``wells`` is the third part of that claim and is treated the same way: an empty list means the
+        gate covered every well, which is what an untouched "Selected wells only" means, so passing
+        ``[]`` CLEARS a previously recorded set rather than leaving a stale one attached to a gate
+        that is no longer narrowed.
+
+        The FIRST application of any gate reports ``True`` even when every field matches the default,
+        because the experiment moved from "no gate applied" to "this gate applied", and that is a
+        change to the durable record whether or not the numbers moved.
+        """
+        current = self.gate_settings()
+        incoming = dict(current)
+        if threshold is not None:
+            incoming["threshold"] = threshold
+        if quantity is not None:
+            incoming["quantity"] = quantity
+        if selected_only is not None:
+            incoming["selected_only"] = selected_only
+        if wells is not None:
+            incoming["wells"] = wells
+        updated = normalize_gate(incoming)
+        was_unset = self.gate is None
+        self.gate = updated
+        return was_unset or updated != current
+
 
 def experiment_meta_dict(exp: "Experiment") -> dict:
     """A JSON-friendly snapshot of an experiment's METADATA only — name + plate defaults + per-well
-    overrides — NOT the heavy bundle refs (those are restored from the session on load). This is the shape
-    a session round-trip / on-disk index persists (the M3 seam; see the plate-architecture design §6)."""
-    return {
+    overrides + the plate-wide gate — NOT the heavy bundle refs (those are restored from the session on
+    load). This is the shape a session round-trip / on-disk index persists (the M3 seam; see the
+    plate-architecture design §6).
+
+    The gate travels with the metadata rather than with a well because it is plate-wide, and because it
+    is a scientific claim: a percent-positive figure written down from the Gate and Counts table can
+    only be reproduced if the threshold AND the quantity it was set on come back with the experiment.
+
+    It is written only when a gate was actually APPLIED (:meth:`Experiment.gate_is_set`). A snapshot
+    of an experiment whose Gate and Counts tab was never opened says nothing about a gate, because
+    there is nothing to say — writing the shipped default there would put a method in the record that
+    nobody used, and no reader could tell it from a threshold the operator chose.
+
+    So does the TIME COURSE, and for a stronger version of the same reason: without it a well
+    harvested on Day 5 is indistinguishable from one that ran to Day 9, and the age attached to every
+    spectrum in that well is wrong.
+    """
+    out = {
         "name": exp.name,
         "plate_meta": dict(exp.plate_meta),
         "wells": {wid: dict(h.metadata) for wid, h in exp.wells.items() if h.metadata},
+        "timeline": timeline_to_dict(exp.timeline),
     }
+    if exp.gate_is_set():
+        out["gate"] = exp.gate_settings()
+    return out
 
 
 def apply_experiment_meta(exp: "Experiment", d: dict) -> "Experiment":
     """Re-hydrate an experiment's metadata from :func:`experiment_meta_dict` output, IN PLACE. Existing
     bundle refs are preserved (they come from the session, not this dict); only the name, plate defaults,
-    and per-well metadata are applied, and each touched well's derived status is refreshed."""
+    per-well metadata and the plate-wide gate are applied, and each touched well's derived status is
+    refreshed.
+
+    The gate is restored UNCONDITIONALLY, ahead of the empty-payload return, and that placement is the
+    point: ``if d.get("gate"):`` would not mean "restore the gate", it would mean "keep whatever gate
+    this container already had" — and since a threshold of ``0.0`` makes the whole dict no less present
+    but any truthiness test on the value itself false, the falsy-but-real case is exactly the one that
+    would carry a stale gate forward. A payload with no gate in it restores NO GATE, which is a state
+    of its own: the container opens on the default like an experiment that never had one, and the
+    previous container's threshold is gone either way. The assignment happens on both branches, so the
+    carry-forward bug cannot come back through the absent case.
+    """
+    stored = (d or {}).get("gate")
+    exp.gate = None if stored is None else normalize_gate(stored)
+    # Restored UNCONDITIONALLY for the same reason as the gate above, and with a sharper edge: a
+    # payload with no time course means THIS experiment has none, and carrying the previous
+    # container's days forward would attach one plate's harvest days to another plate's wells.
+    exp.timeline = timeline_from_dict((d or {}).get("timeline"))
     if not d:
         return exp
     if d.get("name"):

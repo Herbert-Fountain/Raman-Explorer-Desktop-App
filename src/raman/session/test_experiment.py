@@ -1,12 +1,15 @@
 import pytest
 
 from raman.session.experiment import (
+    DEFAULT_GATE,
+    GATE_QUANTITIES,
     Experiment,
     WellHandle,
     apply_experiment_meta,
     experiment_meta_dict,
     import_legacy_session,
     new_experiment,
+    normalize_gate,
     plate_well_ids,
     swap_active,
     well_status,
@@ -435,3 +438,206 @@ def test_an_empty_group_record_passes_without_comment():
     said = _warnings_from(lambda: apply_experiment_meta(
         e, {"name": "P", "plate_meta": {}, "wells": {}, "groups": {}}))
     assert "group" not in said.lower(), said
+
+
+# --- the cross-well fluorescence gate ---------------------------------------------------------------
+#
+# The gate is plate-wide and it is a SCIENTIFIC CLAIM: "above 5000 on corrected fluorescence is
+# positive" produces the percent-positive column an operator writes into a figure. Until 2026-07-28 it
+# lived only in the Gate and Counts widgets, so reopening the experiment silently reset it to 1000 on
+# corrected fluorescence and the figure could not be reproduced. These tests pin the round trip, and in
+# particular the 0.0 case, which is the one a truthiness bug turns back into the default.
+#
+# Every value used below is DISTINCT from the default and from the others, so a mutation that hands one
+# field's value to another, or that ignores the stored gate and returns the default, cannot pass.
+
+_A_GATE = {"threshold": 4321.5, "quantity": "fl_raw", "selected_only": True}
+
+
+def test_a_new_experiment_starts_on_the_default_gate():
+    e = new_experiment("x", experiment_id="e")
+    assert e.gate_settings() == DEFAULT_GATE
+    assert e.gate_settings() is not DEFAULT_GATE          # a copy: editing it must not move the default
+
+
+def test_the_gate_quantities_match_the_ones_the_gate_arithmetic_accepts():
+    """``experiment`` duplicates the tuple rather than importing ``well_gate`` (numpy, comparability).
+    A duplicate that drifts would let a quantity be stored that ``gate_wells`` then rejects."""
+    from raman.session.well_gate import QUANTITIES
+    assert GATE_QUANTITIES == QUANTITIES
+
+
+def test_setting_the_gate_reports_that_it_changed_and_a_repeat_reports_that_it_did_not():
+    """This bool IS the dirty signal: the panel re-applies the stored gate every time it is shown, and
+    marking the experiment dirty for a value that did not move would rewrite the index on every visit."""
+    e = new_experiment("x", experiment_id="e")
+    assert e.set_gate_settings(threshold=4321.5) is True
+    assert e.set_gate_settings(threshold=4321.5) is False
+    assert e.set_gate_settings(quantity="fl_raw") is True
+    assert e.set_gate_settings(quantity="fl_raw") is False
+    assert e.set_gate_settings(selected_only=True) is True
+    assert e.set_gate_settings(selected_only=True) is False
+    assert e.gate_settings() == _A_GATE                   # ...and the three writes did not clobber each other
+
+
+def test_setting_only_the_threshold_leaves_the_quantity_alone():
+    """``None`` means "leave this one as it is" — moving the line in the histogram must not silently
+    re-point the gate at a different readout."""
+    e = new_experiment("x", experiment_id="e")
+    e.set_gate_settings(quantity="fl_raw")
+    e.set_gate_settings(threshold=4321.5)
+    assert e.gate_settings() == {"threshold": 4321.5, "quantity": "fl_raw", "selected_only": False}
+
+
+def test_a_threshold_of_zero_is_stored_as_zero_and_reported_as_a_change():
+    """0.0 is a legitimate threshold (fluorescence straddles zero once a background is subtracted) and
+    it is falsy. ``if threshold:`` would drop it and leave the default standing."""
+    e = new_experiment("x", experiment_id="e")
+    assert e.set_gate_settings(threshold=0.0) is True
+    assert e.gate_settings()["threshold"] == 0.0
+    assert e.gate_settings()["threshold"] != DEFAULT_GATE["threshold"]
+
+
+def test_turning_selected_wells_only_back_off_is_a_change_and_is_stored():
+    """The other falsy-but-real field. ``if selected_only:`` would apply the tick and refuse to
+    un-tick it, so the gate would stay pinned to a well selection the operator had already dropped."""
+    e = new_experiment("x", experiment_id="e")
+    e.set_gate_settings(selected_only=True)
+    assert e.set_gate_settings(selected_only=False) is True
+    assert e.gate_settings()["selected_only"] is False
+
+
+def test_the_gate_survives_the_session_metadata_round_trip():
+    e = new_experiment("Dox #3", experiment_id="e")
+    e.set_gate_settings(**_A_GATE)
+    d = experiment_meta_dict(e)
+    assert d["gate"] == _A_GATE                            # ...and it is IN the snapshot, not derived later
+    e2 = new_experiment("", experiment_id="e")
+    apply_experiment_meta(e2, d)
+    assert e2.gate_settings() == _A_GATE
+
+
+def test_a_zero_threshold_survives_the_session_metadata_round_trip_as_zero():
+    """The case a truthiness bug breaks, end to end: 0.0 out, 0.0 back — never the default."""
+    e = new_experiment("x", experiment_id="e")
+    e.set_gate_settings(threshold=0.0, quantity="fl_raw")
+    e2 = new_experiment("", experiment_id="e")
+    apply_experiment_meta(e2, experiment_meta_dict(e))
+    assert e2.gate_settings()["threshold"] == 0.0
+    assert e2.gate_settings()["quantity"] == "fl_raw"
+
+
+def test_metadata_written_before_the_gate_existed_restores_the_default_gate():
+    """The compatibility floor: a snapshot from a build with no gate in it must open, on the default."""
+    e = new_experiment("x", experiment_id="e")
+    apply_experiment_meta(e, {"name": "P", "plate_meta": {}, "wells": {}})
+    assert e.name == "P"                                   # ...and the rest of the payload still applied
+    assert e.gate_settings() == DEFAULT_GATE
+
+
+def test_restoring_metadata_with_no_gate_REPLACES_a_gate_already_held():
+    """The carryover bug class, in this module. ``_get_experiment`` re-hydrates a container from the
+    loaded session; a conditional restore would leave the PREVIOUS experiment's threshold in place and
+    report it as this one's. Both the no-gate payload and the empty payload must reset."""
+    e = new_experiment("x", experiment_id="e")
+    e.set_gate_settings(**_A_GATE)
+    apply_experiment_meta(e, {"name": "P", "plate_meta": {}, "wells": {}})
+    assert e.gate_settings() == DEFAULT_GATE
+
+    e.set_gate_settings(**_A_GATE)
+    apply_experiment_meta(e, {})
+    assert e.gate_settings() == DEFAULT_GATE
+
+
+def test_a_payload_with_no_gate_restores_NO_GATE_rather_than_the_default_applied():
+    """"The default gate" and "no gate was ever applied" are different facts, and only the second one
+    is true of a snapshot that carries no gate.
+
+    It matters because ``gate_is_set`` is what decides whether a gate is written to disk at all. If a
+    gateless payload restored the default AS AN APPLIED GATE, the very next save would write a
+    threshold nobody chose, and a reader could not tell it from one the operator set.
+    """
+    e = new_experiment("x", experiment_id="e")
+    e.set_gate_settings(**_A_GATE)
+    apply_experiment_meta(e, {"name": "P", "plate_meta": {}, "wells": {}})
+    assert e.gate_is_set() is False, "a gateless payload left an applied gate behind"
+    assert e.gate_settings() == DEFAULT_GATE      # ...and it still OPENS on the default
+    assert "gate" not in experiment_meta_dict(e), experiment_meta_dict(e).get("gate")
+
+
+def test_a_payload_that_carries_a_gate_restores_it_as_an_applied_one():
+    """The control: restoring a real gate must still count as applied, or nothing would ever be
+    written and the test above would pass against a build that dropped the gate entirely."""
+    e = new_experiment("x", experiment_id="e")
+    other = new_experiment("y", experiment_id="f")
+    other.set_gate_settings(**_A_GATE)
+    apply_experiment_meta(e, experiment_meta_dict(other))
+    assert e.gate_is_set() is True
+    assert experiment_meta_dict(e)["gate"] == _A_GATE
+
+
+def test_a_gate_settings_read_cannot_be_used_to_mutate_the_experiment():
+    """A gate changed behind ``set_gate_settings``'s back is a change nothing marks dirty."""
+    e = new_experiment("x", experiment_id="e")
+    got = e.gate_settings()
+    got["threshold"] = 4321.5
+    assert e.gate_settings()["threshold"] == DEFAULT_GATE["threshold"]
+
+
+def test_an_unreadable_stored_threshold_falls_back_and_says_so():
+    """Silence here would show a threshold the file does not contain."""
+    said = _warnings_from(lambda: normalize_gate({"threshold": "abc", "quantity": "fl_raw"}))
+    assert "abc" in said, said
+    assert normalize_gate({"threshold": "abc", "quantity": "fl_raw"}) == {
+        "threshold": DEFAULT_GATE["threshold"], "quantity": "fl_raw", "selected_only": False}
+
+
+def test_a_nan_threshold_is_refused():
+    """NaN compares false against everything, so a NaN gate reports every cell as negative — a
+    plate of plausible-looking zeros rather than an error."""
+    assert normalize_gate({"threshold": float("nan")})["threshold"] == DEFAULT_GATE["threshold"]
+    assert normalize_gate({"threshold": float("inf")})["threshold"] == DEFAULT_GATE["threshold"]
+
+
+def test_a_quantity_this_build_does_not_know_falls_back_and_says_so():
+    said = _warnings_from(lambda: normalize_gate({"threshold": 4321.5, "quantity": "fl_ratio"}))
+    assert "fl_ratio" in said, said
+    got = normalize_gate({"threshold": 4321.5, "quantity": "fl_ratio"})
+    assert got == {"threshold": 4321.5, "quantity": DEFAULT_GATE["quantity"], "selected_only": False}
+
+
+def test_an_absent_gate_passes_without_comment():
+    """The ordinary case — every experiment written before this change. Warning on it would cry wolf
+    on every open and train the operator to ignore the real warning above."""
+    assert _warnings_from(lambda: normalize_gate(None)) == ""
+    assert _warnings_from(lambda: normalize_gate({})) == ""
+    assert normalize_gate(None) == DEFAULT_GATE and normalize_gate({}) == DEFAULT_GATE
+
+
+def test_a_gate_that_is_not_a_set_of_settings_at_all_falls_back_and_says_so():
+    said = _warnings_from(lambda: normalize_gate(4321.5))
+    assert "4321.5" in said, said
+    assert normalize_gate(4321.5) == DEFAULT_GATE
+
+
+def test_turning_the_narrowing_off_clears_the_wells_it_recorded():
+    """The empty list is a real value, and the falsy-but-meaningful case of this field.
+
+    With "Selected wells only" off the gate covered every well that carries fluorescence, so leaving
+    the previous set attached would have the record name an operand the gate no longer had. ``if
+    wells:`` here would apply a set and then refuse to drop it.
+    """
+    e = new_experiment("x", experiment_id="e")
+    e.set_gate_settings(selected_only=True, wells=["A3", "B2"])
+    assert e.gate_settings()["wells"] == ["A3", "B2"]
+    assert e.set_gate_settings(selected_only=False, wells=[]) is True
+    assert "wells" not in e.gate_settings(), e.gate_settings()
+
+
+def test_a_gate_that_names_a_well_this_plate_does_not_have_says_so_and_drops_it():
+    """A recorded well set is a claim about which cells produced the percentages. An id that is not
+    on the plate makes that claim quietly wrong, so it is dropped BY NAME rather than kept."""
+    e = new_experiment("x", experiment_id="e")
+    said = _warnings_from(lambda: e.set_gate_settings(selected_only=True, wells=["A3", "Z9"]))
+    assert e.gate_settings()["wells"] == ["A3"], e.gate_settings()
+    assert "Z9" in said, said

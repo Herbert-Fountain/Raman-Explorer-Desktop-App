@@ -18,20 +18,46 @@ Three things it refuses to do, each because the alternative misleads:
   against the distribution rather than typed blind, but nothing suggests a value: the right cut
   depends on the stain, the exposure and the batch.
 
-Two naming decisions in the table are deliberate and worth stating, because both were operator
-complaints about a word rather than about a number (2026-07-28):
+**The recorded gate is written only by the operator, and it is read back.** A gate is "this
+threshold, on this readout, over these wells", and all three parts are restored onto the panel when
+an experiment is opened. Only a signal from one of this panel's own three controls may rewrite the
+record; being shown, being rebuilt and being handed a stored gate all write nothing (see
+:meth:`GatePanel.recompute`). Before 2026-07-29 the well list was written and never read, and every
+visit to the tab overwrote it with whatever the plate happened to be selecting at the time, so the
+operand of a recorded percent-positive changed by being looked at. A gate that counted no well at all
+is not recorded either: the file spells "every well" as an absent well list, so recording a narrowing
+that matched nothing would later read as the whole plate.
+
+Naming decisions in the table are deliberate and worth stating, because each began as an operator
+complaint about a word rather than about a number (2026-07-28):
 
 * The column that counts the cells the operator removed by hand in Targeting Setup is **"Omitted"**,
   not "Excluded". In a gating table "excluded" reads as "excluded by the gate" — i.e. negative — which
   is a completely different population from "removed before any gating happened". The ambiguity was
   the defect; the count itself never changed.
-* The percentage is **"% of Measured"**, not "% positive". Every percentage should carry its
-  denominator in its own name (the operator's reference software, NovoExpress, does this with
-  "% Parent"). ``well_gate`` divides by ``n_measured`` — cells that are not omitted *and* carry a
-  finite reading — so that is what the header now says.
+* The percentages are **"% Positive of Measured"** and **"% Negative of Measured"**, never a bare
+  "%". Every percentage should carry its denominator in its own name (the operator's reference
+  software, NovoExpress, does this with "% Parent"). ``well_gate`` divides by ``n_measured`` — cells
+  that are not omitted *and* carry a finite reading — so that is what the headers say.
+
+**The conventions borrowed from NovoExpress, and the one that was not.** Its statistics table names
+every denominator ("% Parent"), separates thousands, right-aligns its numeric columns, and orders its
+rows as a funnel with each child indented under the parent it is a percentage of. The first three are
+adopted here verbatim. The indentation is not, and deliberately: a well is not a gate tree, and rows
+here are sibling wells, none of which is a parent of any other. The funnel in this table runs
+left-to-right INSIDE one row instead — ``Cells`` narrows to ``Measured`` by way of ``Omitted`` and
+``No Reading``, and ``Measured`` splits into ``Positive`` and ``Negative`` — and the column order is
+that funnel, with each percentage placed immediately right of the count it restates. Indenting well
+rows would assert a containment between wells that does not exist.
+
+For the same reason there is no pooled "All" row at the top of the table, though NovoExpress has one.
+Pooling counts across wells that were imaged separately is precisely what the comparability banner
+warns against, and a total row sitting in the same column layout as the wells reads as a well. The
+pooled figures are in the footer summary, in prose, next to nothing that could be mistaken for a
+plate position.
 
 Every header in :data:`_COLUMNS` is Title Case, matching the house rule that already governs buttons
-and panel titles ("% Parent", not "% parent"). ``test_gate_panel`` pins all eight against the same
+and panel titles ("% Parent", not "% parent"). ``test_gate_panel`` pins them all against the same
 checker :mod:`test_ui_titlecase` uses on ``QPushButton``/``QGroupBox`` labels, because that guard
 reads *constructor literals* and so cannot see a table header — the two headers that were lower-case
 here ("% of measured", "No reading") passed it untouched.
@@ -69,27 +95,117 @@ _MUTED = "#6E6E74"
 _TIER_A = ("#E7F3EA", "#1E5B33", "#9CC7AC")
 _TIER_B = ("#FBF3DD", "#6B5A1E", "#C99A2E")
 
-_COLUMNS = ("Well", "Cells", "Omitted", "Measured", "No Reading", "Positive", "% of Measured",
-            "Median")
+#: Left to right, the funnel: the whole well, what leaves it, what is left to measure, and how that
+#: splits. Each percentage sits immediately right of the count it restates, as "% Parent" does in the
+#: operator's reference software.
+_COLUMNS = ("Well", "Cells", "Omitted", "Measured", "No Reading",
+            "Positive", "% Positive of Measured", "Negative", "% Negative of Measured", "Median")
+
+#: Every column except the well name holds a number, and numbers line up on the right so a column of
+#: them can be compared by eye down the plate. Applied to the header cells too, not only the body.
+_NUMERIC = tuple(c for c in _COLUMNS if c != "Well")
 
 #: One tooltip per column, because every count in this row has a different population behind it and
 #: the header alone cannot say which. Keyed by header text; a static test pins the two in step.
 _COLUMN_HELP = {
     "Well": "The well this row counts, named as it is on the plate.",
-    "Cells": "Every cell segmented in this well, omitted ones included — the starting population. "
-             "Cells = Omitted + Measured + No Reading.",
+    "Cells": "Every cell segmented in this well, omitted ones included. This is the starting "
+             "population. Cells = Omitted + Measured + No Reading.",
     "Omitted": "Cells you excluded by hand in Targeting Setup, and which are therefore left out of "
                "every other count in this row. This is NOT the number of cells that failed the "
-               "gate — those are Measured minus Positive.",
+               "gate. Those are counted under Negative.",
     "Measured": "Cells that were not omitted and that carry a fluorescence reading. This is the "
-                "denominator of the percentage.",
-    "No Reading": "Cells that were not omitted but have no fluorescence value at all — no outline to "
-                  "average over, or a position outside the fluorescence frame. They are counted here "
-                  "rather than treated as negative.",
-    "Positive": "Measured cells strictly above the threshold; a cell exactly on it is not above it.",
-    "% of Measured": "Positive divided by Measured, as a percentage — not by Cells, and not by Cells "
-                     "minus Omitted. A well with nothing measured shows a dash rather than 0%.",
+                "denominator of both percentages.",
+    "No Reading": "Cells that were not omitted but have no fluorescence value at all. There was no "
+                  "outline to average over, or the cell sits outside the fluorescence frame. They "
+                  "are counted here rather than treated as negative.",
+    "Positive": "Measured cells strictly above the threshold. A cell exactly on it is not above it.",
+    "% Positive of Measured": "Positive divided by Measured, as a percentage. Not divided by Cells, "
+                              "and not by Cells minus Omitted. A well with nothing measured shows a "
+                              "dash rather than 0%.",
+    "Negative": "Measured cells at or below the threshold. Positive + Negative = Measured, so cells "
+                "you omitted and cells with no reading are in neither.",
+    "% Negative of Measured": "Negative divided by Measured, as a percentage. It adds up to 100% "
+                              "with % Positive of Measured, over the measured cells alone.",
     "Median": "The median of this well's measured values, on the quantity the threshold is set on.",
+}
+
+#: Shown where a number would mislead. A well with nothing measured has no percentage and no median,
+#: and a blank cell reads as "zero that failed to print" while this cannot be plotted or averaged by
+#: mistake. It is a marker, not prose punctuation.
+_NO_VALUE = "—"
+
+
+def _count(value) -> str:
+    """A count, with thousands separators. A 24-well plate reaches five figures pooled."""
+    return f"{int(value):,}"
+
+
+def _percent(value) -> str:
+    """Two decimals, as the operator's reference software prints them, or the no-value marker."""
+    return _NO_VALUE if value is None else f"{float(value):.2f}%"
+
+
+def _median(value) -> str:
+    """ONE decimal, matching what Compare Wells prints for the SAME well's median.
+
+    The two surfaces used to round this differently (whole numbers here, one decimal there), so one
+    well's median read as 1,844 on this tab and 1,843.8 on the other. Same population, same
+    arithmetic, two printed numbers: a reader checking one against the other has no way to know that
+    is a formatting difference and not a disagreement. One gate, one spelling.
+    """
+    return _NO_VALUE if value is None else f"{float(value):,.1f}"
+
+
+def _threshold_text(value) -> str:
+    """The threshold, spelled the way the spin box takes it and the way Compare Wells prints it:
+    thousands separated, ONE decimal.
+
+    The footer is a claim about the cut its own counts were made on, and it used to round that cut to
+    whole numbers. Measured: a threshold of 0.5 printed "Above 0" over a well whose 0.3 cell had just
+    been counted NEGATIVE, so the sentence and the number beside it described different gates. Half
+    units are the operator's own granularity (the spin box takes one decimal), and the other surface
+    that prints this same gate already used one decimal, which left one window spelling one gate two
+    ways.
+    """
+    return f"{float(value):,.1f}"
+
+
+#: Cell text, keyed by the header it goes under. Keying the formatter by HEADER rather than by
+#: position is what makes a whole row shifted by one column impossible: a column added to _COLUMNS
+#: with no entry here raises at build time instead of quietly printing Positive's count under
+#: Negative's header, which no eyeball review of a screenshot would catch.
+_CELL_TEXT = {
+    "Well": lambda w: str(w["well_id"]),
+    "Cells": lambda w: _count(w["n_cells"]),
+    "Omitted": lambda w: _count(w["n_excluded"]),
+    "Measured": lambda w: _count(w["n_measured"]),
+    "No Reading": lambda w: _count(w["n_unmeasured"]),
+    "Positive": lambda w: _count(w["n_positive"]),
+    "% Positive of Measured": lambda w: _percent(w["pct_positive"]),
+    "Negative": lambda w: _count(w["n_negative"]),
+    "% Negative of Measured": lambda w: _percent(w["pct_negative"]),
+    "Median": lambda w: _median(w["median"]),
+}
+
+#: The same rows for the CSV, under the same headers, but WITHOUT the display formatting: "1,965" in
+#: a comma-separated file is a number that arrives in a spreadsheet as text, and a trailing "%" turns
+#: a column that should be averaged into a column of strings. The percentages keep the two decimals
+#: the table shows so the file and the window cannot disagree; a missing value is an empty field, for
+#: the same reason the table shows a marker rather than a zero.
+_CSV_VALUE = {
+    "Well": lambda w: str(w["well_id"]),
+    "Cells": lambda w: int(w["n_cells"]),
+    "Omitted": lambda w: int(w["n_excluded"]),
+    "Measured": lambda w: int(w["n_measured"]),
+    "No Reading": lambda w: int(w["n_unmeasured"]),
+    "Positive": lambda w: int(w["n_positive"]),
+    "% Positive of Measured": lambda w: ("" if w["pct_positive"] is None
+                                         else f"{float(w['pct_positive']):.2f}"),
+    "Negative": lambda w: int(w["n_negative"]),
+    "% Negative of Measured": lambda w: ("" if w["pct_negative"] is None
+                                         else f"{float(w['pct_negative']):.2f}"),
+    "Median": lambda w: "" if w["median"] is None else round(float(w["median"]), 3),
 }
 
 #: Z order inside the histogram. The threshold line is the control the operator drags, so it is drawn
@@ -103,14 +219,30 @@ class GatePanel(QWidget):
 
     ``load_records`` is injected rather than imported so the panel stays testable without an
     experiment on disk: it returns ``[obs dict, ...]`` in the shape ``well_gate`` consumes.
+
+    ``settings`` is the gate the experiment was opened on, put onto the widgets at build time and
+    computed with nothing. ``on_change`` is how the gate the operator actually applied gets back OUT
+    of the panel and into the experiment that is written to disk. Both are optional so the panel
+    still stands alone in a test, but in the app both are wired: a threshold the operator set and
+    the file did not record is a percent-positive column nobody can reproduce, and — worse — a file
+    that records a gate the operator never applied is a fabricated method.
     """
 
-    def __init__(self, *, load_records, parent=None):
+    def __init__(self, *, load_records, settings=None, on_change=None, parent=None):
         super().__init__(parent)
         self._load_records = load_records
+        self._on_change = on_change
         self._records = []
         self._result = None
+        #: The well ids the gate ON RECORD names, restored from the stored gate and rewritten only
+        #: when the operator applies a new one. Empty means the record does not narrow to a set.
+        self._recorded_wells = []
+        #: The stored gate this tab was RESTORED with, before it has computed anything. See
+        #: :meth:`gate_settings` for why an unset default and a restored gate must not be the same
+        #: state: only one of them is a number the operator chose.
+        self._restored = None
         self._build()
+        self.apply_settings(settings)
 
     # ---- construction ----------------------------------------------------------------------------
     def _build(self):
@@ -147,9 +279,10 @@ class GatePanel(QWidget):
         head = QLabel("Gate and Counts")
         head.setStyleSheet(f"color:{_INK}; font-size:14px; font-weight:600;")
         v.addWidget(head)
-        hint = QLabel("One threshold applied to every well at once, so the comparison between them is "
-                      "consistent. Cells omitted in Targeting Setup are left out, and cells with no "
-                      "fluorescence reading are counted separately rather than treated as negative.")
+        hint = QLabel("One threshold applied to every well at once, so the comparison between them "
+                      "is consistent. Cells omitted in Targeting Setup are left out. Cells with no "
+                      "fluorescence reading are counted on their own and are never treated as "
+                      "negative, so every percentage below is a percentage of the measured cells.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
         v.addWidget(hint)
@@ -179,8 +312,18 @@ class GatePanel(QWidget):
         return foot
 
     def _build_controls(self):
+        """The three controls in a row, and under them the well set the record names.
+
+        The recorded-gate line gets its OWN row rather than a fourth slot in the row of controls,
+        because it is the only thing here whose width depends on the data: a gate narrowed to a full
+        plate names 24 wells, which measured 437 px wider than the table the body is already sized
+        by, and that width becomes a horizontal scrollbar across every part of the panel. On its own
+        row it wraps and grows downward instead, and the body already scrolls in Y.
+        """
         box = QGroupBox("Threshold")
-        h = QHBoxLayout(box)
+        outer = QVBoxLayout(box)
+        outer.setSpacing(6)
+        h = QHBoxLayout()
         h.setSpacing(8)
         h.addWidget(QLabel("Positive above:"))
         self._threshold = QDoubleSpinBox()
@@ -190,36 +333,55 @@ class GatePanel(QWidget):
         self._threshold.setValue(1000.0)
         self._threshold.setMaximumWidth(140)
         self._threshold.wheelEvent = lambda e: e.ignore()
-        self._threshold.valueChanged.connect(lambda *_a: self.recompute())
+        # announce=True on all three: a value that moved because the OPERATOR moved this control is
+        # the only thing that may rewrite the recorded gate. See :meth:`recompute`.
+        self._threshold.valueChanged.connect(lambda *_a: self.recompute(announce=True))
         h.addWidget(self._threshold)
 
         h.addSpacing(12)
         h.addWidget(QLabel("Measured on:"))
         self._quantity = QComboBox()
-        self._quantity.addItem("Corrected fluorescence", "fl")
-        self._quantity.addItem("Raw fluorescence", "fl_raw")
+        # Title Case, matching the same two readouts named on the Compare Wells surface. The two
+        # windows print the same gate, and two spellings of one readout read as two readouts.
+        self._quantity.addItem("Corrected Fluorescence", "fl")
+        self._quantity.addItem("Raw Fluorescence", "fl_raw")
         self._quantity.setToolTip(
             "Corrected is the value the app gates and displays; raw is the untouched outline mean. "
             "They are different numbers, so which one a threshold was set on is part of the method.")
         self._quantity.wheelEvent = lambda e: e.ignore()
-        self._quantity.currentIndexChanged.connect(lambda *_a: self.recompute())
+        self._quantity.currentIndexChanged.connect(lambda *_a: self.recompute(announce=True))
         h.addWidget(self._quantity)
 
         h.addSpacing(12)
         self._selected_only = QCheckBox("Selected wells only")
         self._selected_only.setToolTip("Off: every well that carries fluorescence. On: only the "
                                        "wells selected on the plate.")
-        self._selected_only.stateChanged.connect(lambda *_a: self.reload())
+        self._selected_only.stateChanged.connect(lambda *_a: self.reload(announce=True))
         h.addWidget(self._selected_only)
         h.addStretch(1)
+        outer.addLayout(h)
+
+        # The well set the RECORD names, which is otherwise invisible: the panel has no well picker
+        # (the plate beside it is the selector), so without this the third part of a stored gate
+        # could be read back only by opening the file.
+        self._recorded_lbl = QLabel("")
+        self._recorded_lbl.setVisible(False)       # a panel built with no stored gate has none to name
+        # Word wrap is what keeps a full plate's worth of ids off the panel's width: wrapped, the
+        # label asks for 429 px however many wells it names, against the 1431 px the row of controls
+        # already needs. Unwrapped the same 24 ids measure 1441 px on one line.
+        self._recorded_lbl.setWordWrap(True)
+        self._recorded_lbl.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
+        self._recorded_lbl.setToolTip("The wells the gate on record was narrowed to. It changes only "
+                                      "when you apply a gate, never when you open this tab.")
+        outer.addWidget(self._recorded_lbl)
         return box
 
     def _build_histogram(self):
         box = QGroupBox("Pooled Distribution")
         lay = QVBoxLayout(box)
         lay.setContentsMargins(6, 6, 6, 6)
-        note = QLabel("Every included cell of the wells below, pooled — so the threshold is chosen "
-                      "against the distribution it is cutting. Drag the line to set it.")
+        note = QLabel("Every included cell of the wells below, pooled. The threshold is chosen "
+                      "against the distribution it cuts. Drag the line to set it.")
         note.setWordWrap(True)
         note.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
         lay.addWidget(note)
@@ -242,7 +404,7 @@ class GatePanel(QWidget):
         except Exception:                              # pyqtgraph absent: the table still works
             _logger.debug("no pyqtgraph; histogram omitted", exc_info=True)
             self._plot = self._line = None
-            lay.addWidget(QLabel("(histogram unavailable)"))
+            lay.addWidget(QLabel("Histogram unavailable. The table below still counts."))
         return box
 
     def _build_table(self):
@@ -255,6 +417,11 @@ class GatePanel(QWidget):
             item = self._table.horizontalHeaderItem(col)
             if item is not None:
                 item.setToolTip(_COLUMN_HELP[name])
+                # The header sits over a right-aligned column, so it is right-aligned too. A header
+                # centred over right-aligned digits reads as a column boundary in the wrong place.
+                if name in _NUMERIC:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                          | Qt.AlignmentFlag.AlignVCenter)
         self._table.verticalHeader().setVisible(False)
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -284,19 +451,155 @@ class GatePanel(QWidget):
         hbar = self._table.horizontalScrollBar().sizeHint().height()
         self._table.setFixedHeight(header + rows + frame + hbar)
 
+    # ---- the stored gate, in and out ---------------------------------------------------------------
+    def apply_settings(self, settings):
+        """Put a STORED gate onto the widgets. Computes nothing and announces nothing.
+
+        Signals are blocked throughout, for two reasons that both matter. A stored threshold that
+        differs from the spin box's shipped default would otherwise fire ``valueChanged`` and run
+        :meth:`recompute` here in the constructor, which would make :meth:`gate_settings` report a
+        threshold before the tab has ever been shown — the state that exists precisely so the Compare
+        Wells tab does not print counts nobody asked for. And a recompute would announce the value
+        straight back to the experiment, marking it dirty for opening a file.
+
+        An unknown quantity is left alone rather than guessed at: ``normalize_gate`` has already
+        replaced anything unusable, so a value that still does not match an entry here means the two
+        lists have drifted, and silently pointing the gate at the other readout would change what the
+        stored number means.
+
+        The **well list is restored too**, and that is the whole reason this method exists rather
+        than three ``setValue`` calls. A narrowed gate is "this threshold, on this readout, over
+        these wells"; the panel has no well picker of its own, so before this the third part was
+        written to the file and never read back, and the only surface that could have shown it
+        showed the plate's current selection instead. It is put on a label rather than back onto the
+        plate on purpose: re-selecting wells on the operator's behalf would silently move the thing
+        every other tab in this window is scoped by.
+        """
+        if not settings:
+            return
+        widgets = (self._threshold, self._quantity, self._selected_only)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            threshold = settings.get("threshold")
+            if threshold is not None:
+                self._threshold.setValue(float(threshold))
+            index = self._quantity.findData(str(settings.get("quantity") or ""))
+            if index >= 0:
+                self._quantity.setCurrentIndex(index)
+            self._selected_only.setChecked(bool(settings.get("selected_only")))
+            self._set_recorded_wells(settings.get("wells"))
+            # Remember it as RESTORED, not merely as widget state, so gate_settings can tell a
+            # stored gate apart from the spin box's shipped default before anything is computed.
+            if threshold is not None:
+                self._restored = {"threshold": float(threshold),
+                                  "quantity": str(self._quantity.currentData() or "fl")}
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+    def recorded_wells(self):
+        """The wells the gate ON RECORD names, as a list. Empty means it names no set.
+
+        Not "the wells on screen": the table is painted from whatever the plate selects right now,
+        which is free to differ from the set a saved figure was gated on. This is the recorded one.
+        """
+        return list(self._recorded_wells)
+
+    def _set_recorded_wells(self, wells):
+        """Hold the recorded well set and put it where the operator can read it."""
+        self._recorded_wells = [str(w) for w in (wells or [])]
+        if not self._recorded_wells:
+            self._recorded_lbl.setText("")
+            self._recorded_lbl.setVisible(False)
+            return
+        self._recorded_lbl.setText(
+            f"The gate on record covers {_count(len(self._recorded_wells))} "
+            f"well{'' if len(self._recorded_wells) == 1 else 's'}: "
+            f"{', '.join(self._recorded_wells)}.")
+        self._recorded_lbl.setVisible(True)
+
+    def _announce(self):
+        """Report the gate the operator just APPLIED, so the experiment can record it.
+
+        Reached only from :meth:`recompute` with ``announce=True``, which only the three controls in
+        this panel set. A rebuild never gets here. See :meth:`recompute` for why that line is drawn
+        where it is.
+
+        Read off ``self._result`` — what the table on screen was painted from — and not off the
+        widgets, for the same reason :meth:`gate_settings` is: those are the numbers the counts in
+        the operator's notebook came from.
+
+        The well list rides along only when the count was narrowed to the plate's selection. A gate
+        is "threshold, quantity, and which wells", and with the tick box on the third one is not
+        derivable from anything else in the file; with it off the gate covered every well that
+        carries fluorescence, which the file already says. It is the ids the gate ACTUALLY counted,
+        taken from the result, not the plate's selection read a second time.
+
+        **A gate that counted no well at all is not recorded.** With "Selected wells only" ticked and
+        nothing matched, the honest operand is the empty set, and the file cannot hold one: an absent
+        well list means "every well" by design, so writing this state would record a narrowing whose
+        operand later reads as the whole plate. There is also no percentage to reproduce, because
+        nothing was counted. So the record is left exactly as it was and the footer says why.
+
+        A listener that raises is logged and swallowed. Recording the gate must never be able to stop
+        the panel painting the counts the operator is looking at.
+        """
+        if self._on_change is None or not self._result:
+            return
+        counted = [str(w["well_id"]) for w in self._result["wells"]]
+        if not counted:
+            _logger.info("the gate counted no well, so it is not recorded; the gate already on "
+                         "record is unchanged")
+            return
+        selected_only = bool(self._selected_only.isChecked())
+        wells = counted if selected_only else []
+        settings = {"threshold": float(self._result["threshold"]),
+                    "quantity": str(self._result["quantity"]),
+                    "selected_only": selected_only,
+                    "wells": wells}
+        try:
+            self._on_change(settings)
+        except Exception:
+            _logger.exception("could not record the gate on the experiment")
+            return
+        self._set_recorded_wells(wells)
+
     # ---- data ------------------------------------------------------------------------------------
-    def reload(self):
-        """Re-read the records (well selection or experiment changed), then recompute."""
+    def reload(self, *, announce=False):
+        """Re-read the records (well selection or experiment changed), then recompute.
+
+        ``announce`` defaults to False because the app's own call is a REBUILD: the tab re-reads on
+        being shown, and the plate's selection moves while the operator is on another tab entirely.
+        Only the "Selected wells only" box passes True, because ticking it is the operator changing
+        the gate. Keyword-only so a stray positional argument cannot flip it.
+        """
         try:
             self._records = list(self._load_records(
                 selected_only=self._selected_only.isChecked()))
         except Exception:
             _logger.exception("could not load the well records for the gate")
             self._records = []
-        self.recompute()
+        self.recompute(announce=announce)
 
-    def recompute(self):
-        """Apply the current threshold and repaint. Cheap: a comparison over arrays already in hand."""
+    def recompute(self, *, announce=False):
+        """Apply the current threshold and repaint. Cheap: a comparison over arrays already in hand.
+
+        ``announce`` is what separates **the operator changing the gate** from **the panel rebuilding
+        itself**, and the separation is drawn at the source of the call rather than by comparing
+        values. Only three call sites pass True, and all three are a signal from one of this panel's
+        own controls: the threshold spin box (which the histogram line drives too), the readout combo,
+        and the "Selected wells only" box. Every other route in — the tab being shown, an experiment
+        being opened, :meth:`apply_settings` putting a stored gate back on the widgets — is a rebuild
+        and writes nothing.
+
+        Drawing the line by value instead ("announce when the numbers moved") would not work, and the
+        well list is why: the wells a narrowed gate covers are read off the PLATE, which moves on its
+        own while this tab is not even visible. A rebuild would then find a different well set,
+        conclude the gate had changed, and overwrite the recorded set with whatever the plate happens
+        to show. That is the defect this argument exists to close: a recorded gate is a scientific
+        claim, and a claim that rewrites itself when it is looked at is not a record.
+        """
         quantity = self._quantity.currentData() or "fl"
         if quantity not in QUANTITIES:
             quantity = "fl"
@@ -306,6 +609,40 @@ class GatePanel(QWidget):
         self._paint_histogram(self._result)
         self._paint_table(self._result)
         self._paint_summary(self._result)
+        # AFTER the painting, so a listener that raises cannot cost the operator the counts on screen.
+        if announce:
+            self._announce()
+
+    def gate_settings(self):
+        """The threshold and quantity this tab is CURRENTLY counting with, or ``None`` if it is not.
+
+        The one place any other surface may learn the threshold from. The Compare Wells tab prints
+        per-well positive and negative counts, and a count there that disagreed with the table here
+        would be worse than showing no count at all, so it asks this instead of reading a spin box or
+        keeping a threshold of its own.
+
+        Read off ``self._result`` rather than off the widgets deliberately. ``_result`` is what the
+        table on screen was painted from, so what this returns and what the operator is reading cannot
+        drift apart even for one event loop turn: every path that moves the threshold (typing, the
+        arrows, dragging the histogram line, changing the quantity, reloading the records) goes
+        through :meth:`recompute`, which replaces ``_result`` before it repaints.
+
+        ``None`` means "no threshold has been applied yet", which is a real state and not a
+        placeholder: the panel is built with a spin box already sitting at a default, and
+        :meth:`reload` does not run until the tab is first shown. Reporting that default as though the
+        operator had chosen it would put counts on the Compare Wells tab that nobody set.
+        """
+        if not self._result:
+            # Not computed yet. If a STORED gate was restored, report THAT: it is the threshold the
+            # operator chose and saved, and it is exactly what this tab will show once it computes.
+            # Measured 2026-07-29: opening an experiment that HAS a recorded gate and going straight
+            # to Compare Wells printed "No gate threshold is set" over wells the operator had already
+            # gated, because `_result` only exists once the Gate tab has been SHOWN. Reporting None
+            # here conflated "nobody has set one" with "one is set and this tab has not been looked
+            # at", and only the first of those is true of a shipped default.
+            return dict(self._restored) if self._restored else None
+        return {"threshold": float(self._result["threshold"]),
+                "quantity": str(self._result["quantity"])}
 
     # ---- painting --------------------------------------------------------------------------------
     def _paint_banner(self, verdict):
@@ -358,40 +695,64 @@ class GatePanel(QWidget):
         rows = result["wells"]
         self._table.setRowCount(len(rows))
         for r, w in enumerate(rows):
-            pct = "—" if w["pct_positive"] is None else f"{w['pct_positive']:.1f}%"
-            median = "—" if w["median"] is None else f"{w['median']:.0f}"
-            values = (w["well_id"], w["n_cells"], w["n_excluded"], w["n_measured"],
-                      w["n_unmeasured"], w["n_positive"], pct, median)
-            for c, val in enumerate(values):
-                item = QTableWidgetItem(str(val))
-                if c:
+            for c, name in enumerate(_COLUMNS):
+                item = QTableWidgetItem(_CELL_TEXT[name](w))
+                if name in _NUMERIC:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight
                                           | Qt.AlignmentFlag.AlignVCenter)
                 # A well with nothing measured is dimmed rather than dropped: it is part of the plate
                 # and its absence from the comparison is itself worth seeing.
                 if w["n_measured"] == 0:
                     item.setForeground(Qt.GlobalColor.gray)
-                item.setToolTip(_COLUMN_HELP[_COLUMNS[c]])
+                item.setToolTip(_COLUMN_HELP[name])
                 self._table.setItem(r, c, item)
         self._table.resizeColumnsToContents()
         self._size_table_to_contents()          # the table grows; the panel around it scrolls
 
     def _paint_summary(self, result):
-        if not result["wells"]:
-            self._summary.setText("No well in this experiment carries per-cell fluorescence yet. "
-                                  "Compute readouts in Targeting Setup, then save the well.")
+        """The pooled figures, in prose, in the same shape as a table row.
+
+        Pooled and not a table row on purpose (see the module docstring): a total that sits in the
+        plate's own column layout reads as a well. Both categories are given with their share of the
+        measured cells, so the footer cannot be read as "positive out of everything".
+
+        An empty table has two causes and they call for opposite actions, so they get opposite
+        sentences. With the tick box off, no well in the experiment carries a readout and the fix is
+        in Targeting Setup. With it on, the experiment may be full of readouts and the operator has
+        simply narrowed the gate onto nothing; telling them to go and compute readouts would send
+        them to fix a well that is already fine. The panel cannot tell "no well is selected" from
+        "the selected wells have no readout" (both reach it as an empty record list), so it claims
+        neither.
+        """
+        wells = result["wells"]
+        if not wells:
+            self._summary.setText(self._nothing_counted_text())
             self._export_btn.setEnabled(False)
             return
         self._export_btn.setEnabled(True)
-        measured = sum(w["n_measured"] for w in result["wells"])
-        positive = sum(w["n_positive"] for w in result["wells"])
-        note = (f"{len(result['wells'])} well(s) · {measured} cells with a reading · "
-                f"{positive} above {result['threshold']:.0f}")
+        measured = sum(w["n_measured"] for w in wells)
+        positive = sum(w["n_positive"] for w in wells)
+        negative = sum(w["n_negative"] for w in wells)
+        share = (lambda n: _percent(100.0 * n / measured) if measured else _NO_VALUE)
+        note = (f"{_count(len(wells))} well{'' if len(wells) == 1 else 's'}. "
+                f"{_count(measured)} cells with a reading. "
+                f"Above {_threshold_text(result['threshold'])}: {_count(positive)} positive "
+                f"({share(positive)}). "
+                f"At or below: {_count(negative)} negative ({share(negative)}).")
         missing = result["wells_without_readings"]
         if missing:
-            note += (f" · no reading at all in {', '.join(missing)}, so those wells are shown but "
-                     f"not counted")
+            note += (f" No reading at all in {', '.join(missing)}. Those wells are shown but not "
+                     f"counted.")
         self._summary.setText(note)
+
+    def _nothing_counted_text(self):
+        """Why the table is empty, in the operator's own terms. See :meth:`_paint_summary`."""
+        if self._selected_only.isChecked():
+            return ("Selected wells only is ticked and it matched no well that carries per-cell "
+                    "fluorescence. Select wells on the plate, or turn Selected wells only off to "
+                    "count every well. Nothing was counted, so the gate on record is unchanged.")
+        return ("No well in this experiment carries per-cell fluorescence yet. "
+                "Compute readouts in Targeting Setup, then save the well.")
 
     # ---- export ----------------------------------------------------------------------------------
     def _on_export(self):
@@ -416,9 +777,12 @@ class GatePanel(QWidget):
         column of percentages with no record of what they were gated on — or of whether the wells
         were comparable — is a figure waiting to be misread.
 
-        The two ambiguous columns carry their definition in the file for the same reason: outside the
+        The ambiguous columns carry their definition in the file for the same reason: outside the
         window there is no tooltip to hover, and "Omitted" read as "failed the gate" would turn a
         pre-gating bookkeeping count into a result.
+
+        Columns and header text are the table's own, taken from the same :data:`_COLUMNS` in the same
+        order, so a column added to the window cannot go missing from the file.
         """
         import csv
         verdict = result.get("comparability") or {}
@@ -432,17 +796,19 @@ class GatePanel(QWidget):
                 w.writerow([f"# {verdict['caveat']}"])
             w.writerow(["# Omitted = cells excluded by the operator in Targeting Setup, left out of "
                         "every other count in the row; NOT cells that failed the gate"])
-            w.writerow(["# % of Measured = Positive / Measured x 100 (not of Cells)"])
+            w.writerow(["# No Reading = cells with no fluorescence value at all; they are in "
+                        "neither Positive nor Negative"])
+            w.writerow(["# Positive + Negative = Measured (not Cells)"])
+            w.writerow(["# % Positive of Measured = Positive / Measured x 100 (not of Cells)"])
+            w.writerow(["# % Negative of Measured = Negative / Measured x 100; the two add to 100"])
             w.writerow(list(_COLUMNS))
             for row in result["wells"]:
-                w.writerow([row["well_id"], row["n_cells"], row["n_excluded"], row["n_measured"],
-                            row["n_unmeasured"], row["n_positive"],
-                            "" if row["pct_positive"] is None else round(row["pct_positive"], 3),
-                            "" if row["median"] is None else round(row["median"], 3)])
+                w.writerow([_CSV_VALUE[name](row) for name in _COLUMNS])
         return path
 
 
-def build_gate_panel(*, load_records, parent=None) -> GatePanel:
+def build_gate_panel(*, load_records, settings=None, on_change=None, parent=None) -> GatePanel:
     """Factory kept beside the class so the app imports one name."""
-    panel = GatePanel(load_records=load_records, parent=parent)
+    panel = GatePanel(load_records=load_records, settings=settings, on_change=on_change,
+                      parent=parent)
     return panel

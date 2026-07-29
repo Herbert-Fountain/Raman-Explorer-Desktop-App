@@ -766,15 +766,27 @@ def test_adding_a_capture_fires_on_dirty_so_it_is_persisted(_app):
 
 
 # ==================================================================================================
-# "Compare Wells" — a TAB, and the only route to a comparison (multi-well design §10)
+# "Compare Wells" — chosen with two buttons, built by pressing one of them (multi-well design §10)
 # ==================================================================================================
 #
-# There used to be a button beside the plate that opened the same comparison in a MODAL dialog. The
-# operator Ctrl-clicked three wells, pressed it, and got a window they had to dismiss to touch the
-# plate again — while the tab holding the same content sat two inches to the right. The button is
-# gone. Its eligibility rule (two or more selected wells that each have a view record) was identical
-# to the tab's, so removing it narrowed nothing; these tests pin that the surviving route carries
-# every case the button could, and that nothing here opens a dialog any more.
+# The gesture history matters, because these tests are what stops it coming back. First there was a
+# button beside the plate that opened the comparison in a MODAL dialog; it was replaced by this tab,
+# which followed the plate's Ctrl-click / Shift-click multi-selection. The operator's verdict on that
+# (2026-07-28): "I do not like how the user has to ctrl-click or shift-click and actually this feature
+# does not currently work reliably for me."
+#
+# Two real defects were behind the unreliability, both MEASURED on the widget before the fix:
+#
+#   * a second click on the same well inside the double-click interval is delivered by Qt as
+#     MouseButtonDblClick, NOT as a press — and the handler sent it straight to ``select``, which
+#     collapsed the whole multi-selection to that one well and opened it in Targeting. The gesture the
+#     operator used to CORRECT a pick was the one that destroyed the set.
+#   * Shift-click ranged from the PRIMARY well and unioned into whatever was already selected, so it
+#     could only ever grow: shift A1→A3 then shift A3→B1 left A1 through B1 selected.
+#
+# So the selection model was at fault, and buttons layered on top of it would have inherited both.
+# The comparison now has its OWN set, picked in the plate's fourth tool mode, and the two defects are
+# fixed underneath as well, because Ctrl-click still drives the bulk parameter edit.
 
 
 def _compare_panel(exp):
@@ -790,6 +802,47 @@ def _show_compare_tab(panel):
             tabs.setCurrentIndex(i)
             return i
     raise AssertionError("there is no Compare Wells tab")
+
+
+def _shown_plate(panel):
+    """The panel's plate, laid out at a real size, without a window on screen.
+
+    The whole panel is shown (``WA_DontShowOnScreen``) rather than the plate alone: the plate takes
+    its geometry from the left pane's layout, so resizing it directly is undone the moment the layout
+    runs — which is what made a before/after pixel comparison compare two different widget sizes.
+    """
+    root = panel.root
+    if not root.isVisible():
+        root.setAttribute(Qt.WA_DontShowOnScreen, True)
+        root.resize(1400, 900)
+        root.show()
+    QApplication.processEvents()
+    return panel._plate
+
+
+def _click_well(panel, well_id):
+    """Click a well on the PLATE with a real mouse event, at that well's own centre.
+
+    Through ``QTest.mouseClick`` rather than through the toggle method, so the tool-mode dispatch in
+    ``mousePressEvent`` is part of what is being tested: a button that arms a mode nothing reads
+    would otherwise pass every one of these.
+    """
+    plate = _shown_plate(panel)
+    QTest.mouseClick(plate, Qt.LeftButton, Qt.NoModifier, plate._well_center(well_id))
+
+
+def _choose(panel, *wells):
+    """Arm "Select Wells" (if it is not already) and click each well on the plate."""
+    _show_compare_tab(panel)
+    if not panel._select_wells_btn.isChecked():
+        panel._select_wells_btn.click()
+    for wid in wells:
+        _click_well(panel, wid)
+
+
+def _press_compare(panel):
+    panel._compare_btn.click()
+    QApplication.processEvents()
 
 
 def _compare_children(panel):
@@ -852,21 +905,6 @@ def _with_views(tmp_path, wells, capture=None):
     return e
 
 
-def _settle_compare(panel, timeout_s=10.0):
-    """Wait for a selection change to reach the Compare Wells tab.
-
-    Following the selection is DEBOUNCED (a burst of Ctrl-clicks is one act of selecting, not four)
-    and the records are read through ``qt_worker.run_task``, so the tab is no longer rebuilt inside
-    the click that changed the selection. Tests wait for the debounce to elapse instead of reading
-    the tab in the next statement. Under ``RAMAN_SYNC_COMPUTE`` (conftest) the read itself is inline,
-    so once the timer has fired the comparison is already drawn.
-    """
-    from raman.core.qt_wait import wait_for
-    assert wait_for(lambda: not panel._compare_debounce.isActive(), timeout_s=timeout_s), (
-        "the comparison debounce never elapsed")
-    QApplication.processEvents()
-
-
 def _read_spy(monkeypatch):
     """Record every ``read_view_record`` call the panel makes; returns the list of paths read.
 
@@ -885,24 +923,319 @@ def _read_spy(monkeypatch):
     return calls
 
 
-def test_showing_the_tab_compares_exactly_the_selected_wells(_app, tmp_path):
-    """THE mutation target. Three wells have records; two are selected; the tab must draw those two.
+# --- the two buttons ------------------------------------------------------------------------------
 
-    Reads the well ids off the columns the tab actually built, so a refresh pointed at the wrong
-    selection (every well with a record, the primary well only, the plate's full list) fails here.
+def test_the_compare_button_is_disabled_until_a_well_is_chosen(_app, tmp_path):
+    """Pressing it with nothing chosen would ask "compare what?"."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _show_compare_tab(panel)
+    assert panel._compare_btn.isEnabled() is False
+    _choose(panel, "A1")
+    assert panel._compare_btn.isEnabled() is True, "one chosen well must be comparable"
+
+
+def test_one_well_is_a_valid_comparison(_app, tmp_path):
+    """The operator may want to look at a single well. ONE is enough — the old rule needed two, and
+    the tab showed a note telling them to pick more instead of showing the well they had picked."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1")
+    _press_compare(panel)
+    assert _wells_shown(panel) == ["A1"]
+
+
+def test_choosing_a_well_adds_it_and_choosing_it_again_removes_it(_app, tmp_path):
+    """The whole point of the toggle: no modifier key, and the correction gesture is the same click.
+
+    Driven with real clicks at each well's own centre, so a mode that read the wrong well would show
+    up here as the wrong id in the set.
     """
     exp = _with_views(tmp_path, ["A1", "A3", "A5"])
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A5", ctrl=True, shift=False)
+    _choose(panel, "A1", "A3", "A5")
+    assert panel._plate.compare_wells == ["A1", "A3", "A5"]
+    _click_well(panel, "A3")                       # the same click again takes it out
+    assert panel._plate.compare_wells == ["A1", "A5"]
+    _click_well(panel, "A3")                       # ...and puts it back
+    assert panel._plate.compare_wells == ["A1", "A5", "A3"]
+
+
+def test_clicking_a_well_with_the_picker_off_does_not_choose_it(_app, tmp_path):
+    """The toggle has to MEAN something: with it off, a plate click is an ordinary selection."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
     _show_compare_tab(panel)
-    assert _wells_shown(panel) == ["A1", "A5"], "the tab did not compare the selected wells"
+    _click_well(panel, "A1")
+    assert panel._plate.compare_wells == []
+    assert panel._plate.selected == "A1", "the ordinary selection stopped working"
+
+
+def test_choosing_wells_does_not_disturb_the_editing_selection(_app, tmp_path):
+    """The two sets are independent. A parameter edit applies to the SELECTED wells, and choosing
+    wells to look at must not silently redirect the next edit onto them."""
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    panel._plate.select("A1")
+    _choose(panel, "A3", "A5")
+    assert panel._plate.selected_wells == ["A1"], "choosing wells moved the editing selection"
+    assert panel._plate.compare_wells == ["A3", "A5"]
+
+
+def test_nothing_is_rendered_until_the_compare_button_is_pressed(_app, tmp_path):
+    """THE rule. Choosing wells must not draw a single column, and neither must arriving at the tab
+    with wells already chosen — which is the state the operator leaves it in every time."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    assert _compare_children(panel) == [], "the comparison drew itself before the button was pressed"
+    panel._right_tabs.setCurrentIndex(0)                   # away to Parameters...
+    _show_compare_tab(panel)                               # ...and back, with the set still chosen
+    QApplication.processEvents()
+    assert _compare_children(panel) == [], "showing the tab built the comparison by itself"
+    _press_compare(panel)
+    assert _wells_shown(panel) == ["A1", "A3"]
+
+
+def test_choosing_no_wells_reads_no_records(_app, tmp_path, monkeypatch):
+    """The other half: not merely undrawn, but unread. Reading is the whole cost of this tab."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    reads = _read_spy(monkeypatch)
+    _choose(panel, "A1", "A3")
+    assert reads == [], f"choosing wells read {len(reads)} records: {reads}"
+    _press_compare(panel)
+    assert len(reads) == 2, "the control failed: pressing the button did not read the records"
+
+
+def test_changing_the_chosen_set_takes_the_stale_comparison_down(_app, tmp_path):
+    """A comparison that no longer matches the list above it is worse than no comparison. It goes,
+    and the button has to be pressed again — which is the same rule as before the first press."""
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
+    assert len(_compare_children(panel)) == 1
+    _click_well(panel, "A5")
+    assert _compare_children(panel) == [], "a two-well comparison outlived the set it described"
+    _press_compare(panel)
+    assert _wells_shown(panel) == ["A1", "A3", "A5"]
+
+
+def test_the_chosen_wells_are_listed_as_text(_app, tmp_path):
+    """The operator has to be able to see what they have picked without counting rings."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    said = panel._compare_chosen_lbl.text()
+    assert "A1" in said and "A3" in said, said
+
+
+def test_a_chosen_well_is_marked_differently_from_a_selected_one(_app, tmp_path):
+    """Chosen and selected are different states and must not look alike. Probed by rendering the
+    plate twice and comparing the pixels, because the ring is drawn, not styled."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    plate = _shown_plate(panel)
+    plate.select("A1")
+    QApplication.processEvents()
+    selected_only = plate.grab().toImage()
+    _choose(panel, "A3")
+    QApplication.processEvents()
+    with_chosen = plate.grab().toImage()
+    assert with_chosen.size() == selected_only.size(), "the plate resized between the two grabs"
+    assert selected_only != with_chosen, "choosing a well changed nothing on the plate"
+    # ...and specifically AROUND A3, not merely somewhere on the widget.
+    from qtpy.QtCore import QRect
+    c = plate._well_center("A3")
+    box = QRect(c.x() - 24, c.y() - 24, 48, 48)
+    assert selected_only.copy(box) != with_chosen.copy(box), "the mark is not on the chosen well"
+    far = QRect(plate._well_center("D6").x() - 20, plate._well_center("D6").y() - 20, 40, 40)
+    assert selected_only.copy(far) == with_chosen.copy(far), "an unchosen well changed too"
+
+
+def test_leaving_the_tab_disarms_the_well_picker(_app, tmp_path):
+    """The picker's button lives in this tab. With another tab in front there is nothing on screen
+    saying the plate is in a mode where clicking a well does not select it, and an armed mode nobody
+    can see is how the plate appears to stop working. The chosen set survives; the mode does not."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1")
+    assert panel._plate._tool == "compare"
+    panel._right_tabs.setCurrentIndex(0)                   # Parameters
+    assert panel._select_wells_btn.isChecked() is False
+    assert panel._plate._tool == "select", "the plate stayed in the picker mode off-screen"
+    assert panel._plate.compare_wells == ["A1"], "leaving the tab threw the chosen wells away"
+    _click_well(panel, "A3")                               # an ordinary selection again
+    assert panel._plate.selected == "A3"
+    assert panel._plate.compare_wells == ["A1"]
+
+
+def test_arming_the_brush_disarms_the_well_picker(_app, tmp_path):
+    """One press on a well must never mean two things. The paint tools and the picker are one mode."""
+    exp = _with_views(tmp_path, ["A1"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1")
+    panel._brush_btn.click()
+    assert panel._select_wells_btn.isChecked() is False
+    assert panel._plate._tool == "paint"
+    panel._select_wells_btn.click()
+    assert panel._brush_btn.isChecked() is False
+    assert panel._plate._tool == "compare"
+
+
+def test_arming_the_picker_takes_the_paint_instruction_off_the_screen(_app, tmp_path):
+    """The line under the plate has to describe the mode the plate is actually in.
+
+    The picker un-checks the brush with ``setChecked(False)``, which emits no ``clicked`` signal, so
+    the paint buttons' own handler does not run on this path. Measured before the fix: brush armed
+    said "Drag across wells to copy the first well's parameters onto empty ones."; pressing the
+    picker left that sentence up while the plate was in the picker mode, and pressing it again to
+    disarm left it up indefinitely — an instruction to drag at a moment when dragging does nothing.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _show_compare_tab(panel)
+    panel._brush_btn.click()
+    assert "copy the first well" in panel._breadcrumb.text(), panel._breadcrumb.text()
+
+    panel._select_wells_btn.click()                        # armed: the picker owns the plate now
+    assert panel._plate._tool == "compare"
+    said = panel._breadcrumb.text()
+    assert "copy the first well" not in said, f"the paint instruction survived the picker: {said!r}"
+    assert "choose" in said.lower(), f"the picker's own mode is not described: {said!r}"
+
+    panel._select_wells_btn.click()                        # disarmed: nobody owns it
+    assert panel._plate._tool == "select"
+    assert panel._breadcrumb.text() == "", panel._breadcrumb.text()
+    assert panel._breadcrumb.isVisibleTo(panel.root) is False
+
+
+def test_disarming_the_picker_hands_the_line_back_to_a_multi_selection(_app, tmp_path):
+    """...and hands it back rather than blanking it. Two wells selected for editing is worth saying,
+    and it was on screen before the picker was armed, so it must be on screen after."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    plate = _shown_plate(panel)
+    plate._apply_click_selection("A1", ctrl=False, shift=False)
+    plate._apply_click_selection("A3", ctrl=True, shift=False)
+    assert "2 wells selected" in panel._breadcrumb.text()
+    panel._select_wells_btn.click()
+    assert "2 wells selected" not in panel._breadcrumb.text()
+    panel._select_wells_btn.click()
+    assert "2 wells selected" in panel._breadcrumb.text(), panel._breadcrumb.text()
+
+
+def test_the_compare_buttons_never_call_the_chosen_set_the_selection(_app, tmp_path):
+    """One panel, two sets, and they must not share a word.
+
+    The plate has a SELECTION (near-black rings, the wells an edit applies to, what the Gate and
+    Counts tab means by "selected wells only") and the Compare tab has a CHOSEN set (violet rings).
+    They are deliberately independent, so a button reading "Compare Selected Wells" promised one set
+    and delivered the other: here A1 is selected and A3 is chosen, and the comparison is of A3.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    panel._plate.select("A1")
+    _choose(panel, "A3")
+    assert panel._plate.selected_wells == ["A1"] and panel._plate.compare_wells == ["A3"]
+    _press_compare(panel)
+    assert _wells_shown(panel) == ["A3"], "the button compares the chosen set, so it must say so"
+    for button in (panel._compare_btn, panel._select_wells_btn):
+        assert "Select" not in button.text(), button.text()
+        assert "Chos" in button.text() or "Choos" in button.text(), button.text()
+    assert panel._compare_chosen_lbl.text().startswith("Chosen:"), panel._compare_chosen_lbl.text()
+
+
+# --- the dismissible caution -----------------------------------------------------------------------
+#
+# It is NOT the comparability banner and does not duplicate it. The banner is COMPUTED from the
+# records (a shared capture id, the flat-field scope) and only exists once a comparison is drawn;
+# this is a general caution about facts nothing in the app records at all — camera gain, exposure
+# time, laser power — shown while the operator is still deciding what to compare.
+
+def test_the_caution_appears_for_two_wells_and_not_for_one(_app, tmp_path):
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1")
+    assert panel._compare_hint.isVisibleTo(panel._compare_host) is False
+    _click_well(panel, "A3")
+    assert panel._compare_hint.isVisibleTo(panel._compare_host) is True
+
+
+def test_the_caution_names_the_settings_that_break_comparability(_app, tmp_path):
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    said = " ".join(_labels_in(panel._compare_hint)).lower()
+    for word in ("gain", "exposure", "laser power"):
+        assert word in said, f"the caution does not mention {word}: {said}"
+
+
+def test_the_caution_can_be_dismissed_and_stays_dismissed_for_this_panel(_app, tmp_path):
+    """Closing it is one click and nothing modal. It stays shut while the operator works, and comes
+    back with the panel — dismissal is held in memory only, never written anywhere."""
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    assert panel._compare_hint.isVisibleTo(panel._compare_host) is True
+    panel._compare_hint_close.click()
+    assert panel._compare_hint.isVisibleTo(panel._compare_host) is False
+    _click_well(panel, "A5")                        # still more than one well chosen
+    assert panel._compare_hint.isVisibleTo(panel._compare_host) is False, (
+        "the dismissed caution came back on the next pick")
+    fresh = _compare_panel(exp)                     # a rebuilt panel starts over
+    _choose(fresh, "A1", "A3")
+    assert fresh._compare_hint.isVisibleTo(fresh._compare_host) is True, (
+        "dismissal outlived the panel it was made in")
+
+
+def test_dismissing_the_caution_opens_no_dialog(_app, tmp_path):
+    """"Not a popup" applies to the closing as well as to the showing."""
+    from qtpy.QtWidgets import QDialog
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    panel._compare_hint_close.click()
+    assert panel.root.findChildren(QDialog) == []
+
+
+# --- what the comparison itself shows --------------------------------------------------------------
+
+def test_the_tab_compares_exactly_the_chosen_wells(_app, tmp_path):
+    """THE mutation target. Three wells have records; two are chosen; the tab must draw those two.
+
+    Reads the well ids off the columns the tab actually built, so a comparison pointed at the wrong
+    set (every well with a record, the plate SELECTION, the plate's full list) fails here.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    panel._plate.select("A3")                       # a DIFFERENT well is selected for editing
+    _choose(panel, "A1", "A5")
+    _press_compare(panel)
+    assert _wells_shown(panel) == ["A1", "A5"], "the tab did not compare the chosen wells"
+
+
+def _tip_parts(tip):
+    """``(caption, well_id)`` out of a picture label's tooltip.
+
+    The view tags each pixmap with its caption and the well it belongs to, and the exact punctuation
+    between them is that view's business — it has been both ``"Fluorescence — A1 — <range>"`` and
+    ``"Fluorescence: A1. <range>"``. Parsing both spellings keeps these tests pinned to WHICH PICTURE
+    OF WHICH WELL is on screen, which is the property they exist for, rather than to a separator.
+    """
+    tip = tip or ""
+    head, sep, rest = tip.partition(": ")
+    if not sep:
+        head, _sep2, rest = tip.partition(" — ")
+    well = rest.split(" — ")[0].split(". ")[0].strip().rstrip(".")
+    return head.strip(), well
 
 
 def _drawn_pictures(view):
     """``[(caption, well_id), ...]`` for every picture actually rendered, read off the widgets.
 
-    The panel labels tag each pixmap with ``"<caption> — <well id>"``, so this says WHICH picture of
+    The panel labels tag each pixmap with its caption and well id, so this says WHICH picture of
     WHICH well is on screen. Counting non-null pixmaps alone does not: two wells draw four panels, so
     a ``>= 2`` assertion is satisfied by the two bright fields even with every fluorescence panel
     silently dropped — which is the one channel this tab exists to judge.
@@ -913,17 +1246,15 @@ def _drawn_pictures(view):
         pm = lbl.pixmap()
         if pm is None or pm.isNull():
             continue
-        parts = (lbl.toolTip() or "").split(" — ")
-        out.append((parts[0], parts[1] if len(parts) > 1 else ""))
+        out.append(_tip_parts(lbl.toolTip()))
     return sorted(out)
 
 
 def _panel_pixmap(view, caption, well_id):
-    """The pixmap actually drawn in one well's ``caption`` panel (the labels tag each with
-    ``"<caption> — <well id>"``)."""
+    """The pixmap actually drawn in one well's ``caption`` panel."""
     from qtpy.QtWidgets import QLabel
     return next(w for w in view.findChildren(QLabel)
-                if (w.toolTip() or "") == f"{caption} — {well_id}").pixmap()
+                if _tip_parts(w.toolTip()) == (caption, well_id)).pixmap()
 
 
 def _fl_panel_grey(view, well_id):
@@ -936,7 +1267,7 @@ def _fl_panel_grey(view, well_id):
     from qtpy.QtGui import QImage
     from qtpy.QtWidgets import QLabel
     lbl = next(w for w in view.findChildren(QLabel)
-               if (w.toolTip() or "").startswith(f"Fluorescence — {well_id}"))
+               if _tip_parts(w.toolTip()) == ("Fluorescence", well_id))
     img = lbl.pixmap().toImage().convertToFormat(QImage.Format.Format_Grayscale8)
     h, w, bpl = img.height(), img.width(), img.bytesPerLine()
     buf = np.frombuffer(bytes(img.constBits())[: bpl * h], dtype=np.uint8)
@@ -951,9 +1282,8 @@ def test_the_comparison_carries_the_numbers_and_the_pictures(_app, tmp_path):
     """
     exp = _with_views(tmp_path, ["A1", "A3"])              # per-cell fl 10 and 20 -> ratio 2.00x
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
     view = _compare_children(panel)[0]
     assert "2.00" in view.ratio_text(), view.ratio_text()
     assert _drawn_pictures(view) == [("Bright field", "A1"), ("Bright field", "A3"),
@@ -970,9 +1300,8 @@ def test_each_well_is_drawn_with_its_own_fluorescence_picture(_app, tmp_path):
     """
     exp = _with_views(tmp_path, ["A1", "A3"])
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
     view = _compare_children(panel)[0]
     a1, a3 = _fl_panel_grey(view, "A1"), _fl_panel_grey(view, "A3")
     assert a3 > a1 + 100.0, (
@@ -990,9 +1319,8 @@ def test_each_well_is_drawn_with_its_own_bright_field(_app, tmp_path):
     from raman.session.well_view import read_view_record
     exp = _with_views(tmp_path, ["A1", "A3"])
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
     view = _compare_children(panel)[0]
     drawn = {}
     for wid in ("A1", "A3"):
@@ -1006,147 +1334,110 @@ def test_each_well_is_drawn_with_its_own_bright_field(_app, tmp_path):
         "the fixture stopped giving the two wells different frames, so this guard cannot fail")
 
 
-def test_fewer_than_two_wells_shows_the_note_and_no_comparison(_app, tmp_path):
-    exp = _with_views(tmp_path, ["A1", "A3"])
-    panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    _show_compare_tab(panel)
-    assert _compare_children(panel) == [], "one well is not a comparison"
-    assert any("two or more wells" in t for t in _labels_in(panel._compare_host))
-
-
-def test_a_well_that_was_never_opened_has_no_record_to_compare(_app, tmp_path):
-    """A view record only exists once a well has been opened and left. Wells without one are skipped
-    rather than shown as empty columns — the same rule the deleted button enforced by disabling."""
+def test_a_chosen_well_that_was_never_opened_is_named_not_dropped(_app, tmp_path):
+    """A view record only exists once a well has been opened and left. A chosen well without one
+    cannot be drawn — but it was chosen deliberately, so it is named rather than silently missing."""
     exp = _with_views(tmp_path, ["A1", "A3"])
     exp.ensure_well("A5").source = {"kind": "file", "bf": "/img/A5.tif"}   # never opened
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A5", ctrl=True, shift=False)
-    _show_compare_tab(panel)
+    _choose(panel, "A1", "A5")
+    _press_compare(panel)
+    assert _wells_shown(panel) == ["A1"]
+    assert any("A5" in t and "never been opened" in t for t in _labels_in(panel._compare_host)), (
+        _labels_in(panel._compare_host))
+
+
+def test_choosing_only_unopened_wells_says_which_ones(_app, tmp_path):
+    """The old note told the operator to select some wells, which is what they had just done."""
+    exp = _with_views(tmp_path, ["A1"])
+    exp.ensure_well("A5").source = {"kind": "file", "bf": "/img/A5.tif"}
+    panel = _compare_panel(exp)
+    _choose(panel, "A5")
+    _press_compare(panel)
     assert _compare_children(panel) == []
-    assert any("opened at least once" in t for t in _labels_in(panel._compare_host))
+    assert any("A5" in t and "never been opened" in t for t in _labels_in(panel._compare_host))
 
 
 def test_separately_imaged_wells_are_reported_as_not_comparable(_app, tmp_path):
     exp = _with_views(tmp_path, ["A1", "A3"])              # no shared capture
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
     assert "exposure" in _compare_children(panel)[0].banner_text().lower()
 
 
 def test_wells_from_one_capture_are_reported_as_comparable(_app, tmp_path):
     exp = _with_views(tmp_path, ["A1", "A3"], capture="cap_001")
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
     assert "comparable by construction" in _compare_children(panel)[0].banner_text().lower()
 
 
-def test_changing_the_selection_while_the_tab_is_open_redraws_it(_app, tmp_path):
-    """The operator Ctrl-clicks a third well with the comparison in front. Before this the tab only
-    refreshed on being SHOWN, so it went on describing a selection that no longer existed."""
+def test_the_computed_verdict_still_leads_the_comparison(_app, tmp_path):
+    """The caution above the buttons must not have replaced the banner. They say different things:
+    the banner is derived from these wells' records, the caution is a general one about settings
+    nothing records."""
+    exp = _with_views(tmp_path, ["A1", "A3"], capture="cap_001")
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
+    banner = _compare_children(panel)[0].banner_text().lower()
+    caution = " ".join(_labels_in(panel._compare_hint)).lower()
+    assert "capture" in banner, banner
+    assert "gain" in caution and "capture" not in caution, caution
+
+
+# --- what a rebuild COSTS -------------------------------------------------------------------------
+#
+# Reading a record is ~19 ms (measured on 2.25 MB records) and the tab shows up to 24 of them. The
+# work happens off the UI thread and exactly once per press.
+
+def test_a_press_reads_each_chosen_record_once(_app, tmp_path, monkeypatch):
+    """One read per chosen well, not two. Both the numbers and the pictures come off that read."""
     exp = _with_views(tmp_path, ["A1", "A3", "A5"])
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
-    assert _wells_shown(panel) == ["A1", "A3"]
-    panel._plate._apply_click_selection("A5", ctrl=True, shift=False)   # tab already in front
-    _settle_compare(panel)
-    assert _wells_shown(panel) == ["A1", "A3", "A5"], "the open tab ignored the new selection"
-
-
-def test_deselecting_back_to_one_well_replaces_the_comparison_with_the_note(_app, tmp_path):
-    """The reverse direction, and the reason the old comparison is reparented rather than merely
-    dropped from the layout: a widget left parented is still painted."""
-    exp = _with_views(tmp_path, ["A1", "A3"])
-    panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
-    assert len(_compare_children(panel)) == 1
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)   # toggle A3 back off
-    _settle_compare(panel)
-    assert _compare_children(panel) == [], "the stale two-well comparison is still in the tab"
-
-
-def test_the_selection_is_not_re_read_while_another_tab_is_in_front(_app, tmp_path):
-    """Laziness is deliberate: the comparison reads every selected well's record off disk, and doing
-    that on each click while the parameter editor is on screen is work nobody asked for."""
-    exp = _with_views(tmp_path, ["A1", "A3"])
-    panel = _compare_panel(exp)
-    panel._right_tabs.setCurrentIndex(0)                   # Parameters
-    calls = []
-    panel._refresh_comparison = lambda: calls.append(1)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    assert calls == [], "the hidden comparison re-read the records on every click"
-
-
-# --------------------------------------------------------------------------------------------------
-# What a selection change COSTS. Following the selection made the tab re-read every selected well's
-# record on every Ctrl-click, twice over (once for the numbers inside compare_wells, once more for the
-# pictures), synchronously on the UI thread. Measured on 2.25 MB records: 19 ms per read, so a 24-well
-# selection froze the app for ~460 ms per click. These three pin the three things that fixed it.
-# --------------------------------------------------------------------------------------------------
-
-def test_a_selection_change_reads_each_selected_record_once(_app, tmp_path, monkeypatch):
-    """One read per selected well, not two. Both the numbers and the pictures come off that read."""
-    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
-    panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
-    _settle_compare(panel)
-    reads = _read_spy(monkeypatch)                     # count only the selection change that follows
-    panel._plate._apply_click_selection("A5", ctrl=True, shift=False)
-    _settle_compare(panel)
-    assert _wells_shown(panel) == ["A1", "A3", "A5"], "the control failed: the tab did not rebuild"
-    assert len(reads) == 3, f"3 selected wells cost {len(reads)} reads of the records: {reads}"
-
-
-def test_a_burst_of_selection_clicks_rebuilds_the_comparison_once(_app, tmp_path, monkeypatch):
-    """Ctrl-clicking a run of wells is ONE act of selecting. Refreshing per click re-read (and threw
-    away) every previously selected well's record each time, so the burst cost N² reads for a result
-    only its last iteration was ever going to show."""
-    exp = _with_views(tmp_path, ["A1", "A3", "A5", "B2"])
-    panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
-    _settle_compare(panel)
-    rebuilds = []
-    real_refresh = panel._refresh_comparison
-    panel._refresh_comparison = lambda: (rebuilds.append(1), real_refresh())[-1]
+    _choose(panel, "A1", "A3", "A5")
     reads = _read_spy(monkeypatch)
-    panel._plate._apply_click_selection("A5", ctrl=True, shift=False)
-    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)   # same burst, no pause
-    _settle_compare(panel)
-    assert _wells_shown(panel) == ["A1", "A3", "A5", "B2"], "the burst lost the final selection"
-    assert rebuilds == [1], f"the burst of 2 clicks rebuilt the tab {len(rebuilds)} times"
-    assert len(reads) == 4, f"the burst read the records {len(reads)} times, not 4: {reads}"
+    _press_compare(panel)
+    assert _wells_shown(panel) == ["A1", "A3", "A5"], "the control failed: the tab did not build"
+    assert len(reads) == 3, f"3 chosen wells cost {len(reads)} reads of the records: {reads}"
 
 
-def test_a_read_that_lands_after_the_selection_moved_on_is_dropped(_app, tmp_path):
-    """The stale-result guard. The records are read off the UI thread now, so a read of an earlier
-    selection can come back AFTER the operator has selected something else; painting it would leave a
-    comparison on screen describing a selection that no longer exists — which is the very bug the
-    selection-following was added to fix."""
+def test_a_read_that_lands_after_the_set_moved_on_is_dropped(_app, tmp_path):
+    """The stale-result guard. The records are read off the UI thread, so a read of an earlier set
+    can come back AFTER the operator has chosen something else; painting it would leave a comparison
+    on screen describing a set that no longer exists."""
     exp = _with_views(tmp_path, ["A1", "A3", "A5"])
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
-    _settle_compare(panel)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
     assert _wells_shown(panel) == ["A1", "A3"]
     superseded = panel._compare_generation - 1
     payload = ep._read_comparison_records([("A5", exp.wells["A5"].view_path)])
     panel._paint_comparison(superseded, payload)
     assert _wells_shown(panel) == ["A1", "A3"], "a superseded read painted over the current comparison"
+
+
+def test_a_read_in_flight_when_the_set_changes_cannot_paint_over_the_prompt(_app, tmp_path):
+    """The race the button opened. The records are read off the UI thread, so a press can still be in
+    flight when the operator picks another well. Nothing bumped the token on a pick, so that read came
+    back still matching and drew the PREVIOUS set's comparison over the prompt saying to press again.
+
+    Driven by handing ``_paint_comparison`` the token that was current at press time, which is exactly
+    what the worker's callback closes over.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
+    token = panel._compare_generation
+    _click_well(panel, "A5")                       # the set moved on; the flying read is now stale
+    assert _compare_children(panel) == []
+    payload = ep._read_comparison_records(
+        [(w, exp.wells[w].view_path) for w in ("A1", "A3")])
+    panel._paint_comparison(token, payload)
+    assert _compare_children(panel) == [], "a superseded read painted over the prompt"
 
 
 def test_a_read_that_lands_after_the_tab_is_gone_is_dropped(_app, tmp_path):
@@ -1158,14 +1449,12 @@ def test_a_read_that_lands_after_the_tab_is_gone_is_dropped(_app, tmp_path):
         pytest.skip("no shiboken6: cannot delete a widget's C++ half from Python")
     exp = _with_views(tmp_path, ["A1", "A3"])
     panel = _compare_panel(exp)
-    panel._plate.select("A1")
-    panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-    _show_compare_tab(panel)
-    _settle_compare(panel)
+    _choose(panel, "A1", "A3")
+    _press_compare(panel)
     token = panel._compare_generation
     payload = ep._read_comparison_records(
         [(w, exp.wells[w].view_path) for w in ("A1", "A3")])
-    cpp_delete(panel._compare_host)
+    cpp_delete(panel._compare_body)
     panel._paint_comparison(token, payload)            # must be a no-op, not a crash
 
 
@@ -1183,9 +1472,13 @@ def test_the_comparison_worker_names_the_group_the_swap_scan_reads(_app):
 
 
 def test_the_panel_never_opens_a_modal_comparison(_app, tmp_path):
-    """The operator's bug: the button popped a window over the plate. Two guards — the dialog class
-    is booby-trapped so CONSTRUCTING one fails, and the module's source is checked for any mention of
-    it, so a path this test does not walk cannot reintroduce it either."""
+    """The operator's original bug: a button popped a window over the plate. Two guards — the dialog
+    class is booby-trapped so CONSTRUCTING one fails, and the module's source is checked for any
+    mention of it, so a path this test does not walk cannot reintroduce it either.
+
+    The buttons that build the comparison now are IN the tab, not beside the plate, and both are
+    checked here — the point was never "no button", it was "no window".
+    """
     import inspect
     from raman.app import well_compare_dialog as wcd
 
@@ -1207,17 +1500,19 @@ def test_the_panel_never_opens_a_modal_comparison(_app, tmp_path):
     try:
         exp = _with_views(tmp_path, ["A1", "A3"])
         panel = _compare_panel(exp)
-        panel._plate.select("A1")
-        panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-        _show_compare_tab(panel)
+        _choose(panel, "A1", "A3")
+        _press_compare(panel)
         assert len(_compare_children(panel)) == 1
-        assert not panel._compare_host.findChildren(QDialog), "a dialog was built inside the tab"
+        assert panel.root.findChildren(QDialog) == [], "a dialog was built for the comparison"
     finally:
         if real is not None:
             wcd._WellCompareDialog = real
     assert "_WellCompareDialog" not in inspect.getsource(ep)
-    assert not any("Compare" in w.text() for w in panel.root.findChildren(ep.QPushButton)), (
-        "the Compare Wells button is back")
+    compare_buttons = [w for w in panel.root.findChildren(ep.QPushButton) if "Compare" in w.text()]
+    assert [w.text() for w in compare_buttons] == ["Compare Chosen Wells"], (
+        [w.text() for w in compare_buttons])
+    assert all(panel._compare_host.isAncestorOf(w) for w in compare_buttons), (
+        "the compare button is outside the tab it builds")
 
 
 def test_the_comparison_is_logged_with_the_wells_and_the_verdict(_app, tmp_path):
@@ -1236,9 +1531,8 @@ def test_the_comparison_is_logged_with_the_wells_and_the_verdict(_app, tmp_path)
     try:
         exp = _with_views(tmp_path, ["A1", "A3"], capture="cap_001")
         panel = _compare_panel(exp)
-        panel._plate.select("A1")
-        panel._plate._apply_click_selection("A3", ctrl=True, shift=False)
-        _show_compare_tab(panel)
+        _choose(panel, "A1", "A3")
+        _press_compare(panel)
     finally:
         logger.removeHandler(sink)
     said = " ".join(records)
@@ -1349,9 +1643,19 @@ def test_any_well_of_an_open_experiment_can_be_opened(_app):
 
 
 def test_open_is_not_offered_without_an_experiment(_app):
+    """The other side of the test above, and it asserted NOTHING until 2026-07-29: it selected a well
+    and stopped, so it passed whatever the panel did with it, opening included.
+
+    ``_maybe_open`` is the route the plate's double-click takes. Outside an experiment folder there is
+    nowhere to put a well that holds nothing, so an empty well must not open.
+    """
     exp = _imaged_exp(folder=None)
     panel = _panel_with_folder(exp)
+    opened = []
+    panel._on_open_well = opened.append
     panel._plate.select("A5")                       # empty, and nowhere to put anything
+    panel._maybe_open("A5")
+    assert opened == [], "an empty well was opened with no experiment to put it in"
 
 
 def _panel_with_folder(exp):
@@ -1403,3 +1707,318 @@ def test_an_all_wells_edit_still_reaches_a_well_with_no_override(_app):
     wdg.setCurrentText("RPMI-1640")
     panel._on_field_edit("media")
     assert exp.resolve_field("C3", "media") == ("RPMI-1640", "plate")
+
+
+# ==================================================================================================
+# The two selection-model defects behind "this feature does not work reliably for me"
+# ==================================================================================================
+#
+# The Compare Wells tab has its own picker now, but Ctrl-click still drives the BULK PARAMETER EDIT,
+# so both defects are fixed underneath rather than routed around. Each was measured on the real
+# widget before the fix; each test below goes red on the old code.
+
+
+def _bare_plate(on_open=None):
+    """A plate on its own, laid out, with a real geometry so ``_well_center`` hit-tests."""
+    w = ep._PlateWidget(well_ids=plate_well_ids(), status_of=lambda _w: "empty",
+                        cluster_palette=PALETTE, on_select=lambda _w: None, on_open=on_open)
+    w.resize(520, 340)
+    w.setAttribute(Qt.WA_DontShowOnScreen, True)
+    w.show()
+    QApplication.processEvents()
+    return w
+
+
+def test_a_ctrl_double_click_neither_opens_a_well_nor_collapses_the_selection(_app):
+    """Qt delivers the SECOND of two quick clicks as MouseButtonDblClick, not as a press.
+
+    Ctrl-clicking a well twice is how an operator un-picks it, and the two clicks are usually inside
+    the 400 ms double-click interval. Sent to ``select``, that event threw away every other selected
+    well and opened this one in Targeting — a whole mode switch, from the gesture meant to correct a
+    mistake. Measured on the widget: ['A1','A2'] became ['A2'] and ``on_open`` fired.
+    """
+    opened = []
+    w = _bare_plate(on_open=opened.append)
+    for wid in ("A1", "A2"):
+        QTest.mouseClick(w, Qt.LeftButton, Qt.ControlModifier, w._well_center(wid))
+    QTest.mouseDClick(w, Qt.LeftButton, Qt.ControlModifier, w._well_center("A2"))
+    assert opened == [], "a modifier-held double click opened a well"
+    assert w.selected_wells == ["A1"], (
+        f"the double click left {w.selected_wells}; it must be the Ctrl toggle it looks like")
+
+
+def test_a_plain_double_click_still_opens_the_well(_app):
+    """The control for the test above. Double-click-to-open is the ONLY route into a well from the
+    plate, so narrowing it would be worse than the bug."""
+    opened = []
+    w = _bare_plate(on_open=opened.append)
+    QTest.mouseDClick(w, Qt.LeftButton, Qt.NoModifier, w._well_center("B3"))
+    assert opened == ["B3"]
+    assert w.selected == "B3"
+
+
+def test_a_double_click_in_compare_mode_toggles_and_never_opens(_app):
+    """The new picker inherits nothing: clicking a chosen well twice quickly must un-choose it, and
+    the second of those clicks arrives here as a double click."""
+    opened = []
+    w = _bare_plate(on_open=opened.append)
+    w.set_tool("compare")
+    QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, w._well_center("C2"))
+    assert w.compare_wells == ["C2"]
+    QTest.mouseDClick(w, Qt.LeftButton, Qt.NoModifier, w._well_center("C2"))
+    assert w.compare_wells == [], "the second fast click did not un-choose the well"
+    assert opened == [], "the picker opened a well"
+
+
+def test_shift_click_can_shrink_a_range_not_only_grow_it(_app):
+    """Shift-click used to range from the PRIMARY and union into the existing set, so it could only
+    ever grow: shift A1→A3 then shift A3→B1 selected A1 through B1. Ranging from the ANCHOR — the
+    last plain or Ctrl click, which a Shift-click does not move — makes the gesture correctable."""
+    w = _bare_plate()
+    w.select("A1")
+    w._apply_click_selection("A4", ctrl=False, shift=True)
+    assert w.selected_wells == ["A1", "A2", "A3", "A4"]
+    w._apply_click_selection("A2", ctrl=False, shift=True)      # the operator overshot; pull it back
+    assert w.selected_wells == ["A1", "A2"], (
+        f"the range could not be shrunk: {w.selected_wells}")
+
+
+def test_a_shift_range_runs_in_plate_order_whichever_way_it_is_drawn(_app):
+    """Dragging a range backwards must give the same set as forwards, in the order the plate reads.
+    It used to return the anchor first and then the range, so B3→B1 came back as B3, B1, B2."""
+    w = _bare_plate()
+    w.select("B3")
+    w._apply_click_selection("B1", ctrl=False, shift=True)
+    assert w.selected_wells == ["B1", "B2", "B3"], w.selected_wells
+
+
+def test_a_ctrl_click_moves_the_anchor_so_the_next_shift_ranges_from_it(_app):
+    """The anchor is not frozen at the first selection: Ctrl-click sets it, which is what makes
+    "click here, shift-click there" work anywhere on the plate."""
+    w = _bare_plate()
+    w.select("A1")
+    w._apply_click_selection("B2", ctrl=True, shift=False)
+    w._apply_click_selection("B4", ctrl=False, shift=True)
+    assert w.selected_wells == ["B2", "B3", "B4"], w.selected_wells
+
+
+# ==================================================================================================
+# Plate layout — three complaints, each measured in pixels
+# ==================================================================================================
+#
+# Measured on the operator's own 2000x1250 window BEFORE the fix: the plate widget was 390x310 while
+# the diagram it draws is 378x252, so 29 px of blank widget sat above and below the diagram. The
+# legend was 37 px under the diagram and 30 px over the "Add Multi-Well Capture" button, and the
+# brush button's top edge was level with the widget's top, 29 px above the diagram's.
+
+
+def _laid_out_panel(width=2000, height=1250):
+    exp = _fake_exp()
+    panel = _panel(exp=exp)
+    panel.root.setAttribute(Qt.WA_DontShowOnScreen, True)
+    panel.root.resize(width, height)
+    panel.root.show()
+    QApplication.processEvents()
+    return panel
+
+
+def _in_root(panel, widget):
+    """``(x, y, w, h)`` of ``widget`` in the panel root's coordinates."""
+    tl = widget.mapTo(panel.root, widget.rect().topLeft())
+    return tl.x(), tl.y(), widget.width(), widget.height()
+
+
+def _diagram_bounds(panel):
+    """The drawn plate's top and bottom edges, in root coordinates — not the widget's."""
+    plate = panel._plate
+    body = plate._plate_rect()
+    top = plate.mapTo(panel.root, plate.rect().topLeft()).y()
+    return top + body.top(), top + body.bottom()
+
+
+def test_the_plate_widget_is_the_size_of_the_plate_it_draws(_app):
+    """The root cause of the other two. A widget taller than its diagram centres the diagram inside
+    it, and the surplus becomes blank space that nothing can be lined up against."""
+    panel = _laid_out_panel()
+    plate = panel._plate
+    top, bottom = _diagram_bounds(panel)
+    widget_top = plate.mapTo(panel.root, plate.rect().topLeft()).y()
+    slack_above = top - widget_top
+    slack_below = (widget_top + plate.height()) - bottom
+    assert slack_above <= plate._MARGIN + 1, f"{slack_above:.0f} px of blank widget above the plate"
+    assert slack_below <= plate._MARGIN + 1, f"{slack_below:.0f} px of blank widget below the plate"
+
+
+def test_the_legend_sits_against_the_plate_and_not_against_the_button(_app):
+    """It is read against the plate, so it belongs to the plate. It used to sit 37 px below the
+    diagram and 30 px above the capture button, which made it look like the button's caption."""
+    panel = _laid_out_panel()
+    _top, bottom = _diagram_bounds(panel)
+    lx, ly, _lw, lh = _in_root(panel, panel._legend)
+    _bx, by, _bw, _bh = _in_root(panel, panel._capture_btn)
+    to_plate = ly - bottom
+    to_button = by - (ly + lh)
+    assert to_plate <= 12, f"the legend is {to_plate:.0f} px below the plate diagram"
+    assert to_button > to_plate, (
+        f"the legend is {to_plate:.0f} px from the plate but {to_button:.0f} px from the button")
+
+
+def test_the_paint_button_lines_up_with_the_top_of_the_plate_diagram(_app):
+    """The operator asked for the TOP EDGES to align. The button used to start at the top of the
+    widget that draws the plate, which is 29 px above the plate itself."""
+    panel = _laid_out_panel()
+    top, _bottom = _diagram_bounds(panel)
+    _bx, by, _bw, _bh = _in_root(panel, panel._brush_btn)
+    assert abs(by - top) <= 1, f"the brush button starts at y={by} and the plate at y={top:.0f}"
+
+
+def test_the_plate_name_input_is_the_same_size_as_the_other_inputs(_app):
+    """It carried a 16px bold style, which made it half again as tall as every other field and made
+    it read as a heading rather than as something editable.
+
+    Asserted as a BINDING, not as a rendered number. The offscreen platform gives a QLineEdit and a
+    QComboBox the same 24 px hint, so an equal-heights assertion passes here whatever the code does —
+    it was the NATIVE style that returned 32 against 24 at the same font, which is what the operator
+    saw. What can be checked in both is that the field is pinned to the combo's own height: drop the
+    pin and the maximum goes back to unbounded.
+    """
+    panel = _laid_out_panel()
+    title, combo = panel._title_lbl, panel._color_combo
+    assert title.maximumHeight() == title.minimumHeight() == combo.sizeHint().height(), (
+        f"the plate name is not pinned to the other inputs' height "
+        f"({title.minimumHeight()}..{title.maximumHeight()} against {combo.sizeHint().height()})")
+    assert title.font().pixelSize() == combo.font().pixelSize(), (
+        "the plate name's text is a different size from the other inputs")
+    assert title.height() == combo.height()
+
+
+# --- the gate the operator applied is RECORDED on the experiment -----------------------------------
+#
+# The Gate and Counts tab produces the percent-positive column an operator copies into a figure. Until
+# 2026-07-29 nothing in the application ever called ``Experiment.set_gate_settings``: the panel kept
+# the threshold in its own widgets, and the index still wrote a "gate" key on every save — always the
+# shipped default, whatever the operator had set. The file therefore asserted a method nobody used.
+
+def test_the_threshold_the_operator_sets_is_recorded_on_the_experiment(_app, tmp_path):
+    """Move the threshold and the quantity on the real panel; the experiment must hold both."""
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    assert exp.gate_is_set() is False, "no gate has been applied yet, so none is recorded yet"
+    panel._right_tabs.setCurrentIndex(1)                    # Gate and Counts: loads and counts
+    panel._gate_panel._threshold.setValue(777.0)
+    combo = panel._gate_panel._quantity
+    combo.setCurrentIndex(combo.findData("fl_raw"))
+    assert exp.gate_is_set() is True
+    assert exp.gate_settings()["threshold"] == 777.0, exp.gate_settings()
+    assert exp.gate_settings()["quantity"] == "fl_raw", exp.gate_settings()
+
+
+def test_a_stored_gate_is_restored_onto_the_panel_and_visiting_the_tab_does_not_reset_it(_app,
+                                                                                         tmp_path):
+    """The other direction, and the regression that makes the first one safe.
+
+    Writing without restoring would be worse than not writing at all: opening a saved experiment and
+    glancing at the tab would recount at the panel's shipped default and overwrite the stored
+    threshold with it, so the figure's own number would be destroyed by looking at it.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    exp.set_gate_settings(threshold=777.0, quantity="fl_raw")
+    panel = _compare_panel(exp)
+    assert panel._gate_panel._threshold.value() == 777.0
+    assert panel._gate_panel._quantity.currentData() == "fl_raw"
+    panel._right_tabs.setCurrentIndex(1)                    # the visit that used to clobber it
+    assert exp.gate_settings()["threshold"] == 777.0, exp.gate_settings()
+    assert exp.gate_settings()["quantity"] == "fl_raw", exp.gate_settings()
+
+
+def test_looking_at_the_tab_does_not_rewrite_the_wells_a_narrowed_gate_was_recorded_over(_app,
+                                                                                          tmp_path):
+    """The blocking half of the same defect, end to end and through the real plate.
+
+    The recorded well set is the operand of a recorded percent-positive. It was written by
+    ``_announce`` and read by nothing, and ``_announce`` ran on every rebuild — so opening the tab
+    replaced the recorded wells with whatever the plate was selecting at that moment. Measured
+    before the fix on this fixture: a gate recorded over A3 came back as A1, A3, A5 after one look.
+
+    The plate's selection is left DIFFERENT from the recorded set on purpose, which is the whole
+    point: the two are allowed to differ, and it is the record that must win.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    exp.set_gate_settings(threshold=777.0, quantity="fl_raw", selected_only=True, wells=["A3"])
+    panel = _compare_panel(exp)
+    assert panel._gate_panel.recorded_wells() == ["A3"], "the stored well set was not restored"
+    panel._plate.select("A5")                               # ...and the plate now says something else
+    panel._right_tabs.setCurrentIndex(1)
+    assert exp.gate_settings()["wells"] == ["A3"], exp.gate_settings()
+    assert panel._gate_panel.recorded_wells() == ["A3"]
+    # The operator changing the gate DOES move it, or the guard above would just be "never write".
+    panel._gate_panel._threshold.setValue(555.0)
+    assert exp.gate_settings()["wells"] == ["A5"], exp.gate_settings()
+    assert exp.gate_settings()["threshold"] == 555.0
+
+
+def test_applying_a_gate_marks_the_experiment_unsaved_and_looking_at_the_tab_does_not(_app,
+                                                                                      tmp_path):
+    """The dirty signal is the reason ``set_gate_settings`` reports whether it changed.
+
+    Revised 2026-07-29 with the read-only-visit fix. Showing the tab used to record the panel's
+    shipped gate and report it as an unsaved change, so an experiment nobody had gated came away
+    claiming "positive is above 1000 on corrected fluorescence" — the very thing
+    ``Experiment.gate_is_set`` exists to keep out of the file. A gate is now recorded when the
+    operator applies one and at no other time, so the FIRST visit is silent and moving the threshold
+    is the first change.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    dirty = []
+    panel = ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
+                                cluster_palette=PALETTE, on_dirty=lambda: dirty.append(1))
+    panel._right_tabs.setCurrentIndex(1)
+    assert dirty == [], "merely showing the tab reported an unsaved change nobody made"
+    assert exp.gate_is_set() is False, "a gate nobody applied was written onto the experiment"
+    panel._gate_panel._threshold.setValue(777.0)
+    assert len(dirty) == 1, "the operator's own threshold was not reported as a change"
+    assert exp.gate_is_set() is True
+    before = len(dirty)
+    panel._right_tabs.setCurrentIndex(0)
+    panel._right_tabs.setCurrentIndex(1)                    # a second look at the same gate
+    assert len(dirty) == before, "revisiting the tab reported a change nobody made"
+    assert exp.gate_settings()["threshold"] == 777.0, exp.gate_settings()
+
+
+def test_the_wells_a_narrowed_gate_covered_travel_with_it(_app, tmp_path):
+    """"Selected wells only" makes the well set part of the gate, and the file is the only place it
+    could be recorded."""
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    panel._plate.select("A3")
+    panel._gate_panel._selected_only.setChecked(True)
+    panel._right_tabs.setCurrentIndex(1)
+    assert exp.gate_settings()["selected_only"] is True
+    assert exp.gate_settings()["wells"] == ["A3"], exp.gate_settings()
+
+
+def test_selected_wells_only_reads_the_wells_selected_on_the_plate(_app, tmp_path):
+    """The tick box's own tooltip says "only the wells selected on the plate". It asked the plate for
+    ``selected_ids()``, which no plate has ever had, so the guard around it was always false and the
+    narrowed gate silently counted the whole plate. MEASURED both ways, with a well selected that is
+    not the first one, so a mutation returning the first well cannot pass.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    panel._plate.select("A3")
+    narrowed = [str(r["well_id"]) for r in panel._gate_records(selected_only=True)]
+    assert narrowed == ["A3"], narrowed
+    everything = [str(r["well_id"]) for r in panel._gate_records(selected_only=False)]
+    assert everything == ["A1", "A3", "A5"], everything
+
+
+def test_the_narrowed_gate_table_counts_only_the_selected_wells(_app, tmp_path):
+    """...and it reaches the table the operator reads, not only the loader."""
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    panel._plate.select("A3")
+    panel._right_tabs.setCurrentIndex(1)
+    table = panel._gate_panel._table
+    assert [table.item(r, 0).text() for r in range(table.rowCount())] == ["A1", "A3", "A5"]
+    panel._gate_panel._selected_only.setChecked(True)
+    assert [table.item(r, 0).text() for r in range(table.rowCount())] == ["A3"]

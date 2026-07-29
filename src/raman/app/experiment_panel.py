@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 
-from qtpy.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
+from qtpy.QtCore import QPoint, QPointF, QRectF, Qt
 from qtpy.QtGui import QColor, QDoubleValidator, QIntValidator, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QComboBox,
@@ -46,6 +46,20 @@ from qtpy.QtWidgets import (
 from raman.app.gate_panel import build_gate_panel
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session.experiment import PLATE_ROWS, plate_well_ids, well_status
+from raman.session.timeline import (
+    EVENT_KIND_LABELS,
+    EVENT_KINDS,
+    SCOPE_PLATE,
+    SCOPE_WELLS,
+    TIME_HELP,
+    WHEN_HELP,
+    DateFormatError,
+    Timeline,
+    event_kind_label,
+    format_time,
+    format_when,
+    operator_when_text,
+)
 
 _logger = _get_logger("experiment")
 
@@ -76,11 +90,6 @@ _UNSAVED_FG = "#6B5A1E"
 _UNSAVED_BG = "#FBF3DD"
 
 # ---- the Compare Wells tab's reads -----------------------------------------------------------
-#: How long a burst of plate clicks is allowed to settle before the comparison re-reads (ms).
-#: Ctrl-clicking four wells is ONE act of selecting, not four, and each refresh reads every selected
-#: well's record off disk (measured: ~19 ms per 2.25 MB record). Short enough that a single click
-#: still feels immediate, long enough that a burst collapses into one read of the final selection.
-_COMPARE_DEBOUNCE_MS = 150
 #: ``qt_worker`` group for the comparison read, so a superseded read is cancelled and its result
 #: suppressed rather than painted over the newer one. The ``run_task`` call-site passes THIS constant:
 #: ``test_well_swap``'s scanner used to read ``group=`` as a static literal, which is why the call-site
@@ -88,6 +97,27 @@ _COMPARE_DEBOUNCE_MS = 150
 #: (``test_a_constant_named_group_is_scanned_out_of_a_real_file``), so the duplicate literal is no
 #: longer load-bearing. ``test_the_comparison_worker_names_the_group_the_swap_scan_reads`` pins the two.
 _COMPARE_GROUP = "well-comparison"
+
+# ---- the plate's armed tool ---------------------------------------------------------------------
+#: What the breadcrumb says while a tool is armed, keyed by the tool the plate is in. A table rather
+#: than a chain of ``if``s because the line has to be restated from TWO places — the paint buttons'
+#: own handler and the well picker's, which un-checks those buttons without emitting their signal —
+#: and a second copy of the wording is how the two drifted in the first place. A tool with no entry
+#: here (``'select'``) hands the line back to the selection instead of keeping the last tool's.
+_TOOL_BREADCRUMB = {
+    "paint": "Drag across wells to copy the first well's parameters onto empty ones.",
+    "erase": "Drag across wells to clear their parameters. Images and measurements are kept.",
+    "compare": "Click wells on the plate to choose them for the comparison. Click a chosen well "
+               "again to take it out.",
+}
+
+# ---- the Time Course tab -----------------------------------------------------------------------
+#: What the event scope selector offers, and what each choice hands the model. "Selected Wells" reads
+#: the plate's OWN selection rather than a second well picker: choosing which wells an event touched
+#: is the same gesture as choosing which wells to edit, and the plate is already on screen beside it.
+_TIMELINE_SCOPES = (("All Wells", SCOPE_PLATE), ("Selected Wells", SCOPE_WELLS))
+#: How many wells the per-well line spells out before it starts counting instead.
+_TIMELINE_WELL_LINES = 4
 
 
 def _read_comparison_records(pairs, task=None):
@@ -373,7 +403,8 @@ QGroupBox {{ background: #FFFFFF; border: 1px solid {_HAIRLINE}; border-radius: 
              color: {_INK}; }}
 QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 4px; }}
 QLabel {{ color: #333333; font-size: 12px; }}
-#exp_title {{ font-size: 16px; font-weight: 600; color: {_INK}; }}
+/* The plate name is an INPUT, not a heading. It carried 16px bold, which made it 32 px tall beside
+   24 px inputs and read as a title the operator could not edit. It now matches every other field. */
 QLineEdit, QComboBox {{ font-size: 12px; padding: 3px 6px; background: #FFFFFF;
                         border: 1px solid #C9C9CF; border-radius: 4px; color: #333333; }}
 QLineEdit:focus, QComboBox:focus {{ border-color: {_ACCENT}; }}
@@ -413,6 +444,12 @@ class _PlateWidget(QWidget):
     acquired), swappable via ``set_color_of`` so the panel can paint by any recorded variable. ``color_for``
     reads whatever is active. Selection gets a high-contrast dark ring; hover gets a subtle blue ring.
     Hit-testing maps a click to the well circle that contains it; single-click selects, double-click opens.
+
+    FOUR tool modes, not three. ``select`` / ``paint`` / ``erase`` are the originals; ``compare`` is the
+    mode the Compare Wells tab arms with its "Choose Wells" button, where a click TOGGLES a well in a
+    comparison set that is kept separate from the ordinary selection. Separate because they answer
+    different questions: the ordinary selection is what a parameter edit applies to, and a comparison
+    is a set of wells to look at. Making one serve both is what forced the operator onto Ctrl-click.
     """
 
     _BODY_FILL = QColor(236, 236, 234)
@@ -424,11 +461,19 @@ class _PlateWidget(QWidget):
     _WELL_ID_COLOR = QColor(45, 45, 50)
     _SELECT_RING = QColor(22, 22, 27)
     _HOVER_RING = QColor(90, 160, 224)
+    #: The comparison set's ring. A violet that is nowhere else on this plate — the status palette is
+    #: grey/amber/blue/green and the selection ring is near-black — so "chosen to compare" cannot be
+    #: read as "selected" or as a status. Drawn OUTSIDE the selection ring so a well can be both.
+    _COMPARE_RING = QColor(124, 58, 168)
+    _COMPARE_RING_INNER = QColor(255, 255, 255, 210)
 
     _ASPECT = 3.0 / 2.0
+    #: Blank border between the widget's edge and the plate body, in px. Named because the panel
+    #: aligns the tool bar's first button to it — the plate DIAGRAM's top edge, not the widget's.
+    _MARGIN = 6.0
 
     def __init__(self, *, well_ids, status_of, cluster_palette, on_select, on_open=None,
-                 on_paint=None, parent=None):
+                 on_paint=None, on_compare_pick=None, parent=None):
         super().__init__(parent)
         self.well_ids = list(well_ids)
         self._status_of = status_of
@@ -439,10 +484,16 @@ class _PlateWidget(QWidget):
         #: marks the well the stroke STARTED on — for the brush that is the source whose values are
         #: being copied, not a destination.
         self._on_paint = on_paint
+        #: ``on_compare_pick(chosen_ids)`` after a click in ``compare`` mode changed the set.
+        self._on_compare_pick = on_compare_pick
         self._tool = "select"
         self._stroke = None              # the set of wells this drag has already visited
         self._selected = None            # the PRIMARY (last-clicked) well — drives the editor context
         self._selected_wells = []        # the full selection SET (multi-select); primary is included
+        #: Where a Shift range starts. Held separately from ``_selected``, which every Shift-click
+        #: moves — that is why the old Shift-click could only ever GROW the selection.
+        self._anchor = None
+        self._compare_wells = []         # the comparison set — independent of the selection above
         self._hovered = None
         # The active colouring: by default the well status. Swapped by set_color_of() for color-by-field.
         self._color_of = lambda wid: _status_color(self._status_of(wid))
@@ -451,7 +502,13 @@ class _PlateWidget(QWidget):
         # Bigger than the first cut (was 360-540): the plate is the primary object on the left pane.
         self.setMinimumSize(380, 253)
         self.setMaximumSize(860, 573)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # heightForWidth, so the widget is EXACTLY the plate it draws. It used to carry a 310 px
+        # minimum height while the drawn body needed 264 at the pane's real width, which left 29 px
+        # of blank widget above and below the diagram — the gap that pushed the legend away from the
+        # plate and the tool bar above its top edge. Measured before/after: 29 px -> 6 px.
+        pol = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        pol.setHeightForWidth(True)
+        self.setSizePolicy(pol)
 
         self._rc = {}
         for wid in self.well_ids:
@@ -472,10 +529,30 @@ class _PlateWidget(QWidget):
         return self._color_of(well_id)
 
     # --- geometry -----------------------------------------------------------
+    def hasHeightForWidth(self):                     # noqa: N802 (Qt naming)
+        return True
+
+    def heightForWidth(self, width):                 # noqa: N802 (Qt naming)
+        """The height at which the drawn plate exactly fills the widget.
+
+        ``_plate_rect`` keeps a 3:2 body inside a ``_MARGIN`` border and CENTRES it, so any surplus
+        height becomes blank widget above and below the diagram. Reporting the exact height means
+        there is no surplus: the diagram's top edge sits ``_MARGIN`` below the widget's, and its
+        bottom edge ``_MARGIN`` above — which is what lets the legend sit against the plate and the
+        tool bar line up with it.
+        """
+        w = max(self.minimumWidth(), min(int(width), self.maximumWidth()))
+        return int(round((w - 2 * self._MARGIN) / self._ASPECT + 2 * self._MARGIN))
+
+    def sizeHint(self):                              # noqa: N802 (Qt naming)
+        from qtpy.QtCore import QSize
+        w = max(self.minimumWidth(), min(self.width() or self.minimumWidth(), self.maximumWidth()))
+        return QSize(w, self.heightForWidth(w))
+
     def _plate_rect(self) -> QRectF:
         w = float(self.width())
         h = float(self.height())
-        m = 6.0
+        m = self._MARGIN
         avail_w = max(1.0, w - 2 * m)
         avail_h = max(1.0, h - 2 * m)
         if avail_w / avail_h > self._ASPECT:
@@ -540,21 +617,27 @@ class _PlateWidget(QWidget):
             return
         self._selected = well_id
         self._selected_wells = [well_id]
+        self._anchor = well_id
         self.update()
         if self._on_select is not None:
             self._on_select(well_id)
 
     def _apply_click_selection(self, wid, ctrl, shift):
         """Mouse-driven selection with modifiers: plain = single (reset); Ctrl = toggle in the set; Shift =
-        extend the set over the row-major range from the primary to ``wid``. Fires ``on_select`` with the
-        new primary so the editor follows the last-touched well."""
-        if shift and self._selected is not None and self._selected in self.well_ids:
-            i0 = self.well_ids.index(self._selected)
+        the row-major range from the ANCHOR to ``wid``. Fires ``on_select`` with the new primary so the
+        editor follows the last-touched well.
+
+        The anchor is the last plain or Ctrl click, and a Shift-click does NOT move it. It used to
+        range from the PRIMARY and union the result into whatever was already selected, which made
+        the gesture one-way: shift A1→A3 then shift A3→B1 left A1 through B1 selected instead of the
+        range the operator had just asked for, and there was no way to shrink a range except to start
+        over with a plain click. Measured on the real widget before the fix.
+        """
+        if shift and (self._anchor or self._selected) in self.well_ids:
+            i0 = self.well_ids.index(self._anchor or self._selected)
             i1 = self.well_ids.index(wid)
             lo, hi = (i0, i1) if i0 <= i1 else (i1, i0)
-            for w in self.well_ids[lo:hi + 1]:
-                if w not in self._selected_wells:
-                    self._selected_wells.append(w)
+            self._selected_wells = list(self.well_ids[lo:hi + 1])
             self._selected = wid
         elif ctrl:
             if wid in self._selected_wells:
@@ -563,12 +646,40 @@ class _PlateWidget(QWidget):
             else:
                 self._selected_wells.append(wid)
                 self._selected = wid
+            self._anchor = wid
         else:
             self._selected_wells = [wid]
             self._selected = wid
+            self._anchor = wid
         self.update()
         if self._on_select is not None:
             self._on_select(self._selected)
+
+    # --- the comparison set (the "Choose Wells" tool) ------------------------
+    @property
+    def compare_wells(self):
+        """The wells chosen for a comparison, in the order they were picked. Independent of the
+        ordinary selection: choosing wells to look at is not the same act as selecting wells to edit."""
+        return list(self._compare_wells)
+
+    def toggle_compare_well(self, well_id):
+        """Add ``well_id`` to the comparison set, or take it out if it is already in. Returns whether
+        it ended up chosen; fires ``on_compare_pick`` with the new set."""
+        if well_id not in self._rc:
+            return False
+        chosen = well_id not in self._compare_wells
+        if chosen:
+            self._compare_wells.append(well_id)
+        else:
+            self._compare_wells.remove(well_id)
+        self.update()
+        if self._on_compare_pick is not None:
+            self._on_compare_pick(self.compare_wells)
+        return chosen
+
+    # There is deliberately no clear_compare_wells(). Nothing needs one: leaving the tab keeps the
+    # set (so re-arming the picker carries on), a mode switch builds a new plate, and a well is taken
+    # out by clicking it again. An untested method nothing calls is a liability, not an affordance.
 
     def refresh(self):
         self.update()
@@ -654,6 +765,16 @@ class _PlateWidget(QWidget):
             p.setPen(QPen(self._HOVER_RING, 2.0))
             p.drawEllipse(center, radius + 2.5, radius + 2.5)
 
+        if wid in self._compare_wells:
+            # OUTSIDE the selection ring and in a colour used nowhere else, so a well that is both
+            # selected and chosen shows both marks rather than one hiding the other. The white
+            # underlay keeps the violet legible against a dark status fill.
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(self._COMPARE_RING_INNER, 1.5))
+            p.drawEllipse(center, radius + 5.0, radius + 5.0)
+            p.setPen(QPen(self._COMPARE_RING, 3.0))
+            p.drawEllipse(center, radius + 6.5, radius + 6.5)
+
         p.setPen(self._WELL_ID_COLOR)
         lab = p.font()
         lab.setPointSizeF(max(5.5, radius * 0.55))
@@ -670,14 +791,17 @@ class _PlateWidget(QWidget):
         return ev.pos()
 
     def set_tool(self, tool):
-        """``'select'`` (default), ``'paint'`` or ``'erase'``. Changes what a press-and-drag DOES."""
-        self._tool = tool if tool in ("select", "paint", "erase") else "select"
+        """``'select'`` (default), ``'paint'``, ``'erase'`` or ``'compare'``. Changes what a press DOES."""
+        self._tool = tool if tool in ("select", "paint", "erase", "compare") else "select"
         self.setCursor(Qt.CursorShape.ArrowCursor if self._tool == "select"
                        else Qt.CursorShape.PointingHandCursor)
         self.update()
 
     def mousePressEvent(self, ev):
         wid = self._well_at(self._event_pos(ev))
+        if wid is not None and self._tool == "compare":
+            self.toggle_compare_well(wid)             # a click chooses; a second click un-chooses
+            return
         if wid is not None and self._tool != "select":
             # A stroke, not a selection. Each well is visited ONCE per stroke however many move
             # events cross it, so dragging back and forth cannot apply the same edit repeatedly.
@@ -694,17 +818,40 @@ class _PlateWidget(QWidget):
             super().mousePressEvent(ev)
 
     def mouseDoubleClickEvent(self, ev):
+        """A second click inside the double-click interval — which Qt delivers INSTEAD of a press.
+
+        That is why this cannot just open the well. Clicking a well twice in quick succession is the
+        natural way to undo a pick, and every one of those second clicks arrives here rather than at
+        ``mousePressEvent``. Sent to ``select`` unconditionally, it collapsed a multi-well selection
+        to that one well and opened it in Targeting — a mode switch the operator never asked for, on
+        the gesture they used to CORRECT a mistake. Measured on the real widget: a Ctrl double-click
+        on a co-selected well left one well selected and fired ``on_open``.
+
+        So each mode answers for its own second click: ``compare`` toggles again, a modifier-held
+        click repeats the selection it would have made, and a tool stroke ignores it. Only a plain
+        double-click with no tool armed opens the well.
+        """
         wid = self._well_at(self._event_pos(ev))
-        if wid is not None:
-            self.select(wid)
-            if self._on_open is not None:
-                self._on_open(wid)
-        else:
+        if wid is None:
             super().mouseDoubleClickEvent(ev)
+            return
+        if self._tool == "compare":
+            self.toggle_compare_well(wid)
+            return
+        if self._tool != "select":
+            return                                    # mid-stroke; a paint tool has no "open"
+        mods = ev.modifiers()
+        if mods & (Qt.ControlModifier | Qt.ShiftModifier):
+            self._apply_click_selection(wid, bool(mods & Qt.ControlModifier),
+                                        bool(mods & Qt.ShiftModifier))
+            return
+        self.select(wid)
+        if self._on_open is not None:
+            self._on_open(wid)
 
     def mouseMoveEvent(self, ev):
         wid = self._well_at(self._event_pos(ev))
-        if (self._tool != "select" and self._stroke is not None
+        if (self._tool not in ("select", "compare") and self._stroke is not None
                 and ev.buttons() & Qt.MouseButton.LeftButton):
             if wid is not None and wid not in self._stroke:
                 self._stroke.add(wid)
@@ -753,7 +900,7 @@ class _ExperimentPanel:
         self._selected = None
         self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all 24)
         self._color_by = "Status"          # 'Status' or a categorical field key
-        self._tool = "select"              # 'select' | 'paint' | 'erase' — what a drag on the plate does
+        self._tool = "select"              # 'select' | 'paint' | 'erase' | 'compare' — what a click does
         self._paint_source = None          # the parameters the brush picked up at the stroke's start
         self._paint_skipped = []           # wells a stroke declined to touch, reported afterwards
         self._field_inputs = {}            # key -> (widget, kind)
@@ -764,6 +911,9 @@ class _ExperimentPanel:
         # superseded selection and is dropped rather than painted. Set BEFORE _build, which builds
         # the Compare Wells tab and can refresh it during construction.
         self._compare_generation = 0
+        # (threshold, quantity) the comparison NOW ON SCREEN was counted at, or None when nothing is
+        # drawn. Set BEFORE _build for the same reason as the generation above.
+        self._drawn_gate = None
         self._build()
 
     # --- container reads / cascade resolution -------------------------------
@@ -803,6 +953,7 @@ class _ExperimentPanel:
         outer.addWidget(self._build_left_pane(), 0)
         outer.addWidget(self._build_right_tabs(), 1)   # the editor grows to fill the width
 
+        self._match_title_height()
         self._refresh_progress()
         self._refresh_save_hint()
         self._apply_color_by()
@@ -818,6 +969,22 @@ class _ExperimentPanel:
         # Anchor the controller to the root so its bound-method slots outlive the factory return.
         w._experiment_panel = self
 
+    def _match_title_height(self):
+        """Give the plate name the same height as the other inputs above the plate.
+
+        Matching the font was not enough. Measured on the operator's own window: at the same 12 px
+        font a QLineEdit's size hint came back 32 px against the combo's 24, so the name field still
+        stood a third taller than everything around it and went on reading as a heading.
+
+        Read off the combo rather than hard-coded, so it follows the theme and the display scaling
+        instead of pinning a number that is only right on one machine — and read AFTER the tree is
+        assembled and polished, because an unpolished combo reports its unstyled hint (22 px here,
+        against the 24 it settles at), which would leave the name field two pixels SHORT instead.
+        """
+        for w in (self._color_combo, self._title_lbl):
+            w.ensurePolished()
+        self._title_lbl.setFixedHeight(self._color_combo.sizeHint().height())
+
     def _build_right_tabs(self):
         """Parameters and the cross-well gate, side by side under the same plate.
 
@@ -828,7 +995,13 @@ class _ExperimentPanel:
         """
         tabs = QTabWidget()
         tabs.addTab(self._build_right_pane(), "Parameters")
-        self._gate_panel = build_gate_panel(load_records=self._gate_records)
+        # The gate is handed the experiment's stored one and hands back whatever the operator applies.
+        # Both directions are needed together: without the restore, opening a saved experiment and
+        # visiting this tab would recount at the panel's default and overwrite the stored threshold
+        # with it; without the write, the file would keep asserting a gate nobody set.
+        self._gate_panel = build_gate_panel(load_records=self._gate_records,
+                                            settings=self._stored_gate(),
+                                            on_change=self._on_gate_applied)
         tabs.addTab(self._gate_panel, "Gate and Counts")
         # Comparing wells is somewhere the operator RETURNS to while working, not a one-shot answer
         # to dismiss, so it sits beside the other two rather than in a modal window. It is the ONLY
@@ -836,69 +1009,239 @@ class _ExperimentPanel:
         # second way into one place is one more thing to explain — and the button's eligibility rule
         # was character-for-character the tab's (two or more selected wells that each have a view
         # record), so nothing the operator could do has been narrowed by removing it.
-        self._compare_host = QWidget()
-        QVBoxLayout(self._compare_host).setContentsMargins(0, 0, 0, 0)
-        tabs.addTab(self._compare_host, "Compare Wells")
-        # Coalesces a burst of plate clicks into one refresh (see _COMPARE_DEBOUNCE_MS). Parented to
-        # the host so it dies with the tab it serves rather than outliving it as a bare QObject.
-        self._compare_debounce = QTimer(self._compare_host)
-        self._compare_debounce.setSingleShot(True)
-        self._compare_debounce.timeout.connect(self._on_compare_debounce_elapsed)
-        # Both the gate and the comparison re-read on being SHOWN: each touches every selected well's
-        # record, and doing that on every metadata keystroke would be work nobody asked for.
+        tabs.addTab(self._build_compare_tab(), "Compare Wells")
+        # The time course gets its own tab rather than a section of the parameters form, because it
+        # is not a per-well parameter: "Day 5, A1/A3/A5 harvested" is one statement about several
+        # wells at once, and the form's whole grammar is one field on one well. It also has to sit
+        # beside the plate, since the plate is how a set of wells is chosen.
+        tabs.addTab(self._build_timeline_tab(), "Time Course")
+        # The gate re-reads on being SHOWN: it touches every selected well's record, and doing that
+        # on every metadata keystroke would be work nobody asked for. A comparison is BUILT by its own
+        # button and by nothing else; one already on screen is re-counted on being shown if the gate
+        # it was counted at has moved since (see _recount_if_the_gate_moved).
         tabs.currentChanged.connect(self._on_right_tab_changed)
         self._right_tabs = tabs
         return tabs
 
     def _on_right_tab_changed(self, index):
         widget = self._right_tabs.widget(index)
+        if widget is self._compare_host:
+            self._refresh_compare_controls()
+            self._recount_if_the_gate_moved()
+            return
+        # Leaving the tab DISARMS the picker. Its button is in that tab, so once another tab is in
+        # front there is nothing on screen saying the plate is in a mode where clicking a well does
+        # not select it — and an armed mode nobody can see is exactly how "the plate stopped working"
+        # happens. The chosen set is kept, so pressing Choose Wells again carries on where it left off.
+        if self._select_wells_btn.isChecked():
+            self._select_wells_btn.setChecked(False)
+            self._on_select_wells_toggled(False)
         if widget is self._gate_panel:
             self._gate_panel.reload()
-        elif widget is self._compare_host:
-            self._refresh_comparison()
+        elif widget is self._timeline_host:
+            # Re-read on being shown. The days themselves only change from inside this tab, but the
+            # per-well line under them answers a question about the PLATE selection, which moves
+            # while the operator is somewhere else entirely.
+            self._refresh_timeline()
 
-    def _comparison_is_showing(self):
-        """Is the Compare Wells tab the one on screen?
+    # --- the Compare Wells tab ------------------------------------------------
+    def _build_compare_tab(self):
+        """The tab's permanent furniture: the caution, the two buttons, the running list, the result.
 
-        Asked of the tab widget rather than of ``isVisible()`` deliberately: a headless (offscreen)
-        panel is never "visible" in Qt's sense, so an ``isVisible()`` guard would make the
-        refresh-on-selection path untestable — and untested — while behaving differently in the two
-        environments. "Which tab is current" is the same answer in both.
+        Only the RESULT area is rebuilt. The controls have to survive every rebuild — a button that
+        vanishes while its own comparison is being drawn is not a button — so they are built once and
+        the comparison is drawn into ``_compare_body`` underneath them.
         """
-        tabs = getattr(self, "_right_tabs", None)
-        host = getattr(self, "_compare_host", None)
-        return tabs is not None and host is not None and tabs.currentWidget() is host
+        self._compare_host = QWidget()
+        v = QVBoxLayout(self._compare_host)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+        v.addWidget(self._build_compare_hint())
 
-    def _refresh_comparison_if_showing(self):
-        """Follow the plate selection, but only while the comparison is the tab being looked at, and
-        only once a burst of clicks has settled.
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(8)
+        # "Choose", never "Select". The plate already has a SELECTION — the wells an edit applies to,
+        # ringed near-black, which the Gate and Counts tab also calls "selected wells" — and this tool
+        # builds a different set, ringed violet, deliberately independent of it
+        # (test_choosing_wells_does_not_disturb_the_editing_selection). Both buttons said "Selected"
+        # while the label under them said "Chosen", so one panel used one word for two sets and the
+        # button promised the set it did not compare.
+        self._select_wells_btn = QPushButton("Choose Wells")
+        self._select_wells_btn.setCheckable(True)
+        self._select_wells_btn.setToolTip(
+            "Turn this on, then click wells on the plate to choose them. Click a chosen well again "
+            "to take it out. Chosen wells are ringed in violet. This is a separate set from the "
+            "wells selected for editing.")
+        self._select_wells_btn.clicked.connect(self._on_select_wells_toggled)
+        rl.addWidget(self._select_wells_btn)
+        self._compare_btn = QPushButton("Compare Chosen Wells")
+        self._compare_btn.setStyleSheet(_PRIMARY_BTN_QSS)
+        self._compare_btn.setToolTip("Read the chosen wells' records and draw them side by side.")
+        self._compare_btn.clicked.connect(self._on_compare_pressed)
+        rl.addWidget(self._compare_btn)
+        rl.addStretch(1)
+        v.addWidget(row)
 
-        Selecting wells with Parameters or Gate on screen must not pay for reading every selected
-        well's record; switching TO the tab rebuilds it anyway (``_on_right_tab_changed``).
+        self._compare_chosen_lbl = QLabel()
+        self._compare_chosen_lbl.setWordWrap(True)
+        self._compare_chosen_lbl.setStyleSheet(f"color:{_INK}; font-size:12px;")
+        v.addWidget(self._compare_chosen_lbl)
 
-        The debounce is the other half: Ctrl-clicking a run of wells is one act of selecting, and
-        refreshing per click read (and threw away) every previously selected well's record each time.
+        self._compare_body = QWidget()
+        body = QVBoxLayout(self._compare_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(self._compare_body, 1)
+        self._refresh_compare_controls()
+        self._show_compare_prompt()
+        return self._compare_host
+
+    def _build_compare_hint(self):
+        """The general caution, embedded and dismissible — NOT a popup, and NOT the verdict.
+
+        Its relationship to the verdict banner inside a drawn comparison
+        (:func:`raman.session.well_compare.fl_comparability`) is a division of what each can know:
+
+        * the BANNER is computed from the records. It can say the wells came from one capture, or
+          that their illumination correction was fitted per crop, because those facts are written
+          down. It only exists once a comparison has been built.
+        * this HINT is a general caution about facts the app has no record of at all. Nothing stores
+          the camera gain, the exposure time or the laser power, so no computation can rule out that
+          they changed between two separately-imaged wells. It is shown BEFORE any records are read,
+          which is when the operator is deciding what to compare.
+
+        They are complementary, not duplicates: the hint never contradicts the banner (it says values
+        MAY not be comparable; the banner says whether the records show they are), and neither is
+        derivable from the other.
+
+        DISMISSAL LASTS AS LONG AS THIS PANEL DOES, and no longer. It is not written to disk, not put
+        in QSettings, and not remembered per experiment: the Experiment tab is rebuilt on every mode
+        switch, so the caution comes back the next time the operator arrives at it. A warning about
+        whether numbers mean anything should not be silenceable forever with one click — but nagging
+        it back on every well picked is how a warning gets ignored, so within one visit it stays shut.
         """
-        if not self._comparison_is_showing():
+        self._hint_dismissed = False
+        box = QFrame()
+        box.setStyleSheet(f"background:{_UNSAVED_BG}; border:1px solid #E3CE93; border-radius:4px;")
+        h = QHBoxLayout(box)
+        h.setContentsMargins(10, 8, 6, 8)
+        h.setSpacing(8)
+        text = QLabel("Fluorescence values may not be comparable if camera settings such as gain, "
+                      "exposure time or laser power changed between imaging.")
+        text.setWordWrap(True)
+        text.setStyleSheet(f"color:{_UNSAVED_FG}; font-size:12px; border:none; background:transparent;")
+        h.addWidget(text, 1)
+        close = QPushButton("✕")
+        close.setFixedSize(20, 20)
+        close.setToolTip("Hide this note for now. It comes back the next time this tab is rebuilt.")
+        close.setStyleSheet(f"QPushButton {{ border:none; background:transparent; "
+                            f"color:{_UNSAVED_FG}; font-weight:bold; }}")
+        close.clicked.connect(self._on_dismiss_compare_hint)
+        h.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self._compare_hint = box
+        self._compare_hint_close = close
+        box.setVisible(False)
+        return box
+
+    def _on_dismiss_compare_hint(self):
+        self._hint_dismissed = True
+        self._compare_hint.setVisible(False)
+
+    def _on_select_wells_toggled(self, checked):
+        """Arm or disarm the plate's fourth tool. Mutually exclusive with the brush and the eraser —
+        one press must not do two different things to a well.
+
+        ``setChecked(False)`` on the paint buttons emits no ``clicked`` signal, so their handler does
+        NOT run here and everything it would have done has to be done on this path too. The
+        breadcrumb is the part that was missed: see :meth:`_update_tool_breadcrumb`.
+        """
+        if checked:
+            self._brush_btn.setChecked(False)
+            self._eraser_btn.setChecked(False)
+        self._tool = "compare" if checked else "select"
+        self._plate.set_tool(self._tool)
+        self._update_tool_breadcrumb()
+        self._refresh_compare_controls()
+
+    def _on_compare_pick(self, chosen):
+        """A well was chosen or un-chosen on the plate.
+
+        Any comparison already drawn is discarded here. It described the previous set, and a picture
+        that no longer matches the list above it is worse than no picture — that is the same defect
+        the old selection-following was added to fix, and dropping it is how the "nothing renders
+        until the button is pressed" rule stays true after the first press as well as before it.
+        """
+        self._refresh_compare_controls()
+        self._show_compare_prompt()
+
+    def _refresh_compare_controls(self):
+        """Enable/disable the compare button, restate the running list, show or hide the caution.
+
+        ONE well is a valid comparison: the operator may want to look at a single well's pictures and
+        numbers, and there is no reason to make them pick a second one to do it.
+        """
+        chosen = self._plate.compare_wells if getattr(self, "_plate", None) is not None else []
+        self._compare_btn.setEnabled(bool(chosen))
+        if chosen:
+            self._compare_chosen_lbl.setText(
+                f"Chosen: {', '.join(chosen)} ({len(chosen)} " + ("well)" if len(chosen) == 1
+                                                                  else "wells)"))
+        elif self._select_wells_btn.isChecked():
+            self._compare_chosen_lbl.setText("No wells chosen yet. Click wells on the plate.")
+        else:
+            self._compare_chosen_lbl.setText(
+                "No wells chosen yet. Press Choose Wells, then click wells on the plate.")
+        self._compare_hint.setVisible(len(chosen) > 1 and not self._hint_dismissed)
+
+    def _show_compare_prompt(self):
+        """Put the "press the button" line in the result area, replacing whatever was drawn there.
+
+        Bumping the generation is what makes the replacement stick. The records are read off the UI
+        thread, so a press can still be in flight when the operator picks another well: without this
+        the read would come back carrying a token that still matched, and would paint a comparison of
+        the PREVIOUS set straight over this prompt. Cancelling the group as well means the read stops
+        as soon as it notices rather than running to completion for a result nobody will see.
+        """
+        from raman.core.qt_worker import cancel_group
+        self._compare_generation += 1
+        cancel_group(_COMPARE_GROUP)
+        lay = self._clear_comparison()
+        if lay is None:
             return
-        self._compare_debounce.start(_COMPARE_DEBOUNCE_MS)   # restarting is what coalesces the burst
+        chosen = self._plate.compare_wells if getattr(self, "_plate", None) is not None else []
+        lay.addWidget(self._compare_note(
+            "Press Compare Chosen Wells to read these wells and draw them side by side."
+            if chosen else
+            "Press Choose Wells, then click each well on the plate. A well has to have been opened "
+            "at least once for there to be anything to show."))
+        lay.addStretch(1)
 
-    def _on_compare_debounce_elapsed(self):
-        """The selection has settled. Re-check the tab: it may have been switched away from while the
-        debounce was running, and a refresh then would read every record for a tab nobody is on."""
-        if self._comparison_is_showing():
-            self._refresh_comparison()
+    def _on_compare_pressed(self):
+        """The one thing that builds a comparison."""
+        if not self._plate.compare_wells:
+            return                                # the button is disabled; a shortcut must refuse too
+        self._refresh_comparison()
 
     def _clear_comparison(self):
-        """Empty the Compare Wells tab and hand back its layout — ``None`` if the host is gone.
+        """Empty the RESULT area of the Compare Wells tab and hand back its layout — ``None`` if the
+        tab is gone.
 
-        The ``None`` matters because the reading is off-thread now: a result can arrive after the
-        panel was torn down (a mode switch rebuilds the tab), and writing into a deleted widget takes
-        the app down. Asking here, once, keeps that check off every caller.
+        The result area only, not the whole tab: the two buttons and the running list are permanent
+        furniture and must outlive every rebuild.
+
+        The ``None`` matters because the reading is off-thread: a result can arrive after the panel
+        was torn down (a mode switch rebuilds the tab), and writing into a deleted widget takes the
+        app down. Asking here, once, keeps that check off every caller.
+
+        Emptying the area also forgets the gate the emptied comparison was counted at. Every path
+        that puts a comparison on screen goes through here first and re-records it afterwards
+        (:meth:`_paint_comparison`), so "which gate is on screen" cannot outlive the picture.
         """
-        host = getattr(self, "_compare_host", None)
+        self._drawn_gate = None
+        body = getattr(self, "_compare_body", None)
         try:
-            lay = host.layout() if host is not None else None
+            lay = body.layout() if body is not None else None
         except RuntimeError:                      # the widget's C++ half was deleted under us
             return None
         if lay is None:
@@ -922,46 +1265,100 @@ class _ExperimentPanel:
         note.setStyleSheet(f"color:{_MUTED}; padding:12px;")
         return note
 
+    def _recount_if_the_gate_moved(self):
+        """Re-read a comparison already on screen when the gate it was counted at is no longer the
+        gate. Called when this tab comes forward, which is the only way back to it.
+
+        The columns print "Positive: 4 (50.00% of Measured)" and the line under them says in so many
+        words that the threshold is the one set in Gate and Counts. Both are true when the comparison
+        is drawn and both go stale the instant the threshold moves next door. Measured before this
+        existed: gate at 500 and compare (A1 reads 4 positive, 50.00%), move the threshold to 1.0 in
+        the other tab (its table reads 8, 100.00%), come back and press nothing — the columns still
+        read 4 under a sentence claiming the current threshold, and one window printed two different
+        positive counts for one well with nothing on screen saying which was current.
+
+        Only a comparison ALREADY DRAWN is rebuilt. With nothing on screen there is no claim to
+        contradict, and "nothing renders until the button is pressed" still owns the first build.
+        """
+        if self._drawn_gate is None or self._drawn_gate == self._current_gate():
+            return
+        self._refresh_comparison()
+
+    def _current_gate(self):
+        """``(threshold, quantity)`` the Gate and Counts tab is applying right now, with a ``None``
+        threshold when it has not applied one yet.
+
+        The one place this panel reads the gate. Both the counting (:meth:`_comparison_counts`) and
+        the staleness check above go through it, so what a drawn comparison remembers and what it was
+        counted with are read the same way and cannot drift by a rounding or a default.
+        """
+        panel = getattr(self, "_gate_panel", None)
+        settings = panel.gate_settings() if panel is not None else None
+        if settings is None:
+            return (None, "fl")
+        return (float(settings["threshold"]), str(settings["quantity"]))
+
     def _refresh_comparison(self):
-        """Rebuild the Compare Wells tab for the plate's current selection.
+        """Build the comparison for the wells CHOSEN with Choose Wells. Reached by pressing Compare
+        Chosen Wells, and by returning to the tab after the gate moved.
 
         Reading the records is the whole cost (~19 ms each, and the tab shows up to 24 of them), so
         it happens on a worker thread through ``qt_worker.run_task`` — the app's one background
         primitive — and the widgets are built from the result back on the main thread. What lands
         while the read is in flight is a line saying so, not an empty tab.
+
+        ONE well is allowed through. It is not much of a comparison, and the verdict banner says so
+        itself, but "show me this well's pictures and numbers" is a thing the operator asks for and
+        there is no reason to make them pick a second well first.
         """
         from raman.core.qt_worker import cancel_group, run_task
-        self._compare_debounce.stop()             # an immediate refresh answers any pending one
-        pairs = self._selected_view_paths()
+        pairs, missing = self._chosen_view_paths()
         self._compare_generation += 1
         token = self._compare_generation
         lay = self._clear_comparison()
         if lay is None:
             return
-        if len(pairs) < 2:
+        if not pairs:
             # Cancel as well as guard by token: an in-flight read must not paint a comparison over
             # the note that says there is nothing to compare.
             cancel_group(_COMPARE_GROUP)
-            lay.addWidget(self._compare_note(
-                "Select two or more wells on the plate — Ctrl-click or Shift-click — to compare "
-                "them here. A well has to have been opened at least once."))
+            lay.addWidget(self._compare_note(self._nothing_recorded_text(missing)))
             lay.addStretch(1)
             return
         lay.addWidget(self._compare_note(
             f"Reading the records for {', '.join(w for w, _p in pairs)}…"))
         lay.addStretch(1)
         run_task(lambda task: _read_comparison_records(pairs, task),
-                 on_done=lambda payload: self._paint_comparison(token, payload),
+                 on_done=lambda payload: self._paint_comparison(token, payload, missing=missing),
                  on_error=lambda exc: self._paint_comparison(token, None, error=exc),
                  group="well-comparison", name="well-comparison")
 
-    def _paint_comparison(self, token, payload, error=None):
+    @staticmethod
+    def _nothing_recorded_text(missing):
+        """Why a comparison of chosen wells has nothing to draw. Names the wells.
+
+        A chosen well with no record used to be dropped in silence, so picking three wells of which
+        none had ever been opened produced a line telling the operator to pick some wells, which is
+        what they had just done. Saying WHICH wells are the problem is the difference between an
+        instruction and a contradiction.
+        """
+        if not missing:
+            return "Press Choose Wells, then click each well on the plate."
+        return (f"{', '.join(missing)} " + ("has" if len(missing) == 1 else "have")
+                + " never been opened, so there is nothing recorded to compare. Open a well from the "
+                  "plate and return to the plate to record it.")
+
+    def _paint_comparison(self, token, payload, error=None, missing=()):
         """Draw a finished read into the tab — on the main thread, and only if it is still wanted.
 
         Both the numbers and the pictures for a well come off the SAME record, so a column cannot be
         captioned with one well's median and drawn with another well's pixels. They are keyed by the
         record's own ``well_id`` for the same reason: that is the id ``well_summary`` puts on the
         column the view looks the images up by.
+
+        ``missing`` is the chosen wells that had no record to read at all. They are named above the
+        comparison rather than dropped in silence: the operator chose them, so their absence from the
+        picture is theirs to know about.
         """
         from raman.app.well_compare_dialog import WellCompareView
         from raman.session.well_compare import compare_records
@@ -973,24 +1370,127 @@ class _ExperimentPanel:
         if error is not None or payload is None:
             _logger.debug("the comparison read did not complete: %r", error)
             lay.addWidget(self._compare_note(
-                "The selected wells' records could not be read. Re-open the experiment to rebuild "
+                "The chosen wells' records could not be read. Re-open the experiment to rebuild "
                 "them."))
             lay.addStretch(1)
             return
         records, unreadable = payload
+        if missing:
+            skipped = QLabel(f"Not shown: {', '.join(missing)}. "
+                             + ("That well has" if len(missing) == 1 else "Those wells have")
+                             + " never been opened, so nothing is recorded for "
+                             + ("it" if len(missing) == 1 else "them") + ".")
+            skipped.setWordWrap(True)
+            skipped.setStyleSheet(f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; "
+                                  f"padding:4px 8px; border-radius:3px; font-size:11px;")
+            lay.addWidget(skipped)
         result = compare_records([rec for _w, rec in records], unreadable=unreadable)
         images = {(str(rec.get("well_id", "")) or well_id):
                   {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
                   for well_id, rec in records}
+        counts = self._comparison_counts(records)
+        # Remember WHICH gate these columns were counted at. The operator's way back to this tab is
+        # through the one next door where the threshold lives, so this is what lets the tab notice
+        # that the numbers on it have been overtaken. Recorded even when the counting failed: the
+        # page then prints no percentages, and re-reading it under a moved gate costs one read.
+        self._drawn_gate = self._current_gate()
         # Kept from the button path this replaced: the comparability verdict is a claim about the
         # data, so which wells were put side by side and what the app said about them belongs in the
         # log the operator can hand to someone else.
         # A well whose record could not be read is not in the comparison, so it is not in the list of
         # wells compared — but it WAS selected, so its absence is stated rather than left to inference.
         dropped = f" ({len(unreadable)} unreadable)" if unreadable else ""
-        _logger.info("comparing %s%s — comparable=%s", ", ".join(w for w, _r in records), dropped,
+        _logger.info("comparing %s%s, comparable=%s", ", ".join(w for w, _r in records), dropped,
                      (result.get("comparability") or {}).get("comparable"))
-        lay.addWidget(WellCompareView(result, images=images))
+        lay.addWidget(WellCompareView(result, images=images, counts=counts))
+
+    def _comparison_counts(self, records):
+        """The per-well positive/negative counts the Compare Wells columns print.
+
+        Computed with :func:`raman.session.well_gate.gate_wells` — the SAME pure function the Gate and
+        Counts table is painted from — at the SAME threshold and quantity that tab is currently
+        applying (:meth:`GatePanel.gate_settings`). Two surfaces, one arithmetic, one threshold: a
+        second implementation here would eventually print a percentage this experiment's own gate
+        table contradicts, and the operator has no way to tell which of the two is wrong.
+
+        Rows are keyed by the record's own ``well_id`` exactly as ``images`` is, and matched to the
+        record they came from by position rather than by name — ``gate_wells`` returns one row per
+        record in order, so a well whose id is blank in the record still gets ITS OWN row instead of
+        colliding with another blank-id well under the empty-string key.
+
+        With no threshold applied yet the positive/negative fields are DROPPED rather than passed
+        along, so the view cannot print a count that was never asked for. The gate's own bookkeeping
+        (how many cells there are, how many carry a reading) does not depend on a threshold and is
+        kept, which is what lets the tab show the totals and say plainly that no threshold is set.
+        """
+        from raman.session.well_gate import gate_wells
+        threshold, quantity = self._current_gate()
+        try:
+            gated = gate_wells([rec for _w, rec in records],
+                               threshold=(0.0 if threshold is None else threshold),
+                               quantity=quantity)
+        except Exception:
+            _logger.exception("could not count the compared wells against the gate")
+            return None
+        rows = {}
+        for (well_id, rec), row in zip(records, gated["wells"]):
+            if threshold is None:
+                row = {k: v for k, v in row.items()
+                       if k not in ("n_positive", "n_negative", "pct_positive", "pct_negative")}
+            rows[str(rec.get("well_id", "")) or well_id] = row
+        return {"threshold": threshold, "quantity": quantity, "wells": rows}
+
+    def _stored_gate(self):
+        """The gate this experiment was opened on, or ``None`` if it was never gated.
+
+        ``None`` leaves the panel on its own shipped defaults, which is what a stand-in container in
+        a test wants and what a build with no gate in its experiment would get.
+
+        ``gate_is_set`` is asked FIRST, and the distinction is load-bearing. ``gate_settings`` always
+        returns a complete dict, filling in the shipped defaults for an experiment nobody has gated,
+        so it cannot tell "never set" from "set, to the default". The panel needs that apart: a
+        RESTORED gate is a number the operator chose and it must reach the Compare Wells tab before
+        the Gate tab has ever been shown, whereas a shipped default must not, or the comparison would
+        print positive and negative counts against a threshold nobody set.
+        """
+        exp = self._get_experiment()
+        read = getattr(exp, "gate_settings", None)
+        if read is None:
+            return None
+        was_set = getattr(exp, "gate_is_set", None)
+        try:
+            if callable(was_set) and not was_set():
+                return None
+            return read()
+        except Exception:
+            _logger.debug("this experiment container will not report a gate", exc_info=True)
+            return None
+
+    def _on_gate_applied(self, settings):
+        """Record on the experiment the gate the Gate and Counts tab just applied.
+
+        This is the whole reason the on-disk gate can be trusted. Nothing else in the app calls
+        ``set_gate_settings``: before this existed the index still carried a "gate" key on every
+        write, so every experiment.json claimed the shipped default whatever the operator had set,
+        and a reader could not tell a gate of 1000 from a gate nobody ever applied.
+
+        Marks the experiment dirty only when the gate actually MOVED (``set_gate_settings`` reports
+        that), so merely opening the tab does not invent an unsaved change — except the first time,
+        which genuinely does change the record from "no gate applied" to "this one".
+        """
+        exp = self._get_experiment()
+        write = getattr(exp, "set_gate_settings", None)
+        if write is None:
+            return
+        try:
+            changed = write(threshold=settings["threshold"], quantity=settings["quantity"],
+                            selected_only=settings["selected_only"],
+                            wells=settings.get("wells"))
+        except Exception:
+            _logger.exception("could not record the gate on the experiment")
+            return
+        if changed and self._on_dirty is not None:
+            self._on_dirty()
 
     def _gate_records(self, selected_only=False):
         """Per-cell tables for the wells a gate should cover, images excluded.
@@ -998,11 +1498,18 @@ class _ExperimentPanel:
         Wells with no record are skipped silently — they have never been saved, so there is nothing
         to count and nothing to warn about. A well whose record exists but holds no readings is kept,
         because the gate reports it as measured-nothing rather than pretending it is not there.
+
+        ``selected_only`` reads the plate's own selection, the near-black rings, which is exactly
+        what the checkbox that sets it says it does. It used to ask the plate for ``selected_ids()``,
+        a method no plate has ever had — the guard around it was therefore always false and the
+        narrowed gate silently counted all 24 wells while the tick box claimed otherwise. Measured
+        before the fix: A1 selected, ``selected_only=True``, 24 wells asked for.
         """
         from raman.session.well_view import read_view_obs
         exp = self._get_experiment()
-        wanted = list(self._plate.selected_ids()) if selected_only and hasattr(
-            self._plate, "selected_ids") else list(plate_well_ids())
+        plate = getattr(self, "_plate", None)
+        wanted = (list(plate.selected_wells) if selected_only and plate is not None
+                  else list(plate_well_ids()))
         out = []
         for wid in wanted:
             handle = exp.wells.get(wid)
@@ -1014,6 +1521,520 @@ class _ExperimentPanel:
             except Exception:
                 _logger.debug("could not read the view record for %s", wid, exc_info=True)
         return out
+
+    # --- the Time Course tab --------------------------------------------------
+    #
+    # An experiment runs for days, and things happen to it on the way. The MODEL
+    # (raman.session.timeline) holds the numbered days, their real dates, and the events with their
+    # scopes; everything here is entry and display over it. The line at the foot of the tab is the
+    # model being asked the question that actually matters — what day is this well on, and did it
+    # come off the plate early — so the tab is never the only thing that knows the answer.
+
+    def _timeline(self):
+        """The experiment's timeline, always a real one.
+
+        A container built before this feature existed carries no ``timeline`` attribute at all, and
+        the tab has to open on it rather than fall over. The empty timeline is attached back onto the
+        container when it will take one, so a day added here is added to the experiment and not to a
+        temporary object that is discarded on the next refresh.
+        """
+        exp = self._get_experiment()
+        tl = getattr(exp, "timeline", None)
+        if tl is None:
+            tl = Timeline()
+            try:
+                exp.timeline = tl
+            except Exception:                    # a stand-in container that will not take one
+                _logger.debug("this experiment container will not hold a timeline", exc_info=True)
+        return tl
+
+    def _build_timeline_tab(self):
+        """The tab's permanent furniture: the rule for dates, the two entry forms, the message line,
+        the scrolling list of days, and the per-well answer underneath."""
+        self._timeline_host = QWidget()
+        v = QVBoxLayout(self._timeline_host)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+
+        # The harvest sentence is here as well as on the combo because the two are read at different
+        # moments: this is read once on arriving at the tab, the tooltip at the moment of choosing.
+        # Recorded on the wrong row the mistake is silent — see _build_add_event_box.
+        intro = QLabel("Day 0 is the start of the experiment. Every day carries its own date, so the "
+                       "gap between two days does not have to be one day. " + WHEN_HELP
+                       + " Events with a time are listed by the clock, and events with no time are "
+                         "listed first, in the order they were entered."
+                         " Harvest is the one event that ends a well's time course. A well harvested "
+                         "on Day 5 stays a Day 5 sample while the plate runs on.")
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color:{_MUTED}; font-size:12px;")
+        v.addWidget(intro)
+
+        forms = QWidget()
+        fl = QHBoxLayout(forms)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(10)
+        # Add Day and Change Date STACKED rather than in a third column: they are the same subject
+        # and the pane is only so wide, so a third box beside the other two would push the event
+        # form off the edge.
+        day_col = QWidget()
+        dc = QVBoxLayout(day_col)
+        dc.setContentsMargins(0, 0, 0, 0)
+        dc.setSpacing(6)
+        dc.addWidget(self._build_add_day_box())
+        dc.addWidget(self._build_change_date_box())
+        dc.addStretch(1)
+        fl.addWidget(day_col)
+        fl.addWidget(self._build_add_event_box())
+        fl.addStretch(1)
+        v.addWidget(forms)
+
+        self._timeline_msg = QLabel()
+        self._timeline_msg.setWordWrap(True)
+        self._timeline_msg.setVisible(False)
+        v.addWidget(self._timeline_msg)
+
+        # Dates that run backwards against their numbers. Shown, never enforced: an operator entering
+        # Day 7 before Day 6 passes through that state on the way to a correct timeline.
+        self._timeline_warn = QLabel()
+        self._timeline_warn.setWordWrap(True)
+        self._timeline_warn.setStyleSheet(f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; "
+                                          f"font-size:12px; padding:4px 8px; border-radius:3px;")
+        self._timeline_warn.setVisible(False)
+        v.addWidget(self._timeline_warn)
+
+        self._timeline_body = QWidget()
+        body = QVBoxLayout(self._timeline_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(6)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidget(self._timeline_body)
+        v.addWidget(area, 1)
+
+        self._timeline_well_lbl = QLabel()
+        self._timeline_well_lbl.setWordWrap(True)
+        self._timeline_well_lbl.setStyleSheet(f"color:{_INK}; font-size:12px; font-weight:600;")
+        v.addWidget(self._timeline_well_lbl)
+
+        self._refresh_timeline()
+        return self._timeline_host
+
+    def _build_add_day_box(self):
+        """Day number and date, stacked in a form. The date's rule is on the field itself as well as
+        in the note above, because that is where it is needed at the moment of typing.
+
+        One box takes the date AND the optional time, because the operator writes them together.
+        """
+        box = QGroupBox("Add Day")
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        self._day_num_edit = QLineEdit()
+        self._day_num_edit.setValidator(QIntValidator(0, 9999, self._day_num_edit))
+        self._day_num_edit.setFixedWidth(_NUM_FIELD_W)
+        self._day_num_edit.setToolTip("Leave this empty to add the next day in sequence.")
+        form.addRow("Day Number:", self._day_num_edit)
+        self._day_date_edit = QLineEdit()
+        self._day_date_edit.setFixedWidth(_FIELD_W)
+        self._day_date_edit.setPlaceholderText("7-4-26 1:27 PM")
+        self._day_date_edit.setToolTip(WHEN_HELP)
+        self._day_date_edit.returnPressed.connect(self._on_add_day)
+        form.addRow("Date:", self._day_date_edit)
+        self._add_day_btn = QPushButton("Add Day")
+        self._add_day_btn.setStyleSheet(_PRIMARY_BTN_QSS)
+        self._add_day_btn.clicked.connect(self._on_add_day)
+        form.addRow("", self._add_day_btn)
+        return box
+
+    def _build_change_date_box(self):
+        """Move a day that is already on the timeline to another date, and to another time or none.
+
+        This box exists because a refusal pointed at nothing. Adding a day that is already there is
+        refused with "Day 5 is already on this timeline. Change its date instead." — advice the tab
+        could not take: the model has carried ``set_day_date`` all along and no control called it, so
+        the only way to correct a mistyped date was to remove the day, which takes every event
+        recorded on it as well.
+        """
+        box = QGroupBox("Change Date")
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        self._change_day_combo = QComboBox()
+        self._change_day_combo.wheelEvent = lambda e: e.ignore()
+        self._change_day_combo.setMinimumWidth(_FIELD_MIN_W)
+        self._change_day_combo.currentIndexChanged.connect(self._on_change_day_picked)
+        form.addRow("Day:", self._change_day_combo)
+        self._change_date_edit = QLineEdit()
+        self._change_date_edit.setFixedWidth(_FIELD_W)
+        self._change_date_edit.setPlaceholderText("7-4-26 1:27 PM")
+        self._change_date_edit.setToolTip(
+            "The day's new date, and its time if it has one. Leave the time out to clear it. "
+            + WHEN_HELP)
+        self._change_date_edit.returnPressed.connect(self._on_change_date)
+        form.addRow("Date:", self._change_date_edit)
+        self._change_date_btn = QPushButton("Change Date")
+        self._change_date_btn.setToolTip(
+            "Move the chosen day to this date. The events recorded on it stay where they are.")
+        self._change_date_btn.clicked.connect(self._on_change_date)
+        form.addRow("", self._change_date_btn)
+        return box
+
+    def _build_add_event_box(self):
+        box = QGroupBox("Add Event")
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        self._event_day_combo = QComboBox()
+        self._event_day_combo.wheelEvent = lambda e: e.ignore()
+        self._event_day_combo.setMinimumWidth(_FIELD_MIN_W)
+        form.addRow("Day:", self._event_day_combo)
+        self._event_kind_combo = QComboBox()
+        self._event_kind_combo.wheelEvent = lambda e: e.ignore()
+        for kind in EVENT_KINDS:
+            self._event_kind_combo.addItem(EVENT_KIND_LABELS[kind], kind)
+        self._event_kind_combo.setMinimumWidth(_FIELD_MIN_W)
+        # The one entry in this list that is not just a label. Harvest ENDS a well's time course
+        # (raman.session.timeline), and the rule lived only in that module's source. Measured on the
+        # operator's own workflow — "Day 5, A1/A3/A5 fixed for SA-beta-gal" on a plate running to
+        # Day 9 — recording it as Fixation puts A1 on Day 9, eleven days from Day 0, and hands it a
+        # Day 9 media change it never saw; recording the same act as Harvest puts it on Day 5, seven
+        # days from Day 0. Four day-numbers apart, from two adjacent rows of a dropdown that both
+        # describe what was done, with no error, no warning and no log line. The rule belongs where
+        # the choice is made.
+        self._event_kind_combo.setToolTip(
+            "What happened on this day. Harvest is the only one that ends a well's time course. A "
+            "harvested well stays on its harvest day while the plate runs on, and plate-wide events "
+            "after that day no longer apply to it. Fixation, Imaging and Note record what you did "
+            "and leave the well running with the plate, so choose Harvest for the day a well came "
+            "off the plate.")
+        form.addRow("What Happened:", self._event_kind_combo)
+        self._event_scope_combo = QComboBox()
+        self._event_scope_combo.wheelEvent = lambda e: e.ignore()
+        for label, scope in _TIMELINE_SCOPES:
+            self._event_scope_combo.addItem(label, scope)
+        self._event_scope_combo.setToolTip(
+            "All Wells covers the whole plate. Selected Wells covers exactly the wells selected on "
+            "the plate beside this tab.")
+        self._event_scope_combo.setMinimumWidth(_FIELD_MIN_W)
+        form.addRow("Applies To:", self._event_scope_combo)
+        # Optional, and left empty on purpose most of the time. A day's events are usually recorded
+        # as "this happened on Day 5"; a time is worth having when two of them happened in one day
+        # and the order matters, which is the only thing it changes.
+        self._event_time_edit = QLineEdit()
+        self._event_time_edit.setFixedWidth(_FIELD_W)
+        self._event_time_edit.setPlaceholderText("1:27 PM")
+        self._event_time_edit.setToolTip(
+            TIME_HELP + " Events with a time are listed by the clock, and events with no time are "
+                        "listed first, in the order they were entered.")
+        self._event_time_edit.returnPressed.connect(self._on_add_event)
+        form.addRow("Time:", self._event_time_edit)
+        self._event_note_edit = QLineEdit()
+        self._event_note_edit.setFixedWidth(_FIELD_W)
+        self._event_note_edit.setPlaceholderText("Optional")
+        self._event_note_edit.returnPressed.connect(self._on_add_event)
+        form.addRow("Note:", self._event_note_edit)
+        self._add_event_btn = QPushButton("Add Event")
+        self._add_event_btn.setStyleSheet(_PRIMARY_BTN_QSS)
+        self._add_event_btn.clicked.connect(self._on_add_event)
+        form.addRow("", self._add_event_btn)
+        return box
+
+    # --- Time Course: refresh -------------------------------------------------
+    def _refresh_timeline(self):
+        """Redraw everything the tab shows from the model. Cheap (a handful of days), and the one
+        path every change goes through, so the picture cannot drift from what is stored."""
+        if getattr(self, "_timeline_body", None) is None:
+            return
+        tl = self._timeline()
+        self._day_num_edit.setPlaceholderText(str(self._next_day_number(tl)))
+        self._refresh_day_combos(tl)
+        self._rebuild_timeline_list(tl)
+        problems = tl.date_order_problems()
+        self._timeline_warn.setText(" ".join(problems))
+        self._timeline_warn.setVisible(bool(problems))
+        self._refresh_timeline_well()
+
+    @staticmethod
+    def _next_day_number(tl):
+        last = tl.last_day_number()
+        return 0 if last is None else last + 1
+
+    def _refresh_day_combos(self, tl):
+        """Restate the days BOTH day selectors offer, keeping each one's choice if it survived.
+
+        Falls to the LAST day rather than the first when there is no choice to keep: a day is usually
+        added and then written on, so the day just created is the one wanted next.
+
+        Signals stay blocked across the rebuild so the Change Date field is filled once, from the
+        choice that survived, rather than once per intermediate index Qt walks through while the list
+        is being cleared and refilled.
+        """
+        for combo in (self._event_day_combo, self._change_day_combo):
+            keep = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            for day in tl.ordered_days():
+                combo.addItem(f"Day {day.number} · {format_when(day.date, day.time)}", day.number)
+            index = combo.findData(keep) if keep is not None else -1
+            combo.setCurrentIndex(index if index >= 0 else combo.count() - 1)
+            combo.blockSignals(False)
+        self._on_change_day_picked()
+
+    def _on_change_day_picked(self):
+        """Put the chosen day's own date into the Change Date field.
+
+        Prefilled rather than blank, and written month-first with a four digit year, so that what is
+        shown is both the current answer and something the parser accepts: a field prefilled with
+        "July 4, 2026" could not be submitted unchanged. An operator correcting the time alone edits
+        the end of the line instead of retyping the date and risking a new typo in it.
+
+        A prefill NEVER overwrites typing in progress. The whole tab redraws on every entry and every
+        return to it, so a half-typed date would otherwise be wiped by adding an event next door or by
+        stepping over to the plate and back. The last text this method wrote is remembered; anything
+        else in the box is the operator's and is left alone until they choose a different day.
+        """
+        edit = getattr(self, "_change_date_edit", None)
+        if edit is None:
+            return
+        number = self._change_day_combo.currentData()
+        day = self._timeline().day(number) if number is not None else None
+        text = operator_when_text(day.date, day.time) if day is not None else ""
+        was_day, was_text = getattr(self, "_change_prefill", (None, ""))
+        if was_day == number and edit.text() != was_text:
+            return                               # typed over since we filled it: it is theirs
+        edit.setText(text)
+        self._change_prefill = (number, text)
+
+    def _rebuild_timeline_list(self, tl):
+        lay = self._timeline_body.layout()
+        while lay.count():
+            item = lay.takeAt(0)
+            old = item.widget()
+            if old is not None:
+                # Reparent BEFORE deleteLater, or the previous list stays painted at its last
+                # geometry underneath the new one until the event loop next spins.
+                old.setParent(None)
+                old.deleteLater()
+        days = tl.ordered_days()
+        if not days:
+            lay.addWidget(self._timeline_muted(
+                "No days yet. Add Day 0 with the date the experiment started."))
+            lay.addStretch(1)
+            return
+        for day in days:
+            lay.addWidget(self._build_day_card(day))
+        lay.addStretch(1)
+
+    @staticmethod
+    def _timeline_muted(text):
+        note = QLabel(str(text))
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{_MUTED}; font-size:12px; border:none; background:transparent;")
+        return note
+
+    def _build_day_card(self, day):
+        card = QFrame()
+        # Scoped to the frame by object name. An unprefixed rule set on a parent applies to its
+        # children too, so a bare "border: 1px solid" here would put a box round every label and
+        # button inside the card as well.
+        card.setObjectName("tl_day_card")
+        card.setStyleSheet(f"#tl_day_card {{ background:#FFFFFF; border:1px solid {_HAIRLINE}; "
+                           f"border-radius:6px; }}")
+        v = QVBoxLayout(card)
+        v.setContentsMargins(10, 8, 10, 8)
+        v.setSpacing(4)
+        head = QWidget()
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
+        title = QLabel(f"Day {day.number} · {format_when(day.date, day.time)}")
+        title.setStyleSheet(f"color:{_INK}; font-size:13px; font-weight:600; border:none; "
+                            f"background:transparent;")
+        hl.addWidget(title)
+        hl.addStretch(1)
+        drop = QPushButton("Remove Day")
+        drop.setToolTip("Remove this day and everything recorded on it.")
+        drop.clicked.connect(lambda _c=False, n=day.number: self._on_remove_day(n))
+        hl.addWidget(drop)
+        v.addWidget(head)
+        if not day.events:
+            v.addWidget(self._timeline_muted("Nothing recorded on this day yet."))
+        for index, event in enumerate(day.events):
+            v.addWidget(self._build_event_row(day.number, index, event))
+        return card
+
+    def _build_event_row(self, number, index, event):
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(8)
+        text = QLabel(self._event_sentence(event))
+        text.setWordWrap(True)
+        text.setStyleSheet("border:none; background:transparent;")
+        rl.addWidget(text, 1)
+        drop = QPushButton("Remove")
+        drop.setToolTip("Remove this event.")
+        drop.clicked.connect(lambda _c=False, n=number, i=index: self._on_remove_event(n, i))
+        rl.addWidget(drop, 0)
+        return row
+
+    @staticmethod
+    def _event_sentence(event):
+        """One line for one event: what happened, which wells it touched, and the operator's note.
+
+        The wells are NAMED rather than counted. "3 wells" would leave the operator checking which
+        three against a plate they cannot see from the list, and the whole point of a scoped event is
+        which wells it was.
+
+        An event with no time says nothing about the clock. Printing "12:00 AM" for it would put a
+        number on screen that nobody entered, and the operator has no way to tell that from a
+        midnight they did.
+        """
+        who = "All wells" if event.scope == SCOPE_PLATE else ", ".join(event.wells)
+        clock = format_time(event.time)
+        what = event_kind_label(event.kind)
+        line = f"{what} at {clock}. {who}." if clock else f"{what}. {who}."
+        return f"{line} {event.note}" if event.note else line
+
+    def _refresh_timeline_well(self):
+        """The model, asked about the wells selected on the plate. This is the tab's reason to exist:
+        a timeline that can be drawn but not queried is decoration."""
+        label = getattr(self, "_timeline_well_lbl", None)
+        if label is None:
+            return
+        wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []
+        if not wells:
+            label.setText("Select a well on the plate to see where it is in the time course.")
+            return
+        tl = self._timeline()
+        lines = [tl.describe_well(w) for w in wells[:_TIMELINE_WELL_LINES]]
+        if len(wells) > _TIMELINE_WELL_LINES:
+            lines.append(f"{len(wells) - _TIMELINE_WELL_LINES} more wells are selected.")
+        label.setText("  ".join(lines))
+
+    # --- Time Course: entry ---------------------------------------------------
+    def _say_timeline(self, text, *, ok):
+        """Report what an entry did, where the operator is looking. A refusal reads differently AND
+        is coloured differently, because colour alone is not a message and words alone are skimmed."""
+        self._timeline_msg.setText(str(text))
+        self._timeline_msg.setStyleSheet(
+            f"color:{_SAVED_FG}; font-size:12px;" if ok else
+            f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; font-size:12px; font-weight:600; "
+            f"padding:4px 8px; border-radius:3px;")
+        self._timeline_msg.setVisible(True)
+
+    def _on_add_day(self):
+        """Add a numbered day at a typed date, with the clock time if one was typed after it. An
+        unreadable date or time is REFUSED and said out loud, never guessed at — see
+        raman.session.timeline.parse_operator_when for why."""
+        tl = self._timeline()
+        typed = self._day_num_edit.text().strip()
+        number = typed if typed else self._next_day_number(tl)
+        try:
+            day = tl.add_day(number, self._day_date_edit.text())
+        except (DateFormatError, ValueError) as exc:
+            self._say_timeline(str(exc), ok=False)
+            return
+        self._day_num_edit.clear()
+        self._day_date_edit.clear()
+        self._refresh_timeline()
+        self._say_timeline(f"Added Day {day.number}, {format_when(day.date, day.time)}.", ok=True)
+        self._fire_dirty()
+
+    def _on_change_date(self):
+        """Move an existing day to another date. The events recorded on it stay where they are.
+
+        The alternative before this existed was Remove Day and Add Day, which takes every event on
+        the day with it — a mistyped date cost the whole day's record.
+        """
+        tl = self._timeline()
+        number = self._change_day_combo.currentData()
+        if number is None:
+            self._say_timeline("Add a day first, then you can change its date.", ok=False)
+            return
+        try:
+            day = tl.set_day_date(number, self._change_date_edit.text())
+        except (DateFormatError, ValueError) as exc:
+            self._say_timeline(str(exc), ok=False)
+            return
+        self._refresh_timeline()
+        self._say_timeline(f"Day {day.number} is now {format_when(day.date, day.time)}.", ok=True)
+        self._fire_dirty()
+
+    def _on_add_event(self):
+        """Record an event on a day, scoped to the whole plate or to the wells selected on it."""
+        tl = self._timeline()
+        number = self._event_day_combo.currentData()
+        if number is None:
+            self._say_timeline("Add a day first, then record what happened on it.", ok=False)
+            return
+        scope = self._event_scope_combo.currentData()
+        wells = self._plate.selected_wells if scope == SCOPE_WELLS else ()
+        if scope == SCOPE_WELLS and not wells:
+            self._say_timeline("Select the wells on the plate first, then add the event.", ok=False)
+            return
+        try:
+            event = tl.add_event(number, self._event_kind_combo.currentData(),
+                                 scope=scope, wells=wells, note=self._event_note_edit.text(),
+                                 time=self._event_time_edit.text())
+        except ValueError as exc:                 # DateFormatError for an unreadable time
+            self._say_timeline(str(exc), ok=False)
+            return
+        self._event_note_edit.clear()
+        self._event_time_edit.clear()
+        self._refresh_timeline()
+        self._say_timeline(f"Day {number}. {self._event_sentence(event)}", ok=True)
+        self._fire_dirty()
+
+    def _on_remove_day(self, number):
+        if not self._timeline().remove_day(number):
+            return
+        self._refresh_timeline()
+        self._say_timeline(f"Removed Day {number} and everything recorded on it.", ok=True)
+        self._fire_dirty()
+
+    def _on_remove_event(self, number, index):
+        if not self._timeline().remove_event(number, index):
+            return
+        self._refresh_timeline()
+        self._say_timeline(f"Removed one event from Day {number}.", ok=True)
+        self._fire_dirty()
+
+    # --- Time Course: read-only surfaces --------------------------------------
+    def timeline_lines(self):
+        """Every line the day list is currently DRAWING, read off the widgets.
+
+        Read off the widgets on purpose. A surface that recomputed the sentences from the model would
+        agree with the model by construction, and could not catch a list that was never rebuilt.
+        """
+        body = getattr(self, "_timeline_body", None)
+        if body is None:
+            return []
+        return [w.text() for w in body.findChildren(QLabel) if w.text()]
+
+    def timeline_message(self):
+        """What the tab last said about an entry. Empty when it has said nothing.
+
+        Read straight off the label rather than gated on ``isVisible``: a panel that has never been
+        put on screen reports every widget invisible, so gating it there would make this surface
+        return nothing at all under the offscreen platform and quietly pass every check on it.
+        """
+        label = getattr(self, "_timeline_msg", None)
+        return label.text() if label is not None else ""
+
+    def timeline_warning(self):
+        """The dates-out-of-order note, or empty when there is nothing wrong. ``isVisibleTo`` rather
+        than ``isVisible``, for the reason above."""
+        label = getattr(self, "_timeline_warn", None)
+        if label is None or not label.isVisibleTo(self._timeline_host):
+            return ""
+        return label.text()
+
+    def timeline_well_line(self):
+        """The per-well answer currently under the day list."""
+        label = getattr(self, "_timeline_well_lbl", None)
+        return label.text() if label is not None else ""
 
     def _build_left_pane(self):
         pane = QWidget()
@@ -1066,6 +2087,7 @@ class _ExperimentPanel:
         cbl.addWidget(self._color_combo, 1)
         v.addWidget(cby)
 
+
         self._plate = _PlateWidget(
             well_ids=plate_well_ids(),
             status_of=self._status_of,
@@ -1073,9 +2095,13 @@ class _ExperimentPanel:
             on_select=self._on_well_selected,
             on_open=self._maybe_open,
             on_paint=self._on_paint_well,
+            on_compare_pick=self._on_compare_pick,
         )
-        self._plate.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self._plate.setMinimumHeight(310)
+        # NO minimum height here any more. It was 310 px while the drawn plate needed 264 at this
+        # pane's real width, and _plate_rect centres what it draws — so 46 px became blank widget,
+        # split above and below the diagram. The widget now reports heightForWidth and is exactly the
+        # plate, which is what puts the legend against the plate's bottom edge and the tool bar
+        # against its top one.
         # The tools sit BESIDE the plate they act on, stacked, so the column reads as a small
         # toolbar attached to the thing it edits rather than another row of controls above it.
         with_tools = QWidget()
@@ -1084,10 +2110,19 @@ class _ExperimentPanel:
         wt.setSpacing(6)
         wt.addWidget(self._plate, 1)
         wt.addWidget(self._build_tool_bar(), 0, Qt.AlignmentFlag.AlignTop)
-        v.addWidget(with_tools)
 
+        # The plate and its legend are ONE block, tight, with the slack pushed below them. The legend
+        # is read against the plate, so it belongs to the plate; before this it sat 37 px under the
+        # diagram and 30 px over the "Add Multi-Well Capture" button, which made it look like a
+        # caption for the button.
         self._legend = self._build_legend_container()
-        v.addWidget(self._legend)
+        plate_block = QWidget()
+        pb = QVBoxLayout(plate_block)
+        pb.setContentsMargins(0, 0, 0, 0)
+        pb.setSpacing(2)
+        pb.addWidget(with_tools)
+        pb.addWidget(self._legend)
+        v.addWidget(plate_block)
 
         # Kept as the channel for things the operator must ACT on ("select exactly one well…"), but no
         # longer echoes the current selection: the plate already shows which well is selected, and the
@@ -1105,9 +2140,10 @@ class _ExperimentPanel:
         # controls, and left the primary action floating at the far corner of the window.
         self._capture_btn = QPushButton("Add Multi-Well Capture")
         self._capture_btn.setToolTip(
-            "Load one image covering several wells — shot in a single exposure, so those wells' "
-            "fluorescence is comparable — then draw a region for each well in it.")
+            "Load one image covering several wells. One exposure covers them all, so their "
+            "fluorescence is comparable. Then draw a region for each well in it.")
         self._capture_btn.clicked.connect(self._on_add_capture)
+        v.addSpacing(10)                             # ...and the button is NOT part of that block
         v.addWidget(self._capture_btn)
         # "Add Well Images", "Open in Targeting" and "Compare Wells" are gone: clicking a well and
         # going to the Targeting Setup tab does the first two, the Compare Wells TAB beside the
@@ -1179,26 +2215,47 @@ class _ExperimentPanel:
             return
         names = ", ".join(self._paint_skipped[:8])
         more = "" if len(self._paint_skipped) <= 8 else f" and {len(self._paint_skipped) - 8} more"
-        self._breadcrumb.setText(f"Left alone: {names}{more} — already set up, or holding measurements.")
+        self._breadcrumb.setText(f"Left alone: {names}{more}. They are already set up, or they hold measurements.")
         self._breadcrumb.setVisible(True)
 
     def _on_tool_changed(self):
-        """Brush and eraser are mutually exclusive; neither pressed means ordinary selection."""
+        """Brush, eraser and Choose Wells are mutually exclusive; none pressed means ordinary
+        selection. Arming a paint tool un-arms the comparison picker, because one press on a well
+        must never mean two different things."""
         if self._brush_btn.isChecked():
             self._tool = "paint"
         elif self._eraser_btn.isChecked():
             self._tool = "erase"
         else:
             self._tool = "select"
+        if self._tool != "select":
+            self._select_wells_btn.setChecked(False)
+            self._refresh_compare_controls()
         self._plate.set_tool(self._tool)
-        if self._tool == "select":
-            self._breadcrumb.setVisible(False)
-        else:
-            self._breadcrumb.setText(
-                "Drag across wells to copy the first well's parameters onto empty ones."
-                if self._tool == "paint" else
-                "Drag across wells to clear their parameters. Images and measurements are kept.")
-            self._breadcrumb.setVisible(True)
+        self._update_tool_breadcrumb()
+
+    def _update_tool_breadcrumb(self):
+        """Say what the plate is doing now that the armed tool has changed. EVERY path that arms or
+        un-arms a tool ends here.
+
+        It has to be every path, because the paint buttons are un-armed two different ways. Clicking
+        one routes through :meth:`_on_tool_changed`; the well picker un-checks them with
+        ``setChecked(False)``, which emits no ``clicked`` signal and so runs none of that. Measured
+        before this method existed: arming the picker while the brush was on left "Drag across wells
+        to copy the first well's parameters onto empty ones." on screen, and un-arming the picker
+        left the same line up indefinitely — an instruction to drag at a moment when dragging does
+        nothing, which is the inverse of the failure the picker's own disarm-on-leave prevents.
+
+        With no tool armed the line goes back to the SELECTION, which owns it (see
+        :meth:`_update_breadcrumb`) — not blanked, because a multi-well selection has something to
+        say and blanking it here would hide it until the next click.
+        """
+        text = _TOOL_BREADCRUMB.get(self._tool)
+        if text is None:
+            self._update_breadcrumb(self._selected)
+            return
+        self._breadcrumb.setText(text)
+        self._breadcrumb.setVisible(True)
 
     def _on_rename_experiment(self):
         """Commit an edited plate name onto the experiment.
@@ -1228,7 +2285,10 @@ class _ExperimentPanel:
         """
         bar = QWidget()
         h = QVBoxLayout(bar)                         # a column beside the plate, brush above eraser
-        h.setContentsMargins(0, 0, 0, 0)
+        # The top margin is the plate's own border, so the brush's TOP EDGE lines up with the top
+        # edge of the plate DIAGRAM rather than with the top of the widget that draws it. Measured
+        # before this: the button sat 29 px above the diagram.
+        h.setContentsMargins(0, int(_PlateWidget._MARGIN), 0, 0)
         h.setSpacing(4)
         self._brush_btn = QPushButton()
         self._brush_btn.setIcon(_brush_icon())
@@ -1237,7 +2297,7 @@ class _ExperimentPanel:
         self._brush_btn.setToolTip(
             "Copy one well's parameters onto others. Press a well to pick its parameters up, then "
             "drag across the wells to receive them. Wells that already have parameters are left "
-            "alone — use the eraser to clear those first.")
+            "alone. Use the eraser to clear those first.")
         self._eraser_btn = QPushButton()
         self._eraser_btn.setIcon(_eraser_icon())
         self._eraser_btn.setCheckable(True)
@@ -1277,11 +2337,21 @@ class _ExperimentPanel:
                           if state in present])
 
     def _set_legend(self, entries):
-        """Repopulate the legend with ``[(label, rgba), ...]`` swatches, recording them for tests."""
+        """Repopulate the legend with ``[(label, rgba), ...]`` swatches, recording them for tests.
+
+        The old swatches are REPARENTED before they are deleted. Taking a widget out of a layout
+        leaves it a child of the container, still ``isVisibleTo`` it and still painted at its last
+        geometry, and ``deleteLater`` only lands when the event loop next spins. Measured: the plate
+        strip drew an orphaned blue swatch at the far LEFT of the legend, outside the centred pair,
+        in every full screenshot, because the legend is rebuilt whenever the colour-by choice changes
+        and each rebuild left the previous run's labels behind at their old x. Same bug class, same
+        remedy, as _clear_comparison and _rebuild_timeline_list.
+        """
         while self._legend_layout.count():
             item = self._legend_layout.takeAt(0)
             wdg = item.widget()
             if wdg is not None:
+                wdg.setParent(None)
                 wdg.deleteLater()
         self._legend_entries = []
         self._legend_layout.addStretch(1)            # ...and one after, so the row sits CENTRED
@@ -1330,7 +2400,7 @@ class _ExperimentPanel:
         ov.addWidget(scope_bar)
 
         # Shown ONLY in plate scope — an unmistakable amber banner so a plate-wide edit is never a surprise.
-        self._scope_banner = QLabel("Editing PLATE DEFAULTS — every entry here applies to all 24 wells. "
+        self._scope_banner = QLabel("Editing PLATE DEFAULTS. Every entry here applies to all 24 wells. "
                                     "Switch to “This Well” to override a single well.")
         self._scope_banner.setWordWrap(True)
         self._scope_banner.setStyleSheet("background:#FBF3DD; border-left:3px solid #C99A2E; "
@@ -1637,7 +2707,7 @@ class _ExperimentPanel:
         except Exception:                        # never let a persistence hook crash the editor
             _logger.debug("on_dirty hook raised", exc_info=True)
             self._show_save_status({"saved": False,
-                                    "note": "Could not save — see the log for details."})
+                                    "note": "Could not save. See the log for details."})
             return
         self._show_save_status(status if isinstance(status, dict) else None)
 
@@ -1673,8 +2743,8 @@ class _ExperimentPanel:
             self._save_lbl.setText("")
             self._save_lbl.setVisible(False)
         else:
-            self._save_lbl.setText("No experiment open — entries are held in the session only. "
-                                   "File ▸ Save As to store them on disk.")
+            self._save_lbl.setText("No experiment open. Entries are held in the session only. "
+                                   "File ▸ Save As stores them on disk.")
             self._save_lbl.setStyleSheet(f"color:{_UNSAVED_FG}; background:{_UNSAVED_BG}; "
                                          f"font-size:11px; padding:3px 6px; border-radius:3px;")
             self._save_lbl.setVisible(True)
@@ -1690,13 +2760,13 @@ class _ExperimentPanel:
         # Make the active scope UNMISTAKABLE: change the heading and show a mode banner, so a scientist
         # can never be unsure whether an edit lands on this well or on every well.
         if plate:
-            self._editor_heading.setText("Plate defaults — all 24 wells")
-            self._scope_banner.setText("Editing PLATE DEFAULTS — every entry here applies to all 24 wells. "
+            self._editor_heading.setText("Plate defaults, all 24 wells")
+            self._scope_banner.setText("Editing PLATE DEFAULTS. Every entry here applies to all 24 wells. "
                                        "Switch to “This well” to override a single well.")
         else:
             n = len(self._plate.selected_wells)
-            self._editor_heading.setText(f"Parameters — {n} wells" if n > 1
-                                         else (f"Parameters — {self._selected}" if self._selected
+            self._editor_heading.setText(f"Parameters, {n} wells" if n > 1
+                                         else (f"Parameters, {self._selected}" if self._selected
                                                else "Parameters"))
         self._scope_banner.setVisible(plate)
         self._refresh_editor()
@@ -1751,7 +2821,7 @@ class _ExperimentPanel:
             return f"could not read the fluorescence image ({exc})"
         if not fl_fits_bf(bf_shape[:2], fl_shape):
             return (f"the fluorescence image {tuple(fl_shape)} does not match the bright field "
-                    f"{tuple(bf_shape[:2])} — they must cover the same field of view")
+                    f"{tuple(bf_shape[:2])}. They must cover the same field of view")
         return None
 
     def _on_setup_well(self):
@@ -1761,7 +2831,7 @@ class _ExperimentPanel:
             return
         well_id = wells[0]
         if self._status_of(well_id) == "acquired":
-            self._breadcrumb.setText(f"Well {well_id} already holds measurements — its images cannot "
+            self._breadcrumb.setText(f"Well {well_id} already holds measurements. Its images cannot "
                                      f"be re-pointed.")
             return
         if not getattr(self._get_experiment(), "folder", None):
@@ -1778,7 +2848,7 @@ class _ExperimentPanel:
         fl = picked.get("fl") or None
         err = self._image_pair_error(bf, fl)
         if err:
-            self._breadcrumb.setText(f"Well {well_id} not set up — {err}.")
+            self._breadcrumb.setText(f"Well {well_id} not set up. {err}.")
             _logger.info("rejected images for %s: %s", well_id, err)
             return
         source = {"kind": "file", "bf": str(bf)}
@@ -1796,19 +2866,24 @@ class _ExperimentPanel:
         self._fire_dirty()
 
     # --- comparing wells side by side (multi-well design §10) -----------------
-    def _selected_view_paths(self):
-        """``[(well_id, view_path)]`` for selected wells that have a comparison record.
+    def _chosen_view_paths(self):
+        """``([(well_id, view_path)], [well_id with no record])`` for the CHOSEN wells.
 
-        A well only gains one when it has been opened and left, so this quietly skips wells with
-        nothing to show rather than presenting empty columns."""
+        A well only gains a comparison record when it has been opened and left. Wells without one
+        cannot be drawn, but they are returned separately rather than dropped: the operator picked
+        them deliberately, so the tab names them instead of quietly showing fewer wells than were
+        asked for.
+        """
         exp = self._get_experiment()
-        out = []
-        for well_id in (self._plate.selected_wells or []):
+        out, missing = [], []
+        for well_id in (self._plate.compare_wells or []):
             handle = exp.wells.get(well_id)
             path = getattr(handle, "view_path", None) if handle is not None else None
             if path and os.path.isfile(str(path)):
                 out.append((well_id, str(path)))
-        return out
+            else:
+                missing.append(well_id)
+        return out, missing
 
     # There is no _on_compare_wells / _show_comparison hook any more. The comparison is built in
     # place by _refresh_comparison, so the only thing a caller could have injected — "where does the
@@ -1858,7 +2933,7 @@ class _ExperimentPanel:
         if fl:
             err = self._image_pair_error(bf, fl)
             if err:
-                self._breadcrumb.setText(f"Capture not added — {err}.")
+                self._breadcrumb.setText(f"Capture not added. {err}.")
                 return
         # Only wells that hold no measurements can be cut from a capture.
         wells = [w for w in plate_well_ids() if self._status_of(w) != "acquired"]
@@ -1870,7 +2945,7 @@ class _ExperimentPanel:
             _cs.assign_regions(exp, cap_id, assignments)
         except ValueError as exc:
             exp.captures.pop(cap_id, None)           # all-or-nothing: leave no orphan capture
-            self._breadcrumb.setText(f"Capture not added — {exc}")
+            self._breadcrumb.setText(f"Capture not added. {exc}")
             _logger.info("capture assignment refused: %s", exc)
             return
         _logger.info("capture %s split into %d wells: %s", cap_id, len(assignments),
@@ -1878,7 +2953,7 @@ class _ExperimentPanel:
         note = _cs.region_size_notice(assignments)
         shared = ", ".join(sorted(assignments))
         self._breadcrumb.setText(
-            f"{len(assignments)} wells ({shared}) cut from one capture — their fluorescence is "
+            f"{len(assignments)} wells ({shared}) cut from one capture. Their fluorescence is "
             f"comparable." + (f" {note}" if note else ""))
         self._plate.refresh()
         self._refresh_progress()
@@ -1944,7 +3019,7 @@ class _ExperimentPanel:
         self._breadcrumb.setText(
             f"{n} well(s) carry per-cell fluorescence and can be gated together."
             if n else
-            "No well carries per-cell fluorescence yet — compute readouts in Targeting Setup.")
+            "No well carries per-cell fluorescence yet. Compute readouts in Targeting Setup.")
 
     def _apply_categorical_color_by(self, key):
         """One hue per distinct level; missing renders neutral grey (so 'missing' never reads as a level)."""
@@ -2095,17 +3170,20 @@ class _ExperimentPanel:
         if self._edit_scope == "well":               # plate-scope inputs are plate-wide → don't reload
             n = len(self._plate.selected_wells)
             self._editor_heading.setText(
-                f"Parameters — {n} wells" if n > 1
-                else (f"Parameters — {well_id}" if well_id else "Parameters"))
+                f"Parameters, {n} wells" if n > 1
+                else (f"Parameters, {well_id}" if well_id else "Parameters"))
             self._refresh_editor()
         self._update_breadcrumb(well_id)
         self._update_open_button(well_id)
         self._update_setup_button()
-        # The comparison is ABOUT the selection, so it follows it — but only while it is the tab on
-        # screen. Before this it refreshed on tab-shown alone, so Ctrl-clicking a third well with the
-        # comparison open left a two-well comparison sitting there, silently describing a selection
-        # that no longer existed.
-        self._refresh_comparison_if_showing()
+        # The Time Course tab's per-well answer IS about the selection, so it follows it even while
+        # another tab is in front. Otherwise it would be stale the moment that tab came forward, and
+        # a wrong day number on screen is worse than no day number.
+        self._refresh_timeline_well()
+        # The comparison does NOT follow the selection. It has its own set, chosen with its own
+        # button, and it is rebuilt only when Compare Chosen Wells is pressed. Selecting a well to
+        # EDIT is a different act from choosing wells to LOOK AT, and making one gesture mean both is
+        # what forced the operator onto Ctrl-click in the first place.
 
     def _update_breadcrumb(self, well_id):
         """Say something only when the operator cannot already see it.
@@ -2120,7 +3198,7 @@ class _ExperimentPanel:
         wells = self._plate.selected_wells if getattr(self, "_plate", None) is not None else []
         if len(wells) > 1:
             shown = ", ".join(wells[:8]) + ("…" if len(wells) > 8 else "")
-            self._breadcrumb.setText(f"{len(wells)} wells selected ({shown}) — an edit applies to all.")
+            self._breadcrumb.setText(f"{len(wells)} wells selected ({shown}). An edit applies to all.")
             self._breadcrumb.setVisible(True)
             return
         self._breadcrumb.setText("")
@@ -2166,7 +3244,7 @@ class _ExperimentPanel:
         h = exp.wells.get(well_id)
         holds_something = h is not None and (h.bundle_path or h.source)
         if not (getattr(exp, "folder", None) or holds_something):
-            _logger.debug("open ignored for well %s — it holds nothing and there is no experiment",
+            _logger.debug("open ignored for well %s: it holds nothing and there is no experiment",
                           well_id)
             return
         try:

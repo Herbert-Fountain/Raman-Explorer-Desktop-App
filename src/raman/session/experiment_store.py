@@ -39,9 +39,11 @@ from raman.session.experiment import (
     Experiment,
     WellHandle,
     new_experiment,
+    normalize_gate,
     plate_well_ids,
     well_status,
 )
+from raman.session.timeline import timeline_from_dict, timeline_to_dict
 
 _logger = _get_logger("experiment_store")
 
@@ -131,14 +133,26 @@ def index_dict(exp: "Experiment") -> dict:
     """The JSON-friendly index for ``exp``. Split out from :func:`write_index` so the exact serialised
     shape is testable without touching the filesystem."""
     folder = _require_folder(exp)
-    return {
+    out = {
         "schema": SCHEMA_VERSION,
         "experiment_id": exp.experiment_id,
         "name": exp.name,
         "plate_meta": dict(exp.plate_meta or {}),
+        # The time course: numbered days, their real dates, and the events on them. Written even when
+        # empty, so an experiment that genuinely has none says so rather than leaving a reader to
+        # wonder whether the key was lost. Dates go out ISO — see raman.session.timeline.
+        "timeline": timeline_to_dict(exp.timeline),
         "captures": {c: dict(v or {}) for c, v in (exp.captures or {}).items()},
         "wells": {wid: _well_entry(folder, h) for wid, h in exp.wells.items()},
     }
+    # The plate-wide fluorescence gate, written only once one has been APPLIED. An index is rewritten
+    # on every switch into Experiment mode, so a gate written unconditionally would put the shipped
+    # default into the file of every experiment whose Gate and Counts tab was never opened — and a
+    # reader could not tell that from a threshold the operator chose. Absence is honest and is the
+    # state every experiment starts in; presence means somebody set it (Experiment.gate_is_set).
+    if exp.gate_is_set():
+        out["gate"] = exp.gate_settings()
+    return out
 
 
 def write_index(exp: "Experiment") -> str:
@@ -266,6 +280,17 @@ def load_experiment(folder: str) -> "Experiment":
                      name=str(raw.get("name") or ""))
     exp.folder = folder
     exp.plate_meta = dict(raw.get("plate_meta") or {})
+    # Assigned on BOTH branches, and it falls back per field: an index with no "gate" at all (written
+    # before the gate was persisted, or by an operator who never opened the tab) opens with no gate,
+    # which reads as the default and is not written back out; an index that HAS one gets it back
+    # exactly, a threshold of 0.0 included. Guarding the whole assignment with `if raw.get("gate"):`
+    # would be the carryover bug in a new place — see normalize_gate.
+    _stored_gate = raw.get("gate")
+    exp.gate = None if _stored_gate is None else normalize_gate(_stored_gate)
+    # The time course, restored unconditionally. An index written before this key existed has no
+    # "timeline" and opens with an empty one — that is the backward-compatibility floor, and it must
+    # not be a special case that a truthiness guard could skip.
+    exp.timeline = timeline_from_dict(raw.get("timeline"))
     # Named well-groups were removed 2026-07-27; an index written before that still carries the key.
     # A group with VALUES is reported, because those values used to cascade to its member wells and
     # now do not — a silent drop would change resolved metadata with nothing to point at.

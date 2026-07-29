@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from raman.session.experiment import WellHandle, well_status
+from raman.session.experiment import DEFAULT_GATE, WellHandle, well_status
 from raman.session.experiment_store import (
     INDEX_NAME,
     SCHEMA_VERSION,
@@ -385,3 +385,173 @@ def test_an_empty_group_record_loads_without_comment(tmp_path):
     _write_raw(tmp_path, groups={"Selection": {"wells": ["A1"], "metadata": {}}})
     said = _warnings_from(lambda: load_experiment(str(tmp_path)))
     assert "group" not in said.lower(), said
+
+
+# --- the cross-well fluorescence gate ---------------------------------------------------------------
+#
+# The gate ("positive is above 5000 on corrected fluorescence") is plate-wide and it is the input to the
+# percent-positive column an operator copies into a figure. Before 2026-07-28 it lived only in the Gate
+# and Counts widgets, so reopening the experiment reset it and the figure could not be reproduced.
+#
+# Distinct values throughout, none of them the default, so a mutation that returns the default gate — or
+# that crosses two of the three fields — cannot pass.
+
+_A_GATE = {"threshold": 4321.5, "quantity": "fl_raw", "selected_only": True}
+
+
+def test_the_gate_round_trips_through_the_folder(tmp_path):
+    e = create_experiment(str(tmp_path / "e.rexp"), name="Dox #3")
+    assert e.set_gate_settings(**_A_GATE) is True
+    write_index(e)
+    on_disk = json.loads((tmp_path / "e.rexp" / INDEX_NAME).read_text(encoding="utf-8"))
+    assert on_disk["gate"] == _A_GATE                  # ...in the file itself, not just in memory
+    assert load_experiment(str(tmp_path / "e.rexp")).gate_settings() == _A_GATE
+
+
+def test_the_quantity_the_threshold_was_set_on_round_trips_with_it(tmp_path):
+    """A threshold with no record of which readout it cut is not reproducible: corrected and raw
+    fluorescence are different numbers, so 4321.5 on one is a different population from 4321.5 on the
+    other."""
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.set_gate_settings(threshold=4321.5, quantity="fl_raw")
+    write_index(e)
+    back = load_experiment(str(tmp_path / "e.rexp"))
+    assert back.gate_settings()["quantity"] == "fl_raw"
+    assert back.gate_settings()["threshold"] == 4321.5
+
+
+def test_a_gate_threshold_of_zero_round_trips_through_the_folder_as_zero(tmp_path):
+    """The falsy-but-real value. ``if raw.get("gate"):`` on the way in, or ``if v:`` per field, turns a
+    deliberate cut at zero back into the 1000 default with nothing to show for it."""
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.set_gate_settings(threshold=0.0)
+    write_index(e)
+    back = load_experiment(str(tmp_path / "e.rexp"))
+    assert back.gate_settings()["threshold"] == 0.0
+    assert back.gate_settings()["threshold"] != DEFAULT_GATE["threshold"]
+
+
+def test_a_gate_of_all_falsy_values_round_trips_intact(tmp_path):
+    """Every field at its falsy value at once — the shape where a whole-dict truthiness guard on the
+    way out (``if gate:`` before writing) would still be true but a per-field one would drop all three."""
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.set_gate_settings(threshold=0.0, quantity="fl", selected_only=False)
+    write_index(e)
+    assert load_experiment(str(tmp_path / "e.rexp")).gate_settings() == {
+        "threshold": 0.0, "quantity": "fl", "selected_only": False}
+
+
+def test_an_index_written_before_the_gate_existed_loads_on_the_default(tmp_path):
+    """The compatibility floor. A .rexp from the previous build has no "gate" key at all; it must open,
+    and it must open on the gate the panel used to start on.
+
+    A gate is APPLIED first so the key is really there to remove — otherwise this build writes no gate
+    at all and the removal would be a no-op, which is a test that cannot fail on the thing it names.
+    """
+    e = create_experiment(str(tmp_path), name="Old plate")
+    e.set_field("A1", "cell_type", "Huh7", scope="plate")
+    e.set_gate_settings(**_A_GATE)
+    write_index(e)
+    raw = json.loads((tmp_path / INDEX_NAME).read_text(encoding="utf-8"))
+    assert raw.pop("gate") == _A_GATE                  # ...it was there, and now it is not
+    (tmp_path / INDEX_NAME).write_text(json.dumps(raw), encoding="utf-8")
+
+    back = load_experiment(str(tmp_path))
+    assert back.name == "Old plate"
+    assert back.resolve_field("A1", "cell_type") == ("Huh7", "plate")   # the rest still loads
+    assert back.gate_settings() == DEFAULT_GATE
+
+
+def test_an_experiment_whose_gate_was_never_applied_writes_no_gate_at_all(tmp_path):
+    """The file must not claim a method nobody used.
+
+    The index is rewritten on every switch into Experiment mode. Writing the gate unconditionally put
+    the shipped default into every one of those files, so an experiment whose Gate and Counts tab was
+    never opened claimed "positive is above 1000 on corrected fluorescence" — and no reader could tell
+    that from a threshold an operator chose. Absence is the honest record of "no gate was applied".
+    """
+    e = create_experiment(str(tmp_path), name="Ungated")
+    e.set_field("A1", "cell_type", "Huh7", scope="plate")
+    write_index(e)
+    raw = json.loads((tmp_path / INDEX_NAME).read_text(encoding="utf-8"))
+    assert "gate" not in raw, raw.get("gate")
+    assert e.gate_is_set() is False
+    # ...and it still OPENS on the default, so nothing downstream has to handle a missing gate.
+    assert load_experiment(str(tmp_path)).gate_settings() == DEFAULT_GATE
+
+
+def test_reopening_an_experiment_that_never_had_a_gate_does_not_give_it_one(tmp_path):
+    """Absence has to survive the ROUND TRIP, not just the first write.
+
+    The index is rewritten on every switch into Experiment mode. A load that turned "no gate" into
+    "the default gate, applied" would put the fabricated claim straight back into the file the next
+    time the operator opened the tab — the same defect, one lap later, and this time with an
+    experiment that had been saved without one.
+    """
+    e = create_experiment(str(tmp_path), name="Ungated")
+    write_index(e)
+    back = load_experiment(str(tmp_path))
+    assert back.gate_is_set() is False, "loading invented a gate that was never applied"
+    write_index(back)
+    raw = json.loads((tmp_path / INDEX_NAME).read_text(encoding="utf-8"))
+    assert "gate" not in raw, raw.get("gate")
+
+
+def test_reopening_an_experiment_that_HAD_a_gate_keeps_it(tmp_path):
+    """The control for the test above: a stored gate is still a gate after a reload, and is written
+    back out. Otherwise "no gate key" could pass by never writing one at all."""
+    e = create_experiment(str(tmp_path), name="Gated")
+    e.set_gate_settings(**_A_GATE)
+    write_index(e)
+    back = load_experiment(str(tmp_path))
+    assert back.gate_is_set() is True
+    write_index(back)
+    assert json.loads((tmp_path / INDEX_NAME).read_text(encoding="utf-8"))["gate"] == _A_GATE
+
+
+def test_applying_a_gate_is_what_puts_it_in_the_file(tmp_path):
+    """The control for the test above: absence is a state that ENDS. The same experiment, one gate
+    applied, writes it — so "no gate key" cannot be passing because the writer dropped the key."""
+    e = create_experiment(str(tmp_path), name="Ungated")
+    write_index(e)
+    assert "gate" not in json.loads((tmp_path / INDEX_NAME).read_text(encoding="utf-8"))
+    assert e.set_gate_settings(threshold=4321.5) is True
+    write_index(e)
+    on_disk = json.loads((tmp_path / INDEX_NAME).read_text(encoding="utf-8"))
+    assert on_disk["gate"]["threshold"] == 4321.5, on_disk.get("gate")
+
+
+def test_the_wells_a_narrowed_gate_counted_are_recorded_with_it(tmp_path):
+    """"Selected wells only" makes the well set the third part of the gate, and nothing else in the
+    file records it. Without it a restored ``selected_only`` names a filter whose operand is unknown,
+    so the percent-positive column still cannot be reproduced from the file."""
+    e = create_experiment(str(tmp_path), name="x")
+    e.set_gate_settings(threshold=4321.5, quantity="fl_raw", selected_only=True,
+                        wells=["A3", "B2"])
+    write_index(e)
+    on_disk = json.loads((tmp_path / INDEX_NAME).read_text(encoding="utf-8"))
+    assert on_disk["gate"]["wells"] == ["A3", "B2"], on_disk["gate"]
+    assert load_experiment(str(tmp_path)).gate_settings()["wells"] == ["A3", "B2"]
+
+
+def test_an_unreadable_stored_gate_does_not_stop_the_experiment_opening(tmp_path):
+    """A hand-edited or corrupted gate falls back per field rather than failing the open — losing
+    access to 24 wells' data over one bad number would be the worse failure. (The warning that says so
+    is pinned in test_experiment.py, where the logger it uses lives.)"""
+    _write_raw(tmp_path, gate={"threshold": "five thousand", "quantity": "fl_raw"})
+    back = load_experiment(str(tmp_path))
+    assert back.gate_settings() == {"threshold": DEFAULT_GATE["threshold"],
+                                    "quantity": "fl_raw",        # the readable field is still honoured
+                                    "selected_only": False}
+
+
+def test_a_saved_gate_survives_a_folder_that_moved(tmp_path):
+    """The store's movability promise covers the gate too — the numbers behind a figure must not
+    depend on where the folder is."""
+    src = tmp_path / "here.rexp"
+    e = create_experiment(str(src), name="x")
+    e.set_gate_settings(**_A_GATE)
+    write_index(e)
+    dest = tmp_path / "moved.rexp"
+    src.rename(dest)
+    assert load_experiment(str(dest)).gate_settings() == _A_GATE

@@ -56,13 +56,13 @@ def fl_comparability(records) -> dict:
     """
     records = list(records)
     if len(records) < 2:
-        return {"comparable": False, "reason": "Only one well — there is nothing to compare it with.",
-                "caveat": None}
+        return {"comparable": False, "caveat": None,
+                "reason": "Only one well. There is nothing to compare it with."}
 
     captures = [str(r.get("capture_id", "")) for r in records]
     if not all(captures):
         return {"comparable": False, "caveat": None, "reason": (
-            "These wells were imaged separately, so their exposure and gain are unverified — a "
+            "These wells were imaged separately, so their exposure and gain are unverified. A "
             "difference in fluorescence between them cannot be separated from a difference in how "
             "they were photographed. Image them in one capture to compare them directly.")}
     if len(set(captures)) > 1:
@@ -74,12 +74,12 @@ def fl_comparability(records) -> dict:
     caveat = None
     if scopes != {"capture"}:
         caveat = ("Their illumination correction was not fitted over the whole capture, so the "
-                  "between-well illumination difference has not been removed — a well at the bright "
+                  "between-well illumination difference has not been removed. A well at the bright "
                   "side of the image still reads higher than an identical well at the dim side. "
                   "Re-open these wells to correct them at capture scope.")
     return {"comparable": True, "caveat": caveat, "reason": (
-        f"These wells were cut from one capture ({captures[0]}) — one exposure, one gain, one "
-        f"instant — so their fluorescence is comparable by construction.")}
+        f"These wells were cut from one capture ({captures[0]}). One exposure, one gain, one "
+        f"instant, so their fluorescence is comparable by construction.")}
 
 
 def compare_records(records, unreadable=()) -> dict:

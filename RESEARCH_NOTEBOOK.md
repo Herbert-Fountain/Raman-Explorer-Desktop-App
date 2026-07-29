@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-318 entries across 2 months, newest first — the same order as the notebook itself.
+319 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 311 entries
+### 2026-07 — 312 entries
 
+- 2026-07-29 — [Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course](#2026-07-29--choosing-wells-for-comparison-a-gate-that-survives-being-saved-counts-a-reader-can-check-and-an-experiment-time-course)
 - 2026-07-28 — [The two new toolbar icons removed, and where their verbs went](#2026-07-28--the-two-new-toolbar-icons-removed-and-where-their-verbs-went)
 - 2026-07-28 — [Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support](#2026-07-28--round-three-every-fluorescence-thumbnail-on-disk-was-malformed-and-two-claims-the-interface-was-making-that-it-could-not-support)
 - 2026-07-28 — [Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window](#2026-07-28--named-well-groups-removed-a-middle-tier-nobody-used-taken-out-of-the-data-model-as-well-as-the-window)
@@ -346,6 +347,122 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-29 — Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course
+
+**Motivation.** A batch of operator feedback on the Experiment window, most of it about the two
+results tabs. One item read as a preference and turned out to be a bug report, one asked for a number
+we were not showing, one asked for something to be saved that never was, and one was a new feature.
+
+**"I do not like how the user has to Ctrl-click, and this feature does not currently work reliably."**
+It did not work reliably, and the reason is worth recording because the fix belonged underneath the
+gesture rather than in it. Qt delivers the second of two fast clicks as a `MouseButtonDblClick`
+*instead of* a press, and the plate's double-click handler ignored modifiers: measured, Ctrl-click A1,
+Ctrl-click A2, Ctrl-double-click A2 collapsed the selection from `['A1','A2']` to `['A2']` **and
+opened the well in Targeting Setup**. The gesture an operator would naturally use to un-pick a well
+destroyed the set and changed mode. Shift-click had a second fault: it ranged from the primary, which
+every Shift-click moves, and unioned into the existing set, so a range could grow but never shrink.
+
+Comparison now has its own explicit picker: a "Choose Wells" toggle that adds a well on each press and
+removes it on a second press, and a "Compare Chosen Wells" button that is disabled until at least one
+well is chosen and is the only thing that builds a comparison. One well is allowed, since looking at a
+single well is a reasonable thing to want. The chosen set is kept **separate from the editing
+selection**, so picking wells to compare does not silently re-scope the parameter editor. Both
+underlying selection faults were fixed rather than routed around, because bulk parameter editing still
+uses Ctrl-click and inherited them.
+
+**A caution the records cannot give.** A dismissible note at the top of the tab says fluorescence may
+not be comparable if gain, exposure time or laser power changed between imaging. It is deliberately
+NOT the same thing as the comparability banner below it, and the distinction is the point: the banner
+is *computed* from what the records store, so it can say two wells were cut from one capture. Gain,
+exposure and laser power are stored **nowhere**, so no verdict can be computed about them and the only
+honest form is a caution shown before anything is read. Dismissal lasts for the panel instance and is
+never written to disk: a warning about whether numbers mean anything should not be silenceable
+forever by one click, and nagging it back on every well picked is how a warning gets ignored.
+
+**The numbers the operator actually reads.** "Median fluorescence" is replaced, per well, by the
+positive count, the total, the percent positive and the percent negative, and when no threshold has
+been set the totals stand alone and the panel says so rather than printing a percentage of nothing.
+Both tabs go through the one `well_gate.gate_wells` implementation; the comparison does no arithmetic
+of its own. Following the operator's flow cytometry software, every percentage now names its
+denominator (their NovoExpress statistics table uses "% Parent" for exactly this reason), counts carry
+thousands separators, percentages two decimals, and numeric columns are right aligned.
+
+Two surfaces printing one number is where they drift, and both ways it could happen were found and
+closed. The median was formatted `,.0f` in the table and `,.1f` in the comparison, so one well read as
+"1,844" on one tab and "1,843.8" on the other, which a reader cannot distinguish from a disagreement.
+And the two tabs spelled the readout differently, so one gate looked like two.
+
+**A gate is a scientific claim, so it is now recorded.** The threshold was read off a spin box at
+compute time and persisted nowhere: reopening an experiment silently reset it, and a percent-positive
+figure written into a notebook could not be reproduced. The threshold, the quantity it was set on and
+the well set it was narrowed to are now stored with the experiment. Storing the quantity is not
+bookkeeping: a threshold on corrected fluorescence and the same number on raw fluorescence are
+different claims, and the value alone does not say which was made.
+
+Three faults surfaced while making that true, each a variety of the same mistake:
+
+*The record was written but never read.* The well list went to the file and nothing put it back, and
+the only surface that could have shown it showed the plate's current selection instead.
+
+*Looking at the tab rewrote the record.* An ordinary visit announced the gate back to the experiment.
+A record that changes when it is looked at is not a record; writing now happens only when the operator
+applies a gate.
+
+*A default and a choice were the same state.* `gate_settings()` returns a complete dict, filling in
+shipped defaults for an experiment nobody has gated, so "never set" and "set, to the default" were
+indistinguishable. Downstream, the Compare Wells tab read the gate off the *painted result*, which
+only exists once the Gate tab has been shown, so opening an experiment that HAD a recorded gate and
+going straight to the comparison printed "No gate threshold is set" over wells the operator had
+already gated. The panel now asks `gate_is_set()` first and reports a restored gate before it has
+computed anything, while a shipped default still reports nothing at all.
+
+**The experiment time course.** New, and the largest piece. Days are numbered and each is anchored to
+a calendar date the operator types, with an optional clock time. Dates are month first: the operator
+confirmed the convention and their own example proves it, since "12-29-24" cannot be read any other
+way. That is now a stated convention rather than a heuristic, which matters because "7-4-26" typed
+day-first is genuinely indistinguishable from month-first and no parser can recover the difference.
+Storage is ISO; the operator's format is an input convention and never reaches the file.
+
+A day carries events, each with a kind and a scope of either the whole plate or a named set of wells.
+Harvest is modelled explicitly rather than as one kind among many, because it is the one that changes
+what a later analysis may conclude: a well pulled on Day 5 is a Day 5 sample even though the plate
+runs to Day 9, so its age must come from its own harvest day and not from the plate's last. A
+plate-scope event applies to a well only up to and including its harvest day; an event that names the
+well always applies.
+
+**Two decisions inside that worth stating.** A missing time is *modelled*, not coerced: a day with no
+time is not the same as a day at midnight, no key is written when it is absent, and nothing prints a
+"12:00 AM" nobody typed. And a bare "9:00" is REFUSED, because morning and afternoon are unknowable
+from it and guessing puts a harvest twelve hours out; "13:27" is accepted, being unambiguous.
+
+**`elapsed_days` must not return a negative age.** Dates running backwards against day numbers is a
+reachable state that this application deliberately reports rather than refuses, since an operator
+entering Day 7 before Day 6 passes through it legitimately. But the age was being computed anyway and
+printed as a flat claim: measured on a real boot, "A1 is on Day 2. Not harvested. The plate runs to
+Day 2. -908 days from Day 0." The warning above it named the day ORDER and nothing qualified the age.
+That function is documented as the number an analysis with no interface attached would use, so a
+negative specimen age could have reached a caller with nobody to warn. It now returns `None`, and the
+date-order warning is unaffected.
+
+**Verification.** Full suite green. Every guard in this entry was mutation-tested, including the two
+controls that matter most: a forward-dated course must still report its age (a guard returning `None`
+always would pass the negative test and break the feature), and an ungated experiment must still
+report no threshold (a fix of "always report the widgets" would pass the restored-gate test and put
+counts on screen that nobody set). The plate geometry items were measured rather than eyeballed: paint
+button top edge to plate diagram top edge 0 px, legend gap 37 px down to 8 px, Plate Name font now
+identical to the neighbouring combo.
+
+**A painting bug worth naming, because it is the third time.** `takeAt(0)` followed by `deleteLater()`
+without `setParent(None)` leaves the widget a child of its container, still visible, still painting at
+its last geometry. In the legend that put an orphaned swatch at the far left of every screenshot.
+`deleteLater()` is deferred; until the event loop runs it, the widget is very much alive and drawing.
+
+**Writing style.** The operator asked that explanatory sentences not use dashes and stay short. Every
+user-visible string in the Experiment panel, the gate panel, the comparison view and the timeline was
+swept, and each of those modules now carries a scan over its own authored literals with a
+falsifiability test in front of it, since "no offenders" proves nothing until the checker has been
+shown to reject the sentences the project really shipped.
 
 ## 2026-07-28 — The two new toolbar icons removed, and where their verbs went
 

@@ -14,9 +14,17 @@ percentage is computed over cells that HAVE a reading, and the count that do not
 it. A well where a third of the cells were never measured must not report a percentage of the
 remaining two thirds as though it described the whole well.
 
-For the same reason a well with no readings at all reports ``pct_positive = None`` rather than 0.0.
-Zero percent positive is a measurement; "nothing was measured" is not, and a well that was never
-given a fluorescence image would otherwise plot as a real zero next to wells that were.
+Both categories are reported, and both divide by the SAME denominator. ``n_positive`` and
+``n_negative`` partition ``n_measured`` exactly, so ``pct_positive + pct_negative`` is 100 of the
+cells that carry a reading. Neither of them absorbs the unmeasured cells: those are ``n_unmeasured``,
+and the operator's removals are ``n_excluded``, and both sit outside the pair. A "% negative"
+computed over ``n_cells`` while "% positive" was computed over ``n_measured`` would be two numbers
+that look like a pair and are not, which is the specific mistake this module exists to make hard.
+
+For the same reason a well with no readings at all reports ``pct_positive = None`` (and
+``pct_negative = None``) rather than 0.0. Zero percent positive is a measurement; "nothing was
+measured" is not, and a well that was never given a fluorescence image would otherwise plot as a real
+zero next to wells that were.
 
 Excluded cells are dropped, because excluding a cell drops its data from every other statistic in the
 application — a gate that quietly kept them would disagree with every number beside it.
@@ -67,6 +75,10 @@ def gate_wells(records, *, threshold: float, quantity: str = "fl") -> dict:
         finite = vals[np.isfinite(vals)]
         n_measured = int(finite.size)
         n_positive = int((finite > float(threshold)).sum())
+        # The complement WITHIN the measured cells, never within the well. Subtracting from
+        # ``n_cells`` here would quietly count the operator's removals and the cells with no reading
+        # as negative, which is the one arithmetic this module is written to prevent.
+        n_negative = n_measured - n_positive
         well_id = str(rec.get("well_id", ""))
         if n_measured == 0 and n_cells:
             without.append(well_id)
@@ -78,9 +90,11 @@ def gate_wells(records, *, threshold: float, quantity: str = "fl") -> dict:
             "n_measured": n_measured,                  # the denominator, stated
             "n_unmeasured": int(vals.size - n_measured),
             "n_positive": n_positive,
-            "n_negative": n_measured - n_positive,
-            # None, not 0.0 — see the module docstring.
+            "n_negative": n_negative,
+            # None, not 0.0 — see the module docstring. Both percentages take ``n_measured``, so the
+            # pair sums to 100 of the cells that carry a reading.
             "pct_positive": (100.0 * n_positive / n_measured) if n_measured else None,
+            "pct_negative": (100.0 * n_negative / n_measured) if n_measured else None,
             "median": (float(np.median(finite)) if n_measured else None),
         })
         pooled.append(finite)
