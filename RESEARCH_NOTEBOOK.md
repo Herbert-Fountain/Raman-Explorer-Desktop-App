@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-324 entries across 2 months, newest first — the same order as the notebook itself.
+325 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 317 entries
+### 2026-07 — 318 entries
 
+- 2026-07-30 — [One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes](#2026-07-30--one-slide-n-coverslips-distributing-one-segmentation-to-the-wells-and-the-calibration-the-reset-wipes)
 - 2026-07-30 — [One slide, N coverslips: drawing the coverslip regions inside Targeting Setup](#2026-07-30--one-slide-n-coverslips-drawing-the-coverslip-regions-inside-targeting-setup)
 - 2026-07-30 — [One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples](#2026-07-30--one-slide-n-coverslips-a-per-point-well-tag-so-one-exported-point-list-routes-back-to-n-samples)
 - 2026-07-30 — [One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells](#2026-07-30--one-slide-n-coverslips-the-region-membership-model-that-splits-a-single-segmentation-back-to-its-wells)
@@ -352,6 +353,62 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes
+
+### Motivation
+
+The operator's decision is that Cellpose runs ONCE over the whole slide, and the cells are assigned to
+a coverslip afterwards — so the same detector found the cells in all three coverslips, and a
+percent-positive comparison between them is not confounded by a segmentation difference. That leaves a
+distribution problem: one parent-frame segmentation has to become N wells, each holding its own cells,
+its own calibration, and a fluorescence correction that is comparable across the slide. This entry
+builds the pure orchestration for that distribution, and records a trap found on the way.
+
+### What was implemented
+
+`capture_split.write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
+materialize, compute_readouts, save_well)` — for each region well, in sorted (deterministic) order, it
+materializes the well's crop, overlays the well's cells translated into its own frame, re-injects the
+slide's landmarks / scale / segmentation settings, computes the capture-scoped readouts, and saves.
+Returns per-well counts and the count of cells between coverslips. Every application action
+(`materialize`, `compute_readouts`, `save_well`) is injected, so the orchestration is Qt-free and
+test-driven with recording fakes; the real wiring supplies the crop-materialize swap, the readout
+computation and the bundle+record save.
+
+### Methodological decisions
+
+- **The materialize reset wipes the calibration, and it has to be re-injected — this is the trap.**
+  Measured directly: cutting a well out of the shared capture runs `app_state.reset_well_state`, which
+  restores every well-scoped key — including `landmarks` and `mosaic_cells` — to its pristine default
+  (`[]`). So the naïve "swap to each well, drop in its cells, save" loop would write every slide-cut
+  well with NO landmarks, and `view_repair._calibration_ran` (which requires at least two landmarks
+  carrying both a pixel and a stage coordinate) would then report that a well with a perfectly good
+  slide-wide fit has no calibration at all — the honest pixel size would be lost and a scale bar would
+  again be drawn from the hidden widget's shipped default. `write_slide_wells` therefore re-injects the
+  slide landmarks, the fitted `um_per_px`, and the shared `seg_params` onto each well AFTER the
+  materialize, and a regression test makes the fake materialize clear the landmarks exactly as the real
+  reset does, then asserts each saved well carries the fit back.
+- **Cells are stored region-local, which is the frame the readout expects.** Each cell is translated
+  into its coverslip's own frame (`split_cells_by_region`, translating the centroid and the outline),
+  which is exactly the frame a crop well is segmented in. The capture-scoped illumination model is
+  indexed in parent pixels and maps a region-local cell back through the well origin, so the readout
+  lands on the right illumination — and stays comparable across the slide because it is the one model
+  fitted over the whole capture, never re-fitted per crop.
+- **Every coverslip is written, including one that caught no cells, and cells between coverslips are
+  reported.** A well with zero cells is still a well of the slide; the count of unassigned (between the
+  coverslips) is returned so the interface can show it before anything is written, rather than letting
+  the numbers silently fail to add up.
+
+### Verification
+
+Test-first; the orchestration's guards — the landmark re-injection, the region-frame translation, the
+scale carry, and writing every region — were each mutation-tested to red and restored. Because every
+application action is injected, the pure logic is fully covered without the live window; the real
+"Save Slide Wells" action that supplies the crop-materialize swap, the readout computation and the
+bundle save is app wiring, and its end-to-end behaviour (three regions on one real stitched image
+producing three wells that share a capture id, read `flatfield_scope = capture`, and report a pixel
+size the calibration guard accepts) is a measurement to make on the operator's real slide.
 
 ## 2026-07-30 — One slide, N coverslips: drawing the coverslip regions inside Targeting Setup
 

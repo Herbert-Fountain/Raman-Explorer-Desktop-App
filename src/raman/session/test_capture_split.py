@@ -18,6 +18,7 @@ from raman.session.capture_split import (
     region_size_notice,
     register_capture,
     split_cells_by_region,
+    write_slide_wells,
 )
 from raman.session.experiment import new_experiment
 
@@ -421,3 +422,65 @@ def test_plan_slide_regions_propagates_an_overlap_refusal():
     with pytest.raises(ValueError, match="overlap"):
         plan_slide_regions(e, bf="/img/s.tif", fl=None,
                            split=lambda bf, wells: {"A2": (0, 0, 100, 100), "A4": (50, 50, 100, 100)})
+
+
+# --- distributing ONE parent segmentation to the wells and writing each (Phase 3) -----------------
+#
+# The whole slide is segmented once; those cells are split by coverslip and written per well. The
+# materialize step resets well-scoped state (landmarks, cells) to pristine, so the slide's calibration
+# has to be RE-INJECTED onto each well or view_repair._calibration_ran reports no calibration.
+
+def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibration():
+    state = {}
+    saved = {}
+
+    def _materialize(well_id):
+        state["landmarks"] = []          # what reset_well_state does when it materializes a crop
+        state["mosaic_cells"] = []
+
+    def _save(well_id):
+        saved[well_id] = {
+            "cells": [dict(c) for c in state["mosaic_cells"]],
+            "landmarks": [dict(lm) for lm in state["landmarks"]],
+            "um_per_px": state.get("um_per_px"),
+            "seg_params": dict(state.get("seg_params") or {}),
+        }
+
+    slide_lms = [{"pixel": [1, 1], "stage": [2, 2]}, {"pixel": [3, 3], "stage": [4, 4]}]
+    regions = {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
+    parent = [_seg_cell(1, 15, 27), _seg_cell(2, 550, 40), _seg_cell(9, 300, 300)]   # A2, A4, gap
+    report = write_slide_wells(
+        state, regions=regions, parent_cells=parent, seg_params={"diameter_px": 30},
+        landmarks=slide_lms, um_per_px=0.5,
+        materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
+    # cells arrive translated into each well's own frame
+    assert (saved["A2"]["cells"][0]["x"], saved["A2"]["cells"][0]["y"]) == (5.0, 7.0)
+    assert saved["A4"]["cells"][0]["x"] == 50.0
+    # the slide fit is carried onto each well AFTER the materialize reset cleared it
+    assert len(saved["A2"]["landmarks"]) == 2 and len(saved["A4"]["landmarks"]) == 2
+    assert saved["A2"]["um_per_px"] == 0.5 and saved["A2"]["seg_params"]["diameter_px"] == 30
+    assert report["by_well"] == {"A2": 1, "A4": 1} and report["unassigned"] == 1
+
+
+def test_write_slide_wells_computes_readouts_on_the_wells_cells_before_saving():
+    """The order is materialize, set this well's cells, compute readouts, save — so the readouts are
+    measured on the well's cells, not on the empty post-materialize state."""
+    order = []
+    state = {}
+    write_slide_wells(
+        state, regions={"A2": (0, 0, 100, 100)}, parent_cells=[_seg_cell(1, 50, 50)],
+        seg_params={}, landmarks=[], um_per_px=0.5,
+        materialize=lambda w: order.append(("materialize", len(state.get("mosaic_cells", [])))),
+        compute_readouts=lambda: order.append(("compute", len(state["mosaic_cells"]))),
+        save_well=lambda w: order.append(("save", len(state["mosaic_cells"]))))
+    assert ("compute", 1) in order
+    assert order.index(("compute", 1)) < order.index(("save", 1))
+
+
+def test_write_slide_wells_saves_every_region_even_one_with_no_cells():
+    saved = []
+    write_slide_wells(
+        {}, regions={"A2": (0, 0, 100, 100), "A6": (500, 0, 100, 100)},
+        parent_cells=[_seg_cell(1, 50, 50)], seg_params={}, landmarks=[], um_per_px=0.5,
+        materialize=lambda w: None, compute_readouts=lambda: None, save_well=lambda w: saved.append(w))
+    assert sorted(saved) == ["A2", "A6"]     # A6 caught no cells but is still a well of the slide

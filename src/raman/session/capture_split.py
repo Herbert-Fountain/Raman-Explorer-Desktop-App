@@ -259,6 +259,41 @@ def split_cells_by_region(cells, regions: dict) -> dict:
     return {"by_well": by_well, "unassigned": assigned["unassigned"]}
 
 
+def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
+                      materialize, compute_readouts, save_well) -> dict:
+    """Distribute ONE parent-frame segmentation to its coverslip wells and write each. Qt-free: every
+    app action is INJECTED, so the orchestration is testable without the live window.
+
+    For each region well, in sorted order (deterministic): ``materialize(well_id)`` cuts its crop into
+    ``state`` — which resets the well-scoped keys, INCLUDING ``landmarks`` and ``mosaic_cells``, to
+    pristine — then this overlays the well's cells translated into its own frame
+    (:func:`split_cells_by_region`), RE-INJECTS the slide's landmarks, scale and segmentation settings
+    that the reset cleared, calls ``compute_readouts()`` (the crop carries the capture-scoped
+    illumination model, so the readouts are comparable across wells), and ``save_well(well_id)``.
+    Returns ``{"by_well": {well_id: n_cells}, "unassigned": n}``.
+
+    Two things are load-bearing and are the reason this is one function rather than a loop at the call
+    site. The cells are stored REGION-LOCAL, which is exactly the frame a crop well is segmented in, so
+    the capture-scoped readout maps them back to parent pixels through the well origin and lands on the
+    right illumination. And the landmark RE-INJECTION recovers the calibration the materialize reset
+    wiped: without it, ``view_repair._calibration_ran`` would report NO calibration for a well that has
+    a genuine one, and the honest pixel size (``um_per_px = abs(cal.transform.a)``) would be lost.
+    """
+    split = split_cells_by_region(parent_cells, regions)
+    by_well = {}
+    for well_id in sorted(regions):
+        materialize(well_id)
+        cells = split["by_well"][well_id]
+        state["mosaic_cells"] = cells
+        state["landmarks"] = [dict(lm) for lm in landmarks]     # reset cleared them; carry the fit on
+        state["seg_params"] = dict(seg_params)
+        state["um_per_px"] = um_per_px
+        compute_readouts()
+        save_well(well_id)
+        by_well[well_id] = len(cells)
+    return {"by_well": by_well, "unassigned": len(split["unassigned"])}
+
+
 def landmark_coverage(regions: dict, landmarks) -> list:
     """The wells whose region holds NO placed landmark, sorted. Advisory only (design decision:
     warn, do not block) — one affine fit spans the whole slide, but a coverslip with no fiducial near
