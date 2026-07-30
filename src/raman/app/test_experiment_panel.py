@@ -671,98 +671,11 @@ def test_opening_a_well_reports_a_failure_instead_of_raising_out_of_the_button(_
     assert "A3_BF.tif" in text, "the operator must be told WHICH file is missing"
 
 
-# ==================================================================================================
-# "Add Multi-Well Capture…" — one image, N wells (multi-well design §9)
-# ==================================================================================================
-
-def _capture_panel(exp=None, picked=None, split=None, shapes=None, on_dirty=None):
-    exp = exp if exp is not None else _imaged_exp()
-    return ep._ExperimentPanel(
-        get_experiment=lambda: exp, on_open_well=lambda _w: None, cluster_palette=PALETTE,
-        on_dirty=on_dirty,
-        probe_shape=lambda p: (shapes or {}).get(str(p), (400, 1600)),
-        pick_capture=lambda: picked,
-        split_capture=lambda _bf, _wells: split)
-
-
-def test_a_capture_cuts_several_wells_that_all_record_the_same_capture_id(_app):
-    """The shared id IS the comparability claim: these wells were imaged in one exposure, and the
-    file says so rather than the operator having to remember."""
-    exp = _imaged_exp()
-    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif"},
-                           split={"B1": (0, 0, 400, 400), "B3": (600, 0, 400, 400)})
-    panel._capture_btn.click()
-    b1, b3 = exp.well("B1").source, exp.well("B3").source
-    assert b1["kind"] == "crop" and b3["kind"] == "crop"
-    assert b1["capture"] == b3["capture"], "wells from one capture must share its id"
-    assert b1["roi"] == [0, 0, 400, 400]
-    assert exp.captures[b1["capture"]]["bf"] == "/img/plate_BF.tif"
-    assert exp.well_status_of("B1") == "imaged"
-
-
-def test_the_capture_breadcrumb_states_the_wells_are_comparable(_app):
-    exp = _imaged_exp()
-    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"},
-                           split={"B1": (0, 0, 400, 400), "B3": (600, 0, 400, 400)})
-    panel._capture_btn.click()
-    assert "comparable" in panel._breadcrumb.text().lower()
-
-
-def test_unequal_regions_are_accepted_and_the_notice_is_surfaced(_app):
-    exp = _imaged_exp()
-    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"},
-                           split={"B1": (0, 0, 400, 400), "B3": (600, 0, 300, 350)})
-    panel._capture_btn.click()
-    assert exp.well("B3").source["roi"] == [600, 0, 300, 350]
-    assert "different sizes" in panel._breadcrumb.text()
-
-
-def test_dismissing_the_split_registers_no_capture(_app):
-    """The capture is registered only once the split succeeds — otherwise an abandoned dialog would
-    leave an orphan capture referenced by nothing."""
-    exp = _imaged_exp()
-    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"}, split=None)
-    panel._capture_btn.click()
-    assert exp.captures == {}
-
-
-def test_a_capture_whose_fluorescence_does_not_match_is_refused(_app):
-    exp = _imaged_exp()
-    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif", "fl": "/img/wrong.tif"},
-                           split={"B1": (0, 0, 400, 400)},
-                           shapes={"/img/plate_BF.tif": (400, 1600), "/img/wrong.tif": (100, 100)})
-    panel._capture_btn.click()
-    assert exp.captures == {} and "match" in panel._breadcrumb.text().lower()
-
-
-def test_a_capture_needs_an_experiment_folder(_app):
-    exp = _imaged_exp(folder=None)
-    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"}, split={"B1": (0, 0, 4, 4)})
-    panel._capture_btn.click()
-    assert exp.captures == {}
-    _assert_names_a_live_file_menu_route(panel._breadcrumb.text())
-
-
-def test_an_acquired_well_is_not_offered_for_a_capture_region(_app):
-    """A1 already holds spectra; assigning it a region would orphan them behind an image source that
-    knows nothing about them."""
-    exp = _imaged_exp()
-    offered = {}
-    ep._ExperimentPanel(
-        get_experiment=lambda: exp, on_open_well=lambda _w: None, cluster_palette=PALETTE,
-        pick_capture=lambda: {"bf": "/img/plate_BF.tif"},
-        split_capture=lambda _bf, wells: offered.setdefault("wells", list(wells)) and None,
-    )._capture_btn.click()
-    assert "A1" not in offered["wells"] and "B1" in offered["wells"]
-
-
-def test_adding_a_capture_fires_on_dirty_so_it_is_persisted(_app):
-    fired = []
-    exp = _imaged_exp()
-    panel = _capture_panel(exp, picked={"bf": "/img/plate_BF.tif"},
-                           split={"B1": (0, 0, 400, 400)}, on_dirty=lambda: fired.append(1))
-    panel._capture_btn.click()
-    assert fired
+# The "Add Multi-Well Capture…" panel route was retired 2026-07-30 (samples are now carved into wells
+# from Targeting Setup's "Draw Slide Regions"). Its behaviours are covered where they now live: the
+# register+assign+rollback transaction by test_capture_split.commit_capture, the eligible-wells /
+# cancel / overlap rules by test_capture_split.plan_slide_regions, and the experiment-folder guard by
+# test_napari_explorer_helpers.test_commit_slide_regions_refuses_without_an_experiment_folder.
 
 
 # ==================================================================================================
@@ -1849,18 +1762,14 @@ def test_the_plate_widget_is_the_size_of_the_plate_it_draws(_app):
     assert slack_below <= plate._MARGIN + 1, f"{slack_below:.0f} px of blank widget below the plate"
 
 
-def test_the_legend_sits_against_the_plate_and_not_against_the_button(_app):
-    """It is read against the plate, so it belongs to the plate. It used to sit 37 px below the
-    diagram and 30 px above the capture button, which made it look like the button's caption."""
+def test_the_legend_sits_against_the_plate(_app):
+    """It is read against the plate, so it belongs to the plate — it sits just under the diagram.
+    (It used to also be checked against the Add-Multi-Well-Capture button, retired 2026-07-30.)"""
     panel = _laid_out_panel()
     _top, bottom = _diagram_bounds(panel)
-    lx, ly, _lw, lh = _in_root(panel, panel._legend)
-    _bx, by, _bw, _bh = _in_root(panel, panel._capture_btn)
+    _lx, ly, _lw, _lh = _in_root(panel, panel._legend)
     to_plate = ly - bottom
-    to_button = by - (ly + lh)
     assert to_plate <= 12, f"the legend is {to_plate:.0f} px below the plate diagram"
-    assert to_button > to_plate, (
-        f"the legend is {to_plate:.0f} px from the plate but {to_button:.0f} px from the button")
 
 
 def test_the_paint_button_lines_up_with_the_top_of_the_plate_diagram(_app):

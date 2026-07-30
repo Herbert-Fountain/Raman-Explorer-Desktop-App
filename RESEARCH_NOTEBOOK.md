@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-329 entries across 2 months, newest first — the same order as the notebook itself.
+330 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 322 entries
+### 2026-07 — 323 entries
 
+- 2026-07-30 — [Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide](#2026-07-30--retiring-the-old-add-multi-well-capture-route-now-that-targeting-setup-carves-the-slide)
 - 2026-07-30 — [Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer](#2026-07-30--fluorescence-stayed-pixelated-on-zoom-it-had-no-full-resolution-detail-layer)
 - 2026-07-30 — [One slide, N coverslips: routing the returned Raman back to the coverslip it came from](#2026-07-30--one-slide-n-coverslips-routing-the-returned-raman-back-to-the-coverslip-it-came-from)
 - 2026-07-30 — [One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation](#2026-07-30--one-slide-n-coverslips-the-save-slide-wells-action-and-three-real-per-well-records-from-one-segmentation)
@@ -357,6 +358,41 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide
+
+### Motivation
+
+The Experiment window carried an "Add Multi-Well Capture" button — the earlier way to load one
+multi-sample image and split it into wells. Now that Targeting Setup does this properly with "Draw
+Slide Regions" (on the slide the operator has already loaded, beside the landmarks), a second, worse
+route is one more thing to explain and one more place a rule can drift. The operator asked for it to be
+removed.
+
+### What was implemented
+
+Removed the button, its handler (`_on_add_capture`), and its two default helpers
+(`_default_pick_capture`, `_default_split_capture`) from the Experiment panel, along with the
+`pick_capture` / `split_capture` constructor injections. Everything the route depended on that is still
+in use was kept: the region dialog (`_CaptureSplitDialog`) and preview loader, which the new
+Targeting-side path reuses; the bright-field/fluorescence field-of-view guard (`_image_pair_error` /
+`_probe_shape`) and the per-well image picker, which the single-well "Set up well" path also uses; and
+the Qt-free commit rule itself (`capture_split.commit_capture` — register plus assign, all-or-nothing
+with rollback), which the new controller callback calls.
+
+### Methodological decisions
+
+- **No guard was dropped, because the checks the old route enforced were moved, not deleted.** The
+  register/assign transaction and its rollback are in `commit_capture`; the "only non-acquired wells
+  are offered" rule is in `capture_split.plan_slide_regions`; the experiment-folder requirement is in
+  the controller's `commit_slide_regions`. The tests that pinned the old route were removed only after
+  confirming each of those behaviours is pinned where it now lives.
+
+### Verification
+
+The panel's 154 headless tests pass, including the layout tests that build the real panel; the panel's
+construction call sites pass no removed argument; and all six static guards pass (no dangling globals,
+no unresolved self-attributes, the metrics ratchet unbroken).
 
 ## 2026-07-30 — Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer
 

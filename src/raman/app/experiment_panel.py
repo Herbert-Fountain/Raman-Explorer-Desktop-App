@@ -892,8 +892,7 @@ class _ExperimentPanel:
     container. Everything reads the container fresh through ``self._get_experiment()``."""
 
     def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None,
-                 pick_images=None, probe_shape=None, pick_capture=None, split_capture=None,
-                 on_select_well=None):
+                 pick_images=None, probe_shape=None, on_select_well=None):
         self._get_experiment = get_experiment
         self._on_open_well = on_open_well
         self._cluster_palette = list(cluster_palette or [])
@@ -902,9 +901,6 @@ class _ExperimentPanel:
         # header probe are the only two things "Set up well…" needs from outside Qt.
         self._pick_images = pick_images if pick_images is not None else self._default_pick_images
         self._probe_shape = probe_shape if probe_shape is not None else _default_probe_shape
-        self._pick_capture = pick_capture if pick_capture is not None else self._default_pick_capture
-        self._split_capture = (split_capture if split_capture is not None
-                               else self._default_split_capture)
         # The plate widget is rebuilt on every mode switch, so the selection cannot live only inside
         # it — whoever owns the tabs needs to hear about it to follow the operator to that well.
         self._on_select_well = on_select_well
@@ -2257,18 +2253,6 @@ class _ExperimentPanel:
         self._breadcrumb.setVisible(False)
         v.addWidget(self._breadcrumb)
 
-        # "Add Multi-Well Capture" is EXPERIMENT-scoped — one image covering several wells — so it
-        # sits under the plate as a whole rather than under any well on it. (It used to share this
-        # spot with per-well buttons, and the note here still explained THEIR placement.) Pinning it
-        # to the bottom edge instead put a ~375 px void through the middle of one group of related
-        # controls, and left the primary action floating at the far corner of the window.
-        self._capture_btn = QPushButton("Add Multi-Well Capture")
-        self._capture_btn.setToolTip(
-            "Load one image covering several wells. One exposure covers them all, so their "
-            "fluorescence is comparable. Then draw a region for each well in it.")
-        self._capture_btn.clicked.connect(self._on_add_capture)
-        v.addSpacing(10)                             # ...and the button is NOT part of that block
-        v.addWidget(self._capture_btn)
         # "Add Well Images", "Open in Targeting" and "Compare Wells" are gone: clicking a well and
         # going to the Targeting Setup tab does the first two, the Compare Wells TAB beside the
         # parameter editor does the third, and a second route to the same place is one more thing to
@@ -3048,79 +3032,11 @@ class _ExperimentPanel:
     # place by _refresh_comparison, so the only thing a caller could have injected — "where does the
     # comparison get drawn" — no longer has two possible answers.
 
-    # --- shared multi-well captures (multi-well design §9) --------------------
-    def _default_pick_capture(self):
-        """Pick the images for one capture covering several wells."""
-        from raman.app import dialogs
-        bf = dialogs.get_open_file(self.root, "Select the multi-well bright field image",
-                                   filt="Images (*.tif *.tiff *.png *.bmp)")
-        if not bf:
-            return None
-        fl = dialogs.get_open_file(self.root,
-                                   "Select the matching fluorescence image (optional)",
-                                   filt="Images (*.tif *.tiff)")
-        return {"bf": bf, "fl": fl or None}
-
-    def _default_split_capture(self, bf_path, wells):
-        """Show the capture and collect ``{well_id: parent_roi}``; ``None`` if dismissed."""
-        from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
-        from qtpy.QtWidgets import QDialog
-        image, scale = load_capture_preview(bf_path)
-        dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells, parent=self.root)
-        dlg.resize(1000, 760)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return None
-        return dlg.assignments()
-
-    def _on_add_capture(self):
-        """Register one image covering several wells, then cut each well out of it.
-
-        The capture is what licenses comparing those wells' fluorescence — one exposure, one gain —
-        so the wells record which capture they came from rather than being handed independent crops.
-        """
-        from raman.session import capture_split as _cs
-        exp = self._get_experiment()
-        if not getattr(exp, "folder", None):
-            self._breadcrumb.setText("Create an experiment first (File ▸ Save As) so this "
-                                     "capture has somewhere to live.")
-            return
-        picked = self._pick_capture() or {}
-        bf = picked.get("bf")
-        if not bf:
-            return
-        fl = picked.get("fl") or None
-        if fl:
-            err = self._image_pair_error(bf, fl)
-            if err:
-                self._breadcrumb.setText(f"Capture not added. {err}.")
-                return
-        # Only wells that hold no measurements can be cut from a capture.
-        wells = [w for w in plate_well_ids() if self._status_of(w) != "acquired"]
-        assignments = self._split_capture(bf, wells)
-        if not assignments:
-            return                                   # dismissed, or nothing assigned
-        cap_id = _cs.register_capture(exp, bf=bf, fl=fl)
-        try:
-            _cs.assign_regions(exp, cap_id, assignments)
-        except ValueError as exc:
-            exp.captures.pop(cap_id, None)           # all-or-nothing: leave no orphan capture
-            self._breadcrumb.setText(f"Capture not added. {exc}")
-            _logger.info("capture assignment refused: %s", exc)
-            return
-        _logger.info("capture %s split into %d wells: %s", cap_id, len(assignments),
-                     ", ".join(sorted(assignments)))
-        note = _cs.region_size_notice(assignments)
-        shared = ", ".join(sorted(assignments))
-        self._breadcrumb.setText(
-            f"{len(assignments)} wells ({shared}) cut from one capture. Their fluorescence is "
-            f"comparable." + (f" {note}" if note else ""))
-        self._plate.refresh()
-        self._refresh_progress()
-        self._update_open_button(self._selected)
-        self._update_setup_button()
-        if self._color_by != "Status":
-            self._apply_color_by()
-        self._fire_dirty()
+    # The old "Add Multi-Well Capture" route was retired 2026-07-30: multi-sample images are now
+    # carved into wells from Targeting Setup ("Draw Slide Regions"), which matches how the samples
+    # actually arrive and keeps one place to explain. The Qt-free commit rule it shared
+    # (register_capture + assign_regions, all-or-nothing) lives on in capture_split.commit_capture,
+    # which the Targeting-side controller callback now calls.
 
     def _on_color_by_changed(self, _idx):
         self._color_by = self._color_combo.currentData() or "Status"
