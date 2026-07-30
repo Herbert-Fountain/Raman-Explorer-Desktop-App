@@ -548,7 +548,24 @@ class DisplayMixin(_Base):
         if H * W <= int(max_px):
             return arr, 1, H, W                    # cheap enough to blit whole → full resolution
         ds = max(1, int(_np.ceil(max(H, W) / float(max_side))))
-        ov = _np.ascontiguousarray(arr[::ds, ::ds]) if ds > 1 else arr
+        if ds <= 1:
+            return arr, 1, H, W
+        # AREA-AVERAGE each ds×ds block, do NOT stride. Striding (``arr[::ds]``) keeps only 1/ds² of the
+        # pixels and ALIASES: a one-pixel structure that lands between the sampled rows disappears when
+        # zoomed out and only pops back when the detail layer swaps in — the "loses structure zoomed out"
+        # glitch. Averaging costs the same one-time pass and blits the same small overview. The <ds-px
+        # remainder at the far edge is dropped; setRect stretches the result across the full-res box, a
+        # <0.02% scale that is invisible. A colour axis (H,W,C) is handled too.
+        Hc, Wc = (H // ds) * ds, (W // ds) * ds
+        a = _np.ascontiguousarray(arr[:Hc, :Wc])
+        if a.ndim == 2:
+            blocks = a.reshape(Hc // ds, ds, Wc // ds, ds)
+            ov = blocks.mean(axis=(1, 3))
+        else:
+            C = a.shape[2]
+            blocks = a.reshape(Hc // ds, ds, Wc // ds, ds, C)
+            ov = blocks.mean(axis=(1, 3))
+        ov = _np.ascontiguousarray(_np.rint(ov).astype(arr.dtype))
         return ov, ds, H, W
 
     def _show_fl_image(self):

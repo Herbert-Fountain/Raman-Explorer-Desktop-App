@@ -1141,6 +1141,23 @@ def test_read_bf_arrays_casts_2d_and_widens_degenerate_contrast(_app, monkeypatc
     assert out["hi"] == out["lo"] + 1.0, "a degenerate (flat) contrast range is widened by 1.0"
 
 
+def test_make_overview_area_averages_so_thin_structure_is_not_aliased_away():
+    """The zoomed-out overview of a big mosaic must AREA-AVERAGE, not stride. Strided subsampling
+    (``arr[::ds]``) keeps only 1/ds^2 of the pixels, so a thin structure that falls between the sampled
+    rows — a fibroblast process, a fine edge — vanishes entirely when zoomed out and only reappears when
+    the full-res detail layer swaps in on zoom. That pop is exactly the 'loses structure zoomed out,
+    gains it zoomed in' the operator saw. Area-averaging each ds x ds block preserves it."""
+    import numpy as np
+    from raman.targeting.targeting_window import TargetingWindow
+    arr = np.zeros((6000, 6000), np.uint16)     # 36 Mpx > the 24 Mpx default -> it downsamples
+    arr[1::2, :] = 60000                          # bright lines on EVERY odd row
+    ov, ds, H, W = TargetingWindow._make_overview(None, arr)
+    assert ds >= 2 and (H, W) == (6000, 6000)
+    # strided arr[::2] samples only EVEN rows -> every bright line is dropped -> ov is all zeros.
+    # area-averaging every block spans one lit + one dark row -> the lines survive as ~half intensity.
+    assert int(ov.max()) > 1000, "thin lines off the stride grid must survive the overview downsample"
+
+
 # --- _mk_color_btn: per-layer colour-picker button factory (B2.73) ------------------------------------
 #
 # Builds a swatch button whose click opens QColorDialog and writes the chosen RGB back into

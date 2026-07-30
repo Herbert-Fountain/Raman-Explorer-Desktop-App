@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-333 entries across 2 months, newest first — the same order as the notebook itself.
+334 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 326 entries
+### 2026-07 — 327 entries
 
+- 2026-07-30 — [The zoomed-out overview was strided, so it aliased away thin structure](#2026-07-30--the-zoomed-out-overview-was-strided-so-it-aliased-away-thin-structure)
 - 2026-07-30 — [Segmenting each coverslip on its own, and measuring whether it helps](#2026-07-30--segmenting-each-coverslip-on-its-own-and-measuring-whether-it-helps)
 - 2026-07-30 — [A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation](#2026-07-30--a-wide-image-was-downsampled-for-display-when-it-didnt-need-to-be-and-clahe-for-faint-cell-segmentation)
 - 2026-07-30 — [Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)](#2026-07-30--each-coverslip-becomes-a-standalone-openable-calibrated-well-the-full-per-well-bundle)
@@ -361,6 +362,48 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — The zoomed-out overview was strided, so it aliased away thin structure
+
+### Motivation
+
+Working with a genuinely large mosaic — a 27520×9216 (253 Mpx) brightfield reconstructed from raw
+Keyence tiles — the operator reported that the image "loses its resolution and structure when zoomed
+out but gains it when zoomed in," and that the zoom felt glitchy. This is the display's level-of-detail
+system showing its seam: a big image is shown zoomed-out through a small downsampled overview, and only
+when the view is small enough does a full-resolution detail layer composite the native pixels on top.
+
+### What was implemented
+
+The overview downsample in `targeting_display._make_overview` was a pure stride — `arr[::ds, ::ds]` —
+which for this image (ds = 6) keeps one pixel in thirty-six and discards the rest with no averaging.
+That aliases: a one-pixel structure (a fibroblast process, a fine edge) that happens to fall between
+the sampled rows vanishes entirely when zoomed out, then reappears when the detail layer swaps in — the
+exact "structure disappears when zoomed out" the operator saw. It is now an **area-average**: each
+ds×ds block is meaned, so thin structures survive the reduction as a dimmer version instead of being
+dropped. The change is a one-time pass at load and blits the same small overview every frame, so there
+is no per-frame cost; a colour axis is handled, and the sub-ds-pixel remainder at the far edge is
+dropped (the overview is stretched across the full-resolution coordinate box by `setRect`, a <0.02%
+scale that is invisible).
+
+### Methodological decisions
+
+This is display only — the full-resolution array is untouched and still drives every measurement and
+the analysis. The overview exists purely so pan/zoom blits a small fixed image rather than
+re-downsampling hundreds of megapixels each frame; area-averaging changes only how that display proxy
+is built, not any stored or measured value.
+
+### Verification
+
+A test paints bright lines on every odd row of a 6000×6000 image and asserts the overview still carries
+them: strided sampling takes only even rows and returns an all-zero overview (the lines aliased away),
+while area-averaging preserves them — the test is red on the old code and green on the new. The full
+targeting window and display suites pass (274 tests). The app was booted offscreen on the real 253 Mpx
+image: it loads, the overview downsamples (ds = 6) as an area-averaged (1536×4586) proxy, and zooming
+in still activates the full-resolution detail layer. Rendered grabs confirm the zoomed-out slide is now
+a clean reduced image rather than an aliased one. (The tile-patchwork the operator also saw was a
+separate matter — per-tile vignette and a brightfield lamp drift in the reconstruction, corrected by
+flat-fielding the tiles before stitching; that work is in the reconstruction pipeline, not the app.)
 
 ## 2026-07-30 — Segmenting each coverslip on its own, and measuring whether it helps
 
