@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-325 entries across 2 months, newest first — the same order as the notebook itself.
+326 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 318 entries
+### 2026-07 — 319 entries
 
+- 2026-07-30 — [One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired](#2026-07-30--one-slide-n-coverslips-validated-on-the-operators-real-3-coverslip-slide-and-the-well-tagged-export-wired)
 - 2026-07-30 — [One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes](#2026-07-30--one-slide-n-coverslips-distributing-one-segmentation-to-the-wells-and-the-calibration-the-reset-wipes)
 - 2026-07-30 — [One slide, N coverslips: drawing the coverslip regions inside Targeting Setup](#2026-07-30--one-slide-n-coverslips-drawing-the-coverslip-regions-inside-targeting-setup)
 - 2026-07-30 — [One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples](#2026-07-30--one-slide-n-coverslips-a-per-point-well-tag-so-one-exported-point-list-routes-back-to-n-samples)
@@ -353,6 +354,67 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired
+
+### Motivation
+
+The operator acquired the first real multi-coverslip slide — one stitched bright field and one
+fluorescence image, 6111×2049, holding three coverslips (bound for wells A2, A4, A6, all SA-β-Gal). It
+is the data the feature was designed against, and the point of running it through the pipeline now is
+to get the operator to the step that unblocks them: exporting one WITec point list they can acquire
+Raman against. This entry records that end-to-end run against the real data, and the last wire the
+export needed.
+
+### What was implemented and verified
+
+The three coverslips were located from the image automatically (two dark inter-coverslip gaps at
+x=2010 and x=4013), boxed, and assigned A2/A4/A6 left to right. The whole slide was then segmented
+ONCE through the real segmentation job (637 cells, 28 s on GPU) and run through the built pipeline. On
+the real data:
+
+- the three wells share one `capture_id` and each carries a `crop` source;
+- the 637 cells split A2=48, A4=528, A6=61 with **none lost** (637 in, 637 accounted), and the cells
+  that fall in the gaps between coverslips are kept and counted (0 here);
+- each cell's centroid AND outline translate correctly from the parent frame into its coverslip's own
+  frame;
+- a cell on a region boundary lands in exactly one well, and the same one on a re-run;
+- **one exported point list of 637 points round-trips**: every point's name carries its coverslip
+  (`A2__c…`), parses back to the right well with zero mismatches, and the returned-results router
+  (`merge_band_results_by_well`) sends each spectrum back to the coverslip it left from;
+- the calibration guard accepts a pixel size for a slide with landmarks and refuses one without.
+
+The one missing wire — **stamping each cell with its coverslip before the export names it** — was
+added: `capture_split.stamp_wells` tags copies of the cells by centroid, and the single export planner
+(`_plan_targets`) applies it whenever slide regions are set, so every export entry point produces one
+well-tagged list. A cell in a gap exports untagged. With no slide regions (an ordinary single well),
+nothing changes.
+
+### Methodological decisions
+
+- **The whole-slide illumination correction is not forced on a multi-coverslip slide, and the raw
+  readout is always kept.** Measured on the real slide, the middle-vs-outer coverslip fluorescence
+  differs field-wide (the right coverslip's whole field, background included, is about twice the
+  others'), and fitting one smooth illumination model across the whole slide moves that between-well
+  ratio substantially (1.12 → 0.65 on these cells), because a single smooth model over three
+  coverslips separated by gaps is not describing one continuous field — the same reason the focus
+  surface across coverslips is flagged as a step, not a smooth surface. Since `compute_readouts_dual`
+  always preserves the uncorrected reading alongside any corrected one, the between-well comparison
+  remains available on the raw values regardless; the software does not commit the operator to the
+  whole-slide correction. Whether that field-wide difference is biological or an imaging artifact is
+  the operator's to judge from the sample, not this code's — the software's job is to keep both
+  readings and record which scope was used.
+- **The export is one list for the whole slide, tagged in the point name.** WITec imports three
+  headerless columns, so the well cannot be a fourth column; it rides in the name as the already-built
+  `'{well}__'` token, which round-trips through the returned results.
+
+### Verification
+
+The end-to-end run above was executed headless against copies of the operator's real BF/FL (the
+originals were never modified; the working tree stayed clean). `stamp_wells` is test-first with its
+guard mutation-tested to red; the export planner change is covered by the existing plan/round-trip
+tests and the real-slide run, and the application still boots cleanly with the panel and the export
+path built. All six static guards pass.
 
 ## 2026-07-30 — One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes
 

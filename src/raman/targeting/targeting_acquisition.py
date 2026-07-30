@@ -650,6 +650,14 @@ class AcquisitionMixin(_Base):
             if len(cells_all) != _before:
                 self._log(f"{_before - len(cells_all)} cell(s) measured in earlier rounds are excluded "
                           f"from this round's targets.", color="gray")
+        # Multi-coverslip slide: tag each cell with the coverslip well it sits on, so the ONE exported
+        # point list carries which sample each point belongs to (the planner turns 'well' into a
+        # '{well}__' name prefix, and the returned spectra route back by it). Cells in the gaps between
+        # coverslips carry no well and export untagged. No slide regions -> a single well -> unchanged.
+        _regions = self._state.get("slide_regions")
+        if _regions:
+            from raman.session.capture_split import stamp_wells as _stamp
+            cells_all = _stamp(cells_all, _regions)
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,

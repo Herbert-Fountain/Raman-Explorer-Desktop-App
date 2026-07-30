@@ -259,6 +259,18 @@ def split_cells_by_region(cells, regions: dict) -> dict:
     return {"by_well": by_well, "unassigned": assigned["unassigned"]}
 
 
+def stamp_wells(cells, regions: dict) -> list:
+    """Return COPIES of ``cells``, each tagged with the coverslip well its centroid sits on (or
+    ``None`` in a gap between coverslips).
+
+    This is what lets the ONE exported point list for a multi-coverslip slide carry which sample each
+    point belongs to: the export planner turns a cell's ``well`` into a ``'{well}__'`` name prefix, and
+    the returned spectra route back by that tag. A copy, never in place — the live ``mosaic_cells`` are
+    the whole-slide segmentation and must not gain an export-only field.
+    """
+    return [dict(c, well=region_of_point(regions, c.get("x"), c.get("y"))) for c in cells]
+
+
 def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
                       materialize, compute_readouts, save_well) -> dict:
     """Distribute ONE parent-frame segmentation to its coverslip wells and write each. Qt-free: every

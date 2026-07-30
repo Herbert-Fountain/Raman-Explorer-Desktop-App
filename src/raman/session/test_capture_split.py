@@ -18,6 +18,7 @@ from raman.session.capture_split import (
     region_size_notice,
     register_capture,
     split_cells_by_region,
+    stamp_wells,
     write_slide_wells,
 )
 from raman.session.experiment import new_experiment
@@ -475,6 +476,16 @@ def test_write_slide_wells_computes_readouts_on_the_wells_cells_before_saving():
         save_well=lambda w: order.append(("save", len(state["mosaic_cells"]))))
     assert ("compute", 1) in order
     assert order.index(("compute", 1)) < order.index(("save", 1))
+
+
+def test_stamp_wells_tags_each_cell_with_its_coverslip_for_the_export():
+    """The one exported point list carries which coverslip each point is on: a cell gets its well, a
+    cell in the gap gets None (an untagged, single-well-style name). Input cells are not mutated."""
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 0, 100, 100)}
+    src = [_seg_cell(1, 50, 50), _seg_cell(2, 550, 50), _seg_cell(9, 300, 50)]
+    out = stamp_wells(src, regions)
+    assert [c.get("well") for c in out] == ["A2", "A4", None]
+    assert "well" not in src[0], "the source cells must not be mutated"
 
 
 def test_write_slide_wells_saves_every_region_even_one_with_no_cells():
