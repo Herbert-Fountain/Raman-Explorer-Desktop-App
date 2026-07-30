@@ -584,6 +584,30 @@ _SAFE_GROUPS: set[str] = {
     # swap would leave the tab showing its "Reading the records…" line for ever. Supersession within
     # the group (a newer selection) plus the panel's own generation token handle staleness.
     "well-comparison",
+    # The Trends tab's record read. Same class as the one above and for the same reasons: it reads
+    # every well's per-cell table off disk and writes only into that tab's plot, never into savable
+    # _state or _art, so a swap cannot land its result on the wrong well. It is EXPERIMENT scoped
+    # rather than well scoped — it deliberately covers every well that carries fluorescence — so the
+    # active well moving underneath it does not make its answer wrong. Supersession within the group
+    # plus the panel's own generation token handle staleness.
+    "trends-records",
+    # The Figure Board's record read. Same class again: it reads the chosen wells' view records off
+    # disk and writes only into that tab's grid of pictures, never into savable _state or _art, so a
+    # swap cannot land its result on the wrong well. The set it reads is the set the operator TICKED
+    # on the board, which is independent of the active well, so the active well moving underneath it
+    # does not make its answer wrong. Not quiesced for the reason the two above are not: qt_worker
+    # suppresses every callback of a cancelled task, so cancelling this one on a swap would leave the
+    # board showing its "Reading …" line for ever. Supersession within the group plus the panel's own
+    # generation token handle staleness.
+    "figure-board-read",
+    # The Figure Board's full resolution export. Writes a PNG and a CSV to a path the operator chose
+    # and touches no _state and no _art at all. Deliberately NOT quiesced, and here the reason is
+    # stronger than for a read: a 24 panel export is minutes of decoding the operator asked for by
+    # name, and cancelling it because they clicked another well would abandon that work with a
+    # half-painted file on disk under the name they picked and no callback left to tell them. It
+    # reads the well BUNDLES through its own injected loader rather than the active well's state, so
+    # a swap changes nothing about what it produces.
+    "figure-board-export",
 }
 
 # Un-grouped run_task workers, each classified swap-safe. A worker that writes SAVABLE _state/_art must

@@ -2022,3 +2022,421 @@ def test_the_narrowed_gate_table_counts_only_the_selected_wells(_app, tmp_path):
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == ["A1", "A3", "A5"]
     panel._gate_panel._selected_only.setChecked(True)
     assert [table.item(r, 0).text() for r in range(table.rowCount())] == ["A3"]
+
+
+# ==================================================================================================
+# The two cross-well tabs, wired into this window
+# ==================================================================================================
+#
+# Phases 2 and 3 of the cross-well results design. Both panels are written and tested in their own
+# files (``test_trends_panel.py``, ``test_figure_board_panel.py``); what is tested HERE is the
+# WIRING, which is a different set of claims and the one this window has already got wrong twice:
+#
+#   * one threshold reaches every surface, and "no threshold" survives the journey as None,
+#   * the new tabs cover the WHOLE PLATE, not the Compare Wells tab's chosen set,
+#   * having them costs nothing until they are looked at,
+#   * and the tab bar still reads with six tabs on it.
+
+#: Every tab in the right-hand stack, in order. Asserted as a whole list rather than by membership:
+#: the two new tabs were APPENDED so that every existing tab kept the index it already had, and an
+#: insert that quietly renumbered Compare Wells and Time Course would pass a membership check.
+_TAB_TITLES = ["Parameters", "Gate and Counts", "Compare Wells", "Time Course", "Trends",
+               "Figure Board"]
+
+
+def _tab_titles(panel):
+    tabs = panel._right_tabs
+    return [tabs.tabText(i) for i in range(tabs.count())]
+
+
+def _show_tab(panel, title):
+    """Bring a tab to the front by NAME, the way a click on it would, and return its index."""
+    titles = _tab_titles(panel)
+    assert title in titles, f"there is no {title!r} tab; the window has {titles}"
+    index = titles.index(title)
+    panel._right_tabs.setCurrentIndex(index)
+    QApplication.processEvents()
+    return index
+
+
+def _view_read_spy(monkeypatch):
+    """Every view record either reader is asked for, as ``(reader name, path)``.
+
+    BOTH readers are patched. The gate and Trends read the per-cell columns alone
+    (``read_view_obs``) while the Figure Board reads the whole record with its thumbnails
+    (``read_view_record``), so watching one of them would call a tab that reads the other silent.
+    Patched on :mod:`raman.session.well_view` itself, because both call sites import the function
+    inside the call and will look the module attribute up.
+    """
+    from raman.session import well_view
+    calls = []
+    for name in ("read_view_record", "read_view_obs"):
+        real = getattr(well_view, name)
+
+        def _spy(path, _real=real, _name=name):
+            calls.append((_name, str(path)))
+            return _real(path)
+
+        monkeypatch.setattr(well_view, name, _spy)
+    return calls
+
+
+def _trend_axis(panel, key):
+    """Put the Trends chooser on one named field, so a test is never at the mercy of which field
+    happens to be first in the catalog."""
+    combo = panel._trends_panel._axis_combo
+    for i in range(combo.count()):
+        if combo.itemData(i).key == key:
+            combo.setCurrentIndex(i)
+            return
+    raise AssertionError(f"no {key!r} axis in "
+                         f"{[combo.itemData(i).key for i in range(combo.count())]}")
+
+
+def _treated(exp, **agents):
+    for well_id, agent in agents.items():
+        exp.set_field(well_id, "treatment_agent", agent)
+    return exp
+
+
+# --- they are in the window ------------------------------------------------------------------------
+
+def test_the_window_carries_six_tabs_with_the_new_two_appended_last(_app, tmp_path):
+    panel = _compare_panel(_with_views(tmp_path, ["A1"]))
+    assert _tab_titles(panel) == _TAB_TITLES, _tab_titles(panel)
+
+
+def test_the_six_tabs_fit_the_tab_bar_at_the_operator_s_own_window_size(_app):
+    """Six tabs is a lot. Measured at 2000x1250, the size the operator actually runs.
+
+    Two separate failures are checked, because Qt's answer to a tab bar that does not fit depends on
+    the style: it either elides the text in place (so a tab reads "Figure Bo…") or it puts scroll
+    arrows on the bar and hides tabs off the end. The first is caught by comparing each tab's own
+    rectangle with the width of the text it holds, the second by the bar's size hint against the
+    width it was given.
+    """
+    panel = _laid_out_panel()
+    tabs = panel._right_tabs
+    bar = tabs.tabBar()
+    assert bar.count() == len(_TAB_TITLES)
+    assert bar.sizeHint().width() <= tabs.width(), (
+        f"the six tabs want {bar.sizeHint().width()} px of a {tabs.width()} px tab widget, so the "
+        f"bar will scroll")
+    metrics = bar.fontMetrics()
+    cramped = [(bar.tabText(i), bar.tabRect(i).width(), metrics.horizontalAdvance(bar.tabText(i)))
+               for i in range(bar.count())
+               if bar.tabRect(i).width() < metrics.horizontalAdvance(bar.tabText(i))]
+    assert not cramped, f"tabs narrower than their own text, so the labels are elided: {cramped}"
+
+
+# --- one gate, every surface -------------------------------------------------------------------------
+#
+# The rule: ``GatePanel.gate_settings`` is the one place any other surface in this window learns the
+# threshold, a shipped default reports None, and a RESTORED gate reports itself. Both new tabs go
+# through ``_gate_settings_for_trends``, which goes through ``_current_gate``, which is that one
+# place. Two surfaces disagreeing about the threshold is the failure this window has already had
+# twice, and it is silent: both numbers look like measurements.
+
+def test_a_gate_nobody_applied_reaches_the_new_tabs_as_no_gate_and_never_as_a_zero(_app, tmp_path):
+    """The control for the test below. A zero would be a threshold nobody set, and every cell in the
+    plate is above it, so the figure would read "100% positive everywhere"."""
+    panel = _compare_panel(_with_views(tmp_path, ["A1", "A3"]))
+    assert panel._gate_settings_for_trends() is None
+    assert panel._trends_panel._gate() is None
+    assert panel._figure_board._gate_values() == (None, "fl")
+
+
+def test_one_threshold_reaches_every_surface_in_the_window(_app, tmp_path):
+    """Set it once, in the tab that owns it, and read it back off all four surfaces.
+
+    Both the threshold and the readout are moved to values nothing else in this window defaults to,
+    so a surface that kept a copy of its own cannot pass by coincidence.
+    """
+    panel = _compare_panel(_with_views(tmp_path, ["A1", "A3"]))
+    _show_tab(panel, "Gate and Counts")
+    panel._gate_panel._threshold.setValue(4321.0)
+    combo = panel._gate_panel._quantity
+    combo.setCurrentIndex(combo.findData("fl_raw"))
+    assert panel._current_gate() == (4321.0, "fl_raw")
+    assert panel._gate_settings_for_trends() == {"threshold": 4321.0, "quantity": "fl_raw"}
+    assert panel._trends_panel._gate() == {"threshold": 4321.0, "quantity": "fl_raw"}
+    assert panel._figure_board._gate_values() == (4321.0, "fl_raw")
+
+
+def test_a_saved_gate_reaches_both_new_tabs_before_the_gate_tab_has_ever_been_shown(_app, tmp_path):
+    """Opening a gated experiment and going straight to Trends or the Figure Board.
+
+    ``GatePanel`` only computes when it is first shown, so the distinction it draws between a
+    shipped default (report None) and a restored gate (report itself) is the whole reason this
+    works. Without it the operator would open an experiment they had already gated at 4321 and find
+    the two new tabs saying no threshold is set.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    exp.set_gate_settings(threshold=4321.0, quantity="fl_raw")
+    panel = _compare_panel(exp)
+    assert panel._right_tabs.currentIndex() == 0, "the Gate and Counts tab has been shown already"
+    assert panel._trends_panel._gate() == {"threshold": 4321.0, "quantity": "fl_raw"}
+    assert panel._figure_board._gate_values() == (4321.0, "fl_raw")
+
+
+def test_the_gate_reaches_the_arithmetic_the_trend_is_drawn_from(_app, tmp_path):
+    """End to end, through the real tab: the threshold set next door decides which cells count.
+
+    Not "the panel remembers the number" but "the bars move when it moves". The three wells carry
+    one cell each at 10, 20 and 30, so a threshold of 15 splits them two to one and a threshold of
+    25 splits them one to two. Both are checked, so a trend hard-wired to either answer fails.
+    """
+    exp = _treated(_with_views(tmp_path, ["A1", "A3", "A5"]),
+                   A1="DMSO", A3="Doxorubicin", A5="Doxorubicin")
+    panel = _compare_panel(exp)
+    _show_tab(panel, "Gate and Counts")
+    panel._gate_panel._threshold.setValue(15.0)
+    _show_tab(panel, "Trends")
+    _trend_axis(panel, "treatment_agent")
+    trend = panel._trends_panel.trend()
+    assert trend["threshold"] == 15.0
+    assert {g["label"]: g["pct_positive_mean_of_wells"] for g in trend["groups"]} == {
+        "DMSO": 0.0, "Doxorubicin": 100.0}
+    _show_tab(panel, "Gate and Counts")
+    panel._gate_panel._threshold.setValue(25.0)
+    _show_tab(panel, "Trends")
+    trend = panel._trends_panel.trend()
+    assert trend["threshold"] == 25.0
+    assert {g["label"]: g["pct_positive_mean_of_wells"] for g in trend["groups"]} == {
+        "DMSO": 0.0, "Doxorubicin": 50.0}
+
+
+# --- what the new tabs are scoped to -------------------------------------------------------------------
+#
+# DECIDED, and stated here because it is the kind of thing that gets re-scoped by accident: both new
+# tabs take the WHOLE PLATE. They do not share the Compare Wells tab's chosen set (the violet rings)
+# and they are not narrowed by the gate table's "Selected wells only" box.
+#
+# Trends, because the question it answers is "how does percent positive move with the condition",
+# and a bar drawn from a hand-picked subset with nothing on screen saying so is a figure that
+# misreports its own n. Its own hint says every well carrying fluorescence is plotted.
+#
+# The Figure Board, because a figure has an ORDER and the chosen set has none: the board's ticked
+# list is itself the panel order, dragged into place. Re-using a set that cannot express order would
+# mean the operator arranges panels in one tab and the arrangement is thrown away by the other.
+
+def test_the_new_tabs_cover_the_whole_plate_and_not_the_compare_tab_s_chosen_set(_app, tmp_path):
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    panel = _compare_panel(exp)
+    _choose(panel, "A1")
+    assert panel._plate.compare_wells == ["A1"], "the chosen set is not what this test thinks"
+    assert [str(r["well_id"]) for r in panel._gate_records()] == ["A1", "A3", "A5"]
+    assert panel._board_wells() == ["A1", "A3", "A5"]
+
+
+def test_narrowing_the_gate_table_to_the_selected_wells_does_not_narrow_the_trend(_app, tmp_path):
+    """The two tabs are deliberately scoped differently, and the narrowing is the harder direction.
+
+    The gate table is a working surface an operator narrows to check one well; the trend is the
+    figure. Carrying the tick box across would silently drop wells out of a plotted mean.
+    """
+    exp = _treated(_with_views(tmp_path, ["A1", "A3", "A5"]),
+                   A1="DMSO", A3="Doxorubicin", A5="Doxorubicin")
+    panel = _compare_panel(exp)
+    panel._plate.select("A3")
+    _show_tab(panel, "Gate and Counts")
+    panel._gate_panel._threshold.setValue(15.0)
+    panel._gate_panel._selected_only.setChecked(True)
+    table = panel._gate_panel._table
+    assert [table.item(r, 0).text() for r in range(table.rowCount())] == ["A3"], "not narrowed"
+    _show_tab(panel, "Trends")
+    _trend_axis(panel, "treatment_agent")
+    assert panel._trends_panel.trend()["n_wells"] == 3
+
+
+# --- the window opens no slower for having them ----------------------------------------------------------
+#
+# Measured while wiring this: constructing both panels costs about 7 ms of the whole Experiment
+# panel's ~34 ms, and neither reads a record from disk until it is shown. That is the same shape as
+# the four tabs already here — build the furniture, defer the disk — and it is what these two tests
+# pin, because the cheap way to break it is one well-meaning ``reload()`` in the constructor.
+
+def test_building_the_window_reads_no_well_record_from_disk(_app, tmp_path, monkeypatch):
+    """...and the spy is shown to be able to see a read, or "nothing was read" is unfalsifiable."""
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    calls = _view_read_spy(monkeypatch)
+    panel = _compare_panel(exp)
+    QApplication.processEvents()
+    assert calls == [], f"the window read records before anything was looked at: {calls}"
+    _show_tab(panel, "Gate and Counts")
+    assert calls, "the spy saw nothing even when a tab that does read was shown"
+
+
+def test_the_new_tabs_read_nothing_while_another_tab_is_in_front(_app, tmp_path, monkeypatch):
+    """A tab must not do expensive work while hidden. The gate moving is the interesting case: it is
+    what both new tabs depend on, so a naive "recompute on every gate change" would read the plate
+    off disk twice on every press of a spin box arrow."""
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    calls = _view_read_spy(monkeypatch)
+    panel = _compare_panel(exp)
+    _show_tab(panel, "Gate and Counts")
+    assert calls, "the control read nothing, so this test cannot tell quiet from broken"
+    calls.clear()
+    _show_tab(panel, "Parameters")
+    panel._gate_panel._threshold.setValue(4321.0)
+    panel._get_experiment().set_field("A1", "treatment_agent", "Doxorubicin")
+    QApplication.processEvents()
+    assert calls == [], f"a hidden tab read the plate off disk: {calls}"
+
+
+def test_showing_the_figure_board_picks_up_the_gate_and_the_records_together(_app, tmp_path):
+    """The board is shown after the gate moved AND after a well was recorded, and has to be right
+    about both.
+
+    A5 is held back until after the window is built, because that is how a well is really recorded:
+    by being opened and left while some other tab is in front. Each panel is then drawn from ITS OWN
+    well's record, which is the crossed-wiring failure ``_board_records`` could have, since the wells
+    are read in one batch on a worker thread and stitched back to their ids on the main one.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3", "A5"])
+    late = exp.wells.pop("A5")                    # recorded, but not yet when the window opened
+    panel = _compare_panel(exp)
+    board = panel._figure_board
+    assert board._order == ["A1", "A3"], board._order
+    exp.wells["A5"] = late
+    _show_tab(panel, "Gate and Counts")
+    panel._gate_panel._threshold.setValue(15.0)
+    _show_tab(panel, "Figure Board")
+    board._set_every_well(True)
+    assert board.board_wells() == ["A1", "A3", "A5"]
+    assert {wid: str(rec.get("well_id")) for wid, rec in board._records.items()} == {
+        "A1": "A1", "A3": "A3", "A5": "A5"}
+    assert board._gate_values() == (15.0, "fl")
+
+
+def test_the_board_s_worker_reads_the_snapshot_taken_on_the_main_thread(_app, tmp_path):
+    """``_board_records`` runs on a worker thread, so it must not walk the experiment container from
+    there. ``_board_wells`` takes the snapshot on the main thread and replaces it whole; this proves
+    the reader uses THAT and not the live container, by moving the container out from under it.
+    """
+    exp = _with_views(tmp_path, ["A1", "A3"])
+    panel = _compare_panel(exp)
+    assert panel._board_wells() == ["A1", "A3"]
+    exp.wells.clear()                                # the container moves while the worker is out
+    got = [wid for wid, _rec in panel._board_records(["A1", "A3"])]
+    assert got == ["A1", "A3"], got
+
+
+# --- the plate is painted underneath them ------------------------------------------------------------
+#
+# The plate is in the LEFT pane, so it is on screen whatever tab is on the right, and the brush is
+# armed from beside it. Both new tabs read the plate's parameters: Trends groups by them and the
+# Figure Board labels its panels with them. So both go stale while they are visible, which is the one
+# case "refresh when it becomes visible" does not cover.
+
+def _paint_across(panel, source, *targets):
+    """Arm the brush, pick a source well up, drag over the targets, release. A real stroke: the
+    release is what the refresh hangs off, and a test that called the handlers directly would not
+    prove the plate reports the end of one."""
+    plate = _shown_plate(panel)
+    panel._brush_btn.setChecked(True)
+    panel._on_tool_changed()
+    QTest.mousePress(plate, Qt.LeftButton, Qt.NoModifier, plate._well_center(source))
+    for wid in targets:
+        QTest.mouseMove(plate, plate._well_center(wid))
+    QTest.mouseRelease(plate, Qt.LeftButton, Qt.NoModifier,
+                       plate._well_center(targets[-1] if targets else source))
+    QApplication.processEvents()
+
+
+def test_the_plate_reports_the_end_of_a_paint_stroke_and_not_the_end_of_a_click(_app):
+    """The hook is the plate saying a STROKE finished. An ordinary selection click is not a stroke,
+    and reporting one would call every listener on every click anywhere on the plate."""
+    ends = []
+    plate = ep._PlateWidget(well_ids=plate_well_ids(), status_of=lambda _w: "empty",
+                            cluster_palette=PALETTE, on_select=lambda _w: None,
+                            on_paint=lambda *_a: None, on_paint_end=lambda: ends.append(1))
+    plate.resize(520, 340)
+    plate.show()
+    QTest.mouseClick(plate, Qt.LeftButton, Qt.NoModifier, plate._well_center("A1"))
+    assert ends == [], "an ordinary selection click was reported as a paint stroke"
+    plate.set_tool("paint")
+    QTest.mouseClick(plate, Qt.LeftButton, Qt.NoModifier, plate._well_center("A1"))
+    assert ends == [1], "the end of a real stroke was not reported"
+
+
+def test_painting_a_condition_onto_a_well_moves_it_on_the_trend_that_is_on_screen(_app, tmp_path):
+    """A5 starts with no treatment recorded, so it is not on a bar at all. Painting A3's
+    Doxorubicin onto it has to put it on that bar while the operator is looking at the plot."""
+    exp = _treated(_with_views(tmp_path, ["A1", "A3", "A5"]), A1="DMSO", A3="Doxorubicin")
+    panel = _compare_panel(exp)
+    _show_tab(panel, "Gate and Counts")
+    panel._gate_panel._threshold.setValue(15.0)
+    _show_tab(panel, "Trends")
+    _trend_axis(panel, "treatment_agent")
+    grouped = {g["label"]: [w["well_id"] for w in g["wells"]]
+               for g in panel._trends_panel.trend()["groups"]}
+    assert grouped == {"DMSO": ["A1"], "Doxorubicin": ["A3"]}, grouped
+    _paint_across(panel, "A3", "A5")
+    assert exp.resolve_field("A5", "treatment_agent")[0] == "Doxorubicin", "the paint did not land"
+    grouped = {g["label"]: [w["well_id"] for w in g["wells"]]
+               for g in panel._trends_panel.trend()["groups"]}
+    assert grouped == {"DMSO": ["A1"], "Doxorubicin": ["A3", "A5"]}, grouped
+
+
+def _panel_pixels(board, well_id):
+    """The bytes of the picture ON the board's panel for one well, read off the widget.
+
+    Off the WIDGET, and this is the whole point of the test below. ``panel_label`` resolves the
+    field live every time it is asked, so it reports the new value whether or not anything was
+    redrawn — asserting on it left the guard untestable, and the mutation that removed the redraw
+    passed. The label is drawn INTO the panel's picture, so the picture is where "on screen" lives.
+    """
+    image = board.panel_image(well_id)
+    assert image is not None, f"{well_id} has no picture on the board"
+    return bytes(image.constBits())
+
+
+def test_painting_relabels_the_figure_board_that_is_on_screen(_app, tmp_path):
+    exp = _treated(_with_views(tmp_path, ["A1", "A3", "A5"]), A1="DMSO", A3="Doxorubicin")
+    panel = _compare_panel(exp)
+    _show_tab(panel, "Figure Board")
+    board = panel._figure_board
+    board._set_every_well(True)
+    board._label_by.setCurrentIndex(board._label_by.findData("treatment_agent"))
+    assert board.panel_label("A5") == "A5  Not Set", board.panel_label("A5")
+    before = _panel_pixels(board, "A5")
+    untouched = _panel_pixels(board, "A1")
+    _paint_across(panel, "A3", "A5")
+    assert board.panel_label("A5") == "A5  Doxorubicin", board.panel_label("A5")
+    assert _panel_pixels(board, "A5") != before, (
+        "the panel on screen still carries the label it was drawn with before the paint")
+    assert _panel_pixels(board, "A1") == untouched, (
+        "a well the stroke never touched was redrawn differently")
+
+
+def test_a_stroke_that_wrote_nothing_redraws_nothing(_app, tmp_path):
+    """Pressing the brush on its source well picks parameters up and writes none, and so does a
+    stroke over a well that already has its own. Redrawing the board takes 52 ms over a full plate,
+    so a stroke that changed nothing must not pay it."""
+    exp = _treated(_with_views(tmp_path, ["A1", "A3", "A5"]), A1="DMSO", A3="Doxorubicin")
+    panel = _compare_panel(exp)
+    _show_tab(panel, "Figure Board")
+    board = panel._figure_board
+    board._set_every_well(True)
+    drawn = []
+    board._redraw = lambda *_a, _d=drawn: _d.append(1)
+    _paint_across(panel, "A3")                       # picked a source up, wrote nothing
+    assert drawn == [], "a stroke that wrote nothing redrew the board"
+    _paint_across(panel, "A3", "A1")                 # A1 already has DMSO, so the brush skips it
+    assert drawn == [], "a stroke the brush declined to apply redrew the board"
+    _paint_across(panel, "A3", "A5")                 # ...and one that DOES write, so this is not
+    assert drawn, "a stroke that wrote a parameter did not redraw the board"
+
+
+def test_leaving_the_compare_tab_for_either_new_tab_disarms_the_well_picker(_app, tmp_path):
+    """The picker's button lives in the Compare Wells tab, so an armed mode nobody can see is how
+    "the plate stopped working" happens. The rule predates these two tabs; what is checked here is
+    that the two new branches were added AFTER the disarm and not in front of it."""
+    for title in ("Trends", "Figure Board"):
+        panel = _compare_panel(_with_views(tmp_path, ["A1"]))
+        _show_compare_tab(panel)
+        panel._select_wells_btn.click()
+        assert panel._select_wells_btn.isChecked(), title
+        _show_tab(panel, title)
+        assert not panel._select_wells_btn.isChecked(), title

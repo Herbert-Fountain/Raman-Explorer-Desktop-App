@@ -145,9 +145,18 @@ def test_save_icon_saves_silently_when_named():
     # _save_session). Exercised rather than grepped since 2026-07-28: the two handlers moved out of
     # main() into _make_session_toolbar_ops, and the SECOND one now passes save_as=True on purpose, so
     # "the file contains op(save_as=False) somewhere" stopped being evidence about the floppy.
+    #
+    # Given a BRIGHT FIELD since 2026-07-29. The handler grew a second branch that day: with no
+    # bright field loaded there is no session to write, so the floppy saves the experiment instead of
+    # building a targeting session out of nothing (see ``_save``'s own operator report, and the
+    # converse test below). This test is about the SESSION route, so it has to be in the state that
+    # route exists for. Without the handle it was silently exercising the other branch and asserting
+    # the session was written, which is the one thing that branch must not do.
     seen = []
+    loaded = {"state": {"bf_img": object()}}
     silent, _prompting = _ne._make_session_toolbar_ops(
-        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None})
+        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
+        targeting_shared=loaded)
     silent()
     assert seen == [False], seen
     # the icon is wired to that silent handler, NOT an always-prompt one (the bug was save_as=True)
@@ -156,6 +165,33 @@ def test_save_icon_saves_silently_when_named():
     # which well they imaged rather than asked to invent a session filename.
     assert "_aim_save_at_experiment(exp_save_hook)" in src
     assert "def _aim_save_at_experiment(hook_holder)" in src
+
+
+def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
+    """The other branch of the same handler, which had no test at all and is why the one above went
+    red as soon as it was added.
+
+    With no bright field loaded there is nothing a session ``.zip`` could hold. Building the panel to
+    write one would produce an empty session and a prompt asking which well it belongs to, which is a
+    question about a workflow the operator is not in. The button saves the EXPERIMENT instead.
+    """
+    from raman.app import napari_explorer as _ne
+    seen, saved = [], []
+
+    class _Controller:
+        def save_experiment(self):
+            saved.append("experiment")
+
+        def experiment_folder(self):
+            return os.path.join("nowhere", "Plate.rexp")
+
+    silent, _prompting = _ne._make_session_toolbar_ops(
+        lambda: seen.append("built the panel"),
+        {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
+        targeting_shared={}, controller=_Controller())
+    silent()
+    assert seen == [], f"a session was built or written with no bright field loaded: {seen}"
+    assert saved == ["experiment"], saved
 
 
 def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():

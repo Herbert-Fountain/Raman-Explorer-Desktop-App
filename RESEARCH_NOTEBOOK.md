@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-319 entries across 2 months, newest first — the same order as the notebook itself.
+320 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 312 entries
+### 2026-07 — 313 entries
 
+- 2026-07-29 — [Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims](#2026-07-29--cross-well-results-phases-2-and-3-trends-against-any-plate-variable-and-a-figure-board-that-exports-what-it-claims)
 - 2026-07-29 — [Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course](#2026-07-29--choosing-wells-for-comparison-a-gate-that-survives-being-saved-counts-a-reader-can-check-and-an-experiment-time-course)
 - 2026-07-28 — [The two new toolbar icons removed, and where their verbs went](#2026-07-28--the-two-new-toolbar-icons-removed-and-where-their-verbs-went)
 - 2026-07-28 — [Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support](#2026-07-28--round-three-every-fluorescence-thumbnail-on-disk-was-malformed-and-two-claims-the-interface-was-making-that-it-could-not-support)
@@ -347,6 +348,77 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-29 — Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims
+
+**Motivation.** The last two phases of the cross-well design. Phase 1 answered "how many cells are
+positive in each well"; these answer "does that number move with the thing I varied" and "can I put
+the pictures in a paper".
+
+**Trends.** Percent positive plotted against any typed field the plate already carries. The x-axis is
+a FIELD, chosen from the same table the parameter editor is built from, which is what the metadata
+entry has been paying for. A bar per condition with the member wells drawn as points on it: with three
+wells per condition the wells ARE the data and the bar is only a summary.
+
+The time course did not exist when this was designed, and it belongs here: day number and a well's own
+harvest day are now axes alongside the metadata fields, and a harvested well plots at ITS harvest day
+rather than the plate's last.
+
+**The statistics, which is where a trends plot goes wrong.** Two decisions are recorded in the model
+rather than left to the drawing code:
+
+*Pooled is not averaged.* A percentage is a ratio of counts, so adding the cells up and dividing once
+is a different number from averaging the wells' own percentages. Measured on a deliberately unequal
+pair, a 10000-cell well at 1.00% and a 200-cell well at 50.00%: pooled gives 1.96%, mean-of-wells
+gives 25.5%. Both are legitimate and they answer different questions, so both are returned under names
+that cannot be mistaken for each other (`pct_positive_pooled`, `pct_positive_mean_of_wells`). Silently
+picking one and calling it "percent positive" would have been the easy thing and would have been wrong
+half the time.
+
+*A spread from one well is not a spread.* The summary carries `n_wells` and an explicit
+`spread_is_defensible` flag; at n=1 the standard deviation is `None` and the flag is False, at n=3 the
+deviation is real and the flag is True. The panel refuses to draw an error bar the model will not
+defend. An error bar is a claim about variability, and inventing one from a single well would put a
+claim on a figure that no measurement supports.
+
+**The figure board.** A grid the operator arranges, per-panel labels from well metadata, one shared
+display range across every panel, a gate overlay so the picture and the number agree, and export at a
+chosen DPI with the per-cell table beside it.
+
+**A scale bar is a measurement, so it is refused rather than guessed.** `um_per_px` is missing or NaN
+on older records, and each failure now says which: no recorded pixel size, a size that is not a
+number, a size that is not a positive length. Drawing a default bar would put a fabricated distance on
+a figure, which is worse than having no bar at all. Verified: `None`, `NaN`, `0.0` and a negative all
+refuse with their own reason, and 0.363 µm per pixel gives 137.7 px for 50 µm.
+
+There is a subtlety worth recording. The board draws from the view record and the export reads the
+well bundle, and those two do not always agree about scale: a record repaired before the pixel size
+was recoverable can hold NaN while the bundle manifest still stores 0.363. So the preview can honestly
+refuse a bar while the exported figure can honestly carry one, and the panel says so rather than
+letting the difference look like a bug.
+
+**The export re-reads full resolution, and streams.** The board's thumbnails are capped at 768 px on
+the long edge, which is right for the screen and wrong for a figure, so export goes back to the well
+bundle through a separate loader. Verified by measurement rather than by reading the word "generator":
+six 3000 px wells rendered into 600 px panels at 300 DPI held exactly ONE panel resident at a time.
+And a source too small for the requested panel is reported as `enlarged` rather than quietly upscaled,
+checked at the boundary: a 599 px source into a 600 px panel is named, a 600 px source is not. An
+upscaled thumbnail printed at 300 DPI is precisely the failure the design document warned about, and
+now it cannot happen without being listed.
+
+**Verification, and how it was reached.** The orchestrating workflow FAILED at its last step, after
+the models, the panels and the wiring were written but before its own adversarial pass, boot and
+review could run. The work was therefore verified directly instead: the 279 tests the four new modules
+carry pass in under five seconds; the real application boots against a copy of the operator's plate
+with all six tabs present and every one opening cleanly; the two highest-risk claims, the statistics
+and the export, were each measured rather than read; the six static guards are green; and the full
+suite was run over the whole change set.
+
+**One thing left open.** A background task can still emit into a receiver deleted during interpreter
+shutdown (`RuntimeError: Signal source has been deleted`, from `qt_worker._emit_terminal`). It happens
+after the work is finished, so nothing the operator does is affected, but shutdown noise is exactly
+where a real error goes unread. Recorded rather than fixed here because it belongs to the task
+primitive and not to these two panels.
 
 ## 2026-07-29 — Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course
 

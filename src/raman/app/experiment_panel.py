@@ -43,7 +43,9 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from raman.app.figure_board_panel import build_figure_board_panel
 from raman.app.gate_panel import build_gate_panel
+from raman.app.trends_panel import build_trends_panel
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session.experiment import PLATE_ROWS, plate_well_ids, well_status
 from raman.session.timeline import (
@@ -473,7 +475,7 @@ class _PlateWidget(QWidget):
     _MARGIN = 6.0
 
     def __init__(self, *, well_ids, status_of, cluster_palette, on_select, on_open=None,
-                 on_paint=None, on_compare_pick=None, parent=None):
+                 on_paint=None, on_paint_end=None, on_compare_pick=None, parent=None):
         super().__init__(parent)
         self.well_ids = list(well_ids)
         self._status_of = status_of
@@ -484,6 +486,13 @@ class _PlateWidget(QWidget):
         #: marks the well the stroke STARTED on — for the brush that is the source whose values are
         #: being copied, not a destination.
         self._on_paint = on_paint
+        #: ``on_paint_end()`` once, when a paint or erase stroke is released. Separate from
+        #: ``on_paint`` because the two are for different kinds of work: ``on_paint`` writes one
+        #: well and has to run per well, while anything that has to look at the WHOLE plate again
+        #: would be run once per well crossed if it hung off that. Measured: redrawing the Figure
+        #: Board is 52 ms over 24 panels, so a six well drag would have spent a third of a second
+        #: redrawing pictures nobody had finished changing.
+        self._on_paint_end = on_paint_end
         #: ``on_compare_pick(chosen_ids)`` after a click in ``compare`` mode changed the set.
         self._on_compare_pick = on_compare_pick
         self._tool = "select"
@@ -864,7 +873,10 @@ class _PlateWidget(QWidget):
         super().mouseMoveEvent(ev)
 
     def mouseReleaseEvent(self, ev):
+        ended = self._stroke is not None
         self._stroke = None                      # the stroke ends; the next press starts a new one
+        if ended and self._on_paint_end is not None:
+            self._on_paint_end()
         super().mouseReleaseEvent(ev)
 
     def leaveEvent(self, ev):
@@ -903,6 +915,9 @@ class _ExperimentPanel:
         self._tool = "select"              # 'select' | 'paint' | 'erase' | 'compare' — what a click does
         self._paint_source = None          # the parameters the brush picked up at the stroke's start
         self._paint_skipped = []           # wells a stroke declined to touch, reported afterwards
+        # Did the stroke now in progress write anything? Read once when the mouse comes up; see
+        # _on_paint_stroke_end. Set BEFORE _build, which builds the plate that reports the stroke.
+        self._stroke_wrote_anything = False
         self._field_inputs = {}            # key -> (widget, kind)
         self._source_badges = {}           # key -> QLabel badge
         self._legend = None
@@ -914,6 +929,10 @@ class _ExperimentPanel:
         # (threshold, quantity) the comparison NOW ON SCREEN was counted at, or None when nothing is
         # drawn. Set BEFORE _build for the same reason as the generation above.
         self._drawn_gate = None
+        # {well_id: view-record path}, snapshotted on the MAIN thread by _board_wells and read by the
+        # Figure Board's worker. Set BEFORE _build, which builds that tab and asks it for its wells
+        # during construction.
+        self._board_paths = {}
         self._build()
 
     # --- container reads / cascade resolution -------------------------------
@@ -1015,6 +1034,23 @@ class _ExperimentPanel:
         # wells at once, and the form's whole grammar is one field on one well. It also has to sit
         # beside the plate, since the plate is how a set of wells is chosen.
         tabs.addTab(self._build_timeline_tab(), "Time Course")
+        # Trends reads the gate rather than keeping one: the threshold is set next door and this tab
+        # only groups what that one counted. It is LAST because it is the output of the other three,
+        # and because appending leaves every existing tab on the index it already had.
+        self._trends_panel = build_trends_panel(load_records=self._gate_records,
+                                                get_experiment=self._get_experiment,
+                                                get_gate=self._gate_settings_for_trends)
+        tabs.addTab(self._trends_panel, "Trends")
+        # The Figure Board is the picture half of the same answer Trends plots, so it sits beside it
+        # and reads the same gate through the same method. It keeps no threshold of its own for the
+        # reason every other tab here does not: a figure whose dots disagreed with the Gate and
+        # Counts table would be worse than a figure with no dots. Its export needs the well BUNDLES
+        # rather than the small view records, so it is handed a reader over this experiment's folder.
+        self._figure_board = build_figure_board_panel(
+            load_records=self._board_records, available_wells=self._board_wells,
+            resolve_field=self._resolve, gate=self._gate_settings_for_trends,
+            export_loader=self._board_export_loader())
+        tabs.addTab(self._figure_board, "Figure Board")
         # The gate re-reads on being SHOWN: it touches every selected well's record, and doing that
         # on every metadata keystroke would be work nobody asked for. A comparison is BUILT by its own
         # button and by nothing else; one already on screen is re-counted on being shown if the gate
@@ -1038,6 +1074,16 @@ class _ExperimentPanel:
             self._on_select_wells_toggled(False)
         if widget is self._gate_panel:
             self._gate_panel.reload()
+        elif widget is self._trends_panel:
+            # Re-read on being shown, for the same reason the gate does: the threshold, the plate's
+            # parameters and the time course all move while this tab is not the one in front.
+            self._trends_panel.reload()
+        elif widget is self._figure_board:
+            # Which wells HAVE a record changes while this tab is not in front, because a well is
+            # recorded by being opened and left. The board keeps the arrangement it already has over
+            # whatever survives, so this adds wells and removes gone ones without moving the figure
+            # the operator was building.
+            self._figure_board.refresh_wells()
         elif widget is self._timeline_host:
             # Re-read on being shown. The days themselves only change from inside this tab, but the
             # per-well line under them answers a question about the PLATE selection, which moves
@@ -1439,6 +1485,83 @@ class _ExperimentPanel:
                        if k not in ("n_positive", "n_negative", "pct_positive", "pct_negative")}
             rows[str(rec.get("well_id", "")) or well_id] = row
         return {"threshold": threshold, "quantity": quantity, "wells": rows}
+
+    def _gate_settings_for_trends(self):
+        """The gate the Trends tab plots at: whatever Gate and Counts is applying, or ``None``.
+
+        Read through :meth:`_current_gate`, the one place this panel learns the threshold, so the
+        bars, the Compare Wells columns and the gate table are all painted from one number. A
+        ``None`` threshold is handed on as ``None`` rather than as a zero: Trends refuses to plot
+        without a gate, and a zero would be a threshold nobody set.
+        """
+        threshold, quantity = self._current_gate()
+        if threshold is None:
+            return None
+        return {"threshold": threshold, "quantity": quantity}
+
+    # --- the Figure Board tab's reads -----------------------------------------
+    #
+    # The board reads WHOLE view records, thumbnails included, because it draws pictures; the gate
+    # and Trends read the per-cell columns alone. Two readers, two costs, and the expensive one is
+    # only paid by the tab that needs the pixels.
+
+    def _board_wells(self):
+        """Every well that has a saved record, in plate order, and where each record is.
+
+        The path snapshot is taken HERE, on the main thread, and REPLACED as a whole rather than
+        edited in place. The board reads its records on a worker thread, and this is what lets that
+        thread take a consistent copy without walking the experiment container from off the main
+        thread. A worker either sees the previous snapshot or the new one, never a half written one.
+        """
+        exp = self._get_experiment()
+        found = {}
+        for wid in plate_well_ids():
+            handle = exp.wells.get(wid)
+            path = getattr(handle, "view_path", None) if handle is not None else None
+            if path and os.path.exists(str(path)):
+                found[wid] = str(path)
+        self._board_paths = found
+        return list(found)
+
+    def _board_records(self, well_ids):
+        """``[(well_id, view record)]`` with the thumbnails, for the wells the board is drawing.
+
+        Runs on a WORKER thread: it touches no Qt, no panel state beyond the path snapshot above,
+        and no widget. A record that cannot be read is left out rather than raised, and the board
+        names the wells it did not get.
+        """
+        from raman.session.well_view import read_view_record
+        paths = self._board_paths
+        out = []
+        for wid in well_ids:
+            path = paths.get(str(wid))
+            if not path:
+                continue
+            try:
+                out.append((str(wid), read_view_record(path)))
+            except Exception:
+                _logger.debug("could not read the view record for %s", wid, exc_info=True)
+        return out
+
+    def _board_export_loader(self):
+        """A full resolution reader over this experiment's folder, or ``None`` if it has none.
+
+        ``None`` is a real state and the board says so rather than offering an export it cannot
+        perform: an experiment built in memory by a test, or one that has never been saved, has no
+        bundles to re-read and the board can only ever show its thumbnails.
+
+        Resolved ONCE, when the panel is built, and deliberately not re-read per export. This whole
+        panel is rebuilt on every entry into Experiment mode, and adopting an experiment (Open, or a
+        Save As that copies the folder) routes through that same entry, so the loader cannot outlive
+        the experiment it was made for. Re-reading the folder per panel would be worse, not better:
+        an export streams one well at a time over minutes, so a folder that changed halfway would
+        put two experiments' wells into one figure instead of failing.
+        """
+        folder = getattr(self._get_experiment(), "folder", None)
+        if not folder:
+            return None
+        from raman.session.figure_board import bundle_panel_loader
+        return bundle_panel_loader(str(folder))
 
     def _stored_gate(self):
         """The gate this experiment was opened on, or ``None`` if it was never gated.
@@ -2095,6 +2218,7 @@ class _ExperimentPanel:
             on_select=self._on_well_selected,
             on_open=self._maybe_open,
             on_paint=self._on_paint_well,
+            on_paint_end=self._on_paint_stroke_end,
             on_compare_pick=self._on_compare_pick,
         )
         # NO minimum height here any more. It was 310 px while the drawn plate needed 264 at this
@@ -2203,10 +2327,45 @@ class _ExperimentPanel:
         self._refresh_progress()
         self._apply_color_by()
         self._plate.refresh()
+        # The one place a stroke is known to have WRITTEN something. Several paths through
+        # _on_paint_well deliberately write nothing (the source well of a brush stroke, a well that
+        # already has parameters, an acquired well, an erase over an empty well), and a stroke that
+        # wrote nothing must not make the tab in front redraw itself. See _on_paint_stroke_end.
+        self._stroke_wrote_anything = True
         if well_id == self._selected:
             self._refresh_editor()
         if self._on_dirty is not None:
             self._on_dirty()
+
+    def _on_paint_stroke_end(self):
+        """A paint or erase stroke was released. Bring the tab in front back into step with the plate.
+
+        The plate is in the LEFT pane, so it is on screen whatever tab is on the right, and the brush
+        is armed from beside it. Painting "Doxorubicin" across three wells while the Trends tab is in
+        front therefore moves those wells between conditions underneath a bar chart that is still
+        drawn from where they used to be, with nothing on screen saying so. That is the same failure
+        the Compare Wells tab had against the gate, in the other direction: a surface stating
+        something about the plate that the plate has stopped agreeing with.
+
+        Once per STROKE, not once per well, and only when the stroke actually wrote something. Both
+        are measured rather than assumed: regrouping the trend is 0.3 ms and could safely run per
+        well, but redrawing the Figure Board is 52 ms over a 24 panel plate, so hanging it off the
+        per-well callback would spend a third of a second redrawing pictures in the middle of a six
+        well drag. Neither refresh touches the disk, so this cannot turn a drag into a read.
+        """
+        if not self._stroke_wrote_anything:
+            return
+        self._stroke_wrote_anything = False
+        widget = self._right_tabs.currentWidget()
+        if widget is self._trends_panel:
+            # Regroup what is already in hand. The records did not change — a painted parameter is
+            # not a measurement — so re-reading them off disk would be work for an answer that is
+            # already known.
+            self._trends_panel.recompute()
+        elif widget is self._figure_board:
+            # The board's panel labels are resolved through the same cascade the brush just wrote
+            # into, so a board labelled by a field goes stale the moment a well is painted.
+            self._figure_board.reload()
 
     def _announce_paint(self):
         """Say which wells a stroke declined to touch, so a brush that appears to do nothing is
