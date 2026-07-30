@@ -531,13 +531,22 @@ class DisplayMixin(_Base):
         lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha ∝ intensity
         return lut
 
-    def _make_overview(self, arr, max_side=5000):
+    def _make_overview(self, arr, max_side=5000, max_px=24_000_000):
         """A strided, display-only downsample of a big mosaic so the viewer
         blits a small fixed image instead of re-downsampling hundreds of Mpx
         on every zoom/pan frame. Returns (overview, downsample_factor, H, W).
-        The full-resolution array is untouched and still drives analysis."""
+        The full-resolution array is untouched and still drives analysis.
+
+        The decision is by TOTAL pixel count (``max_px`` — the per-frame blit cost), not the longest
+        edge. A WIDE image (e.g. 6111x2049 = 12.5 Mpx) is therefore shown at FULL resolution, the same
+        as a squarer image of the same pixel count — the old longest-edge rule downsampled a wide image
+        that was no more expensive to blit, so a 6111 px slide looked pixelated while a 3468 px single
+        coverslip of the same pixel count did not. Only genuinely large mosaics (over ``max_px``) are
+        strided down, and ``max_side`` then bounds the overview's longest edge as before."""
         import numpy as _np
         H, W = int(arr.shape[0]), int(arr.shape[1])
+        if H * W <= int(max_px):
+            return arr, 1, H, W                    # cheap enough to blit whole → full resolution
         ds = max(1, int(_np.ceil(max(H, W) / float(max_side))))
         ov = _np.ascontiguousarray(arr[::ds, ::ds]) if ds > 1 else arr
         return ov, ds, H, W

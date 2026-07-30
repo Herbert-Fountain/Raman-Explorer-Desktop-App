@@ -1270,6 +1270,35 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_prob_h.addWidget(seg_prob_thr)
         grp_seg_layout.addWidget(_seg_prob_row)
 
+        # CLAHE bright-field contrast enhancement, for SEGMENTATION ONLY. Some acquisitions carry the
+        # cells at very low contrast (faint spindly fibroblasts on a bright, flat field) and Cellpose
+        # misses most of them; equalising local contrast before it runs recovers them (measured on a
+        # real slide: 43 -> ~1100 cells). Off by default, so nothing changes until asked. The display
+        # and every measurement always use the RAW image — this copy only feeds the segmenter.
+        _seg_clahe_row = QWidget()
+        _seg_clahe_h = QHBoxLayout(_seg_clahe_row)
+        _seg_clahe_h.setContentsMargins(0, 0, 0, 0)
+        chk_seg_clahe = QCheckBox("Enhance Contrast (CLAHE)")
+        self._chk_seg_clahe = chk_seg_clahe
+        chk_seg_clahe.setToolTip(
+            "Locally boost bright-field contrast before segmenting, so faint cells are found. "
+            "SEGMENTATION ONLY — the display and every measurement still use the raw image, so no "
+            "intensity is changed. Turn it on when the cells are faint and Cellpose is missing most.")
+        _seg_clahe_h.addWidget(chk_seg_clahe)
+        _seg_clahe_h.addWidget(QLabel("Strength:"))
+        seg_clahe_clip = QDoubleSpinBox()
+        self._seg_clahe_clip = seg_clahe_clip
+        seg_clahe_clip.setRange(0.005, 0.2)
+        seg_clahe_clip.setSingleStep(0.01)
+        seg_clahe_clip.setDecimals(3)
+        seg_clahe_clip.setValue(0.03)
+        seg_clahe_clip.setKeyboardTracking(False)
+        seg_clahe_clip.setToolTip(
+            "How hard to push the contrast. Higher lifts fainter cells but also amplifies noise; "
+            "0.03 is a good starting point.")
+        _seg_clahe_h.addWidget(seg_clahe_clip)
+        grp_seg_layout.addWidget(_seg_clahe_row)
+
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(

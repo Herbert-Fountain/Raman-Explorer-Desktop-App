@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-331 entries across 2 months, newest first — the same order as the notebook itself.
+332 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 324 entries
+### 2026-07 — 325 entries
 
+- 2026-07-30 — [A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation](#2026-07-30--a-wide-image-was-downsampled-for-display-when-it-didnt-need-to-be-and-clahe-for-faint-cell-segmentation)
 - 2026-07-30 — [Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)](#2026-07-30--each-coverslip-becomes-a-standalone-openable-calibrated-well-the-full-per-well-bundle)
 - 2026-07-30 — [Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide](#2026-07-30--retiring-the-old-add-multi-well-capture-route-now-that-targeting-setup-carves-the-slide)
 - 2026-07-30 — [Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer](#2026-07-30--fluorescence-stayed-pixelated-on-zoom-it-had-no-full-resolution-detail-layer)
@@ -359,6 +360,55 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation
+
+### Motivation
+
+Two problems the operator hit on the three-coverslip slide, both about seeing and finding the cells.
+First, the image looked pixelated in Targeting Setup at a zoom where a single-coverslip image would
+have been sharp. Second, Cellpose found only a small fraction of the cells the fluorescence clearly
+shows — the bright field carries these spindly fibroblasts at very low contrast.
+
+### What was found and implemented
+
+**Display resolution.** The display shows a downsampled overview of a big image and composites full-res
+detail on zoom, but the overview's downsample factor was chosen from the LONGEST EDGE (halve anything
+over 5000 px). The operator's single-coverslip images were ~3468 px (under the threshold → shown at
+full resolution), while this three-coverslip image is 6111 px wide (over it → shown at half). Both are
+only ~12.5 Mpx — the same per-frame blit cost — so the wide image was being downsampled for no benefit.
+`_make_overview` now decides by TOTAL pixel count (24 Mpx): a 12.5 Mpx image is shown at full
+resolution regardless of its aspect ratio, and only genuinely large mosaics are strided down. Verified
+on the real image (now `ds = 1`, and a rendered moderate-zoom grab is crisp) and on a 784 Mpx mosaic
+(still downsampled, so pan/zoom performance is preserved).
+
+**Faint-cell segmentation.** Measured on the real slide, Cellpose found 43 cells on a coverslip where
+the fluorescence shows thousands — the bright-field cells span only ~28% of the intensity range. A new
+CLAHE (Contrast-Limited Adaptive Histogram Equalisation) option in the Segment Cells panel locally
+equalises bright-field contrast before Cellpose runs, recovering the faint cells (measured: 43 → ~1100
+on that coverslip). `raman/imaging/contrast.py` holds the pure enhancement; the panel exposes a toggle
+(off by default) and a strength control.
+
+### Methodological decisions
+
+- **The overview downsample is a display concern only, and the full-resolution array always drove
+  analysis.** This change only affects what is drawn; it does not touch any measured value. The
+  pixel-count rule is the correct one because the cost the overview exists to bound — the per-frame
+  blit — scales with pixels, not with the longest edge.
+- **CLAHE is segmentation preprocessing ONLY, and this is deliberate.** The enhanced image is handed to
+  Cellpose alone; the display and every per-cell readout still use the raw bright field, so no measured
+  intensity is altered by a contrast operation. For a single loaded image the whole array is enhanced
+  once (no tile seams); for a composited mosaic each block is enhanced as it is read, where the
+  segmentation halo keeps the per-block seams harmless at cell scale. It defaults OFF, so nothing about
+  an existing well's segmentation changes until the operator asks for it.
+
+### Verification
+
+`contrast.clahe_enhance` is test-first (shape/dtype preserved, a low-contrast histogram is spread, a
+faint feature's contrast is amplified, a flat field does not divide by zero). The display fix is unit-
+checked (12.5 Mpx → full resolution, 784 Mpx → downsampled) and confirmed by booting the real
+application, loading the real bright field, and rendering a moderate-zoom grab that is sharp. All six
+static guards pass, including the mypy self-surface check for the two new segmentation widgets.
 
 ## 2026-07-30 — Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)
 

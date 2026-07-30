@@ -580,10 +580,27 @@ class SegmentationMixin(_Base):
             bfk = st.get("bf_channel") or plan["ref"]
             W, H = plan["W"], plan["H"]
             read_block = _seg.make_tile_reader(plan, bfk)
+            _clahe_per_block = True                # a mosaic is composited on the fly, block by block
         else:
             # Single pre-stitched BF image: read blocks from the loaded array.
             H, W = int(_bf.shape[0]), int(_bf.shape[1])
             read_block = _seg.make_array_reader(_bf)
+            _clahe_per_block = False
+        # Optional CLAHE contrast enhancement for faint cells — SEGMENTATION ONLY (the raw image still
+        # drives the display and every readout). For a single in-memory image the whole array is
+        # enhanced once, so there are no tile seams; for a composited mosaic each block is enhanced as
+        # it is read (the segmentation halo makes the per-block seams harmless at cell scale).
+        if self._chk_seg_clahe.isChecked():
+            from raman.imaging.contrast import clahe_enhance as _clahe
+            _clip = float(self._seg_clahe_clip.value())
+            self._log(f"Enhancing bright-field contrast (CLAHE, strength {_clip:.3f}) for segmentation.")
+            if _clahe_per_block:
+                _base_rb = read_block
+
+                def read_block(x0, y0, x1, y1, _b=_base_rb, _c=_clip):
+                    return _clahe(_b(x0, y0, x1, y1), clip_limit=_c)
+            else:
+                read_block = _seg.make_array_reader(_clahe(_bf, clip_limit=_clip))
         diam = float(self._seg_mosaic_diam.value())
         # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
         seg_knobs = self._segmentation_knobs()

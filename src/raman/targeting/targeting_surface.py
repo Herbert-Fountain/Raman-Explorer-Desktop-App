@@ -148,6 +148,8 @@ class _TargetingSurface(Protocol):
     _seg_running: bool                   # a segmentation worker is in flight (UI lock)
     _seg_flow_thr: "QDoubleSpinBox"      # Cellpose flow_threshold — shape tolerance
     _seg_prob_thr: "QDoubleSpinBox"      # Cellpose cellprob_threshold — detection threshold
+    _chk_seg_clahe: "QCheckBox"          # CLAHE bright-field enhancement (segmentation only)
+    _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
     _acq_obj_combo: "QComboBox"
     _fl_color_combo: "QComboBox"
     _bc_target_combo: "QComboBox"
