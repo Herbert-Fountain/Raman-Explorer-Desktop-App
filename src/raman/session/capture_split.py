@@ -59,6 +59,24 @@ def commit_capture(exp, *, bf: str, fl: str | None = None, regions: dict) -> str
     return cap_id
 
 
+def plan_slide_regions(exp, *, bf: str, fl: str | None = None, split) -> dict | None:
+    """Draw one region per coverslip on a loaded slide and commit them, from the Targeting side.
+
+    ``split(bf, eligible_wells) -> {well_id: (x, y, w, h)} | None`` is INJECTED — the real one opens the
+    region dialog, and a test passes a plain callable, which is what keeps this Qt-free and testable.
+    Only NON-acquired wells are offered, so the one-pass rule is enforced where the operator chooses,
+    not only at the data layer. Returns the committed regions, or ``None`` when the draw was cancelled.
+    A refused assignment (overlapping rectangles, an acquired well) raises out of :func:`commit_capture`
+    so the operator sees the reason rather than a silent no-op.
+    """
+    eligible = [w for w in plate_well_ids() if exp.well_status_of(w) != "acquired"]
+    regions = split(bf, eligible)
+    if not regions:
+        return None
+    commit_capture(exp, bf=bf, fl=fl, regions=regions)
+    return dict(regions)
+
+
 def display_to_parent(roi, scale: float):
     """Scale a region drawn on a ``scale``x-downsampled view back to full parent pixels.
 

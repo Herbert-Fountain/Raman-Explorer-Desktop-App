@@ -242,6 +242,35 @@ def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatc
     assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
 
 
+def test_commit_slide_regions_is_registered_into_the_targeting_shared_bus():
+    """The Targeting window never holds the Experiment; it reaches the multi-coverslip commit through
+    the shared bus, so the controller must publish the callback there."""
+    _qapp()
+    import types as _t
+    deps, _ = _experiment_controller_deps()
+    shared = {}
+    deps["targeting_window"] = _t.SimpleNamespace(_targeting_shared=shared, _root=None)
+    ctrl = ne._make_experiment_controller(**deps)
+    assert shared.get("commit_slide_regions") is ctrl.commit_slide_regions
+
+
+def test_commit_slide_regions_refuses_without_an_experiment_folder(monkeypatch):
+    """The crop sources are saved into the experiment's wells, so a real experiment folder is
+    required — the legacy one-well bootstrap has nowhere to persist them. The operator is told, and
+    nothing is committed."""
+    _qapp()
+    import raman.app.dialogs as _dlg
+    warned = []
+    monkeypatch.setattr(_dlg, "warn", lambda *a, **k: warned.append(a))
+    deps, _ = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)     # _get_experiment() has no folder
+    drew = {"called": False}
+    result = ctrl.commit_slide_regions("/img/slide.tif",
+                                       split=lambda bf, wells: drew.__setitem__("called", True))
+    assert result is None and warned, "no folder -> warn, commit nothing"
+    assert drew["called"] is False, "the region dialog is never even opened without a folder"
+
+
 def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
     """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
     cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""

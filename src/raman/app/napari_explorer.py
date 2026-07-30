@@ -1547,6 +1547,46 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         _show_and_dispose(show_central_override, _built, build_widget())
         set_active_mode_style("Experiment")
 
+    def _default_slide_split(bf_path, wells):
+        """Open the shared region dialog on ``bf_path`` and return ``{well_id: (x,y,w,h)}`` in parent
+        pixels on accept, else ``None``. The Qt half of :func:`capture_split.plan_slide_regions`;
+        injectable so that function stays testable without a dialog."""
+        from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
+        image, scale = load_capture_preview(bf_path)
+        dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells,
+                                  parent=getattr(targeting_window, "_root", None),
+                                  title="Draw one box per coverslip")
+        dlg.resize(1000, 760)
+        return dlg.assignments() if dlg.exec() else None
+
+    def commit_slide_regions(bf_path, fl_path=None, *, split=None):
+        """Draw one region per coverslip on the loaded slide and commit them to the experiment as a
+        shared capture; return ``{well_id: (x,y,w,h)}`` in parent pixels, or ``None``.
+
+        The Targeting window calls this through ``_targeting_shared`` — it never holds the Experiment
+        itself. A real experiment FOLDER is required, since the crop sources have to be persisted into
+        the wells (the legacy one-well bootstrap cannot). ``split`` is injectable for tests.
+        """
+        from raman.app import dialogs
+        from raman.session import capture_split as _cs
+        exp = _get_experiment()
+        parent = getattr(targeting_window, "_root", None)
+        if exp is None or getattr(exp, "folder", None) is None:
+            dialogs.warn(parent, "Create or open an experiment first (File then New or Open "
+                                 "Experiment). The coverslip regions are saved into its wells.")
+            return None
+        try:
+            return _cs.plan_slide_regions(exp, bf=bf_path, fl=fl_path,
+                                          split=split or _default_slide_split)
+        except ValueError as exc:                # overlapping regions, or an already-acquired well
+            dialogs.warn(parent, f"Those regions could not be assigned: {exc}")
+            return None
+
+    try:                                          # hand the Targeting window a way to reach the experiment
+        targeting_window._targeting_shared["commit_slide_regions"] = commit_slide_regions
+    except (AttributeError, TypeError):           # a test double without the shared bus
+        _logger.debug("commit_slide_regions not registered (no targeting_shared)", exc_info=True)
+
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
                            get_experiment=_get_experiment, new_experiment=new_experiment_folder,
                            open_experiment=open_experiment_folder,
@@ -1555,6 +1595,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            save_experiment_as=save_experiment_as,
                            experiment_folder=lambda: _holder["folder"],
                            claim_session_for_well=claim_session_for_well,
+                           commit_slide_regions=commit_slide_regions,
                            follow_selection=follow_selection)
 
 

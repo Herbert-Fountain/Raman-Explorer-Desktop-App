@@ -207,7 +207,12 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 428       # 426→428 on 2026-07-27: `seg_params` — the Cellpose settings that produced
+MAX_SUBSCRIPTS = 429       # 428→429 on 2026-07-30: `slide_regions` — the drawn coverslip rectangles for a
+                           # multi-coverslip slide — is written once in SlideRegionsMixin._on_draw_slide_regions
+                           # so the segmentation split and the landmark-coverage warning can read the regions
+                           # the operator drew. Every state key here is reached by string; one new write site.
+                           # Raised on purpose per this guard's own contract.
+                           # 426→428 on 2026-07-27: `seg_params` — the Cellpose settings that produced
                            # mosaic_cells — became a savable key, with the two write sites a savable key
                            # needs: one where a finished run records them, one where a load restores them.
                            # Not refactor bloat: without it a reopened well showed Cellpose's defaults over

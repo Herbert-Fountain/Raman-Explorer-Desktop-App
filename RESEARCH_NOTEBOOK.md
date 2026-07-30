@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-323 entries across 2 months, newest first — the same order as the notebook itself.
+324 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 316 entries
+### 2026-07 — 317 entries
 
+- 2026-07-30 — [One slide, N coverslips: drawing the coverslip regions inside Targeting Setup](#2026-07-30--one-slide-n-coverslips-drawing-the-coverslip-regions-inside-targeting-setup)
 - 2026-07-30 — [One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples](#2026-07-30--one-slide-n-coverslips-a-per-point-well-tag-so-one-exported-point-list-routes-back-to-n-samples)
 - 2026-07-30 — [One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells](#2026-07-30--one-slide-n-coverslips-the-region-membership-model-that-splits-a-single-segmentation-back-to-its-wells)
 - 2026-07-29 — [A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved](#2026-07-29--a-scale-bar-drawn-from-a-hidden-widgets-default-a-worker-that-died-at-shutdown-and-a-gate-that-never-said-it-had-saved)
@@ -351,6 +352,67 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — One slide, N coverslips: drawing the coverslip regions inside Targeting Setup
+
+### Motivation
+
+The operator loads one stitched bright field that holds several coverslips and wants to draw a box
+around each, say which well it is, and then have the whole slide behave as a single field. Until now
+the only way to define those regions was the "Add Multi-Well Capture" button in the Experiment window,
+which does not match how the samples actually arrive — the operator is already in Targeting Setup with
+the slide loaded and the landmarks going down across all the coverslips. This entry adds the
+region-drawing to Targeting Setup, beside the landmark fit, and warns when a coverslip has no landmark
+inside it.
+
+### What was implemented
+
+- A **Slide Regions** panel in Targeting Setup (`SlideRegionsMixin`, a new subsystem mixin): a "Draw
+  Slide Regions" button, a summary of the drawn regions and their sizes, and a landmark-coverage
+  warning, placed directly under the fit-accuracy readout so the two calibration cues sit together.
+- The button opens the same region dialog the old route used (`_CaptureSplitDialog`), on the slide
+  already loaded in Targeting Setup, and commits the result through a **new controller callback**
+  (`commit_slide_regions`) published on the shared targeting bus. The window never holds the
+  Experiment; the callback is the one seam through which it reaches it.
+- A Qt-free orchestrator, `capture_split.plan_slide_regions(exp, bf=, fl=, split=)`, with the region
+  dialog injected — it offers only non-acquired wells, draws, and commits as one transaction.
+
+### Methodological decisions
+
+- **The region dialog and the commit rule are reused, not rewritten.** Drawing goes through the
+  existing `_CaptureSplitDialog` (which already converts display-frame rectangles to full parent pixels
+  with `display_to_parent`), and the commit goes through `commit_capture`, which registers the capture
+  and assigns the regions as one all-or-nothing transaction with rollback. So the two invariants that
+  keep a multi-well capture honest — regions stored in the parent's full-resolution frame, and every
+  well carrying the capture id — are inherited, not re-derived. The field-of-view match between bright
+  field and fluorescence, which the old route checked explicitly, is here satisfied upstream: the
+  operator has already loaded both into Targeting Setup, and the fluorescence loader refuses a stack
+  that is not in the bright field's frame.
+- **A real experiment folder is required, and the one-pass rule is enforced where the operator
+  chooses.** The crop sources have to be persisted into the wells, which the legacy one-well bootstrap
+  cannot do, so the callback refuses (and says so) without a folder. Only non-acquired wells are
+  offered in the dialog, so a well that already holds measurements cannot be re-pointed at a raw region
+  — the same refusal `assign_regions` enforces at the data layer, brought forward to the choice.
+- **The landmark-coverage warning is advisory, by design.** One affine fit spans the whole slide, so a
+  coverslip with no fiducial near it is not an error — it is extrapolated onto rather than measured,
+  and worth flagging but not blocking. The warning is recomputed whenever the fit refreshes (every
+  landmark placement runs through `_refresh_fit_accuracy`), so it tracks the landmarks as they go down.
+
+### Verification
+
+Test-first for the pure orchestrator (`plan_slide_regions`: commits and returns the regions, offers
+only non-acquired wells, returns None on cancel, propagates an overlap refusal) and the controller
+callback (registered on the shared bus; refuses without an experiment folder and opens no dialog),
+each guard mutation-tested to red and restored. Because the fast suite never builds
+`TargetingWindow.open()` and Qt swallows exceptions raised in slots, the panel was then verified by
+**booting the real application headless** (through the `_CAPTURE_READY` seam, native platform, window
+flagged do-not-show): switching to Targeting Setup built the panel with no error logged, the button and
+labels exist with the right text, the callback is on the bus, and the live coverage refresh correctly
+named the coverslip with no landmark inside it while leaving the covered one unwarned. All six static
+guards pass, including the mypy self-surface check for the new mixin; `MAX_SUBSCRIPTS` was raised by
+one, on purpose, for the single new `slide_regions` state write. The one-parent-segmentation split that
+consumes these regions, and the retirement of the old Add-Multi-Well-Capture route, are the phases that
+follow.
 
 ## 2026-07-30 — One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples
 

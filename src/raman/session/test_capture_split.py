@@ -13,6 +13,7 @@ from raman.session.capture_split import (
     commit_capture,
     display_to_parent,
     landmark_coverage,
+    plan_slide_regions,
     region_of_point,
     region_size_notice,
     register_capture,
@@ -380,3 +381,43 @@ def test_commit_capture_rolls_back_the_capture_when_assignment_fails():
                        regions={"A2": (0, 0, 100, 100), "A4": (50, 50, 100, 100)})  # overlap
     assert e.captures == before, "the just-registered capture must be popped on failure"
     assert "A2" not in e.wells or not e.wells["A2"].source
+
+
+# --- the Targeting-side draw-and-commit orchestration (dialog injected, so it is Qt-free) ----------
+
+def test_plan_slide_regions_commits_the_drawn_regions_and_returns_them():
+    e = _exp()
+    out = plan_slide_regions(e, bf="/img/slide.tif", fl="/img/slide_fl.tif",
+                             split=lambda bf, wells: {"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)})
+    assert out == {"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)}
+    assert e.well("A2").source["kind"] == "crop"
+
+
+def test_plan_slide_regions_offers_only_non_acquired_wells_to_the_dialog():
+    """A well that already holds measurements is not on offer — the one-pass rule, enforced first at
+    the point where the operator chooses, not only at the data layer."""
+    e = _exp()
+    h = e.ensure_well("A2")
+    h.bundle_path, h.has_spectra = "/tmp/e.rexp/wells/A2.zip", True     # acquired
+    seen = {}
+
+    def _split(bf, wells):
+        seen["wells"] = list(wells)
+        return None
+    plan_slide_regions(e, bf="/img/s.tif", fl=None, split=_split)
+    assert "A2" not in seen["wells"] and "A4" in seen["wells"]
+
+
+def test_plan_slide_regions_returns_none_when_the_draw_is_cancelled():
+    e = _exp()
+    assert plan_slide_regions(e, bf="/img/s.tif", fl=None, split=lambda bf, wells: None) is None
+    assert not e.captures, "a cancelled draw commits nothing"
+
+
+def test_plan_slide_regions_propagates_an_overlap_refusal():
+    """The dialog cannot catch overlapping rectangles (it only checks names); the refusal must reach
+    the operator, not be swallowed into a silent no-op."""
+    e = _exp()
+    with pytest.raises(ValueError, match="overlap"):
+        plan_slide_regions(e, bf="/img/s.tif", fl=None,
+                           split=lambda bf, wells: {"A2": (0, 0, 100, 100), "A4": (50, 50, 100, 100)})

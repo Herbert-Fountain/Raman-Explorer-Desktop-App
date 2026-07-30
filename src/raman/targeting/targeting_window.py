@@ -33,9 +33,10 @@ from raman.targeting.targeting_gating import GatingMixin
 from raman.targeting.targeting_display import DisplayMixin
 from raman.targeting.targeting_session import SessionMixin
 from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+from raman.targeting.targeting_slide_regions import SlideRegionsMixin
 
 
-class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, GatingMixin, DisplayMixin, SessionMixin, SensorPlacementMixin):
+class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, GatingMixin, DisplayMixin, SessionMixin, SensorPlacementMixin, SlideRegionsMixin):
     """Builds the Targeting Setup central widget. Singleton via the injected ``targeting_setup_windows``
     registry: the first ``open()`` builds + registers ``(central, plot)``; later calls return the same
     ``central`` (matching the original closure's guard)."""
@@ -392,6 +393,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Fit accuracy FIRST: the rounds group anchors its position to that group's widget, so it has
         # to exist before we can insert above it.
         self._build_fit_accuracy_section(cfg, cov_layout)
+        self._build_slide_regions_section(cov_layout)   # multi-coverslip: draw+assign, coverage warning
         self._build_acquisition_rounds_section(cov_layout)
 
         pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn = \
