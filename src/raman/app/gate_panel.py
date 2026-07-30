@@ -91,6 +91,9 @@ _logger = _get_logger("gate_panel")
 
 _INK = "#1F2933"
 _MUTED = "#6E6E74"
+#: The confirmation that a gate is on record. Green rather than the muted grey the rest of the
+#: panel uses, because it answers a question the operator went looking for a save button to ask.
+_SAVED_FG = "#1E7A46"
 #: Green when the wells are comparable by construction, amber when the comparison is exploratory.
 _TIER_A = ("#E7F3EA", "#1E5B33", "#9CC7AC")
 _TIER_B = ("#FBF3DD", "#6B5A1E", "#C99A2E")
@@ -374,7 +377,36 @@ class GatePanel(QWidget):
         self._recorded_lbl.setToolTip("The wells the gate on record was narrowed to. It changes only "
                                       "when you apply a gate, never when you open this tab.")
         outer.addWidget(self._recorded_lbl)
+
+        # OPERATOR REPORT 2026-07-29: they changed the threshold from 1000 to 5000, saw no unsaved
+        # marker anywhere, and went looking for a save button to be safe. The change HAD been written
+        # the moment they made it, so the title bar was right to say "Saved", but nothing in the
+        # window said the gate itself had been recorded. Silence after an edit reads as an edit that
+        # did not land. This says it did, and names the value, so what is on record can be read off
+        # the screen instead of inferred.
+        self._saved_lbl = QLabel("")
+        self._saved_lbl.setVisible(False)
+        self._saved_lbl.setWordWrap(True)
+        self._saved_lbl.setStyleSheet(f"color:{_SAVED_FG}; font-size:11px;")
+        self._saved_lbl.setToolTip("The gate is written into the experiment as soon as you set it. "
+                                   "There is nothing further to save.")
+        outer.addWidget(self._saved_lbl)
         return box
+
+    def _say_recorded(self, settings):
+        """Confirm on screen that this gate is what the experiment now holds.
+
+        The readout is named by asking the combo that offers it, not from a second mapping here. One
+        gate spelled two ways across two places is exactly the drift that had this window printing
+        "Corrected fluorescence" beside another surface's "Corrected Fluorescence".
+        """
+        key = str(settings.get("quantity"))
+        index = self._quantity.findData(key)
+        quantity = self._quantity.itemText(index) if index >= 0 else key
+        self._saved_lbl.setText(
+            f"Saved with the experiment. Positive above {_threshold_text(settings['threshold'])}, "
+            f"measured on {quantity}.")
+        self._saved_lbl.setVisible(True)
 
     def _build_histogram(self):
         box = QGroupBox("Pooled Distribution")
@@ -494,6 +526,7 @@ class GatePanel(QWidget):
             if threshold is not None:
                 self._restored = {"threshold": float(threshold),
                                   "quantity": str(self._quantity.currentData() or "fl")}
+                self._say_recorded(self._restored)     # opened on a gate already on record
         finally:
             for w in widgets:
                 w.blockSignals(False)
@@ -564,6 +597,7 @@ class GatePanel(QWidget):
             _logger.exception("could not record the gate on the experiment")
             return
         self._set_recorded_wells(wells)
+        self._say_recorded(settings)
 
     # ---- data ------------------------------------------------------------------------------------
     def reload(self, *, announce=False):

@@ -914,9 +914,43 @@ def test_a_two_dimensional_bright_field_is_not_flagged(tmp_path):
 # would have been permanent. The bundle manifest holds the same number under a DIFFERENT name
 # (pixel_size_um), which is why the fallback was missing. Added 2026-07-28.
 
-def test_a_nan_scale_is_recovered_from_the_bundle_manifest():
+def _calibrated(px=0.363):
+    """A manifest from a well that WAS registered against the stage: landmarks carrying both a pixel
+    and a stage coordinate, which is what makes its pixel size a measurement."""
+    return {"pixel_size_um": px,
+            "landmarks": [{"label": "L1", "pixel": [10, 10], "stage": [0.0, 0.0]},
+                          {"label": "L2", "pixel": [900, 20], "stage": [300.0, 5.0]}]}
+
+
+def _uncalibrated(px=0.363):
+    """The operator's REAL plate: four landmarks, every coordinate None, so no fit ever ran and the
+    pixel size is the hidden widget's shipped default sitting in the file."""
+    return {"pixel_size_um": px,
+            "landmarks": [{"label": f"L{i}", "pixel": None, "stage": None, "z": None}
+                          for i in range(1, 5)]}
+
+
+def test_a_scale_is_recovered_only_when_a_calibration_measured_it():
     from raman.session.view_repair import _manifest_um_per_px
-    assert _manifest_um_per_px({"pixel_size_um": 0.363}) == 0.363
+    assert _manifest_um_per_px(_calibrated()) == 0.363
+
+
+def test_an_uncalibrated_well_yields_no_scale_even_though_the_file_holds_a_number():
+    """THE OPERATOR'S BUG, 2026-07-29. Their plate has no WITec stage calibration, yet every manifest
+    stores pixel_size_um = 0.363, because the pixel size widget is HIDDEN and ships at that value and
+    only the landmark fit ever overwrites it. Reading it back as provenance drew a 50 um scale bar on
+    a figure with nothing behind it. Same NUMBER in both fixtures, so only the calibration evidence
+    can distinguish them."""
+    from raman.session.view_repair import _manifest_um_per_px
+    assert _manifest_um_per_px(_uncalibrated()) is None
+
+
+def test_one_paired_landmark_is_not_a_fit():
+    """Two points are the minimum that can relate a pixel frame to a stage frame."""
+    from raman.session.view_repair import _manifest_um_per_px
+    m = _uncalibrated()
+    m["landmarks"][0] = {"label": "L1", "pixel": [10, 10], "stage": [0.0, 0.0]}
+    assert _manifest_um_per_px(m) is None
 
 
 def test_a_nan_scale_is_not_treated_as_provenance_worth_keeping(tmp_path):
@@ -939,10 +973,12 @@ def test_a_real_scale_in_the_record_still_wins_over_the_bundle(tmp_path):
                         bf=np.zeros((4, 4), dtype=np.uint8))
     prior = _existing_provenance(p)
     assert prior.get("um_per_px") == 0.5
-    assert (prior.get("um_per_px") or _manifest_um_per_px({"pixel_size_um": 0.363})) == 0.5
+    assert (prior.get("um_per_px") or _manifest_um_per_px(_calibrated())) == 0.5
 
 
 def test_a_manifest_without_a_scale_stays_none():
     from raman.session.view_repair import _manifest_um_per_px
-    for bad in ({}, {"pixel_size_um": None}, {"pixel_size_um": 0}, {"pixel_size_um": "x"}):
-        assert _manifest_um_per_px(bad) is None, bad
+    for bad in (None, 0, "x"):
+        m = _calibrated(); m["pixel_size_um"] = bad
+        assert _manifest_um_per_px(m) is None, bad
+    assert _manifest_um_per_px({}) is None

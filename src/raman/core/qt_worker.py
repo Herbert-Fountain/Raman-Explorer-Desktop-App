@@ -164,6 +164,29 @@ def _call_fn(fn, task):
     return fn(task) if wants else fn()
 
 
+def _shiboken_is_valid(obj):
+    """``True``/``False`` from shiboken (PySide6), or ``None`` when it cannot answer."""
+    try:
+        import shiboken6
+    except Exception:
+        return None
+    try:
+        return bool(shiboken6.isValid(obj))
+    except Exception:
+        return None
+
+
+def _sip_is_alive(obj):
+    """``True``/``False`` from sip (PyQt5), or ``None`` when it cannot answer."""
+    for modname in ("sip", "PyQt5.sip"):
+        try:
+            sip = __import__(modname, fromlist=["isdeleted"])
+            return not bool(sip.isdeleted(obj))
+        except Exception:
+            continue
+    return None
+
+
 class Task:
     """Handle for one background job. Created by ``run_task``; callbacks are delivered on the main
     thread. ``fn`` reads ``task.cancelled`` and calls ``task.report(value)`` (both thread-safe)."""
@@ -206,7 +229,7 @@ class Task:
         if self._sync:
             self._deliver_progress(value)
         else:
-            self._sig.progress.emit(value)
+            self._emit("progress", value)
 
     # -- main-thread delivery --
     def _deliver_progress(self, value):
@@ -218,11 +241,53 @@ class Task:
             except Exception:
                 _logger.debug("task on_progress callback raised", exc_info=True)
 
+    def _carrier_is_alive(self) -> bool:
+        """Is the signal carrier's C++ object still there to emit through?
+
+        A ``QObject`` wrapper can outlive the C++ object it wraps, and emitting through the corpse
+        raises ``RuntimeError: Signal source has been deleted``. That happens on the WORKER thread,
+        where there is nothing to catch it, so the thread dies with a traceback.
+        """
+        sig = self._sig
+        if sig is None:
+            return False
+        for probe in (_shiboken_is_valid, _sip_is_alive):
+            answer = probe(sig)
+            if answer is not None:
+                return answer
+        return True                    # neither binding could say; let the emit try and guard it
+
+    def _emit(self, signal_name, payload):
+        """Emit one of the carrier's signals, tolerating a carrier that has been destroyed.
+
+        Measured 2026-07-29 on a real app boot: at interpreter shutdown a finished worker reached here
+        and PySide6 raised out of ``emit``, killing the thread on its way out. By then the receiver is
+        gone, so there is nobody the result could be delivered to and DROPPING it is the honest
+        outcome. What is not acceptable is a traceback at shutdown, because that is where a real error
+        stops being read.
+
+        Catching ``RuntimeError`` around ``emit`` cannot mask a broken RECEIVER: Qt absorbs a slot's
+        exception itself and ``emit`` returns normally, which
+        ``test_a_broken_slot_cannot_be_masked_by_this_guard`` pins so a future Qt that changed that
+        would fail loudly rather than quietly widening this guard.
+        """
+        # getattr, not self.name: this runs while the process is coming apart, and a log line that
+        # raises on a half-built object would recreate the very failure it is reporting.
+        who = getattr(self, "name", None) or "task"
+        if not self._carrier_is_alive():
+            _logger.debug("%s: the signal carrier is gone, dropping %s", who, signal_name)
+            return
+        try:
+            getattr(self._sig, signal_name).emit(payload)
+        except RuntimeError:           # destroyed between the check above and the emit
+            _logger.debug("%s: the signal carrier died mid-emit, dropping %s",
+                          who, signal_name, exc_info=True)
+
     def _emit_terminal(self, kind, value):
         if self._sync:
             self._deliver_terminal((kind, value))
         else:
-            self._sig.finished.emit((kind, value))
+            self._emit("finished", (kind, value))
 
     def _deliver_terminal(self, packed):
         kind, value = packed

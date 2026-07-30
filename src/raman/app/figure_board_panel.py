@@ -141,12 +141,15 @@ _OVERLAY_LEGEND = ("Gate overlay: a cyan ring is a positive cell, a grey ring is
                    "covers. A cell whose size was never recorded is drawn as a small dot.")
 _NO_FL_PANEL = "Bright field shown. This well has no fluorescence to draw."
 #: Said after the model's own refusal, and it is a statement of MECHANISM rather than a hope. The
-#: board reads the well's saved view record and the export reads the well bundle, and on the
-#: operator's real plate those two disagree: every record stores NaN for the pixel size and every
-#: bundle manifest stores 0.363. So a preview with no bar can still export a figure that has one,
-#: and without this sentence the operator would meet that as a surprise in the file.
-_BAR_FROM_BUNDLE = ("The export measures the well bundle instead of this record, so the figure may "
-                    "still carry one. The export says which panels got a bar.")
+#: board reads the well's saved view record and the export reads the well bundle. Those looked like
+#: they could disagree, and this sentence used to promise the export might still draw a bar the
+#: preview could not. It was WRONG, and the operator caught it: their plate has no WITec stage
+#: calibration, yet every bundle manifest stores pixel_size_um = 0.363, because that widget is hidden
+#: and ships at 0.363 and only a landmark fit ever overwrites it. Both readers now require evidence
+#: the fit RAN (see view_repair._calibration_ran), so a well with no calibration gets no bar on
+#: either surface. Kept as a sentence because the operator still deserves to know why not.
+_BAR_FROM_BUNDLE = ("The export applies the same rule to the well bundle, so the figure carries no "
+                    "bar either.")
 _EXPORT_NO_LOADER = ("Full resolution export is not available here. This board was built without a "
                      "reader for the well bundles.")
 _EXPORT_NO_GATE_CSV = ("No threshold is set, so no per cell table was written. A gate call needs a "
@@ -436,13 +439,11 @@ def _export_work(plan, load_panel, labels, cmap_name, paths, records, task=None)
                 left = rendered.panel.col * plan.panel_px[1]
                 painter.drawImage(int(left + (plan.panel_px[1] - image.width()) // 2),
                                   int(top + (plan.panel_px[0] - image.height()) // 2), image)
-            # Which panels ended up WITHOUT the bar that was asked for. The board and the export do
-            # not read the pixel size from the same place: the board has only the view record, and
-            # the export reads the well bundle, whose manifest can still carry a size the record
-            # lost. Measured on the operator's own plate: every view record stores NaN and every
-            # bundle manifest stores 0.363, so the board honestly refuses a bar and the figure
-            # honestly carries one. Both are right about their own source, and the operator has to
-            # be told which they got rather than left to spot the difference.
+            # Which panels ended up WITHOUT the bar that was asked for. The board reads the view
+            # record and the export reads the well bundle, but both now demand the same evidence that
+            # a landmark fit actually measured the scale, so they cannot disagree about whether a bar
+            # is earned. A manifest's pixel_size_um alone does NOT earn one: it is a hidden widget's
+            # shipped default on any well that was never registered against the stage.
             if plan.scale_bar_um > 0 and (rendered.bar is None or not rendered.bar.drawable):
                 no_bar.append(rendered.panel.well_id)
             # Which panels were NOT on the shared brightness, taken off the panel that was actually
@@ -1448,9 +1449,8 @@ class FigureBoardPanel(QWidget):
                 lines.append("No scale bar on " + ", ".join(missing)
                              + ". Those wells record no pixel size to measure one from.")
             if drawn:
-                lines.append(f"{len(drawn)} panel{'' if len(drawn) == 1 else 's'} carry a scale bar. "
-                             f"The bar is measured from the well bundle, which can still record a "
-                             f"pixel size the board's own preview does not have.")
+                lines.append(f"{len(drawn)} panel{'' if len(drawn) == 1 else 's'} carry a scale bar, "
+                             f"measured from a landmark fit recorded with the well.")
         deviating = list(payload.get("deviating") or [])
         if deviating:
             listing = ", ".join(f"{w} {low:,.1f} to {high:,.1f}" for w, low, high in deviating)

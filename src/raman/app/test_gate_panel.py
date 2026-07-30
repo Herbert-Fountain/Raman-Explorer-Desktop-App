@@ -1121,3 +1121,79 @@ def test_the_two_tabs_print_one_median_the_same_way(_app):
     assert _median(1843.75) == "1,843.8"
     assert _median(2000.0) == "2,000.0"
     assert _QUANTITY_LABEL["fl"] == "Corrected Fluorescence"           # the other half of one gate
+
+
+# --- the panel says when a gate is on record ---------------------------------------------------------
+#
+# OPERATOR REPORT 2026-07-29: they opened an experiment, changed the threshold from 1000 to 5000, saw
+# no unsaved marker, and pressed the floppy to be safe. The change HAD been written the moment they
+# made it, so the title was right, but nothing in the window said so. Silence after an edit reads as
+# an edit that did not land.
+
+def test_setting_a_threshold_says_it_was_saved(_app):
+    # on_change matters: without a listener nothing is recording, and claiming "Saved with the
+    # experiment" would be a lie. That the panel stays silent then is pinned separately below.
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])], on_change=lambda _s: None)
+    assert not p._saved_lbl.text(), "it claimed a gate before one was set"
+    p._threshold.setValue(4321.0)                 # DISTINCT from the shipped 1000.0
+    said = p._saved_lbl.text()
+    assert "Saved with the experiment" in said, said
+
+
+def test_the_confirmation_names_the_value_that_was_recorded(_app):
+    """"Saved" alone is not checkable. The point is to read back WHAT is on record without opening
+    the file, so the value and the readout both have to be in it."""
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])], on_change=lambda _s: None)
+    p._threshold.setValue(4321.0)
+    said = p._saved_lbl.text()
+    assert "4,321.0" in said, said
+    assert "Corrected Fluorescence" in said, said
+
+
+def test_changing_the_readout_updates_what_the_confirmation_names(_app):
+    """A stale confirmation is worse than none: it would name a gate that is no longer the one held.
+    Probed with the OTHER readout, so a label that never updates cannot pass."""
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])], on_change=lambda _s: None)
+    p._threshold.setValue(4321.0)
+    p._quantity.setCurrentIndex(p._quantity.findData("fl_raw"))
+    said = p._saved_lbl.text()
+    assert "Raw Fluorescence" in said, said
+    assert "Corrected Fluorescence" not in said, said
+
+
+def test_a_panel_opened_on_a_stored_gate_says_so_before_anything_is_touched(_app):
+    """The operator's actual situation: they OPENED an experiment that already held a gate. The
+    confirmation has to be there on arrival, not only after they move something."""
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])],
+               settings={"threshold": 2500.0, "quantity": "fl_raw", "selected_only": False})
+    said = p._saved_lbl.text()
+    assert "Saved with the experiment" in said and "2,500.0" in said, said
+
+
+def test_a_panel_with_no_stored_gate_claims_nothing(_app):
+    """THE CONTROL. A label that always said "saved" would pass every test above and tell the
+    operator their default had been recorded when nothing had."""
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])])
+    assert not p._saved_lbl.text(), p._saved_lbl.text()
+
+
+def test_with_nothing_recording_the_panel_makes_no_claim(_app):
+    """A GatePanel built without an on_change has no experiment behind it, so a gate goes nowhere.
+    Saying "Saved with the experiment" there would be the one thing worse than saying nothing."""
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])])          # no on_change
+    p._threshold.setValue(4321.0)
+    assert not p._saved_lbl.text(), p._saved_lbl.text()
+
+
+def test_a_record_that_FAILED_is_not_reported_as_saved(_app):
+    """The claim must come AFTER the write, not before it. A listener that raises means the gate did
+    not reach the experiment, and a green "Saved with the experiment" over a failed write is the one
+    message that could cost the operator a result they believed was recorded.
+
+    Mutation-proved: moving _say_recorded above the try block leaves every other test green."""
+    def _explode(_settings):
+        raise RuntimeError("the experiment refused the gate")
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])], on_change=_explode)
+    p._threshold.setValue(4321.0)
+    assert not p._saved_lbl.text(), (
+        "it claimed the gate was saved after the write raised: " + p._saved_lbl.text())

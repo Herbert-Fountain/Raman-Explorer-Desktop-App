@@ -423,7 +423,7 @@ def test_a_well_with_no_recorded_pixel_size_says_why_and_draws_no_bar(_app):
     assert _bar_length(board.panel_image("A1")) < 4
 
 
-def test_a_refused_bar_says_the_export_reads_a_different_source(_app):
+def test_a_refused_bar_says_the_export_will_refuse_too(_app):
     """The board and the export do not measure the pixel size from the same place.
 
     On the operator's real plate every view record stores NaN and every bundle manifest stores
@@ -434,7 +434,7 @@ def test_a_refused_bar_says_the_export_reads_a_different_source(_app):
     board = _panel(_app, {"A1": _rec("A1", um_per_px=float("nan"))})
     said = _caption(board, "A1")
     assert "not a number" in said, said
-    assert "measures the well bundle" in said, said
+    assert "applies the same rule" in said, said
 
 
 def test_turning_the_bar_off_removes_it(_app):

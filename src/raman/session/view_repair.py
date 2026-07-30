@@ -418,13 +418,40 @@ def _existing_provenance(view_path: str) -> dict:
     return out
 
 
-def _manifest_um_per_px(manifest):
-    """A bundle manifest's ``pixel_size_um`` as a float, or ``None``.
+def _calibration_ran(manifest) -> bool:
+    """Did a WITec landmark registration actually produce a spatial scale for this well?
 
-    The bundle's own record of the scale, used when the view record's ``um_per_px`` is missing or NaN.
-    Named differently on the two sides — ``pixel_size_um`` in a manifest, ``um_per_px`` in a record —
-    which is precisely why the fallback was not there to begin with.
+    ``True`` only when at least two landmarks carry BOTH a pixel and a stage coordinate, which is what
+    the fit needs to relate the two frames. Anything less and there is no measured scale, whatever the
+    manifest's ``pixel_size_um`` says.
     """
+    marks = (manifest or {}).get("landmarks") or []
+    paired = [m for m in marks
+              if isinstance(m, dict) and m.get("pixel") is not None and m.get("stage") is not None]
+    return len(paired) >= 2
+
+
+def _manifest_um_per_px(manifest):
+    """A bundle manifest's ``pixel_size_um``, but ONLY when a calibration actually measured it.
+
+    **This is not simply "read the stored number", and the difference is the whole point.** The pixel
+    size widget in Targeting Setup is HIDDEN and ships at 0.363 (see
+    ``targeting_window``: "the spatial scale is taken from the WITec landmark fit
+    (abs(cal.transform.a)), which overrides this value when the pipeline runs"). So on a well that was
+    never registered against the stage, ``pixel_size_um`` is the shipped DEFAULT sitting untouched in
+    the file, not a measurement of anything.
+
+    Recorded because this function got it wrong first. It was added on 2026-07-28 to recover a
+    ``um_per_px`` an earlier build had overwritten with NaN, and it read the manifest number as
+    provenance. The operator caught the result: their plate drew a 50 um scale bar on a well whose
+    landmarks are all ``{"pixel": None, "stage": None}``, so no fit had ever run and there was no
+    calibration behind the number. Recovering a default and calling it a measurement is worse than
+    recovering nothing, because a scale bar is a claim a reader measures off the page.
+
+    ``None`` therefore means "no scale this file can vouch for", and a well with no scale gets no bar.
+    """
+    if not _calibration_ran(manifest):
+        return None
     try:
         val = float((manifest or {}).get("pixel_size_um"))
     except (TypeError, ValueError):

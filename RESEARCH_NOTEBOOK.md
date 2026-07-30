@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-320 entries across 2 months, newest first — the same order as the notebook itself.
+321 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 313 entries
+### 2026-07 — 314 entries
 
+- 2026-07-29 — [A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved](#2026-07-29--a-scale-bar-drawn-from-a-hidden-widgets-default-a-worker-that-died-at-shutdown-and-a-gate-that-never-said-it-had-saved)
 - 2026-07-29 — [Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims](#2026-07-29--cross-well-results-phases-2-and-3-trends-against-any-plate-variable-and-a-figure-board-that-exports-what-it-claims)
 - 2026-07-29 — [Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course](#2026-07-29--choosing-wells-for-comparison-a-gate-that-survives-being-saved-counts-a-reader-can-check-and-an-experiment-time-course)
 - 2026-07-28 — [The two new toolbar icons removed, and where their verbs went](#2026-07-28--the-two-new-toolbar-icons-removed-and-where-their-verbs-went)
@@ -348,6 +349,91 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-29 — A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved
+
+**Motivation.** Three things, one of which is a data-integrity error I introduced the previous day and
+the operator caught by looking at a figure.
+
+### A 50 µm scale bar with no calibration behind it
+
+The operator's plate exported a figure in which well A5 carried a 50 µm scale bar while A1 and A3
+refused one, and they said plainly that none of these samples have WITec stage calibration data. They
+were right, and the bar should not have been there.
+
+The number came from `pixel_size_um = 0.363`, present in every well bundle's manifest. It is not a
+measurement. `targeting_window` says so in a comment above the widget that produces it: the pixel size
+control is **hidden**, the spatial scale is taken from the WITec landmark fit (`abs(cal.transform.a)`)
+which overrides the widget when the pipeline runs, and the widget is kept only so session save and
+restore keep working. Its default is 0.363. So on a well that was never registered against the stage,
+`pixel_size_um` is the shipped default sitting untouched in the file.
+
+The manifests confirm it directly: all four landmarks read
+`{"label": "L1", "pixel": None, "stage": None, "z": None}`. No pixel coordinates, no stage
+coordinates, so no fit ever ran.
+
+**How it got onto a figure is my error, and it is worth stating exactly.** On 2026-07-28 an
+intermediate build had overwritten `um_per_px` with NaN in three of the operator's records, and I
+added a recovery that read `pixel_size_um` from the bundle manifest as a second source. The entry I
+wrote at the time said "the value was never actually gone". That was wrong. The value was never
+*there*: what the manifest holds is a default, and the recovery laundered it into a measurement. Only
+A5 still carried it by the time the figure was drawn, which is why one panel had a bar and two did
+not, and that inconsistency is what made it visible.
+
+**The fix is to demand evidence that a fit happened, not to read the number.**
+`_calibration_ran(manifest)` requires at least two landmarks carrying BOTH a pixel and a stage
+coordinate, which is the minimum that can relate the two frames, and `_manifest_um_per_px` returns
+`None` without it. The two fixtures in the tests hold the SAME 0.363, differing only in whether the
+landmarks are paired, so nothing but the calibration evidence can distinguish them. A5's fabricated
+0.363 was cleared; all three records now honestly report no scale and no surface draws a bar.
+
+The export inherits the same rule, because it imports the same function. Verified end to end against
+the real bundles: every panel refuses, and each says why. Three sentences in the figure board that
+promised the export "may still carry" a bar the preview could not were removed; they were written
+against the old belief and would have read as a bug once both surfaces started agreeing.
+
+**The general lesson, which is not the one I recorded yesterday.** Yesterday's note said a repair must
+be able to RECOVER a value and not merely avoid losing one. True, but insufficient: a recovery is only
+as good as the provenance of its second source. A default persisted into a file looks exactly like a
+measurement once it is written down, and the only way to tell them apart is to find the evidence that
+a measurement was actually taken.
+
+### A worker that died at interpreter shutdown
+
+Booting the real app produced `RuntimeError: Signal source has been deleted` from
+`qt_worker._emit_terminal` on a worker thread at shutdown. A `QObject` wrapper can outlive the C++
+object it wraps, and emitting through the corpse raises where there is nothing to catch it. Nothing
+the operator does is affected, since by then no receiver is left, but shutdown noise is where a real
+error goes unread.
+
+The carrier's liveness is now checked before emitting, through shiboken on PySide6 or sip on PyQt5,
+with a `RuntimeError` backstop for the race between the check and the emit. Wrapping `emit` cannot
+mask a broken RECEIVER, and that is measured rather than assumed: Qt absorbs a slot's exception itself
+and `emit` returns normally, which a test pins so a future Qt that propagated would fail loudly rather
+than quietly widening the guard.
+
+Honest note on the mutation testing: removing the liveness check alone leaves the tests green, because
+the backstop catches the same case. The PAIR is guarded, the check individually is not. It is kept
+because a check is cheaper than an exception on every shutdown, and because the log line distinguishes
+"carrier already gone" from "died mid-emit", which are different stories about the same process.
+
+### A gate that never said it had saved
+
+The operator changed a threshold from 1000 to 5000, saw no unsaved marker, and went looking for a save
+button. The change HAD been written the moment they made it, so the title bar was right, but nothing
+in the window said the gate was on record, and silence after an edit reads as an edit that did not
+land.
+
+The Threshold group now confirms it, naming the value and the readout so what is stored can be read
+off the screen rather than inferred. The readout is named by asking the combo that offers it rather
+than from a second mapping, since one gate spelled two ways is the drift that had this window and
+Compare Wells disagreeing about capitalisation a day earlier.
+
+Two things it deliberately does NOT say. With no listener attached there is no experiment behind the
+panel and nothing is recorded, so it stays silent. And the claim is made only AFTER the write returns:
+mutation showed that moving it one line earlier left every other test green while a failed write still
+reported "Saved with the experiment", which is the one message that could cost a result the operator
+believed was recorded. That case now has its own test.
 
 ## 2026-07-29 — Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims
 

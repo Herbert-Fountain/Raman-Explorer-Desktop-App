@@ -862,7 +862,12 @@ def _write_bundle(path, *, shape=(40, 40), n_cells=3):
                                f'"{payload}"', f'"{payload}"', "auto"]))
     manifest = {"bright_field": {"shape": list(shape)},
                 "fluorescence": {"channel_names": [""], "rot": 0, "readout_flatfield": {}},
-                "pixel_size_um": 0.25}
+                "pixel_size_um": 0.25,
+                # Paired landmarks, because a pixel size is only a MEASUREMENT when a fit produced
+                # it. Without these the manifest's number is the hidden widget's shipped default and
+                # view_repair._manifest_um_per_px correctly declines it (2026-07-29).
+                "landmarks": [{"label": "L1", "pixel": [5, 5], "stage": [0.0, 0.0]},
+                              {"label": "L2", "pixel": [95, 9], "stage": [22.5, 1.0]}]}
     img = np.arange(shape[0] * shape[1], dtype=np.uint16).reshape(shape)
     buf = io.BytesIO()
     tifffile.imwrite(buf, img)
@@ -966,3 +971,33 @@ def test_no_string_this_module_authors_uses_a_dash():
     bad = [s for s in literals if len(s) > 12 and _has_dash(s)]
     assert not bad, "strings using a dash instead of separate sentences:\n  " + "\n  ".join(
         map(repr, bad))
+
+
+
+def test_a_bundle_with_no_landmark_fit_reports_no_pixel_size(tmp_path):
+    """The operator's real plate, 2026-07-29: no WITec stage calibration, yet every manifest stores
+    pixel_size_um = 0.363 because that widget is hidden and ships at 0.363. Reading it back drew a
+    50 um bar on a figure with nothing behind it. Same code path as the test above, same number
+    available, and the only difference is whether a fit ever ran."""
+    import json
+    import zipfile
+    import numpy as np
+    import tifffile
+    from raman.session import figure_board as FB
+    shape = (40, 50)
+    manifest = {"bright_field": {"shape": list(shape)},
+                "pixel_size_um": 0.25,
+                "landmarks": [{"label": f"L{i}", "pixel": None, "stage": None, "z": None}
+                              for i in range(1, 5)]}
+    bundle = tmp_path / "A1.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        buf = __import__("io").BytesIO()
+        tifffile.imwrite(buf, np.zeros(shape, dtype=np.uint16))
+        zf.writestr("bright_field.tif", buf.getvalue())
+        zf.writestr("manifest.json", json.dumps(manifest))
+    view = tmp_path / "A1.npz"
+    np.savez_compressed(view, well_id=np.array("A1"), bf=np.zeros((20, 25), np.float32),
+                        um_per_px=np.array(float("nan")))
+    panel = FB.read_full_panel(str(bundle), str(view), well_id="A1")
+    assert panel.um_per_px is None, "an uncalibrated default was read back as a measurement"
+    assert FB.scale_bar(panel.um_per_px, 50.0).length_px is None

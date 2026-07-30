@@ -438,3 +438,90 @@ def test_await_live_tasks_is_bounded_and_does_not_hang_on_a_stuck_task(_async_wo
     release.set()
     assert left >= 1, "a stuck task should be reported, not silently ignored"
     assert elapsed < 5, f"the shutdown join blocked for {elapsed:.1f}s — it must be bounded"
+
+
+# --- a task whose signal carrier died must not kill the worker thread -------------------------------
+#
+# Measured 2026-07-29 booting the real app: at interpreter shutdown a worker reached
+# _emit_terminal and PySide6 raised "RuntimeError: Signal source has been deleted" out of
+# _sig.finished.emit, so the thread died with a traceback on the way out. Nothing the operator does is
+# affected, because by then there is no receiver left to hand the result to. It is fixed anyway:
+# shutdown noise is where a REAL error goes unread.
+
+def _dead_carrier_task():
+    """A real async Task whose ``_sig`` has had its C++ object destroyed underneath it."""
+    from raman.core import qt_worker
+    task = qt_worker.Task.__new__(qt_worker.Task)
+    task._sync = False
+    task._done = False
+    task._cancelled = __import__("threading").Event()
+    task.group = None
+    task._sig = qt_worker._TaskSignals()
+    try:                                        # PySide6
+        import shiboken6
+        shiboken6.delete(task._sig)
+    except Exception:                           # PyQt5, or a build without shiboken
+        task._sig.deleteLater()
+        task._sig = None
+    return task
+
+
+def test_a_result_delivered_after_the_carrier_died_does_not_raise(_app):
+    """THE REPORTED FAILURE. The worker thread must survive handing back a result nobody can receive."""
+    task = _dead_carrier_task()
+    task._emit_terminal("done", 42)             # must not raise
+
+
+def test_the_same_holds_for_progress(_app):
+    """report() emits on the same dead carrier, and runs far more often than the terminal does."""
+    task = _dead_carrier_task()
+    task.report(0.5)                            # must not raise
+
+
+def test_a_live_carrier_still_delivers(_app):
+    """THE CONTROL. A guard that swallowed everything would pass both tests above and silently
+    discard every result the application depends on."""
+    from qtpy.QtCore import Qt
+    from raman.core import qt_worker
+    seen = []
+    task = qt_worker.Task.__new__(qt_worker.Task)
+    task._sync = False
+    task._done = False
+    task._cancelled = __import__("threading").Event()
+    task.group = None
+    task._sig = qt_worker._TaskSignals()
+    task._sig.finished.connect(lambda packed: seen.append(packed), Qt.DirectConnection)
+    task._emit_terminal("done", 7)
+    assert seen == [("done", 7)], seen
+
+
+@pytest.mark.qt_no_exception_capture       # the slot raises ON PURPOSE here
+def test_a_broken_slot_cannot_be_masked_by_this_guard(_app):
+    """Why catching RuntimeError around emit() is SAFE here, measured rather than assumed.
+
+    The worry with wrapping ``emit`` is absorbing an error raised by the RECEIVER, which would be a
+    real bug in that receiver silently swallowed by the task layer. It cannot happen: Qt absorbs a
+    slot's exception itself. Measured on PySide6 with a DirectConnection, a slot raising RuntimeError
+    prints "Exceptions caught in Qt event loop" and ``emit`` returns NORMALLY. So an exception that
+    does escape ``emit`` is about the signal carrier, never about a slot.
+
+    Pinned as a test because the guard's safety rests on it, and a future Qt that DID propagate would
+    silently turn a narrow guard into one that hides receiver bugs.
+    """
+    from qtpy.QtCore import Qt
+    from raman.core import qt_worker
+    reached = []
+
+    def _boom(_packed):
+        reached.append(1)
+        raise RuntimeError("the slot itself is broken")
+
+    task = qt_worker.Task.__new__(qt_worker.Task)
+    task._sync = False
+    task._done = False
+    task._cancelled = __import__("threading").Event()
+    task.group = None
+    task._sig = qt_worker._TaskSignals()
+    task._sig.finished.connect(_boom, Qt.DirectConnection)
+    task._emit_terminal("done", 1)              # returns normally; Qt kept the slot's error
+    assert reached == [1], "the slot never ran, so this proves nothing"
