@@ -40,6 +40,13 @@ class SlideRegionsMixin(_Base):
         btn.clicked.connect(self._on_draw_slide_regions)
         self._slide_regions_btn = btn
         v.addWidget(btn)
+        save_btn = QPushButton("Save Slide Wells")
+        save_btn.setToolTip("Split this slide's segmentation across the coverslips and save each as a "
+                            "well, so the Experiment window can compare them. Draw the regions and "
+                            "segment the slide first.")
+        save_btn.clicked.connect(self._on_save_slide_wells)
+        self._slide_regions_save_btn = save_btn
+        v.addWidget(save_btn)
         summary = QLabel("")
         summary.setWordWrap(True)
         summary.setStyleSheet("color: #444; font-size: 11px;")
@@ -80,6 +87,21 @@ class SlideRegionsMixin(_Base):
         self._mark_dirty()
         self._refresh_slide_regions_summary()
         self._log(f"Slide regions set: {', '.join(sorted(regions))}.")
+
+    def _on_save_slide_wells(self):
+        """Distribute this slide's segmentation across the coverslips and save each as a well, via the
+        controller callback (which holds the experiment). Reports the per-well counts."""
+        from raman.app import dialogs
+        save = (self._targeting_shared or {}).get("save_slide_wells")
+        if save is None:
+            dialogs.warn(self._root, "Saving slide wells is unavailable here — no experiment is open.")
+            return
+        report = save()
+        if report:
+            counts = ", ".join(f"{w}: {n}" for w, n in sorted(report.get("by_well", {}).items()))
+            gap = report.get("unassigned", 0)
+            self._log(f"Saved slide wells — {counts}"
+                      + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."))
 
     def _refresh_slide_regions_summary(self):
         """Refresh the region summary and the landmark-coverage warning from ``_state``.

@@ -1582,10 +1582,71 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             dialogs.warn(parent, f"Those regions could not be assigned: {exc}")
             return None
 
+    def save_slide_wells():
+        """From the loaded slide's ONE segmentation, write each coverslip's per-well comparison record.
+
+        Synchronous, and deliberately so: it crops the parent bright field/fluorescence per region,
+        distributes the cells into each coverslip's own frame, carries the slide's landmarks + scale
+        onto each well (the materialize reset would otherwise wipe them), and writes ``views/<well>.npz``
+        for each. The per-cell readouts were measured once on the slide and ride ON the cells, so each
+        well inherits the same values and the same flat-field provenance. Returns the per-well counts,
+        or ``None`` if a prerequisite is missing.
+        """
+        from raman.app import dialogs
+        from raman.session import capture_split as _cs
+        from raman.session import well_view as _wv
+        from raman.session.well_source import apply_roi as _apply_roi
+        exp = _get_experiment()
+        st = _state()
+        parent = getattr(targeting_window, "_root", None)
+        if exp is None or getattr(exp, "folder", None) is None:
+            dialogs.warn(parent, "Create or open an experiment first.")
+            return None
+        regions = (st or {}).get("slide_regions") or {}
+        cells = (st or {}).get("mosaic_cells") or []
+        if not regions:
+            dialogs.warn(parent, "Draw the coverslip regions first (Slide Regions, then Draw Slide "
+                                 "Regions).")
+            return None
+        if not cells:
+            dialogs.warn(parent, "Segment the slide first (Segment Cells), so there are cells to "
+                                 "distribute to the coverslips.")
+            return None
+        cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
+        bf = st.get("bf_img")
+        fl_stack = (st.get("fl") or {}).get("stack")
+        readout_ff = (st.get("fl") or {}).get("readout_flatfield") or {}
+        work = {}
+
+        def materialize(well):
+            x, y, ww, hh = (int(v) for v in regions[well])
+            work["bf_img"] = _apply_roi(bf, (x, y, ww, hh)) if bf is not None else None
+            crop = _apply_roi(fl_stack[0], (x, y, ww, hh))[None, ...] if fl_stack is not None else None
+            work["fl"] = {"stack": crop, "readout_flatfield": dict(readout_ff)}
+            work["landmarks"] = []
+            work["_origin"] = (x, y)
+
+        def save_well(well):
+            path = _store.view_path_for(exp, well)
+            _wv.write_view_record(work, path, well_id=well, capture_id=cap, origin=work["_origin"])
+            exp.ensure_well(well).view_path = path
+
+        report = _cs.write_slide_wells(work, regions=regions, parent_cells=cells,
+                                       seg_params=(st.get("seg_params") or {}),
+                                       landmarks=(st.get("landmarks") or []),
+                                       um_per_px=st.get("um_per_px"), materialize=materialize,
+                                       compute_readouts=lambda: None, save_well=save_well)
+        try:
+            _store.write_index(exp)
+        except Exception:
+            _logger.exception("could not write the experiment index after saving slide wells")
+        return report
+
     try:                                          # hand the Targeting window a way to reach the experiment
         targeting_window._targeting_shared["commit_slide_regions"] = commit_slide_regions
+        targeting_window._targeting_shared["save_slide_wells"] = save_slide_wells
     except (AttributeError, TypeError):           # a test double without the shared bus
-        _logger.debug("commit_slide_regions not registered (no targeting_shared)", exc_info=True)
+        _logger.debug("slide-regions callbacks not registered (no targeting_shared)", exc_info=True)
 
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
                            get_experiment=_get_experiment, new_experiment=new_experiment_folder,
@@ -1596,6 +1657,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            experiment_folder=lambda: _holder["folder"],
                            claim_session_for_well=claim_session_for_well,
                            commit_slide_regions=commit_slide_regions,
+                           save_slide_wells=save_slide_wells,
                            follow_selection=follow_selection)
 
 

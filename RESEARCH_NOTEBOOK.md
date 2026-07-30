@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-326 entries across 2 months, newest first — the same order as the notebook itself.
+327 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 319 entries
+### 2026-07 — 320 entries
 
+- 2026-07-30 — [One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation](#2026-07-30--one-slide-n-coverslips-the-save-slide-wells-action-and-three-real-per-well-records-from-one-segmentation)
 - 2026-07-30 — [One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired](#2026-07-30--one-slide-n-coverslips-validated-on-the-operators-real-3-coverslip-slide-and-the-well-tagged-export-wired)
 - 2026-07-30 — [One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes](#2026-07-30--one-slide-n-coverslips-distributing-one-segmentation-to-the-wells-and-the-calibration-the-reset-wipes)
 - 2026-07-30 — [One slide, N coverslips: drawing the coverslip regions inside Targeting Setup](#2026-07-30--one-slide-n-coverslips-drawing-the-coverslip-regions-inside-targeting-setup)
@@ -354,6 +355,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation
+
+### Motivation
+
+With the whole slide segmented once and the regions drawn, the operator needs each coverslip to become
+a well the Experiment window can compare. This is the "distribute to wells" step: one segmentation
+becomes N per-well records, each holding its coverslip's cells, its scale, and the shared capture id
+that says the three were imaged in one exposure. This entry wires the operator-facing action and
+records that the write was proven against the real slide.
+
+### What was implemented
+
+A **Save Slide Wells** button in the Slide Regions panel, and the controller callback behind it
+(`save_slide_wells`, on the shared targeting bus). It is **synchronous by design** — it never drives
+the live window through a swap. For each coverslip it crops the parent bright field and fluorescence to
+that region, distributes the cells into the coverslip's own frame (`write_slide_wells`), carries the
+slide's landmarks and scale onto the well (the materialize reset would otherwise wipe them), and writes
+`views/<well>.npz`, then rewrites the experiment index. The per-cell readouts, measured once on the
+slide, ride on the cells and are distributed with them, so each well inherits the same values and the
+same flat-field provenance.
+
+### Methodological decisions
+
+- **The per-well write is synchronous, not a swap loop.** Cutting a well out of the shared capture
+  through the live materialize path resets the well-scoped state (landmarks, cells) to pristine and
+  would drive the operator's view through three wells; writing the comparison records directly from a
+  throwaway working state avoids both, and needs no waiting on the asynchronous session save. The full
+  openable bundle per well is a later step; the comparison record is what the Experiment window reads.
+- **One measurement, distributed — not recomputed per well.** The readouts are computed once on the
+  whole slide and carried on the cells, so the three wells are guaranteed to hold the same numbers the
+  operator saw on the slide, rather than three re-measurements that could drift.
+
+### Verification
+
+Run against the operator's real three-coverslip slide (headless, copies only): one 637-cell
+segmentation was distributed and written as three real per-well records — A2=48, A4=528, A6=61 cells,
+each in its own frame — **all three sharing one capture id**, each carrying the fitted 0.420 µm/px
+scale and a per-coverslip (`image`) flat-field scope, with correctly cropped bright-field thumbnails.
+The controller callback refuses (and says so) without an experiment folder, the button and callback are
+present in the booted application with no error logged, and all six static guards pass.
 
 ## 2026-07-30 — One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired
 

@@ -95,6 +95,7 @@ class _TargetingSurface(Protocol):
     _lbl_readouts: "QLabel"
     _lbl_fit_accuracy: "QLabel"
     _slide_regions_btn: "QPushButton"          # SlideRegionsMixin
+    _slide_regions_save_btn: "QPushButton"     # SlideRegionsMixin
     _slide_regions_summary_lbl: "QLabel"       # SlideRegionsMixin
     _slide_regions_coverage_lbl: "QLabel"      # SlideRegionsMixin
     _lbl_fb_status: "QLabel"
@@ -319,6 +320,7 @@ class _TargetingSurface(Protocol):
     def _refresh_fit_accuracy(self, *args: Any, **kwargs: Any) -> Any: ...
     def _build_slide_regions_section(self, *args: Any, **kwargs: Any) -> Any: ...   # SlideRegionsMixin
     def _on_draw_slide_regions(self, *args: Any, **kwargs: Any) -> Any: ...         # SlideRegionsMixin
+    def _on_save_slide_wells(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
     def _refresh_slide_regions_summary(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _rebuild_landmark_table(self, *args: Any, **kwargs: Any) -> Any: ...
     def _redraw_corners(self, *args: Any, **kwargs: Any) -> Any: ...

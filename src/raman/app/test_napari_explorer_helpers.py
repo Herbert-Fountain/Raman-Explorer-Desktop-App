@@ -271,6 +271,18 @@ def test_commit_slide_regions_refuses_without_an_experiment_folder(monkeypatch):
     assert drew["called"] is False, "the region dialog is never even opened without a folder"
 
 
+def test_save_slide_wells_refuses_without_an_experiment_folder(monkeypatch):
+    """Populating the coverslip wells writes into the experiment folder; without one there is nowhere
+    to write, so it warns and does nothing."""
+    _qapp()
+    import raman.app.dialogs as _dlg
+    warned = []
+    monkeypatch.setattr(_dlg, "warn", lambda *a, **k: warned.append(a))
+    deps, _ = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)
+    assert ctrl.save_slide_wells() is None and warned
+
+
 def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
     """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
     cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""
