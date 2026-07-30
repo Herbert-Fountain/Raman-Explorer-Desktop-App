@@ -1613,9 +1613,23 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                                  "distribute to the coverslips.")
             return None
         cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
+        cap_rec = (exp.captures or {}).get(cap) or {}
+        cap_bf, cap_fl = cap_rec.get("bf"), cap_rec.get("fl")
         bf = st.get("bf_img")
         fl_stack = (st.get("fl") or {}).get("stack")
+        fl_shape = list(fl_stack.shape) if fl_stack is not None else None
         readout_ff = (st.get("fl") or {}).get("readout_flatfield") or {}
+        # The whole-slide segmentation mask, cropped per well below so each bundle carries its own
+        # cells' labels (needed to match returned Raman results). Built from the cells if not resident.
+        parent_labels = st.get("labels")
+        if parent_labels is None:
+            _mk_labels = getattr(targeting_window, "_ensure_blank_labels", None)
+            if callable(_mk_labels):
+                try:
+                    parent_labels = _mk_labels()
+                except Exception:
+                    _logger.debug("could not build the slide label mask for the well bundles",
+                                  exc_info=True)
         work = {}
 
         def materialize(well):
@@ -1623,13 +1637,34 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             work["bf_img"] = _apply_roi(bf, (x, y, ww, hh)) if bf is not None else None
             crop = _apply_roi(fl_stack[0], (x, y, ww, hh))[None, ...] if fl_stack is not None else None
             work["fl"] = {"stack": crop, "readout_flatfield": dict(readout_ff)}
+            work["labels"] = (_apply_roi(parent_labels, (x, y, ww, hh))
+                              if parent_labels is not None else None)
             work["landmarks"] = []
             work["_origin"] = (x, y)
 
         def save_well(well):
-            path = _store.view_path_for(exp, well)
-            _wv.write_view_record(work, path, well_id=well, capture_id=cap, origin=work["_origin"])
-            exp.ensure_well(well).view_path = path
+            # (1) the lightweight comparison record the Experiment window reads.
+            _wv.write_view_record(work, _store.view_path_for(exp, well), well_id=well,
+                                  capture_id=cap, origin=work["_origin"])
+            exp.ensure_well(well).view_path = _store.view_path_for(exp, well)
+            # (2) the FULL, standalone session bundle: the coverslip's own openable well, with its
+            # segmentation, its cells, and the slide's landmarks so its calibration is honest.
+            if cap_bf and work.get("bf_img") is not None:
+                from raman.session.slide_bundle import write_well_bundle as _wwb
+                bpath = _store.bundle_path_for(exp, well)
+                try:
+                    _wwb(bpath, bf_path=cap_bf, fl_path=cap_fl,
+                         crop_hw=work["bf_img"].shape[:2], labels=work.get("labels"),
+                         cells=work.get("mosaic_cells") or [], landmarks=work.get("landmarks") or [],
+                         um_per_px=work.get("um_per_px"), seg_params=work.get("seg_params"),
+                         readout_flatfield=(work.get("fl") or {}).get("readout_flatfield"),
+                         fl_shape=fl_shape)
+                    _h = exp.ensure_well(well)
+                    _h.bundle_path = bpath
+                    _h.has_spectra = False           # segmented + imaged, but no Raman collected yet
+                    _h.status = _exp_mod.well_status(_h)
+                except Exception:
+                    _logger.exception("could not write the full bundle for slide well %s", well)
 
         report = _cs.write_slide_wells(work, regions=regions, parent_cells=cells,
                                        seg_params=(st.get("seg_params") or {}),

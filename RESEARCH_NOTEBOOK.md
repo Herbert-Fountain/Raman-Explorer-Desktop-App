@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-330 entries across 2 months, newest first — the same order as the notebook itself.
+331 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 323 entries
+### 2026-07 — 324 entries
 
+- 2026-07-30 — [Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)](#2026-07-30--each-coverslip-becomes-a-standalone-openable-calibrated-well-the-full-per-well-bundle)
 - 2026-07-30 — [Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide](#2026-07-30--retiring-the-old-add-multi-well-capture-route-now-that-targeting-setup-carves-the-slide)
 - 2026-07-30 — [Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer](#2026-07-30--fluorescence-stayed-pixelated-on-zoom-it-had-no-full-resolution-detail-layer)
 - 2026-07-30 — [One slide, N coverslips: routing the returned Raman back to the coverslip it came from](#2026-07-30--one-slide-n-coverslips-routing-the-returned-raman-back-to-the-coverslip-it-came-from)
@@ -358,6 +359,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)
+
+### Motivation
+
+"Save Slide Wells" wrote each coverslip a lightweight comparison record — enough for the Experiment
+window to compare them side by side, but not a well the operator can open on its own, see its cells in,
+and load its Raman results into. For that, each coverslip needs the same session bundle a normal
+single-well save writes. The operator asked for this so a coverslip behaves as a fully independent
+well.
+
+### What was implemented
+
+`raman/session/slide_bundle.py` writes one coverslip's full session `.zip` from the slide, reusing the
+low-level `session_io.write_session_zip`. "Save Slide Wells" now writes both a comparison record and
+this bundle for each coverslip, and marks the well imaged. Each well's bundle: embeds the capture's
+bright-field and fluorescence FILES (a crop well re-embeds the whole capture); records the coverslip's
+OWN shape as `bright_field.shape` so the loader cuts the right window out; carries the segmentation
+mask cropped to the coverslip (its cells' labels, needed to match returned Raman results); the
+coverslip's cells translated into its own frame; and the slide's landmarks and fitted pixel size.
+
+### Methodological decisions
+
+- **The bundle records the slide's landmarks, so a slide-cut well's calibration is honest for the
+  first time.** `view_repair._calibration_ran` accepts a pixel size only when at least two landmarks
+  carry both a pixel and a stage coordinate — the guard exists because `pixel_size_um = 0.363` in
+  older manifests is a hidden widget's shipped default, and a scale bar drawn from it once had to be
+  withdrawn. This is the first path that gives a slide-cut well the landmarks that produced its scale,
+  and a test pins the other half: a bundle written with NO landmarks reports no calibration, so the
+  guard still refuses a bare number.
+- **The crop info stays in the experiment index, not the manifest.** The coverslip's origin and its
+  shared capture id live in the well's `source` (set by `assign_regions`), exactly where
+  `view_repair._bundle_well_frame` reads them to cut the well back out; the bundle only records the
+  crop's shape. This matches how every existing crop well's bundle is structured (verified by
+  inspecting a real one), so a slide-cut well loads by the same path as any other.
+
+### Verification
+
+Test-first for the bundle writer (reopenable with the crop shape and the well's cells; calibrated only
+with landmarks; per-cell fluorescence carried into the table). The whole save path was then run against
+the operator's real slide, mirroring the live logic exactly: one 637-cell segmentation written as
+three full bundles; reopening A2's bundle shows all its members, the crop-sized label mask carrying
+exactly A2's cell ids, its 48 cells in the coverslip's own frame, and a calibration the guard accepts
+at the fitted pixel size. The application boots cleanly with the wiring, and all six static guards
+pass. The real calibration value still waits on the operator's WITEC stage coordinates for the
+landmark fit; the mechanism that carries them through is in place and verified.
 
 ## 2026-07-30 — Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide
 
