@@ -114,6 +114,24 @@ class DisplayMixin(_Base):
         self._fl_detail.setVisible(fl_on)
         self._fl_item.setVisible(False)     # the detail covers the viewport → don't double-draw the FL
 
+    @staticmethod
+    def _centered_prefetch_box(x0, y0, x1, y1, W, H, crop_max):
+        """A large full-res crop, side ``crop_max`` (or the whole image if smaller), CENTERED on the
+        viewport ``[x0,x1]×[y0,y1]`` and clamped inside the ``W×H`` image.
+
+        Prefetching this instead of a viewport-hugging crop is what makes click-drag panning smooth:
+        the loaded region extends far beyond the view, so an ordinary drag stays INSIDE the already-
+        loaded full-res pixels rather than sliding onto the coarse overview and triggering a reload. The
+        box always covers the viewport (``crop_max`` is larger than the zoom threshold that enables
+        detail at all), so the returned crop can never be smaller than what is on screen."""
+        cw = min(int(crop_max), int(W))
+        ch = min(int(crop_max), int(H))
+        ccx = (int(x0) + int(x1)) // 2
+        ccy = (int(y0) + int(y1)) // 2
+        cx0 = min(max(0, ccx - cw // 2), max(0, int(W) - cw))
+        cy0 = min(max(0, ccy - ch // 2), max(0, int(H) - ch))
+        return int(cx0), int(cy0), int(cx0 + cw), int(cy0 + ch)
+
     def _lod_update_single(self):
         """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
         in past a threshold, crop the visible region from the full-res arrays
@@ -151,15 +169,12 @@ class DisplayMixin(_Base):
                     and box[0] <= x0 and box[1] <= y0
                     and box[2] >= x1 and box[3] >= y1):
                 return
-            # Load the viewport PLUS a margin so the next few small drags land
-            # inside the crop. Cap the crop side so the margin can't blow up
-            # memory near the DETAIL_MAX zoom.
-            MARGIN = 0.4; CROP_MAX = 6000
-            mx = int(vw * MARGIN); my = int(vh * MARGIN)
-            cx0 = max(0, x0 - mx); cy0 = max(0, y0 - my)
-            cx1 = min(W, x1 + mx); cy1 = min(H, y1 + my)
-            if (cx1 - cx0) > CROP_MAX or (cy1 - cy0) > CROP_MAX:
-                cx0, cy0, cx1, cy1 = x0, y0, x1, y1     # margin too big → exact
+            # Prefetch a LARGE region CENTERED on the viewport, not a viewport-hugging crop: an
+            # ordinary click-drag then stays inside the already-loaded full-res pixels instead of
+            # sliding onto the coarse overview and re-loading when it stops. CROP_MAX bounds the one-time
+            # upload and the GPU texture (8192 is within every modern GPU's max texture size).
+            CROP_MAX = 8192
+            cx0, cy0, cx1, cy1 = self._centered_prefetch_box(x0, y0, x1, y1, W, H, CROP_MAX)
             crop = full[cy0:cy1, cx0:cx1]
             lv = getattr(self._bf_item, "levels", None)
             _rect = _QRectF_lod(float(cx0), float(cy0), float(cx1 - cx0), float(cy1 - cy0))

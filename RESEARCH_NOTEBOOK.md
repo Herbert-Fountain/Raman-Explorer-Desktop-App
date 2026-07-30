@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-334 entries across 2 months, newest first — the same order as the notebook itself.
+335 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 327 entries
+### 2026-07 — 328 entries
 
+- 2026-07-30 — [Panning a zoomed-in mosaic reloaded the full-res crop on every move](#2026-07-30--panning-a-zoomed-in-mosaic-reloaded-the-full-res-crop-on-every-move)
 - 2026-07-30 — [The zoomed-out overview was strided, so it aliased away thin structure](#2026-07-30--the-zoomed-out-overview-was-strided-so-it-aliased-away-thin-structure)
 - 2026-07-30 — [Segmenting each coverslip on its own, and measuring whether it helps](#2026-07-30--segmenting-each-coverslip-on-its-own-and-measuring-whether-it-helps)
 - 2026-07-30 — [A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation](#2026-07-30--a-wide-image-was-downsampled-for-display-when-it-didnt-need-to-be-and-clahe-for-faint-cell-segmentation)
@@ -362,6 +363,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — Panning a zoomed-in mosaic reloaded the full-res crop on every move
+
+### Motivation
+
+On the large reconstructed mosaic, the operator noticed that when zoomed in, dragging to a new area
+showed "a quick loading of the new area" — a brief blur that sharpened a moment after the drag stopped.
+
+### What was implemented
+
+The zoom-in detail layer (`targeting_display._lod_update_single`) had been cropping the viewport plus a
+40% margin (capped at 6000 px) of full-resolution pixels. A drag longer than that margin slid the view
+off the loaded crop onto the coarse overview, and — because the re-crop is debounced to fire ~80 ms
+after motion stops — the fresh full-res crop only appeared once the drag ended, which is the blur→sharp
+"loading" that was seen. The crop is now a large region (8192 px, or the whole image if smaller)
+**centered on the viewport** rather than hugging it, via a new pure helper `_centered_prefetch_box`. An
+ordinary click-drag then stays inside the already-loaded full-res pixels: on the real image the loaded
+region gives roughly 3300 px of pan headroom in any direction before a reload is needed, versus about
+600 px before, so normal panning no longer crosses onto the overview at all.
+
+### Methodological decisions
+
+Display only — the crop is a view of the untouched full-resolution array; nothing measured or stored
+changes. The prefetch size (8192) is bounded so the one-time upload and the GPU texture stay within
+every modern GPU's limit; the debounce timer is unchanged (the larger crop, not a faster reload, is
+what removes the visible loading). The centered box is clamped inside the image and always covers the
+viewport, so the detail can never be smaller than what is on screen.
+
+### Verification
+
+A unit test pins the helper: the box is centered on and covers the viewport, is clamped at both
+corners so it never runs off the image, and collapses to the whole image when the image is smaller than
+the cap; it is mutation-tested (a viewport-hugging variant and an un-clamped variant each turn it red).
+The targeting window and display suites pass (275 tests) and the static guards pass. Booted offscreen
+on the real 253 Mpx image: zooming in loads an 8192×8192 centered crop, a 2000 px pan leaves the loaded
+box unchanged (no reload), and only a 5000 px jump re-centers it.
 
 ## 2026-07-30 — The zoomed-out overview was strided, so it aliased away thin structure
 

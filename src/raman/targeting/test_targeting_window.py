@@ -1158,6 +1158,28 @@ def test_make_overview_area_averages_so_thin_structure_is_not_aliased_away():
     assert int(ov.max()) > 1000, "thin lines off the stride grid must survive the overview downsample"
 
 
+def test_centered_prefetch_box_centers_clamps_and_covers_viewport():
+    """The zoom-in detail crop is prefetched as a LARGE region centered on the viewport (not a
+    viewport-hugging crop), so click-drag panning stays inside the already-loaded full-res crop instead
+    of sliding onto the coarse overview and re-loading. The box must be centered, clamped inside the
+    image, always cover the viewport, and collapse to the whole image when the image is smaller."""
+    from raman.targeting.targeting_window import TargetingWindow
+    f = TargetingWindow._centered_prefetch_box
+    W = H = 20000
+    CM = 8192
+    # away from edges: a full CM×CM box, centered on and covering the viewport
+    bx0, by0, bx1, by1 = f(9500, 9500, 10500, 10500, W, H, CM)
+    assert (bx1 - bx0, by1 - by0) == (CM, CM)
+    assert bx0 <= 9500 and by0 <= 9500 and bx1 >= 10500 and by1 >= 10500
+    assert abs(((bx0 + bx1) // 2) - 10000) <= 1 and abs(((by0 + by1) // 2) - 10000) <= 1
+    # clamped at the top-left corner (no negative origin)
+    assert f(0, 0, 1000, 1000, W, H, CM) == (0, 0, CM, CM)
+    # clamped at the bottom-right corner (does not run off the image)
+    assert f(W - 1000, H - 1000, W, H, W, H, CM) == (W - CM, H - CM, W, H)
+    # image smaller than the cap → the whole image
+    assert f(100, 100, 200, 200, 5000, 3000, CM) == (0, 0, 5000, 3000)
+
+
 # --- _mk_color_btn: per-layer colour-picker button factory (B2.73) ------------------------------------
 #
 # Builds a swatch button whose click opens QColorDialog and writes the chosen RGB back into
