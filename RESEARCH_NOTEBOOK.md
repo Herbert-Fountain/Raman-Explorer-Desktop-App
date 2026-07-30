@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-327 entries across 2 months, newest first — the same order as the notebook itself.
+328 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 320 entries
+### 2026-07 — 321 entries
 
+- 2026-07-30 — [One slide, N coverslips: routing the returned Raman back to the coverslip it came from](#2026-07-30--one-slide-n-coverslips-routing-the-returned-raman-back-to-the-coverslip-it-came-from)
 - 2026-07-30 — [One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation](#2026-07-30--one-slide-n-coverslips-the-save-slide-wells-action-and-three-real-per-well-records-from-one-segmentation)
 - 2026-07-30 — [One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired](#2026-07-30--one-slide-n-coverslips-validated-on-the-operators-real-3-coverslip-slide-and-the-well-tagged-export-wired)
 - 2026-07-30 — [One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes](#2026-07-30--one-slide-n-coverslips-distributing-one-segmentation-to-the-wells-and-the-calibration-the-reset-wipes)
@@ -355,6 +356,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — One slide, N coverslips: routing the returned Raman back to the coverslip it came from
+
+### Motivation
+
+The slide exports one WITec point list for all three coverslips, so the results come back as one file
+whose point names carry a `'{well}__'` tag. Loading that file must send each coverslip's spectra to
+its own well, not pool all three into whichever well happened to be open — and it must do so without
+letting one coverslip's cell ids collide with another's (they are per-coverslip segmentation labels).
+This is the last link of the round trip.
+
+### What was implemented
+
+The one band-result importer (`_load_band_result`) now, immediately after reading the file, keeps only
+the **active well's** points when the file is well-tagged: it partitions the returned points by their
+well token (`partition_result_by_well`) and, if any tag is present, narrows the load to the active
+coverslip's well-stripped subset. Everything downstream — the measured-id coverage, the band-completion
+note, and the merged per-cell spectra — then sees only this coverslip's points. An untagged, ordinary
+single-well file is passed through exactly as before. If the active well has no points in the file, the
+operator is told rather than left with a silently empty load.
+
+### Methodological decisions
+
+- **Routing happens at the read boundary, before anything counts cells.** Filtering the points to the
+  active well the moment the file is read means the coverage tally, the completion tracking and the
+  spectral merge all operate on one coverslip's data; doing it only at the merge would have left the
+  coverage counting all three coverslips' points against one well. Because the filter reuses the same
+  tested partition the export round-trip was validated with, one coverslip's cell id 17 can never be
+  merged with another's.
+
+### Verification
+
+The partition this uses was already validated end to end on the operator's real slide: the 637-point
+tagged export splits back to A2=48, A4=528, A6=61 with zero mis-routes. The importer change passes the
+mypy self-surface guard and all six static guards, and the application boots cleanly with it in place;
+its full behaviour against a real returned file is a measurement to make once Raman is collected.
 
 ## 2026-07-30 — One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation
 
