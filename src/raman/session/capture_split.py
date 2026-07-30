@@ -42,6 +42,23 @@ def register_capture(exp, *, bf: str, fl: str | None = None, um_per_px=None,
     return cap_id
 
 
+def commit_capture(exp, *, bf: str, fl: str | None = None, regions: dict) -> str:
+    """Register a slide capture and point each well at its region as ONE transaction; return the id.
+
+    If the assignment is refused — an overlapping region, a well that already holds measurements, a
+    non-plate id — the just-registered capture is popped so no orphan capture record is left pointing
+    at nothing. Both entry points share this: the Experiment panel's Add-Multi-Well route and Targeting
+    Setup's Slide Regions panel, so the register/assign/rollback rule lives and is tested in one place.
+    """
+    cap_id = register_capture(exp, bf=bf, fl=fl)
+    try:
+        assign_regions(exp, cap_id, regions)
+    except ValueError:
+        exp.captures.pop(cap_id, None)
+        raise
+    return cap_id
+
+
 def display_to_parent(roi, scale: float):
     """Scale a region drawn on a ``scale``x-downsampled view back to full parent pixels.
 
@@ -86,6 +103,11 @@ def assign_regions(exp, capture_id: str, regions: dict) -> None:
 
     A well that already holds measurements is REFUSED — re-pointing it at a raw region would orphan
     its segmentation and spectra behind an image source that knows nothing about them.
+
+    Two rectangles that share AREA are also refused. A cell whose centroid falls in the overlap could
+    be counted into two wells, which would put the same spectrum in two samples; :func:`region_of_point`
+    only resolves a shared *edge* (zero area), where the tie is broken deterministically. Adjacent
+    regions that merely touch along a line are therefore fine and stay allowed.
     """
     if capture_id not in (exp.captures or {}):
         raise ValueError(f"unknown capture {capture_id!r}")
@@ -104,7 +126,134 @@ def assign_regions(exp, capture_id: str, regions: dict) -> None:
                 f"them behind an image source that knows nothing about them")
         checked[well_id] = [x, y, w, h]
 
+    items = list(checked.items())
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            (well_i, roi_i), (well_j, roi_j) = items[i], items[j]
+            if _rectangles_overlap(roi_i, roi_j):
+                raise ValueError(
+                    f"regions for {well_i} and {well_j} overlap — a cell in the shared area would be "
+                    f"counted into two wells")
+
     for well_id, roi in checked.items():                    # validated: now commit
         handle = exp.ensure_well(well_id)
         handle.source = {"kind": "crop", "capture": str(capture_id), "roi": roi}
         handle.status = well_status(handle)
+
+
+# --- region membership: assign one parent-frame segmentation's cells to the coverslips ------------
+#
+# The multi-coverslip flow segments the WHOLE slide once and splits the result by region on the way
+# out (design 2026-07-30). Membership is decided by a cell's CENTROID, in the parent's full-resolution
+# frame — the same frame :func:`assign_regions` stores the rectangles in.
+
+
+def _rect_contains(roi, x: float, y: float) -> bool:
+    """Is ``(x, y)`` inside ``roi = (rx, ry, w, h)``, INCLUSIVE of every edge?
+
+    The far edge is inclusive on purpose, mirroring :func:`display_to_parent`'s outward ceil: a
+    centroid that lands exactly on a boundary stays inside its well rather than falling out of it. A
+    point on an edge SHARED by two adjacent regions is inside both — the tie is resolved in
+    :func:`region_of_point`.
+    """
+    rx, ry, rw, rh = (float(v) for v in roi)
+    return rx <= x <= rx + rw and ry <= y <= ry + rh
+
+
+def _rectangles_overlap(a, b) -> bool:
+    """Do rectangles ``a`` and ``b`` share POSITIVE area? Touching along an edge (zero area) is not an
+    overlap — the strict ``<`` is what keeps adjacent coverslips legal."""
+    ax, ay, aw, ah = (float(v) for v in a)
+    bx, by, bw, bh = (float(v) for v in b)
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
+def region_of_point(regions: dict, x, y) -> str | None:
+    """The well whose rectangle contains ``(x, y)`` in parent pixels, or ``None`` if no region does.
+
+    ``regions`` is ``{well_id: (x, y, w, h)}``. A point on an edge shared by two touching coverslips is
+    inside both; the tie is broken by **sorted well id**, so two runs never disagree and a boundary
+    cell never silently changes wells. A missing coordinate raises ``TypeError`` on the float cast and
+    is caught: the cell belongs to no region and returns ``None`` (kept as unassigned). A non-finite
+    coordinate needs no special case — every ``<=`` against NaN or inf is already False, so it too
+    matches no region.
+    """
+    try:
+        x, y = float(x), float(y)
+    except (TypeError, ValueError):
+        return None
+    hits = [well_id for well_id, roi in regions.items() if _rect_contains(roi, x, y)]
+    return sorted(hits)[0] if hits else None
+
+
+def assign_cells_to_regions(cells, regions: dict) -> dict:
+    """Split a parent-frame segmentation into per-coverslip buckets by CENTROID.
+
+    Returns ``{"by_well": {well_id: [cell, ...]}, "unassigned": [cell, ...]}``. ``by_well`` names
+    EVERY region — a coverslip that caught no cells appears with an empty list, so the interface can
+    report ``A6: 0`` rather than omit it. Cells belonging to no region are KEPT under ``unassigned``,
+    never dropped: the gap between coverslips can hold debris, and a cell there is a fact about the
+    slide that the counts must keep adding up to.
+    """
+    by_well = {well_id: [] for well_id in regions}
+    unassigned = []
+    for cell in cells:
+        well_id = region_of_point(regions, cell.get("x"), cell.get("y"))
+        if well_id is None:
+            unassigned.append(cell)
+        else:
+            by_well[well_id].append(cell)
+    return {"by_well": by_well, "unassigned": unassigned}
+
+
+def _translated_cell(cell: dict, ox: float, oy: float) -> dict:
+    """A COPY of ``cell`` with every coordinate shifted from the parent frame into a region frame
+    whose origin is ``(ox, oy)``: the centroid, and the ``outline`` polygon if the cell has one.
+
+    A copy, never in place — the parent-frame cells are shared with the whole-slide export, and moving
+    them here would silently shift every exported target by one region's origin. Only coordinate fields
+    are touched; ``area_px``, readouts, id and exclusion pass through unchanged.
+    """
+    out = dict(cell)
+    out["x"] = float(cell["x"]) - ox
+    out["y"] = float(cell["y"]) - oy
+    outline = cell.get("outline")
+    if outline is not None:
+        out["outline"] = [[float(px) - ox, float(py) - oy] for px, py in outline]
+    return out
+
+
+def split_cells_by_region(cells, regions: dict) -> dict:
+    """Split a parent-frame segmentation into per-well cells, each TRANSLATED into its region's frame.
+
+    Returns ``{"by_well": {well_id: [cell, ...]}, "unassigned": [cell, ...]}``. Membership is by
+    centroid (:func:`assign_cells_to_regions`); every assigned cell is then COPIED with its centroid
+    and outline shifted by the region's origin ``(roi[0], roi[1])`` — the same origin
+    :func:`raman.session.view_repair._bundle_well_frame` uses to cut the well back out later, so a
+    stored coordinate lines up when the well is reopened as a crop. Unassigned cells are kept as-is, in
+    the parent frame — they belong to no region to translate into.
+    """
+    assigned = assign_cells_to_regions(cells, regions)
+    by_well = {}
+    for well_id, well_cells in assigned["by_well"].items():
+        ox, oy = float(regions[well_id][0]), float(regions[well_id][1])
+        by_well[well_id] = [_translated_cell(c, ox, oy) for c in well_cells]
+    return {"by_well": by_well, "unassigned": assigned["unassigned"]}
+
+
+def landmark_coverage(regions: dict, landmarks) -> list:
+    """The wells whose region holds NO placed landmark, sorted. Advisory only (design decision:
+    warn, do not block) — one affine fit spans the whole slide, but a coverslip with no fiducial near
+    it is extrapolated onto rather than measured, and the operator is told which.
+
+    A landmark counts as coverage of every region its pixel falls inside (inclusive), independent of
+    the shared-edge tie: an over-warning would be a false alarm, a silent gap would not. Landmarks with
+    no placed pixel do not count — they have no location on the image yet.
+    """
+    def covered(roi) -> bool:
+        for lm in landmarks or []:
+            px = lm.get("pixel") if isinstance(lm, dict) else None
+            if px and _rect_contains(roi, float(px[0]), float(px[1])):
+                return True
+        return False
+    return sorted(well_id for well_id, roi in regions.items() if not covered(roi))

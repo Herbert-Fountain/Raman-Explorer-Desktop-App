@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-321 entries across 2 months, newest first — the same order as the notebook itself.
+322 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 314 entries
+### 2026-07 — 315 entries
 
+- 2026-07-30 — [One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells](#2026-07-30--one-slide-n-coverslips-the-region-membership-model-that-splits-a-single-segmentation-back-to-its-wells)
 - 2026-07-29 — [A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved](#2026-07-29--a-scale-bar-drawn-from-a-hidden-widgets-default-a-worker-that-died-at-shutdown-and-a-gate-that-never-said-it-had-saved)
 - 2026-07-29 — [Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims](#2026-07-29--cross-well-results-phases-2-and-3-trends-against-any-plate-variable-and-a-figure-board-that-exports-what-it-claims)
 - 2026-07-29 — [Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course](#2026-07-29--choosing-wells-for-comparison-a-gate-that-survives-being-saved-counts-a-reader-can-check-and-an-experiment-time-course)
@@ -349,6 +350,85 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells
+
+### Motivation
+
+The operator's real acquisition does not match how the application has been modelling multi-well
+captures. They mount several coverslips (the first real case is three, all SA-β-Gal, bound for wells
+A2, A4 and A6) on **one microscope slide** and acquire **one** stitched bright-field and fluorescence
+image spanning all of them. They then want to draw a box around each coverslip, say which well each
+box is, and have the whole slide behave as a single field: one landmark fit spread across all three
+coverslips, one segmentation pass, one exported point list. The design for this is recorded in
+`docs/superpowers/specs/2026-07-30-multi-coverslip-slide-design.md`; this entry covers the first,
+pure, Qt-free layer of that build — the model that decides which coverslip a cell belongs to and cuts
+the single parent-frame segmentation back into per-well pieces.
+
+Doing everything in the parent frame and splitting on the way out is not a convenience. One affine
+fit over the full slide is better conditioned than three narrow ones; one segmentation pass means the
+same detector found the cells in all three coverslips, so a percent-positive comparison between them
+is not confounded by a segmentation difference; and one exposure is what licenses comparing their
+fluorescence at all. The regions are bookkeeping applied at the end, not three parallel pipelines.
+
+### What was implemented
+
+Six pure additions to `raman/session/capture_split.py`, each test-first in
+`test_capture_split.py` (the module gained 22 tests, 40 in total):
+
+- **`region_of_point(regions, x, y)`** — the well whose rectangle contains a point in the parent's
+  full-resolution frame, or `None`. Rectangle containment is inclusive of every edge, mirroring the
+  outward rounding `display_to_parent` already does, so a centroid that lands exactly on a boundary
+  stays inside its well rather than falling out of both neighbours.
+- **`assign_cells_to_regions(cells, regions)`** — groups a whole segmentation's cells by centroid into
+  `{"by_well": {well_id: [...]}, "unassigned": [...]}`. Every region is named even when it caught no
+  cells (so the interface can report "A6: 0"), and cells belonging to no region are **kept** under
+  `unassigned`, never dropped.
+- **`split_cells_by_region(cells, regions)`** — the same split, but with each assigned cell **copied**
+  and its coordinates translated from the parent frame into its region's own frame.
+- **`landmark_coverage(regions, landmarks)`** — names any coverslip with no placed landmark inside it.
+- **`commit_capture(exp, bf=, fl=, regions=)`** — registers a slide capture and assigns its regions as
+  one transaction, rolling the capture back if the assignment is refused.
+- An **overlap guard** in the existing `assign_regions`: two rectangles that share positive area are
+  refused, all-or-nothing, while rectangles that only touch along an edge (zero area) stay allowed.
+
+### Methodological decisions
+
+- **Membership is by the cell centroid, and ties are resolved deterministically.** A cell is assigned
+  to the coverslip whose rectangle contains its centroid. Two coverslips may be drawn touching along a
+  shared edge (zero-area intersection, which the overlap guard allows); a centroid landing exactly on
+  that shared edge is inside both, so the tie is broken by **sorted well id**. This matters for the
+  data: without a deterministic rule a boundary cell could change wells between two runs, and its
+  spectrum would silently move between samples. A regression test builds the region dict in the
+  opposite order to the sorted order and asserts the boundary cell still lands in the lower-id well.
+- **Cells between coverslips are kept and reported, never discarded.** The gap between two coverslips
+  is real estate that can hold debris, and a cell there is a fact about the slide. Silently dropping
+  it would make the per-region counts stop adding up with no way to notice, so the unassigned cells
+  are returned under their own key for the interface to surface.
+- **Coordinates are translated into each region's own frame using the region origin** — the same
+  origin (`roi[0]`, `roi[1]`) that `view_repair._bundle_well_frame` uses to cut the well back out of
+  the capture later. The centroid **and** the per-cell outline polygon are both translated, because
+  both are coordinates that would otherwise draw over the wrong pixels when the well is reopened as a
+  crop; area, readouts, id and exclusion pass through untouched. The translation is done on a copy so
+  the shared parent-frame cells (which the whole-slide export still reads) are never moved.
+- **Non-finite and missing centroids do not crash the split.** A cell with a NaN centroid matches no
+  rectangle (every comparison against NaN is false) and a cell with no centroid at all is caught on
+  the float cast; either way the cell is kept as unassigned rather than aborting the whole split.
+
+### Verification
+
+Test-first throughout: each function's tests were watched fail (a clean `ImportError` for the missing
+symbol) before the implementation was written, then watched pass. Every guard was then
+**mutation-tested** — reverting one statement at a time (the strict `<` in the overlap check, the
+`sorted()` in the tie-break, the inclusive `<=` on the far edge, the unassigned-append, the region
+pre-seeding, the coordinate translation and its origin axis, the transaction rollback) and confirming
+the one test that guards it turns red, then restoring. All fourteen guards reddened; the tests are not
+vacuous. `capture_split`'s 40 tests pass, as do the static guards `test_codebase_metrics`,
+`test_no_dangling_globals`, `test_self_attrs_exist`, `test_ui_titlecase` and
+`test_no_conditional_state_restore`. This layer is additive and Qt-free, so the application is
+unchanged at runtime; the Targeting Setup interface, the one-parent-segmentation split, the
+well-tagged export and the retirement of the old Add-Multi-Well-Capture route are the phases that
+follow.
 
 ## 2026-07-29 — A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved
 
