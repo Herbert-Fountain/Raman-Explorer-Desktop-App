@@ -74,12 +74,53 @@ class DisplayMixin(_Base):
         self._cells_item.setSize(size_data)
         self._blanks_item.setSize(size_data)
 
+    def _fl_overview_visible(self) -> bool:
+        """Whether the FL OVERVIEW layer should show right now: the FL toggle is on, an FL image is
+        loaded, and the full-res detail is NOT covering the viewport (when it is, the overview is
+        hidden so the two semi-transparent overlays do not stack into a darker patch)."""
+        return (self._tgl_fl.isChecked()
+                and getattr(self._fl_item, "image", None) is not None
+                and self._lod_detail_region["box"] is None)
+
+    def _clear_lod_detail(self) -> None:
+        """Drop the full-res detail overlays (bright field AND fluorescence) and fall back to the
+        overviews — the FL overview returns to view because the detail no longer covers it."""
+        self._bf_detail.clear()
+        self._fl_detail.clear()
+        self._lod_detail_region["box"] = None
+        self._fl_item.setVisible(self._fl_overview_visible())
+
+    def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect) -> None:
+        """Crop the full-res FL for the same region as the bright-field detail onto ``_fl_detail`` so
+        the fluorescence sharpens on zoom exactly like the bright field, matching the FL overview's
+        colour / opacity / levels, and hide the overview while the detail covers the viewport. A no-op
+        that leaves the overview showing when no FL is loaded."""
+        import numpy as _np
+        stack = (self._state.get("fl") or {}).get("stack")
+        fl_on = self._tgl_fl.isChecked()
+        if stack is None:
+            self._fl_detail.clear()
+            self._fl_item.setVisible(fl_on and getattr(self._fl_item, "image", None) is not None)
+            return
+        fcrop = _np.asarray(stack[0])[cy0:cy1, cx0:cx1]
+        lv = getattr(self._fl_item, "levels", None)
+        if lv is not None:
+            self._fl_detail.setImage(fcrop, levels=(float(lv[0]), float(lv[1])), autoLevels=False)
+        else:
+            self._fl_detail.setImage(fcrop, autoLevels=False)
+        self._fl_detail.setRect(rect)
+        self._fl_detail.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
+        self._fl_detail.setOpacity(self._sld_fl_opacity.value() / 100.0)
+        self._fl_detail.setVisible(fl_on)
+        self._fl_item.setVisible(False)     # the detail covers the viewport → don't double-draw the FL
+
     def _lod_update_single(self):
         """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
-        in past a threshold, crop the visible region from the full-res array
-        (_state["bf_img"]) onto _bf_detail so native pixels show through the
-        downsampled overview; clear it when zoomed out. No-op until a big BF
-        (overview downsample factor > 1) is loaded.
+        in past a threshold, crop the visible region from the full-res arrays
+        (the bright field AND the FL stack) onto _bf_detail / _fl_detail so
+        native pixels show through the downsampled overviews; clear them when
+        zoomed out. No-op until a big BF (overview downsample factor > 1) is
+        loaded.
 
         To keep panning sharp, the crop covers the viewport PLUS a margin, and
         a re-crop is skipped entirely while the viewport stays inside the
@@ -89,7 +130,7 @@ class DisplayMixin(_Base):
         full = self._state.get("bf_img")
         ds = self._state.get("bf_overview_ds", 1)
         if full is None or ds <= 1:
-            self._bf_detail.clear(); self._lod_detail_region["box"] = None
+            self._clear_lod_detail()
             return
         try:
             H, W = int(full.shape[0]), int(full.shape[1])
@@ -99,7 +140,7 @@ class DisplayMixin(_Base):
             vw = x1 - x0; vh = y1 - y0
             DETAIL_MAX = 4000     # only crop once the view is small/cheap enough
             if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
-                self._bf_detail.clear(); self._lod_detail_region["box"] = None
+                self._clear_lod_detail()
                 return
             # Already-loaded native pixels cover the viewport → nothing to do.
             # A crop stays valid for any sub-view of the region it covers, so
@@ -121,18 +162,19 @@ class DisplayMixin(_Base):
                 cx0, cy0, cx1, cy1 = x0, y0, x1, y1     # margin too big → exact
             crop = full[cy0:cy1, cx0:cx1]
             lv = getattr(self._bf_item, "levels", None)
+            _rect = _QRectF_lod(float(cx0), float(cy0), float(cx1 - cx0), float(cy1 - cy0))
             if lv is not None:
                 self._bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])),
                                     autoLevels=False)
             else:
                 self._bf_detail.setImage(crop, autoLevels=False)
-            self._bf_detail.setRect(_QRectF_lod(float(cx0), float(cy0),
-                                           float(cx1 - cx0), float(cy1 - cy0)))
+            self._bf_detail.setRect(_rect)
             self._bf_detail.setVisible(self._tgl_bf.isChecked())
             self._lod_detail_region["box"] = (cx0, cy0, cx1, cy1)
+            self._composite_fl_detail(cx0, cy0, cx1, cy1, _rect)   # sharpen the FL for the same region
         except Exception as _exc:
             _logger.debug(f"[LOD-single] detail skipped: {_exc}")
-            self._bf_detail.clear(); self._lod_detail_region["box"] = None
+            self._clear_lod_detail()
 
     def _lod_update(self):
         """When a stitched mosaic is loaded and the user zooms in past a
@@ -330,6 +372,8 @@ class DisplayMixin(_Base):
                     self._bf_detail.setLevels(lv)
             elif getattr(self._fl_item, "image", None) is not None:
                 self._fl_item.setLevels(lv)
+                if getattr(self._fl_detail, "image", None) is not None:
+                    self._fl_detail.setLevels(lv)
         except Exception:
             _logger.debug("brightness/contrast display level update skipped", exc_info=True)
 
@@ -346,8 +390,14 @@ class DisplayMixin(_Base):
     def _on_toggle_layers(self, _=None):
         self._bf_item.setVisible(self._tgl_bf.isChecked())
         self._bf_detail.setVisible(self._tgl_bf.isChecked())
-        self._fl_item.setVisible(self._tgl_fl.isChecked()
-                            and getattr(self._fl_item, "image", None) is not None)
+        # FL: when zoomed in the full-res detail is what shows and the overview is hidden; when zoomed
+        # out the overview shows. _fl_overview_visible() encodes exactly that, and the detail follows
+        # the toggle only while it is actually covering the viewport (a box is loaded).
+        _fl_on = self._tgl_fl.isChecked() and getattr(self._fl_item, "image", None) is not None
+        _detail_active = (self._lod_detail_region["box"] is not None
+                          and getattr(self._fl_detail, "image", None) is not None)
+        self._fl_detail.setVisible(_fl_on and _detail_active)
+        self._fl_item.setVisible(self._fl_overview_visible())
 
     def _apply_view_flip(self):
         try:
@@ -443,9 +493,10 @@ class DisplayMixin(_Base):
         already derive theirs from state, so calling them after a reset IS the clear. Only the two
         image items and the bright-field filename have no state-derived refresher of their own.
         """
-        # _bf_detail is the zoom-in layer holding full-res pixels cropped from bf_img — it survives
-        # independently of the overview item and would keep showing the previous well at high zoom.
-        for name in ("_bf_item", "_fl_item", "_bf_detail"):
+        # _bf_detail / _fl_detail are the zoom-in layers holding full-res pixels cropped from bf_img /
+        # the FL stack — they survive independently of the overview items and would keep showing the
+        # previous well at high zoom.
+        for name in ("_bf_item", "_fl_item", "_bf_detail", "_fl_detail"):
             item = getattr(self, name, None)
             if item is None:
                 continue
@@ -513,9 +564,18 @@ class DisplayMixin(_Base):
         self._fl_item.setImage(ov, autoLevels=False)
         if ds > 1:
             self._fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
-        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
-        self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
+        _fl_lut_cur = self._fl_lut(self._fl_color_combo.currentData())
+        _fl_op_cur = self._sld_fl_opacity.value() / 100.0
+        self._fl_item.setLookupTable(_fl_lut_cur)
+        self._fl_item.setOpacity(_fl_op_cur)
+        # A new FL invalidates the zoom-in detail (it was cropped from the previous stack); drop it and
+        # give it the current colour/opacity so a re-crop composites it correctly. _lod_update_single
+        # (wired to the view) recomposites it if the view is already zoomed in.
+        self._fl_detail.clear()
+        self._fl_detail.setLookupTable(_fl_lut_cur)
+        self._fl_detail.setOpacity(_fl_op_cur)
         self._apply_levels("fl")
+        self._lod_update_single()
 
     def _apply_fl_loaded(self, res, announce=True, clear_readouts=True, orig_name=None):
         """Main-thread half of an FL load: store the collapsed stack and
@@ -837,6 +897,7 @@ class DisplayMixin(_Base):
         self._redraw_region_polys()
         self._redraw_include_polys()
         self._bf_detail.clear()
+        self._fl_detail.clear()          # a new BF invalidates the previous FL zoom-in crop too
         self._lod_detail_region["box"] = None   # stale crop must not be reused
         # A new/different BF invalidates any loaded FL overlay (different FOV)
         # and its per-cell readouts; force a fresh FL load + recompute.
@@ -995,7 +1056,11 @@ class DisplayMixin(_Base):
         self._mosaic_region_outlines_item.setVisible(on)
 
     def _on_fl_opacity(self, _=None):
-        self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
+        _op = self._sld_fl_opacity.value() / 100.0
+        self._fl_item.setOpacity(_op)
+        self._fl_detail.setOpacity(_op)       # keep the zoom-in detail in step with the overview
 
     def _on_fl_color(self, _=None):
-        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
+        _lut = self._fl_lut(self._fl_color_combo.currentData())
+        self._fl_item.setLookupTable(_lut)
+        self._fl_detail.setLookupTable(_lut)

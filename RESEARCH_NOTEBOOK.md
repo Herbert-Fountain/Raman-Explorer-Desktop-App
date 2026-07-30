@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-328 entries across 2 months, newest first — the same order as the notebook itself.
+329 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 321 entries
+### 2026-07 — 322 entries
 
+- 2026-07-30 — [Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer](#2026-07-30--fluorescence-stayed-pixelated-on-zoom-it-had-no-full-resolution-detail-layer)
 - 2026-07-30 — [One slide, N coverslips: routing the returned Raman back to the coverslip it came from](#2026-07-30--one-slide-n-coverslips-routing-the-returned-raman-back-to-the-coverslip-it-came-from)
 - 2026-07-30 — [One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation](#2026-07-30--one-slide-n-coverslips-the-save-slide-wells-action-and-three-real-per-well-records-from-one-segmentation)
 - 2026-07-30 — [One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired](#2026-07-30--one-slide-n-coverslips-validated-on-the-operators-real-3-coverslip-slide-and-the-well-tagged-export-wired)
@@ -356,6 +357,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer
+
+### Motivation
+
+Loading the three-coverslip slide and zooming in, the operator saw the fluorescence overlay as blocky
+squares while the bright field stayed sharp. This is a viewing defect, not a data one — but the
+operator needs to see the fluorescence clearly to place targets and gate cells, and a blurry overlay
+also undermines confidence that the data is full-resolution.
+
+### What was found
+
+For speed on large mosaics, each image is shown as a downsampled **overview** mapped onto the full-res
+coordinate box (`_make_overview`, halving anything wider than 5000 px — so this 6111 px slide displays
+at ½ resolution). The bright field has a companion **detail** layer (`_bf_detail`) that composites
+native pixels for the visible region on zoom-in (`_lod_update_single`), so it sharpens. The
+fluorescence had **no such layer** — `_fl_detail` did not exist anywhere — so the FL was always drawn
+from its ½-resolution overview and never sharpened, which is the pixelation. Confirmed by tracing the
+load→display path and by measuring the overview factor (2×) for this image. Purely a display path: the
+full-resolution FL stack drives every readout and gate unchanged.
+
+### What was implemented
+
+A full-resolution FL detail overlay mirroring the bright field's: a new `_fl_detail` image item (z=3,
+above the FL overview) that `_lod_update_single` composites with the native-pixel crop of the visible
+region, at the FL overview's colour, opacity and levels. Because the fluorescence is semi-transparent,
+the FL overview is **hidden while the detail covers the viewport**, so the two overlays never stack
+into an over-saturated patch (the bright field can leave its overview visible under the opaque detail,
+but the FL cannot). The detail follows every FL appearance change — colour, opacity, brightness /
+contrast, toggle — and is dropped, restoring the overview, on zoom-out, on a new bright-field or
+fluorescence load, and on a well reset.
+
+### Verification
+
+Booted the real application headless, loaded the operator's real BF + FL, and drove the viewport:
+zoomed out, the FL detail is cleared and the overview shows; zoomed into an 800 px window, the FL
+detail is composited at native resolution (its crop is full-size, not the ½ overview) and the overview
+is hidden; zoomed back out, the detail clears and the overview returns. A saved screenshot of the
+zoomed-in view shows crisp per-cell fluorescence with visible nuclei and processes, where the overview
+was blocky. All six static guards pass, including the mypy self-surface check for the new item and
+methods, and the slide-regions / export features still boot cleanly.
 
 ## 2026-07-30 — One slide, N coverslips: routing the returned Raman back to the coverslip it came from
 

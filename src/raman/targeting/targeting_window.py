@@ -272,6 +272,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _fl_item.setZValue(2)
         _fl_item.setVisible(False)
         plot.addItem(_fl_item)
+        # Full-resolution FL detail overlay — mirrors _bf_detail for the bright field. The base
+        # _fl_item shows the downsampled overview; on zoom-in _lod_update_single composites native FL
+        # pixels for the visible region onto this so the fluorescence sharpens like the BF does. Above
+        # the FL overview (z=2) so it replaces it where drawn; the overview is hidden while it covers
+        # the viewport so the two semi-transparent overlays do not stack. Display only — the full-res
+        # FL stack still drives the readouts/gating.
+        _fl_detail = _pg_setup.ImageItem(axisOrder='row-major')
+        self._fl_detail = _fl_detail   # read by the _lod_update / FL-display methods
+        _fl_detail.setZValue(3)
+        _fl_detail.setVisible(False)
+        plot.addItem(_fl_detail)
         self._build_coverage_and_status_fill_items(_pg_setup, plot)
         self._build_plot_overlay_items(_pg_setup, plot)
         self._build_scalebar_and_laser_overlays(_pg_setup, plot)
@@ -1982,6 +1993,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
         _fl_item.setLookupTable(self._fl_lut("blue"))
         _fl_item.setOpacity(0.70)
+        self._fl_detail.setLookupTable(self._fl_lut("blue"))
+        self._fl_detail.setOpacity(0.70)
 
 
     def _build_fl_channels_panel(self, _state, grp1, left_layout):
