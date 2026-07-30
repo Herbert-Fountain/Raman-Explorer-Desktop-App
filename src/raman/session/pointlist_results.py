@@ -339,6 +339,34 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
     )
 
 
+def merge_band_results_by_well(paths, *, reader=None, laser_nm: float = 532.0) -> dict:
+    """Merge a multi-coverslip slide's returned bands into ONE per-cell dataset PER WELL.
+
+    Returns ``{well_id: MergedResult}``. The read-back mirror of the segmentation split: a slide
+    exports one point list whose names carry a ``'{plate_id}__'`` well token, so the returned points
+    are routed by well (:func:`partition_result_by_well`) BEFORE merging, and each coverslip's subset
+    then runs through the ORDINARY :func:`merge_band_results` on its well-stripped names. Routing before
+    the merge is what keeps id 17 on A2 apart from id 17 on A4 without touching the merge's dedup,
+    round-collision and blank-remap rules. Untagged points route under ``None`` (an ordinary
+    single-well result), so a normal acquisition still works through this path unchanged.
+    """
+    if reader is None:
+        def reader(_path):
+            return read_pointlist_result(_path, laser_nm=laser_nm)
+    cache = {path: reader(path) for path in paths}
+    wells = set()
+    for names_spec, _wn in cache.values():
+        for name in names_spec:
+            wells.add(strip_well(name)[0])
+    out: dict = {}
+    for well in sorted(wells, key=lambda w: (w is None, w or "")):
+        def _well_reader(path, _well=well):
+            names_spec, wn = cache[path]
+            return partition_result_by_well(names_spec).get(_well, {}), wn
+        out[well] = merge_band_results(paths, reader=_well_reader)
+    return out
+
+
 # 'cell_2671--Spectrum--075--Spec.Data 1' -> 'cell_2671'
 _SPEC_SUFFIX_RE = re.compile(r"--Spectrum--.*$")
 

@@ -128,6 +128,33 @@ def test_partition_result_by_well_puts_untagged_points_under_none():
     assert list(parts) == [None] and list(parts[None]) == ["c1_p0"]
 
 
+def test_merge_band_results_by_well_routes_colliding_ids_to_separate_wells():
+    """One returned file, two coverslips that both hold a cell id 1: each spectrum reaches its own
+    well through the ORDINARY per-well merge, run on the well-stripped subset."""
+    wn = np.array([100.0, 200.0, 300.0])
+    band = ({"A2__c1_p0": np.array([1.0, 1.0, 1.0]),
+             "A4__c1_p0": np.array([2.0, 2.0, 2.0])}, wn)
+    out = plr.merge_band_results_by_well(["B"], reader=_fake_reader_factory({"B": band}))
+    assert set(out) == {"A2", "A4"}
+    assert out["A2"].cell_ids.tolist() == [1] and out["A4"].cell_ids.tolist() == [1]
+    np.testing.assert_allclose(out["A2"].spectra[0], [1.0, 1.0, 1.0])
+    np.testing.assert_allclose(out["A4"].spectra[0], [2.0, 2.0, 2.0])
+
+
+def test_merge_band_results_by_well_means_sub_points_within_each_well():
+    """Each coverslip's subset runs through the full merge, so a cell's sub-points are averaged."""
+    wn = np.array([100.0, 200.0])
+    band = ({"A2__c1_p0": np.array([1.0, 1.0]), "A2__c1_p1": np.array([3.0, 3.0])}, wn)  # mean 2
+    out = plr.merge_band_results_by_well(["B"], reader=_fake_reader_factory({"B": band}))
+    np.testing.assert_allclose(out["A2"].spectra[0], [2.0, 2.0])
+
+
+def test_merge_band_results_by_well_puts_untagged_points_under_none():
+    band = ({"c5_p0": np.array([7.0])}, np.array([100.0]))
+    out = plr.merge_band_results_by_well(["B"], reader=_fake_reader_factory({"B": band}))
+    assert set(out) == {None} and out[None].cell_ids.tolist() == [5]
+
+
 def _fake_reader_factory(band_data):
     """band_data: {path: (names_to_spectrum_dict, wavenumbers)}."""
     def _reader(path):
