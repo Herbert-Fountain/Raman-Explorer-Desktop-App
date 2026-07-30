@@ -10,6 +10,7 @@ import pytest
 from raman.session.capture_split import (
     assign_cells_to_regions,
     assign_regions,
+    combine_region_segmentations,
     commit_capture,
     display_to_parent,
     landmark_coverage,
@@ -476,6 +477,31 @@ def test_write_slide_wells_computes_readouts_on_the_wells_cells_before_saving():
         save_well=lambda w: order.append(("save", len(state["mosaic_cells"]))))
     assert ("compute", 1) in order
     assert order.index(("compute", 1)) < order.index(("save", 1))
+
+
+def test_combine_region_segmentations_translates_to_parent_and_renumbers():
+    """Segmenting each coverslip on its own gives region-local cells with per-region ids; combining
+    them back into ONE slide-frame list means translating each by its region origin and renumbering
+    into a single id sequence so downstream (split, export) sees a normal whole-slide segmentation."""
+    regions = {"A2": (10, 20, 100, 100), "A4": (500, 600, 100, 100)}
+    region_cells = {
+        "A2": [{"id": 1, "x": 5.0, "y": 7.0, "area_px": 30, "outline": [[5.0, 7.0], [8.0, 9.0]]}],
+        "A4": [{"id": 1, "x": 15.0, "y": 27.0, "area_px": 40}],
+    }
+    out = combine_region_segmentations(regions, region_cells)
+    assert len(out) == 2
+    assert (out[0]["x"], out[0]["y"]) == (15.0, 27.0)        # A2: 5+10, 7+20
+    assert out[0]["outline"] == [[15.0, 27.0], [18.0, 29.0]]
+    assert (out[1]["x"], out[1]["y"]) == (515.0, 627.0)      # A4: 15+500, 27+600
+    assert [c["id"] for c in out] == [1, 2]                  # one id sequence across coverslips
+    assert region_cells["A2"][0]["x"] == 5.0, "inputs must not be mutated"
+
+
+def test_combine_region_segmentations_preserves_other_cell_fields():
+    regions = {"A2": (0, 0, 100, 100)}
+    out = combine_region_segmentations(regions, {"A2": [{"id": 7, "x": 5.0, "y": 5.0, "area_px": 12,
+                                                         "fl": {"0": 99.0}}]})
+    assert out[0]["area_px"] == 12 and out[0]["fl"] == {"0": 99.0}
 
 
 def test_stamp_wells_tags_each_cell_with_its_coverslip_for_the_export():

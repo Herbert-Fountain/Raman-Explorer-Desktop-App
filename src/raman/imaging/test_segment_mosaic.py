@@ -28,6 +28,7 @@ from raman.imaging.segment_mosaic import (
     segment_mosaic_iter,
     choose_block_size,
     cells_to_stage,
+    run_segmentation_by_regions,
 )
 
 
@@ -808,3 +809,77 @@ def test_up_then_down_returns_to_the_same_rung():
         up = next_sensitivity_step(step["flow_threshold"], step["cellprob_threshold"])
         back = prev_sensitivity_step(up[1]["flow_threshold"], up[1]["cellprob_threshold"])
         assert back is not None and back[0] == i, f"rung {i} did not survive a round trip"
+
+
+# --------------------------------------------------------------------------- #
+# run_segmentation_by_regions -- segment each coverslip on its OWN crop, then
+# combine into one slide-frame list. The per-coverslip segmentation itself is
+# stubbed (monkeypatched run_segmentation_job); we test the orchestration:
+# crop isolation, per-crop enhancement, coordinate combine, cancel, on_region.
+# --------------------------------------------------------------------------- #
+def _tagged_image():
+    """A 100x400 image with a distinct bright value painted inside each of two coverslip regions, so a
+    stub segmenter can prove it only ever saw one region's crop."""
+    img = np.zeros((100, 400), np.uint16)
+    img[10:20, 10:20] = 111       # inside region A2 (x 0..100)
+    img[10:20, 210:220] = 222     # inside region A4 (x 200..300)
+    return img, {"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)}
+
+
+def test_run_segmentation_by_regions_isolates_each_crop_and_combines(monkeypatch):
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    saw = []
+
+    def fake_job(read_block, W, H, **kw):
+        crop = read_block(0, 0, W, H)
+        saw.append((W, H, int(crop.max())))
+        return [{"id": 1, "x": 5.0, "y": 5.0, "area_px": 10, "outline": [[5.0, 5.0]]}]
+
+    monkeypatch.setattr(sm, "run_segmentation_job", fake_job)
+    done = []
+    out = sm.run_segmentation_by_regions(
+        img, regions, diameter=0, knobs={}, margin=128,
+        on_region=lambda w, i, n, c: done.append((w, i, n, c)))
+
+    assert len(out) == 2
+    assert sorted((c["x"], c["y"]) for c in out) == [(5.0, 5.0), (205.0, 5.0)]
+    assert [c["id"] for c in out] == [1, 2]                      # renumbered across coverslips
+    assert {s[2] for s in saw} == {111, 222}                     # each pass saw ONLY its coverslip
+    assert all((s[0], s[1]) == (100, 100) for s in saw)          # and only that crop's size
+    assert done == [("A2", 1, 2, 1), ("A4", 2, 2, 1)]           # per-coverslip count reported
+
+
+def test_run_segmentation_by_regions_enhances_each_crop(monkeypatch):
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    maxes = []
+    monkeypatch.setattr(sm, "run_segmentation_job",
+                        lambda read_block, W, H, **kw: maxes.append(int(read_block(0, 0, W, H).max())) or [])
+    sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128,
+                                   enhance=lambda a: (a.astype(np.uint16) * 2))
+    assert sorted(maxes) == [222, 444]                           # each crop enhanced before segmenting
+
+
+def test_run_segmentation_by_regions_propagates_cancel(monkeypatch):
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    monkeypatch.setattr(sm, "run_segmentation_job", lambda *a, **k: sm.CANCELLED)
+    assert sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128) is sm.CANCELLED
+
+
+def test_run_segmentation_by_regions_checks_cancel_before_each_coverslip(monkeypatch):
+    """A cancel that arrives between coverslips stops the run WITHOUT segmenting the next one."""
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    calls = {"n": 0}
+
+    def fake_job(read_block, W, H, **kw):
+        calls["n"] += 1
+        return []
+
+    monkeypatch.setattr(sm, "run_segmentation_job", fake_job)
+    # cancelled from the very start -> not one coverslip is segmented
+    out = sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128,
+                                         is_cancelled=lambda: True)
+    assert out is sm.CANCELLED and calls["n"] == 0

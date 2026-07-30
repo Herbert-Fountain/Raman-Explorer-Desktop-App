@@ -586,21 +586,41 @@ class SegmentationMixin(_Base):
             H, W = int(_bf.shape[0]), int(_bf.shape[1])
             read_block = _seg.make_array_reader(_bf)
             _clahe_per_block = False
+        # Per-coverslip mode: hand Cellpose one drawn coverslip crop at a time instead of the whole
+        # slide, so block seams and per-block contrast normalisation never cross the gaps between
+        # coverslips. Needs the loaded slide ARRAY (not a composited mosaic) and the regions drawn.
+        _regions = self._state.get("slide_regions") or None
+        _by_region = bool(self._chk_seg_by_region.isChecked())
+        if _by_region and _bf is None:
+            self._log("Per-coverslip segmentation needs the loaded slide image, which this restored "
+                      "mosaic session does not have — segmenting the whole image instead.",
+                      color="orange")
+            _by_region = False
+        if _by_region and not _regions:
+            self._log("Draw the coverslip regions first (Draw Slide Regions), then re-run to segment "
+                      "each coverslip separately.", color="red")
+            return
         # Optional CLAHE contrast enhancement for faint cells — SEGMENTATION ONLY (the raw image still
-        # drives the display and every readout). For a single in-memory image the whole array is
-        # enhanced once, so there are no tile seams; for a composited mosaic each block is enhanced as
-        # it is read (the segmentation halo makes the per-block seams harmless at cell scale).
+        # drives the display and every readout). Whole-slide: a single in-memory image is enhanced once
+        # (no tile seams); a composited mosaic is enhanced block by block (the halo makes the seams
+        # harmless at cell scale). Per-coverslip: each coverslip's crop is enhanced on its own, so the
+        # contrast is stretched within one coverslip's area — that is the ``_enhance`` callable below.
+        _enhance = None
         if self._chk_seg_clahe.isChecked():
             from raman.imaging.contrast import clahe_enhance as _clahe
             _clip = float(self._seg_clahe_clip.value())
             self._log(f"Enhancing bright-field contrast (CLAHE, strength {_clip:.3f}) for segmentation.")
-            if _clahe_per_block:
-                _base_rb = read_block
 
-                def read_block(x0, y0, x1, y1, _b=_base_rb, _c=_clip):
-                    return _clahe(_b(x0, y0, x1, y1), clip_limit=_c)
-            else:
-                read_block = _seg.make_array_reader(_clahe(_bf, clip_limit=_clip))
+            def _enhance(_a, _c=_clip):
+                return _clahe(_a, clip_limit=_c)
+            if not _by_region:                     # per-coverslip enhances each crop, not the whole image
+                if _clahe_per_block:
+                    _base_rb = read_block
+
+                    def read_block(x0, y0, x1, y1, _b=_base_rb, _c=_clip):
+                        return _clahe(_b(x0, y0, x1, y1), clip_limit=_c)
+                else:
+                    read_block = _seg.make_array_reader(_clahe(_bf, clip_limit=_clip))
         diam = float(self._seg_mosaic_diam.value())
         # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
         seg_knobs = self._segmentation_knobs()
@@ -614,6 +634,9 @@ class SegmentationMixin(_Base):
         # sentinel yield. Block size is chosen dynamically and verified by a
         # measured probe that backs off on GPU out-of-memory.
         margin = max(128, int(round(diam))) if diam else 128
+        if _by_region:
+            self._log(f"Segmenting each of {len(_regions)} coverslip(s) on its own — Cellpose sees one "
+                      f"coverslip at a time, never the whole slide.")
         self._log("Segmenting cells — loading Cellpose model…")
         dlg = _dialogs.make_progress(
             self, "Loading Cellpose model…", title="Segmenting cells",
@@ -685,22 +708,33 @@ class SegmentationMixin(_Base):
                 _logger.debug("crash-log breadcrumb failed", exc_info=True)
 
         def _work(task):
+            # FIRST thing on the worker thread, before anything that can take the process down.
+            on_start = lambda: _seg_run_note(seg_knobs, diam, W, H)
+            on_plan = lambda blk, gpu, vram: (_plan_note(blk, gpu, vram),
+                                              task.report(("plan", blk, gpu, vram)))[0]
+            progress = lambda done, total: task.report(("block", done, total))
+            # NOT `or task.cancelled`: the Task is never cancelled by design, so that term is dead in
+            # the happy path and a trap if anything ever cancels it — the job would stop while run_task
+            # suppressed the callback that unlocks the UI.
+            is_cancelled = cancel_ev.is_set
+            if _by_region:
+                return _seg.run_segmentation_by_regions(
+                    _bf, _regions, diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance,
+                    on_start=on_start, on_plan=on_plan, progress=progress,
+                    on_region=lambda w, i, n, c: task.report(("region", w, i, n, c)),
+                    is_cancelled=is_cancelled)
             return _seg.run_segmentation_job(
                 read_block, W, H, diameter=diam, knobs=seg_knobs, margin=margin,
-                # FIRST thing on the worker thread, before anything that can take the process down.
-                on_start=lambda: _seg_run_note(seg_knobs, diam, W, H),
-                on_plan=lambda blk, gpu, vram: (_plan_note(blk, gpu, vram),
-                                                task.report(("plan", blk, gpu, vram)))[0],
-                progress=lambda done, total: task.report(("block", done, total)),
-                # NOT `or task.cancelled`: the Task is never cancelled by design, so that term is dead
-                # in the happy path and a trap if anything ever cancels it — the job would stop while
-                # run_task suppressed the callback that unlocks the UI.
-                is_cancelled=cancel_ev.is_set)
+                on_start=on_start, on_plan=on_plan, progress=progress, is_cancelled=is_cancelled)
 
         def _on_progress(msg):
             kind = msg[0]
             if kind == "plan":
                 _on_plan(msg[1], msg[2], msg[3])
+            elif kind == "region":
+                _, well_id, index, count, n_cells = msg
+                self._log(f"  Coverslip {well_id} ({index}/{count}): {n_cells} cell(s).")
+                dlg.setLabelText(f"Segmenting coverslip {well_id} ({index}/{count})…")
             else:
                 _upd(int(msg[1]), int(msg[2]))
 

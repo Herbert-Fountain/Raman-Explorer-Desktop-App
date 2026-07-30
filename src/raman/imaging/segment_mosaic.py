@@ -525,6 +525,70 @@ def run_segmentation_job(read_block, W, H, *, diameter, knobs, margin,
             return CANCELLED
 
 
+def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
+                                enhance=None, on_start=None, on_plan=None, progress=None,
+                                on_region=None, is_cancelled=None):
+    """Segment each coverslip on its OWN — Cellpose is handed one region's crop at a time and never
+    sees the whole slide.
+
+    The default :func:`run_segmentation_job` tiles the whole image into memory-sized blocks whose seams
+    fall wherever the VRAM budget puts them, straddling coverslips and the dark gaps between them, and
+    percentile-normalises each block by whatever brightness happens to be inside it. This driver
+    instead cuts the slide into the operator-drawn coverslip regions FIRST, so every block seam and
+    every normalisation is bounded by a single coverslip — the thing the operator asked to try when a
+    whole-slide pass under-segmented.
+
+    ``image``    — the 2-D slide bright field (parent frame).
+    ``regions``  — ``{well_id: (x, y, w, h)}`` from the drawn slide regions; visited in sorted well
+                   order for a deterministic combined id sequence.
+    ``enhance``  — optional per-crop transform (e.g. CLAHE) applied to each coverslip's crop BEFORE it
+                   is segmented, so each coverslip's contrast is stretched within its own area.
+    ``on_region(well_id, index, count, n_cells)`` — after each coverslip, its own cell count, so the
+                   operator can compare per-section performance.
+
+    ``on_start``/``on_plan``/``progress``/``is_cancelled`` mirror :func:`run_segmentation_job`.
+    ``on_start`` fires once, before any GPU work; ``on_plan`` reports the first coverslip's block plan;
+    ``progress`` restarts per coverslip (its label names which one). Cancellation is checked between
+    coverslips as well as inside each, and returns :data:`CANCELLED` — never a half-built list that
+    would look like a finished, sparse segmentation.
+
+    Returns the combined slide-frame cell list (each coverslip's cells translated back by its region
+    origin and the ids renumbered into one sequence), ready to install exactly like a whole-slide run.
+    """
+    from raman.session.capture_split import combine_region_segmentations
+    from raman.session.well_source import apply_roi
+
+    def _stop():
+        try:
+            return bool(is_cancelled()) if is_cancelled is not None else False
+        except Exception:
+            _logger.debug("cancellation check failed; continuing", exc_info=True)
+            return False
+
+    if on_start is not None:
+        on_start()
+    items = sorted(regions.items())
+    region_cells: dict = {}
+    for index, (well_id, roi) in enumerate(items, start=1):
+        if _stop():
+            return CANCELLED
+        crop = apply_roi(image, roi)
+        if enhance is not None:
+            crop = enhance(crop)
+        ch, cw = int(crop.shape[0]), int(crop.shape[1])
+        cells = run_segmentation_job(
+            make_array_reader(crop), cw, ch, diameter=diameter, knobs=knobs, margin=margin,
+            on_start=None,                              # the run breadcrumb was already emitted once
+            on_plan=(on_plan if index == 1 else None),
+            progress=progress, is_cancelled=is_cancelled)
+        if cells is CANCELLED:
+            return CANCELLED
+        region_cells[well_id] = cells
+        if on_region is not None:
+            on_region(well_id, index, len(items), len(cells))
+    return combine_region_segmentations(regions, region_cells)
+
+
 def _enable_sparse_invariant_checks():
     """Turn on torch's sparse-tensor invariant checking before any Cellpose work.
 

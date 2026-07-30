@@ -122,16 +122,49 @@ def test_the_run_breadcrumb_is_wired_as_the_job_s_on_start():
     test_run_segmentation_job_calls_on_start_before_loading_the_model in the imaging tests. What must
     be pinned HERE is the wiring: that the note travels as ``on_start`` and not as some later hook,
     because passing it as ``on_plan`` would compile, run, and silently restore the blind spot.
+
+    Checked on the PARSE, not the text: the breadcrumb callback may be written inline
+    (``on_start=lambda: _seg_run_note(...)``) or bound once to a local and shared by both the
+    whole-slide and the per-coverslip dispatch (``on_start = lambda: _seg_run_note(...)``; then
+    ``on_start=on_start``). Either way the property is the same — every ``on_start`` handed to a job
+    calls ``_seg_run_note`` and no ``on_plan`` does — and a positional text search cannot tell them
+    apart.
     """
+    import ast
     import inspect
+    import textwrap
     from raman.targeting import targeting_segmentation as ts
     src = inspect.getsource(ts.SegmentationMixin._on_segment_mosaic)
     assert "_seg_run_note(" in src, "no start-of-run breadcrumb"
-    i_start = src.find("on_start=")
-    i_note = src.find("_seg_run_note(", i_start)
-    i_plan = src.find("on_plan=")
-    assert i_start != -1 and i_note != -1, "the breadcrumb is not wired as on_start"
-    assert i_note < i_plan or i_plan == -1, (
+    tree = ast.parse(textwrap.dedent(src))
+
+    # Last assignment to each local name, so an ``on_start = lambda ...`` bound once and passed as
+    # ``on_start=on_start`` resolves back to the lambda that names the breadcrumb.
+    assigns = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    assigns[tgt.id] = node.value
+
+    def _resolve(val):
+        return assigns.get(val.id, val) if isinstance(val, ast.Name) else val
+
+    def _calls_note(val):
+        return any(isinstance(n, ast.Name) and n.id == "_seg_run_note" for n in ast.walk(_resolve(val)))
+
+    on_start_vals, on_plan_vals = [], []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg == "on_start":
+                    on_start_vals.append(kw.value)
+                elif kw.arg == "on_plan":
+                    on_plan_vals.append(kw.value)
+
+    assert on_start_vals, "no on_start is wired to any segmentation job"
+    assert all(_calls_note(v) for v in on_start_vals), "the breadcrumb is not wired as on_start"
+    assert not any(_calls_note(v) for v in on_plan_vals), (
         "the breadcrumb must be the job's on_start, not a later hook — the crash happens before "
         "the plan is known")
 

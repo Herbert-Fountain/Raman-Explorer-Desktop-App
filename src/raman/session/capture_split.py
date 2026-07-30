@@ -259,6 +259,27 @@ def split_cells_by_region(cells, regions: dict) -> dict:
     return {"by_well": by_well, "unassigned": assigned["unassigned"]}
 
 
+def combine_region_segmentations(regions: dict, region_cells: dict) -> list:
+    """The INVERSE of :func:`split_cells_by_region`: gather per-coverslip segmentations, each done in
+    its own region frame, back into ONE slide-frame cell list.
+
+    When each coverslip is segmented on its own (Cellpose never sees the whole slide), its cells come
+    back region-local with ids that restart at 1 per coverslip. To feed the rest of the pipeline —
+    which expects a single whole-slide segmentation — each cell is COPIED with its centroid and
+    outline shifted by the region origin ``(roi[0], roi[1])`` (the same origin the split subtracts,
+    so a round trip is identity), then the whole list is renumbered into one ``id`` sequence so no two
+    coverslips collide on a cell id. Coverslips are visited in sorted well order for determinism.
+    """
+    combined: list = []
+    for well_id in sorted(regions):
+        ox, oy = float(regions[well_id][0]), float(regions[well_id][1])
+        for cell in region_cells.get(well_id, []):
+            combined.append(_translated_cell(cell, -ox, -oy))     # negate origin: region -> parent
+    for new_id, cell in enumerate(combined, start=1):
+        cell["id"] = new_id
+    return combined
+
+
 def stamp_wells(cells, regions: dict) -> list:
     """Return COPIES of ``cells``, each tagged with the coverslip well its centroid sits on (or
     ``None`` in a gap between coverslips).

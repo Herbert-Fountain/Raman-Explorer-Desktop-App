@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-332 entries across 2 months, newest first — the same order as the notebook itself.
+333 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 325 entries
+### 2026-07 — 326 entries
 
+- 2026-07-30 — [Segmenting each coverslip on its own, and measuring whether it helps](#2026-07-30--segmenting-each-coverslip-on-its-own-and-measuring-whether-it-helps)
 - 2026-07-30 — [A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation](#2026-07-30--a-wide-image-was-downsampled-for-display-when-it-didnt-need-to-be-and-clahe-for-faint-cell-segmentation)
 - 2026-07-30 — [Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)](#2026-07-30--each-coverslip-becomes-a-standalone-openable-calibrated-well-the-full-per-well-bundle)
 - 2026-07-30 — [Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide](#2026-07-30--retiring-the-old-add-multi-well-capture-route-now-that-targeting-setup-carves-the-slide)
@@ -360,6 +361,95 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — Segmenting each coverslip on its own, and measuring whether it helps
+
+### Motivation
+
+On the three-coverslip slide, a whole-slide Cellpose pass under-segmented, and the operator's
+hypothesis was that the cause was the tiling: the whole-slide run chooses its block seams from the GPU
+memory budget, so a seam can fall anywhere — across a coverslip, or across the dark gap between two of
+them — and each block is percentile-normalised by whatever brightness happens to lie inside it. The
+operator asked to try the opposite: draw the coverslip boundaries first and hand Cellpose one
+coverslip's area at a time, so it never sees the whole slide and its seams and normalisation are bounded
+by a single coverslip. This entry adds that as a switchable mode and, just as importantly, measures
+whether it actually changes the result on the real slide.
+
+### What was implemented
+
+A **"Segment each coverslip separately"** checkbox in the Segment Cells panel. When it is on and the
+slide's coverslip regions have been drawn, segmentation runs once per coverslip: each region is cropped
+out of the loaded bright field, optionally contrast-enhanced on its own (see decisions), segmented by
+the ordinary block engine within that crop, and its cells are translated back into the slide frame and
+renumbered into one id sequence. The per-coverslip cell counts are logged as each coverslip finishes,
+so the operator can compare section by section.
+
+The mechanism is two new pieces plus wiring:
+
+- `capture_split.combine_region_segmentations(regions, region_cells)` — the exact inverse of the
+  existing `split_cells_by_region`. Each coverslip's region-local cells are shifted back by the region
+  origin (reusing the same `_translated_cell` primitive, run with the origin negated, so a split →
+  combine round trip is identity by construction) and the whole list is renumbered into one id
+  sequence, so downstream code sees a normal whole-slide segmentation.
+- `segment_mosaic.run_segmentation_by_regions(image, regions, …, enhance=…, on_region=…)` — the driver
+  that crops each coverslip, runs the ordinary `run_segmentation_job` on that crop alone, and combines
+  the results. Cancellation is checked between coverslips as well as inside each, and returns the
+  CANCELLED sentinel rather than a half-built list that would masquerade as a finished, sparse
+  segmentation.
+- `_on_segment_mosaic` chooses the per-coverslip driver when the box is checked and regions exist
+  (refusing, rather than silently doing the wrong thing, if the box is checked but no regions are
+  drawn; and falling back to the whole-slide path for a restored mosaic session that has no loaded
+  array to crop).
+
+### Methodological decisions
+
+- **The mode changes only what Cellpose sees, never the stored data.** As with the whole-slide path and
+  with CLAHE, the crop and any contrast enhancement feed the segmenter only; the display and every
+  fluorescence/Raman readout continue to use the raw image. Segmentation is a detector of where the
+  cells are, not a measurement, so per-coverslip cropping cannot bias a downstream quantity — it can
+  only change which cells are found.
+- **Per-coverslip contrast enhancement is per crop, not the whole image.** With CLAHE on, the
+  whole-slide path equalises the entire slide once (its adaptive tiles span the dark gaps between
+  coverslips); the per-coverslip path equalises each coverslip's crop independently, so the local
+  contrast is stretched within one coverslip's area. This is part of what the mode is meant to test.
+- **It is offered as a comparison, not imposed.** Off by default; the whole-slide pass remains the
+  norm. The point is to let the operator run the experiment and see the numbers, not to assert an
+  answer.
+
+### Verification
+
+Unit tests, all written test-first and each guard mutation-tested (the mutant was shown to turn the test
+red, then reverted): `combine_region_segmentations` translates each coverslip's cells by the correct
+origin and renumbers into one id sequence without mutating its inputs; `run_segmentation_by_regions`
+(with the per-coverslip segmentation stubbed) hands each pass only its own crop, enhances each crop
+before segmenting, reports per-coverslip counts, and propagates cancellation both between and within
+coverslips. The app was booted offscreen on the operator's real slide: the checkbox constructs, and the
+Segment Cells button dispatches to the per-coverslip engine when the box is checked with regions drawn
+(passing the full slide array, the drawn regions, and the CLAHE transform), to the whole-slide engine
+when it is unchecked, and to neither — with a message to draw regions first — when it is checked but no
+regions exist. A source-parse guard that had pinned the crash breadcrumb to `on_start` by text position
+was rewritten to check the same property on the AST, so it survives the breadcrumb being bound to a
+shared local; it was mutation-tested to confirm it still catches the breadcrumb being smuggled in as
+`on_plan`.
+
+The experiment itself, with **real Cellpose** on the real A2/A4/A6 slide at identical settings
+(diameter 13, flow 0.7, cellprob −1.0, CLAHE 0.03):
+
+| Coverslip | Whole-slide | Per-coverslip |
+| --------- | ----------: | ------------: |
+| A2        |         488 |           485 |
+| A4        |        1038 |          1084 |
+| A6        |         440 |           431 |
+| **Total** |    **1969** |      **2000** |
+
+The two are within ~1.6 % overall and a few percent per section, and per-coverslip is slower (119 s vs
+99 s, one model reload per coverslip). This confirms the earlier finding that the tiling was **not** the
+cause of the poor whole-slide segmentation: Cellpose already normalises per block, and the 128 px halo
+around each block means a seam does not cut a cell in two. The under-segmentation the operator saw was
+driven by cell diameter (the auto/30 px default is too large for the ~14 px cells here) and low
+bright-field contrast — both addressed by the diameter control and CLAHE. The per-coverslip mode is now
+available for the operator to confirm this for themselves, and remains useful if a future slide has
+coverslips different enough in brightness that a single whole-slide normalisation genuinely hurts.
 
 ## 2026-07-30 — A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation
 

@@ -150,6 +150,7 @@ class _TargetingSurface(Protocol):
     _seg_prob_thr: "QDoubleSpinBox"      # Cellpose cellprob_threshold — detection threshold
     _chk_seg_clahe: "QCheckBox"          # CLAHE bright-field enhancement (segmentation only)
     _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
+    _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
     _acq_obj_combo: "QComboBox"
     _fl_color_combo: "QComboBox"
     _bc_target_combo: "QComboBox"

@@ -1299,6 +1299,20 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_clahe_h.addWidget(seg_clahe_clip)
         grp_seg_layout.addWidget(_seg_clahe_row)
 
+        # Per-coverslip segmentation. When the slide's coverslip regions are drawn, hand Cellpose one
+        # coverslip's crop at a time instead of the whole slide, so its block seams and its
+        # per-block contrast normalisation are bounded by a single coverslip rather than crossing the
+        # dark gaps between them. Off by default (the whole-slide pass is the norm); enabled only once
+        # regions exist, and _on_segment_mosaic checks that again before it runs.
+        chk_seg_by_region = QCheckBox("Segment each coverslip separately")
+        self._chk_seg_by_region = chk_seg_by_region
+        chk_seg_by_region.setToolTip(
+            "Segment each drawn coverslip region on its own — Cellpose only ever sees one coverslip's "
+            "area, and tiles within it, never the whole slide at once. Draw the coverslip regions "
+            "first. The per-coverslip cell counts are reported so you can compare it against the "
+            "whole-slide result.")
+        grp_seg_layout.addWidget(chk_seg_by_region)
+
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
