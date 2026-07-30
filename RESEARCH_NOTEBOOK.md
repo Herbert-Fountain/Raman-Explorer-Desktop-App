@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-322 entries across 2 months, newest first — the same order as the notebook itself.
+323 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 315 entries
+### 2026-07 — 316 entries
 
+- 2026-07-30 — [One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples](#2026-07-30--one-slide-n-coverslips-a-per-point-well-tag-so-one-exported-point-list-routes-back-to-n-samples)
 - 2026-07-30 — [One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells](#2026-07-30--one-slide-n-coverslips-the-region-membership-model-that-splits-a-single-segmentation-back-to-its-wells)
 - 2026-07-29 — [A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved](#2026-07-29--a-scale-bar-drawn-from-a-hidden-widgets-default-a-worker-that-died-at-shutdown-and-a-gate-that-never-said-it-had-saved)
 - 2026-07-29 — [Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims](#2026-07-29--cross-well-results-phases-2-and-3-trends-against-any-plate-variable-and-a-figure-board-that-exports-what-it-claims)
@@ -350,6 +351,66 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples
+
+### Motivation
+
+A multi-coverslip slide exports **one** WITec point list for all its coverslips and gets **one** result
+file back. The returned spectra therefore have to be routed to the coverslip each came from, and there
+is nothing to route on: a cell's id is a Cellpose segmentation label, unique only within one
+coverslip's segmentation, so id 17 on coverslip A2 and id 17 on coverslip A4 are the same number. The
+WITec importer also accepts exactly three headerless columns (name, stage-x, stage-y), so a well tag
+cannot be a fourth column — it has to ride inside the point name, which is the only per-point field
+that survives the round trip to the instrument and back.
+
+### What was implemented
+
+The well tag is a leading `'{plate_id}__'` token on the point name — `A2__c17_p0`, and with a gate
+group `A2__HighFL_c17_p0`. Four pure additions carry it, test-first in
+`raman/session/pointlist_results.py` and `raman/targeting/targeting_export.py`:
+
+- **`well_tagged_name(well, base)`** — builds `'{well}__{base}'`, or returns `base` unchanged when
+  `well` is `None`, so a single-well export's names are byte-for-byte what they always were.
+- **`strip_well(name)`** and an extended **`parse_point_name`** — peel the leading well token back off,
+  exposing it as `ParsedName.well` and leaving the rest to the existing cell/blank/group parser.
+- **`partition_result_by_well(names_spec)`** — the read-back mirror: splits a returned result's
+  `{name: spectrum}` into `{well: {base_name: spectrum}}`, so each coverslip's subset (now free of the
+  cross-coverslip id collision) runs through the **unchanged** per-well merge.
+- The export planner `_stage_targets_for_cells` now wraps a cell's point name with its well when the
+  cell carries a `'well'` key, and leaves it untagged otherwise.
+
+### Methodological decisions
+
+- **The delimiter is a DOUBLE underscore, and that is what makes it unambiguous.** The gate-group
+  prefix is sanitised at export with runs of non-alphanumeric characters collapsed to a single `'_'`
+  (`targeting_export._safe`), so a `'__'` can never occur inside a group. A double underscore right
+  after a plate id is therefore, by construction, a well tag and nothing else — a group that happens
+  to be shaped like `A2` is followed by a single underscore and is left alone. A regression test pins
+  exactly this: `A2_c1_p0` parses as group `A2`, well `None`, while `A2__c1_p0` parses as well `A2`.
+  All characters are ASCII letters, digits and underscores, so the tagged name also survives WITec
+  Control 6's import unchanged.
+- **Routing happens BEFORE the merge, not inside it.** The returned points are partitioned by well and
+  each coverslip's subset is handed to the existing `merge_band_results` under its well-stripped base
+  name. This keeps the delicate merge internals — first-wins dedup, cross-round collision refusal,
+  blank re-keying, per-cell round provenance — completely untouched, and means the id collision is
+  resolved by separation rather than by threading a well through every one of those rules. The
+  load-bearing regression test gives cell id 1 to both A2 and A4 and asserts each spectrum lands under
+  its own well.
+- **Backward compatibility is a property, not a hope.** Every existing single-well name has no `'__'`
+  and no `'well'` key, so `well_tagged_name` returns it unchanged, `parse_point_name` reports `well =
+  None`, and the export planner writes the same string it always did. The full existing pointlist and
+  export test suites (101 tests) pass unchanged.
+
+### Verification
+
+Test-first: each function's tests were watched fail (a missing symbol, or a missing `.well`) before
+implementation, then pass. Every guard was mutation-tested — the double-underscore delimiter, the
+partition's routing key and its base-name key, the builder's delimiter and its untagged pass-through,
+and the parser attaching the recovered well — and each reddened the one test that guards it, then was
+restored. The read-back partition is committed as a proven primitive ahead of its ingest wiring, which
+lands with the one-parent-segmentation split that stamps each cell's `'well'`; the write side is
+already wired into the export planner. Additive and Qt-free; the application is unchanged at runtime.
 
 ## 2026-07-30 — One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells
 

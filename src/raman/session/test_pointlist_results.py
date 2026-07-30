@@ -57,6 +57,77 @@ def test_parse_unparseable_raises():
         plr.parse_point_name("totally_bogus")
 
 
+# --- multi-coverslip: a per-point well tag, so one slide's point list routes back to N wells --------
+#
+# A slide export writes ONE point list for N coverslips and gets ONE result file back. Cell ids are
+# unique only WITHIN a coverslip (they are segmentation labels), so id 1 on A2 and id 1 on A4 collide.
+# The well rides in the point NAME as a leading '{plate_id}__' token — the double underscore cannot
+# occur in a gate prefix (sanitisation collapses runs of non-alphanumerics to a single '_'), so it is
+# an unambiguous delimiter that also survives WITec's ascii/underscore import.
+
+def test_well_tagged_name_prefixes_the_plate_id():
+    assert plr.well_tagged_name("A2", "c17_p0") == "A2__c17_p0"
+
+
+def test_well_tagged_name_without_a_well_is_unchanged():
+    """A single-well export carries no well token, so the existing names are byte-for-byte unchanged."""
+    assert plr.well_tagged_name(None, "c17_p0") == "c17_p0"
+
+
+def test_parse_point_name_recovers_the_well_token():
+    p = plr.parse_point_name("A2__c17_p0")
+    assert (p.well, p.kind, p.cell_id, p.sub_point, p.group) == ("A2", "cell", 17, 0, None)
+
+
+def test_parse_point_name_recovers_the_well_and_the_gate_group_together():
+    p = plr.parse_point_name("A4__HighFL_c17_p0")
+    assert (p.well, p.kind, p.cell_id, p.sub_point, p.group) == ("A4", "cell", 17, 0, "HighFL")
+
+
+def test_parse_point_name_without_a_well_token_has_no_well():
+    assert plr.parse_point_name("HighFL_c42_p3").well is None
+
+
+def test_parse_point_name_does_not_mistake_a_single_underscore_for_a_well():
+    """A gate group shaped like a plate id (single underscore) is NOT a well tag — only the double
+    underscore is. 'A2_c1_p0' is group 'A2', well None; a crossed rule would steal the group."""
+    p = plr.parse_point_name("A2_c1_p0")
+    assert p.well is None and p.group == "A2"
+
+
+def test_strip_well_returns_the_well_and_the_base_name():
+    assert plr.strip_well("A2__c17_p0") == ("A2", "c17_p0")
+    assert plr.strip_well("c17_p0") == (None, "c17_p0")
+
+
+def test_well_tagged_name_round_trips_through_strip_well_for_every_well():
+    for well in ("A2", "A4", "A6", "D6"):
+        for base in ("c1_p0", "c17_p2", "blank_009", "HighFL_c3_p1"):
+            assert plr.strip_well(plr.well_tagged_name(well, base)) == (well, base)
+
+
+def test_partition_result_by_well_routes_colliding_ids_to_separate_wells():
+    """The load-bearing round-trip: cell id 1 exists on BOTH A2 and A4; the well token keeps them
+    apart so each spectrum reaches the coverslip it left from."""
+    a2, a4 = np.array([1.0, 1.0]), np.array([2.0, 2.0])
+    parts = plr.partition_result_by_well({"A2__c1_p0": a2, "A4__c1_p0": a4})
+    assert set(parts) == {"A2", "A4"}
+    assert np.array_equal(parts["A2"]["c1_p0"], a2)
+    assert np.array_equal(parts["A4"]["c1_p0"], a4)
+
+
+def test_partition_result_by_well_strips_the_token_so_base_names_feed_the_existing_merge():
+    """The per-well subset is keyed by the WELL-STRIPPED name (plain 'c1_p0'), so it runs through the
+    unchanged per-well merge with no cross-well collision and no merge-internals change."""
+    parts = plr.partition_result_by_well({"A2__HighFL_c1_p0": np.array([1.0])})
+    assert list(parts["A2"]) == ["HighFL_c1_p0"]
+
+
+def test_partition_result_by_well_puts_untagged_points_under_none():
+    parts = plr.partition_result_by_well({"c1_p0": np.array([1.0])})
+    assert list(parts) == [None] and list(parts[None]) == ["c1_p0"]
+
+
 def _fake_reader_factory(band_data):
     """band_data: {path: (names_to_spectrum_dict, wavenumbers)}."""
     def _reader(path):

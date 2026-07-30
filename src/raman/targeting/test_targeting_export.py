@@ -67,6 +67,21 @@ def test_single_inside_cell_emits_one_c_id_p0_target():
     assert plan.summary.n_dropped_outside_hull == 0
 
 
+def test_a_cell_carrying_a_well_gets_a_well_tagged_point_name():
+    """A multi-coverslip slide exports ONE point list; each cell carries its coverslip well, so the
+    point name is tagged and two cells with the same segmentation id on different wells stay distinct
+    and route back to the right sample."""
+    cells = [_cell(1, 50, 50, well="A2"), _cell(1, 40, 60, well="A4")]
+    plan = plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0, blanks=[])
+    assert sorted(_cell_target_names(plan)) == ["A2__c1_p0", "A4__c1_p0"]
+
+
+def test_a_cell_without_a_well_keeps_the_untagged_name():
+    """A single-well export is unchanged — no well key, no tag."""
+    plan = plan_gated_targets([_cell(7, 50, 50)], _HULL, {}, _T(), npts=1, tile_um=0.0, blanks=[])
+    assert _cell_target_names(plan) == ["c7_p0"]
+
+
 def test_target_stage_coords_come_from_the_transform():
     plan = plan_gated_targets([_cell(7, 50, 50)], _HULL, {}, _T(scale=2.0, bx=1000.0, by=2000.0),
                               npts=1, tile_um=0.0, blanks=[])

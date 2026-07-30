@@ -19,6 +19,12 @@ _logger = _get_logger("pointlist")
 
 # c{cid}_p{k} anchored at the end; any group prefix (may contain '_') precedes it.
 _CELL_RE = re.compile(r"c(\d+)_p(\d+)$")
+# A leading '{plate_id}__' well token for a multi-coverslip slide export. The DOUBLE underscore is
+# what makes it unambiguous: the gate prefix is sanitised with runs of non-alphanumerics collapsed to
+# a SINGLE '_' (see targeting_export._safe), so a '__' after a plate id can only be a well tag, never
+# part of a group. A cell id is unique only within one coverslip's segmentation, so this token is what
+# routes id 17 on A2 apart from id 17 on A4 when they share one exported point list and one result.
+_WELL_RE = re.compile(r"^([A-D][1-6])__(.+)$")
 _BLANK_RE = re.compile(r"blank_(\d+)$", re.IGNORECASE)
 _SIMPLE_CELL_RE = re.compile(r"cell_(\d+)$", re.IGNORECASE)
 
@@ -45,33 +51,72 @@ class ParsedName:
     cell_id: int         # source_label (cellpose/FL id) for cells; blank index for blanks
     sub_point: int       # within-cell sample index (p0 = centre); 0 for blanks/simple
     group: str | None    # FL-gate group label, or None
+    well: str | None = None   # coverslip well id (A2..) for a multi-well slide export, else None
+
+
+def strip_well(name):
+    """``(well_id, base_name)`` — peel a leading ``'{plate_id}__'`` well token off a point name.
+
+    ``(None, name)`` when there is none, which is every single-well export. The ``'__'`` delimiter
+    cannot occur in a gate prefix (it is collapsed to a single ``'_'`` at export), so a double
+    underscore right after a plate id is unambiguously a well tag — a group shaped like ``A2`` is
+    followed by a single underscore and is left alone.
+    """
+    m = _WELL_RE.match(str(name).strip())
+    if m:
+        return m.group(1), m.group(2)
+    return None, str(name).strip()
+
+
+def well_tagged_name(well, base: str) -> str:
+    """``'{well}__{base}'`` for a multi-coverslip slide export, or ``base`` unchanged when ``well`` is
+    ``None`` — so a single-well export's point names stay byte-for-byte what they have always been."""
+    return f"{well}__{base}" if well else str(base)
+
+
+def partition_result_by_well(names_spec: dict) -> dict:
+    """Split a returned result's ``{point_name: spectrum}`` into ``{well_id: {base_name: spectrum}}``
+    by the leading well token, so each coverslip's points can go through the UNCHANGED per-well merge.
+
+    This is the read-back mirror of the slide split: a cell id is unique only within one coverslip, so
+    routing by well BEFORE merging is what keeps id 17 on A2 apart from id 17 on A4. The per-well
+    subset is keyed by the WELL-STRIPPED base name (plain ``c17_p0``), which is exactly what
+    :func:`merge_band_results` already expects — no change to its internals. Points with no well token
+    land under ``None`` (an ordinary single-well result).
+    """
+    out: dict = {}
+    for name, spec in names_spec.items():
+        well, base = strip_well(name)
+        out.setdefault(well, {})[base] = spec
+    return out
 
 
 def parse_point_name(name: str) -> ParsedName:
-    """Inverse of the export naming. Handles `{group}c{cid}_p{k}` (gated export),
-    `blank_{nnn}`, and the simple `cell_{nnnn}` form. Anchors on the trailing
-    `c\\d+_p\\d+` so group prefixes containing '_' parse correctly."""
-    name = str(name).strip()
-    m = _CELL_RE.search(name)
+    """Inverse of the export naming. Handles an optional leading ``{plate_id}__`` well token, then
+    `{group}c{cid}_p{k}` (gated export), `blank_{nnn}`, and the simple `cell_{nnnn}` form. Anchors on
+    the trailing `c\\d+_p\\d+` so group prefixes containing '_' parse correctly."""
+    original = str(name).strip()
+    well, rest = strip_well(original)
+    m = _CELL_RE.search(rest)
     if m:
-        group = name[:m.start()]
+        group = rest[:m.start()]
         group = group[:-1] if group.endswith("_") else group
         return ParsedName("cell", int(m.group(1)), int(m.group(2)),
-                          group or None)
-    mb = _BLANK_RE.search(name)
+                          group or None, well=well)
+    mb = _BLANK_RE.search(rest)
     if mb:
-        return ParsedName("blank", int(mb.group(1)), 0, None)
-    ms = _SIMPLE_CELL_RE.search(name)
+        return ParsedName("blank", int(mb.group(1)), 0, None, well=well)
+    ms = _SIMPLE_CELL_RE.search(rest)
     if ms:
-        return ParsedName("cell", int(ms.group(1)), 0, None)
-    if _BLANKISH_RE.search(name):
+        return ParsedName("cell", int(ms.group(1)), 0, None, well=well)
+    if _BLANKISH_RE.search(rest):
         raise ValueError(
-            f"unparseable point name: {name!r} — this LOOKS LIKE A BACKGROUND (blank) point "
+            f"unparseable point name: {original!r} — this LOOKS LIKE A BACKGROUND (blank) point "
             f"but carries no parseable blank id, so it cannot be classified. Blanks must be "
             f"named blank_<number> (e.g. blank_006) exactly as the exporter writes them. "
             f"Refusing rather than importing it as a cell or skipping it: a mis-classified or "
             f"dropped background point is what makes a whole acquisition unusable.")
-    raise ValueError(f"unparseable point name: {name!r}")
+    raise ValueError(f"unparseable point name: {original!r}")
 
 
 def classify_point_names(names):
