@@ -160,3 +160,25 @@ def test_is_disjoint_flags_a_spatially_separated_round():
     assert is_disjoint(sq(5, 5), prior) is False                       # overlaps the prior square
     assert is_disjoint(sq(2, 2), [sq(0, 0), sq(100, 100)]) is False    # overlaps at least one prior
     assert is_disjoint(sq(0, 0), []) is True                           # no prior rounds → vacuously disjoint
+
+
+def test_blank_clearance_px_local_matches_full_transform_within_range_and_is_bounded():
+    """The per-click blank-clearance warn must NOT run a full-image distance transform (~4 s / 666 MB
+    on the full-res A2 — the reported freeze). The local search returns the SAME distance as the full
+    transform when a cell is within search_r, floors at search_r beyond it (enough for the threshold
+    warn), and matches the out-of-image 0.0."""
+    from raman.targeting.targeting import blank_clearance_px, blank_clearance_px_local
+    labels = np.zeros((200, 200), np.int32)
+    labels[100:110, 100:110] = 5                         # a 10x10 cell (rows/cols 100..109)
+    px, py = 80, 105                                      # 20 px left of the cell edge, same row
+    full = blank_clearance_px([(px, py)], labels)[0]
+    near = blank_clearance_px_local(px, py, labels, search_r=40)
+    assert full == pytest.approx(20.0) and near == pytest.approx(full), (
+        "within search_r the local distance equals the full transform")
+    # far from any cell with a small window -> floored at search_r, no full-image scan
+    assert blank_clearance_px_local(5, 5, labels, search_r=15) == 15.0
+    # the threshold decision agrees: far point clears 15 px, near point does NOT clear 40 px
+    assert blank_clearance_px_local(5, 5, labels, 15) >= 15 and near < 40
+    # out of bounds -> 0.0, matching blank_clearance_px
+    assert blank_clearance_px_local(-1, 5, labels, 10) == 0.0
+    assert blank_clearance_px([(-1, 5)], labels)[0] == 0.0

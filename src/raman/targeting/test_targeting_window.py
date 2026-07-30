@@ -4423,3 +4423,24 @@ def test_restore_of_a_legacy_session_under_the_legacy_representation_is_unchange
     ns._state = {}
     SessionMixin._restore_analysis_results(ns, {"group_stats_result": _stamped()})
     assert ns._state["group_stats_result"] == _stamped()
+
+
+def test_warn_if_blank_too_close_uses_bounded_local_clearance_not_full_transform(_app, monkeypatch):
+    """The per-click blank-clearance warn must call the O(search_r^2) LOCAL search, never the
+    full-image distance transform — that transform cost ~4 s / 666 MB on the full-res mosaic and ran on
+    every placement, which nearly froze the app each time a blank was dropped."""
+    import numpy as np
+    from unittest.mock import MagicMock
+    from raman.targeting import targeting as _t
+    from raman.targeting.targeting_gating import GatingMixin
+    calls = {"local": 0, "full": 0}
+    monkeypatch.setattr(_t, "blank_clearance_px_local",
+                        lambda x, y, labels, r: (calls.__setitem__("local", calls["local"] + 1), 100.0)[1])
+    monkeypatch.setattr(_t, "blank_clearance_px",
+                        lambda pts, labels: (calls.__setitem__("full", calls["full"] + 1), [100.0])[1])
+    ns = MagicMock()
+    ns._state = {"blank_px": [(1.0, 1.0)], "um_per_px": 1.13}
+    ns._blank_min_clearance = MagicMock(return_value=(30.0, 27.0))   # calibrated -> the check runs
+    ns._ensure_blank_labels = MagicMock(return_value=np.zeros((50, 50), dtype=int))
+    GatingMixin._warn_if_blank_too_close(ns, 10.0, 10.0)
+    assert calls["local"] == 1 and calls["full"] == 0, "per-click warn must use the bounded local search"

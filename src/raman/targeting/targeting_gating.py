@@ -582,8 +582,11 @@ class GatingMixin(_Base):
             labels = self._ensure_blank_labels()
             if labels is None:
                 return
-            from raman.targeting.targeting import blank_clearance_px as _bcp
-            _cl_px = _bcp([(x, y)], labels)[0]
+            # LOCAL search bounded by the clearance threshold — never a full-image distance transform.
+            # For a single placed point the full transform cost ~4 s and ~666 MB on the operator's
+            # full-res mosaic, run on EVERY click, which nearly froze the app each time a blank landed.
+            from raman.targeting.targeting import blank_clearance_px_local as _bcpl
+            _cl_px = _bcpl(x, y, labels, int(_min_px) + 1)
         except Exception:
             _logger.debug("blank clearance check skipped", exc_info=True)
             return

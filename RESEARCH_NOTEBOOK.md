@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-337 entries across 2 months, newest first — the same order as the notebook itself.
+338 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 330 entries
+### 2026-07 — 331 entries
 
+- 2026-07-30 — [Placing a blank ran a full-image distance transform every click (a ~4 s freeze)](#2026-07-30--placing-a-blank-ran-a-full-image-distance-transform-every-click-a-4-s-freeze)
 - 2026-07-30 — [A previous well's cell mask survived a new bright-field load and rendered mis-scaled](#2026-07-30--a-previous-wells-cell-mask-survived-a-new-bright-field-load-and-rendered-mis-scaled)
 - 2026-07-30 — [Choosing the segmentation channel: bright field, fluorescence, or both](#2026-07-30--choosing-the-segmentation-channel-bright-field-fluorescence-or-both)
 - 2026-07-30 — [Panning a zoomed-in mosaic reloaded the full-res crop on every move](#2026-07-30--panning-a-zoomed-in-mosaic-reloaded-the-full-res-crop-on-every-move)
@@ -365,6 +366,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — Placing a blank ran a full-image distance transform every click (a ~4 s freeze)
+
+### Motivation
+
+The operator reported that hand-placing a blank point nearly froze the application every single time, on
+the full-resolution mosaic.
+
+### What was implemented
+
+When a blank is placed, `_warn_if_blank_too_close` measures how far the point sits from the nearest cell
+and warns if it is inside the configured clearance. It obtained that distance from
+`targeting.blank_clearance_px`, which computes a **full-image Euclidean distance transform** of the
+label mask. That is the right algorithm for the auto-picker, which measures many blanks at once and
+amortises the single transform — but it was being run for a **single point on every click**. Measured on
+the operator's full-resolution A2 (9035×9216, 83 Mpx): one transform is ~4 s and allocates ~666 MB, so
+every blank placement stalled the UI for several seconds. A new `targeting.blank_clearance_px_local`
+searches only a window of `search_r` pixels around the point (O(search_r²)): it returns the exact
+distance when a cell is within that radius — so the warning and the micrometre value it prints are
+unchanged there — and `search_r` as a floor when the nearest cell is further, which is all the threshold
+warning needs. The per-click path now calls it with a radius set to the clearance threshold; the same
+100×100-pixel search that used to cost ~4 s now costs ~0.01 ms. The auto-picker keeps the full transform
+(correct and efficient for a batch). The label-mask rasterisation is already cached (rebuilt only when
+`labels` is `None`), so it is a one-time cost after each segmentation, not a per-click one.
+
+### Methodological decisions
+
+No scientific quantity changes: this is the same clearance measurement, computed locally instead of
+globally. The only behavioural difference is that a blank whose nearest cell is beyond the search radius
+now reports "at least `search_r`" rather than an exact large distance — which is immaterial, because the
+warning only fires below the threshold and the radius is the threshold. Worth recording that the
+landmark-fit RMS the operator also saw balloon (298 µm, one landmark at 1427 µm) is a **separate,
+data-side** matter — a mis-entered landmark coordinate dragging the affine fit, which the app already
+flags ("recheck a landmark/coord"); placing blanks does not recompute the fit (verified: no
+`_refresh_fit_accuracy` on that path), so the two were coincident, not causal.
+
+### Verification
+
+A unit test pins `blank_clearance_px_local` against the full transform: identical distance when a cell is
+within the search radius, a floor beyond it, and the same 0.0 for an out-of-image point. A wiring test
+asserts the per-click warn calls the local search and never the full transform, and it was
+mutation-tested (reverting the one-line swap turns it red). The per-click cost was measured directly —
+the full transform ~4 s / 666 MB versus the local window ~0.01 ms. The targeting suite and static guards
+pass (281 tests).
 
 ## 2026-07-30 — A previous well's cell mask survived a new bright-field load and rendered mis-scaled
 
