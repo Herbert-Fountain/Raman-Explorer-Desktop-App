@@ -207,7 +207,10 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 429       # 428→429 on 2026-07-30: `slide_regions` — the drawn coverslip rectangles for a
+MAX_SUBSCRIPTS = 430       # 429→430 on 2026-07-30: _apply_bf_loaded now clears the previous well's
+                           # stale segmentation (mosaic_cells + labels/seg_params) on a bare BF load, so
+                           # old cells can't render mis-scaled on a differently-sized new image.
+                           # 428→429 on 2026-07-30: `slide_regions` — the drawn coverslip rectangles for a
                            # multi-coverslip slide — is written once in SlideRegionsMixin._on_draw_slide_regions
                            # so the segmentation split and the landmark-coverage warning can read the regions
                            # the operator drew. Every state key here is reached by string; one new write site.

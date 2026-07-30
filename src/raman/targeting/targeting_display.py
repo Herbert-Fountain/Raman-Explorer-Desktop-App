@@ -949,9 +949,21 @@ class DisplayMixin(_Base):
         self._fl_item.clear()
         self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(False)
         self._tgl_fl.setEnabled(False); self._tgl_fl.blockSignals(False)
-        for _c in (self._state.get("mosaic_cells") or []):
-            _c.pop("fl", None)
-            _c.pop("fl_raw", None)               # invalidate raw + active together (new FOV)
+        # A new BF is a NEW IMAGE, so the previous well's SEGMENTATION is stale in exactly the way its
+        # nuclei are (cleared above): the cells, their id-keyed label MASK and the settings that made
+        # them all belong to the old image. The bare-BF-load path ("Add Tiff File") has nothing running
+        # after it — a session open runs _restore_cells / _restore_labels / _restore_seg_params BEHIND
+        # this apply and overwrites them, so clearing here is safe for that path too. Without this the
+        # previous well's cells stay resident, and because the new image is a DIFFERENT SIZE they render
+        # at their old, smaller coordinate range — compressed into the top-left corner. (The former
+        # behaviour only stripped each cell's FL readout and KEPT the cells, which is what produced the
+        # mis-scaled stale overlay.) Cleared to the SegmentationState defaults: mosaic_cells a real
+        # (mutable) empty list — the manual-draw path appends to it — and labels / seg_params None.
+        self._state["mosaic_cells"] = []
+        for _stale_seg in ("labels", "seg_params"):
+            self._state[_stale_seg] = None
+        self._invalidate_sample_pts_cache()   # id-reused preview points against the old cells are stale
+        self._show_mosaic_cells()             # WIPE the overlay items (dots + outlines), not just the store
         self._refresh_fl_status()
         self._refresh_readouts_indicator()
 

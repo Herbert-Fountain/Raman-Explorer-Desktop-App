@@ -171,13 +171,22 @@ def _bf_res():
             "ov": np.zeros((4, 4)), "ds": 1, "lo": 0.0, "hi": 1.0, "W": 4, "H": 4}
 
 
-def test_apply_bf_loaded_new_fov_drops_stale_fl_raw_and_provenance(_app):
+def test_apply_bf_loaded_new_fov_clears_the_previous_segmentation(_app):
+    """A new BF is a NEW IMAGE, so the previous well's segmentation must be CLEARED, not kept: keeping
+    the old cells (in the old image's coordinates) is what rendered them mis-scaled — compressed into
+    the top-left corner — on a differently-sized new image. Cells, the id-keyed label mask and the
+    settings all go, the overlay is wiped (not just the store), and the readout provenance is dropped."""
+    import numpy as np
     st = _seeded_state()
-    targeting_window.TargetingWindow._apply_bf_loaded(_bf_apply_self(st), _bf_res())
-    assert all("fl" not in c for c in st["mosaic_cells"]), (
-        "a new BF (new FOV) must drop every cell's stale readout")
-    assert all("fl_raw" not in c for c in st["mosaic_cells"]), (
-        "a new BF must ALSO drop the preserved raw — else fl_raw is orphaned (belongs to the old FOV)")
+    st["labels"] = np.ones((4, 4), dtype=int)
+    st["seg_params"] = {"flow_threshold": 0.4, "cellprob_threshold": -1.0}
+    ns = _bf_apply_self(st)
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, _bf_res())
+    assert st["mosaic_cells"] == [] and isinstance(st["mosaic_cells"], list), (
+        "the previous well's cells must be cleared to a real empty list, not kept and re-drawn on the "
+        "new (differently-sized) image")
+    assert st["labels"] is None and st["seg_params"] is None, "the stale label mask + settings go too"
+    assert ns._show_mosaic_cells.called, "the cell overlay must be redrawn (wiped), not just the store"
     assert "readout_flatfield" not in st["fl"], (
         "a new BF must drop the readout provenance describing the now-stale readouts")
 
@@ -1455,8 +1464,9 @@ def test_apply_session_does_not_bleed_well_a_savable_keys_into_well_b(_app, monk
     assert ns._state["fl"]["path"] is None
     assert ns._state["fl"]["orig_name"] is None
     assert "readout_flatfield" not in ns._state["fl"]
-    assert "fl" not in ns._state["mosaic_cells"][0]
-    assert "fl_raw" not in ns._state["mosaic_cells"][0]
+    # A new BF clears the previous well's cells entirely (stronger than stripping their FL): well A's
+    # segmentation, in A's image coordinates, must not survive into B where it would render mis-scaled.
+    assert ns._state["mosaic_cells"] == []
 
 
 def test_apply_session_replaces_well_a_stitch_with_well_b_stitch(_app, monkeypatch):
@@ -1687,7 +1697,7 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     assert ns._state["region_polys"] == [] and ns._state["include_polys"] == []
     assert ns._state["_cov_args"] is None and ns._state["measured_ids"] is None and ns._state["scan_path"] is None
     assert ns._state["fl"]["stack"] is None, "the loaded FL overlay is invalidated for the new FOV"
-    assert "fl" not in ns._state["mosaic_cells"][0], "per-cell FL readouts are cleared"
+    assert ns._state["mosaic_cells"] == [], "the previous image's cells are cleared, not kept"
     assert ns._do_reset_corners.called and ns._fl_item.clear.called
     assert ns._state["bf_orig_name"] == "scan01.tif"
     ns._lbl_bf_filename.setText.assert_called_with("scan01.tif")

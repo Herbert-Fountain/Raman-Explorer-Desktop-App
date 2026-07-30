@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-336 entries across 2 months, newest first — the same order as the notebook itself.
+337 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 329 entries
+### 2026-07 — 330 entries
 
+- 2026-07-30 — [A previous well's cell mask survived a new bright-field load and rendered mis-scaled](#2026-07-30--a-previous-wells-cell-mask-survived-a-new-bright-field-load-and-rendered-mis-scaled)
 - 2026-07-30 — [Choosing the segmentation channel: bright field, fluorescence, or both](#2026-07-30--choosing-the-segmentation-channel-bright-field-fluorescence-or-both)
 - 2026-07-30 — [Panning a zoomed-in mosaic reloaded the full-res crop on every move](#2026-07-30--panning-a-zoomed-in-mosaic-reloaded-the-full-res-crop-on-every-move)
 - 2026-07-30 — [The zoomed-out overview was strided, so it aliased away thin structure](#2026-07-30--the-zoomed-out-overview-was-strided-so-it-aliased-away-thin-structure)
@@ -364,6 +365,55 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — A previous well's cell mask survived a new bright-field load and rendered mis-scaled
+
+### Motivation
+
+The operator reported that after loading a new well's bright field, the segmented-cell overlay (green
+dots, yellow outlines, the gate hull) appeared crammed into the top-left corner of the image, with the
+readout still claiming a cell count from before. It looked like a gross under-detection, but it was not
+a segmentation-quality problem: it was the *previous* well's cell mask being kept and re-drawn on the
+new image.
+
+### What was implemented
+
+The bug was in `_apply_bf_loaded`. Loading a bright field is a new image — a new field of view — so
+the previous well's segmentation (its cells, their id-keyed label mask, and the settings that produced
+them) is stale. The session-open path already handles this: `_apply_bf_loaded` runs first, then
+`_restore_cells` / `_restore_labels` / `_restore_seg_params` overwrite everything from the saved
+bundle. But the bare "Add Tiff File" load has nothing running after it, and `_apply_bf_loaded` — while
+it cleared nuclei, coverage, gate polygons and the FL overlay — did **not** clear the cells. Worse, it
+explicitly *kept* them and only stripped each cell's fluorescence readout. So the old cells stayed
+resident, and because they carry pixel coordinates from the old image, they were drawn at that old
+coordinate range on the new one; when the new image was larger, the whole mask collapsed into the
+top-left corner. `_apply_bf_loaded` now clears the segmentation to its defaults (`mosaic_cells` to a
+fresh empty list, `labels` and `seg_params` to `None`), invalidates the sample-point cache, wipes the
+overlay via `_show_mosaic_cells`, and refreshes the readout indicator — exactly the pattern the
+function already used for the stale nucleus mask. The fluorescence-load path is deliberately left
+alone: loading a new FL is the *same* field of view with a new stain, so its cells are still valid.
+
+### Methodological decisions
+
+This is a display/state-hygiene fix; it changes no measurement. The one behavioural change worth
+calling out is that a bright-field load now *discards* the current segmentation rather than preserving
+it — which is correct, because the cells belong to the image that produced them. Anyone who reloads the
+same field and wants the cells back either re-runs segmentation or opens the saved session (which
+restores them). The clear is safe on the session-open path because the restores run after it.
+
+### Verification
+
+The existing `_apply_bf_loaded` tests that asserted the old "keep the cells, strip their FL" behaviour
+were updated to assert the correct one — the cells are cleared to a real empty list, and the label mask
+and settings go with them. A new test pins the full clear and that the overlay is redrawn (not merely
+the store), and it was mutation-tested: restoring the old keep-the-cells behaviour turns it red. The
+targeting suite and the static guards pass (644 tests; MAX_SUBSCRIPTS raised 429→430 for the two new
+`_state[...]` clears, with the reason recorded). Most importantly, the app was booted offscreen and the
+scenario reproduced: a fake segmentation was rendered on a 400×400 bright field (2 dots, 12 outline
+points on the real pyqtgraph items), then a differently-sized 800×600 bright field was loaded — after
+which the store is empty and the **rendered** overlay items are wiped to zero points, with the readout
+label reset. That last check matters because pyqtgraph keeps its last `setData`, so a cleared store can
+still be drawn; here the canvas itself is confirmed clean.
 
 ## 2026-07-30 — Choosing the segmentation channel: bright field, fluorescence, or both
 
