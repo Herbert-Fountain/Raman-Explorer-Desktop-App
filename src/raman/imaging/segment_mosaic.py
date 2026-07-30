@@ -286,12 +286,15 @@ def make_array_reader(arr):
     compositing it from tiles. Mirrors make_tile_reader so the SAME
     segment_mosaic engine runs on a single image with no stitch plan.
 
-    `arr` must be a 2-D image (H, W); reduce RGB to one channel before calling.
+    ``arr`` is a 2-D image ``(H, W)`` or a channel image ``(H, W, C)``. The channel axis is preserved
+    in each block, so a combined multi-channel segmentation (e.g. bright field + fluorescence stacked)
+    runs through the same engine — the block is passed straight to the runner, which tells Cellpose
+    where the channels are.
     """
     a = np.asarray(arr)
-    if a.ndim != 2:
+    if a.ndim not in (2, 3):
         raise ValueError(
-            f"make_array_reader expects a 2-D image, got shape {a.shape}")
+            f"make_array_reader expects a 2-D or (H, W, C) image, got shape {a.shape}")
 
     def read_block(x0, y0, x1, y1):
         return np.ascontiguousarray(a[int(y0):int(y1), int(x0):int(x1)])
@@ -661,10 +664,16 @@ def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
 
     def run_seg(img):
         d = diameter or None                      # 0 is the app's "auto" sentinel
+        multichannel = np.asarray(img).ndim == 3  # (H,W,C): a combined BF+FL input
         if api == "v3":
-            out = model.eval(img, diameter=d, channels=[0, 0], **_tuned)
+            # cyto3's 2-channel convention is [cytoplasm, nucleus]; 1-indexed so [1, 2] segments
+            # channel 0 (BF) using channel 1 (FL) as the second cue. A plain 2-D image is [0, 0].
+            out = model.eval(img, diameter=d, channels=([1, 2] if multichannel else [0, 0]), **_tuned)
         else:
-            out = model.eval(img, diameter=d, **_tuned)
+            # Cellpose-SAM is channel-generic; it just needs to be told which axis holds the channels,
+            # or it reads a (H,W,C) image as a Z stack.
+            extra = {"channel_axis": 2} if multichannel else {}
+            out = model.eval(img, diameter=d, **extra, **_tuned)
         return out[0] if isinstance(out, (tuple, list)) else out
 
     return run_seg, gpu

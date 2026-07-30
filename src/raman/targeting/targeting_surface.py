@@ -151,6 +151,7 @@ class _TargetingSurface(Protocol):
     _chk_seg_clahe: "QCheckBox"          # CLAHE bright-field enhancement (segmentation only)
     _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
+    _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
     _acq_obj_combo: "QComboBox"
     _fl_color_combo: "QComboBox"
     _bc_target_combo: "QComboBox"

@@ -574,53 +574,87 @@ class SegmentationMixin(_Base):
             self._log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
                  f"{exc}", color="red")
             return
-        if st and st.get("plan"):
-            # Restored stitched-mosaic session: composite blocks from tiles.
-            plan = st["plan"]
-            bfk = st.get("bf_channel") or plan["ref"]
-            W, H = plan["W"], plan["H"]
-            read_block = _seg.make_tile_reader(plan, bfk)
-            _clahe_per_block = True                # a mosaic is composited on the fly, block by block
-        else:
-            # Single pre-stitched BF image: read blocks from the loaded array.
-            H, W = int(_bf.shape[0]), int(_bf.shape[1])
-            read_block = _seg.make_array_reader(_bf)
-            _clahe_per_block = False
+        # Which channel(s) Cellpose sees: bright field, fluorescence, or both stacked as a 2-channel
+        # image. FL resolves the confluent low-contrast cells that BF alone misses; combined lets the
+        # model use BF morphology AND FL signal. FL/combined need the fluorescence loaded and the same
+        # pixel frame as BF (they are, being acquired/stitched together).
+        _mode = self._seg_input_combo.currentData()          # "bf" | "fl" | "both"
+        _fl2d = None
+        if _mode in ("fl", "both"):
+            _flstack = (self._state.get("fl") or {}).get("stack")
+            if _flstack is not None and len(_flstack):
+                _fl2d = _np.asarray(_flstack[0])
+            if _fl2d is None:
+                self._log("Segment on fluorescence needs a fluorescence image loaded first.", color="red")
+                return
+            if _bf is not None and tuple(_fl2d.shape[:2]) != (int(_bf.shape[0]), int(_bf.shape[1])):
+                self._log(f"Bright field {tuple(_bf.shape[:2])} and fluorescence {tuple(_fl2d.shape[:2])} "
+                          f"are different sizes; they must match to segment on fluorescence.", color="red")
+                return
+        _mode_label = {"bf": "bright field", "fl": "fluorescence",
+                       "both": "bright field + fluorescence"}[_mode]
         # Per-coverslip mode: hand Cellpose one drawn coverslip crop at a time instead of the whole
         # slide, so block seams and per-block contrast normalisation never cross the gaps between
         # coverslips. Needs the loaded slide ARRAY (not a composited mosaic) and the regions drawn.
         _regions = self._state.get("slide_regions") or None
         _by_region = bool(self._chk_seg_by_region.isChecked())
-        if _by_region and _bf is None:
-            self._log("Per-coverslip segmentation needs the loaded slide image, which this restored "
-                      "mosaic session does not have — segmenting the whole image instead.",
-                      color="orange")
-            _by_region = False
-        if _by_region and not _regions:
-            self._log("Draw the coverslip regions first (Draw Slide Regions), then re-run to segment "
-                      "each coverslip separately.", color="red")
-            return
-        # Optional CLAHE contrast enhancement for faint cells — SEGMENTATION ONLY (the raw image still
-        # drives the display and every readout). Whole-slide: a single in-memory image is enhanced once
-        # (no tile seams); a composited mosaic is enhanced block by block (the halo makes the seams
-        # harmless at cell scale). Per-coverslip: each coverslip's crop is enhanced on its own, so the
-        # contrast is stretched within one coverslip's area — that is the ``_enhance`` callable below.
+        # CLAHE contrast enhancement, applied to the BRIGHT-FIELD channel only (FL is already high
+        # contrast) — SEGMENTATION ONLY; the raw images still drive the display and every readout.
         _enhance = None
-        if self._chk_seg_clahe.isChecked():
+        if self._chk_seg_clahe.isChecked() and _mode in ("bf", "both"):
             from raman.imaging.contrast import clahe_enhance as _clahe
             _clip = float(self._seg_clahe_clip.value())
             self._log(f"Enhancing bright-field contrast (CLAHE, strength {_clip:.3f}) for segmentation.")
+            if _mode == "both":
+                def _enhance(_a, _c=_clip):        # a is (H,W,2): enhance BF (ch0), keep FL (ch1)
+                    return _np.stack([_clahe(_a[..., 0], clip_limit=_c).astype(_np.float32),
+                                      _a[..., 1].astype(_np.float32)], axis=-1)
+            else:
+                def _enhance(_a, _c=_clip):
+                    return _clahe(_a, clip_limit=_c)
+        _src = None                                # the in-memory source array (2-D, or (H,W,2) combined)
+        if st and st.get("plan"):
+            # Restored stitched-mosaic session: composite blocks from tiles (bright field only).
+            if _mode != "bf":
+                self._log("Segment on fluorescence/combined needs the loaded images; this restored "
+                          "mosaic has only bright field — segmenting bright field.", color="orange")
+                _mode = "bf"; _mode_label = "bright field"
+            if _by_region:
+                self._log("Per-coverslip segmentation needs the loaded slide image — segmenting the "
+                          "whole mosaic instead.", color="orange")
+                _by_region = False
+            plan = st["plan"]
+            bfk = st.get("bf_channel") or plan["ref"]
+            W, H = plan["W"], plan["H"]
+            read_block = _seg.make_tile_reader(plan, bfk)
+            if _enhance is not None:               # enhance each composited block (halo hides the seams)
+                _base_rb = read_block
 
-            def _enhance(_a, _c=_clip):
-                return _clahe(_a, clip_limit=_c)
-            if not _by_region:                     # per-coverslip enhances each crop, not the whole image
-                if _clahe_per_block:
-                    _base_rb = read_block
-
-                    def read_block(x0, y0, x1, y1, _b=_base_rb, _c=_clip):
-                        return _clahe(_b(x0, y0, x1, y1), clip_limit=_c)
-                else:
-                    read_block = _seg.make_array_reader(_clahe(_bf, clip_limit=_clip))
+                def read_block(x0, y0, x1, y1, _b=_base_rb, _e=_enhance):
+                    return _e(_b(x0, y0, x1, y1))
+        else:
+            # Single loaded image(s): build the source array for the chosen channel(s).
+            if _by_region and not _regions:
+                self._log("Draw the coverslip regions first (Draw Slide Regions), then re-run to "
+                          "segment each coverslip separately.", color="red")
+                return
+            _bfc = _np.asarray(_bf).astype(_np.float32) if _bf is not None else None
+            if _mode == "bf":
+                _src = _bfc
+            elif _mode == "fl":
+                _src = _np.asarray(_fl2d).astype(_np.float32)
+            else:
+                _src = _np.stack([_bfc, _np.asarray(_fl2d).astype(_np.float32)], axis=-1)
+            H, W = int(_src.shape[0]), int(_src.shape[1])
+            # Per-coverslip enhances each crop on its own (via _enhance); the whole-image path bakes
+            # the enhancement in once here so the block engine reads it straight.
+            if _by_region:
+                read_block = None
+            elif _enhance is not None:
+                read_block = _seg.make_array_reader(_enhance(_src))
+            else:
+                read_block = _seg.make_array_reader(_src)
+        self._log(f"Segmenting on {_mode_label}.")
         diam = float(self._seg_mosaic_diam.value())
         # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
         seg_knobs = self._segmentation_knobs()
@@ -719,7 +753,7 @@ class SegmentationMixin(_Base):
             is_cancelled = cancel_ev.is_set
             if _by_region:
                 return _seg.run_segmentation_by_regions(
-                    _bf, _regions, diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance,
+                    _src, _regions, diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance,
                     on_start=on_start, on_plan=on_plan, progress=progress,
                     on_region=lambda w, i, n, c: task.report(("region", w, i, n, c)),
                     is_cancelled=is_cancelled)

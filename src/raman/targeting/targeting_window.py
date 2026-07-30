@@ -1219,10 +1219,28 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _update_sample_preview."""
         from qtpy.QtWidgets import (QGroupBox, QVBoxLayout, QWidget, QLabel,
                                     QPushButton, QHBoxLayout, QSpinBox, QCheckBox,
-                                    QDoubleSpinBox)
+                                    QDoubleSpinBox, QComboBox)
         # ---- Full-mosaic segmentation (independent of calibration) -----------
         grp_seg = QGroupBox("Segment Cells")
         grp_seg_layout = QVBoxLayout(grp_seg)
+        # Which channel(s) Cellpose segments on. Bright field alone misses the confluent, low-contrast
+        # cells that fluorescence resolves; combined lets the model use both. Default bright field, so
+        # nothing changes until asked.
+        _seg_input_row = QWidget()
+        _seg_input_h = QHBoxLayout(_seg_input_row)
+        _seg_input_h.setContentsMargins(0, 0, 0, 0)
+        _seg_input_h.addWidget(QLabel("Segment on:"))
+        seg_input_combo = QComboBox()
+        self._seg_input_combo = seg_input_combo
+        seg_input_combo.addItem("Bright field", "bf")
+        seg_input_combo.addItem("Fluorescence", "fl")
+        seg_input_combo.addItem("Bright field + Fluorescence", "both")
+        seg_input_combo.setToolTip(
+            "Which image Cellpose segments. Bright field is the default. Fluorescence usually finds "
+            "many more cells in a dense, low-contrast field (but only where the stain marks them). "
+            "Bright field + Fluorescence hands the model both as one 2-channel image.")
+        _seg_input_h.addWidget(seg_input_combo, 1)
+        grp_seg_layout.addWidget(_seg_input_row)
         _seg_diam_row = QWidget()
         _seg_diam_h = QHBoxLayout(_seg_diam_row)
         _seg_diam_h.setContentsMargins(0, 0, 0, 0)

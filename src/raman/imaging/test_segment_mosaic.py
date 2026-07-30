@@ -128,9 +128,21 @@ def test_make_array_reader_crop_and_contiguity():
     assert np.array_equal(rb(2.9, 3.9, 5.1, 7.1), arr[3:7, 2:5])
 
 
-def test_make_array_reader_rejects_non_2d():
+def test_make_array_reader_accepts_a_channel_axis():
+    """A (H,W,C) image (e.g. BF+FL stacked for a combined segmentation) reads through the SAME engine:
+    the block keeps its channel axis so the runner can hand every channel to Cellpose."""
+    arr = np.arange(4 * 5 * 2).reshape(4, 5, 2).astype(np.uint16)     # H=4, W=5, C=2
+    rb = make_array_reader(arr)
+    blk = rb(1, 1, 4, 3)                                              # x0,y0,x1,y1
+    assert blk.shape == (2, 3, 2) and blk.flags["C_CONTIGUOUS"]       # (h,w,C)
+    assert np.array_equal(blk, arr[1:3, 1:4, :])
+
+
+def test_make_array_reader_rejects_non_image():
     with pytest.raises(ValueError):
-        make_array_reader(np.zeros((3, 3, 3)))
+        make_array_reader(np.zeros(5))                               # 1-D
+    with pytest.raises(ValueError):
+        make_array_reader(np.zeros((2, 2, 2, 2)))                    # 4-D
 
 
 # --------------------------------------------------------------------------- #
@@ -372,6 +384,17 @@ def test_each_knob_is_forwarded_when_set(monkeypatch):
     assert kw["cellprob_threshold"] == -1.5
     assert kw["normalize"] is False
     assert kw["min_size"] == 40
+
+
+def test_run_seg_passes_channel_axis_only_for_a_multichannel_image(monkeypatch):
+    """A 2-D image keeps the plain call (byte-identical to today). A (H,W,C) image — the BF+FL combined
+    input — must tell the model where the channel axis is, or the channels are mis-read as a Z stack."""
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    run_seg(np.zeros((8, 8, 2), dtype=np.float32))
+    assert "channel_axis" not in model.calls[0], "a 2-D input keeps the plain call"
+    assert model.calls[1].get("channel_axis") == 2, "a (H,W,C) input declares the channel axis"
 
 
 def test_a_zero_cellprob_threshold_is_forwarded_not_treated_as_unset(monkeypatch):

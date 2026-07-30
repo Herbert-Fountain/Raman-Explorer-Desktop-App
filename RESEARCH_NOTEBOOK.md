@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-335 entries across 2 months, newest first — the same order as the notebook itself.
+336 entries across 2 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 328 entries
+### 2026-07 — 329 entries
 
+- 2026-07-30 — [Choosing the segmentation channel: bright field, fluorescence, or both](#2026-07-30--choosing-the-segmentation-channel-bright-field-fluorescence-or-both)
 - 2026-07-30 — [Panning a zoomed-in mosaic reloaded the full-res crop on every move](#2026-07-30--panning-a-zoomed-in-mosaic-reloaded-the-full-res-crop-on-every-move)
 - 2026-07-30 — [The zoomed-out overview was strided, so it aliased away thin structure](#2026-07-30--the-zoomed-out-overview-was-strided-so-it-aliased-away-thin-structure)
 - 2026-07-30 — [Segmenting each coverslip on its own, and measuring whether it helps](#2026-07-30--segmenting-each-coverslip-on-its-own-and-measuring-whether-it-helps)
@@ -363,6 +364,57 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-07-30 — Choosing the segmentation channel: bright field, fluorescence, or both
+
+### Motivation
+
+On a confluent, low-contrast fibroblast monolayer, bright-field segmentation catches only a fraction of
+the cells even at full resolution and with the best model — measured on an A2 crop, Cellpose-SAM found
+76 cells in bright field. The cells are far better resolved in the fluorescence channel. A sweep on the
+same crop made the gap concrete: 76 cells on bright field, **977 on fluorescence alone**, and 723 on a
+combined two-channel input. So the operator asked to be able to segment on each.
+
+### What was implemented
+
+A **"Segment on"** selector in the Segment Cells panel with three choices — Bright field (the default,
+unchanged behaviour), Fluorescence, and Bright field + Fluorescence. The choice decides what Cellpose
+sees:
+
+- The segmentation engine now accepts a channel axis. ``segment_mosaic.make_array_reader`` passes a
+  ``(H, W, C)`` block through unchanged, and the Cellpose runner tells the model where the channels are
+  (``channel_axis`` for Cellpose-SAM; the ``[1, 2]`` cyto/second-channel convention for the older v3
+  API). A plain 2-D image is still called exactly as before, so bright-field segmentation is
+  byte-identical to what it was.
+- ``_on_segment_mosaic`` builds a single source array for the chosen channel — the bright field, the
+  active fluorescence channel, or the two stacked as a 2-channel image — and everything downstream (the
+  whole-slide path, the per-coverslip path, CLAHE) segments that source. Fluorescence and combined need
+  the fluorescence loaded and in the same pixel frame as the bright field (they are, being stitched
+  together); a size mismatch or a missing fluorescence image is refused with a message rather than
+  guessed at. CLAHE is applied to the bright-field channel only, since fluorescence is already high
+  contrast.
+
+### Methodological decisions
+
+This changes only which image is fed to the detector, never a measurement: the raw bright field and
+fluorescence still drive the display and every readout. It is worth being explicit that the three
+inputs answer different questions and are not interchangeable — bright field counts all cells but under-
+segments a dense field; fluorescence resolves far more cells here but, for the SA-β-Gal stain in use,
+only marks senescent ones, so a fluorescence count is senescence-biased, not a total cell count;
+combined lets the model use bright-field morphology together with the fluorescence signal. The right
+choice depends on what is being asked, which is why the control is exposed rather than decided.
+
+### Verification
+
+Unit tests, written test-first: ``make_array_reader`` accepts a channel axis and rejects genuinely
+non-image shapes; the runner passes ``channel_axis`` for a ``(H, W, C)`` input and omits it for a 2-D
+one (so existing bright-field behaviour is unchanged). The full targeting and segmentation suites pass
+(682 tests) with no new lint. A real Cellpose run confirmed the two-channel source flows through the
+whole block engine — seams, dedup and outlines — returning normal cells (240 on a 1600 px combined
+crop). The app was booted offscreen with synthetic bright field = 100 and fluorescence = 200: selecting
+Bright field feeds a 2-D source of 100, Fluorescence a 2-D source of 200, and Bright field +
+Fluorescence a ``(H, W, 2)`` source with channel 0 = 100 and channel 1 = 200 — i.e. each option feeds
+exactly the intended image.
 
 ## 2026-07-30 — Panning a zoomed-in mosaic reloaded the full-res crop on every move
 
