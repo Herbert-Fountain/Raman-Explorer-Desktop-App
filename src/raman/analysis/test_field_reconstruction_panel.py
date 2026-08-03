@@ -64,28 +64,34 @@ def test_panel_builds_and_computes_table(_app):
     assert [table.item(i, 0).text() for i in range(6)] == ["1", "3", "5", "8", "10", "15"]
 
 
-def test_panel_shows_precision_and_strategy_and_saves(_app):
+def test_panel_computes_and_auto_stores_result_in_session(_app):
+    """No separate 'Save Result → Session' button: computing the reconstruction stores it straight into
+    the persisted session key, which marks the session dirty so the MAIN Save icon writes it to disk.
+    (The old button copied it into memory and said 'saved to session' while the disk save had not
+    happened, so the title stayed 'Unsaved changes'.)"""
     import json
+    from qtpy.QtWidgets import QTableWidget, QPushButton
     explore, bridge = _sources()
     cfg = {"field_reconstruction": {"gp_restarts": 0}}
     w = build_field_reconstruction_widget(None, _explore_source=explore,
                                           _targeting_bridge=bridge, cfg=cfg)
-    from qtpy.QtWidgets import QTableWidget
+    assert not any("Save Result" in b.text() for b in w.findChildren(QPushButton)), (
+        "the extra 'Save Result → Session' button must be gone — compute auto-stores")
+    assert bridge.state.get("field_reconstruction_result") is None, "nothing stored before a compute"
     table = w.findChild(QTableWidget)
     _run_button(w).click()                              # compare checkbox is checked by default
     assert _wait_for(lambda: table.rowCount() == 6)
     texts = _status_labels(w)
     assert any("Precision at N=" in t for t in texts)
     assert any("Placement advantage (greedy − random)" in t for t in texts)
-    # Save → session writes a JSON-serializable payload under the persisted key.
-    save = _button(w, "Save Result")
-    assert save.isEnabled()
-    save.click()
+    # The COMPUTE (not a button) wrote a JSON-serializable payload under the persisted key.
     payload = bridge.state.get("field_reconstruction_result")
-    assert payload is not None
+    assert payload is not None, "compute must store the result in the session state so Save persists it"
     json.dumps(payload)                                 # must be JSON-native (no numpy scalars/tuples)
     assert payload["params"]["kernel_provenance"] == "leave-one-cell-out"
     assert len(payload["table"]) == 6
+    assert any("press the Save icon" in t for t in _status_labels(w)), (
+        "the panel must point the operator at the main Save icon, not claim it saved")
 
 
 def test_panel_primary_maximin_populates_precision_and_csv(_app, tmp_path, monkeypatch):

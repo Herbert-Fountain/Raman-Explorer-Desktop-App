@@ -139,11 +139,12 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     save_row = QWidget()
     srow = QHBoxLayout(save_row)
     srow.setContentsMargins(0, 0, 0, 0)
-    save_btn = QPushButton("Save Result → Session")
-    save_btn.setEnabled(False)
+    # No "Save Result → Session" button: the result is stored in the session state the moment it is
+    # computed (below), which marks the session dirty so the MAIN Save icon writes it to disk like every
+    # other edit. A separate button that copied it into memory and said "saved to session" read as done
+    # while the title still said "Unsaved changes".
     csv_btn = QPushButton("Export Table CSV")
     csv_btn.setEnabled(False)
-    srow.addWidget(save_btn)
     srow.addWidget(csv_btn)
     srow.addStretch(1)
     lay.addWidget(save_row)
@@ -253,7 +254,14 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             strategy_lbl.setVisible(False)
         _last["payload"] = _build_payload(res, rows, sentence, ref_N, prec, strat, primary)
         _last["csv"] = fr_mod().deliverable_csv(res, primary)
-        save_btn.setEnabled(True)
+        # Store the result in the session state ON COMPUTE. `field_reconstruction_result` is a savable
+        # key, so this assignment marks the session dirty (title -> "Unsaved changes") and the main Save
+        # icon writes it to disk — the normal save flow, no separate button.
+        stt = getattr(_targeting_bridge, "state", None)
+        if stt is not None:
+            stt["field_reconstruction_result"] = _last["payload"]
+            status.setText(status.text()
+                           + "  ✓ stored — press the Save icon to write it to the session file.")
         csv_btn.setEnabled(True)
 
     def _run(*_a):
@@ -286,8 +294,8 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             return
 
         _cfg = cfg
-        # A new run invalidates the previous saveable result.
-        save_btn.setEnabled(False)
+        # A new run invalidates the previous result's CSV until this one finishes; the stored session
+        # result is overwritten when the new compute reaches _summarize_and_save.
         csv_btn.setEnabled(False)
 
         def _compute():
@@ -331,14 +339,6 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                      group="field-recon", name="field-recon",
                      busy=(run_btn, status, "Kriging + nested-greedy over each cell…"))
 
-    def _save(*_a):
-        if _last.get("payload") is None:
-            return
-        stt = getattr(_targeting_bridge, "state", None)
-        if stt is not None:
-            stt["field_reconstruction_result"] = _last["payload"]
-            status.setText(status.text() + "  ✓ saved to session.")
-
     def _export_csv(*_a):
         if not _last.get("csv"):
             return
@@ -355,7 +355,6 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             status.setText(f"CSV export failed: {_e}")
 
     run_btn.clicked.connect(_run)
-    save_btn.clicked.connect(_save)
     csv_btn.clicked.connect(_export_csv)
     return w
 

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-339 entries across 3 months, newest first — the same order as the notebook itself.
+340 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 1 entry
+### 2026-08 — 2 entries
 
+- 2026-08-03 — [Field Reconstruction result saves through the normal Save flow, not a private button](#2026-08-03--field-reconstruction-result-saves-through-the-normal-save-flow-not-a-private-button)
 - 2026-08-03 — [An import button for the Optimal Sensor Placement experiment](#2026-08-03--an-import-button-for-the-optimal-sensor-placement-experiment)
 
 ### 2026-07 — 331 entries
@@ -370,6 +371,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-03 — Field Reconstruction result saves through the normal Save flow, not a private button
+
+### Motivation
+
+The Field Reconstruction (Optimal Sensor Placement, Phase 2) tab had its own "Save Result → Session"
+button. Pressing it reported "✓ saved to session," yet the window title still read "Unsaved changes" —
+because the button only copied the result into the in-memory session state, not to disk. The operator
+found this contradictory and wanted the result to travel through the ordinary Save flow: compute it,
+and the main Save icon writes it out like every other edit.
+
+### What was implemented
+
+The result is now stored in the session state the moment it is computed — `_summarize_and_save` writes
+the JSON payload into `field_reconstruction_result` directly. That key is already a savable key, so the
+assignment marks the session dirty (title → "Unsaved changes") and the existing session save writes it
+to disk and the load restores it — the same path every other savable edit takes. The separate "Save
+Result → Session" button, its handler and its wiring were removed; the panel now appends a short note
+that the result was stored and points the operator at the Save icon. The CSV export button is
+unchanged.
+
+### Methodological decisions
+
+Nothing about the reconstruction itself changed — only when and how its result reaches the session. The
+result is written on every compute rather than on an explicit button press, which is what makes the
+dirty flag and the main Save icon do the right thing; the trade is that an exploratory recompute also
+marks the session dirty, which is the correct signal (there is now an unsaved result) rather than a
+surprise.
+
+### Verification
+
+The panel's headless wiring test was updated: it asserts the "Save Result → Session" button is gone and
+that a compute alone writes the JSON-native payload under the persisted key (no button press), with the
+panel pointing at the Save icon; the pre-existing persistence key, dirty-on-savable-key behaviour and
+session round-trip are unchanged. The field-reconstruction analysis and panel suites pass (44 tests),
+plus the metrics and dangling-globals guards. (The window title tracking "Unsaved changes" → "Saved" is
+the standard savable-key dirty mechanism, which the earlier version already exercised — the button set
+the same key — so moving the write to compute-time keeps that behaviour and just removes the
+contradiction.)
 
 ## 2026-08-03 — An import button for the Optimal Sensor Placement experiment
 
