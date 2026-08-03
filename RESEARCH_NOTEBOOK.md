@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-340 entries across 3 months, newest first — the same order as the notebook itself.
+341 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 2 entries
+### 2026-08 — 3 entries
 
+- 2026-08-03 — [Field Reconstruction compute moved to a subprocess so it stops freezing the GUI](#2026-08-03--field-reconstruction-compute-moved-to-a-subprocess-so-it-stops-freezing-the-gui)
 - 2026-08-03 — [Field Reconstruction result saves through the normal Save flow, not a private button](#2026-08-03--field-reconstruction-result-saves-through-the-normal-save-flow-not-a-private-button)
 - 2026-08-03 — [An import button for the Optimal Sensor Placement experiment](#2026-08-03--an-import-button-for-the-optimal-sensor-placement-experiment)
 
@@ -371,6 +372,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-03 — Field Reconstruction compute moved to a subprocess so it stops freezing the GUI
+
+### Motivation
+
+The operator reported that while the Optimal Sensor Placement (Field Reconstruction) calculation was
+running, switching to Target Setup and zooming in and out barely worked — the app "had a hard time
+handling it." The compute already ran on a background thread, so this was not a missing-thread bug.
+
+### What was implemented
+
+The accuracy-vs-N analysis is many small scikit-learn Gaussian-process fits, which are CPU-bound
+*Python*: the fits' hyper-parameter optimiser holds the interpreter's global lock (the GIL) between its
+numpy calls. On a background thread that still starves the GUI thread, because the GIL is a single
+process-wide lock and adding cores does not help. The compute now runs in a separate CHILD PROCESS,
+which has its own GIL and core, so the parent's GUI stays responsive. A new
+`field_reconstruction_worker` module provides both the child entry (`python -m …field_reconstruction_
+worker <in.pkl> <out.pkl>`) and a parent-side `compute_reconstruction` helper: it pickles the inputs,
+launches the child, and blocks in `subprocess.run` — which releases the GIL — while the child computes,
+then unpickles the result. The Results panel's compute callback calls that helper instead of running the
+fit on the worker thread. The child imports only the analysis core, never the app, Qt or napari, and it
+is a plain `python -m` process rather than a multiprocessing spawn, so it does not re-import the app's
+entry point (which on Windows/Python 3.14 would drag the whole GUI into every child). If a child cannot
+be launched the helper falls back to computing in-process, so the worst case is the old behaviour, never
+a broken feature; the test convention (`RAMAN_SYNC_COMPUTE`) also keeps the compute in-process so the
+suite does not spawn a child per test.
+
+### Methodological decisions
+
+The result is unchanged — the child runs the same pure `reconstruct_from_session`, and a test asserts
+its output is identical to the in-process compute. The only functional difference is where the CPU work
+happens. The pickling cost (inputs, ~160 KB on the test fixture; the result, ~75 KB) plus the child's
+~1–2 s import is a one-time overhead per compute, paid to keep the GUI free for the tens of seconds the
+fits take.
+
+### Verification
+
+Three worker tests: a real child process is spawned and its result matches the in-process one (which
+also proves the child imports cleanly with no Qt); the test flag keeps it in-process; and a child that
+cannot launch falls back rather than failing — the last two mutation-tested by stripping the gate and
+fallback. Inputs and result were confirmed picklable and the round trip exact. The field-reconstruction,
+worker and panel suites pass, with lint and the metrics/dangling-globals guards. The GUI-freeing itself
+is architectural: `subprocess.run` parks the worker thread with the GIL released, so the main thread
+renders unobstructed while the child computes on its own interpreter.
 
 ## 2026-08-03 — Field Reconstruction result saves through the normal Save flow, not a private button
 

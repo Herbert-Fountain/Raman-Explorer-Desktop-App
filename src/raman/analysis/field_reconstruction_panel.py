@@ -299,9 +299,14 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
         csv_btn.setEnabled(False)
 
         def _compute():
-            return fr_mod().reconstruct_from_session(
-                point_spectra, wn, sample_points, labels, nucleus, mosaic, _cfg,
-                strategy=strategy, compare=compare)
+            # Run in a SEPARATE PROCESS (its own GIL) so the CPU-bound GP fits can't starve the GUI —
+            # the run_task thread blocks in subprocess.run, which releases the GIL, so zooming Target
+            # Setup while this runs stays responsive. Falls back to in-process if a child can't run.
+            from raman.analysis.field_reconstruction_worker import compute_reconstruction
+            return compute_reconstruction(dict(
+                point_spectra=point_spectra, wavenumbers=wn, sample_points=sample_points,
+                labels=labels, nucleus_mask=nucleus, mosaic_cells=mosaic, cfg_dict=_cfg,
+                strategy=strategy, compare=compare))
 
         def _error(_e):
             status.setText(f"Reconstruction failed: {_e}")
