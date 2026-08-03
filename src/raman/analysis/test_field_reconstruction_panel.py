@@ -29,8 +29,10 @@ def _sources(with_masks=True, with_positions=True, empty_art=False):
     art = {} if empty_art else {"point_spectra": ps, "wn": wn}
     explore = SimpleNamespace(get_art=lambda: art)
     br = SimpleNamespace(sample_points=(sample_points if with_positions else {}))
+    bf = labels.astype(float)                                    # a stand-in brightfield co-framed with labels
     bridge = SimpleNamespace(state={"band_results": br, "labels": labels,
-                                    "nucleus_mask": nucleus, "mosaic_cells": mosaic})
+                                    "nucleus_mask": nucleus, "mosaic_cells": mosaic,
+                                    "bf_img": bf, "bf_base_levels": (0.0, float(labels.max()) or 1.0)})
     return explore, bridge
 
 
@@ -154,6 +156,31 @@ def test_cell_map_section_populates_after_compute_and_renders(_app):
     # The heatmap panel is an RGBA image with outside-cell pixels TRANSPARENT (alpha 0) and interior
     # opaque — so "masked" pixels draw nothing rather than reading as the lowest intensity.
     assert any((im[..., 3] == 0).any() and (im[..., 3] == 255).any() for im in rgba)
+
+
+def test_cell_map_click_on_marker_selects_and_renders(_app):
+    """Clicking a cell marker on the picker canvas selects that cell (drives the dropdown) and renders
+    its single-cell map — the click-to-pick path the operator asked for."""
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QComboBox, QTableWidget, QLabel
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    pp = w.findChild(pg.PlotWidget, "cell_map_pick_plot")
+    dots = next(it for it in pp.getPlotItem().items
+                if isinstance(it, pg.ScatterPlotItem) and len(it.points()) > 0)
+    assert len(dots.points()) == 4                               # a marker per used cell
+    spot = dots.points()[2]                                      # the third used cell
+    cid = int(spot.data())
+    dots.sigClicked.emit(dots, [spot], None)                     # (scatter, points, event)
+    combo = w.findChild(QComboBox, "cell_map_cell_combo")
+    assert combo.currentData() == cid                            # click drove the selection
+    status = w.findChild(QLabel, "cell_map_status")
+    assert _wait_for(lambda: f"Cell {cid}:" in status.text() and "kriged from" in status.text())
 
 
 def test_cell_map_reports_out_of_coverage_shift(_app):

@@ -239,6 +239,28 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     map_intro.setStyleSheet("color:#444; padding:2px;")
     _mg.addWidget(map_intro)
 
+    pick_hint = QLabel("Click a cell used in the reconstruction (green markers) to map it.")
+    pick_hint.setWordWrap(True)
+    pick_hint.setStyleSheet("color:#333; padding:2px;")
+    _mg.addWidget(pick_hint)
+
+    pick_plot = pg.PlotWidget()
+    pick_plot.setObjectName("cell_map_pick_plot")
+    pick_plot.setMinimumHeight(200)
+    pick_plot.setBackground("w")
+    pick_plot.setMenuEnabled(False)
+    pick_plot.setAspectLocked(True)
+    pick_plot.getViewBox().invertY(True)                 # image orientation: row 0 at the top
+    pick_bf = pg.ImageItem(axisOrder="row-major")
+    pick_plot.addItem(pick_bf)
+    pick_dots = pg.ScatterPlotItem(size=14, symbol="o", pen=pg.mkPen("k", width=1),
+                                   brush=pg.mkBrush(60, 200, 90, 190))   # the mappable cells
+    pick_plot.addItem(pick_dots)
+    pick_sel = pg.ScatterPlotItem(size=24, symbol="o", pen=pg.mkPen(255, 140, 0, width=3),
+                                  brush=pg.mkBrush(0, 0, 0, 0))          # the current selection ring
+    pick_plot.addItem(pick_sel)
+    _mg.addWidget(pick_plot)
+
     _mform = QFormLayout()
     cell_combo = QComboBox()
     cell_combo.setObjectName("cell_map_cell_combo")
@@ -287,6 +309,10 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
 
     map_group.setEnabled(False)
     lay.addWidget(map_group, 1)
+
+    # Snapshot of what the click picker needs (filled on each compute): the label image, the mappable
+    # cells' centroids, and the used-cell id set. All in the full-res mosaic pixel frame.
+    _pick = {"labels": None, "centroids": {}, "used": set()}
 
     def _render(rows, sentence, res):
         table.setRowCount(len(rows))
@@ -487,18 +513,110 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             status.setText(f"CSV export failed: {_e}")
 
     def _populate_cells(used_cell_ids):
-        """Fill the cell picker with the cells that had enough located grid points (the mappable
-        cells) and enable the section. Signals are blocked so populating never auto-fires a render."""
+        """Fill the dropdown AND the clickable canvas with the cells that had enough located grid points
+        (the mappable cells) and enable the section. Signals are blocked so populating never auto-fires a
+        render — the operator selects by clicking a cell (or the dropdown)."""
+        used = [int(c) for c in (used_cell_ids or [])]
         cell_combo.blockSignals(True)
         cell_combo.clear()
-        for cid in list(used_cell_ids or []):
-            cell_combo.addItem(f"Cell {int(cid)}", int(cid))
+        for cid in used:
+            cell_combo.addItem(f"Cell {cid}", cid)
         cell_combo.blockSignals(False)
-        has = cell_combo.count() > 0
+        st = getattr(_targeting_bridge, "state", None) or {}
+        used_set = set(used)
+        centroids = {}
+        for c in (st.get("mosaic_cells") or []):
+            cid, cx, cy = c.get("id"), c.get("x"), c.get("y")
+            if cid in used_set and cx is not None and cy is not None:
+                centroids[int(cid)] = (float(cx), float(cy))
+        _pick["labels"] = st.get("labels")
+        _pick["centroids"] = centroids
+        _pick["used"] = used_set
+        _draw_picker(st.get("bf_img"), st.get("bf_base_levels"), centroids)
+        has = len(used) > 0
         map_group.setEnabled(has)
         map_glw.clear()
-        map_status.setText("Pick a cell and Raman shift(s), then press “Show Map”." if has
-                           else "No cell had enough located grid points to map.")
+        map_status.setText("Click a cell (or use the dropdown), set the Raman shift(s), then Show Map."
+                           if has else "No cell had enough located grid points to map.")
+
+    def _draw_picker(bf_img, bf_levels, centroids):
+        """Draw a brightfield overview (a downsampled image mapped onto the full-res coordinate box) with
+        a green marker on each mappable cell, so the operator can click a cell to select it."""
+        pick_sel.clear()
+        if bf_img is not None:
+            try:
+                bf = np.asarray(bf_img)
+                H, W = int(bf.shape[0]), int(bf.shape[1])
+                ds = max(1, int(np.ceil(max(H, W) / 1600.0)))
+                ov = np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
+                if bf_levels:
+                    pick_bf.setImage(ov, levels=(float(bf_levels[0]), float(bf_levels[1])),
+                                     autoLevels=False)
+                else:
+                    pick_bf.setImage(ov)
+                pick_bf.setRect(0.0, 0.0, float(W), float(H))
+                pick_bf.setVisible(True)
+            except Exception:
+                pick_bf.setVisible(False)
+                _logger.debug("cell-map picker brightfield overview failed", exc_info=True)
+        else:
+            pick_bf.setVisible(False)
+        if centroids:
+            xs = [pos[0] for pos in centroids.values()]
+            ys = [pos[1] for pos in centroids.values()]
+            pick_dots.setData(xs, ys, data=list(centroids.keys()))
+            padx = max(20.0, (max(xs) - min(xs)) * 0.25 + 20.0)
+            pady = max(20.0, (max(ys) - min(ys)) * 0.25 + 20.0)
+            pick_plot.getViewBox().setRange(xRange=(min(xs) - padx, max(xs) + padx),
+                                            yRange=(min(ys) - pady, max(ys) + pady), padding=0.0)
+        else:
+            pick_dots.setData([], [])
+
+    def _select_cell(cid):
+        """Make ``cid`` the selected cell (drives the dropdown, which renders via _on_cell_changed)."""
+        if cid is None:
+            return
+        i = cell_combo.findData(int(cid))
+        if i < 0:
+            return
+        if i == cell_combo.currentIndex():
+            _on_cell_changed()          # same index emits no signal — render explicitly
+        else:
+            cell_combo.setCurrentIndex(i)
+
+    def _on_cell_changed(*_a):
+        cid = cell_combo.currentData()
+        pos = _pick["centroids"].get(int(cid)) if cid is not None else None
+        if pos is not None:
+            pick_sel.setData([pos[0]], [pos[1]])
+        else:
+            pick_sel.clear()
+        _render_maps()
+
+    def _on_dot_clicked(_scatter, points, *_a):    # pyqtgraph passes (scatter, points, event)
+        if points:
+            try:
+                _select_cell(int(points[0].data()))
+            except (TypeError, ValueError):
+                _logger.debug("cell-map dot click carried no cell id", exc_info=True)
+
+    def _on_scene_click(ev):
+        try:
+            if ev.button() != Qt.LeftButton:
+                return
+            pt = pick_plot.getViewBox().mapSceneToView(ev.scenePos())
+            try:
+                if len(pick_dots.pointsAt(pt)):
+                    return              # a marker was clicked — let sigClicked handle it (no double pick)
+            except Exception:
+                pass
+            from raman.analysis.cell_field_map import pick_used_cell
+            cid = pick_used_cell(_pick["labels"], _pick["centroids"], _pick["used"],
+                                 float(pt.x()), float(pt.y()))
+            if cid is not None:
+                _select_cell(cid)
+        except Exception:
+            _logger.debug("cell-map scene click failed", exc_info=True)
 
     def _draw_maps(bundle, cid, bf_img, bf_levels, cname):
         """Render the brightfield reference (if available) + one heatmap panel per shift, each with a
@@ -602,7 +720,9 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                      busy=(map_btn, map_status, "Kriging the single-cell field…"))
 
     map_btn.clicked.connect(_render_maps)
-    cell_combo.currentIndexChanged.connect(_render_maps)
+    cell_combo.currentIndexChanged.connect(_on_cell_changed)
+    pick_dots.sigClicked.connect(_on_dot_clicked)
+    pick_plot.scene().sigMouseClicked.connect(_on_scene_click)
     run_btn.clicked.connect(_run)
     csv_btn.clicked.connect(_export_csv)
     return w

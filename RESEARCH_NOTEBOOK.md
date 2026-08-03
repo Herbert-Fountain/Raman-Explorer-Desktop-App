@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-342 entries across 3 months, newest first — the same order as the notebook itself.
+343 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 4 entries
+### 2026-08 — 5 entries
 
+- 2026-08-03 — [Click a cell to map it: a picker canvas for the single-cell chemical map](#2026-08-03--click-a-cell-to-map-it-a-picker-canvas-for-the-single-cell-chemical-map)
 - 2026-08-03 — [A single-cell chemical map: krige any Raman shift over one cell](#2026-08-03--a-single-cell-chemical-map-krige-any-raman-shift-over-one-cell)
 - 2026-08-03 — [Field Reconstruction compute moved to a subprocess so it stops freezing the GUI](#2026-08-03--field-reconstruction-compute-moved-to-a-subprocess-so-it-stops-freezing-the-gui)
 - 2026-08-03 — [Field Reconstruction result saves through the normal Save flow, not a private button](#2026-08-03--field-reconstruction-result-saves-through-the-normal-save-flow-not-a-private-button)
@@ -373,6 +374,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-03 — Click a cell to map it: a picker canvas for the single-cell chemical map
+
+### Motivation
+
+The single-cell chemical map (previous entry) selected its cell from a dropdown, because the Results
+tab is built with only the data bridges and has no handle on the main image canvas. The operator's
+response was direct: they want to *click the cell on the image*, the way they think about their sample.
+
+### What was implemented
+
+An embedded brightfield picker canvas at the top of the Single-Cell Chemical Map section. It shows a
+downsampled brightfield overview mapped onto the full-resolution coordinate box, with a green marker on
+each cell that was used in the reconstruction (the mappable cells). Clicking a marker — or the cell body
+anywhere on the image — selects that cell and renders its map. An orange ring marks the current
+selection. The dropdown is kept as a textual read-out and keyboard-accessible path; a click simply
+drives it, so there is one source of truth for "the selected cell". Two click routes feed one selection
+function: the scatter markers' `sigClicked`, and a scene click that maps the cursor to a cell via the
+label image (`pick_used_cell`), with a `pointsAt` guard so a marker click is not handled twice.
+
+### Methodological decisions
+
+No change to any quantitative output — this is UI only. The one thing that had to be exactly right is
+the coordinate frame: the picker displays a *downsampled* overview but sets the image rectangle to the
+full-resolution `(0, 0, W, H)`, so `mapSceneToView` returns full-resolution pixels that index the label
+image directly (`labels[y, x]`) and align with the mosaic centroids — there is no downsample-factor
+offset. A click resolves to the label under the cursor when that is a used cell, else the nearest used
+cell's centroid (a forgiving target for the handful of dense-grid cells).
+
+### Verification
+
+The pick logic is a pure function `pick_used_cell` with unit tests (exact label hit; background →
+nearest used; a non-used cell under the cursor → nearest used; empty used-set → None; snap-distance
+limit). A panel integration test emits a marker click and asserts the selection drives the dropdown and
+renders that cell's map — and this test caught a real bug before it shipped: pyqtgraph 0.14 emits
+`sigClicked` with three arguments (scatter, points, event), so the two-argument handler would have
+crashed on the first real click. The `pointsAt` double-fire guard and the three-argument signal shape
+were both confirmed against the installed pyqtgraph rather than assumed. A focused adversarial review of
+the picker delta (coordinate frame, signal arity, double-fire, populate/blockSignals, and every
+null/empty edge) found no defects. Static guards (metrics, Title-Case, dangling-globals) are green.
 
 ## 2026-08-03 — A single-cell chemical map: krige any Raman shift over one cell
 

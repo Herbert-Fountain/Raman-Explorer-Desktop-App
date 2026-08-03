@@ -79,6 +79,38 @@ def interior_bbox(labels, cell_id, margin=1):
     return (y0, y1, x0, x1)
 
 
+def pick_used_cell(labels, centroids, used_ids, x, y, snap_px=None):
+    """The used-cell id at image position ``(x, y)`` (full-res mosaic pixels), for click-to-pick.
+
+    Prefers the label under the pixel when it is a used cell; otherwise the NEAREST used-cell centroid
+    (within ``snap_px`` if given, else always — a handful of dense-grid cells makes nearest-always a
+    forgiving target). ``centroids`` = ``{cid: (x, y)}``; ``used_ids`` = the mappable cell ids. Returns
+    an int cid, or ``None`` when nothing is used (or no centroid is within ``snap_px``). An exact label
+    hit ignores ``snap_px`` (the cursor is literally on that cell)."""
+    used = {int(c) for c in (used_ids or [])}
+    if not used:
+        return None
+    xi, yi = int(round(x)), int(round(y))
+    if labels is not None:
+        lab = np.asarray(labels)
+        if 0 <= yi < lab.shape[0] and 0 <= xi < lab.shape[1]:
+            cid = int(lab[yi, xi])
+            if cid in used:
+                return cid
+    best, best_d2 = None, None
+    for cid, pos in (centroids or {}).items():
+        if int(cid) not in used or pos is None:
+            continue
+        d2 = (float(pos[0]) - x) ** 2 + (float(pos[1]) - y) ** 2
+        if best_d2 is None or d2 < best_d2:
+            best, best_d2 = int(cid), d2
+    if best is None:
+        return None
+    if snap_px is not None and best_d2 > float(snap_px) ** 2:
+        return None
+    return best
+
+
 def _stride_for(n_interior, max_query):
     """Pixel stride keeping the kriging query count near/under ``max_query`` (>= 1)."""
     if n_interior <= int(max_query):

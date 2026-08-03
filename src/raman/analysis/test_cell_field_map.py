@@ -63,6 +63,23 @@ def test_render_cell_field_caps_panels_and_dedupes():
     assert centers == [1004, 1450, 2000, 2600]   # de-duped, order preserved
 
 
+def test_pick_used_cell_label_hit_then_nearest_then_none():
+    labels = np.zeros((20, 30), dtype=int)
+    labels[2:8, 2:8] = 1                                        # cell 1 (used)
+    labels[2:8, 20:26] = 3                                      # cell 3 (used)
+    labels[14:18, 14:18] = 9                                    # cell 9 (NOT used)
+    centroids = {1: (5.0, 5.0), 3: (23.0, 5.0)}
+    used = {1, 3}
+    assert cfm.pick_used_cell(labels, centroids, used, 5, 5) == 1        # exact label hit
+    assert cfm.pick_used_cell(labels, centroids, used, 22, 4) == 3
+    assert cfm.pick_used_cell(labels, centroids, used, 24, 12) == 3      # background → nearest used
+    assert cfm.pick_used_cell(labels, centroids, used, 0, 0) == 1
+    assert cfm.pick_used_cell(labels, centroids, used, 16, 16) in (1, 3)  # non-used cell → nearest used
+    assert cfm.pick_used_cell(labels, centroids, set(), 5, 5) is None    # nothing used → None
+    assert cfm.pick_used_cell(labels, centroids, used, 5, 5, snap_px=1) == 1   # exact hit ignores snap
+    assert cfm.pick_used_cell(None, centroids, used, 100, 100, snap_px=5) is None  # too far, no label
+
+
 def test_render_cell_field_flags_out_of_coverage_shifts():
     # A shift whose whole band window is outside the measured axis must be REFUSED, not silently mapped
     # from the nearest edge bin under the requested label (band_intensity's fallback would do the latter).
