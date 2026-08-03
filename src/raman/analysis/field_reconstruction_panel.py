@@ -15,7 +15,7 @@ injection mirrors the other four tabs (Ask / Clustering / Heatmap / Group Stats)
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
                             QCheckBox, QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
-                            QLineEdit, QDoubleSpinBox, QFormLayout)
+                            QLineEdit, QDoubleSpinBox, QFormLayout, QProgressBar)
 
 import numpy as np
 import pyqtgraph as pg
@@ -162,6 +162,14 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     status.setWordWrap(True)
     status.setStyleSheet("color:#333; padding:2px;")
     lay.addWidget(status)
+
+    busy_bar = QProgressBar()
+    busy_bar.setObjectName("field_recon_busy")
+    busy_bar.setRange(0, 0)                 # indeterminate "working…" marquee: the compute is opaque
+    busy_bar.setTextVisible(False)          # (a subprocess) so there is no percentage to report
+    busy_bar.setMaximumHeight(6)
+    busy_bar.setVisible(False)
+    lay.addWidget(busy_bar)
 
     plateau_lbl = QLabel("")
     plateau_lbl.setWordWrap(True)
@@ -461,9 +469,11 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                 strategy=strategy, compare=compare))
 
         def _error(_e):
+            busy_bar.setVisible(False)
             status.setText(f"Reconstruction failed: {_e}")
 
         def _display(bundle):
+            busy_bar.setVisible(False)
             res, rows, sentence = bundle
             _populate_cells(res.used_cell_ids)   # cells with enough located points = mappable cells
             n_used = res.n_cells_used
@@ -493,6 +503,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             except Exception:
                 _logger.warning("field-recon: precision/strategy summary failed", exc_info=True)
 
+        busy_bar.setVisible(True)            # show the marquee for the duration of the compute
         _qw.run_task(_compute, on_done=_display, on_error=_error,
                      group="field-recon", name="field-recon",
                      busy=(run_btn, status, "Kriging + nested-greedy over each cell…"))

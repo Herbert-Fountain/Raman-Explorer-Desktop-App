@@ -211,6 +211,30 @@ def test_cell_map_stays_disabled_when_no_cells_are_mappable(_app):
     assert grp.isEnabled() is False
 
 
+def test_compute_shows_busy_indicator_during_run_and_clears_it(_app, monkeypatch):
+    """A visible loading indicator covers the (opaque, ~minute-long) reconstruction compute: an
+    indeterminate progress bar shown before the task is scheduled and hidden when it finishes."""
+    from qtpy.QtWidgets import QProgressBar, QTableWidget
+    from raman.core import qt_worker as _qw
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    bar = w.findChild(QProgressBar, "field_recon_busy")
+    assert bar is not None
+    assert bar.minimum() == 0 and bar.maximum() == 0, "indeterminate marquee (the compute is opaque)"
+    assert bar.isHidden(), "hidden until a compute runs"
+    seen = {}
+    real = _qw.run_task
+    monkeypatch.setattr(_qw, "run_task",
+                        lambda fn, **kw: (seen.__setitem__("shown", not bar.isHidden()), real(fn, **kw))[1])
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert seen.get("shown") is True, "the indicator is shown before the compute is scheduled"
+    assert _wait_for(lambda: table.rowCount() == 6)
+    assert bar.isHidden(), "the indicator is cleared when the compute finishes (not left stuck on)"
+
+
 def test_panel_guards_missing_spectra(_app):
     explore, bridge = _sources(empty_art=True)
     w = build_field_reconstruction_widget(None, _explore_source=explore,
