@@ -155,6 +155,15 @@ class SensorPlacementMixin(_Base):
             "manifest with the per-point planned positions. Separate from the normal export.")
         v.addWidget(self._btn_sensor_export)
 
+        # ---- import (the return trip) --------------------------------------
+        self._btn_sensor_import = QPushButton("Import Sensor-Placement Results")
+        self._btn_sensor_import.setStyleSheet("padding: 6px;")
+        self._btn_sensor_import.setToolTip(
+            "Load the acquired Raman for the exported grid. Threads each point's TRUE grid position "
+            "into the merge, so the Results → Field Reconstruction tab can run the accuracy-vs-N "
+            "analysis on the real measured layout.")
+        v.addWidget(self._btn_sensor_import)
+
         # ---- wiring ---------------------------------------------------------
         self._chk_sensor_select_mode.toggled.connect(self._toggle_sensor_select_mode)
         _btn_clear.clicked.connect(self._clear_sensor_selection)
@@ -164,6 +173,7 @@ class SensorPlacementMixin(_Base):
         self._chk_sensor_show.toggled.connect(lambda *_a: self._refresh_grid_preview())
         _btn_use_band_z.clicked.connect(self._sensor_use_band_z)
         self._btn_sensor_export.clicked.connect(self._on_sensor_export)
+        self._btn_sensor_import.clicked.connect(self._on_import_sensor_results)
         # Auto-fill the set-Z from a band click (the band list is shared with Focal Z-Banding).
         try:
             self._band_list.itemClicked.connect(lambda *_a: self._sensor_use_band_z(quiet=True))
@@ -626,6 +636,33 @@ class SensorPlacementMixin(_Base):
                               else "gray" if str(msg).startswith("Cancelled") else "black"))
         if not (str(msg).startswith("ERROR") or str(msg).startswith("Cancelled")):
             _reveal_folder(self._state.get("point_list_path"))
+
+    def _on_import_sensor_results(self):
+        """Import the acquired Raman for the exported sensor-placement grid — the return trip of the
+        experiment, placed next to its export.
+
+        It reuses ``_load_band_result`` (the ONE import entry point) ON PURPOSE: that loader threads the
+        sensor-placement sidecar — each grid point's TRUE planned position — into the merge, which is
+        exactly what the Field Reconstruction analysis reads. Blocked when no grid is loaded, because
+        without the sidecar the import would silently fall back to a recomputed layout and the
+        accuracy-vs-N result would be measured against the wrong positions. Afterwards it points the
+        operator at where that analysis lives."""
+        from raman.app import dialogs
+        if not self._state.get("sensor_placement"):
+            self._log("No sensor-placement grid is loaded in this session, so the import cannot attach "
+                      "each point's planned position — export (or reopen) the grid first. Loading "
+                      "without it would score the reconstruction against a recomputed layout.",
+                      color="orange")
+            return
+        _f = dialogs.get_open_file(self, "Import sensor-placement results",
+                                   filt="WITec export (*.csv *.txt)")
+        if not _f:
+            return
+        _msg = str(self._load_band_result(_f))
+        self._log("[sensor] " + _msg, color=("red" if _msg.startswith("ERROR") else "black"))
+        if not _msg.startswith("ERROR"):
+            self._log("Sensor-placement results imported. Open Results → Field Reconstruction to run "
+                      "the accuracy-vs-N analysis — it reads each point's grid position from this import.")
 
     def _export_sensor_grid(self):
         """Export the dense grid as ONE WITec CSV at the band's constant set-Z (D4),

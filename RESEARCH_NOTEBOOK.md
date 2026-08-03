@@ -19,7 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-338 entries across 2 months, newest first — the same order as the notebook itself.
+339 entries across 3 months, newest first — the same order as the notebook itself.
+
+### 2026-08 — 1 entry
+
+- 2026-08-03 — [An import button for the Optimal Sensor Placement experiment](#2026-08-03--an-import-button-for-the-optimal-sensor-placement-experiment)
 
 ### 2026-07 — 331 entries
 
@@ -366,6 +370,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-03 — An import button for the Optimal Sensor Placement experiment
+
+### Motivation
+
+The Optimal Sensor Placement panel could export the dense per-cell grid but had no button to bring the
+acquired Raman back, so the operator had no obvious way to close the loop and reach the accuracy-vs-N
+(Field Reconstruction) analysis from where the experiment lives.
+
+### What was implemented
+
+An **"Import Sensor-Placement Results"** button in the Optimal Sensor Placement panel, directly below
+its export. The return trip was already supported end to end — the one band-result loader
+(`_load_band_result`) threads the sensor-placement sidecar, each grid point's true planned position,
+into the merged result, and the Results → Field Reconstruction tab reads exactly those positions — but
+that loader was only reachable from the Focal Z-Banding section, so the sensor experiment had no import
+affordance of its own. The new button reuses that same loader deliberately (one import path, one place
+the sidecar is attached), and on success points the operator at the Field Reconstruction tab. It refuses
+when no grid is loaded in the session, because importing without the sidecar would silently fall back to
+a recomputed layout and the accuracy-vs-N result would be scored against the wrong positions rather than
+the measured ones.
+
+### Methodological decisions
+
+No new import logic and no second merge path: the button is a panel-local entry point to the existing,
+sidecar-aware loader, so the true measured grid positions reach the analysis by the same route whichever
+button is used. The refuse-without-a-grid guard is deliberate — a degraded reconstruction that looks
+fine is worse than a clear message to export or reopen the grid first.
+
+### Verification
+
+A unit test drives the handler on a mock window: it refuses (never calls the loader) with no
+sensor-placement grid, and with a grid it opens the loader and, only on a non-error load, logs the
+pointer to the Field Reconstruction tab; both the guard and the pointer were mutation-tested. The mypy
+surface, self-attribute and metrics guards pass, and the app was booted offscreen — the button
+constructs with the right label, its `clicked` signal is wired to the handler, the handler reaches the
+loader in-app, and the no-grid guard blocks. 302 targeting/guard tests pass.
 
 ## 2026-07-30 — Placing a blank ran a full-image distance transform every click (a ~4 s freeze)
 
