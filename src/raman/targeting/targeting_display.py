@@ -871,8 +871,13 @@ class DisplayMixin(_Base):
         self._state["bf_overview_ds"] = ds
         self._bf_item.setOpts(autoDownsample=False)
         self._bf_item.setImage(ov, levels=(lo, hi), autoLevels=False)
-        if ds > 1:
-            self._bf_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
+        # Map the overview onto the full-res coordinate box on EVERY load — including ds==1. `_bf_item`
+        # persists across well swaps and `setRect` is its ONLY coordinate transform (`setImage` never
+        # resets it). Skipping this for ds==1 let a previously-opened LARGER well's scale transform stay
+        # on the item, so a smaller well's BF rendered stretched and its raw-coordinate cell/region/target
+        # overlays shrank into the top-left. For ds==1 the overview is native-size, so setRect(0,0,W,H) is
+        # the identity mapping — correct, and it clears any stale transform.
+        self._bf_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
         # Remember the percentile base levels + reset B/C sliders to neutral.
         self._state["bf_base_levels"] = (lo, hi)
         self._bc_vals["bf"] = [0, 0]

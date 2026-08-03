@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-343 entries across 3 months, newest first — the same order as the notebook itself.
+344 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 5 entries
+### 2026-08 — 6 entries
 
+- 2026-08-03 — [The cell overlay shrank into the top-left on well reopen: a stale brightfield transform](#2026-08-03--the-cell-overlay-shrank-into-the-top-left-on-well-reopen-a-stale-brightfield-transform)
 - 2026-08-03 — [Click a cell to map it: a picker canvas for the single-cell chemical map](#2026-08-03--click-a-cell-to-map-it-a-picker-canvas-for-the-single-cell-chemical-map)
 - 2026-08-03 — [A single-cell chemical map: krige any Raman shift over one cell](#2026-08-03--a-single-cell-chemical-map-krige-any-raman-shift-over-one-cell)
 - 2026-08-03 — [Field Reconstruction compute moved to a subprocess so it stops freezing the GUI](#2026-08-03--field-reconstruction-compute-moved-to-a-subprocess-so-it-stops-freezing-the-gui)
@@ -374,6 +375,58 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-03 — The cell overlay shrank into the top-left on well reopen: a stale brightfield transform
+
+### Motivation
+
+The operator reported that reopening well A1 rendered its segmentation overlay — the cell outlines, the
+coverslip region polygon, and the target squares — shrunk into the top-left corner, while the
+band-result circles sat correctly across the full frame. A shrunk mask over a full-frame image is a
+classic coordinate-frame mismatch, and it needed a real diagnosis, not a guess.
+
+### What was implemented
+
+I first ruled out the data. Read-only inspection of the saved A1 bundle showed it is internally
+consistent: the stored brightfield is 3468×3612, the label mask is (3468, 3612) with 4100 cells, and
+the cell outlines span the full frame (x 0–3514, y 0–3452). `stitch` is null, so the overview-factor
+coordinate divisor is 1 and the overlay coordinates are drawn raw and correct. So the shrink is a
+render-time regression, not corrupted data.
+
+The cause is a stale coordinate transform on a shared image item. The brightfield is drawn by a single
+`pyqtgraph.ImageItem` (`_bf_item`) that is reused across well switches, and `setRect` is its only
+coordinate transform — `setImage` never resets it (verified against the installed pyqtgraph 0.14).
+`_apply_bf_loaded` called `setRect` **only when the display downsample `ds > 1`**. The wells in this
+experiment differ in size: A2 is 83 Mpx (over the 24 Mpx overview threshold → `ds=2` → `setRect` onto a
+~9035-wide box), while A1 is 12.5 Mpx (`ds=1` → `setRect` skipped). Opening A2 and then reopening A1
+therefore left A2's ≈2.5× scale transform on the shared item, so A1's correctly-sized brightfield
+rendered stretched ~2.5× and its raw-coordinate vector overlays collapsed into the top-left. The ratio
+9035/3612 ≈ 2.5 matches the observed ~40% footprint. The band-result overlay was spared only because it
+re-issues its own `setRect(0,0,W,H)` on every refresh.
+
+The fix makes `setRect` unconditional in `_apply_bf_loaded`: for `ds==1` the overview is native-size, so
+`setRect(0,0,W,H)` is the identity mapping — which is both correct and, crucially, clears any transform
+left by a previously-opened larger well.
+
+### Methodological decisions
+
+No stored quantity changes — the saved cells, labels, and brightfield were always correct and in one
+frame; this is purely a display-transform fix. It matters because a mis-scaled overlay misrepresents
+where cells and targets are, which could mislead targeting and interpretation, so it is worth recording
+even though no measurement is affected. This is the mirror image of the earlier fix (commit 8ff47b6,
+"clear the previous well's cell mask on a new bright-field load"): that one handled stale *cell data*
+over a new brightfield; this one handles a stale *brightfield transform* over correct cells, on the
+well-swap/reopen path the earlier fix did not cover.
+
+### Verification
+
+Test-driven, with a mutation-style proof: a new headless unit test loads a `ds==1` brightfield and
+asserts `_bf_item.setRect` is called with that well's own full-res box. It fails on the old code
+(`setRect` skipped for `ds==1`) and passes after removing the `ds > 1` guard; the existing `ds>1` test
+still passes, so the fix adds the missing case without changing the covered one. The diagnosis itself
+was evidence-based: read-only decoding of the saved A1 and A2 bundles established the true image sizes
+(A1 3468×3612, A2 9216×9035, ratio ≈2.5) and the pyqtgraph transform semantics (setImage never resets
+the item transform) that make the carryover possible.
 
 ## 2026-08-03 — Click a cell to map it: a picker canvas for the single-cell chemical map
 

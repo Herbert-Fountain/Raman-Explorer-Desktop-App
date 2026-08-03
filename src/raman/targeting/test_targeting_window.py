@@ -1703,6 +1703,32 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     ns._lbl_bf_filename.setText.assert_called_with("scan01.tif")
 
 
+def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app):
+    """Every BF load must map the overview onto ITS OWN full-res box, including ds==1 (a native-size
+    overview). ``_bf_item`` is a single ImageItem reused across well swaps and ``setRect`` is its only
+    coordinate transform: opening a large well (ds>1 → a scale transform) and then a smaller well left
+    the large well's transform on the item, so the smaller BF rendered ~stretched and its
+    raw-coordinate cell/region/target overlays shrank into the top-left. setRect(0,0,W,H) with the
+    native-size overview is the identity, so it is both correct and required on ds==1."""
+    from unittest.mock import MagicMock
+    import numpy as np
+    from qtpy.QtCore import QRectF
+    ns = MagicMock()
+    ns._state = {"fl": {"stack": "S"}, "mosaic_cells": []}
+    ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
+    ns._bc_target.return_value = "bf"
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    img = np.zeros((3468, 3612), dtype=np.float32)
+    res = {"path": "/A1_BF.tif", "img": img, "ov": img,          # ds==1 → the overview IS full-size
+           "ds": 1, "lo": 0.0, "hi": 1.0, "W": 3612, "H": 3468}
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
+    assert ns._bf_item.setRect.called, (
+        "ds==1 must ALSO map the BF onto its own box, to reset a previous larger well's stale transform")
+    rect = ns._bf_item.setRect.call_args.args[0]
+    assert isinstance(rect, QRectF)
+    assert (rect.width(), rect.height()) == (3612.0, 3468.0), "mapped onto THIS well's full-res frame"
+
+
 # --- _load_bf_async: interactive (worker-thread) brightfield load (B2.84) -----------------------------
 #
 # The twin of _load_session: concurrency guard (_bf_loading) -> worker read -> _on_done applies on the main
