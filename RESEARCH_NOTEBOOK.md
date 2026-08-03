@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-341 entries across 3 months, newest first — the same order as the notebook itself.
+342 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 3 entries
+### 2026-08 — 4 entries
 
+- 2026-08-03 — [A single-cell chemical map: krige any Raman shift over one cell](#2026-08-03--a-single-cell-chemical-map-krige-any-raman-shift-over-one-cell)
 - 2026-08-03 — [Field Reconstruction compute moved to a subprocess so it stops freezing the GUI](#2026-08-03--field-reconstruction-compute-moved-to-a-subprocess-so-it-stops-freezing-the-gui)
 - 2026-08-03 — [Field Reconstruction result saves through the normal Save flow, not a private button](#2026-08-03--field-reconstruction-result-saves-through-the-normal-save-flow-not-a-private-button)
 - 2026-08-03 — [An import button for the Optimal Sensor Placement experiment](#2026-08-03--an-import-button-for-the-optimal-sensor-placement-experiment)
@@ -372,6 +373,90 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-03 — A single-cell chemical map: krige any Raman shift over one cell
+
+### Motivation
+
+The Optimal Sensor Placement acquisition already samples each cell densely on a hex grid, and the
+Field Reconstruction tab turns that into an accuracy-vs-N curve. The operator asked for the other thing
+that dense per-cell grid makes possible: a picture — the same kind of figure the label-free literature
+shows, where a fixed cell is rendered as a spatial map of a chemical quantity (DNA, RNA, protein). The
+twist requested here is that the quantity should be **any wavenumber the operator types**, not a preset
+biomolecule band — a free-exploration tool over the spectrum, per cell.
+
+### What was implemented
+
+A new **Single-Cell Chemical Map** section at the bottom of the Results → Field Reconstruction tab.
+After a reconstruction runs, its cell picker is populated with exactly the cells that were *used* in
+the analysis (`ReconResult.used_cell_ids` — those with enough located grid points). The operator picks
+a cell, types one or more Raman shifts (comma-separated, up to four panels, mirroring the
+DNA/RNA/protein triptych), sets a band half-window, chooses a colormap, and presses **Show Map**. For
+each shift the app reads every grid point's band intensity, krige-interpolates that scalar over the
+cell's pixel area, and draws a heatmap with a colorbar — optionally next to a brightfield crop of the
+same cell. The compute runs on the app's worker so the click stays responsive.
+
+The interpolation lives in a new pure module `raman/analysis/cell_field_map.py` (numpy + the existing,
+tested kriging primitives in `field_reconstruction.py`; no Qt), so it is unit-testable independent of
+the GUI. The panel (`field_reconstruction_panel.py`) is the thin Qt shell.
+
+The cell is selected from a **dropdown**, not a click on the image: the Results tab is built with only
+the data bridges and has no handle on the brightfield canvas, so a canvas click could not reach this
+widget (and would not be headless-testable). A click-to-pick interaction would mean embedding a small
+brightfield+labels canvas in the tab — deferred as a possible follow-up.
+
+### Methodological decisions (these touch how the data are shown)
+
+- **It maps a single wavenumber's intensity, not a biomolecule.** The value at each grid point is the
+  mean of the preprocessed spectrum over `[center ± half-window]` (the same `band_intensity` used
+  elsewhere). It is a raw single-shift intensity and can carry substrate/glass and label bands; the
+  panel says so explicitly and never labels a panel with a biomolecule name.
+- **The GP is fit on the cell itself (free length-scale), not leave-one-cell-out.** This is deliberately
+  the opposite discipline from the reconstruction *scoring*: there, LOCO estimates how well a sparse
+  budget would generalise; here we are drawing the best interpolation of *this* cell's own measured
+  points — a faithful picture of the acquired data, not a generalisation claim.
+- **One coordinate frame, no physical scaling.** `labels == cell_id` is the interior mask; each grid
+  point's `(x, y)` from the persisted `sample_points` is `(column, row)` in that same full-resolution
+  brightfield-mosaic pixel frame; the brightfield crop is `bf_img[y0:y1, x0:x1]`. No micrometre or
+  stage conversion is applied, and **no scale bar is drawn** — these wells have no landmark
+  calibration, so a physical scale would be a fabricated number (consistent with the standing rule that
+  scale bars require paired landmarks).
+- **Display levels** use a robust 1st–99th-percentile stretch of the interior values (matching the
+  Results heatmap), so a single hot pixel cannot wash the map out.
+- **Out-of-coverage shifts are refused, not silently substituted.** `band_intensity` falls back to the
+  nearest bin when a window has no in-range wavenumbers — harmless for its original fixed-band caller,
+  but for an arbitrary typed shift it would map the crop-edge bin under the requested label. So a shift
+  whose whole window falls outside the measured axis is dropped and reported ("3300 cm⁻¹ outside the
+  measured range [370–3100] — skipped"); only in-coverage shifts are drawn. (Found by the review below.)
+- **Outside-cell pixels are transparent, not floor-filled.** The heatmap is rendered as an RGBA image
+  with alpha 0 outside the interior mask, so masked pixels draw *nothing* rather than the lowest colour
+  on the scale — which for a non-convex (spindly) cell would otherwise read as genuine low-signal
+  cytoplasm. (Also a review finding.)
+- **Display-only rastering:** for a large interior the kriging query grid is decimated to keep the
+  click responsive and the ImageItem is stretched over the true bounding box; a kriged field is smooth,
+  so the decimation is visually negligible and never enters any stored number.
+
+### Verification
+
+Test-driven. `cell_field_map` has eight unit tests on a synthetic multi-cell grid (masked-and-varying
+map; sub-index join dropping unlocated points; single-point degeneracy; unknown cell → None; the
+panel/dedup cap; out-of-coverage refusal and edge-straddling retention). The panel has wiring tests
+(picker populates from the used cells after a compute; Show Map renders; the section stays disabled
+when no cell is mappable; the wavenumber parser; the RGBA render leaves outside-cell pixels transparent
+and the interior opaque; an out-of-coverage shift is reported). The panel test builds *and* renders the
+real widget through pyqtgraph, which exercises construction end-to-end.
+
+A three-lens adversarial review (developer correctness · scientific validity · pyqtgraph rendering,
+each finding then independently refuted) ran on the diff. The developer lens found nothing — the
+coordinate frames are sound. Three confirmed findings drove fixes that are now in the code and covered
+by tests: the out-of-coverage substitution, the misleading floor-fill of masked pixels, and a "gray"
+colormap option that raised and silently fell back to magma (resolved by preferring the matplotlib
+colormap source). One finding — that cell-edge pixels are extrapolated beyond the sampled interior —
+was refuted as an inherent, already-disclosed property; the intro text now notes the edge
+extrapolation explicitly. The dependent pyqtgraph 0.14 behaviours (byte-mode colormap mapping,
+`source="matplotlib"` resolution, a standalone `ColorBarItem`, RGBA alpha) were confirmed against the
+installed environment rather than assumed. Static guards (codebase metrics, Title-Case labels,
+dangling-globals) and the sibling Results-window build test are green.
 
 ## 2026-08-03 — Field Reconstruction compute moved to a subprocess so it stops freezing the GUI
 

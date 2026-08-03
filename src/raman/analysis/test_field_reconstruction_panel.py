@@ -119,6 +119,71 @@ def test_panel_primary_maximin_populates_precision_and_csv(_app, tmp_path, monke
     assert sum(1 for ln in body.splitlines() if ln[:1].isdigit()) == 6  # six real data rows, not empty
 
 
+def test_parse_wavenumbers_dedupes_caps_and_ignores_junk():
+    from raman.analysis.field_reconstruction_panel import _parse_wavenumbers
+    assert _parse_wavenumbers("1004, 1004; 1450, foo, 2900") == [1004.0, 1450.0, 2900.0]
+    assert _parse_wavenumbers("1,2,3,4,5,6") == [1.0, 2.0, 3.0, 4.0]     # capped at 4
+    assert _parse_wavenumbers("") == []
+
+
+def test_cell_map_section_populates_after_compute_and_renders(_app):
+    """The single-cell chemical map: disabled until a compute, then its cell picker lists the cells
+    that were used, and pressing Show Map krige-renders a heatmap for the chosen shift."""
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QComboBox, QGroupBox, QTableWidget, QLabel
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    grp = next(g for g in w.findChildren(QGroupBox) if g.title() == "Single-Cell Chemical Map")
+    assert grp.isEnabled() is False                              # nothing to map before a compute
+    cell_combo = w.findChild(QComboBox, "cell_map_cell_combo")
+    assert cell_combo.count() == 0
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    assert grp.isEnabled() is True                               # cells are now mappable
+    assert cell_combo.count() == 4                               # all four fixture cells were used
+    status = w.findChild(QLabel, "cell_map_status")
+    _button(w, "Show Map").click()                               # default cell (index 0) + shift 2900
+    assert _wait_for(lambda: "kriged from" in status.text())
+    glw = w.findChild(pg.GraphicsLayoutWidget, "cell_map_glw")
+    rgba = [it.image for it in glw.scene().items()
+            if isinstance(it, pg.ImageItem) and getattr(it, "image", None) is not None
+            and it.image.ndim == 3 and it.image.shape[-1] == 4]
+    # The heatmap panel is an RGBA image with outside-cell pixels TRANSPARENT (alpha 0) and interior
+    # opaque — so "masked" pixels draw nothing rather than reading as the lowest intensity.
+    assert any((im[..., 3] == 0).any() and (im[..., 3] == 255).any() for im in rgba)
+
+
+def test_cell_map_reports_out_of_coverage_shift(_app):
+    """A shift outside the measured axis is skipped with a message, never mapped from the edge bin."""
+    from qtpy.QtWidgets import QComboBox, QTableWidget, QLabel, QLineEdit
+    explore, bridge = _sources()                                 # fixture axis spans ~[400, 3100]
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    w.findChild(QLineEdit, "cell_map_wn_edit").setText("2900, 3300")
+    status = w.findChild(QLabel, "cell_map_status")
+    _button(w, "Show Map").click()
+    assert _wait_for(lambda: "kriged from" in status.text())
+    assert "3300" in status.text() and "skipped" in status.text()
+
+
+def test_cell_map_stays_disabled_when_no_cells_are_mappable(_app):
+    from qtpy.QtWidgets import QGroupBox
+    explore, bridge = _sources(with_positions=False)            # no grid positions → nothing mappable
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    grp = next(g for g in w.findChildren(QGroupBox) if g.title() == "Single-Cell Chemical Map")
+    _run_button(w).click()
+    assert grp.isEnabled() is False
+
+
 def test_panel_guards_missing_spectra(_app):
     explore, bridge = _sources(empty_art=True)
     w = build_field_reconstruction_widget(None, _explore_source=explore,

@@ -14,9 +14,11 @@ injection mirrors the other four tabs (Ask / Clustering / Heatmap / Group Stats)
 
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
-                            QCheckBox, QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView)
+                            QCheckBox, QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
+                            QLineEdit, QDoubleSpinBox, QFormLayout)
 
 import numpy as np
+import pyqtgraph as pg
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.core import qt_worker as _qw
@@ -58,6 +60,67 @@ def _fmt(v, nd=3):
     except (TypeError, ValueError):
         return "—"
     return "—" if f != f else f"{f:.{nd}f}"
+
+
+def _parse_wavenumbers(text, max_n=4):
+    """Distinct wavenumbers parsed from a comma/semicolon-separated string, order preserved, capped
+    at ``max_n`` (non-numeric tokens are ignored, so a stray label or unit does not abort the parse)."""
+    out = []
+    for tok in str(text or "").replace(";", ",").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            v = float(tok)
+        except ValueError:
+            continue
+        if v not in out:
+            out.append(v)
+    return out[:int(max_n)]
+
+
+def _add_map_plot(glw, col, title):
+    """A clean, image-oriented PlotItem in the maps GraphicsLayout: aspect-locked, Y-inverted so
+    image row 0 is at the top, axes and mouse off (a figure panel, not an interactive plot)."""
+    p = glw.addPlot(row=0, col=col)
+    p.setTitle(title)
+    p.setAspectLocked(True)
+    p.getViewBox().invertY(True)
+    p.hideAxis("left")
+    p.hideAxis("bottom")
+    p.getViewBox().setMouseEnabled(x=False, y=False)
+    p.setMenuEnabled(False)
+    return p
+
+
+def _resolve_cmap(name):
+    """Resolve a colormap name to a pyqtgraph ColorMap, preferring the matplotlib source so names the
+    built-in source lacks (e.g. 'gray') still resolve instead of raising and silently falling to magma."""
+    for src in ("matplotlib", None):
+        try:
+            return pg.colormap.get(name, source=src) if src else pg.colormap.get(name)
+        except Exception:
+            continue
+    try:
+        return pg.colormap.get("magma")
+    except Exception:
+        return pg.colormap.get("viridis")
+
+
+def _rgba_from_field(raster, lo, hi, cmap):
+    """RGBA (H, W, 4) uint8 of a scalar field: colormap-mapped over ``(lo, hi)``, and fully TRANSPARENT
+    where the field is NaN (outside the cell) so masked pixels draw nothing rather than reading as the
+    lowest intensity on the colorbar."""
+    r = np.asarray(raster, dtype=float)
+    finite = np.isfinite(r)
+    span = (hi - lo) if (hi > lo) else 1.0
+    norm = np.clip((np.where(finite, r, lo) - lo) / span, 0.0, 1.0)
+    rgba = np.asarray(cmap.map(norm, mode="byte"))
+    if rgba.ndim == 3 and rgba.shape[-1] == 3:       # an RGB colormap → append an alpha plane
+        rgba = np.dstack([rgba, np.full(rgba.shape[:2], 255, dtype=rgba.dtype)])
+    if rgba.ndim == 3 and rgba.shape[-1] == 4:
+        rgba[..., 3] = np.where(finite, 255, 0).astype(rgba.dtype)
+    return rgba
 
 
 def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_bridge, cfg,
@@ -160,7 +223,70 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     _cav.setVisible(False)
     caveat_box.toggled.connect(_cav.setVisible)
     lay.addWidget(caveat_box)
-    lay.addStretch(1)
+
+    # --- Single-cell chemical map: a per-cell heatmap of ANY Raman shift the operator types --------
+    map_group = QGroupBox("Single-Cell Chemical Map")
+    _mg = QVBoxLayout(map_group)
+    map_intro = QLabel(
+        "Pick a cell that was used in the reconstruction and one or more Raman shifts. Each panel "
+        "krige-interpolates the measured intensity at that shift across the cell's sampled grid "
+        "points; pixels outside the cell are left transparent, and values near the edge are "
+        "extrapolated beyond the sampled interior. This visualizes the acquired points — a single "
+        "wavenumber's intensity on the preprocessed spectra, not a biomolecule-specific quantity — "
+        "and the axes are image pixels (these wells have no landmark calibration, so there is no "
+        "physical scale bar).")
+    map_intro.setWordWrap(True)
+    map_intro.setStyleSheet("color:#444; padding:2px;")
+    _mg.addWidget(map_intro)
+
+    _mform = QFormLayout()
+    cell_combo = QComboBox()
+    cell_combo.setObjectName("cell_map_cell_combo")
+    cell_combo.wheelEvent = lambda e: e.ignore()
+    wn_edit = QLineEdit("2900")
+    wn_edit.setObjectName("cell_map_wn_edit")
+    wn_edit.setToolTip("One or more Raman shifts in cm⁻¹, comma-separated (e.g. 1004, 1450, 2900). "
+                       "Up to 4 panels are drawn.")
+    hw_spin = QDoubleSpinBox()
+    hw_spin.setObjectName("cell_map_hw_spin")
+    hw_spin.setRange(0.0, 200.0)
+    hw_spin.setValue(8.0)
+    hw_spin.setSingleStep(1.0)
+    hw_spin.setSuffix(" cm⁻¹")
+    hw_spin.wheelEvent = lambda e: e.ignore()
+    hw_spin.setToolTip("Half-window averaged around each shift (± cm⁻¹). A few bins tame noise; 0 "
+                       "uses the single nearest bin.")
+    cmap_combo = QComboBox()
+    cmap_combo.setObjectName("cell_map_cmap_combo")
+    for _cn in ("magma", "inferno", "viridis", "plasma", "cividis", "turbo", "gray"):
+        cmap_combo.addItem(_cn)
+    cmap_combo.wheelEvent = lambda e: e.ignore()
+    _mform.addRow("Cell:", cell_combo)
+    _mform.addRow("Raman shifts (cm⁻¹):", wn_edit)
+    _mform.addRow("Band half-window:", hw_spin)
+    _mform.addRow("Colormap:", cmap_combo)
+    _mg.addLayout(_mform)
+
+    map_btn = QPushButton("Show Map")
+    _mbtn_row = QHBoxLayout()
+    _mbtn_row.setContentsMargins(0, 0, 0, 0)
+    _mbtn_row.addWidget(map_btn)
+    _mbtn_row.addStretch(1)
+    _mg.addLayout(_mbtn_row)
+
+    map_status = QLabel("Compute the reconstruction first, then pick a cell to map.")
+    map_status.setObjectName("cell_map_status")
+    map_status.setWordWrap(True)
+    map_status.setStyleSheet("color:#333; padding:2px;")
+    _mg.addWidget(map_status)
+
+    map_glw = pg.GraphicsLayoutWidget()
+    map_glw.setObjectName("cell_map_glw")
+    map_glw.setMinimumHeight(300)
+    _mg.addWidget(map_glw, 1)
+
+    map_group.setEnabled(False)
+    lay.addWidget(map_group, 1)
 
     def _render(rows, sentence, res):
         table.setRowCount(len(rows))
@@ -313,6 +439,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
 
         def _display(bundle):
             res, rows, sentence = bundle
+            _populate_cells(res.used_cell_ids)   # cells with enough located points = mappable cells
             n_used = res.n_cells_used
             n_skip = res.n_cells_skipped
             if n_used == 0:
@@ -359,6 +486,123 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
         except OSError as _e:
             status.setText(f"CSV export failed: {_e}")
 
+    def _populate_cells(used_cell_ids):
+        """Fill the cell picker with the cells that had enough located grid points (the mappable
+        cells) and enable the section. Signals are blocked so populating never auto-fires a render."""
+        cell_combo.blockSignals(True)
+        cell_combo.clear()
+        for cid in list(used_cell_ids or []):
+            cell_combo.addItem(f"Cell {int(cid)}", int(cid))
+        cell_combo.blockSignals(False)
+        has = cell_combo.count() > 0
+        map_group.setEnabled(has)
+        map_glw.clear()
+        map_status.setText("Pick a cell and Raman shift(s), then press “Show Map”." if has
+                           else "No cell had enough located grid points to map.")
+
+    def _draw_maps(bundle, cid, bf_img, bf_levels, cname):
+        """Render the brightfield reference (if available) + one heatmap panel per shift, each with a
+        static colorbar. Outside-cell pixels are drawn TRANSPARENT (RGBA alpha 0), so masked pixels
+        read as empty rather than as the lowest intensity on the scale."""
+        map_glw.clear()
+        if bundle is None:
+            map_status.setText(f"Cell {cid}: no located grid points to interpolate.")
+            return
+        fields = bundle.get("fields") or []
+        oob = bundle.get("out_of_coverage") or []
+        wlo, whi = bundle.get("wn_range") or (None, None)
+        oob_txt = ""
+        if oob:
+            _rng = f" [{wlo:g}–{whi:g} cm⁻¹]" if wlo is not None else ""
+            oob_txt = ("  " + ", ".join(f"{c:g}" for c in oob)
+                       + f" cm⁻¹ outside the measured range{_rng} — skipped.")
+        if not fields:
+            map_status.setText(f"Cell {cid}: nothing to map."
+                               + (oob_txt or "  Enter at least one Raman shift."))
+            return
+        cmap = _resolve_cmap(cname)
+        y0, y1, x0, x1 = bundle["bbox"]
+        col = 0
+        if bf_img is not None:
+            try:
+                crop = np.ascontiguousarray(np.asarray(bf_img)[y0:y1, x0:x1])
+                p = _add_map_plot(map_glw, col, "Brightfield")
+                bf_item = pg.ImageItem(crop, axisOrder="row-major")
+                if bf_levels:
+                    bf_item.setLevels((float(bf_levels[0]), float(bf_levels[1])))
+                bf_item.setRect(float(x0), float(y0), float(x1 - x0), float(y1 - y0))
+                p.addItem(bf_item)
+                col += 1
+            except Exception:
+                _logger.debug("cell-map brightfield reference crop failed", exc_info=True)
+        for f in fields:
+            lo, hi = f["levels"]
+            ex = f["extent"]
+            rgba = _rgba_from_field(f["raster"], lo, hi, cmap)
+            p = _add_map_plot(map_glw, col, f"{f['center']:g} cm⁻¹")
+            img = pg.ImageItem(rgba, axisOrder="row-major")
+            img.setRect(float(ex[0]), float(ex[1]), float(ex[2]), float(ex[3]))
+            p.addItem(img)
+            try:
+                cbar = pg.ColorBarItem(colorMap=cmap, label="Intensity (a.u.)", interactive=False)
+                cbar.setLevels((lo, hi))          # standalone bar — the image is pre-mapped RGBA
+                map_glw.addItem(cbar, row=0, col=col + 1)
+            except Exception:
+                _logger.debug("cell-map colorbar unavailable", exc_info=True)
+            col += 2
+        map_status.setText(
+            f"Cell {cid}: {len(fields)} field(s) kriged from {bundle.get('n_points')} located grid "
+            f"points (image pixels; outside-cell transparent)." + oob_txt)
+
+    def _render_maps(*_a):
+        cid = cell_combo.currentData()
+        if cid is None:
+            map_status.setText("Pick a cell first.")
+            return
+        centers = _parse_wavenumbers(wn_edit.text())
+        if not centers:
+            map_status.setText("Enter at least one Raman shift in cm⁻¹ (e.g. 1004, 2900).")
+            return
+        try:
+            art = _explore_source.get_art() or {}
+        except Exception:
+            _logger.warning("cell-map: could not read Explore art", exc_info=True)
+            art = {}
+        ps_all = art.get("point_spectra") or {}
+        wn = art.get("wn")
+        ps_cell = ps_all.get(int(cid)) or ps_all.get(str(cid))
+        st = getattr(_targeting_bridge, "state", None) or {}
+        br = st.get("band_results")
+        sp_all = getattr(br, "sample_points", None) if br is not None else None
+        sp_cell = (sp_all or {}).get(int(cid)) if sp_all else None
+        labels = st.get("labels")
+        bf_img = st.get("bf_img")
+        bf_levels = st.get("bf_base_levels")
+        if not ps_cell or wn is None or not sp_cell or labels is None:
+            map_status.setText("This cell has no per-point spectra + grid positions loaded to map.")
+            return
+        hw = float(hw_spin.value())
+        cname = cmap_combo.currentText()
+        _cfg_local = cfg
+
+        def _compute():
+            from raman.analysis import cell_field_map as _cfm
+            from raman.analysis.field_reconstruction import FieldReconConfig as _FRC
+            conf = _FRC.from_config(_cfg_local)
+            return _cfm.render_cell_field(ps_cell, sp_cell, wn, labels, int(cid), centers, hw, conf)
+
+        def _err(_e):
+            map_status.setText(f"Map failed: {_e}")
+
+        def _done(bundle):
+            _draw_maps(bundle, int(cid), bf_img, bf_levels, cname)
+
+        _qw.run_task(_compute, on_done=_done, on_error=_err, group="cell-field-map",
+                     name="cell-field-map",
+                     busy=(map_btn, map_status, "Kriging the single-cell field…"))
+
+    map_btn.clicked.connect(_render_maps)
+    cell_combo.currentIndexChanged.connect(_render_maps)
     run_btn.clicked.connect(_run)
     csv_btn.clicked.connect(_export_csv)
     return w
