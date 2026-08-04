@@ -15,7 +15,7 @@ injection mirrors the other four tabs (Ask / Clustering / Heatmap / Group Stats)
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
                             QCheckBox, QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
-                            QLineEdit, QDoubleSpinBox, QFormLayout, QProgressBar)
+                            QLineEdit, QDoubleSpinBox, QFormLayout, QProgressBar, QScrollArea, QFrame)
 
 import numpy as np
 import pyqtgraph as pg
@@ -128,8 +128,15 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     """Build the Field Reconstruction tab. ``ctx`` is the Results analysis context (unused for data
     here — the per-point spectra come from the Explore art and the grid positions from the loaded
     session), kept in the signature to mirror the sibling builders."""
-    w = QWidget()
-    lay = QVBoxLayout(w)
+    # The tab is tall — the deliverable table, the caveats, and the single-cell map picker + output
+    # stack up — so wrap the content in a scroll area; otherwise the lower controls (cell picker,
+    # shifts, Show Map, the maps) are unreachable in a short window. `w` stays the returned widget.
+    w = QScrollArea()
+    w.setWidgetResizable(True)                # the content follows the viewport width, grows in Y
+    w.setFrameShape(QFrame.Shape.NoFrame)
+    _content = QWidget()
+    w.setWidget(_content)
+    lay = QVBoxLayout(_content)
 
     intro = QLabel(_INTRO)
     intro.setWordWrap(True)

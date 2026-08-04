@@ -235,6 +235,17 @@ def test_compute_shows_busy_indicator_during_run_and_clears_it(_app, monkeypatch
     assert bar.isHidden(), "the indicator is cleared when the compute finishes (not left stuck on)"
 
 
+def test_panel_is_scrollable_so_lower_controls_are_reachable(_app):
+    from qtpy.QtWidgets import QScrollArea, QTableWidget, QComboBox
+    explore, bridge = _sources()
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg={})
+    assert isinstance(w, QScrollArea) and w.widgetResizable(), "the tall tab scrolls in a short window"
+    # content is still reachable through the scroll area (findChild is recursive)
+    assert w.findChild(QTableWidget) is not None
+    assert w.findChild(QComboBox, "cell_map_cell_combo") is not None
+
+
 def test_panel_guards_missing_spectra(_app):
     explore, bridge = _sources(empty_art=True)
     w = build_field_reconstruction_widget(None, _explore_source=explore,
