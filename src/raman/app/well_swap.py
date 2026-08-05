@@ -62,6 +62,7 @@ class WellSwapDriver:
         "ask",                  # ask_panel: compare / correlate / nuc-vs-cyt / equivalence
         "group-stats",          # group_stats_panel: per-wavenumber permutation test
         "field-recon",          # field_reconstruction_panel: kriging field reconstruction
+        "cell-field-map",       # field_reconstruction_panel: single-cell chemical-map render (per cell)
         "shape_clusters",       # shape_clusters_panel: morphology clustering
         "ml-train",             # ml_panel: train/evaluate — its on_done writes savable ml_runs, so a swap
                                 # mid-train must cancel it (the run's compute checks task.cancelled → None)
@@ -235,6 +236,11 @@ class WellSwapDriver:
     #: into them, so a well opened after a segmented one showed the PREVIOUS well's cell dots and blank
     #: markers on top of the new bright field — the data was right and the picture was wrong, which is
     #: the more dangerous way round: nothing downstream disagrees, so nothing catches it.
+    #: Most entries redraw a CANVAS overlay, but the last two are per-well Qt WIDGETS (the landmark
+    #: table and the acquisition-rounds list). They are refreshed only on the bundle-load path, so a
+    #: never-imaged well was left showing the previously-open well's 27 landmark rows and its
+    #: "Session 0 — N cells, M spectra" round; both re-read their state, so calling them after a reset
+    #: empties them.
     OVERLAY_REFRESHERS = (
         "_clear_well_display",       # the BRIGHT FIELD + fluorescence images and the BF filename label
         "_refresh_fl_status",        # the fluorescence filename label
@@ -247,6 +253,8 @@ class WellSwapDriver:
         "_redraw_corners",           # landmark corner markers
         "_rerender_coverage",        # laser-spot / coverage overlay
         "_refresh_band_overlay",     # focal-band bands drawn on the image
+        "_rebuild_landmark_table",   # the Landmarks table rows (L1..L27) — re-read from state["landmarks"]
+        "_refresh_round_ui",         # the Acquisition Rounds list — re-read from state["acquisition_sessions"]
     )
 
     def _clear_well_overlays(self) -> None:

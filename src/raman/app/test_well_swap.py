@@ -778,6 +778,23 @@ def test_a_refresher_that_raises_does_not_abort_the_swap():
     assert log[-1] == ("autobuild", True), "the swap must still complete"
 
 
+def test_empty_well_swap_also_clears_the_landmark_table_and_rounds_list():
+    """A never-imaged well must clear the LANDMARK TABLE (L1..L27) and the ACQUISITION ROUNDS list too —
+    these are per-well Qt widgets (not canvas overlays) refreshed only on the bundle-load path, so
+    without them a fresh well (e.g. B2) showed the previously-open well's landmarks + round. Operator-
+    reported: opening never-imaged B2 displayed A2's 27 landmarks and its "Session 0 — 4 cells, 503
+    spectra" round."""
+    for name in ("_rebuild_landmark_table", "_refresh_round_ui"):
+        assert name in WellSwapDriver.OVERLAY_REFRESHERS, \
+            f"{name} must be refreshed on an empty-well swap, or its widget keeps the previous well's data"
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("B2"))                     # a never-imaged well → _reset_only
+    called = _overlays_called(log)
+    assert {"_rebuild_landmark_table", "_refresh_round_ui"} <= called, \
+        "the empty-well reset must refresh the landmark table and the rounds list"
+
+
 def test_every_named_refresher_exists_on_the_real_targeting_window():
     """Anti-drift: a renamed display method would silently stop clearing its overlay, and the failure
     is invisible until an operator sees one well's cells on another well's image."""

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-346 entries across 3 months, newest first — the same order as the notebook itself.
+347 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 8 entries
+### 2026-08 — 9 entries
 
+- 2026-08-05 — [A never-imaged well showed the previous well's landmarks and acquisition round](#2026-08-05--a-never-imaged-well-showed-the-previous-wells-landmarks-and-acquisition-round)
 - 2026-08-05 — [Field Reconstruction results redraw on reopen instead of forcing a recompute](#2026-08-05--field-reconstruction-results-redraw-on-reopen-instead-of-forcing-a-recompute)
 - 2026-08-05 — [The single-cell map's band picker: drag a window on the cell's spectrum](#2026-08-05--the-single-cell-maps-band-picker-drag-a-window-on-the-cells-spectrum)
 - 2026-08-03 — [The cell overlay shrank into the top-left on well reopen: a stale brightfield transform](#2026-08-03--the-cell-overlay-shrank-into-the-top-left-on-well-reopen-a-stale-brightfield-transform)
@@ -377,6 +378,49 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — A never-imaged well showed the previous well's landmarks and acquisition round
+
+### Motivation
+
+The operator opened well B2 — a well configured with parameters but never imaged (it has no targeting
+bundle and is not even in the experiment's `wells` list; only A1–A6 are) — and saw the previously-open
+well's data on the Targeting canvas: 27 landmark rows and an acquisition round reading "Session 0 — 4
+cells, 503 spectra", the exact figures of well A2's dense-grid acquisition. An empty well displaying
+another well's landmarks and round is both confusing and a data-integrity hazard.
+
+### What was implemented
+
+The diagnosis (read-only, from the saved experiment) established that B2 is genuinely empty and that
+opening it *does* run the correct reset: the well-swap materializes B2 through the fresh-well path, which
+resets the per-well state and repaints the canvas overlays — that is why the bright field correctly shows
+"no file loaded" and the cell outlines clear. The gap was narrow: two of the things that carry per-well
+data are not canvas overlays but **Qt widgets** — the Landmarks table (the L1…L27 rows) and the
+Acquisition Rounds list — and those are rebuilt only on the *bundle-load* path, never on the fresh/empty
+path. So they kept the previous well's rows. The fix adds both refreshers (`_rebuild_landmark_table`,
+`_refresh_round_ui`) to the swap's overlay-refresher set; each re-reads its own state, so running them
+after the reset (which sets `landmarks` and `acquisition_sessions` back to empty) empties the widgets.
+
+The same guard test that enforces refresher coverage also surfaced a latent, unrelated defect from the
+single-cell chemical-map work: its background worker group ("cell-field-map") was not among the groups a
+well-swap cancels, so a map still rendering when the operator switched wells could apply onto a different
+well. It is now cancelled on a swap alongside the reconstruction worker.
+
+### Methodological decisions
+
+No data changed — B2 was correctly empty, and A2's landmarks and round were only being *displayed* on
+the wrong well; nothing was written across wells. The fix is confined to what the swap repaints. The
+worker-quiesce addition is a correctness fix (a swap must not let one well's compute land on another),
+consistent with how every other Results/Targeting compute group is already cancelled on a swap.
+
+### Verification
+
+The existing swap tests assert that opening an empty well repaints *exactly* the overlay-refresher set
+and that every named refresher is a real method — so the two additions are automatically required and
+checked. A focused new test names the two widgets and the B2 scenario explicitly. The worker-quiesce
+coverage test (which scans the codebase for `run_task` groups and demands each be cancelled or
+documented-safe) now passes with "cell-field-map" classified — it was failing before the fix. All 66
+well-swap + carryover tests pass; static guards are green.
 
 ## 2026-08-05 — Field Reconstruction results redraw on reopen instead of forcing a recompute
 
