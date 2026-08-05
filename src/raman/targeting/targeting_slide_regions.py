@@ -35,8 +35,21 @@ class SlideRegionsMixin(_Base):
             "and say which well it is. The whole slide is then segmented and exported once, and the "
             "results are split back to the wells.")
         v = QVBoxLayout(grp)
+        intro = QLabel(
+            "One stitched slide holding several coverslips → segment once and split the results back to "
+            "per-well coverslips. Fluorescence stays comparable across coverslips (the illumination is "
+            "corrected once on the whole slide, never per crop). "
+            "<b>Requires an open experiment</b> (File → New / Open Experiment). Steps: "
+            "① “Draw Slide Regions” opens a dialog — box each coverslip and assign its well; "
+            "② tick “Segment each coverslip separately” under Segment Cells and run; "
+            "③ “Save Slide Wells”. (The red corner dots on the image are the calibration landmarks, a "
+            "different tool.)")
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color: #333; font-size: 11px; padding: 2px;")
+        v.addWidget(intro)
         btn = QPushButton("Draw Slide Regions")
-        btn.setToolTip("Draw a box around each coverslip on the loaded slide and assign it a well.")
+        btn.setToolTip("Opens a dialog on the loaded slide: drag a box over each coverslip and assign it "
+                       "a well (use “Add Region” for more). Needs an open experiment.")
         btn.clicked.connect(self._on_draw_slide_regions)
         self._slide_regions_btn = btn
         v.addWidget(btn)
@@ -44,6 +57,7 @@ class SlideRegionsMixin(_Base):
         save_btn.setToolTip("Split this slide's segmentation across the coverslips and save each as a "
                             "well, so the Experiment window can compare them. Draw the regions and "
                             "segment the slide first.")
+        save_btn.setEnabled(False)          # nothing to save until regions are drawn (refresh re-enables)
         save_btn.clicked.connect(self._on_save_slide_wells)
         self._slide_regions_save_btn = save_btn
         v.addWidget(save_btn)
@@ -116,6 +130,9 @@ class SlideRegionsMixin(_Base):
         if summary is None or coverage is None:
             return
         regions = (self._state or {}).get("slide_regions") or {}
+        save_btn = getattr(self, "_slide_regions_save_btn", None)
+        if save_btn is not None:
+            save_btn.setEnabled(bool(regions))     # Save Slide Wells only once regions are drawn
         if not regions:
             summary.setVisible(False)
             coverage.setVisible(False)

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-348 entries across 3 months, newest first — the same order as the notebook itself.
+349 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 10 entries
+### 2026-08 — 11 entries
 
+- 2026-08-05 — [Making the multi-coverslip Slide Regions workflow discoverable](#2026-08-05--making-the-multi-coverslip-slide-regions-workflow-discoverable)
 - 2026-08-05 — [A Remove button for the loaded bright-field and fluorescence tiffs](#2026-08-05--a-remove-button-for-the-loaded-bright-field-and-fluorescence-tiffs)
 - 2026-08-05 — [A never-imaged well showed the previous well's landmarks and acquisition round](#2026-08-05--a-never-imaged-well-showed-the-previous-wells-landmarks-and-acquisition-round)
 - 2026-08-05 — [Field Reconstruction results redraw on reopen instead of forcing a recompute](#2026-08-05--field-reconstruction-results-redraw-on-reopen-instead-of-forcing-a-recompute)
@@ -379,6 +380,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — Making the multi-coverslip Slide Regions workflow discoverable
+
+### Motivation
+
+An operator with one stitched bright field holding several coverslips wanted to segment each coverslip
+independently and assign each to a plate well, and could not find how: pressing "Draw Slide Regions"
+appeared to do nothing, so they fell into placing four red corner dots (which are the stage-calibration
+landmark tool, not a region tool) and concluded there was no way to close a region or assign it to a
+well. In fact the entire multi-coverslip pipeline is already built and validated — a region dialog
+(drag one rectangle per coverslip, "Add Region" for more, a per-region well dropdown), a
+"Segment each coverslip separately" toggle that segments each region so Cellpose never sees the whole
+slide, one export split back to the wells with a per-point well tag, standalone per-well bundles, and —
+critically for the science — a fluorescence flat-field fitted once on the parent slide (never per crop)
+so intensities stay comparable across coverslips. The problem was purely discoverability: "Draw Slide
+Regions" opens its dialog only inside an open experiment, and the operator was in an untitled session,
+so the button warned and opened nothing.
+
+### What was implemented
+
+A persistent guidance paragraph at the top of the Slide Regions panel that states the prerequisite (an
+open experiment), the three steps (draw regions in the dialog and assign wells → tick "Segment each
+coverslip separately" and run → Save Slide Wells), the fair-fluorescence guarantee (illumination is
+corrected once on the whole slide, never per crop), and a note that the red corner dots are the
+separate calibration tool. The "Save Slide Wells" button now starts disabled and enables only once
+regions are drawn, and the button tooltips describe what each opens.
+
+### Methodological decisions
+
+No change to any data path or computation — the multi-coverslip pipeline, its parent-frame flat-field,
+and its capture-scoped provenance are unchanged and were already correct (see the 2026-07-26 and
+2026-07-30 design specs and the flat-field entries of 2026-07-26). This entry records only that the
+existing, scientifically-load-bearing workflow was made findable, so an operator does not accidentally
+process coverslips through the wrong tool.
+
+### Verification
+
+The capture-split, region-dialog, and controller-helper tests pass (52 + 134), and the app boots with
+the revised panel (offscreen gui_capture tour, Targeting Setup captured). Title-Case and the static
+guards are green.
 
 ## 2026-08-05 — A Remove button for the loaded bright-field and fluorescence tiffs
 
