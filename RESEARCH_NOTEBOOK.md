@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-347 entries across 3 months, newest first — the same order as the notebook itself.
+348 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 9 entries
+### 2026-08 — 10 entries
 
+- 2026-08-05 — [A Remove button for the loaded bright-field and fluorescence tiffs](#2026-08-05--a-remove-button-for-the-loaded-bright-field-and-fluorescence-tiffs)
 - 2026-08-05 — [A never-imaged well showed the previous well's landmarks and acquisition round](#2026-08-05--a-never-imaged-well-showed-the-previous-wells-landmarks-and-acquisition-round)
 - 2026-08-05 — [Field Reconstruction results redraw on reopen instead of forcing a recompute](#2026-08-05--field-reconstruction-results-redraw-on-reopen-instead-of-forcing-a-recompute)
 - 2026-08-05 — [The single-cell map's band picker: drag a window on the cell's spectrum](#2026-08-05--the-single-cell-maps-band-picker-drag-a-window-on-the-cells-spectrum)
@@ -378,6 +379,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — A Remove button for the loaded bright-field and fluorescence tiffs
+
+### Motivation
+
+The operator loaded the wrong tiffs into a well (a fluorescence stain into the bright-field slot and a
+bright field into the fluorescence slot) and had no way to clear a loaded image so the correct one could
+go in — the only recourse was loading another file over it, and for fluorescence the load adds a channel
+rather than replacing, so a wrong FL could not be cleared at all.
+
+### What was implemented
+
+A "Remove" button sits next to each loaded filename. **Remove fluorescence** unloads the FL image, its
+per-channel rows and any readouts, and returns the FL controls to their off state, while keeping the
+bright field and cells (the FL is optional and same-field-of-view, so this is a local clear). **Remove
+bright field** resets the whole well to its pristine "no image" state — clearing the cells, labels,
+nuclei, fluorescence, landmarks and acquisition rounds — because a wrong bright field invalidates
+everything derived from it; it is the in-place counterpart of opening a never-imaged well, and it reuses
+the well-swap driver's canonical overlay-refresher list (via a deferred import, to avoid the
+app↔targeting import cycle) so its repaint can never drift from what a swap repaints. Both buttons mark
+the session dirty and are no-ops when nothing is loaded.
+
+### Methodological decisions
+
+No data or measurement changes — these are operator actions to unload a mistakenly-loaded image. The
+bright-field remove is a deliberate clean slate rather than a targeted BF-only clear, because the
+segmentation, landmark pixel coordinates and any acquisition round are all defined against a specific
+bright field; keeping them under a different (or absent) image is exactly the stale-overlay hazard the
+codebase has fixed repeatedly, so removing the image removes its derivatives.
+
+### Verification
+
+Unit tests for both handlers: remove-fluorescence clears the FL state and keeps the bright field;
+remove-bright-field, run against a real `AppState`, clears the bright field, cells, landmarks and rounds
+and marks dirty; both no-op when nothing is loaded. The app boots with the new buttons (offscreen
+gui_capture tour; the captured Targeting Setup screenshot shows the two Remove buttons rendering next to
+their filenames). The full targeting-window and well-swap suites pass (296 tests); the mypy targeting
+surface and the static guards are green.
 
 ## 2026-08-05 — A never-imaged well showed the previous well's landmarks and acquisition round
 

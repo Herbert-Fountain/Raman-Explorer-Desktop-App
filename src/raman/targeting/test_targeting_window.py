@@ -1729,6 +1729,52 @@ def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app
     assert (rect.width(), rect.height()) == (3612.0, 3468.0), "mapped onto THIS well's full-res frame"
 
 
+def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
+    """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
+    while keeping the bright field and cells, so the operator can load a different one."""
+    from unittest.mock import MagicMock
+    import numpy as np
+    ns = MagicMock()
+    ns._state = {"fl": {"stack": np.zeros((2, 4, 4), np.float32), "path": "/f.tif",
+                        "orig_name": "f.tif", "readout_flatfield": {"x": 1}},
+                 "bf_img": np.zeros((4, 4), np.float32)}
+    targeting_window.TargetingWindow._remove_fl(ns)
+    assert ns._state["fl"]["stack"] is None and ns._state["fl"]["path"] is None
+    assert "readout_flatfield" not in ns._state["fl"]
+    assert ns._state["bf_img"] is not None                 # the brightfield is kept
+    ns._rebuild_fl_rows.assert_called()                    # per-channel rows dropped
+    ns._refresh_fl_status.assert_called()                  # label → "(no file loaded)"
+    ns._mark_dirty.assert_called()
+    ns2 = MagicMock(); ns2._state = {"fl": {"stack": None}}
+    targeting_window.TargetingWindow._remove_fl(ns2)       # no-op when nothing is loaded
+    ns2._mark_dirty.assert_not_called()
+
+
+def test_remove_bf_resets_the_well_to_a_clean_slate(_app):
+    """The 'Remove' button next to a loaded bright field unloads it AND everything derived from it
+    (cells, landmarks, rounds), returning the well to its pristine 'no image' state — a wrong bright
+    field invalidates all of it."""
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import app_state as _as
+    st = _as.AppState()
+    st["bf_img"] = np.zeros((4, 4), np.float32)
+    st["mosaic_cells"] = [{"id": 1}]
+    st["landmarks"] = [{"label": "L1"}]
+    st["acquisition_sessions"] = [{"round_id": "session0"}]
+    ns = MagicMock(); ns._state = st
+    targeting_window.TargetingWindow._remove_bf(ns)
+    assert st.get("bf_img") is None                        # brightfield gone
+    assert (st.get("mosaic_cells") or []) == []            # cells gone
+    assert (st.get("landmarks") or []) == []               # landmarks gone
+    assert (st.get("acquisition_sessions") or []) == []    # rounds gone
+    ns._repaint_well_overlays.assert_called()              # canvas + landmark table + rounds repainted
+    ns._mark_dirty.assert_called()
+    ns2 = MagicMock(); ns2._state = _as.AppState()
+    targeting_window.TargetingWindow._remove_bf(ns2)       # no-op when there is no brightfield
+    ns2._mark_dirty.assert_not_called()
+
+
 # --- _load_bf_async: interactive (worker-thread) brightfield load (B2.84) -----------------------------
 #
 # The twin of _load_session: concurrency guard (_bf_loading) -> worker read -> _on_done applies on the main

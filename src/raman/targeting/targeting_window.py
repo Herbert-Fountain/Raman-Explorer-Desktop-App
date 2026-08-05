@@ -353,7 +353,18 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._lbl_bf_filename = lbl_bf_filename   # Phase-B: read by _apply_bf_loaded / _restore_bf methods
         lbl_bf_filename.setWordWrap(True)
         lbl_bf_filename.setStyleSheet("color: gray;")
-        grp1_layout.addWidget(lbl_bf_filename)
+        _bf_name_row = QHBoxLayout()
+        _bf_name_row.setContentsMargins(0, 0, 0, 0)
+        _bf_name_row.addWidget(lbl_bf_filename, 1)
+        btn_remove_bf = QPushButton("Remove")
+        btn_remove_bf.setObjectName("btn_remove_bf")
+        btn_remove_bf.setToolTip("Unload the bright field so you can load a different tiff. This clears "
+                                 "everything derived from it (cells, fluorescence, landmarks) — a wrong "
+                                 "bright field invalidates all of it.")
+        self._btn_remove_bf = btn_remove_bf
+        btn_remove_bf.clicked.connect(self._remove_bf)
+        _bf_name_row.addWidget(btn_remove_bf, 0)
+        grp1_layout.addLayout(_bf_name_row)
 
         left_layout.addWidget(grp1)
 
@@ -2087,7 +2098,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
         lbl_fl_status.setStyleSheet("color: gray;")
         lbl_fl_status.setWordWrap(True)
-        grp_fl_layout.addWidget(lbl_fl_status)
+        _fl_name_row = QHBoxLayout()
+        _fl_name_row.setContentsMargins(0, 0, 0, 0)
+        _fl_name_row.addWidget(lbl_fl_status, 1)
+        btn_remove_fl = QPushButton("Remove")
+        btn_remove_fl.setObjectName("btn_remove_fl")
+        btn_remove_fl.setToolTip("Unload the fluorescence image (and its channels + readouts) so you can "
+                                 "load a different one. Keeps the bright field and cells.")
+        self._btn_remove_fl = btn_remove_fl
+        btn_remove_fl.clicked.connect(self._remove_fl)
+        _fl_name_row.addWidget(btn_remove_fl, 0)
+        grp_fl_layout.addLayout(_fl_name_row)
         # one row per channel: [name field] [mode combo]; rebuilt on load
         _fl_rows_holder = QWidget()
         _fl_rows_layout = QVBoxLayout(_fl_rows_holder)

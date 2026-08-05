@@ -538,6 +538,72 @@ class DisplayMixin(_Base):
         self._lbl_fl_status.setText(_fl_name or "(loaded)")
         self._lbl_fl_status.setStyleSheet("color: black;")
 
+    def _reset_fl_controls(self):
+        """Return the fluorescence controls to their no-FL state (rotate / compute / overlay off)."""
+        for _b in ("_btn_rotate_fl", "_btn_compute_readouts"):
+            _w = getattr(self, _b, None)
+            if _w is not None:
+                _w.setEnabled(False)
+        _t = getattr(self, "_tgl_fl", None)
+        if _t is not None:
+            _t.blockSignals(True)
+            _t.setChecked(False)
+            _t.setEnabled(False)
+            _t.blockSignals(False)
+
+    def _remove_fl(self):
+        """Unload the fluorescence image + its channels/readouts, keeping the bright field and cells
+        (the FL is optional and same-field-of-view, so removing it is a local clear). No-op if none is
+        loaded."""
+        _fl = self._state.get("fl")
+        if not isinstance(_fl, dict) or _fl.get("stack") is None:
+            return
+        _fl["stack"] = None
+        _fl["path"] = None
+        _fl["orig_name"] = None
+        _fl.pop("readout_flatfield", None)
+        try:
+            self._fl_item.clear()
+            self._fl_detail.clear()
+        except Exception:
+            _logger.debug("clearing the FL image items on remove failed", exc_info=True)
+        self._rebuild_fl_rows()          # stack is None now → drops every per-channel row
+        self._reset_fl_controls()
+        self._refresh_fl_status()        # label → "(no file loaded)"
+        self._mark_dirty()
+        self._log("Removed the fluorescence image.")
+
+    def _repaint_well_overlays(self):
+        """Repaint every per-well overlay/widget from the current state (a cleared state clears the
+        canvas + the landmark table + the rounds list). Reuses the swap driver's canonical refresher
+        list — deferred import to avoid the app↔targeting import cycle — so it can never drift from
+        what a well-swap repaints."""
+        from raman.app.well_swap import WellSwapDriver as _WSD
+        for _name in _WSD.OVERLAY_REFRESHERS:
+            fn = getattr(self, _name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    _logger.debug("repaint via %s failed", _name, exc_info=True)
+
+    def _remove_bf(self):
+        """Unload the bright field and everything derived from it — cells, labels, nuclei, fluorescence,
+        landmarks and acquisition rounds — returning the well to its pristine 'no image' state so a
+        different tiff can be loaded. A wrong bright field invalidates all of it, so a clean slate is the
+        safe reset (the in-place counterpart of the empty-well swap). No-op if none is loaded."""
+        if self._state.get("bf_img") is None:
+            return
+        from raman.core import app_state as _as
+        _as.reset_well_state(self._state)
+        self._state.setdefault("fl", _as.FLState.new_state_dict())
+        self._repaint_well_overlays()    # canvas overlays + landmark table + rounds list
+        self._rebuild_fl_rows()          # the per-channel FL rows (not a canvas overlay)
+        self._reset_fl_controls()
+        self._invalidate_sample_pts_cache()
+        self._mark_dirty()
+        self._log("Removed the bright field — load a tiff to start this well.")
+
     def _fl_lut(self, color_name):
         import numpy as _np
         r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
