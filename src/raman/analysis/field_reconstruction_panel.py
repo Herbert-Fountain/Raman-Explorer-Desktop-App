@@ -431,6 +431,14 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             strategy_lbl.setVisible(False)
         _last["payload"] = _build_payload(res, rows, sentence, ref_N, prec, strat, primary)
         _last["csv"] = fr_mod().deliverable_csv(res, primary)
+        # Everything the tab needs to REDRAW itself on reopen without recomputing: the cells for the
+        # single-cell map picker, the CSV, and the rendered summary lines (so the restore reproduces
+        # exactly what a live compute showed, not a re-derivation from the raw stats).
+        _last["payload"]["used_cell_ids"] = [int(c) for c in res.used_cell_ids]
+        _last["payload"]["csv"] = _last["csv"]
+        _last["payload"]["extra_text"] = extra_lbl.text()
+        _last["payload"]["precision_text"] = precision_lbl.text() if precision_lbl.isVisible() else ""
+        _last["payload"]["strategy_text"] = strategy_lbl.text() if strategy_lbl.isVisible() else ""
         # Store the result in the session state ON COMPUTE. `field_reconstruction_result` is a savable
         # key, so this assignment marks the session dirty (title -> "Unsaved changes") and the main Save
         # icon writes it to disk — the normal save flow, no separate button.
@@ -795,6 +803,50 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                      name="cell-field-map",
                      busy=(map_btn, map_status, "Kriging the single-cell field…"))
 
+    def _restore_from_saved():
+        """Redraw a previously-computed reconstruction from the saved session payload on build, so
+        reopening the tab shows the results (table, plateau, precision, and the single-cell map picker)
+        WITHOUT recomputing. Payloads saved before the extra fields existed still restore the table +
+        plateau (and the CSV is rebuilt); only the cell picker needs a recompute for those."""
+        stt = getattr(_targeting_bridge, "state", None) or {}
+        payload = stt.get("field_reconstruction_result")
+        rows = (payload or {}).get("table")
+        if not rows:
+            return
+        table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            ci = r.get("ci") or (float("nan"), float("nan"))
+            lo, hi = (ci[0], ci[1]) if isinstance(ci, (list, tuple)) and len(ci) == 2 \
+                else (float("nan"), float("nan"))
+            ci_txt = (f"{_fmt(lo, 2)} – {_fmt(hi, 2)}" if lo == lo and hi == hi else "—")
+            cells = [str(int(r["N"])), _fmt(r.get("mean_r2")), _fmt(r.get("sd")), ci_txt,
+                     _fmt(r.get("nrmse")), _fmt(r.get("mean_sd")), str(int(r.get("n_cells") or 0))]
+            for j, txt in enumerate(cells):
+                it = QTableWidgetItem(txt)
+                it.setTextAlignment(Qt.AlignCenter)
+                table.setItem(i, j, it)
+        if payload.get("plateau_sentence"):
+            plateau_lbl.setText(payload["plateau_sentence"])
+            plateau_lbl.setVisible(True)
+        if payload.get("extra_text"):
+            extra_lbl.setText(payload["extra_text"])
+        if payload.get("precision_text"):
+            precision_lbl.setText(payload["precision_text"])
+            precision_lbl.setVisible(True)
+        if payload.get("strategy_text"):
+            strategy_lbl.setText(payload["strategy_text"])
+            strategy_lbl.setVisible(True)
+        _last["payload"] = payload
+        _last["csv"] = payload.get("csv") or _csv_from_payload(payload)
+        csv_btn.setEnabled(bool(_last["csv"]))
+        ids = payload.get("used_cell_ids")
+        if ids:
+            _populate_cells([int(c) for c in ids])   # the single-cell map picker, restored
+        saved_at = (payload.get("params") or {}).get("saved_at") or ""
+        status.setText("Restored the saved reconstruction"
+                       + (f" ({saved_at})" if saved_at else "")
+                       + ". Press “Compute Reconstruction” to recompute if the inputs changed.")
+
     map_btn.clicked.connect(_render_maps)
     cell_combo.currentIndexChanged.connect(_on_cell_changed)
     band_region.sigRegionChangeFinished.connect(_on_region_changed)   # drag the band → re-render
@@ -804,6 +856,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     pick_plot.scene().sigMouseClicked.connect(_on_scene_click)
     run_btn.clicked.connect(_run)
     csv_btn.clicked.connect(_export_csv)
+    _restore_from_saved()                # redraw a saved result on reopen (no recompute needed)
     return w
 
 
@@ -811,6 +864,26 @@ def fr_mod():
     """Lazy import of the heavy analysis module (kept out of the panel's import path)."""
     from raman.analysis import field_reconstruction as _fr
     return _fr
+
+
+def _csv_from_payload(payload):
+    """Rebuild the deliverable CSV from a saved payload's table — so Export still works on a restored
+    result from a session saved before the CSV text itself was persisted."""
+    import csv as _csv
+    import io as _io
+    rows = (payload or {}).get("table") or []
+    buf = _io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow([f"# {(payload or {}).get('plateau_sentence', '')}"])
+    w.writerow(["N", "Mean R2", "Across-cell SD", "95% CI low", "95% CI high",
+                "Normalized RMSE", "Mean kriging SD", "Cells (n)",
+                "Worst PCA component R2", "CH-stretch band R2"])
+    for r in rows:
+        ci = r.get("ci") or (None, None)
+        lo, hi = (ci[0], ci[1]) if isinstance(ci, (list, tuple)) and len(ci) == 2 else (None, None)
+        w.writerow([r.get("N"), r.get("mean_r2"), r.get("sd"), lo, hi, r.get("nrmse"),
+                    r.get("mean_sd"), r.get("n_cells"), r.get("worst_component_r2"), r.get("band_r2")])
+    return buf.getvalue()
 
 
 def _jsonable(v):

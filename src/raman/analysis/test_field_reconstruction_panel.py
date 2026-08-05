@@ -280,6 +280,50 @@ def test_panel_is_scrollable_so_lower_controls_are_reachable(_app):
     assert w.findChild(QComboBox, "cell_map_cell_combo") is not None
 
 
+def test_saved_reconstruction_is_restored_on_build_without_recompute(_app):
+    """Reopening the tab shows the saved reconstruction (table, plateau, single-cell map picker, CSV)
+    WITHOUT recomputing — the result is persisted in the session and redrawn on build."""
+    from qtpy.QtWidgets import QTableWidget, QComboBox, QGroupBox, QPushButton
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w1 = build_field_reconstruction_widget(None, _explore_source=explore,
+                                           _targeting_bridge=bridge, cfg=cfg)
+    _run_button(w1).click()
+    assert _wait_for(lambda: w1.findChild(QTableWidget).rowCount() == 6)
+    payload = bridge.state.get("field_reconstruction_result")
+    assert payload and payload.get("used_cell_ids") and payload.get("csv"), \
+        "the saved payload carries the cells + CSV needed to redraw without a recompute"
+    # a FRESH panel built against the same already-computed session state — NO compute click
+    w2 = build_field_reconstruction_widget(None, _explore_source=explore,
+                                           _targeting_bridge=bridge, cfg=cfg)
+    assert w2.findChild(QTableWidget).rowCount() == 6, "table restored from the saved payload on build"
+    assert any("Restored the saved reconstruction" in s for s in _status_labels(w2))
+    grp = next(g for g in w2.findChildren(QGroupBox) if g.title() == "Single-Cell Chemical Map")
+    assert grp.isEnabled(), "the single-cell map picker is restored from used_cell_ids"
+    assert w2.findChild(QComboBox, "cell_map_cell_combo").count() == 4
+    assert any(b.isEnabled() for b in w2.findChildren(QPushButton) if "Export Table CSV" in b.text())
+
+
+def test_old_saved_payload_restores_table_but_not_the_picker(_app):
+    """A payload from before the picker fields existed still restores the table + plateau (and rebuilds
+    the CSV); only the single-cell map picker needs a recompute for those older sessions."""
+    from qtpy.QtWidgets import QTableWidget, QGroupBox, QPushButton
+    explore, bridge = _sources()
+    bridge.state["field_reconstruction_result"] = {
+        "table": [{"N": 1, "mean_r2": -0.5, "sd": 0.2, "ci": [-0.9, -0.1], "nrmse": 1.2,
+                   "mean_sd": 0.06, "n_cells": 4, "worst_component_r2": -0.6, "band_r2": 0.1},
+                  {"N": 15, "mean_r2": 0.06, "sd": 0.1, "ci": [-0.02, 0.17], "nrmse": 0.98,
+                   "mean_sd": 0.07, "n_cells": 4, "worst_component_r2": -0.1, "band_r2": 0.14}],
+        "plateau_sentence": "Reconstruction accuracy plateaus at about N=10.",
+        "params": {}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg={})
+    assert w.findChild(QTableWidget).rowCount() == 2                # table restored from the old payload
+    grp = next(g for g in w.findChildren(QGroupBox) if g.title() == "Single-Cell Chemical Map")
+    assert not grp.isEnabled()                                     # no used_cell_ids → picker needs a recompute
+    assert any(b.isEnabled() for b in w.findChildren(QPushButton) if "Export Table CSV" in b.text())
+
+
 def test_panel_guards_missing_spectra(_app):
     explore, bridge = _sources(empty_art=True)
     w = build_field_reconstruction_widget(None, _explore_source=explore,

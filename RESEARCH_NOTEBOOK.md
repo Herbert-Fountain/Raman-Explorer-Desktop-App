@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-345 entries across 3 months, newest first — the same order as the notebook itself.
+346 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 7 entries
+### 2026-08 — 8 entries
 
+- 2026-08-05 — [Field Reconstruction results redraw on reopen instead of forcing a recompute](#2026-08-05--field-reconstruction-results-redraw-on-reopen-instead-of-forcing-a-recompute)
 - 2026-08-05 — [The single-cell map's band picker: drag a window on the cell's spectrum](#2026-08-05--the-single-cell-maps-band-picker-drag-a-window-on-the-cells-spectrum)
 - 2026-08-03 — [The cell overlay shrank into the top-left on well reopen: a stale brightfield transform](#2026-08-03--the-cell-overlay-shrank-into-the-top-left-on-well-reopen-a-stale-brightfield-transform)
 - 2026-08-03 — [Click a cell to map it: a picker canvas for the single-cell chemical map](#2026-08-03--click-a-cell-to-map-it-a-picker-canvas-for-the-single-cell-chemical-map)
@@ -376,6 +377,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — Field Reconstruction results redraw on reopen instead of forcing a recompute
+
+### Motivation
+
+The operator noticed they had to recompute the accuracy-vs-N field reconstruction every time they
+reopened the well — and read this as the results not being saved. Investigation showed the results *were*
+being saved (the A2 well bundle's `display.field_reconstruction_result` holds the full six-row table, the
+plateau, and the parameters) and *were* being restored into the session state on load. The gap was
+narrower and entirely on the display side: the tab only ever *wrote* that key on compute and never *read*
+it back when it was built, so a reopened tab started blank and the only thing that populated it was a
+fresh Compute.
+
+### What was implemented
+
+A restore-on-build path in the Field Reconstruction tab. When the widget is constructed, if the session
+state carries a saved `field_reconstruction_result`, the tab redraws itself from it: the deliverable
+table, the plateau headline, the precision and placement-advantage lines, the CSV export (re-enabled),
+and the single-cell chemical-map cell picker — all without recomputing. The saved payload was enriched to
+make the redraw faithful and complete: it now also carries `used_cell_ids` (so the map picker comes back),
+the CSV text, and the exact rendered summary lines (so the restored view matches what the live compute
+showed rather than being re-derived from the raw statistics). Sessions saved before these fields existed
+still restore the table and plateau, and the CSV is rebuilt from the table; only their single-cell map
+picker needs one recompute to repopulate.
+
+### Methodological decisions
+
+No computed value changes — the persisted numbers were always correct and complete; this only makes them
+visible again on reopen. The single-cell maps themselves are still recomputed on demand when a cell is
+clicked (that is a fast per-cell kriging over available inputs), but the expensive across-cell
+accuracy-vs-N result — the actual deliverable — no longer has to be regenerated to be seen.
+
+### Verification
+
+Test-driven. A round-trip test computes in one panel, then builds a fresh panel against the same
+already-computed session state and asserts the table, the single-cell map picker (four cells), and the
+CSV export all come back with no Compute click, and that the status line reports the restore. A second
+test feeds a pre-fix payload (table + plateau only) and asserts the table restores while the picker
+stays disabled pending a recompute — the graceful-degradation path. Static guards (metrics, Title-Case,
+dangling-globals) are green.
 
 ## 2026-08-05 — The single-cell map's band picker: drag a window on the cell's spectrum
 
