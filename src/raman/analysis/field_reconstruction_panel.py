@@ -15,7 +15,7 @@ injection mirrors the other four tabs (Ask / Clustering / Heatmap / Group Stats)
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
                             QCheckBox, QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView,
-                            QLineEdit, QDoubleSpinBox, QFormLayout, QProgressBar, QScrollArea, QFrame)
+                            QDoubleSpinBox, QFormLayout, QProgressBar, QScrollArea, QFrame)
 
 import numpy as np
 import pyqtgraph as pg
@@ -60,23 +60,6 @@ def _fmt(v, nd=3):
     except (TypeError, ValueError):
         return "—"
     return "—" if f != f else f"{f:.{nd}f}"
-
-
-def _parse_wavenumbers(text, max_n=4):
-    """Distinct wavenumbers parsed from a comma/semicolon-separated string, order preserved, capped
-    at ``max_n`` (non-numeric tokens are ignored, so a stray label or unit does not abort the parse)."""
-    out = []
-    for tok in str(text or "").replace(";", ",").split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
-        try:
-            v = float(tok)
-        except ValueError:
-            continue
-        if v not in out:
-            out.append(v)
-    return out[:int(max_n)]
 
 
 def _add_map_plot(glw, col, title):
@@ -276,14 +259,41 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     pick_plot.addItem(pick_sel)
     _mg.addWidget(pick_plot)
 
+    band_hint = QLabel("Drag the band window on the spectrum to choose the Raman shift to map — the "
+                       "plot is the selected cell's mean spectrum, so you can see whether the band "
+                       "sits on real signal or noise.")
+    band_hint.setWordWrap(True)
+    band_hint.setStyleSheet("color:#333; padding:2px;")
+    _mg.addWidget(band_hint)
+
+    spec_plot = pg.PlotWidget()
+    spec_plot.setObjectName("cell_map_spec_plot")
+    spec_plot.setMinimumHeight(150)
+    spec_plot.setBackground("w")
+    spec_plot.setMenuEnabled(False)
+    spec_plot.setLabel("bottom", "Raman shift (cm⁻¹)")
+    spec_plot.setLabel("left", "Intensity (a.u.)")
+    spec_curve = spec_plot.plot([], [], pen=pg.mkPen((40, 40, 40), width=1))
+    band_region = pg.LinearRegionItem(values=(2892.0, 2908.0),
+                                      brush=pg.mkBrush(60, 120, 220, 60),
+                                      hoverBrush=pg.mkBrush(60, 120, 220, 100))
+    band_region.setZValue(10)
+    spec_plot.addItem(band_region)
+    _mg.addWidget(spec_plot)
+
     _mform = QFormLayout()
     cell_combo = QComboBox()
     cell_combo.setObjectName("cell_map_cell_combo")
     cell_combo.wheelEvent = lambda e: e.ignore()
-    wn_edit = QLineEdit("2900")
-    wn_edit.setObjectName("cell_map_wn_edit")
-    wn_edit.setToolTip("One or more Raman shifts in cm⁻¹, comma-separated (e.g. 1004, 1450, 2900). "
-                       "Up to 4 panels are drawn.")
+    center_spin = QDoubleSpinBox()
+    center_spin.setObjectName("cell_map_center_spin")
+    center_spin.setRange(0.0, 100000.0)          # widened to the measured axis when a spectrum loads
+    center_spin.setDecimals(1)
+    center_spin.setSingleStep(10.0)
+    center_spin.setValue(2900.0)
+    center_spin.setSuffix(" cm⁻¹")
+    center_spin.wheelEvent = lambda e: e.ignore()
+    center_spin.setToolTip("The band centre. Drag the band window on the spectrum above, or set it here.")
     hw_spin = QDoubleSpinBox()
     hw_spin.setObjectName("cell_map_hw_spin")
     hw_spin.setRange(0.0, 200.0)
@@ -291,7 +301,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     hw_spin.setSingleStep(1.0)
     hw_spin.setSuffix(" cm⁻¹")
     hw_spin.wheelEvent = lambda e: e.ignore()
-    hw_spin.setToolTip("Half-window averaged around each shift (± cm⁻¹). A few bins tame noise; 0 "
+    hw_spin.setToolTip("Half-window averaged around the centre (± cm⁻¹). A few bins tame noise; 0 "
                        "uses the single nearest bin.")
     cmap_combo = QComboBox()
     cmap_combo.setObjectName("cell_map_cmap_combo")
@@ -299,7 +309,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
         cmap_combo.addItem(_cn)
     cmap_combo.wheelEvent = lambda e: e.ignore()
     _mform.addRow("Cell:", cell_combo)
-    _mform.addRow("Raman shifts (cm⁻¹):", wn_edit)
+    _mform.addRow("Band center (cm⁻¹):", center_spin)
     _mform.addRow("Band half-window:", hw_spin)
     _mform.addRow("Colormap:", cmap_combo)
     _mg.addLayout(_mform)
@@ -551,10 +561,11 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
         _pick["centroids"] = centroids
         _pick["used"] = used_set
         _draw_picker(st.get("bf_img"), st.get("bf_base_levels"), centroids)
+        _load_spectrum(None)                       # pooled mean behind the band window until a cell is picked
         has = len(used) > 0
         map_group.setEnabled(has)
         map_glw.clear()
-        map_status.setText("Click a cell (or use the dropdown), set the Raman shift(s), then Show Map."
+        map_status.setText("Click a cell (or use the dropdown), then drag the band window to map it."
                            if has else "No cell had enough located grid points to map.")
 
     def _draw_picker(bf_img, bf_levels, centroids):
@@ -609,6 +620,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             pick_sel.setData([pos[0]], [pos[1]])
         else:
             pick_sel.clear()
+        _load_spectrum(cid)                        # show this cell's mean spectrum behind the band window
         _render_maps()
 
     def _on_dot_clicked(_scatter, points, *_a):    # pyqtgraph passes (scatter, points, event)
@@ -690,15 +702,61 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             f"Cell {cid}: {len(fields)} field(s) kriged from {bundle.get('n_points')} located grid "
             f"points (image pixels; outside-cell transparent)." + oob_txt)
 
+    def _load_spectrum(cid):
+        """Show the selected cell's mean spectrum (the pooled mean if no cell is picked yet) behind the
+        band window, and clamp the band centre + region to the measured wavenumber axis."""
+        try:
+            art = _explore_source.get_art() or {}
+        except Exception:
+            _logger.debug("cell-map spectrum: could not read Explore art", exc_info=True)
+            return
+        ps_all = art.get("point_spectra") or {}
+        wn = art.get("wn")
+        if wn is None or not ps_all:
+            return
+        wn = np.asarray(wn, dtype=float)
+        src = (ps_all.get(int(cid)) or ps_all.get(str(cid))) if cid is not None else None
+        rows = ([np.asarray(v, dtype=float) for v in src.values()] if src
+                else [np.asarray(v, dtype=float) for cell in ps_all.values() for v in cell.values()])
+        if not rows:
+            return
+        spec_curve.setData(wn, np.vstack(rows).mean(axis=0))
+        lo, hi = float(wn.min()), float(wn.max())
+        band_region.setBounds((lo, hi))            # the region can't be dragged off the measured axis
+        center_spin.setRange(lo, hi)
+
+    def _sync_spins_from_region():
+        lo, hi = band_region.getRegion()
+        for _s in (center_spin, hw_spin):
+            _s.blockSignals(True)
+        center_spin.setValue((float(lo) + float(hi)) / 2.0)
+        hw_spin.setValue(abs(float(hi) - float(lo)) / 2.0)
+        for _s in (center_spin, hw_spin):
+            _s.blockSignals(False)
+
+    def _sync_region_from_spins():
+        c = float(center_spin.value())
+        hw = float(hw_spin.value())
+        band_region.blockSignals(True)
+        band_region.setRegion((c - hw, c + hw))
+        band_region.blockSignals(False)
+
+    def _on_region_changed(*_a):
+        _sync_spins_from_region()
+        if cell_combo.currentData() is not None:
+            _render_maps()
+
+    def _on_spins_changed(*_a):
+        _sync_region_from_spins()
+        if cell_combo.currentData() is not None:
+            _render_maps()
+
     def _render_maps(*_a):
         cid = cell_combo.currentData()
         if cid is None:
             map_status.setText("Pick a cell first.")
             return
-        centers = _parse_wavenumbers(wn_edit.text())
-        if not centers:
-            map_status.setText("Enter at least one Raman shift in cm⁻¹ (e.g. 1004, 2900).")
-            return
+        center = float(center_spin.value())
         try:
             art = _explore_source.get_art() or {}
         except Exception:
@@ -725,7 +783,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             from raman.analysis import cell_field_map as _cfm
             from raman.analysis.field_reconstruction import FieldReconConfig as _FRC
             conf = _FRC.from_config(_cfg_local)
-            return _cfm.render_cell_field(ps_cell, sp_cell, wn, labels, int(cid), centers, hw, conf)
+            return _cfm.render_cell_field(ps_cell, sp_cell, wn, labels, int(cid), [center], hw, conf)
 
         def _err(_e):
             map_status.setText(f"Map failed: {_e}")
@@ -739,6 +797,9 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
 
     map_btn.clicked.connect(_render_maps)
     cell_combo.currentIndexChanged.connect(_on_cell_changed)
+    band_region.sigRegionChangeFinished.connect(_on_region_changed)   # drag the band → re-render
+    center_spin.editingFinished.connect(_on_spins_changed)
+    hw_spin.editingFinished.connect(_on_spins_changed)
     pick_dots.sigClicked.connect(_on_dot_clicked)
     pick_plot.scene().sigMouseClicked.connect(_on_scene_click)
     run_btn.clicked.connect(_run)

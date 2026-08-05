@@ -121,11 +121,62 @@ def test_panel_primary_maximin_populates_precision_and_csv(_app, tmp_path, monke
     assert sum(1 for ln in body.splitlines() if ln[:1].isdigit()) == 6  # six real data rows, not empty
 
 
-def test_parse_wavenumbers_dedupes_caps_and_ignores_junk():
-    from raman.analysis.field_reconstruction_panel import _parse_wavenumbers
-    assert _parse_wavenumbers("1004, 1004; 1450, foo, 2900") == [1004.0, 1450.0, 2900.0]
-    assert _parse_wavenumbers("1,2,3,4,5,6") == [1.0, 2.0, 3.0, 4.0]     # capped at 4
-    assert _parse_wavenumbers("") == []
+def test_band_region_and_center_halfwindow_stay_in_sync(_app):
+    """The draggable band window on the spectrum and the centre / half-window spin boxes track each
+    other, mirroring the spectra viewer's band selection."""
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QDoubleSpinBox
+    explore, bridge = _sources()
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg={})
+    spec = w.findChild(pg.PlotWidget, "cell_map_spec_plot")
+    region = next(it for it in spec.getPlotItem().items if isinstance(it, pg.LinearRegionItem))
+    center = w.findChild(QDoubleSpinBox, "cell_map_center_spin")
+    hw = w.findChild(QDoubleSpinBox, "cell_map_hw_spin")
+    region.setRegion((1000.0, 1050.0)); region.sigRegionChangeFinished.emit(region)   # drag → spins
+    assert abs(center.value() - 1025.0) < 1e-6 and abs(hw.value() - 25.0) < 1e-6
+    center.setValue(1500.0); hw.setValue(10.0); center.editingFinished.emit()          # spins → region
+    lo, hi = region.getRegion()
+    assert abs(lo - 1490.0) < 1e-6 and abs(hi - 1510.0) < 1e-6
+
+
+def test_spectrum_plot_loads_after_compute_and_on_cell_select(_app):
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QComboBox, QTableWidget
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    spec = w.findChild(pg.PlotWidget, "cell_map_spec_plot")
+    curve = next(iter(spec.getPlotItem().listDataItems()))
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    x0, y0 = curve.getData()
+    assert x0 is not None and len(x0) > 0                        # pooled mean drawn after a compute
+    w.findChild(QComboBox, "cell_map_cell_combo").setCurrentIndex(1)   # select a specific cell
+    x1, y1 = curve.getData()
+    assert len(x1) == len(x0) and list(y1) != list(y0)          # same wn axis, now that cell's own mean
+
+
+def test_dragging_the_band_region_rerenders_at_the_new_band(_app):
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QComboBox, QTableWidget, QLabel, QDoubleSpinBox
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    status = w.findChild(QLabel, "cell_map_status")
+    spec = w.findChild(pg.PlotWidget, "cell_map_spec_plot")
+    region = next(it for it in spec.getPlotItem().items if isinstance(it, pg.LinearRegionItem))
+    # dragging the band renders the current cell at the new band (the default cell is already current)
+    region.setRegion((1000.0, 1050.0)); region.sigRegionChangeFinished.emit(region)
+    assert _wait_for(lambda: "kriged from" in status.text())
+    center = w.findChild(QDoubleSpinBox, "cell_map_center_spin")
+    assert abs(center.value() - 1025.0) < 1e-6                   # the drag set the band the map used
 
 
 def test_cell_map_section_populates_after_compute_and_renders(_app):
@@ -181,23 +232,6 @@ def test_cell_map_click_on_marker_selects_and_renders(_app):
     assert combo.currentData() == cid                            # click drove the selection
     status = w.findChild(QLabel, "cell_map_status")
     assert _wait_for(lambda: f"Cell {cid}:" in status.text() and "kriged from" in status.text())
-
-
-def test_cell_map_reports_out_of_coverage_shift(_app):
-    """A shift outside the measured axis is skipped with a message, never mapped from the edge bin."""
-    from qtpy.QtWidgets import QComboBox, QTableWidget, QLabel, QLineEdit
-    explore, bridge = _sources()                                 # fixture axis spans ~[400, 3100]
-    cfg = {"field_reconstruction": {"gp_restarts": 0}}
-    w = build_field_reconstruction_widget(None, _explore_source=explore,
-                                          _targeting_bridge=bridge, cfg=cfg)
-    table = w.findChild(QTableWidget)
-    _run_button(w).click()
-    assert _wait_for(lambda: table.rowCount() == 6)
-    w.findChild(QLineEdit, "cell_map_wn_edit").setText("2900, 3300")
-    status = w.findChild(QLabel, "cell_map_status")
-    _button(w, "Show Map").click()
-    assert _wait_for(lambda: "kriged from" in status.text())
-    assert "3300" in status.text() and "skipped" in status.text()
 
 
 def test_cell_map_stays_disabled_when_no_cells_are_mappable(_app):

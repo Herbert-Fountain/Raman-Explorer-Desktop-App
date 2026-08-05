@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-344 entries across 3 months, newest first — the same order as the notebook itself.
+345 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 6 entries
+### 2026-08 — 7 entries
 
+- 2026-08-05 — [The single-cell map's band picker: drag a window on the cell's spectrum](#2026-08-05--the-single-cell-maps-band-picker-drag-a-window-on-the-cells-spectrum)
 - 2026-08-03 — [The cell overlay shrank into the top-left on well reopen: a stale brightfield transform](#2026-08-03--the-cell-overlay-shrank-into-the-top-left-on-well-reopen-a-stale-brightfield-transform)
 - 2026-08-03 — [Click a cell to map it: a picker canvas for the single-cell chemical map](#2026-08-03--click-a-cell-to-map-it-a-picker-canvas-for-the-single-cell-chemical-map)
 - 2026-08-03 — [A single-cell chemical map: krige any Raman shift over one cell](#2026-08-03--a-single-cell-chemical-map-krige-any-raman-shift-over-one-cell)
@@ -375,6 +376,49 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — The single-cell map's band picker: drag a window on the cell's spectrum
+
+### Motivation
+
+The single-cell chemical map chose which Raman shift to map by typing a number and a half-window. The
+operator wanted the band selection to work like the spectra viewer everywhere else in the app — pick the
+band by dragging a shaded window over an actual spectrum — so you can *see* whether the band you're about
+to map sits on real signal or on noise.
+
+### What was implemented
+
+The typed "Raman shifts" field is replaced by an embedded spectrum plot carrying a draggable band window
+(a pyqtgraph `LinearRegionItem`), exactly as the Explore spectra viewer does it. The plot shows the
+selected cell's mean spectrum (the pooled mean across all reconstruction cells before a cell is picked),
+so the window is dragged against the signal it will integrate. The window is synced bidirectionally with
+Band center and Band half-window spin boxes — drag the window or type the numbers, and each follows the
+other. Dragging the window (or editing a spin box) re-renders the map for that band. Selection is now a
+single band → a single map panel; the multi-band typed entry (which produced up to four panels) is
+retired at the operator's request. Because the window is bounded to the measured wavenumber axis, an
+out-of-coverage selection is now impossible by construction rather than caught and reported after the
+fact.
+
+### Methodological decisions
+
+The mapped quantity is unchanged — still the mean intensity in [center ± half-window] on the preprocessed
+spectra — so this is a selection-interface change, not a change to any computed value. The reason it is
+worth recording is that showing the cell's mean spectrum behind the band window makes the signal-vs-noise
+judgement visible at the moment of choosing, which is exactly what governs whether a cell's map comes back
+as a smooth gradient or as puncta: the per-cell Gaussian-process length-scale is fit by marginal
+likelihood, and when the chosen band carries no spatial autocorrelation (e.g. a near-noise-floor band like
+phenylalanine ~1004, SNR ≈ 0.57 in our data) the fit collapses to a short length-scale and the kriged
+field degenerates to isolated bumps at each sampled grid point — the sampling hex grid made visible. Same
+math for every cell; the appearance is the fitted length-scale reporting how much real spatial structure
+the band has.
+
+### Verification
+
+Panel tests cover the new interaction: the band window and the centre/half-window spin boxes stay in sync
+in both directions; the spectrum loads the pooled mean after a compute and the selected cell's own mean on
+selection; and dragging the window re-renders the map at the dragged band. The pure kriging module is
+untouched (its tests still pass). Static guards (metrics, Title-Case, dangling-globals) and the
+Results-window build test are green.
 
 ## 2026-08-03 — The cell overlay shrank into the top-left on well reopen: a stale brightfield transform
 
