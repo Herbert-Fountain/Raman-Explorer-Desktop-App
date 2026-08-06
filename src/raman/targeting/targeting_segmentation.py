@@ -556,8 +556,24 @@ class SegmentationMixin(_Base):
         both segmentation buttons clickable. Starting a second Cellpose run over a gigapixel mosaic
         while the first still holds its GPU allocation is not a recoverable Python error — it takes
         the process down with no traceback.
+
+        The ``_seg_running`` flag is a CACHE of that fact, cleared by the run's terminal callback
+        (``_teardown``). But that callback is not guaranteed to fire: ``run_task`` suppresses it for a
+        cancelled task, and drops it if the signal carrier dies mid-emit — either of which strands the
+        flag ``True`` and then blocks EVERY well swap for the rest of the session (measured 2026-08-06:
+        the operator hit exactly this, with the GPU idle and no worker alive). So reconcile the cache
+        against the worker THREAD, which is the ground truth: if the flag is set but the task is no
+        longer alive, the callback was lost — self-heal and report not-in-flight.
         """
-        return getattr(self, "_seg_running", False) is True
+        if getattr(self, "_seg_running", False) is not True:
+            return False
+        task = getattr(self, "_seg_task", None)
+        if task is not None and task.is_alive():
+            return True
+        _logger.warning("clearing a stale segmentation lock: the flag was set but no worker is alive "
+                        "(a lost terminal callback); it was blocking well swaps")
+        self._set_segmentation_running(False)
+        return False
 
     def _set_segmentation_running(self, running: bool):
         """Mark the run and reflect it on every button that can start one."""

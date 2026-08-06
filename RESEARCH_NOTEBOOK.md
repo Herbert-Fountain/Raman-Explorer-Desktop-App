@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-354 entries across 3 months, newest first — the same order as the notebook itself.
+355 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 16 entries
+### 2026-08 — 17 entries
 
+- 2026-08-06 — [A stranded "segmentation running" lock could block well switching for the whole session; the guard now self-heals](#2026-08-06--a-stranded-segmentation-running-lock-could-block-well-switching-for-the-whole-session-the-guard-now-self-heals)
 - 2026-08-06 — [Switching the segmentation model resets its knobs to that model's defaults](#2026-08-06--switching-the-segmentation-model-resets-its-knobs-to-that-models-defaults)
 - 2026-08-06 — [cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts](#2026-08-06--cyto3-as-a-selectable-segmentation-model-via-a-cellpose-3-sidecar-after-a-head-to-head-on-spindly-fibroblasts)
 - 2026-08-05 — [Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres](#2026-08-05--faster-segmentation-estimate-the-cell-diameter-once-and-sizing-cells-in-micrometres)
@@ -385,6 +386,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-06 — A stranded "segmentation running" lock could block well switching for the whole session; the guard now self-heals
+
+### Motivation
+
+The operator was refused every well switch with "A segmentation is still running on the current well",
+but nothing was running — GPU at 0%, no cyto3 sidecar process, no worker alive. The `_seg_running` UI
+lock had been stranded `True`.
+
+Root cause: `_seg_running` is a CACHE of "a segmentation worker is in flight", set when the run starts
+and cleared by the run's terminal callback (`_teardown`). But `qt_worker.run_task` does not guarantee
+that callback fires — it suppresses it for a cancelled task, and drops the `finished` emit if the Qt
+signal carrier dies mid-emit. Either loss leaves the flag `True` with no worker, and because the
+well-swap guard consults that flag, it then blocks every swap for the rest of the session with no
+recovery short of restarting the app. The dispatch site already knew the cancel half of this hazard (it
+deliberately never cancels the task); the dropped-emit half was undefended.
+
+### What was implemented
+
+The flag is now reconciled against the worker THREAD, which is the ground truth. Added `Task.is_alive()`
+to `qt_worker` (true only while the worker thread runs). `_segmentation_in_flight()` now returns `True`
+only if the flag is set AND the task is still alive; if the flag is set but the task is gone, the
+terminal callback was lost, so it clears the flag and reports not-in-flight. Because the guard is what
+every well swap (and the Segment / Find-More / Find-Fewer buttons) consult, a single lost callback can no
+longer wedge the session — the next attempt self-heals.
+
+### Methodological decisions (touches quantitative data)
+
+- None directly, but it removes a failure mode that could strand an operator unable to move between
+  wells mid-experiment, which is a data-collection-continuity concern. The for-well result stamp
+  (2026-07-27) is unchanged: a result still lands only on the well it was computed for.
+
+### Verification
+
+Unit tests, the reconciliation mutation-checked: `Task.is_alive()` tracks a real worker thread through
+start→finish; `_segmentation_in_flight` stays `True` for a live task, and self-heals (clears the flag)
+when the task is dead or absent, while never claiming a run from a leftover live handle when the flag is
+clear. Diagnosed against the live machine (GPU 0%, no worker process) to confirm the lock was stale
+rather than a real run. Full targeting suite + qt_worker suite + static guards green.
 
 ## 2026-08-06 — Switching the segmentation model resets its knobs to that model's defaults
 

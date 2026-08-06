@@ -525,3 +525,22 @@ def test_a_broken_slot_cannot_be_masked_by_this_guard(_app):
     task._sig.finished.connect(_boom, Qt.DirectConnection)
     task._emit_terminal("done", 1)              # returns normally; Qt kept the slot's error
     assert reached == [1], "the slot never ran, so this proves nothing"
+
+
+# --- Task.is_alive(): the ground truth a stuck UI lock reconciles against ------------------------
+def test_task_is_alive_reflects_the_worker_thread():
+    """is_alive() is True only while the worker thread runs — the signal a cached 'job running' flag
+    checks to detect a lost terminal callback (cancelled task / carrier died mid-emit). A never-started
+    or finished task is not alive. sync=True so no QApplication is needed for the signal carrier."""
+    import threading
+    from raman.core.qt_worker import Task
+    t = Task(name="probe", sync=True)
+    assert t.is_alive() is False                 # never started
+    ev = threading.Event()
+    th = threading.Thread(target=ev.wait, daemon=True)
+    th.start()
+    t._thread = th
+    assert t.is_alive() is True                  # thread running
+    ev.set()
+    th.join(timeout=2.0)
+    assert t.is_alive() is False                 # thread finished

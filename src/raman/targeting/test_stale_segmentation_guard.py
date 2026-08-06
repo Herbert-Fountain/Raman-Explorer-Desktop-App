@@ -352,3 +352,56 @@ def test_the_handler_tears_down_after_finishing_not_before():
     assert i_done != -1 and i_apply != -1 and i_tear != -1, body[:200]
     assert i_apply < i_tear, "the lock is released before the cells are applied"
     assert "finally:" in body[:i_tear], "teardown must be in a finally, or an exception strands the UI"
+
+
+# --- the lock self-heals when a terminal callback was lost ----------------------------------------
+#
+# MEASURED 2026-08-06: the operator was blocked from switching wells by "a segmentation is still
+# running", with the GPU at 0% and no worker process alive. The lock (_seg_running) had been stranded
+# True because the run's terminal callback never fired (run_task drops it for a cancelled task, or when
+# the signal carrier dies mid-emit). A bare boolean cannot recover from that. So _segmentation_in_flight
+# reconciles the flag against the worker THREAD: flag set but no live task -> the callback was lost ->
+# clear it and report not-in-flight, so one lost callback can't block wells for the rest of the session.
+
+def _flight_ns(seg_running, task):
+    ns = types.SimpleNamespace()
+    ns._seg_running = seg_running
+    ns._seg_task = task
+    for name in ("_refresh_segment_lock", "_refresh_cell_edit_lock", "_refresh_sensitivity_label"):
+        setattr(ns, name, lambda *a, **k: None)
+    for name in ("_segmentation_in_flight", "_set_segmentation_running"):
+        setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
+    return ns
+
+
+class _FakeTask:
+    def __init__(self, alive):
+        self._alive = alive
+
+    def is_alive(self):
+        return self._alive
+
+
+def test_in_flight_is_true_while_the_worker_thread_is_alive(_app):
+    ns = _flight_ns(True, _FakeTask(alive=True))
+    assert ns._segmentation_in_flight() is True
+    assert ns._seg_running is True, "a genuinely running segmentation must not be disturbed"
+
+
+def test_in_flight_self_heals_a_stale_lock_when_the_worker_is_gone(_app):
+    ns = _flight_ns(True, _FakeTask(alive=False))
+    assert ns._segmentation_in_flight() is False
+    assert ns._seg_running is False, "the stranded lock must be cleared, not just reported False"
+
+
+def test_in_flight_self_heals_when_there_is_no_task_at_all(_app):
+    ns = _flight_ns(True, None)
+    assert ns._segmentation_in_flight() is False
+    assert ns._seg_running is False
+
+
+def test_in_flight_is_false_when_the_flag_is_clear_even_if_some_task_is_alive(_app):
+    """The flag is authoritative for the not-running case: a leftover live task handle must not make
+    the guard claim a run is in flight."""
+    ns = _flight_ns(False, _FakeTask(alive=True))
+    assert ns._segmentation_in_flight() is False

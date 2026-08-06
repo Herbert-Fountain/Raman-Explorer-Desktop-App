@@ -214,6 +214,18 @@ class Task:
         self._busy = None
         self._sig = None if sync else _TaskSignals()
 
+    # -- liveness --
+    def is_alive(self) -> bool:
+        """True only while the worker thread is actually running.
+
+        False for a task that has finished, was never started, or ran synchronously. A caller that
+        cached "a job is running" (e.g. a UI lock) can reconcile against this to detect a DESYNC: the
+        terminal callback that would clear the cache is suppressed when the task is cancelled (see
+        ``_deliver_terminal``) or when the signal carrier dies mid-emit (see ``_emit``), so a cache that
+        trusts the callback alone can strand ``True`` forever. The thread is the ground truth."""
+        t = self._thread
+        return t is not None and t.is_alive()
+
     # -- cooperative cancellation --
     @property
     def cancelled(self):
