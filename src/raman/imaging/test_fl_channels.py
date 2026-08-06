@@ -927,6 +927,26 @@ def test_resample_fl_to_bf_upscales_a_same_field_copy_preserving_channels():
     assert fl.resample_fl_to_bf(np.zeros((10, 12), np.uint16), (30, 36)).shape == (30, 36)
 
 
+def test_compute_cell_readouts_offset_shifts_the_sampling():
+    """The FL-to-BF alignment offset must move where the readout is SAMPLED, matching the display: the FL
+    is drawn shifted by (dx, dy), so the value under a cell at (x, y) is the FL pixel (x - dx, y - dy)."""
+    import numpy as np
+    img = np.zeros((30, 40), np.float32)
+    img[8:22, 20:34] = 100.0                                    # bright block: cols (x) 20-33, rows (y) 8-21
+    cell = {"id": 1, "outline": [[5, 10], [14, 10], [14, 19], [5, 19]]}  # a square over dark cols (x) 5-14
+    assert fl.compute_cell_readouts([cell], img, offset=(0, 0))[1] == 0.0        # samples the dark region
+    got = fl.compute_cell_readouts([cell], img, offset=(-15, 0))[1]              # FL shifted left 15 px
+    assert got == 100.0, got                                    # sampling now lands wholly on the bright block
+
+
+def test_compute_readouts_dual_threads_the_offset():
+    import numpy as np
+    img = np.zeros((30, 40), np.float32); img[8:22, 20:34] = 100.0
+    cell = {"id": 1, "outline": [[5, 10], [14, 10], [14, 19], [5, 19]]}
+    raw, active, _prov = fl.compute_readouts_dual([cell], img, flatfield_on=False, offset=(-15, 0))
+    assert raw[1] == 100.0 and active[1] == raw[1]             # offset reaches the raw readout
+
+
 def test_resample_fl_to_bf_returns_none_for_exact_and_for_mismatched():
     import numpy as np
     assert fl.resample_fl_to_bf(np.zeros((30, 36), np.uint16), (30, 36)) is None       # exact — no resample

@@ -50,14 +50,29 @@ def test_fl_defaults():
     assert f.channel_names == []
     assert f.orig_name is None
     assert f.gates == {}
+    assert f.offset == [0, 0]
 
 
 def test_fl_new_state_dict_is_canonical_default_and_fresh():
     a = app_state.FLState.new_state_dict()
-    assert a == {"stack": None, "rot": 0, "channels": []}
+    assert a == {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
     b = app_state.FLState.new_state_dict()
     b["channels"].append("x")          # must not leak into the next default
     assert app_state.FLState.new_state_dict()["channels"] == []
+
+
+def test_fl_offset_roundtrips_and_from_dict_sanitizes():
+    # The FL-to-BF alignment nudge survives save/load as a clean [dx, dy] int pair.
+    f = app_state.FLState(offset=[4, -6])
+    assert f.to_dict()["offset"] == [4, -6]
+    assert app_state.FLState.from_dict(f.to_dict()).offset == [4, -6]
+    # ...and a corrupt / missing / over-range offset degrades safely rather than shifting the FL to nowhere.
+    assert app_state.FLState.from_dict({}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": None}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": ["x", "y"]}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": [3]}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": [1e9, -1e9]}).offset == [100000, -100000]
+    assert app_state.FLState.from_dict({"offset": [2.9, -3.9]}).offset == [2, -3]   # truncated to int
 
 
 def test_fl_to_from_dict_roundtrip():

@@ -90,6 +90,16 @@ class DisplayMixin(_Base):
         self._lod_detail_region["box"] = None
         self._fl_item.setVisible(self._fl_overview_visible())
 
+    def _fl_offset(self):
+        """The operator's FL-to-BF alignment nudge as (dx, dy) floats, in full-res pixels. The FL overlay
+        (overview AND zoom-in detail) is drawn shifted by this, and readout sampling is shifted to match,
+        so the value reported for a cell is taken where the FL is aligned on screen. (0, 0) is identity."""
+        off = (self._state.get("fl") or {}).get("offset") or (0, 0)
+        try:
+            return float(off[0]), float(off[1])
+        except (TypeError, ValueError, IndexError):
+            return 0.0, 0.0
+
     def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect) -> None:
         """Crop the full-res FL for the same region as the bright-field detail onto ``_fl_detail`` so
         the fluorescence sharpens on zoom exactly like the bright field, matching the FL overview's
@@ -108,7 +118,8 @@ class DisplayMixin(_Base):
             self._fl_detail.setImage(fcrop, levels=(float(lv[0]), float(lv[1])), autoLevels=False)
         else:
             self._fl_detail.setImage(fcrop, autoLevels=False)
-        self._fl_detail.setRect(rect)
+        _dx, _dy = self._fl_offset()
+        self._fl_detail.setRect(rect.translated(_dx, _dy) if (_dx or _dy) else rect)
         self._fl_detail.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
         self._fl_detail.setOpacity(self._sld_fl_opacity.value() / 100.0)
         self._fl_detail.setVisible(fl_on)
@@ -539,11 +550,16 @@ class DisplayMixin(_Base):
         self._lbl_fl_status.setStyleSheet("color: black;")
 
     def _reset_fl_controls(self):
-        """Return the fluorescence controls to their no-FL state (rotate / compute / overlay off)."""
-        for _b in ("_btn_rotate_fl", "_btn_compute_readouts"):
+        """Return the fluorescence controls to their no-FL state (rotate / compute / align / overlay off)."""
+        for _b in ("_btn_rotate_fl", "_btn_compute_readouts", "_btn_reset_fl_align",
+                   "_spn_fl_dx", "_spn_fl_dy"):
             _w = getattr(self, _b, None)
             if _w is not None:
                 _w.setEnabled(False)
+        for _sn in ("_spn_fl_dx", "_spn_fl_dy"):     # zero the nudge without firing _nudge_fl
+            _s = getattr(self, _sn, None)
+            if _s is not None:
+                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
         _t = getattr(self, "_tgl_fl", None)
         if _t is not None:
             _t.blockSignals(True)
@@ -561,6 +577,7 @@ class DisplayMixin(_Base):
         _fl["stack"] = None
         _fl["path"] = None
         _fl["orig_name"] = None
+        _fl["offset"] = [0, 0]           # a new FL needs its own alignment; don't carry this one's nudge
         _fl.pop("readout_flatfield", None)
         try:
             self._fl_item.clear()
@@ -698,8 +715,11 @@ class DisplayMixin(_Base):
         # the whole mosaic each frame.
         self._fl_item.setOpts(autoDownsample=False)
         self._fl_item.setImage(ov, autoLevels=False)
-        if ds > 1:
-            self._fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
+        # Map the overview onto the full-res box, shifted by the operator's FL-to-BF alignment nudge.
+        # Always set the rect (even at ds == 1) so the offset applies and any stale rect from a previous,
+        # larger FL is reset. _make_overview returns the full-res dims in both the downsampled and 1:1 cases.
+        dx, dy = self._fl_offset()
+        self._fl_item.setRect(_QRectF(dx, dy, float(W_full), float(H_full)))
         _fl_lut_cur = self._fl_lut(self._fl_color_combo.currentData())
         _fl_op_cur = self._sld_fl_opacity.value() / 100.0
         self._fl_item.setLookupTable(_fl_lut_cur)
@@ -748,6 +768,7 @@ class DisplayMixin(_Base):
         self._on_toggle_layers()
         self._btn_rotate_fl.setEnabled(True)
         self._btn_compute_readouts.setEnabled(True)
+        self._sync_fl_offset_controls()      # reflect the restored/zero offset, then enable the nudge
         self._rebuild_fl_rows()
         self._refresh_fl_status()
         self._refresh_readouts_indicator()
@@ -801,6 +822,42 @@ class DisplayMixin(_Base):
 
         from raman.core import qt_worker as _qw
         self._state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
+
+    def _sync_fl_offset_controls(self):
+        """Push the stored FL offset into the X/Y nudge spinboxes (without re-firing the nudge) and enable
+        the alignment controls. Called after an FL loads or is restored so the widgets show the real value."""
+        off = (self._state.get("fl") or {}).get("offset") or [0, 0]
+        pairs = ((getattr(self, "_spn_fl_dx", None), off[0] if len(off) > 0 else 0),
+                 (getattr(self, "_spn_fl_dy", None), off[1] if len(off) > 1 else 0))
+        for _s, _v in pairs:
+            if _s is not None:
+                _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
+                _s.setEnabled(True)
+        _r = getattr(self, "_btn_reset_fl_align", None)
+        if _r is not None:
+            _r.setEnabled(True)
+
+    def _nudge_fl(self):
+        """Apply the operator's FL-to-BF alignment offset (the X/Y nudge spinboxes, in full-res pixels) to
+        the overlay, live. The FL is displayed shifted by this so it can be slid into register with the
+        bright field. Readouts are NOT recomputed here — that is the 'Compute per-cell readouts' step, which
+        samples the current offset when next run; only the on-screen overlay moves."""
+        fl = self._state.get("fl")
+        if not isinstance(fl, dict) or fl.get("stack") is None:
+            return
+        dx = int(self._spn_fl_dx.value())
+        dy = int(self._spn_fl_dy.value())
+        if list(fl.get("offset") or [0, 0]) == [dx, dy]:
+            return                                    # no change → don't churn the render or the dirty flag
+        fl["offset"] = [dx, dy]
+        self._mark_dirty()                            # the FL alignment is a saved change
+        self._show_fl_image()                         # re-map the overview (and the zoom detail) at the offset
+
+    def _reset_fl_alignment(self):
+        """Zero the FL-to-BF alignment nudge and re-render, via the same path as an ordinary nudge."""
+        for _s in (self._spn_fl_dx, self._spn_fl_dy):
+            _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+        self._nudge_fl()
 
     def _read_fl_arrays(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """Qt-free half of an FL load: read the tiff, collapse the single

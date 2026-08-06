@@ -94,7 +94,7 @@ def test_appstate_suspend_dirty_suppresses_then_restores():
 # ---- static coverage guards: the edit surface marks dirty; save/load clear it -------------------
 
 _DIRTY_HANDLERS = {
-    "targeting_display.py": ["_load_bf_async", "_on_load_fl", "_on_rotate_fl"],
+    "targeting_display.py": ["_load_bf_async", "_on_load_fl", "_on_rotate_fl", "_nudge_fl"],
     "targeting_segmentation.py": ["_on_segment_mosaic", "_on_segment_nuclei", "_on_compute_readouts"],
     "targeting_registration.py": ["_add_landmark", "_clear_all_landmarks", "_click_landmark",
                                   "_mk_stage_upd", "_mk_z_upd"],

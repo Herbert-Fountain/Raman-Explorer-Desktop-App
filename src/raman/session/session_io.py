@@ -669,7 +669,7 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
         _tmp.write(z.read(bf_stored)); _tmp.close()
 
         _flm = manifest.get("fluorescence")
-        _fl_tmp = None; _fl_rot = 0
+        _fl_tmp = None; _fl_rot = 0; _fl_offset = None
         if _flm and _flm.get("stored_as") in names:
             _fls = _flm["stored_as"]
             _sfx = _os.path.splitext(_fls)[1] or ".tif"
@@ -677,6 +677,9 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             _tmpf.write(z.read(_fls)); _tmpf.close()
             _fl_tmp = _tmpf.name
             _fl_rot = int(_flm.get("rot", 0))
+            # The FL-to-BF alignment nudge is a DISPLAY concern (not part of the pixel decode like rot),
+            # so it is carried through the bundle and applied by _restore_fl. None for pre-nudge sessions.
+            _fl_offset = _flm.get("offset")
 
         _bf_shape = manifest["bright_field"].get("shape")
         _bf_hw_hint = ((int(_bf_shape[0]), int(_bf_shape[1]))
@@ -1055,6 +1058,7 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                 _dec["fl_err"] = _e
         if bundle["fl"] is not None:
             bundle["fl_rot"] = _fl_rot
+            bundle["fl_offset"] = _fl_offset
             bundle["fl_channel_names"] = _flm.get("channel_names") or []
             bundle["fl_orig_name"] = _flm.get("filename")
             # Per-channel readout flat-field provenance (None for pre-provenance sessions).

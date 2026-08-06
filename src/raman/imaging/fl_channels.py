@@ -214,13 +214,22 @@ def cell_mean_intensity(outline, image):
     return float(vals.mean()) if vals.size else float("nan")
 
 
-def compute_cell_readouts(cells, image):
-    """Return {cell_id: mean_intensity} for every cell that has an 'outline'."""
+def compute_cell_readouts(cells, image, offset=(0, 0)):
+    """Return {cell_id: mean_intensity} for every cell that has an 'outline'.
+
+    ``offset`` (dx, dy) is the operator's FL-to-BF alignment shift, in pixels: the FL image is displayed
+    shifted by (dx, dy) relative to the bright field, so the FL value under a cell at bright-field pixel
+    (x, y) is the FL pixel (x - dx, y - dy). Sampling therefore reads the outline shifted by -offset, so
+    the readout is taken at the SAME place the operator aligned on screen. (0, 0) is a no-op."""
+    import numpy as _np
+    dx, dy = float(offset[0]), float(offset[1])
+    shift = _np.asarray([dx, dy], dtype=float)
     out = {}
     for c in cells:
         poly = c.get("outline")
         if poly:
-            out[c.get("id")] = cell_mean_intensity(poly, image)
+            p = _np.asarray(poly, dtype=float)
+            out[c.get("id")] = cell_mean_intensity(p - shift if (dx or dy) else p, image)
     return out
 
 
@@ -631,7 +640,7 @@ def correct_readouts(readouts, cells, model, shape, floor=0.2, origin=(0, 0)):
 
 
 def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
-                          method="local", floor=0.2, field=None):
+                          method="local", floor=0.2, field=None, offset=(0, 0)):
     """Per-cell FL readout that keeps BOTH the raw and the (optionally) corrected value.
 
     Returns ``(raw, active, provenance)``:
@@ -658,7 +667,7 @@ def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
       between-well difference untouched — measurably identical to applying no correction at all (see
       ``test_per_crop_flatfield_leaves_the_between_well_difference_uncorrected``). Wells imaged in one
       exposure are only comparable if ONE model spans them."""
-    raw = compute_cell_readouts(cells, image)
+    raw = compute_cell_readouts(cells, image, offset=offset)
     provenance = {"applied": False, "method": None, "scope": None}
     active = dict(raw)
     if not flatfield_on:

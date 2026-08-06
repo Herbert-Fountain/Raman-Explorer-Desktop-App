@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-356 entries across 3 months, newest first — the same order as the notebook itself.
+357 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 18 entries
+### 2026-08 — 19 entries
 
+- 2026-08-06 — [Manual fluorescence-to-brightfield alignment nudge (per-well X/Y offset)](#2026-08-06--manual-fluorescence-to-brightfield-alignment-nudge-per-well-xy-offset)
 - 2026-08-06 — [Auto-resample a same-field fluorescence exported at a different resolution, instead of rejecting it](#2026-08-06--auto-resample-a-same-field-fluorescence-exported-at-a-different-resolution-instead-of-rejecting-it)
 - 2026-08-06 — [A stranded "segmentation running" lock could block well switching for the whole session; the guard now self-heals](#2026-08-06--a-stranded-segmentation-running-lock-could-block-well-switching-for-the-whole-session-the-guard-now-self-heals)
 - 2026-08-06 — [Switching the segmentation model resets its knobs to that model's defaults](#2026-08-06--switching-the-segmentation-model-resets-its-knobs-to-that-models-defaults)
@@ -387,6 +388,80 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-06 — Manual fluorescence-to-brightfield alignment nudge (per-well X/Y offset)
+
+### Motivation
+
+The fluorescence and bright-field images are acquired separately (different instruments, separate
+stitches), so the two do not always register perfectly — on Well A5, for example, the fluorescence
+sat a few pixels above the cells. Because the per-cell fluorescence readout is sampled by placing
+each cell's segmentation outline (defined on the bright field) onto the fluorescence image, a residual
+misregistration means every cell's intensity is read a few pixels off — a systematic error in the
+number that feeds the fluorescence gate and, ultimately, the virtual-staining ML target. There was no
+way to correct it: the operator could rotate the fluorescence 90° but not shift it. Automatic
+brightfield↔fluorescence registration is unreliable across this modality gap, so the fix is a manual
+nudge the operator sets by eye against the live overlay.
+
+### What was implemented
+
+A per-well fluorescence alignment offset `(dx, dy)`, in full-resolution pixels, editable from two
+"Horizontal / Vertical alignment offset (pixels)" spin boxes plus a "Reset Fluorescence Alignment"
+button in the Fluorescence panel (under the existing Rotate control). Changing either value slides the
+fluorescence overlay — both the zoomed-out overview and the sharpen-on-zoom detail crop — live over the
+bright field, so the operator drags it into register visually. The offset is stored on the FL state,
+persists in the session manifest, and is restored on load.
+
+- **State + persistence:** added `offset` to the typed `FLState` (`app_state.py`) with a
+  `_clean_offset` sanitiser (missing/corrupt/over-range → `[0, 0]`, clamped to ±100 000 px, truncated
+  to int); threaded through `to_dict`/`from_dict`/`new_state_dict`, the save manifest
+  (`targeting_session.py`), the session-load bundle (`session_io.py`), and `_restore_fl`.
+- **Display:** `_fl_offset()` helper reads the stored offset; `_show_fl_image` maps the overview onto
+  the full-res box shifted by it, and `_composite_fl_detail` translates the detail crop's draw rect by
+  it. `_nudge_fl` (spin-box handler) writes the offset, marks the session dirty, and re-renders;
+  `_reset_fl_alignment` zeroes it.
+- **Readout:** `_restore_fl` resets the offset UNCONDITIONALLY from the bundle (like the rotation),
+  because the interactive FL-load path reads the *resident* offset — otherwise a well carrying no
+  fluorescence, or a pre-feature session, would land the next fluorescence pre-nudged by the previous
+  well's alignment.
+
+### Methodological decisions (these touch the quantitative data)
+
+- **Sign convention, fixed once and pinned by a test.** The fluorescence is *displayed* shifted by
+  `(dx, dy)`, so the fluorescence value under a cell at bright-field pixel `(x, y)` is the fluorescence
+  pixel `(x − dx, y − dy)`. The readout therefore samples each outline shifted by `−offset`
+  (`compute_cell_readouts(..., offset)` in `fl_channels.py`). This guarantees the number reported for a
+  cell is taken at exactly the place the operator aligned on screen — display and measurement can never
+  silently disagree.
+- **The flat-field correction stays keyed to the UNSHIFTED cell position.** Only the raw
+  fluorescence *sampling* is shifted; the illumination-model lookup that corrects each cell still uses
+  the cell's true (bright-field) location, because the illumination gradient is a property of where the
+  cell physically sits in the field, not of the fluorescence nudge.
+- **Readouts are not silently recomputed on a nudge.** Nudging only moves the overlay; the operator
+  re-runs "Compute per-cell readouts" when satisfied, at which point sampling uses the current offset.
+  This keeps a stream of exploratory nudges from repeatedly rasterising every cell, and makes the
+  moment the quantitative values change explicit and operator-controlled (the spin-box tooltips say so).
+- **Default is identity and it is per-well.** A fresh or un-nudged well has offset `[0, 0]` (a no-op),
+  and removing the fluorescence clears it, so the feature never perturbs a well the operator has not
+  deliberately aligned.
+
+### Verification
+
+- **Unit (pure):** `test_compute_cell_readouts_offset_shifts_the_sampling` pins the sign — a cell over
+  a dark region reads 0, and a `−15 px` offset moves the sampling wholly onto a bright block so it reads
+  100; `test_compute_readouts_dual_threads_the_offset` confirms the offset reaches the raw readout.
+  `FLState` offset round-trips and the sanitiser degrades safely (`test_app_state.py`).
+- **Save/restore:** `test_session_carryover.py` gains two tests — a well carrying no fluorescence
+  resets a resident offset to `[0, 0]` (the carry-over hazard), and a saved offset is restored when an
+  image is carried.
+- **Guards:** the dirty-flag guard now covers `_nudge_fl`; the mypy cross-mixin surface, the subscript
+  ceiling (kept flat by binding a local in `_restore_fl`), and UI title-case all pass. Full sweep of the
+  touched modules: 1213 passing.
+- **Functional, on a real booted window (native offscreen harness, Well A5 session):** driving the
+  vertical spin box to 400 px moved the *rendered* fluorescence overview item's origin from `(0, 0)` to
+  `(0, 400)` and the state to `[0, 400]`; the reset button returned both to zero. Before/after
+  screenshots confirm the blue SA-β-gal fluorescence visibly shifts down relative to the bright field
+  and the green cell markers.
 
 ## 2026-08-06 — Auto-resample a same-field fluorescence exported at a different resolution, instead of rejecting it
 

@@ -1033,7 +1033,7 @@ class SegmentationMixin(_Base):
                 # leave the between-well illumination difference entirely uncorrected.
                 raw, active, prov = _flc.compute_readouts_dual(
                     cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method,
-                    field=self._state.get("fl_capture_field"))
+                    field=self._state.get("fl_capture_field"), offset=self._fl_offset())
                 if prov["applied"] and prov.get("scope") == "capture":
                     self._log(f"Channel '{name}': flat-field corrected using the model fitted over "
                               f"the whole capture (comparable across its wells).", color="gray")

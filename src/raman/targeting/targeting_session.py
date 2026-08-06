@@ -177,6 +177,7 @@ class SessionMixin(_Base):
                            for ch in (self._state.get("fl") or {}).get("channels", [])],
             orig_name=(_os.path.basename(_fl_path) if _fl_path else None),
             gates=(self._state.get("fl") or {}).get("gates"),
+            offset=(self._state.get("fl") or {}).get("offset") or [0, 0],
         ).to_dict()
         fl_stored = None; fl_manifest = None
         if _fl_path and _os.path.exists(_fl_path):
@@ -188,6 +189,7 @@ class SessionMixin(_Base):
                 "stored_as": fl_stored,
                 "sha256": None,                 # filled by the worker
                 "rot": _fl_typed["rot"],
+                "offset": _fl_typed["offset"],  # FL-to-BF alignment nudge (display + readout sampling)
                 "channel_names": _fl_typed["channel_names"],
                 "shape": (list(_fl_stack.shape)
                           if _fl_stack is not None else None),
@@ -1292,7 +1294,15 @@ class SessionMixin(_Base):
             # next "Add Tiff File" landed the overlay 90/180/270° off the brightfield — which puts
             # the per-cell FL readouts, the ML target, on the wrong pixels. `bundle["fl_rot"]` is
             # only populated alongside an FL image, so absence correctly means the 0 default.
-            self._state["fl"]["rot"] = int(bundle.get("fl_rot") or 0) % 4
+            _fld = self._state["fl"]
+            _fld["rot"] = int(bundle.get("fl_rot") or 0) % 4
+            # Same carry-over hazard as `rot`, reset the same way: _apply_fl_loaded reads the RESIDENT
+            # offset (via _sync_fl_offset_controls), so a session/well carrying no FL — or one saved
+            # before this feature — must land the next FL un-nudged rather than inheriting the previous
+            # well's alignment. `bundle["fl_offset"]` is populated only alongside an FL image; absence
+            # correctly means the [0, 0] default (FLState.from_dict normalises + clamps).
+            _fld["offset"] = _app_state.FLState.from_dict(
+                {"offset": bundle.get("fl_offset")}).offset
             if bundle.get("fl") is not None:
                 # (No second `rot` write: the unconditional one above already applies exactly the
                 # normalization FLState.from_dict would — `int(… or 0) % 4` — to the same bundle

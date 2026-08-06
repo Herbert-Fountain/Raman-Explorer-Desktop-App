@@ -116,6 +116,17 @@ def sanitize_gates(gates: dict | None) -> dict:
     return out
 
 
+def _clean_offset(v) -> list:
+    """A safe [dx, dy] integer pixel offset from anything (None / bad type / wrong length -> [0, 0]),
+    clamped to a sane range so a corrupt session can't shift the FL off into nowhere."""
+    try:
+        dx, dy = int(v[0]), int(v[1])
+    except (TypeError, ValueError, IndexError):
+        return [0, 0]
+    lim = 100000
+    return [max(-lim, min(lim, dx)), max(-lim, min(lim, dy))]
+
+
 @dataclass
 class FLState:
     """Persisted fluorescence concern. Models the four fields of ``_state['fl']`` that round-trip
@@ -125,6 +136,10 @@ class FLState:
     channel_names: list = field(default_factory=list)
     orig_name: str | None = None
     gates: dict = field(default_factory=dict)
+    # Operator FL-to-BF alignment shift [dx, dy] in full-res pixels (the FL and BF are separate
+    # acquisitions/stitches of one field, so a few-pixel channel offset is normal). Applied to the FL
+    # overlay AND to per-cell readout sampling, so [0, 0] is a no-op.
+    offset: list = field(default_factory=lambda: [0, 0])
     # A4c-ii runtime-only: FL display contrast levels (lo, hi), recomputed from the FL stack on load — the
     # analog of ImageState.bf_base_levels. Deliberately absent from to_dict (never persisted); read via
     # _state.get("fl_base_levels") (default None) through the dynamic key in targeting_display._levels_for.
@@ -136,6 +151,7 @@ class FLState:
             "channel_names": [str(n) for n in self.channel_names],
             "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
             "gates": sanitize_gates(self.gates),
+            "offset": _clean_offset(self.offset),
         }
 
     @classmethod
@@ -147,6 +163,7 @@ class FLState:
             channel_names=[str(n) for n in (d.get("channel_names") or [])],
             orig_name=(str(_orig) if _orig is not None else None),
             gates=sanitize_gates(d.get("gates")),
+            offset=_clean_offset(d.get("offset")),
         )
 
     @staticmethod
@@ -155,7 +172,7 @@ class FLState:
 
         Replaces the ``{"stack": None, "rot": 0, "channels": []}`` literal duplicated at
         napari_explorer.py:7540 / :11303 / :11386."""
-        return {"stack": None, "rot": 0, "channels": []}
+        return {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
 
 
 @dataclass

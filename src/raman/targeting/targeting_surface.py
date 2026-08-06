@@ -116,6 +116,7 @@ class _TargetingSurface(Protocol):
     _btn_flip_h: "QPushButton"               # checkable
     _btn_flip_v: "QPushButton"               # checkable
     _btn_rotate_fl: "QPushButton"
+    _btn_reset_fl_align: "QPushButton"
     _btn_compute_readouts: "QPushButton"
     _btn_remove_bf: "QPushButton"
     _btn_remove_fl: "QPushButton"
@@ -150,6 +151,8 @@ class _TargetingSurface(Protocol):
     _blank_spin: "QSpinBox"
     _pts_per_cell_spin: "QSpinBox"
     _focal_tile_spin: "QSpinBox"              # hidden / legacy
+    _spn_fl_dx: "QSpinBox"               # FL-to-BF alignment nudge, X, in full-res pixels
+    _spn_fl_dy: "QSpinBox"               # FL-to-BF alignment nudge, Y, in full-res pixels
     _seg_mosaic_diam: "QSpinBox"         # cell diameter in pixels (what Cellpose receives; 0 = auto)
     _seg_mosaic_diam_um: "QDoubleSpinBox"  # same diameter in µm — the operator-facing physical anchor
     _seg_running: bool                   # a segmentation worker is in flight (UI lock)
@@ -338,6 +341,10 @@ class _TargetingSurface(Protocol):
     def _apply_bc(self, *args: Any, **kwargs: Any) -> Any: ...
     def _on_toggle_layers(self, *args: Any, **kwargs: Any) -> Any: ...
     def _composite_fl_detail(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _fl_offset(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
+    def _nudge_fl(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
+    def _reset_fl_alignment(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _sync_fl_offset_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
     def _clear_lod_detail(self, *args: Any, **kwargs: Any) -> Any: ...       # DisplayMixin
     def _fl_overview_visible(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin
     def _resync_layer_panel(self, *args: Any, **kwargs: Any) -> Any: ...

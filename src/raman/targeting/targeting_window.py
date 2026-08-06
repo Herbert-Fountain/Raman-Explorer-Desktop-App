@@ -2181,8 +2181,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         VERBATIM from open() (Track B / B1.2); the shared locals _state/grp1/left_layout are threaded as
         SAME-NAMED params (body byte-identical) and open()'s main()-capture Qt/app_state locals are imported
         in-method."""
-        from qtpy.QtWidgets import (QCheckBox, QComboBox, QGroupBox, QHBoxLayout,
-                                    QLabel, QPushButton, QVBoxLayout, QWidget)
+        from qtpy.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
+                                    QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
         from raman.core import app_state as _app_state
         # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
         from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
@@ -2201,6 +2201,35 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
         btn_rotate_fl.setEnabled(False)
         grp_fl_layout.addWidget(btn_rotate_fl)
+        # Fine FL-to-BF alignment nudge (full-resolution pixels): the fluorescence and bright field are
+        # acquired separately and do not always register perfectly, so the operator can slide the FL
+        # overlay into place. The overlay moves live; per-cell readouts are sampled at this offset the
+        # next time they are computed.
+        _fl_align_form = QFormLayout()
+        _fl_align_form.setContentsMargins(0, 0, 0, 0)
+        spn_fl_dx = QSpinBox()
+        spn_fl_dx.setRange(-100000, 100000)
+        spn_fl_dx.setSingleStep(1)
+        spn_fl_dx.setEnabled(False)
+        spn_fl_dx.setToolTip("Shift the fluorescence overlay horizontally, in full-resolution pixels, to "
+                             "line it up with the bright field. Positive moves it right. Recompute per-cell "
+                             "readouts after aligning.")
+        self._spn_fl_dx = spn_fl_dx
+        spn_fl_dy = QSpinBox()
+        spn_fl_dy.setRange(-100000, 100000)
+        spn_fl_dy.setSingleStep(1)
+        spn_fl_dy.setEnabled(False)
+        spn_fl_dy.setToolTip("Shift the fluorescence overlay vertically, in full-resolution pixels, to "
+                             "line it up with the bright field. Positive moves it down. Recompute per-cell "
+                             "readouts after aligning.")
+        self._spn_fl_dy = spn_fl_dy
+        _fl_align_form.addRow("Horizontal alignment offset (pixels)", spn_fl_dx)
+        _fl_align_form.addRow("Vertical alignment offset (pixels)", spn_fl_dy)
+        grp_fl_layout.addLayout(_fl_align_form)
+        btn_reset_fl_align = QPushButton("Reset Fluorescence Alignment")
+        btn_reset_fl_align.setEnabled(False)
+        self._btn_reset_fl_align = btn_reset_fl_align
+        grp_fl_layout.addWidget(btn_reset_fl_align)
         lbl_fl_status = QLabel("(no Fluorescence loaded)")
         self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
         lbl_fl_status.setStyleSheet("color: gray;")
@@ -2270,6 +2299,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         btn_load_fl.clicked.connect(self._on_load_fl)
         btn_rotate_fl.clicked.connect(self._on_rotate_fl)
+        spn_fl_dx.valueChanged.connect(lambda _v: self._nudge_fl())
+        spn_fl_dy.valueChanged.connect(lambda _v: self._nudge_fl())
+        btn_reset_fl_align.clicked.connect(self._reset_fl_alignment)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once
         # cells + an FL stack are actually loaded — otherwise it's a no-op.
