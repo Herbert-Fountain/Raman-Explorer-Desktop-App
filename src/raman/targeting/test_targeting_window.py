@@ -1729,6 +1729,43 @@ def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app
     assert (rect.width(), rect.height()) == (3612.0, 3468.0), "mapped onto THIS well's full-res frame"
 
 
+def _bf_ns_for_scale():
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"fl": {"stack": None}, "mosaic_cells": []}
+    ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
+    ns._bc_target.return_value = "bf"
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    return ns
+
+
+def test_apply_bf_loaded_sets_pixel_size_and_um_per_px_from_image_metadata(_app):
+    """A BF whose file metadata carries a real scale sets the pixel-size widget (→ segmentation cell
+    diameter) AND state['um_per_px'] (→ cell area in µm², µm gating, scale bar), replacing the default."""
+    import numpy as np
+    ns = _bf_ns_for_scale()
+    img = np.zeros((100, 120), dtype=np.float32)
+    res = {"path": "/x/A1.tif", "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0, "W": 120, "H": 100,
+           "scale": {"um_per_px": 0.6978, "objective": "20x", "source": "biotek_metadata"}}
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
+    ns._pxsz_spin.setValue.assert_any_call(0.6978)
+    assert ns._state["um_per_px"] == 0.6978
+    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+
+
+def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
+    """A file with no embedded scale (scale=None) must not fabricate one — the pixel size is left to the
+    landmark fit / default, and the scale readout stays hidden."""
+    import numpy as np
+    ns = _bf_ns_for_scale()
+    img = np.zeros((100, 120), dtype=np.float32)
+    res = {"path": "/x/plain.tif", "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0,
+           "W": 120, "H": 100, "scale": None}
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
+    assert ns._state.get("um_per_px") is None, "no metadata scale → um_per_px untouched"
+    ns._lbl_bf_scale.setVisible.assert_called_with(False)
+
+
 def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
     """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
     while keeping the bright field and cells, so the operator can load a different one."""

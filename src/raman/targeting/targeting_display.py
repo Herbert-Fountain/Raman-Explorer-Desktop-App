@@ -600,6 +600,9 @@ class DisplayMixin(_Base):
         self._repaint_well_overlays()    # canvas overlays + landmark table + rounds list
         self._rebuild_fl_rows()          # the per-channel FL rows (not a canvas overlay)
         self._reset_fl_controls()
+        _lbl_sc = getattr(self, "_lbl_bf_scale", None)
+        if _lbl_sc is not None:
+            _lbl_sc.setVisible(False)    # the µm/px readout belonged to the removed image
         self._invalidate_sample_pts_cache()
         self._mark_dirty()
         self._log("Removed the bright field — load a tiff to start this well.")
@@ -897,8 +900,12 @@ class DisplayMixin(_Base):
         hi = float(_np.percentile(ov, 98.0))
         if hi <= lo:
             hi = lo + 1.0
+        from raman.imaging import image_scale as _iscale
         return {"path": path, "img": img, "ov": ov, "ds": ds,
-                "lo": lo, "hi": hi, "H": H_full, "W": W_full}
+                "lo": lo, "hi": hi, "H": H_full, "W": W_full,
+                # The REAL µm/px read from the file's own metadata (BioTek/Cytation), self-consistent
+                # and downsample-proof; None when the file carries no embedded scale.
+                "scale": _iscale.scale_from_tiff(path)}
 
     def _mk_color_btn(self, layer, field):
         from qtpy.QtWidgets import QPushButton as _QPB, QColorDialog as _QCD
@@ -1046,6 +1053,26 @@ class DisplayMixin(_Base):
         self._state["bf_orig_name"] = short
         self._lbl_bf_filename.setText(short)
         self._lbl_bf_filename.setStyleSheet("color: black;")
+        # Real µm/pixel from the image's own metadata → the pixel-size widget (drives the segmentation
+        # cell diameter) AND state["um_per_px"] (drives cell area in µm², µm gating, the scale bar). A
+        # later WITec landmark fit still overrides this; for wells with no landmarks it stands, replacing
+        # the shipped 0.363 default. Restored sessions carry no "scale" (bundle bytes, not a path) → the
+        # saved pixel size is left untouched.
+        _sc = res.get("scale")
+        _lbl_sc = getattr(self, "_lbl_bf_scale", None)
+        if _sc and _sc.get("um_per_px"):
+            _umpp = float(_sc["um_per_px"])
+            self._pxsz_spin.setValue(_umpp)
+            self._state["um_per_px"] = _umpp
+            _obj = _sc.get("objective")
+            _txt = f"Scale: {_umpp:.4f} µm/px" + (f"  ({_obj}, from image metadata)" if _obj
+                                                  else "  (from image metadata)")
+            self._log(f"  {_txt}")
+            if _lbl_sc is not None:
+                _lbl_sc.setText(_txt)
+                _lbl_sc.setVisible(True)
+        elif _lbl_sc is not None:
+            _lbl_sc.setVisible(False)
         self._update_corner_ui()
         self._lbl_next_corner.setText(f"Next: {self._CORNER_LABELS[0]}")
         self._lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")

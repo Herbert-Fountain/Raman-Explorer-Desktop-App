@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-349 entries across 3 months, newest first — the same order as the notebook itself.
+350 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 11 entries
+### 2026-08 — 12 entries
 
+- 2026-08-05 — [Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size](#2026-08-05--real-µmpixel-read-from-image-metadata-pixels-become-micrometres-and-segmentation-gets-the-right-cell-size)
 - 2026-08-05 — [Making the multi-coverslip Slide Regions workflow discoverable](#2026-08-05--making-the-multi-coverslip-slide-regions-workflow-discoverable)
 - 2026-08-05 — [A Remove button for the loaded bright-field and fluorescence tiffs](#2026-08-05--a-remove-button-for-the-loaded-bright-field-and-fluorescence-tiffs)
 - 2026-08-05 — [A never-imaged well showed the previous well's landmarks and acquisition round](#2026-08-05--a-never-imaged-well-showed-the-previous-wells-landmarks-and-acquisition-round)
@@ -380,6 +381,60 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size
+
+### Motivation
+
+The app's pixel size was a shipped default (0.363 µm/px), not a measurement. It fed the segmentation
+cell diameter — `_default_cell_diam_px = 15 µm / pixel_size`, so 15/0.363 ≈ 41 px, which is roughly 3×
+too large for the ~14 px cells in these images and is exactly the "diameter 30 was too big" symptom seen
+earlier — and it blocked honest scale bars and cell areas in µm². The operator found the acquisition
+scaling information, which prompted looking at what the image files actually carry.
+
+### What was implemented
+
+Inspecting the real files corrected a standing assumption: these are **BioTek Cytation 7** images, not
+Keyence (the TIFFs embed a `<BTIImageMetaData>` Gen5 XML with Olympus objectives and the acquisition
+path "Cytation 7 Montage Images"; the operator's photographed objective sheet is a Keyence sheet, a
+different instrument). The Cytation metadata gives the scale directly, so no objective/binning/zoom
+bookkeeping is needed.
+
+New pure module `raman/imaging/image_scale.py`: it reads µm/pixel from the file's own metadata as
+`ImageWidthMicrons / (actual pixel width)`. Because the physical field span and the pixel count are read
+from the SAME image, the result is self-consistent and **downsample-proof** — verified on the operator's
+files: a 20× tile is 695 µm / 1992 px = 0.349 µm/px, and the same field stitched and exported at half
+resolution reads 13302 µm / 19063 px = 0.698 µm/px, recovered automatically. A Keyence objective table
+(S₁₁ = 7.54884 / magnification, × binning / zoom × downsample) is kept as a manual fallback for images
+with no embedded scale. Wired into the bright-field load: `_read_bf_arrays` reads the scale from the
+file; `_apply_bf_loaded` sets the (hidden) pixel-size widget and `state["um_per_px"]`, and shows a green
+"Scale: 0.698 µm/px (20×)" readout under the file name.
+
+### Methodological decisions (this touches quantitative data)
+
+- **µm/pixel is now a measurement, not a default.** It is read from each file's own metadata. This sets
+  the segmentation cell diameter to the correct pixel scale (the direct fix for the oversized auto-
+  diameter), turns cell area into µm² (`analysis_ingest` switches the label and units when `um_per_px`
+  is set), and enables the micrometre gating constraints and a legitimate scale bar.
+- **Downsample-proof by construction:** dividing the physical span by the same image's pixel count means
+  a montage exported below full resolution still reads its true scale — no separate downsample factor to
+  track or get wrong.
+- **Precedence:** a subsequent WITec landmark fit still overrides the value (both are real measurements
+  and should agree — a useful cross-check); for wells with no landmarks, the metadata scale now stands
+  in place of the 0.363 default. Restored sessions carry no re-derivable "scale" (they load stored bytes,
+  not a path), so their saved pixel size is left untouched.
+- **Instrument correction:** the images are BioTek Cytation 7; the earlier "Keyence" framing (and its
+  4.5× save-downsample note) was about a different instrument. The Keyence table remains available for
+  genuinely Keyence-sourced images.
+
+### Verification
+
+Pure tests use the operator's actual Cytation numbers (0.349 tile, 0.698 stitched, the downsample-proof
+half-pixel case, and the Keyence table), and the parser was run against the real files on disk (0.3489
+and 0.6978 µm/px, objective 20×). Wiring tests confirm a BF whose metadata carries a scale sets both the
+pixel-size widget and `state["um_per_px"]` and reveals the readout, while a file with no embedded scale
+leaves the pixel size untouched and the readout hidden. The mypy surface, the static guards, and the
+offscreen app-boot tour are green.
 
 ## 2026-08-05 — Making the multi-coverslip Slide Regions workflow discoverable
 

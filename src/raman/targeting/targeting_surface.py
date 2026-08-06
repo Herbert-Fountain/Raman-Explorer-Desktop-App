@@ -86,6 +86,7 @@ class _TargetingSurface(Protocol):
     # ── labels ──────────────────────────────────────────────────────────────────
     _lbl_cov_counts: "QLabel"
     _lbl_bf_filename: "QLabel"
+    _lbl_bf_scale: "QLabel"
     _lbl_next_corner: "QLabel"
     _lbl_acq_total: "QLabel"
     _lbl_acq_bands_note: "QLabel"

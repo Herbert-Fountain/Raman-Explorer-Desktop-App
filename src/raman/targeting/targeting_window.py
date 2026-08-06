@@ -366,6 +366,15 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _bf_name_row.addWidget(btn_remove_bf, 0)
         grp1_layout.addLayout(_bf_name_row)
 
+        lbl_bf_scale = QLabel("")                 # real µm/px read from the image metadata, set on BF load
+        self._lbl_bf_scale = lbl_bf_scale
+        lbl_bf_scale.setWordWrap(True)
+        lbl_bf_scale.setStyleSheet("color: #0a7a3a; font-size: 11px;")
+        lbl_bf_scale.setToolTip("Pixels → micrometres, read from the image's own metadata (BioTek / "
+                                "Cytation). Sets the cell diameter for segmentation and cell area in µm².")
+        lbl_bf_scale.setVisible(False)
+        grp1_layout.addWidget(lbl_bf_scale)
+
         left_layout.addWidget(grp1)
 
         self._build_display_brightness_contrast(_targeting_shared, _fl_item, left_layout, plot)
