@@ -733,9 +733,18 @@ class SegmentationMixin(_Base):
         if _by_region:
             self._log(f"Segmenting each of {len(_regions)} coverslip(s) on its own — Cellpose sees one "
                       f"coverslip at a time, never the whole slide.")
-        self._log("Segmenting cells — loading Cellpose model…")
+        # Name the model in the loading message: cyto3 loads in the sidecar (subprocess start + cellpose 3
+        # + the model, a few seconds longer than the in-app model), so "Loading Cellpose model" alone
+        # reads as a hang. Only cyto3 differs from the shipped model, so it is the one worth naming. The
+        # dialog title-cases its label, so keep it short and plain; the log carries the sidecar detail.
+        if _model == "cyto3":
+            _dlg_msg = "Loading cyto3 model…"
+            self._log("Segmenting cells — loading cyto3 (cellpose-3 sidecar)…")
+        else:
+            _dlg_msg = "Loading Cellpose-SAM model…"
+            self._log("Segmenting cells — loading Cellpose-SAM model…")
         dlg = _dialogs.make_progress(
-            self, "Loading Cellpose model…", title="Segmenting cells",
+            self, _dlg_msg, title="Segmenting cells",
             cancel_label="Cancel", minimum=0, maximum=0)
         dlg.setValue(0)
         t0 = _t.time()
