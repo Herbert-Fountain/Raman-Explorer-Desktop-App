@@ -37,6 +37,80 @@ def fl_fits_bf(bf_hw, fl_shape) -> bool:
     return any(shape[:ax] + shape[ax + 1:] == (h, w) for ax in range(3))
 
 
+def _fl_spatial_dims(fl_shape):
+    """The two spatial dims (fh, fw) of an FL array shape, dropping a channel axis (size <= 4). Returns
+    None if it is not a 2-D image or a 3-D image with exactly one channel-sized axis."""
+    shape = tuple(int(n) for n in fl_shape)
+    if len(shape) == 2:
+        return shape
+    if len(shape) == 3:
+        spatial = [n for n in shape if n > 4]
+        if len(spatial) == 2:
+            return (spatial[0], spatial[1])
+    return None
+
+
+def same_field_scale(bf_hw, fl_shape, *, tol=0.005, max_factor=8.0):
+    """If an FL is the SAME FIELD OF VIEW as the BF at a uniform DIFFERENT resolution, return the linear
+    scale factor from FL to BF (BF/FL, > 1 when the FL is lower-res); otherwise return None.
+
+    The test is on the ASPECT RATIO, not exact size: two exports of one field come out a few pixels
+    different and often at 1/k resolution (a Keyence "Full Scale" FL is 1/3 of the BF), so exact size
+    never matches, yet the two spatial dims still scale to the BF's by the SAME factor. Both scale
+    factors must agree within ``tol`` — a rotated or differently-shaped field disagrees and is left to
+    be rejected — and the factor must be within ``[1/max_factor, max_factor]`` (a thumbnail is not a
+    same-resolution copy).
+
+    IMPORTANT LIMIT: this confirms the same SHAPE of view, NOT the same field. It cannot tell one field
+    from another of proportional dimensions (every export of the same well is ~1/3, same aspect), so a
+    caller that resamples on this basis MUST warn the operator to confirm the pair. That weakening is the
+    deliberate trade for handling 1/3-resolution exports automatically instead of rejecting them — the
+    old exact-size gate only ever caught a wrong same-experiment pair by a lucky few-pixel difference.
+    """
+    sp = _fl_spatial_dims(fl_shape)
+    if sp is None:
+        return None
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    fh, fw = sp
+    if min(h, w, fh, fw) <= 0:
+        return None
+    sh, sw = h / fh, w / fw
+    if abs(sh - sw) / min(sh, sw) > tol:              # different aspect ratio -> different/rotated field
+        return None
+    factor = (sh + sw) / 2.0
+    if not (1.0 / max_factor <= factor <= max_factor):
+        return None
+    return factor
+
+
+def resample_fl_to_bf(arr, bf_hw):
+    """Return ``arr`` resampled to the BF's EXACT (H, W) IF it is a same-field, different-resolution copy
+    (per :func:`same_field_scale`) that does not already fit; otherwise None — the caller keeps ``arr``
+    and lets the exact-size validation accept or reject it. Channel layout is preserved; a per-channel
+    cubic resize (the FL is typically upscaled from a reduced export) keeps peak memory to one plane over
+    the full-size buffer rather than letting the interpolator hold every channel at once.
+
+    See the LIMIT in :func:`same_field_scale`: same shape is not proof of same field, so a caller MUST
+    warn when this returns a resampled array."""
+    import numpy as np
+    arr = np.asarray(arr)
+    if fl_fits_bf(bf_hw, arr.shape):
+        return None                                   # already the right size — nothing to do
+    if same_field_scale(bf_hw, arr.shape) is None:
+        return None                                   # not a same-field copy — let it be rejected
+    import cv2
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    if arr.ndim == 2:
+        return cv2.resize(np.ascontiguousarray(arr), (w, h), interpolation=cv2.INTER_CUBIC)
+    ch = next(i for i, n in enumerate(arr.shape) if int(n) <= 4)   # the channel axis (RGB/RGBA)
+    moved = np.moveaxis(arr, ch, -1)                  # (fh, fw, C)
+    out = np.empty((h, w, moved.shape[2]), dtype=arr.dtype)
+    for c in range(moved.shape[2]):                   # per-channel to bound peak memory on ~gigapixel FL
+        out[..., c] = cv2.resize(np.ascontiguousarray(moved[..., c]), (w, h),
+                                 interpolation=cv2.INTER_CUBIC)
+    return np.moveaxis(out, -1, ch)
+
+
 def as_channel_stack(arr, bf_hw):
     """Normalize `arr` to channels-first (N, H, W). The channel axis is the one
     whose size is not in the BF spatial dims; the other two are (H, W). A 2-D

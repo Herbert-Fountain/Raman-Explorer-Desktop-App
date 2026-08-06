@@ -752,6 +752,12 @@ class DisplayMixin(_Base):
         self._refresh_fl_status()
         self._refresh_readouts_indicator()
         if announce:
+            _rs = res.get("resampled_from")
+            if _rs is not None:
+                self._log(f"Fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this bright "
+                          f"field — auto-resampled to {stack.shape[1]}×{stack.shape[2]} to match. VERIFY "
+                          f"this is the correct FL for this bright field: a matching field-of-view SHAPE "
+                          f"is not proof it is the same field.", color="orange")
             if plane_peaks is not None:
                 self._log(f"FL tiff had {n_in} color planes (peak per plane: "
                      f"{plane_peaks}); collapsed to 1 channel by max "
@@ -824,6 +830,17 @@ class DisplayMixin(_Base):
                 "a multi-well capture cannot be rotated: its per-well regions are recorded in the "
                 "capture's own frame, so rotating first would crop the wrong pixels")
         raw = _flc.load_fl_stack(path)
+        # A same-field FL exported at a DIFFERENT resolution (a Keyence "Full Scale" FL is 1/3 the BF)
+        # would otherwise be rejected as a size mismatch. If its aspect ratio matches the BF's (same
+        # field of view), upscale it to the BF's exact size here — before channel resolution, which
+        # cannot even identify the channel axis while the dims disagree. A genuinely different-shaped or
+        # rotated FL fails same_field_scale and is left to be rejected below. Same SHAPE is not proof of
+        # same FIELD (see same_field_scale), so this is reported and the caller warns the operator.
+        _resampled_from = None
+        _matched = _flc.resample_fl_to_bf(raw, parent_hw or bf_hw)
+        if _matched is not None:
+            _resampled_from = _flc._fl_spatial_dims(raw.shape)
+            raw = _matched
         stack = _flc.as_channel_stack(raw, parent_hw or bf_hw)
         # Single-stain workflow: a tiff with multiple color planes (e.g. an
         # RGB export of one Hoechst stain) is collapsed to a single intensity
@@ -846,7 +863,7 @@ class DisplayMixin(_Base):
         stack = _flc.rotate_stack(stack, rot)
         _flc.validate_fl_dims(stack, bf_hw)
         return {"path": path, "stack": stack, "n_in": n_in, "plane_peaks": plane_peaks,
-                "capture_field": capture_field}
+                "capture_field": capture_field, "resampled_from": _resampled_from}
 
     def _load_fl_async(self, path):
         """Interactive FL load: read the (possibly multi-GB) tiff on a worker

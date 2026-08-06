@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-355 entries across 3 months, newest first — the same order as the notebook itself.
+356 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 17 entries
+### 2026-08 — 18 entries
 
+- 2026-08-06 — [Auto-resample a same-field fluorescence exported at a different resolution, instead of rejecting it](#2026-08-06--auto-resample-a-same-field-fluorescence-exported-at-a-different-resolution-instead-of-rejecting-it)
 - 2026-08-06 — [A stranded "segmentation running" lock could block well switching for the whole session; the guard now self-heals](#2026-08-06--a-stranded-segmentation-running-lock-could-block-well-switching-for-the-whole-session-the-guard-now-self-heals)
 - 2026-08-06 — [Switching the segmentation model resets its knobs to that model's defaults](#2026-08-06--switching-the-segmentation-model-resets-its-knobs-to-that-models-defaults)
 - 2026-08-06 — [cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts](#2026-08-06--cyto3-as-a-selectable-segmentation-model-via-a-cellpose-3-sidecar-after-a-head-to-head-on-spindly-fibroblasts)
@@ -386,6 +387,59 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-06 — Auto-resample a same-field fluorescence exported at a different resolution, instead of rejecting it
+
+### Motivation
+
+The Keyence "Full Scale" export produces the bright field at full resolution but the matching
+fluorescence at **1/3 the resolution** and as RGB (the single EdU stain in the blue channel; green is an
+empty scan-line artifact). The app requires FL and BF to be the same size (every per-cell readout is
+sampled at the cell's bright-field pixels, so a mismatched pair reads the wrong pixels), so it rejected
+these pairs outright — "they must be the same field of view" — even though they ARE the same field, just
+at a different export resolution. The operator was matching them by hand, per pair, which does not scale
+(each stitched export is also a few pixels different, so an FL only fits its own BF).
+
+### What was implemented
+
+On FL load, if the FL is a same-field copy at a different resolution, it is upscaled to the bright
+field's exact size instead of being rejected. Two pure helpers in `raman.imaging.fl_channels`:
+
+- `same_field_scale(bf_hw, fl_shape)` — returns the linear scale factor if the FL's two spatial dims
+  scale to the BF's by the **same factor** (an ASPECT-RATIO test, tolerance 0.5%), else None. This
+  accepts a 1/3 (or any clean-ratio) copy and **rejects a rotated or differently-shaped FL** (which
+  should use the rotate control), and caps the factor so a thumbnail is not treated as a same-res copy.
+- `resample_fl_to_bf(arr, bf_hw)` — returns the FL resampled to the BF's exact (H, W) (per-channel cubic,
+  channel layout preserved) when it is such a copy, else None (already-fits / unrelated → left for the
+  exact-size validation to accept or reject).
+
+Wired into `_read_fl_arrays` (the load path shared by interactive load, session restore, and well-swap /
+Experiment-well open) BEFORE channel resolution — which cannot even identify the channel axis while the
+dims disagree. The Experiment-setup gate and the `view_repair` fallback were updated to match. A resample
+is announced in the log in ORANGE.
+
+### Methodological decisions (touches quantitative data)
+
+- **The gate is aspect ratio, not exact size, and this deliberately WEAKENS one safety.** At 1/3
+  resolution every export of the same well has the same shape, so geometry alone cannot tell the correct
+  FL from a different-field FL of the same experiment — the old exact-size gate only ever caught such a
+  wrong pair by a lucky few-pixel size difference, which does not survive resampling. The load therefore
+  logs a prominent warning ("VERIFY this is the correct FL … a matching field-of-view SHAPE is not proof
+  it is the same field"). A genuinely different-SHAPED or rotated FL is still hard-rejected. This trade
+  was made deliberately and at the operator's request.
+- **The FL is upscaled, so it is real signal at its acquired (1/3) resolution, not new detail.** Per-cell
+  FL readouts are still sampled at the bright-field coordinates; the upscale only reconciles the grids.
+- **Existing exact-size pairs are unaffected** — `resample_fl_to_bf` returns None when the FL already
+  fits, so that path is byte-identical to before.
+
+### Verification
+
+Unit tests, the aspect gate mutation-checked: `same_field_scale` accepts a real 1/3 pair and a
+non-integer ratio, rejects a rotated field, a different field, and a thumbnail; `resample_fl_to_bf`
+upscales 2-D and both RGB layouts and returns None for exact/mismatched. End-to-end on the operator's
+real 27687×27529 BF + 9235×9179×3 FL: `_read_fl_arrays` auto-resampled it to (1, 27687, 27529) in ~5 s
+and flagged the resample. Full fl_channels + targeting + session + well-swap + experiment-panel suites and
+the static guards are green.
 
 ## 2026-08-06 — A stranded "segmentation running" lock could block well switching for the whole session; the guard now self-heals
 

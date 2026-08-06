@@ -551,12 +551,19 @@ def _bundle_fl_stack(zf, bf_hw, manifest, *, parent_hw=None, roi=None):
     if raw is None:
         return None
     from raman.imaging.fl_channels import (as_channel_stack, collapse_single_stain, rotate_stack,
-                                           validate_fl_dims)
+                                           resample_fl_to_bf, validate_fl_dims)
     from raman.session.well_source import apply_roi
     rot = int(((manifest or {}).get("fluorescence") or {}).get("rot") or 0) % 4
     try:
         if roi is not None and rot:
             raise ValueError("a well cropped from a multi-well capture cannot also be rotated")
+        # Mirror _read_fl_arrays: a same-field FL exported at a different resolution is upscaled to the
+        # BF's size rather than triggering a rebuild-from-BF. resample_fl_to_bf returns None when it
+        # already fits or is unrelated, in which case the original raw is kept unchanged.
+        if raw is not None:
+            _matched = resample_fl_to_bf(raw, parent_hw or bf_hw)
+            if _matched is not None:
+                raw = _matched
         stack = collapse_single_stain(as_channel_stack(raw, parent_hw or bf_hw))
         if roi is not None:
             stack = apply_roi(stack[0], roi)[None, ...]

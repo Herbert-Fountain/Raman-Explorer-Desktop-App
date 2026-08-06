@@ -887,6 +887,53 @@ def test_fl_fits_bf_rejects_unusable_dimensionality():
     assert fl.fl_fits_bf((600, 800), (2, 3, 600, 800)) is False
 
 
+# --- same_field_scale + resample_fl_to_bf: accept a same-field FL at a different resolution ---------
+#
+# A Keyence "Full Scale" FL comes out 1/3 the brightfield resolution and as RGB, so the exact-size gate
+# rejects it even though it is the same field. same_field_scale answers "same field-of-view SHAPE at a
+# uniform scale?" by ASPECT ratio, so a 1/3 copy passes while a rotated / differently-shaped FL fails.
+
+def test_same_field_scale_accepts_a_third_resolution_copy():
+    # the operator's real 2nd pair: BF 27687x27529, FL 9235x9179x3 -> ~3x, aspect matches
+    f = fl.same_field_scale((27687, 27529), (9235, 9179, 3))
+    assert f is not None and abs(f - 3.0) < 0.02
+
+
+def test_same_field_scale_accepts_a_2d_and_a_non_integer_ratio():
+    assert abs(fl.same_field_scale((30, 36), (10, 12)) - 3.0) < 1e-6
+    assert abs(fl.same_field_scale((600, 800), (400, 533)) - 1.5) < 0.01   # any clean ratio, not just 1/k
+
+
+def test_same_field_scale_rejects_a_rotated_field():
+    # spatial dims swapped (the "use the rotate control" case) -> aspect disagrees -> None
+    assert fl.same_field_scale((27687, 27529), (9179, 9235, 3)) is None
+
+
+def test_same_field_scale_rejects_a_different_field_and_a_thumbnail():
+    assert fl.same_field_scale((600, 800), (512, 512)) is None          # wrong aspect ratio
+    assert fl.same_field_scale((27687, 27529), (100, 99)) is None       # right aspect but too small (>max_factor)
+
+
+def test_resample_fl_to_bf_upscales_a_same_field_copy_preserving_channels():
+    import numpy as np
+    rgb = (np.arange(10 * 12 * 3).reshape(10, 12, 3) % 251).astype(np.uint16)
+    out = fl.resample_fl_to_bf(rgb, (30, 36))
+    assert out is not None and out.shape == (30, 36, 3) and out.dtype == np.uint16
+    # channels-first is preserved in place
+    cf = np.moveaxis(rgb, 2, 0)                                          # (3, 10, 12)
+    out_cf = fl.resample_fl_to_bf(cf, (30, 36))
+    assert out_cf.shape == (3, 30, 36)
+    # a 2-D FL upscales too
+    assert fl.resample_fl_to_bf(np.zeros((10, 12), np.uint16), (30, 36)).shape == (30, 36)
+
+
+def test_resample_fl_to_bf_returns_none_for_exact_and_for_mismatched():
+    import numpy as np
+    assert fl.resample_fl_to_bf(np.zeros((30, 36), np.uint16), (30, 36)) is None       # exact — no resample
+    assert fl.resample_fl_to_bf(np.zeros((30, 36, 3), np.uint16), (30, 36)) is None    # exact RGB
+    assert fl.resample_fl_to_bf(np.zeros((17, 40), np.uint16), (30, 36)) is None       # wrong aspect -> reject
+
+
 # =================================================================================================
 # Capture-scoped flat-field: correcting wells that were imaged in ONE exposure
 # =================================================================================================

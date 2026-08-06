@@ -2951,7 +2951,7 @@ class _ExperimentPanel:
         readout is sampled at the cell's bright-field coordinates, so a mismatched pair would read
         intensities from the wrong pixels. Checking here means the mistake is caught where it was
         made, not much later as an overlay that looks subtly wrong."""
-        from raman.imaging.fl_channels import fl_fits_bf
+        from raman.imaging.fl_channels import fl_fits_bf, same_field_scale
         try:
             bf_shape = self._probe_shape(bf)
         except Exception as exc:
@@ -2962,7 +2962,10 @@ class _ExperimentPanel:
             fl_shape = self._probe_shape(fl)
         except Exception as exc:
             return f"could not read the fluorescence image ({exc})"
-        if not fl_fits_bf(bf_shape[:2], fl_shape):
+        # Accept an exact match OR a same-field copy at a different resolution (a Keyence "Full Scale" FL
+        # is 1/3 the BF); the loader resamples the latter to match. A different-shaped / rotated FL fails
+        # both and is refused here, where the mistake was made.
+        if not fl_fits_bf(bf_shape[:2], fl_shape) and same_field_scale(bf_shape[:2], fl_shape) is None:
             return (f"the fluorescence image {tuple(fl_shape)} does not match the bright field "
                     f"{tuple(bf_shape[:2])}. They must cover the same field of view")
         return None
