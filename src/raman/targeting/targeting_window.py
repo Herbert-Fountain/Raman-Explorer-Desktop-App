@@ -366,53 +366,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _bf_name_row.addWidget(btn_remove_bf, 0)
         grp1_layout.addLayout(_bf_name_row)
 
-        lbl_bf_scale = QLabel("")                 # real µm/px read from the image metadata, set on BF load
-        self._lbl_bf_scale = lbl_bf_scale
-        lbl_bf_scale.setWordWrap(True)
-        lbl_bf_scale.setStyleSheet("color: #0a7a3a; font-size: 11px;")
-        lbl_bf_scale.setToolTip("Pixels → micrometres, read from the image's own metadata (BioTek / "
-                                "Cytation). Sets the cell diameter for segmentation and cell area in µm².")
-        lbl_bf_scale.setVisible(False)
-        grp1_layout.addWidget(lbl_bf_scale)
-
-        # Objective → pixel size (Keyence): the operator picks the objective used, and µm/px follows from
-        # the sheet (S₁₁ = 7.54884/magnification × binning / zoom). This feeds the pixel-size widget →
-        # the scale bar, the segmentation cell diameter, and cell area in µm². When a file instead carries
-        # its own embedded scale (e.g. BioTek), that is read on load and overrides this.
-        from qtpy.QtWidgets import (QComboBox as _QCombo_obj, QSpinBox as _QSpin_obj,
-                                    QDoubleSpinBox as _QDSpin_obj, QFormLayout as _QForm_obj)
-        _obj_form = _QForm_obj()
-        obj_combo = _QCombo_obj()
-        obj_combo.setObjectName("imaging_objective_combo")
-        for _olbl, _omag in (("4× (0.13)", 4.0), ("10× (0.3)", 10.0), ("20× (0.45)", 20.0),
-                             ("40× (0.6)", 40.0), ("20× (0.75, Apo)", 20.0), ("40× (0.95, Apo)", 40.0)):
-            obj_combo.addItem(_olbl, _omag)
-        obj_combo.setCurrentIndex(2)                 # 20× (0.45) — a common default
-        obj_combo.wheelEvent = lambda e: e.ignore()
-        obj_combo.setToolTip("The objective used to acquire this image (Keyence). Sets the pixel size "
-                             "(µm/px), which drives the scale bar, the segmentation cell diameter, and "
-                             "cell area in µm².")
-        self._imaging_obj_combo = obj_combo
-        bin_spin = _QSpin_obj()
-        bin_spin.setObjectName("imaging_binning_spin")
-        bin_spin.setRange(1, 8); bin_spin.setValue(1); bin_spin.setSuffix(" ×")
-        bin_spin.wheelEvent = lambda e: e.ignore()
-        bin_spin.setToolTip("Camera binning at acquisition (1 = none). µm/px scales with binning.")
-        self._imaging_bin_spin = bin_spin
-        zoom_spin = _QDSpin_obj()
-        zoom_spin.setObjectName("imaging_zoom_spin")
-        zoom_spin.setRange(0.1, 20.0); zoom_spin.setDecimals(2); zoom_spin.setSingleStep(0.1)
-        zoom_spin.setValue(1.0)
-        zoom_spin.wheelEvent = lambda e: e.ignore()
-        zoom_spin.setToolTip("Acquisition zoom slider (1 = none). µm/px = S₁₁ × binning / zoom.")
-        self._imaging_zoom_spin = zoom_spin
-        _obj_form.addRow("Imaging objective:", obj_combo)
-        _obj_form.addRow("Camera binning:", bin_spin)
-        _obj_form.addRow("Zoom:", zoom_spin)
-        grp1_layout.addLayout(_obj_form)
-        obj_combo.currentIndexChanged.connect(self._on_imaging_scale_changed)
-        bin_spin.valueChanged.connect(self._on_imaging_scale_changed)
-        zoom_spin.valueChanged.connect(self._on_imaging_scale_changed)
+        self._build_imaging_scale_section(grp1_layout)
 
         left_layout.addWidget(grp1)
 
@@ -1193,6 +1147,60 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         left_layout.addWidget(grp4)
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
 
+    def _build_imaging_scale_section(self, grp1_layout):
+        """Section-1 pixel-size controls: the metadata-derived µm/px readout, plus the Keyence objective
+        / binning / zoom picker that sets the pixel size when the image carries no embedded scale.
+        Extracted VERBATIM from open() (which builds the rest of Section 1) so open() stays a thin
+        orchestrator of _build_*_section builders. Stores the widgets on self for _on_imaging_scale_changed
+        / _apply_bf_loaded / _remove_bf."""
+        from qtpy.QtWidgets import (QLabel, QComboBox as _QCombo_obj, QSpinBox as _QSpin_obj,
+                                    QDoubleSpinBox as _QDSpin_obj, QFormLayout as _QForm_obj)
+        lbl_bf_scale = QLabel("")                 # real µm/px read from the image metadata, set on BF load
+        self._lbl_bf_scale = lbl_bf_scale
+        lbl_bf_scale.setWordWrap(True)
+        lbl_bf_scale.setStyleSheet("color: #0a7a3a; font-size: 11px;")
+        lbl_bf_scale.setToolTip("Pixels → micrometres, read from the image's own metadata (BioTek / "
+                                "Cytation). Sets the cell diameter for segmentation and cell area in µm².")
+        lbl_bf_scale.setVisible(False)
+        grp1_layout.addWidget(lbl_bf_scale)
+
+        # Objective → pixel size (Keyence): the operator picks the objective used, and µm/px follows from
+        # the sheet (S₁₁ = 7.54884/magnification × binning / zoom). This feeds the pixel-size widget →
+        # the scale bar, the segmentation cell diameter, and cell area in µm². When a file instead carries
+        # its own embedded scale (e.g. BioTek), that is read on load and overrides this.
+        _obj_form = _QForm_obj()
+        obj_combo = _QCombo_obj()
+        obj_combo.setObjectName("imaging_objective_combo")
+        for _olbl, _omag in (("4× (0.13)", 4.0), ("10× (0.3)", 10.0), ("20× (0.45)", 20.0),
+                             ("40× (0.6)", 40.0), ("20× (0.75, Apo)", 20.0), ("40× (0.95, Apo)", 40.0)):
+            obj_combo.addItem(_olbl, _omag)
+        obj_combo.setCurrentIndex(2)                 # 20× (0.45) — a common default
+        obj_combo.wheelEvent = lambda e: e.ignore()
+        obj_combo.setToolTip("The objective used to acquire this image (Keyence). Sets the pixel size "
+                             "(µm/px), which drives the scale bar, the segmentation cell diameter, and "
+                             "cell area in µm².")
+        self._imaging_obj_combo = obj_combo
+        bin_spin = _QSpin_obj()
+        bin_spin.setObjectName("imaging_binning_spin")
+        bin_spin.setRange(1, 8); bin_spin.setValue(1); bin_spin.setSuffix(" ×")
+        bin_spin.wheelEvent = lambda e: e.ignore()
+        bin_spin.setToolTip("Camera binning at acquisition (1 = none). µm/px scales with binning.")
+        self._imaging_bin_spin = bin_spin
+        zoom_spin = _QDSpin_obj()
+        zoom_spin.setObjectName("imaging_zoom_spin")
+        zoom_spin.setRange(0.1, 20.0); zoom_spin.setDecimals(2); zoom_spin.setSingleStep(0.1)
+        zoom_spin.setValue(1.0)
+        zoom_spin.wheelEvent = lambda e: e.ignore()
+        zoom_spin.setToolTip("Acquisition zoom slider (1 = none). µm/px = S₁₁ × binning / zoom.")
+        self._imaging_zoom_spin = zoom_spin
+        _obj_form.addRow("Imaging objective:", obj_combo)
+        _obj_form.addRow("Camera binning:", bin_spin)
+        _obj_form.addRow("Zoom:", zoom_spin)
+        grp1_layout.addLayout(_obj_form)
+        obj_combo.currentIndexChanged.connect(self._on_imaging_scale_changed)
+        bin_spin.valueChanged.connect(self._on_imaging_scale_changed)
+        zoom_spin.valueChanged.connect(self._on_imaging_scale_changed)
+
     def _build_acquisition_rounds_section(self, cov_layout):
         """Build the 'Acquisition rounds' group: the per-round "Show" table + "Append Acquisition".
 
@@ -1308,8 +1316,38 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._seg_mosaic_diam = seg_mosaic_diam   # Phase-B: read by _on_segment_mosaic method
         seg_mosaic_diam.setRange(0, 400); seg_mosaic_diam.setValue(0)  # 0 = auto
         seg_mosaic_diam.setKeyboardTracking(False)
+        seg_mosaic_diam.setToolTip(
+            "Cellpose's expected cell diameter in PIXELS. 0 = let Cellpose estimate it. This is what the "
+            "segmenter actually receives; the µm field below just fills it in using the pixel size.")
         _seg_diam_h.addWidget(seg_mosaic_diam)
         grp_seg_layout.addWidget(_seg_diam_row)
+
+        # The same diameter in PHYSICAL units. A scientist knows their cells are ~15 µm long, not how many
+        # pixels that is at this objective — so let them size in µm and derive the pixel diameter from the
+        # pixel size (objective / metadata). The two stay in lock-step: editing either updates the other,
+        # and a change of objective (new µm/px) keeps the physical size fixed and recomputes the pixels, so
+        # a diameter chosen in µm survives switching objectives. The pixel spinner above remains the value
+        # segmentation reads; this only drives it. 0 = auto in both.
+        _seg_diam_um_row = QWidget()
+        _seg_diam_um_h = QHBoxLayout(_seg_diam_um_row)
+        _seg_diam_um_h.setContentsMargins(0, 0, 0, 0)
+        _seg_diam_um_h.addWidget(QLabel("Cell size (µm, 0=auto):"))
+        seg_mosaic_diam_um = QDoubleSpinBox()
+        self._seg_mosaic_diam_um = seg_mosaic_diam_um   # Phase-B: synced with _seg_mosaic_diam via px size
+        seg_mosaic_diam_um.setRange(0.0, 500.0); seg_mosaic_diam_um.setDecimals(1)
+        seg_mosaic_diam_um.setSingleStep(1.0); seg_mosaic_diam_um.setValue(0.0)  # 0 = auto
+        seg_mosaic_diam_um.setKeyboardTracking(False)
+        seg_mosaic_diam_um.setToolTip(
+            "Your cells' typical diameter in micrometres. With the pixel size set (from the objective or "
+            "the image metadata), this fills the pixel diameter above. 0 = let Cellpose estimate.")
+        _seg_diam_um_h.addWidget(seg_mosaic_diam_um)
+        grp_seg_layout.addWidget(_seg_diam_um_row)
+        seg_mosaic_diam.valueChanged.connect(self._on_seg_diam_px_changed)
+        seg_mosaic_diam_um.valueChanged.connect(self._on_seg_diam_um_changed)
+        # A new pixel size (objective picked / metadata read) re-derives the pixel diameter from the µm
+        # anchor. _pxsz_spin is built by _build_pipeline_params_section, which open() runs before this.
+        if getattr(self, "_pxsz_spin", None) is not None:
+            self._pxsz_spin.valueChanged.connect(self._on_pixel_size_changed_for_diam)
 
         # Cellpose's two recall levers, previously not reachable at all — the app passed only the
         # diameter. Both DEFAULT TO CELLPOSE'S OWN defaults, so segmentation is unchanged until

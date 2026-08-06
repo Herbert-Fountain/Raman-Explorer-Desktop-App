@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-351 entries across 3 months, newest first — the same order as the notebook itself.
+352 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 13 entries
+### 2026-08 — 14 entries
 
+- 2026-08-05 — [Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres](#2026-08-05--faster-segmentation-estimate-the-cell-diameter-once-and-sizing-cells-in-micrometres)
 - 2026-08-05 — [Objective picker sets the pixel size (Keyence), plus the scale bar to verify it](#2026-08-05--objective-picker-sets-the-pixel-size-keyence-plus-the-scale-bar-to-verify-it)
 - 2026-08-05 — [Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size](#2026-08-05--real-µmpixel-read-from-image-metadata-pixels-become-micrometres-and-segmentation-gets-the-right-cell-size)
 - 2026-08-05 — [Making the multi-coverslip Slide Regions workflow discoverable](#2026-08-05--making-the-multi-coverslip-slide-regions-workflow-discoverable)
@@ -382,6 +383,66 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres
+
+### Motivation
+
+Two complaints about cell segmentation from the bench. First, it "takes a really long time." Second — the
+flip side of the pixel-size work above — a scientist knows their cells are roughly *15 µm* across, not how
+many *pixels* that is at whatever objective was used, yet the only diameter control was in pixels.
+
+The slowness has a specific cause. With the diameter left on **auto** (the default), Cellpose runs its
+style-based **size-estimation model on every tile** of the mosaic. A large brightfield is segmented in
+dozens of tiles, so that estimate is paid dozens of times over — and it is the same field of cells each
+time, so the estimate barely varies. That is wasted work.
+
+### What was implemented
+
+**(A) Estimate the auto diameter once, then reuse it.** cyto3's `eval()` returns the diameter it
+estimated as the last element of its result tuple. The block runner now captures that value from the
+**first tile that actually contains cells** and passes it explicitly to every subsequent tile, so the size
+model runs once instead of per-tile. The capture logic is a small pure function, `_capture_auto_diameter`,
+with three guards: it never touches an operator-set (fixed) diameter; it ignores tiles with **no cells**
+(an empty corner tile returns Cellpose's *fallback default*, ~30 px, which is not a measurement and must
+not be pinned onto the whole mosaic); and it ignores implausible values (outside 5–1000 px). A segmenter
+that returns no diameter at all — cellpose-SAM's 3-tuple — simply stays per-tile, unchanged.
+
+**(B) A "Cell size (µm)" field beside the pixel one.** The operator can now type the cell diameter in
+micrometres. It is kept in lock-step with the existing pixel spinner through the pixel size (from the
+objective / metadata): editing either updates the other, and — importantly — **changing the objective
+keeps the physical size fixed and recomputes the pixels**, so a diameter chosen as "15 µm" stays 15 µm
+across objectives rather than silently meaning a different physical size. `0` remains "auto" in both.
+
+### Methodological decisions (touches quantitative data)
+
+- **(A) is a speed change, not a detection change.** The reused diameter is Cellpose's *own* estimate,
+  taken from real cells and applied unchanged; it is not a new heuristic. The one nuance: leading empty
+  tiles still auto-estimate until the first cell-bearing tile fixes the value, so a handful of early tiles
+  may differ — but those are background corners, and pinning the estimate to a *cell-bearing* tile is
+  exactly what protects against locking in Cellpose's empty-field default. What Cellpose detects on a given
+  tile is otherwise identical to before.
+- **The pixel spinner remains the value segmentation receives.** The µm field only drives it; the runner
+  reads pixels exactly as before, so (B) changes the operator's *units*, not the segmentation contract.
+- **µm is the physical anchor.** Deriving pixels from a stored physical size (rather than the reverse)
+  means the recorded cell size means the same thing regardless of which objective was mounted — the same
+  discipline as reading µm/px from the objective in the entries above.
+
+### Verification
+
+New unit tests, each with its guard mutation-checked to fail on the bug it guards. For (A): the pure
+`_capture_auto_diameter` across all its branches (cell tile → capture, fixed diameter → untouched, empty
+tile → stay auto, implausible → rejected, no-diameter tuple → stay auto), plus an integration test over a
+cyto3-shaped recording model proving the estimate is taken **once** on the first tile and reused on the
+rest, and never overwrites an explicit diameter. For (B): both directions of the µm⇄px conversion, that
+`0` maps to `0` (auto preserved) both ways, that a pixel-size change holds the physical size and
+recomputes pixels, and — the subtle one — that the px→µm feedback write does **not** clobber the µm the
+operator typed when rounding makes the round trip inexact (this is what the `blockSignals` guard prevents;
+removing it turns 15.0 µm into 14.9). The `open()` builder was refactored to keep it under the
+function-length ceiling (the objective controls moved into their own `_build_imaging_scale_section`, matching
+the other `_build_*_section` builders); the µm state write raised the string-subscript ceiling by two on
+purpose. Full targeting + segmentation suites (342 tests) and the offscreen six-mode app-boot tour are
+green, with the new µm field and the extracted objective controls present in the captured widget tree.
 
 ## 2026-08-05 — Objective picker sets the pixel size (Keyence), plus the scale bar to verify it
 

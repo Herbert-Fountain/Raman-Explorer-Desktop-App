@@ -207,7 +207,13 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 430       # 429→430 on 2026-07-30: _apply_bf_loaded now clears the previous well's
+MAX_SUBSCRIPTS = 432       # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
+                           # is written into session state as `um_per_px`, from the TWO paths that can set it
+                           # — the Keyence objective picker (_on_imaging_scale_changed) and the on-load
+                           # metadata read (_apply_bf_loaded) — so the scale bar, segmentation cell diameter,
+                           # and cell-area-in-µm² all read one stored scale. Every state key here is reached
+                           # by string; two new write sites. Raised on purpose per this guard's own contract.
+                           # 429→430 on 2026-07-30: _apply_bf_loaded now clears the previous well's
                            # stale segmentation (mosaic_cells + labels/seg_params) on a bare BF load, so
                            # old cells can't render mis-scaled on a differently-sized new image.
                            # 428→429 on 2026-07-30: `slide_regions` — the drawn coverslip rectangles for a

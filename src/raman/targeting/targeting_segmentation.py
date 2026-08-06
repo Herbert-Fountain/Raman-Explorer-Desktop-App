@@ -329,6 +329,47 @@ class SegmentationMixin(_Base):
         px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.5
         return 15.0 / px
 
+    # --- Cell-diameter: physical (µm) ⇄ pixels ---------------------------------------------------
+    # The operator sizes cells in µm (what they know); segmentation needs pixels. µm is the anchor and
+    # the pixel spinbox — the value Cellpose actually receives — is derived from it through the pixel
+    # size. Every setter blocks the OTHER widget's signal so the two updates never ping-pong. 0 in
+    # either means "auto" (let Cellpose estimate), and 0 maps to 0 so auto is preserved both ways.
+    def _seg_pixel_size_um(self):
+        """Current µm/px, or 0 if the pixel-size widget is not up yet."""
+        spin = getattr(self, "_pxsz_spin", None)
+        return spin.value() if spin is not None else 0.0
+
+    def _sync_px_diam_from_um(self):
+        """Physical cell size → pixel diameter (the value segmentation reads)."""
+        px = self._seg_pixel_size_um()
+        um = self._seg_mosaic_diam_um.value()
+        dpx = int(round(um / px)) if (um > 0 and px > 0) else 0
+        self._seg_mosaic_diam.blockSignals(True)
+        self._seg_mosaic_diam.setValue(dpx)
+        self._seg_mosaic_diam.blockSignals(False)
+
+    def _sync_um_diam_from_px(self):
+        """The reverse — keep the µm readout consistent when the operator edits pixels directly."""
+        px = self._seg_pixel_size_um()
+        dpx = self._seg_mosaic_diam.value()
+        um = float(dpx) * px if (dpx > 0 and px > 0) else 0.0
+        self._seg_mosaic_diam_um.blockSignals(True)
+        self._seg_mosaic_diam_um.setValue(um)
+        self._seg_mosaic_diam_um.blockSignals(False)
+
+    def _on_seg_diam_um_changed(self, *_a):
+        self._sync_px_diam_from_um()
+
+    def _on_seg_diam_px_changed(self, *_a):
+        self._sync_um_diam_from_px()
+
+    def _on_pixel_size_changed_for_diam(self, *_a):
+        """A new pixel size (objective picked / metadata read) keeps the PHYSICAL cell size fixed and
+        re-derives the pixel diameter, so a diameter chosen in µm stays correct across objectives."""
+        um = getattr(self, "_seg_mosaic_diam_um", None)
+        if um is not None and um.value() > 0:
+            self._sync_px_diam_from_um()
+
     def _refresh_readouts_indicator(self):
         cells = self._state.get("mosaic_cells") or []
         n = sum(1 for c in cells if c.get("fl"))

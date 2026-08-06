@@ -421,6 +421,109 @@ def test_diameter_zero_still_means_auto(monkeypatch):
 
 
 # ==================================================================================================
+# (A) The auto diameter is estimated ONCE, not re-estimated on every tile
+# ==================================================================================================
+#
+# The operator's "segmentation takes a really long time": with diameter=auto, cyto3 runs its
+# style-based size model on EVERY block. Cellpose returns the diameter it estimated as the last element
+# of eval()'s tuple; reusing that value for the rest of the mosaic skips the size model on all but the
+# first cell-bearing tile. It does not change what Cellpose would have chosen — the estimate is taken
+# from real cells and applied unchanged — it only stops paying for the same estimate N times.
+
+def test_capture_auto_diameter_captures_a_plausible_estimate_from_a_cell_tile():
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[0, 1], [1, 0]], np.int32)                   # this tile found a cell
+    assert _capture_auto_diameter((masks, None, None, 42.0), None) == 42.0
+    assert _capture_auto_diameter((masks, None, None, np.array([50.0])), None) == 50.0  # array form
+
+
+def test_capture_auto_diameter_leaves_a_fixed_diameter_untouched():
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[1]], np.int32)
+    assert _capture_auto_diameter((masks, None, None, 42.0), 80.0) == 80.0  # operator- or already-set
+
+
+def test_capture_auto_diameter_ignores_an_empty_tile():
+    """An empty corner returns Cellpose's fallback default, not a measurement; capturing it would fix a
+    wrong size onto the whole mosaic. Stay auto until a tile actually finds cells."""
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    empty = np.zeros((4, 4), np.int32)
+    assert _capture_auto_diameter((empty, None, None, 30.0), None) is None
+
+
+def test_capture_auto_diameter_rejects_an_implausible_estimate():
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[1]], np.int32)
+    assert _capture_auto_diameter((masks, None, None, 2000.0), None) is None   # too big
+    assert _capture_auto_diameter((masks, None, None, 1.0), None) is None      # too small
+
+
+def test_capture_auto_diameter_stays_auto_when_no_diameter_is_returned():
+    """cellpose-SAM returns a 3-tuple with no diameter — nothing to reuse, so it stays per-tile auto."""
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[1]], np.int32)
+    assert _capture_auto_diameter((masks, None, None), None) is None
+    assert _capture_auto_diameter(masks, None) is None            # not even a tuple
+
+
+class _RecordingV3Model:
+    """A cyto3-shaped stand-in: eval() returns (masks, flows, styles, diams) and records the diameter it
+    was called with, reporting a fixed estimate so the one-time reuse is observable."""
+
+    def __init__(self, estimate=37.0, cells=True):
+        self.calls = []
+        self._estimate = estimate
+        self._cells = cells
+
+    def eval(self, img, **kw):
+        self.calls.append(kw)
+        masks = np.zeros((4, 4), np.int32)
+        if self._cells:
+            masks[1:3, 1:3] = 1
+        return (masks, None, None, self._estimate)
+
+
+def _v3_runner_with(monkeypatch, model, **kw):
+    """Build a runner over a v3 (cyto3) recording model — the `Cellpose` attribute selects the v3 API."""
+    from raman.imaging import segment_mosaic as sm
+    import sys, types
+    fake = types.ModuleType("cellpose.models")
+    fake.Cellpose = lambda **_kw: model                           # presence of `Cellpose` ⇒ api == "v3"
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    sm.release_cellpose_model()
+    run_seg, _gpu = sm.make_cellpose_runner(**kw)
+    return run_seg
+
+
+def test_auto_diameter_is_estimated_once_then_reused_across_tiles(monkeypatch):
+    model = _RecordingV3Model(estimate=37.0, cells=True)
+    run_seg = _v3_runner_with(monkeypatch, model, diameter=0.0)   # 0 == auto
+    for _ in range(4):
+        run_seg(np.zeros((8, 8), np.float32))
+    diams = [c["diameter"] for c in model.calls]
+    assert diams[0] is None, "the first tile still estimates (auto)"
+    assert diams[1:] == [37.0, 37.0, 37.0], "later tiles reuse the estimate instead of re-estimating"
+
+
+def test_an_explicit_diameter_is_never_overwritten_by_the_estimate(monkeypatch):
+    model = _RecordingV3Model(estimate=37.0, cells=True)
+    run_seg = _v3_runner_with(monkeypatch, model, diameter=80.0)  # operator set it in physical units
+    for _ in range(3):
+        run_seg(np.zeros((8, 8), np.float32))
+    assert [c["diameter"] for c in model.calls] == [80.0, 80.0, 80.0]
+
+
+def test_auto_diameter_keeps_estimating_until_a_tile_finds_cells(monkeypatch):
+    """Empty leading tiles must not fix Cellpose's fallback default; auto continues until real cells."""
+    model = _RecordingV3Model(estimate=30.0, cells=False)         # no cells in any tile
+    run_seg = _v3_runner_with(monkeypatch, model, diameter=0.0)
+    for _ in range(3):
+        run_seg(np.zeros((8, 8), np.float32))
+    assert [c["diameter"] for c in model.calls] == [None, None, None]
+
+
+# ==================================================================================================
 # The sensitivity ladder behind "Find More Cells"
 # ==================================================================================================
 #

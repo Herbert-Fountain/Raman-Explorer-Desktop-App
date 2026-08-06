@@ -1806,6 +1806,83 @@ def test_imaging_objective_no_selection_is_a_noop(_app):
     assert "um_per_px" not in ns._state
 
 
+# --- Cell-diameter µm ⇄ px sync (feature B) -----------------------------------------------------
+#
+# The operator sizes cells in physical units (µm); Cellpose needs pixels. µm is the anchor and the
+# pixel spinbox (what segmentation reads) is derived through the pixel size. These pin: both
+# directions of the conversion, that 0 stays 0 (auto) both ways, that a pixel-size change keeps the
+# physical size fixed and recomputes the pixels, and — the subtle one — that the feedback write back
+# from px→µm does NOT clobber the µm the operator typed when rounding makes the round trip inexact.
+
+def _diam_sync_self(px_um, px_diam=0, um_diam=0.0):
+    """A real TargetingWindow instance (heavy __init__ bypassed) carrying only the three spin widgets
+    the diameter-sync methods touch, so the real bound methods run against real Qt widgets."""
+    from qtpy.QtWidgets import QSpinBox, QDoubleSpinBox
+    ns = targeting_window.TargetingWindow.__new__(targeting_window.TargetingWindow)
+    ns._pxsz_spin = QDoubleSpinBox(); ns._pxsz_spin.setRange(0.001, 100.0)
+    ns._pxsz_spin.setDecimals(3); ns._pxsz_spin.setValue(px_um)
+    ns._seg_mosaic_diam = QSpinBox(); ns._seg_mosaic_diam.setRange(0, 400)
+    ns._seg_mosaic_diam.setValue(px_diam)
+    ns._seg_mosaic_diam_um = QDoubleSpinBox(); ns._seg_mosaic_diam_um.setRange(0.0, 500.0)
+    ns._seg_mosaic_diam_um.setDecimals(1); ns._seg_mosaic_diam_um.setValue(um_diam)
+    return ns
+
+
+def test_diam_um_to_px_uses_the_pixel_size(_app):
+    ns = _diam_sync_self(px_um=0.5, um_diam=15.0)
+    ns._on_seg_diam_um_changed()
+    assert ns._seg_mosaic_diam.value() == 30                # 15 µm / 0.5 µm/px
+
+
+def test_diam_px_to_um_uses_the_pixel_size(_app):
+    ns = _diam_sync_self(px_um=0.5, px_diam=30)
+    ns._on_seg_diam_px_changed()
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)   # 30 px × 0.5 µm/px
+
+
+def test_diam_zero_um_maps_to_zero_px_preserving_auto(_app):
+    ns = _diam_sync_self(px_um=0.5, um_diam=0.0)
+    ns._on_seg_diam_um_changed()
+    assert ns._seg_mosaic_diam.value() == 0                 # 0 µm stays 0 px (auto)
+
+
+def test_diam_zero_px_maps_to_zero_um_preserving_auto(_app):
+    ns = _diam_sync_self(px_um=0.5, px_diam=0)
+    ns._on_seg_diam_px_changed()
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(0.0)
+
+
+def test_pixel_size_change_keeps_physical_size_and_recomputes_pixels(_app):
+    """A new objective (different µm/px) must keep the µm the operator chose and re-derive the pixels."""
+    ns = _diam_sync_self(px_um=0.5, um_diam=15.0)
+    ns._on_seg_diam_um_changed()
+    assert ns._seg_mosaic_diam.value() == 30
+    ns._pxsz_spin.setValue(0.25)                            # switch to a finer objective
+    ns._on_pixel_size_changed_for_diam()
+    assert ns._seg_mosaic_diam.value() == 60                # same 15 µm is now 60 px
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)   # physical size unchanged
+
+
+def test_pixel_size_change_is_a_noop_while_diameter_is_auto(_app):
+    """With the cell size on auto (µm == 0), a pixel-size change must not invent a pixel diameter."""
+    ns = _diam_sync_self(px_um=0.5, um_diam=0.0, px_diam=0)
+    ns._pxsz_spin.setValue(0.25)
+    ns._on_pixel_size_changed_for_diam()
+    assert ns._seg_mosaic_diam.value() == 0                 # still auto
+
+
+def test_editing_um_is_not_clobbered_by_the_px_feedback_write(_app):
+    """The anti-loop guard. With the real signals wired, typing a µm value writes the pixel diameter,
+    whose valueChanged writes µm back. When rounding makes that round trip inexact, an unblocked
+    feedback write would overwrite the operator's 15.0 with 14.9. blockSignals must prevent it."""
+    ns = _diam_sync_self(px_um=0.363)
+    ns._seg_mosaic_diam.valueChanged.connect(ns._on_seg_diam_px_changed)
+    ns._seg_mosaic_diam_um.valueChanged.connect(ns._on_seg_diam_um_changed)
+    ns._seg_mosaic_diam_um.setValue(15.0)                   # drives the real signal chain
+    assert ns._seg_mosaic_diam.value() == 41                # round(15 / 0.363)
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)   # NOT clobbered to ~14.9
+
+
 def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
     """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
     while keeping the bright field and cells, so the operator can load a different one."""

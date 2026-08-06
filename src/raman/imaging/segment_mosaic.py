@@ -618,6 +618,30 @@ def _enable_sparse_invariant_checks():
         _logger.debug("could not enable sparse invariant checks", exc_info=True)
 
 
+def _capture_auto_diameter(out, prev):
+    """For the one-time auto-diameter (A): the diameter to use for the NEXT tile.
+
+    When segmenting with ``diameter=None`` (auto), cyto3 runs its size model on every tile and returns
+    the diameter it estimated as the last element of ``out``. Reusing that estimate for the remaining
+    tiles skips the size model on all but the first, a pure speed win with no change to what Cellpose
+    would have chosen. ``prev`` is the current diameter (``None`` while still auto, or the value already
+    fixed). Returns ``prev`` UNCHANGED unless a plausible estimate can be read from a tile that actually
+    FOUND cells — an empty corner tile would otherwise fix Cellpose's fallback default onto the whole
+    mosaic. A segmenter that returns no diameter (e.g. cellpose-SAM's 3-tuple) simply stays per-tile."""
+    if prev is not None:                          # already fixed (operator-set, or already estimated)
+        return prev
+    if not isinstance(out, (tuple, list)) or len(out) < 4:
+        return prev
+    try:
+        masks = out[0]
+        if masks is None or int(np.asarray(masks).max()) <= 0:
+            return prev                           # no cells in this tile → do not trust its estimate
+        est = float(np.ravel(out[3])[0])
+    except Exception:
+        return prev
+    return est if 5.0 <= est <= 1000.0 else prev
+
+
 def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
                          cellprob_threshold=None, normalize=None, min_size=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).
@@ -662,8 +686,10 @@ def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
                                 ("normalize", normalize),
                                 ("min_size", min_size)) if v is not None}
 
+    _auto = {"d": (diameter or None)}             # None while auto; the reused estimate once captured
+
     def run_seg(img):
-        d = diameter or None                      # 0 is the app's "auto" sentinel
+        d = _auto["d"]                            # 0 is the app's "auto" sentinel → None (estimate)
         multichannel = np.asarray(img).ndim == 3  # (H,W,C): a combined BF+FL input
         if api == "v3":
             # cyto3's 2-channel convention is [cytoplasm, nucleus]; 1-indexed so [1, 2] segments
@@ -674,6 +700,9 @@ def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
             # or it reads a (H,W,C) image as a Z stack.
             extra = {"channel_axis": 2} if multichannel else {}
             out = model.eval(img, diameter=d, **extra, **_tuned)
+        # (A) Estimate the auto diameter ONCE: reuse the value cyto3 estimated on the first cell-bearing
+        # tile for the rest, so the size model does not re-run on every block.
+        _auto["d"] = _capture_auto_diameter(out, d)
         return out[0] if isinstance(out, (tuple, list)) else out
 
     return run_seg, gpu
