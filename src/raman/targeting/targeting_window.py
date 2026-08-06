@@ -375,6 +375,45 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_bf_scale.setVisible(False)
         grp1_layout.addWidget(lbl_bf_scale)
 
+        # Objective → pixel size (Keyence): the operator picks the objective used, and µm/px follows from
+        # the sheet (S₁₁ = 7.54884/magnification × binning / zoom). This feeds the pixel-size widget →
+        # the scale bar, the segmentation cell diameter, and cell area in µm². When a file instead carries
+        # its own embedded scale (e.g. BioTek), that is read on load and overrides this.
+        from qtpy.QtWidgets import (QComboBox as _QCombo_obj, QSpinBox as _QSpin_obj,
+                                    QDoubleSpinBox as _QDSpin_obj, QFormLayout as _QForm_obj)
+        _obj_form = _QForm_obj()
+        obj_combo = _QCombo_obj()
+        obj_combo.setObjectName("imaging_objective_combo")
+        for _olbl, _omag in (("4× (0.13)", 4.0), ("10× (0.3)", 10.0), ("20× (0.45)", 20.0),
+                             ("40× (0.6)", 40.0), ("20× (0.75, Apo)", 20.0), ("40× (0.95, Apo)", 40.0)):
+            obj_combo.addItem(_olbl, _omag)
+        obj_combo.setCurrentIndex(2)                 # 20× (0.45) — a common default
+        obj_combo.wheelEvent = lambda e: e.ignore()
+        obj_combo.setToolTip("The objective used to acquire this image (Keyence). Sets the pixel size "
+                             "(µm/px), which drives the scale bar, the segmentation cell diameter, and "
+                             "cell area in µm².")
+        self._imaging_obj_combo = obj_combo
+        bin_spin = _QSpin_obj()
+        bin_spin.setObjectName("imaging_binning_spin")
+        bin_spin.setRange(1, 8); bin_spin.setValue(1); bin_spin.setSuffix(" ×")
+        bin_spin.wheelEvent = lambda e: e.ignore()
+        bin_spin.setToolTip("Camera binning at acquisition (1 = none). µm/px scales with binning.")
+        self._imaging_bin_spin = bin_spin
+        zoom_spin = _QDSpin_obj()
+        zoom_spin.setObjectName("imaging_zoom_spin")
+        zoom_spin.setRange(0.1, 20.0); zoom_spin.setDecimals(2); zoom_spin.setSingleStep(0.1)
+        zoom_spin.setValue(1.0)
+        zoom_spin.wheelEvent = lambda e: e.ignore()
+        zoom_spin.setToolTip("Acquisition zoom slider (1 = none). µm/px = S₁₁ × binning / zoom.")
+        self._imaging_zoom_spin = zoom_spin
+        _obj_form.addRow("Imaging objective:", obj_combo)
+        _obj_form.addRow("Camera binning:", bin_spin)
+        _obj_form.addRow("Zoom:", zoom_spin)
+        grp1_layout.addLayout(_obj_form)
+        obj_combo.currentIndexChanged.connect(self._on_imaging_scale_changed)
+        bin_spin.valueChanged.connect(self._on_imaging_scale_changed)
+        zoom_spin.valueChanged.connect(self._on_imaging_scale_changed)
+
         left_layout.addWidget(grp1)
 
         self._build_display_brightness_contrast(_targeting_shared, _fl_item, left_layout, plot)

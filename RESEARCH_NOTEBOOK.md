@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-350 entries across 3 months, newest first — the same order as the notebook itself.
+351 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 12 entries
+### 2026-08 — 13 entries
 
+- 2026-08-05 — [Objective picker sets the pixel size (Keyence), plus the scale bar to verify it](#2026-08-05--objective-picker-sets-the-pixel-size-keyence-plus-the-scale-bar-to-verify-it)
 - 2026-08-05 — [Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size](#2026-08-05--real-µmpixel-read-from-image-metadata-pixels-become-micrometres-and-segmentation-gets-the-right-cell-size)
 - 2026-08-05 — [Making the multi-coverslip Slide Regions workflow discoverable](#2026-08-05--making-the-multi-coverslip-slide-regions-workflow-discoverable)
 - 2026-08-05 — [A Remove button for the loaded bright-field and fluorescence tiffs](#2026-08-05--a-remove-button-for-the-loaded-bright-field-and-fluorescence-tiffs)
@@ -381,6 +382,49 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-05 — Objective picker sets the pixel size (Keyence), plus the scale bar to verify it
+
+### Motivation
+
+Refining the previous entry: the operator's images are acquired on the **Keyence** (the BioTek Cytation
+files were a different/older set), they now export everything at **full scale** (so no save-time
+downsampling), and — the natural workflow — the operator specifies the **objective used**, from which the
+pixel size follows. They will use the scale bar to check the conversion is right, so it had to be wired
+correctly.
+
+### What was implemented
+
+An imaging-objective control in the bright-field load section: an objective dropdown (the six entries on
+the Keyence sheet), a camera-binning spinner, and a zoom spinner. Changing any of them sets µm/px from the
+sheet's own formula — S₁₁ = 7.54884 / magnification, then × binning / zoom (`keyence_um_per_px`) — and
+pushes it into the pixel-size widget and `state['um_per_px']`, with the green "Scale: 0.3774 µm/px (20×,
+Keyence objective)" readout. The pixel-size widget's `valueChanged` was already connected to the scale
+bar, so the bar updates live. The BioTek metadata auto-read from the previous entry remains and still
+overrides on load for any file that carries its own embedded scale.
+
+The scale bar itself needed no change and was verified correct: `_refresh_scale_bar` draws a bar of
+`length_µm / pixel_size` pixels, it has a Length control (set a known length, e.g. 100 µm), it refreshes
+whenever the pixel size changes, and it has **no landmark gate** — it renders directly from the pixel
+size. So the operator's verification loop works: pick the objective → set the bar to a known length →
+overlay it on a feature of known size to confirm the µm/px.
+
+### Methodological decisions (touches quantitative data)
+
+- The pixel size is now an explicit, operator-specified optical scale (objective + binning + zoom via the
+  instrument's own sheet), not the shipped 0.363 default. It drives the scale bar, the segmentation cell
+  diameter (`15 µm / pixel_size`), cell area in µm², and µm gating.
+- Full-scale export means the downsample factor is 1; the objective + binning + zoom fully determine the
+  scale. (For a file that instead carries embedded scale, that measured value overrides — both should
+  agree, a cross-check.)
+- A WITec landmark fit still overrides when present; for wells without landmarks the objective-derived
+  value now stands in place of the default.
+
+### Verification
+
+Unit tests: picking 20× gives 0.37744 µm/px (7.54884/20), 3×3 binning scales it to 1.132, and no
+selection is a no-op; plus the earlier metadata-scale tests. The scale bar's pixel-size→refresh wiring is
+pre-existing and unchanged. The mypy surface, static guards, and the offscreen app-boot tour are green.
 
 ## 2026-08-05 — Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size
 

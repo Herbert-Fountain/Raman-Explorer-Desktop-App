@@ -1766,6 +1766,46 @@ def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
     ns._lbl_bf_scale.setVisible.assert_called_with(False)
 
 
+def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
+    """Picking the objective sets µm/px via the Keyence sheet (S₁₁ = 7.54884 / magnification), into the
+    pixel-size widget (whose valueChanged refreshes the scale bar) and state['um_per_px']."""
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._imaging_obj_combo.currentData.return_value = 20.0        # 20×
+    ns._imaging_obj_combo.currentText.return_value = "20× (0.45)"
+    ns._imaging_bin_spin.value.return_value = 1
+    ns._imaging_zoom_spin.value.return_value = 1.0
+    targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    val = ns._pxsz_spin.setValue.call_args.args[0]
+    assert abs(val - 0.37744) < 1e-4                             # 7.54884 / 20
+    assert abs(ns._state["um_per_px"] - 0.37744) < 1e-4
+    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+
+
+def test_imaging_objective_scales_pixel_size_by_binning(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._imaging_obj_combo.currentData.return_value = 20.0
+    ns._imaging_obj_combo.currentText.return_value = "20×"
+    ns._imaging_bin_spin.value.return_value = 3                  # 3×3 binning → 3× coarser
+    ns._imaging_zoom_spin.value.return_value = 1.0
+    targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    val = ns._pxsz_spin.setValue.call_args.args[0]
+    assert abs(val - 0.37744 * 3) < 1e-4                         # 1.132 µm/px
+
+
+def test_imaging_objective_no_selection_is_a_noop(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._imaging_obj_combo.currentData.return_value = None
+    targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    ns._pxsz_spin.setValue.assert_not_called()
+    assert "um_per_px" not in ns._state
+
+
 def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
     """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
     while keeping the bright field and cells, so the operator can load a different one."""

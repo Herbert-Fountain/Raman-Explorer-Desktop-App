@@ -607,6 +607,32 @@ class DisplayMixin(_Base):
         self._mark_dirty()
         self._log("Removed the bright field — load a tiff to start this well.")
 
+    def _on_imaging_scale_changed(self, *_a):
+        """Objective (+ binning + zoom) → µm/px via the Keyence S₁₁ table, pushed into the pixel-size
+        widget (whose valueChanged refreshes the scale bar) and state['um_per_px'] (cell area in µm², µm
+        gating). The operator picks the objective they imaged with — no landmarks or embedded file scale
+        needed. A file that carries its own scale still overrides this on load."""
+        from raman.imaging import image_scale as _iscale
+        combo = getattr(self, "_imaging_obj_combo", None)
+        mag = combo.currentData() if combo is not None else None
+        if not mag:
+            return
+        _bin = getattr(self, "_imaging_bin_spin", None)
+        _zoom = getattr(self, "_imaging_zoom_spin", None)
+        binning = float(_bin.value()) if _bin is not None else 1.0
+        zoom = float(_zoom.value()) if _zoom is not None else 1.0
+        try:
+            umpp = _iscale.keyence_um_per_px(mag, binning=binning, zoom=zoom)
+        except ValueError:
+            return
+        self._pxsz_spin.setValue(umpp)           # valueChanged → _refresh_scale_bar (live bar)
+        self._state["um_per_px"] = umpp
+        _lbl = getattr(self, "_lbl_bf_scale", None)
+        if _lbl is not None:
+            _lbl.setText(f"Scale: {umpp:.4f} µm/px  ({combo.currentText()}, Keyence objective)")
+            _lbl.setVisible(True)
+        self._mark_dirty()
+
     def _fl_lut(self, color_name):
         import numpy as _np
         r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
