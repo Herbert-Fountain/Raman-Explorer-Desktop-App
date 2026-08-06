@@ -273,10 +273,13 @@ class SegmentationMixin(_Base):
     def _record_segmentation_params(self, n_cells):
         """Remember what produced this cell set, so a later session can step forward from it."""
         knobs = self._segmentation_knobs()
+        _combo = getattr(self, "_seg_model_combo", None)
+        _model = _combo.currentData() if _combo is not None else "cpsam"
         self._state["seg_params"] = {
             "flow_threshold": float(knobs["flow_threshold"]),
             "cellprob_threshold": float(knobs["cellprob_threshold"]),
             "diameter_px": float(self._seg_mosaic_diam.value()),
+            "model": _model if isinstance(_model, str) else "cpsam",  # cpsam | cyto3 — segmentation provenance
             "n_cells": int(n_cells),
         }
 
@@ -642,9 +645,11 @@ class SegmentationMixin(_Base):
         # CLAHE contrast enhancement, applied to the BRIGHT-FIELD channel only (FL is already high
         # contrast) — SEGMENTATION ONLY; the raw images still drive the display and every readout.
         _enhance = None
+        _enhance_spec = None                       # picklable form of _enhance for the cyto3 sidecar
         if self._chk_seg_clahe.isChecked() and _mode in ("bf", "both"):
             from raman.imaging.contrast import clahe_enhance as _clahe
             _clip = float(self._seg_clahe_clip.value())
+            _enhance_spec = {"clahe_clip": _clip, "mode": _mode}
             self._log(f"Enhancing bright-field contrast (CLAHE, strength {_clip:.3f}) for segmentation.")
             if _mode == "both":
                 def _enhance(_a, _c=_clip):        # a is (H,W,2): enhance BF (ch0), keep FL (ch1)
@@ -697,6 +702,22 @@ class SegmentationMixin(_Base):
                 read_block = _seg.make_array_reader(_src)
         self._log(f"Segmenting on {_mode_label}.")
         diam = float(self._seg_mosaic_diam.value())
+        # Which model: cellpose-SAM in-process, or cyto3 in the cellpose-3 sidecar. Resolve + gate on the
+        # GUI thread so a missing sidecar (or a model that needs the in-memory image) is reported before
+        # any worker starts, not swallowed inside one.
+        _model = self._seg_model_combo.currentData()
+        _cp3_py = None
+        if _model == "cyto3":
+            from raman.imaging import cellpose3_env as _cp3env
+            _cp3_py = _cp3env.cellpose3_python()
+            if not _cp3_py:
+                self._log(_cp3env.SETUP_HINT, color="red")
+                return
+            if _src is None:                       # the restored-mosaic path reads tiles, not an array
+                self._log("cyto3 needs a loaded bright-field image — it can't segment a restored "
+                          "mosaic. Load the bright field, or choose Cellpose-SAM.", color="red")
+                return
+            self._log("Segmenting with cyto3 (cellpose-3 sidecar).")
         # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
         seg_knobs = self._segmentation_knobs()
         # The well this run belongs to. Captured NOW so a result that arrives after a well swap can be
@@ -792,12 +813,23 @@ class SegmentationMixin(_Base):
             # the happy path and a trap if anything ever cancels it — the job would stop while run_task
             # suppressed the callback that unlocks the UI.
             is_cancelled = cancel_ev.is_set
+            on_region = lambda w, i, n, c: task.report(("region", w, i, n, c))
+            if _model == "cyto3":
+                # cyto3 can't run in this interpreter (cellpose 4) — hand the whole job to the cellpose-3
+                # sidecar process. The raw _src + the enhance SPEC cross the boundary (the closure can't);
+                # the child rebuilds the enhancement and runs the SAME segment_mosaic engine under cyto3.
+                from raman.imaging import cellpose3_worker as _cp3w
+                res = _cp3w.run_cellpose3_segmentation(
+                    _cp3_py, _src, W, H, by_region=_by_region, regions=_regions,
+                    diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance_spec,
+                    on_start=on_start, on_plan=on_plan, progress=progress,
+                    on_region=(on_region if _by_region else None), is_cancelled=is_cancelled)
+                return _seg.CANCELLED if res is _cp3w.CANCELLED else res
             if _by_region:
                 return _seg.run_segmentation_by_regions(
                     _src, _regions, diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance,
                     on_start=on_start, on_plan=on_plan, progress=progress,
-                    on_region=lambda w, i, n, c: task.report(("region", w, i, n, c)),
-                    is_cancelled=is_cancelled)
+                    on_region=on_region, is_cancelled=is_cancelled)
             return _seg.run_segmentation_job(
                 read_block, W, H, diameter=diam, knobs=seg_knobs, margin=margin,
                 on_start=on_start, on_plan=on_plan, progress=progress, is_cancelled=is_cancelled)

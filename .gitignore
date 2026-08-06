@@ -42,6 +42,7 @@ __pycache__/
 venv/
 env/
 ENV/
+.cellpose3-venv/          # the cellpose-3 sidecar env for the cyto3 model (tools/setup_cellpose3_env.py)
 
 # --- Jupyter ---
 .ipynb_checkpoints/

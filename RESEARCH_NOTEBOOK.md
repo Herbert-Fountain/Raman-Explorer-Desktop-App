@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-352 entries across 3 months, newest first — the same order as the notebook itself.
+353 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 14 entries
+### 2026-08 — 15 entries
 
+- 2026-08-06 — [cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts](#2026-08-06--cyto3-as-a-selectable-segmentation-model-via-a-cellpose-3-sidecar-after-a-head-to-head-on-spindly-fibroblasts)
 - 2026-08-05 — [Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres](#2026-08-05--faster-segmentation-estimate-the-cell-diameter-once-and-sizing-cells-in-micrometres)
 - 2026-08-05 — [Objective picker sets the pixel size (Keyence), plus the scale bar to verify it](#2026-08-05--objective-picker-sets-the-pixel-size-keyence-plus-the-scale-bar-to-verify-it)
 - 2026-08-05 — [Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size](#2026-08-05--real-µmpixel-read-from-image-metadata-pixels-become-micrometres-and-segmentation-gets-the-right-cell-size)
@@ -383,6 +384,94 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-06 — cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts
+
+### Motivation
+
+The operator asked whether a Cellpose model trained on neurons would segment their spindly pHDF
+fibroblasts better than the current model. Testing this surfaced two facts that reframed the question.
+
+First, **the app is not running cyto3 at all — it runs cellpose-SAM.** The installed cellpose is 4.1.1
+(cellpose-SAM); `make_cellpose_runner` picks its API by `hasattr(models, "Cellpose")`, which is false in
+v4, so it takes the v4 branch and loads `cpsam`. cellpose 4 also *ignores* `model_type` (it warns "not
+used in v4.0.1+") and its ViT weights cannot load the older CNN zoo weights, so cyto3 / neurips / livecell
+cannot be loaded in the app's interpreter at all. The "cyto3" in the code comments is a dead branch on
+this machine.
+
+Second, a **head-to-head on Well B2** ("Test of Export Quality Experiment", the operator's fibroblast
+well) settled the neuron question and pointed at cyto3 instead. On four cell-dense 2048² crops, at each
+model's own operating point (no ground-truth labels — proxy morphometrics only, so this is exploratory):
+
+| model (settings) | cells | median area px² | elongation | coverage | notes |
+|---|---:|---:|---:|---:|---|
+| cellpose-SAM @ the app's saved flow 0.8 / cellprob −3.0 | 501 | 673 | 3.6 | 0.26 | over-segmented: long cells shattered into transverse fragments |
+| cellpose-SAM @ defaults (0.4 / 0) | 36 | 10590 | 2.1 | 0.10 | under-segments: convex blobs (solidity 0.93), misses thin cells |
+| **cyto3 @ auto-diameter, defaults** | 52 | 8864 | 3.4 | **0.23** | traces whole spindly cells; coverage ≈ the true field; low solidity 0.69 |
+| livecell_cp3 (SH-SY5Y in training) @ correct diameter | 21 | 7669 | 2.9 | 0.04 | misses ~85% of the field |
+| LC4 ("neurite" LIVECell model) @ correct diameter | 14 | 4488 | 7.9 | 0.02 | misses ~98% of the field |
+
+The "neuron" models (livecell_cp3, LC4) are LIVECell **phase-contrast** models containing **no
+fibroblasts**; on brightfield pHDFs they miss almost everything — the same phase-contrast→brightfield
+domain gap that sank the earlier BF nucleus-segmentation attempt. There is, per a web search of the
+Cellpose zoo / bioimage.io / Zenodo / HuggingFace, **no Cellpose model trained on neurons**; the only
+neuron-specific weights (LIVECell SH-SY5Y) are Detectron2, not Cellpose. cyto3 — the general cellpose-3
+CNN — given its own auto-estimated diameter, was the clear winner for capturing whole elongated cells.
+
+### What was implemented
+
+cyto3 is now a **selectable segmentation model** in Targeting Setup (a "Model:" dropdown in the Segment
+Cells group: "Cellpose-SAM (in-app)" — the default — or "cyto3 (better for spindly cells)"). Because
+cyto3 cannot run in the app's cellpose-4 interpreter, it runs in a **cellpose-3 sidecar process**:
+
+- `tools/setup_cellpose3_env.py` creates a `.cellpose3-venv` beside the repo with
+  `python -m venv --system-site-packages` (so it REUSES the app interpreter's already-present,
+  GPU-capable torch — no multi-GB re-download) and `pip install cellpose==3.1.1.2 --no-deps`. The venv's
+  own cellpose 3 shadows the reused site-packages' cellpose 4. Measured: builds in seconds, cyto3 runs on
+  the RTX 5090 in the sidecar.
+- `raman/imaging/cellpose3_env.py` discovers the sidecar (`$RAMAN_CELLPOSE3_PYTHON` override, else the
+  default `.cellpose3-venv`) and probes it. The probe's key guard: it accepts the interpreter only if
+  `models.Cellpose` exists (the v3 marker), so the sidecar can never be pointed at the app's own
+  cellpose-4 env by mistake.
+- `raman/imaging/cellpose3_worker.py` is the bridge. The CHILD, run by the sidecar, calls the EXISTING
+  `segment_mosaic.run_segmentation_job` / `run_segmentation_by_regions` — which under cellpose 3
+  automatically load cyto3 — and streams `@@PLAN/@@PROGRESS/@@REGION` lines while writing the cell list
+  to a pickle. The PARENT (`run_cellpose3_segmentation`, signature-compatible with the in-process job so
+  the app's worker closure can call either) spawns the child, marshals its progress back to the same
+  callbacks, and returns the same cell list. When cyto3 is selected but the sidecar is absent, the app
+  shows the one-line setup command instead of running. The model is recorded in `seg_params` for
+  provenance.
+
+### Methodological decisions (touches quantitative data)
+
+- **Which model is running is now explicit and recorded.** Previously the app silently ran cellpose-SAM
+  while the code read as though it ran cyto3; the two segment the same field very differently. The model
+  is now an operator choice and is written into the saved `seg_params`.
+- **Diameter is the dominant confound and is handled per model.** CNN models (cyto3) are diameter-
+  sensitive and must be given — or must auto-estimate — the cell scale (~75–120 px here); cellpose-SAM is
+  scale-invariant. The comparison above gave each model its own operating point (cyto3 auto-diameter,
+  cellpose-SAM defaults) rather than a shared diameter number, which would have handicapped one.
+- **Import isolation is load-bearing for correctness, and self-checked every run.** The child is given
+  `PYTHONPATH=<src only>`, never the parent's full `sys.path`; leaking the parent's site-packages would
+  re-import cellpose 4 and silently run cpsam under the "cyto3" label — a silent, wrong provenance record.
+  Two guards defend this: the sidecar is *built* only after `probe()` confirms `models.Cellpose` exists
+  (the v3 marker), and — because that setup-time check cannot catch a later drift — the child asserts the
+  same v3 identity **at the start of every job** (`_assert_cellpose3`), failing loudly through the normal
+  error path rather than quietly segmenting with the wrong model.
+- **This is a segmentation-method change, not a re-analysis.** No existing cells were altered; cyto3 is
+  opt-in. Any well segmented with cyto3 should be recorded as such in methods.
+
+### Verification
+
+New unit tests, each load-bearing guard mutation-checked to fail on its bug: the parent bridge against a
+FAKE worker script (happy path + streamed progress, by-region events, cancel→terminate→CANCELLED,
+child-error and non-zero-exit propagation — no real cellpose needed) and the env discovery/probe
+(override, default location, and the v3 guard REJECTING the app's own cellpose-4 interpreter). End-to-end
+against the real sidecar on a Well B2 crop: the bridge returned 65 cells identical to the in-process
+cyto3 run, in the app's cell shape, with progress streamed. Full targeting suite (640) and the static
+guards (surface mypy, codebase metrics, UI title-case) pass; the offscreen six-mode app-boot tour is
+green with the new "Model:" selector present. The setup tool was run for real and reports cellpose 3.1.1.2
+on GPU.
 
 ## 2026-08-05 — Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres
 

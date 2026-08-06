@@ -159,6 +159,7 @@ class _TargetingSurface(Protocol):
     _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
+    _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
     _fl_color_combo: "QComboBox"
     _bc_target_combo: "QComboBox"

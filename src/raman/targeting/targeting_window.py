@@ -1290,6 +1290,23 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ---- Full-mosaic segmentation (independent of calibration) -----------
         grp_seg = QGroupBox("Segment Cells")
         grp_seg_layout = QVBoxLayout(grp_seg)
+        # Which Cellpose model. The app ships cellpose-SAM (in-process); cyto3 — measured to segment
+        # spindly fibroblasts as whole cells rather than fragments — is a cellpose-3 model that cannot
+        # run in the app's interpreter, so it runs in a sidecar process (see cellpose3_env). Default
+        # cellpose-SAM, so nothing changes until asked; cyto3 shows a setup hint if the sidecar is absent.
+        _seg_model_row = QWidget()
+        _seg_model_h = QHBoxLayout(_seg_model_row)
+        _seg_model_h.setContentsMargins(0, 0, 0, 0)
+        _seg_model_h.addWidget(QLabel("Model:"))
+        seg_model_combo = QComboBox()
+        self._seg_model_combo = seg_model_combo
+        seg_model_combo.addItem("Cellpose-SAM (in-app)", "cpsam")
+        seg_model_combo.addItem("cyto3 (better for spindly cells)", "cyto3")
+        seg_model_combo.setToolTip(
+            "Cellpose-SAM runs in the app. cyto3 segments elongated cells as whole bodies (not "
+            "fragments) but needs a one-time setup: run  python tools/setup_cellpose3_env.py")
+        _seg_model_h.addWidget(seg_model_combo, 1)
+        grp_seg_layout.addWidget(_seg_model_row)
         # Which channel(s) Cellpose segments on. Bright field alone misses the confluent, low-contrast
         # cells that fluorescence resolves; combined lets the model use both. Default bright field, so
         # nothing changes until asked.
