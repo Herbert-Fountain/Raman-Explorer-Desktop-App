@@ -388,6 +388,25 @@ LADDER_EXHAUSTED_HINT = (
 )
 
 
+#: Recommended starting settings PER MODEL, applied when the operator switches models so the knobs are
+#: not left at values tuned for a different model. Both currently sit at Cellpose's own canonical
+#: defaults (flow 0.4, cellprob 0.0, diameter auto): measured on this project's spindly fibroblasts,
+#: cyto3 at these defaults with an AUTO diameter captured whole elongated cells best (see the
+#: 2026-08-06 notebook head-to-head), and they are also cellpose-SAM's shipped defaults. The values
+#: coincide today but are kept per-model so either can be retuned from evidence without touching the
+#: other. ``diameter_px`` 0 means auto — the important one for cyto3, which is diameter-sensitive.
+MODEL_DEFAULTS = {
+    "cpsam": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
+    "cyto3": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
+}
+
+
+def model_defaults(model):
+    """The recommended (flow, cellprob, diameter) starting knobs for ``model``, falling back to
+    cellpose-SAM's if the name is unknown (a forward-compatible default, never a KeyError)."""
+    return MODEL_DEFAULTS.get(model, MODEL_DEFAULTS["cpsam"])
+
+
 def next_sensitivity_step(flow_threshold, cellprob_threshold):
     """The next rung strictly more sensitive than the given settings, as ``(index, step)``.
 

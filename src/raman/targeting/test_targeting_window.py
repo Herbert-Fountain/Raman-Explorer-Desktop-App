@@ -1883,6 +1883,45 @@ def test_editing_um_is_not_clobbered_by_the_px_feedback_write(_app):
     assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)   # NOT clobbered to ~14.9
 
 
+# --- Segmentation model switch resets the knobs to that model's defaults --------------------------
+#
+# cellpose-SAM and cyto3 read flow/cellprob differently and cyto3 is diameter-sensitive; switching
+# models must reset the sensitivity + diameter knobs to the new model's defaults so a cyto3 run does
+# not silently inherit cellpose-SAM's cranked 0.8 / -3.0 (which over-fragment spindly cells).
+
+def _model_switch_self(select_model, *, flow=0.8, cellprob=-3.0, diam=80):
+    """A real TargetingWindow instance (heavy __init__ bypassed) carrying the model combo + the three
+    knobs the reset touches, pre-loaded with cranked (non-default) values to prove they get reset."""
+    from qtpy.QtWidgets import QComboBox, QDoubleSpinBox, QSpinBox
+    ns = targeting_window.TargetingWindow.__new__(targeting_window.TargetingWindow)
+    ns._log = lambda *a, **k: None
+    combo = QComboBox()
+    combo.addItem("Cellpose-SAM (in-app)", "cpsam")
+    combo.addItem("cyto3 (better for spindly cells)", "cyto3")
+    combo.setCurrentIndex(1 if select_model == "cyto3" else 0)
+    ns._seg_model_combo = combo
+    ns._seg_flow_thr = QDoubleSpinBox(); ns._seg_flow_thr.setRange(0.0, 3.0); ns._seg_flow_thr.setValue(flow)
+    ns._seg_prob_thr = QDoubleSpinBox(); ns._seg_prob_thr.setRange(-6.0, 6.0); ns._seg_prob_thr.setValue(cellprob)
+    ns._seg_mosaic_diam = QSpinBox(); ns._seg_mosaic_diam.setRange(0, 400); ns._seg_mosaic_diam.setValue(diam)
+    return ns
+
+
+def test_switching_to_cyto3_resets_the_knobs_to_cyto3_defaults(_app):
+    ns = _model_switch_self("cyto3", flow=0.8, cellprob=-3.0, diam=80)   # inherited cranked cpsam values
+    targeting_window.TargetingWindow._on_seg_model_changed(ns)
+    assert ns._seg_flow_thr.value() == pytest.approx(0.4)
+    assert ns._seg_prob_thr.value() == pytest.approx(0.0)
+    assert ns._seg_mosaic_diam.value() == 0                              # auto — the setting cyto3 needs
+
+
+def test_switching_to_cpsam_resets_the_knobs_to_cpsam_defaults(_app):
+    ns = _model_switch_self("cpsam", flow=0.9, cellprob=-4.0, diam=120)
+    targeting_window.TargetingWindow._on_seg_model_changed(ns)
+    assert ns._seg_flow_thr.value() == pytest.approx(0.4)
+    assert ns._seg_prob_thr.value() == pytest.approx(0.0)
+    assert ns._seg_mosaic_diam.value() == 0
+
+
 def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
     """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
     while keeping the bright field and cells, so the operator can load a different one."""

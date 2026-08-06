@@ -413,6 +413,18 @@ def test_a_zero_flow_threshold_is_forwarded_not_treated_as_unset(monkeypatch):
     assert model.calls[0]["flow_threshold"] == 0.0
 
 
+def test_model_defaults_are_per_model_with_a_safe_fallback():
+    """Each model carries its own starting knobs (applied on a model switch); an unknown name falls back
+    to cellpose-SAM's rather than raising, so a future model can't crash the switch handler."""
+    from raman.imaging.segment_mosaic import MODEL_DEFAULTS, model_defaults
+    for name in ("cpsam", "cyto3"):
+        d = model_defaults(name)
+        assert set(d) == {"flow_threshold", "cellprob_threshold", "diameter_px"}
+        assert 0.0 <= d["flow_threshold"] <= 1.0 and -6.0 <= d["cellprob_threshold"] <= 6.0
+    assert model_defaults("cyto3")["diameter_px"] == 0            # auto — cyto3 is diameter-sensitive
+    assert model_defaults("no-such-model") is MODEL_DEFAULTS["cpsam"]   # forward-compatible fallback
+
+
 def test_diameter_zero_still_means_auto(monkeypatch):
     import numpy as np
     run_seg, model = _runner_with(monkeypatch, diameter=0.0)

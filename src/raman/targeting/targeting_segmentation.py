@@ -373,6 +373,25 @@ class SegmentationMixin(_Base):
         if um is not None and um.value() > 0:
             self._sync_px_diam_from_um()
 
+    def _on_seg_model_changed(self, *_a):
+        """Switching the segmentation model resets the sensitivity + diameter knobs to THAT model's
+        recommended defaults. cellpose-SAM and cyto3 interpret flow/cellprob differently and cyto3 is
+        diameter-sensitive, so leaving values tuned for one model when switching to the other is how a
+        cyto3 run inherits cellpose-SAM's cranked settings (the 0.8 / -3.0 that over-fragment). Setting
+        the widgets fires their own signals, so the sensitivity label and the µm↔px diameter sync follow
+        for free."""
+        from raman.imaging.segment_mosaic import model_defaults
+        combo = getattr(self, "_seg_model_combo", None)
+        model = combo.currentData() if combo is not None else "cpsam"
+        d = model_defaults(model)
+        self._seg_flow_thr.setValue(float(d["flow_threshold"]))
+        self._seg_prob_thr.setValue(float(d["cellprob_threshold"]))
+        self._seg_mosaic_diam.setValue(int(d["diameter_px"]))     # 0 = auto; also drives the µm field
+        name = "cyto3" if model == "cyto3" else "Cellpose-SAM"
+        diam_txt = "auto diameter" if not d["diameter_px"] else f"{int(d['diameter_px'])} px diameter"
+        self._log(f"{name} selected — reset to its defaults: shape tolerance "
+                  f"{d['flow_threshold']:.2f}, detection {d['cellprob_threshold']:.2f}, {diam_txt}.")
+
     def _refresh_readouts_indicator(self):
         cells = self._state.get("mosaic_cells") or []
         n = sum(1 for c in cells if c.get("fl"))

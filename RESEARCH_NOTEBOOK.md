@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-353 entries across 3 months, newest first — the same order as the notebook itself.
+354 entries across 3 months, newest first — the same order as the notebook itself.
 
-### 2026-08 — 15 entries
+### 2026-08 — 16 entries
 
+- 2026-08-06 — [Switching the segmentation model resets its knobs to that model's defaults](#2026-08-06--switching-the-segmentation-model-resets-its-knobs-to-that-models-defaults)
 - 2026-08-06 — [cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts](#2026-08-06--cyto3-as-a-selectable-segmentation-model-via-a-cellpose-3-sidecar-after-a-head-to-head-on-spindly-fibroblasts)
 - 2026-08-05 — [Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres](#2026-08-05--faster-segmentation-estimate-the-cell-diameter-once-and-sizing-cells-in-micrometres)
 - 2026-08-05 — [Objective picker sets the pixel size (Keyence), plus the scale bar to verify it](#2026-08-05--objective-picker-sets-the-pixel-size-keyence-plus-the-scale-bar-to-verify-it)
@@ -384,6 +385,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-08-06 — Switching the segmentation model resets its knobs to that model's defaults
+
+### Motivation
+
+With the model selector added (entry below), switching to cyto3 left the sensitivity + diameter knobs at
+whatever the previous cellpose-SAM session used — e.g. the operator's saved flow 0.8 / cellprob −3.0, the
+cranked settings that over-fragment. Those numbers do not mean the same thing across the two models
+(cellpose-SAM and cyto3 read flow/cellprob differently, and cyto3 is diameter-sensitive while
+cellpose-SAM is scale-invariant), so a model should start from its own recommended settings.
+
+### What was implemented
+
+A per-model defaults table `segment_mosaic.MODEL_DEFAULTS` (with `model_defaults(name)`, falling back to
+cellpose-SAM's for an unknown name). Selecting a model now applies its defaults to the Shape-tolerance
+(flow), Detection-threshold (cellprob) and Cell-diameter widgets, and logs what it set. Setting the
+widgets fires their existing signals, so the sensitivity-rung label and the µm↔px diameter sync follow
+for free.
+
+### Methodological decisions (touches quantitative data)
+
+- Both models' defaults are **Cellpose's own canonical values — flow 0.4, cellprob 0.0, diameter auto**.
+  That is cellpose-SAM's shipped default, and (measured, 2026-08-06 head-to-head below) the setting at
+  which cyto3 captured whole spindly fibroblasts best. The values coincide today but are stored per model
+  so either can be retuned from evidence without disturbing the other.
+- `diameter_px = 0` (auto) is the load-bearing one for cyto3: it is diameter-sensitive, and auto-estimation
+  is what let it find whole cells rather than fragments or misses.
+- Consequence for reproducibility: switching models **replaces** the current knob values. A run's actual
+  settings remain recorded in `seg_params` (which also carries the model), so what produced a given cell
+  set is still recoverable.
+
+### Verification
+
+Unit tests, the reset mutation-checked: `model_defaults` is per-model with a safe fallback; switching to
+cyto3 (and to cellpose-SAM) from cranked 0.8 / −3.0 / 80 px resets to 0.4 / 0.0 / auto. Full targeting
+suite + static guards green; the offscreen app-boot tour builds with the selector wired.
 
 ## 2026-08-06 — cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts
 

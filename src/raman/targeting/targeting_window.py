@@ -1485,6 +1485,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # one rather than showing a rung the settings no longer match.
         seg_flow_thr.valueChanged.connect(lambda *_a: self._refresh_sensitivity_label())
         seg_prob_thr.valueChanged.connect(lambda *_a: self._refresh_sensitivity_label())
+        # Switching the model resets these knobs to that model's defaults. Connected HERE, after the flow/
+        # cellprob/diameter widgets exist, so the handler can touch them — and after the combo was
+        # populated above, so building the combo does not fire a spurious reset.
+        self._seg_model_combo.currentIndexChanged.connect(self._on_seg_model_changed)
 
         chk_show_outlines = QCheckBox("Show cell outlines")
         chk_show_outlines.setChecked(True)
