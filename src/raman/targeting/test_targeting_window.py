@@ -4558,6 +4558,103 @@ def test_append_acquisition_sits_directly_above_fit_accuracy(_app):
     assert titles.index("Acquisition Rounds") == titles.index("2. Landmarks") + 1
 
 
+# ---- Slide Regions: placement in the same column (the multi-coverslip entry point) ----
+# Kept beside the Append-Acquisition guard above on purpose: same column, same invariant, and the
+# Slide Regions panel repeated the very bug that guard was written for.
+
+def _slide_regions_panel(state=None):
+    """Build the REAL 'Slide Regions' group into a stand-in panel that mimics the live coverage
+    column — including the TRAILING STRETCH the focal-Z builder appends, which is the thing a plain
+    addWidget() lands behind."""
+    from qtpy.QtWidgets import QVBoxLayout, QWidget, QGroupBox
+    from raman.targeting import targeting_window as _tw
+
+    f = _tw.TargetingWindow.__new__(_tw.TargetingWindow)
+    f._state = dict(state or {})
+    f._on_draw_slide_regions = lambda *a: None
+    f._on_save_slide_wells = lambda *a: None
+
+    host = QWidget(); cov = QVBoxLayout(host)
+    # Real group titles, so the fixture does not teach a false model of the column.
+    cov.addWidget(QGroupBox("Landmarks: Pixel ↔ WITec Stage Coordinates (in µm)"))
+    grp3 = QGroupBox("Fit Accuracy & Laser Spot"); cov.addWidget(grp3)
+    cov.addWidget(QGroupBox("Collection Coverage"))
+    cov.addStretch(1)          # the live column ends in a stretch (_build_focal_z_banding adds it)
+    f._grp_fit_accuracy = grp3
+    _tw.TargetingWindow._build_slide_regions_section(f, cov)
+    return f, cov, host
+
+
+def _cov_titles(cov):
+    out = []
+    for i in range(cov.count()):
+        w = cov.itemAt(i).widget()
+        # not every widget in the column is a QGroupBox; never AttributeError here
+        out.append(None if w is None else getattr(w, "title", lambda: type(w).__name__)())
+    return out
+
+
+def test_fit_accuracy_is_built_before_slide_regions(_app):
+    """The panel anchors to the fit-accuracy WIDGET, so that widget must already be in the column.
+    The fixture above hands the anchor in by hand, so without this guard someone could swap the two
+    build calls and the placement tests would stay green while production fell into the fallback."""
+    import inspect
+    from raman.targeting.targeting_window import TargetingWindow
+    src = inspect.getsource(TargetingWindow.open)
+    assert src.index("_build_fit_accuracy_section(") < src.index("_build_slide_regions_section("), \
+        "Slide Regions anchors to the fit-accuracy widget; it must be built after it."
+
+
+def test_the_coverage_column_still_ends_in_a_stretch(_app):
+    """The placement guards model the live column with cov.addStretch(1). If the real builder stopped
+    adding one, the modelled invariant would evaporate while the tests kept passing."""
+    import inspect
+    from raman.targeting.targeting_window import TargetingWindow
+    assert "cov_layout.addStretch(" in inspect.getsource(TargetingWindow._build_focal_z_banding), \
+        "the placement guards below model a trailing stretch; the live column no longer ends in one"
+
+
+def test_slide_regions_is_not_stranded_after_the_trailing_stretch(_app):
+    """The operator-visible bug: a bare addWidget() put this panel BEHIND the column's trailing
+    stretch, so it rendered below Optimal Sensor Placement at the very bottom of the scroll and the
+    operator could not find the only entry point to the multi-coverslip workflow."""
+    _f, cov, _h = _slide_regions_panel()
+    titles = _cov_titles(cov)
+    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
+    idx = titles.index("Slide Regions")
+    stretches = [i for i in range(cov.count()) if cov.itemAt(i).spacerItem() is not None]
+    assert stretches, "fixture must model the live column's trailing stretch"
+    assert idx < min(stretches), "Slide Regions must sit BEFORE the trailing stretch, not after it"
+
+
+def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):
+    """The checkbox's comment claimed it was "enabled only once regions exist" — there was no such
+    code. Ticking it with no regions made Segment Cells abort with only a line in the status box."""
+    from qtpy.QtWidgets import QCheckBox
+    f, _cov, _h = _slide_regions_panel()
+    f._chk_seg_by_region = QCheckBox("Segment each coverslip separately")
+    f._chk_seg_by_region.setChecked(True)         # operator ticked it before drawing anything
+
+    f._state["slide_regions"] = {}
+    f._refresh_slide_regions_summary()
+    assert f._chk_seg_by_region.isEnabled() is False, "must be gated while no regions are drawn"
+    assert f._chk_seg_by_region.isChecked() is False, "a ticked box here would refuse to segment"
+    assert "Draw the coverslip regions first" in f._chk_seg_by_region.toolTip()
+
+    f._state["slide_regions"] = {"A2": (0, 0, 100, 100)}
+    f._refresh_slide_regions_summary()
+    assert f._chk_seg_by_region.isEnabled() is True, "must unlock once regions exist"
+
+
+def test_slide_regions_sits_directly_below_fit_accuracy(_app):
+    # Its own docstring promises it sits "just below the fit-accuracy readout so the two calibration
+    # cues sit together" — the landmark-coverage warning it owns belongs next to the fit readout.
+    _f, cov, _h = _slide_regions_panel()
+    titles = _cov_titles(cov)
+    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
+    assert titles.index("Slide Regions") == titles.index("Fit Accuracy & Laser Spot") + 1
+
+
 def test_append_is_greyed_out_until_a_cell_has_actually_been_measured(_app):
     import numpy as _np
     f, _t, _h = _rounds_panel({})                      # nothing measured

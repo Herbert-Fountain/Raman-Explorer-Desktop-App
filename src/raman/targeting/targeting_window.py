@@ -366,6 +366,15 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _bf_name_row.addWidget(btn_remove_bf, 0)
         grp1_layout.addLayout(_bf_name_row)
 
+        # The operator loads the slide HERE, in the left column, but the multi-coverslip entry point
+        # is a panel in the RIGHT column — and nothing on this side said so, which is how an operator
+        # with a three-coverslip slide failed to find the feature at all. One always-visible line.
+        _lbl_multi = QLabel("Several coverslips on this slide? Mark them out with "
+                            "“Draw Slide Regions”, in the right panel under Fit Accuracy.")
+        _lbl_multi.setWordWrap(True)
+        _lbl_multi.setStyleSheet("color: gray; font-size: 11px;")
+        grp1_layout.addWidget(_lbl_multi)
+
         self._build_imaging_scale_section(grp1_layout)
 
         left_layout.addWidget(grp1)
@@ -1268,7 +1277,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ANCHORED to grp3's own widget rather than a literal index: this used to be addWidget(), which
         # silently appended it to the END of the panel while the docstring claimed it sat here. An index
         # would drift again the next time a group is inserted; indexOf cannot.
-        _anchor = cov_layout.indexOf(getattr(self, "_grp_fit_accuracy", None))
+        # Test for None BEFORE calling indexOf: a spacer's widget() is nullptr, so on PyQt5 indexOf(None)
+        # MATCHES the trailing stretch and returns its index (PySide6 returns -1) — the fallback would
+        # then drop this group at the panel bottom, exactly the bug the anchor was added to prevent.
+        _grp3 = getattr(self, "_grp_fit_accuracy", None)
+        _anchor = cov_layout.indexOf(_grp3) if _grp3 is not None else -1
         if _anchor >= 0:
             cov_layout.insertWidget(_anchor, grp_round)
         else:                                         # fit-accuracy not built (stub/test) -> after grp2
@@ -1434,8 +1447,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Per-coverslip segmentation. When the slide's coverslip regions are drawn, hand Cellpose one
         # coverslip's crop at a time instead of the whole slide, so its block seams and its
         # per-block contrast normalisation are bounded by a single coverslip rather than crossing the
-        # dark gaps between them. Off by default (the whole-slide pass is the norm); enabled only once
-        # regions exist, and _on_segment_mosaic checks that again before it runs.
+        # dark gaps between them. Off by default (the whole-slide pass is the norm). Enabled only once
+        # regions exist — kept in sync by _refresh_slide_regions_summary, with the initial state set
+        # here because this section is built AFTER the Slide Regions panel — and _on_segment_mosaic
+        # checks again before it runs. (This comment used to claim the gating existed when it did not:
+        # ticking it with no regions let Segment Cells abort with only a line in the status box.)
         chk_seg_by_region = QCheckBox("Segment each coverslip separately")
         self._chk_seg_by_region = chk_seg_by_region
         chk_seg_by_region.setToolTip(
@@ -1444,6 +1460,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "first. The per-coverslip cell counts are reported so you can compare it against the "
             "whole-slide result.")
         grp_seg_layout.addWidget(chk_seg_by_region)
+        self._sync_seg_by_region_enabled()
 
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)

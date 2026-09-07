@@ -73,7 +73,23 @@ class SlideRegionsMixin(_Base):
         coverage.setVisible(False)
         self._slide_regions_coverage_lbl = coverage
         v.addWidget(coverage)
-        cov_layout.addWidget(grp)
+        # Anchor to the fit-accuracy group rather than appending. The coverage column already ends in
+        # a stretch (added by the focal-Z builder, which runs first), so a bare addWidget() lands
+        # BEHIND that stretch and strands this panel at the very bottom of the scroll — under Optimal
+        # Sensor Placement — where an operator looking for the multi-coverslip workflow never sees it.
+        # The Append-Acquisition group above had the identical bug; both are anchored now.
+        # NEVER pass a None anchor to indexOf: a spacer's widget() is nullptr, so on PyQt5 `None`
+        # MATCHES the trailing stretch and returns its index — which would re-create the very bug
+        # this guards against. PySide6 returns -1 for the same call. Test explicitly for None first.
+        _grp3 = getattr(self, "_grp_fit_accuracy", None)
+        _anchor = cov_layout.indexOf(_grp3) if _grp3 is not None else -1
+        if _anchor >= 0:
+            cov_layout.insertWidget(_anchor + 1, grp)
+        else:                       # no anchor: land before the trailing stretch, never after it
+            _stretch = next((i for i in range(cov_layout.count())
+                             if cov_layout.itemAt(i).spacerItem() is not None), cov_layout.count())
+            cov_layout.insertWidget(_stretch, grp)
+        self._grp_slide_regions = grp          # so the left column can scroll the operator to it
         self._refresh_slide_regions_summary()
 
     def _on_draw_slide_regions(self):
@@ -117,6 +133,24 @@ class SlideRegionsMixin(_Base):
             self._log(f"Saved slide wells — {counts}"
                       + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."))
 
+    def _sync_seg_by_region_enabled(self):
+        """Keep "Segment each coverslip separately" enabled only while coverslip regions exist.
+
+        Step ② of this panel's own instructions is that checkbox, which lives in the Segment Cells
+        group in the LEFT column. It used to be permanently enabled: ticking it with no regions drawn
+        made Segment Cells abort with nothing but a line in the status box, and after regions WERE
+        drawn nothing indicated the box had become the right thing to tick.
+        """
+        chk = getattr(self, "_chk_seg_by_region", None)
+        if chk is None:                      # built later than this panel, or a stubbed test panel
+            return
+        regions = (self._state or {}).get("slide_regions") or {}
+        chk.setEnabled(bool(regions))
+        if not regions:
+            chk.setChecked(False)            # never leave a ticked box that would refuse to run
+            chk.setToolTip("Draw the coverslip regions first — “Draw Slide Regions”, in the right "
+                           "panel under Fit Accuracy.")
+
     def _refresh_slide_regions_summary(self):
         """Refresh the region summary and the landmark-coverage warning from ``_state``.
 
@@ -133,6 +167,12 @@ class SlideRegionsMixin(_Base):
         save_btn = getattr(self, "_slide_regions_save_btn", None)
         if save_btn is not None:
             save_btn.setEnabled(bool(regions))     # Save Slide Wells only once regions are drawn
+            save_btn.setToolTip(
+                "Draw the coverslip regions first, then segment the slide."
+                if not regions else
+                "Split this slide's segmentation across the coverslips and save each as a well, so "
+                "the Experiment window can compare them.")
+        self._sync_seg_by_region_enabled()
         if not regions:
             summary.setVisible(False)
             coverage.setVisible(False)

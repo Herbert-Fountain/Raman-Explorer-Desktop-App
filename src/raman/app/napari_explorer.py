@@ -1552,10 +1552,11 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         pixels on accept, else ``None``. The Qt half of :func:`capture_split.plan_slide_regions`;
         injectable so that function stays testable without a dialog."""
         from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
-        image, scale = load_capture_preview(bf_path)
+        image, scale, parent_shape = load_capture_preview(bf_path)
         dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells,
                                   parent=getattr(targeting_window, "_root", None),
-                                  title="Draw one box per coverslip")
+                                  title="Draw one box per coverslip",
+                                  parent_shape=parent_shape)
         dlg.resize(1000, 760)
         return dlg.assignments() if dlg.exec() else None
 

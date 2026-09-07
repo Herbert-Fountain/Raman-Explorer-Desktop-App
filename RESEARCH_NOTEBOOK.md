@@ -19,7 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-357 entries across 3 months, newest first — the same order as the notebook itself.
+358 entries across 4 months, newest first — the same order as the notebook itself.
+
+### 2026-09 — 1 entry
+
+- 2026-09-07 — [The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable](#2026-09-07--the-multi-coverslip-slide-regions-panel-was-rendering-below-the-fold-and-the-draw-dialogs-defaults-were-unusable)
 
 ### 2026-08 — 19 entries
 
@@ -388,6 +392,126 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable
+
+### Motivation
+
+The operator loaded a stitched bright field holding three coverslips and reported, plainly, that they
+needed to draw a box round each coverslip and assign it to a well. That feature had been built,
+tested, and merged five weeks earlier, and on 2026-08-05 had even received a commit specifically
+aimed at making it discoverable. It was nonetheless unreachable in practice. A screenshot of the
+running application showed the right-hand column going straight from "Fit Accuracy & Laser Spot" to
+"Focal Z-Banding", with no Slide Regions panel between them.
+
+This is worth recording because the failure was invisible to every test we had. The panel's callbacks
+were unit-tested, its coordinate arithmetic was unit-tested, and the pure region model had forty
+tests with fourteen mutation-proven guards. Not one of them asserted that an operator could *see* the
+panel. A widget that renders below the fold is indistinguishable, from the bench, from a feature that
+was never built.
+
+### What was wrong
+
+Two independent faults, the first blocking and the second waiting immediately behind it.
+
+**The panel was placed after the layout's terminating stretch.** The Targeting Setup right-hand
+column is a `QVBoxLayout` inside a scroll area, and `_build_focal_z_banding` ends it with
+`addStretch(1)`. Every other panel in that column therefore inserts *before* that stretch, either by
+`insertWidget(count() - 1, …)` or by anchoring to a named sibling widget.
+`_build_slide_regions_section` used a plain `addWidget`, so it landed *after* the stretch — last of
+nine items, below Optimal Sensor Placement, at the bottom of a long scroll. A headless dump of the
+real column confirmed the order before the fix (`Slide Regions` at index 8, stretch at index 7) and
+after it (`Slide Regions` at index 3, directly below Fit Accuracy, stretch last at index 8).
+
+This is a repeat. The Append Acquisition group in the same column had exactly this bug, was fixed by
+anchoring, and left behind a regression test whose comment reads *"It used to addWidget() itself onto
+the END of the panel while its own docstring claimed it sat here."* The Slide Regions docstring made
+the same claim and had the same defect. Recognising the pattern is what turned this from a hunt into
+a five-minute diagnosis.
+
+**The draw dialog's default boxes overlapped each other by half their width.** Boxes are created only
+by an "Add Region" button, and each new box was offset from the previous by half a side. Three
+clicks — the exact gesture for three coverslips — produced three mutually overlapping boxes. Overlap
+is illegal, because a cell in a shared area would be counted into two wells, but that rule was
+enforced only in `assign_regions`, *after* the dialog had closed. The commit was refused, the dialog
+was gone, and because the dialog is rebuilt empty each time, every box the operator had drawn was
+lost. The straightforward path through the feature led to an unsignposted failure that discarded the
+work. Compounding it, the dialog's own hint read "Drag a rectangle over each well", but dragging on
+the image only pans the view; the button that actually creates a box was never named.
+
+### What was implemented
+
+The panel now anchors to the fit-accuracy group, as its docstring always claimed. The same
+`indexOf(getattr(...))` idiom in the Append Acquisition builder was corrected alongside it, because
+passing `None` to `QLayout::indexOf` is not the no-op it appears to be: a spacer's `widget()` is
+`nullptr`, so under PyQt5 `indexOf(None)` *matches the trailing stretch* and returns its index, while
+PySide6 returns −1. The fallback branch would therefore have re-created the original bug on one of
+the two bindings. Both call sites now test for `None` before calling `indexOf`, and the fallback
+searches for the spacer explicitly rather than assuming `count() - 1`.
+
+In the dialog: default boxes are tiled by a full side plus a gap and wrap at the image edge, so the
+naive three-click layout is committable as drawn; overlap is now refused *inside* the dialog, while
+the boxes still exist, using `capture_split._rectangles_overlap` so there remains one definition of
+the rule; the hint names the button; each box gets its own Okabe-Ito colour echoed on its row, since
+previously every box was the same orange and rows could only be matched to boxes by creation order;
+and rows are renumbered on removal, which previously produced two rows both labelled "Region 3".
+
+Two smaller corrections came out of the review. `_chk_seg_by_region` ("Segment each coverslip
+separately") carried a comment claiming it was "enabled only once regions exist" — there was no such
+code, so ticking it without regions let Segment Cells abort with nothing but a line in the status
+box. It is now genuinely gated, and the comment no longer lies. And the left-hand column, where the
+slide is actually loaded, now carries one grey line pointing at the panel in the right-hand column;
+moving a panel the operator was not looking at only fixes the worst case of not finding it.
+
+### Methodological decisions
+
+**A region is now clamped to the true parent extent, and this changes stored coordinates.**
+`display_to_parent` deliberately floors the origin and ceils the far edge so that a cell on a
+coverslip boundary is never lost. At the image border that outward rounding can exceed the image: on
+this slide (6111×2049 parent, ×5 preview) a box flush to the far corner produced a window ending at
+6115×2050. `assign_regions` does not bounds-check, so it committed happily, and the refusal surfaced
+from `well_source.apply_roi` at "Save Slide Wells" — *after* the whole slide had been segmented, as
+an unhandled exception. Regions are now clamped to the real full-resolution extent, which required
+`load_capture_preview` to return it: the parent size cannot be recovered from the preview, because
+striding rounds up (6111 at step 5 previews as 1223, and 1223 × 5 = 6115, four pixels that do not
+exist). The outward rounding is preserved everywhere it is safe and given back only at the border.
+No previously stored region is altered; this only prevents an out-of-bounds one being written.
+
+**The overlap rule was not re-implemented.** The dialog imports the same `_rectangles_overlap`
+predicate that `assign_regions` refuses on, so the two cannot drift. Touching edges remain legal —
+zero shared area, adjacent coverslips — which the strict `<` preserves and a test pins.
+
+**No re-blessing of the GUI golden.** `src/gui_golden/targeting_setup.tree.txt` contains no Slide
+Regions panel at all: it was last blessed on 2026-07-18 and the panel landed on 2026-07-30, so that
+golden has been stale for two features. Those tests are opt-in (`RAMAN_GUI_GOLDEN=1`) and do not run
+in the fast suite. Re-blessing now would silently accept every unreviewed drift since July as well as
+this fix, so it is left stale and flagged rather than rubber-stamped.
+
+### Verification
+
+The placement guard was written first and shown to fail on the real bug before the fix, printing the
+stranded order (`[…, 'Collection Coverage', None, 'Slide Regions']`, where `None` is the stretch).
+The four dialog guards were mutation-proven individually: each fixed method was reverted at runtime
+and the corresponding test re-run, and all four went red for their own reason — the old placement
+formula produced `(10,10,123,123)` against `(71,10,124,123)`, overlap validation passed an
+overlapping split, the unclamped region reached `(5615,1550,500,500)` against a 6111×2049 parent, and
+un-renumbered rows lost their labels. A control (touching boxes stay legal) stayed green throughout.
+One of these mutations exposed a flaw in the test itself, which raised `IndexError` rather than
+asserting cleanly when labels were absent; that was fixed.
+
+Beyond the unit level: 474 tests across the targeting, capture-split and dialog suites pass; the five
+applicable static guards pass; and the full application was booted headless twice via `gui_capture`,
+with the rendered screenshots confirming both the panel in its new position and the new pointer in
+the left column. A static guard now pins the build order the anchor depends on, and another pins the
+existence of the trailing stretch that the placement fixture models, so neither can silently
+evaporate.
+
+Separately, `test_no_conditional_state_restore` is failing on this branch for an unrelated,
+pre-existing reason: `_apply_bf_loaded` restores `um_per_px` conditionally, so a new bright field
+without scale metadata silently inherits the previous image's pixel size — which drives the
+segmentation diameter and the scale bar. That is the same bug class as the stale-`mosaic_cells` fix
+in 8ff47b6, regressed with a new key by the µm/pixel work of 2026-08-05. It is filed separately
+rather than folded into this change.
 
 ## 2026-08-06 — Manual fluorescence-to-brightfield alignment nudge (per-well X/Y offset)
 

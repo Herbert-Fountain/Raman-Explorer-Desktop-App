@@ -118,20 +118,87 @@ def test_equal_regions_raise_no_notice(_app):
     assert not d._notice.isVisibleTo(d)
 
 
+# --- drawing three coverslips: the defaults must be usable without dragging ---------------------------
+
+def test_consecutive_added_regions_do_not_overlap(_app):
+    """Clicking "Add Region" once per coverslip used to place boxes stepped by HALF a side, so three
+    clicks produced three 50%-overlapping boxes — and overlap was refused only after the dialog had
+    closed, discarding every box. The default layout must be committable as-is."""
+    from raman.session.capture_split import _rectangles_overlap
+    d = _dlg(shape=(410, 1223))                       # the operator's slide preview, 3 coverslips
+    for wid in ("A1", "A3", "A5"):
+        d.add_region(well_id=wid)                     # no rect: exercise the DEFAULT placement
+    placed = list(d.assignments().values())
+    assert len(placed) == 3
+    for i in range(len(placed)):
+        for j in range(i + 1, len(placed)):
+            assert not _rectangles_overlap(placed[i], placed[j]), \
+                f"default boxes {i} and {j} overlap: {placed[i]} vs {placed[j]}"
+    assert d.validate() is None, "the default three-box layout must be committable as drawn"
+
+
+def test_overlapping_boxes_are_refused_in_the_dialog_not_after_it_closes(_app):
+    """assign_regions refuses an overlap, but by then the dialog is gone and the drawing is lost."""
+    d = _dlg()
+    d.add_region(rect=(0, 0, 100, 100), well_id="A1")
+    d.add_region(rect=(50, 50, 100, 100), well_id="A3")      # shares area with the first
+    reason = d.validate()
+    assert reason is not None and "overlap" in reason.lower()
+    d._on_accept()
+    assert d.result() != QDialog.DialogCode.Accepted, "must not close on an overlapping split"
+
+
+def test_touching_boxes_are_still_allowed(_app):
+    # Adjacent coverslips share an edge; zero shared AREA is legal (capture_split uses a strict <).
+    d = _dlg()
+    d.add_region(rect=(0, 0, 100, 100), well_id="A1")
+    d.add_region(rect=(100, 0, 100, 100), well_id="A3")
+    assert d.validate() is None
+
+
+def test_a_region_at_the_far_edge_is_clamped_to_the_real_parent_extent(_app):
+    """display_to_parent ceils the far edge outward, so a box flush to the preview edge yields a
+    window a few pixels wider than the image. apply_roi refuses that — but only at "Save Slide Wells",
+    after the whole slide has been segmented. Clamp it here instead."""
+    d = csd._CaptureSplitDialog(image=np.zeros((410, 1223), dtype=np.float32), scale=5.0,
+                                wells=["A1"], parent_shape=(2049, 6111))
+    d.add_region(rect=(1123, 310, 100, 100), well_id="A1")   # flush to the preview's far corner
+    (x, y, w, h) = d.assignments()["A1"]
+    assert x + w <= 6111 and y + h <= 2049, f"region {(x, y, w, h)} escapes the 6111x2049 parent"
+
+
+def test_region_rows_are_renumbered_after_a_removal(_app):
+    d = _dlg()
+    for wid in ("A1", "A3", "A5"):
+        d.add_region(well_id=wid)
+    first_roi, _c, first_row = d._rows[0]
+    d._remove_region(first_roi, first_row)
+    d.add_region(well_id="A1")
+    labels = [row._region_label.text() for _r, _c, row in d._rows]
+    assert all("Region " in t for t in labels), f"a row lost its number entirely: {labels}"
+    numbers = [t.split("Region ")[1].split(" ")[0].split("&")[0] for t in labels]
+    assert numbers == ["1", "2", "3"], f"duplicate/gapped region numbers: {numbers}"
+
+
 # --- the preview loader ------------------------------------------------------------------------------
 
 def test_preview_downsamples_a_large_capture_and_reports_the_scale(tmp_path):
     import tifffile
     p = tmp_path / "capture.tif"
     tifffile.imwrite(str(p), np.zeros((3000, 4200), dtype=np.uint16))
-    img, scale = csd.load_capture_preview(str(p), max_edge=1400)
+    img, scale, parent_shape = csd.load_capture_preview(str(p), max_edge=1400)
     assert max(img.shape) <= 1400 and scale > 1.0
     assert img.shape[0] < img.shape[1], "aspect must survive"
+    # The TRUE extent, which striding rounds away: 4200/4 -> 1050, and 1050*4 = 4200 here, but the
+    # clamp needs the real number for widths that do not divide evenly (6111 at step 5 previews 1223,
+    # and 1223*5 = 6115 — four pixels that do not exist).
+    assert parent_shape == (3000, 4200)
 
 
 def test_preview_of_a_small_capture_is_untouched_and_scale_is_one(tmp_path):
     import tifffile
     p = tmp_path / "small.tif"
     tifffile.imwrite(str(p), np.zeros((200, 300), dtype=np.uint16))
-    img, scale = csd.load_capture_preview(str(p), max_edge=1400)
+    img, scale, parent_shape = csd.load_capture_preview(str(p), max_edge=1400)
     assert img.shape == (200, 300) and scale == 1.0
+    assert parent_shape == (200, 300)
