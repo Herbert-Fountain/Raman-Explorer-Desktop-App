@@ -510,3 +510,103 @@ def test_apply_bf_loaded_still_loads_the_image_it_was_given(_app):
     _res = _bf_res()
     DisplayMixin._apply_bf_loaded(ns, _res)
     assert ns._state["bf_img"] is _res["img"] and ns._state["bf_path"] == "/data/wellB_bf.tif"
+
+
+# --- the PIXEL SCALE of a new bright field (2026-09-07) ------------------------------------------
+#
+# The same bug class as the four above, with a key added on 2026-08-05/06 (the µm/px work): the
+# metadata scale was assigned only `if _sc and _sc.get("um_per_px")`. `_apply_bf_loaded` is the
+# NEW-IMAGE path, so an image whose file carries no embedded scale did not "keep the saved value" —
+# it kept the PREVIOUS IMAGE's, silently. `um_per_px` is not persisted precisely because it is
+# re-derived per image (`well_scoped_keys`: "carrying well A's microns-per-pixel into well B would
+# corrupt every coordinate in it"), and it decides whether `analysis_ingest` reports cell area in
+# µm² or px², what the Explore Cell-Area axis means, and — through the pixel-size widget — the
+# diameter in pixels that Cellpose is given and the length the scale bar draws.
+#
+# The conditional was written for the SESSION path, where `bundle["bf"]` legitimately carries no
+# "scale" (it is decoded bytes, not a file with metadata). That path does not need the guard: the
+# restore order re-establishes both values BEHIND this apply — `_restore_landmarks` (step 2) writes
+# `um_per_px` on BOTH branches of `_refresh_fit_accuracy` (the fit, or None when under three
+# landmarks), and `_restore_params` (step 4) puts `manifest["pixel_size_um"]` back into the widget.
+# The last test here pins that, so the clear cannot quietly cost a session its saved scale.
+
+_SCALE_A = {"um_per_px": 0.511, "objective": "20X", "source": "biotek_metadata"}   # image A's metadata
+_SCALE_B = {"um_per_px": 0.698, "objective": "10X", "source": "biotek_metadata"}   # image B's (distinct)
+_PXSZ_SHIPPED_DEFAULT = 0.363     # the hidden widget's shipped value — a default, never a measurement
+
+
+def _bf_scale_ns(**seed):
+    """`_bf_ns` plus a REAL pixel-size spin box, so the assertions see the widget's own semantics
+    (its range and 3 decimals) rather than a mock's recorded call. The scale LABEL stays a mock:
+    an unparented QLabel reports `isVisible()` False whatever it was set to, so the call is the
+    only honest probe of it."""
+    from qtpy.QtWidgets import QDoubleSpinBox
+    ns = _bf_ns(**seed)
+    spin = QDoubleSpinBox()                      # mirrors _build_pipeline_params_section
+    spin.setRange(0.001, 100.0)
+    spin.setDecimals(3)
+    spin.setValue(_PXSZ_SHIPPED_DEFAULT)
+    ns._pxsz_spin = spin
+    return ns
+
+
+def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_um_per_px(_app):
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
+    assert ns._state["um_per_px"] == pytest.approx(0.511), "control: image A's own scale was read"
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())          # image B: no embedded scale
+    assert ns._state["um_per_px"] is None, (
+        "the PREVIOUS image's µm/px survived a bright-field load — every cell area in this image "
+        "would be reported in µm² computed at the other image's scale, with no error")
+
+
+def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_pixel_size_widget(_app):
+    # The widget is the second half of the same value: it is what the scale bar draws from and what
+    # the µm→px cell-diameter sync hands Cellpose. Clearing state alone would leave both on image A.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
+    assert ns._pxsz_spin.value() == pytest.approx(0.511), "control: image A's scale reached the widget"
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    assert ns._pxsz_spin.value() == pytest.approx(_PXSZ_SHIPPED_DEFAULT), (
+        "the previous image's µm/px stayed in the pixel-size widget — the scale bar would keep "
+        "drawing at image A's scale and Cellpose would keep receiving image A's cell diameter")
+
+
+def test_a_new_bright_field_with_no_scale_takes_down_the_from_metadata_readout(_app):
+    # Control for a counterpart that was already right: the green "Scale: … (from image metadata)"
+    # line must not keep asserting a measurement for an image that carries none.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    ns._lbl_bf_scale.setVisible.assert_called_with(False)
+
+
+def test_a_new_bright_field_that_carries_a_scale_still_overrides_the_previous_one(_app):
+    # Control: the clear must not have cost the block its actual job. B's scale wins over A's, and
+    # DISTINCT values are used so a wrong binding cannot masquerade as a right one.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_B))
+    assert ns._state["um_per_px"] == pytest.approx(0.698)
+    assert ns._pxsz_spin.value() == pytest.approx(0.698)
+    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+
+
+def test_a_session_restore_puts_its_saved_pixel_size_back_after_the_bf_load_clears_it(_app, monkeypatch):
+    """The clear runs at step 1 of every session open too, so the restore order has to re-establish
+    the scale behind it. `_restore_bf` and `_restore_params` run for REAL here; the rest stay no-op
+    mocks. Without this, making the assignment unconditional would fix the carryover by silently
+    resetting every reopened session's pixel size to the shipped default."""
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = _bf_scale_ns()
+    for _m in ("_restore_bf", "_restore_params"):
+        setattr(ns, _m, types.MethodType(getattr(SessionMixin, _m), ns))
+    manifest = {"bright_field": {"stored_as": "bf.tif", "filename": "wellB_bf.tif"},
+                "pixel_size_um": 0.62}
+    SessionMixin._apply_session(ns, _bundle(manifest=manifest, bf=_bf_res()))
+    assert ns._pxsz_spin.value() == pytest.approx(0.62), (
+        "the session's saved pixel size did not survive the bright-field load's clear")

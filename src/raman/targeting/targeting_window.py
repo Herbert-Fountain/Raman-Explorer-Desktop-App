@@ -1088,7 +1088,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         pxsz_spin.setRange(0.001, 100.0)
         pxsz_spin.setDecimals(3)
         pxsz_spin.setSingleStep(0.1)
-        pxsz_spin.setValue(0.363)
+        from raman.imaging.image_scale import PIXEL_SIZE_DEFAULT_UM as _PXSZ_DEFAULT
+        pxsz_spin.setValue(_PXSZ_DEFAULT)   # a placeholder, not a measurement (see the constant)
         pxsz_spin.setParent(grp4)
         pxsz_spin.setVisible(False)
         self._pxsz_spin = pxsz_spin   # Phase-B: read by _default_cell_diam_px

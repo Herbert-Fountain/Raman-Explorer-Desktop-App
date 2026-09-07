@@ -20,6 +20,14 @@ from __future__ import annotations
 
 import re
 
+#: The pixel-size widget's SHIPPED DEFAULT (µm/px). It is a placeholder, not a measurement of
+#: anything — every existing session manifest carries it, and a scale bar drawn from it on
+#: 2026-07-29 had to be withdrawn for exactly that reason. It is what a loader resets the widget to
+#: when the new image supplies no scale of its own: an image with no scale must fall back to the
+#: neutral default, never to the LAST image's number.
+PIXEL_SIZE_DEFAULT_UM = 0.363
+
+
 #: Keyence objective sheet: the base scaling S₁₁ (µm/px at zoom=1, no binning) is K/magnification for
 #: every objective on the sheet (4×→1.88721, 10×→0.75488, 20×→0.37744, 40×→0.18872 — NA/type do not
 #: change it). K is that shared constant.

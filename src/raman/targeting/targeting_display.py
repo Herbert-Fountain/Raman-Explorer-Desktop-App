@@ -1153,17 +1153,47 @@ class DisplayMixin(_Base):
         self._state["bf_orig_name"] = short
         self._lbl_bf_filename.setText(short)
         self._lbl_bf_filename.setStyleSheet("color: black;")
-        # Real µm/pixel from the image's own metadata → the pixel-size widget (drives the segmentation
-        # cell diameter) AND state["um_per_px"] (drives cell area in µm², µm gating, the scale bar). A
-        # later WITec landmark fit still overrides this; for wells with no landmarks it stands, replacing
-        # the shipped 0.363 default. Restored sessions carry no "scale" (bundle bytes, not a path) → the
-        # saved pixel size is left untouched.
-        _sc = res.get("scale")
+        # Real µm/pixel from the image's own metadata → the pixel-size widget (which drives the
+        # segmentation cell diameter and the length the scale bar draws) AND state["um_per_px"] (cell
+        # area in µm² rather than px², the Explore Cell-Area axis, µm gating). A later WITec landmark
+        # fit still overrides both.
+        #
+        # Assigned UNCONDITIONALLY, with "no metadata scale" falling back to NO SCALE. This is the
+        # NEW-IMAGE path and `_state` is one AppState reused for the whole run, so a version that only
+        # skipped the assignment did not leave the value "untouched" — it kept the PREVIOUS IMAGE's
+        # µm/px, silently and with no error, and every cell area in the new image was then reported in
+        # µm² computed at the other image's scale. `um_per_px` is deliberately NOT savable for exactly
+        # this reason ("carrying well A's microns-per-pixel into well B would corrupt every coordinate
+        # in it" — app_state.well_scoped_keys); None is its established empty value and is what makes
+        # analysis_ingest fall back to honest px². The widget has no None, so it returns to the neutral
+        # shipped default rather than staying on the other image's number.
+        #
+        # The SESSION path needs no exception here: it runs this apply at step 1 and re-establishes
+        # both behind it — _restore_landmarks (step 2) writes um_per_px on BOTH branches of the fit
+        # (the fitted scale, or None under three landmarks) and _restore_params (step 4) puts
+        # manifest["pixel_size_um"] back into the widget. Pinned by test_session_carryover.
+        #
+        # MEASURED, 2026-09-07, on the real window — read this before trusting the state write above.
+        # `_update_corner_ui()` at the end of this method re-runs `_refresh_fit_accuracy`, which sets
+        # um_per_px=None whenever there are fewer than three landmarks. A fresh bright-field load has
+        # none (`_do_reset_corners` just cleared them), so on THIS path the state write is immediately
+        # undone and `state["um_per_px"]` ends as None regardless of what the file's metadata said.
+        # In practice, therefore, `state["um_per_px"]` means "the landmark-fit scale, or nothing" and
+        # the metadata value survives only in the pixel-size widget below. That is the behaviour the
+        # project wants (docs/superpowers/specs/2026-07-30-multi-coverslip-slide-design.md: a pixel
+        # size is not a calibration without paired landmarks, and a scale bar drawn from one had to be
+        # withdrawn) — but it is an accident of call ORDER, not a decision expressed in code, and the
+        # commit that added this block (50635f5) describes the opposite. Left as-is deliberately:
+        # making the metadata value survive would flip analysis_ingest from px² to µm² areas on
+        # file metadata alone, which is a scientific call for the operator, not a drive-by change.
+        # test_targeting_window pins the measured end state so it cannot drift either way in silence.
+        from raman.imaging.image_scale import PIXEL_SIZE_DEFAULT_UM as _PXSZ_DEFAULT
+        _sc = res.get("scale") or {}
+        _umpp = float(_sc["um_per_px"]) if _sc.get("um_per_px") else None
+        self._state["um_per_px"] = _umpp
+        self._pxsz_spin.setValue(_umpp if _umpp else _PXSZ_DEFAULT)
         _lbl_sc = getattr(self, "_lbl_bf_scale", None)
-        if _sc and _sc.get("um_per_px"):
-            _umpp = float(_sc["um_per_px"])
-            self._pxsz_spin.setValue(_umpp)
-            self._state["um_per_px"] = _umpp
+        if _umpp:
             _obj = _sc.get("objective")
             _txt = f"Scale: {_umpp:.4f} µm/px" + (f"  ({_obj}, from image metadata)" if _obj
                                                   else "  (from image metadata)")
@@ -1201,6 +1231,17 @@ class DisplayMixin(_Base):
                 self._apply_bf_loaded(res)
             except Exception as exc:
                 self._log(f"ERROR displaying BF: {exc}", color="red")
+                return
+            if self._state.get("um_per_px") is None:
+                # Say it on the INTERACTIVE path only. The apply clears µm/px for an image that
+                # carries none rather than inheriting the last image's, which is right but silent —
+                # and the operator who had just set the scale from the objective picker would
+                # otherwise see their cell areas quietly revert to px² with no explanation. The
+                # session path runs the same apply and restores its own saved scale three steps
+                # later, so saying it there would be noise about a value that is about to come back.
+                self._log("  This image carries no pixel scale of its own — µm/px is unset, so cell "
+                          "areas stay in px². Pick the imaging objective, or fit landmarks, to set it.",
+                          color="orange")
 
         # Read the (possibly multi-GB) file off the GUI thread; deliver the result / exception to
         # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.

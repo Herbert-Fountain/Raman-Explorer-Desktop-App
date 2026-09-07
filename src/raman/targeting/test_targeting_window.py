@@ -2008,6 +2008,119 @@ def test_load_bf_async_on_done_applies_or_reports_an_error(_app, monkeypatch):
     assert ns._apply_bf_loaded.called, "a successful read is applied via _apply_bf_loaded"
 
 
+# `_apply_bf_loaded` clears µm/px for an image that carries no scale of its own, rather than inheriting
+# the previous image's (see test_session_carryover). That is right but silent, and the operator who had
+# just set the scale from the objective picker would otherwise watch cell areas revert to px² with no
+# explanation — so the INTERACTIVE path says so. The session path deliberately does not: it runs the same
+# apply and restores its own saved scale three steps later.
+
+def _bf_done_ns(monkeypatch, applied_um_per_px):
+    """A `_load_bf_async` stand-in whose `_apply_bf_loaded` really leaves `um_per_px` at
+    ``applied_um_per_px``, over a REAL AppState (``um_per_px`` is a ROUTED key: always present,
+    which a plain-dict stand-in would not show)."""
+    from raman.core.app_state import AppState
+    from raman.core import qt_worker as _qw
+    run = MagicMock(return_value="SIG")
+    monkeypatch.setattr(_qw, "run_in_thread", run)
+    ns = MagicMock(); ns._state = AppState()
+    ns._apply_bf_loaded = MagicMock(
+        side_effect=lambda _res: ns._state.__setitem__("um_per_px", applied_um_per_px))
+    targeting_window.TargetingWindow._load_bf_async(ns, "/x/bf.tif")
+    return ns, run.call_args[0][1]
+
+
+def _orange(ns):
+    return [c for c in ns._log.call_args_list if c.kwargs.get("color") == "orange"]
+
+
+def test_an_interactive_bf_load_says_when_the_image_carries_no_pixel_scale(_app, monkeypatch):
+    ns, on_done = _bf_done_ns(monkeypatch, None)
+    on_done({"img": 1})
+    said = _orange(ns)
+    assert said, ("the load cleared µm/px and said nothing — the operator's cell areas silently "
+                  "revert to px² with no explanation")
+    assert "no pixel scale" in said[0].args[0]
+
+
+def test_an_interactive_bf_load_stays_quiet_when_the_image_brought_its_own_scale(_app, monkeypatch):
+    # The control that keeps the warning from firing on every load (which would train it to be ignored).
+    ns, on_done = _bf_done_ns(monkeypatch, 0.511)
+    on_done({"img": 1})
+    assert not _orange(ns), "an image WITH an embedded scale must not warn about not having one"
+
+
+def test_a_failed_bf_read_does_not_reach_the_pixel_scale_warning(_app, monkeypatch):
+    # A read that never produced an image has no scale to report on; the error line is the whole story.
+    ns, on_done = _bf_done_ns(monkeypatch, None)
+    on_done(RuntimeError("boom"))
+    assert not _orange(ns) and not ns._apply_bf_loaded.called
+
+
+def test_an_apply_that_raised_does_not_reach_the_pixel_scale_warning(_app, monkeypatch):
+    """The apply is what sets µm/px, so an apply that raised part-way leaves it unset for a reason
+    that has nothing to do with the image's metadata. Reporting 'this image carries no pixel scale'
+    underneath the red display error would name the wrong cause."""
+    ns, on_done = _bf_done_ns(monkeypatch, None)
+    ns._apply_bf_loaded = MagicMock(side_effect=RuntimeError("half-applied"))
+    on_done({"img": 1})
+    red = [c for c in ns._log.call_args_list if c.kwargs.get("color") == "red"]
+    assert red, "a display error must still be reported"
+    assert not _orange(ns), ("a raised apply was followed by the no-pixel-scale warning — it names "
+                             "the metadata as the cause of an unset µm/px that the crash caused")
+
+
+# --- the pixel scale of a second bright field, on the REAL window (2026-09-07) --------------------
+#
+# The unit-level twins of these live in test_session_carryover, over a MagicMock window — which means
+# every call `_apply_bf_loaded` makes AFTER its µm/px block is a no-op there, and the method's own
+# assignment looks like the end state. On the real window it is not: `_update_corner_ui()`, the second-
+# to-last statement of the method, re-runs `_refresh_fit_accuracy`, which sets um_per_px=None below
+# three landmarks — and a freshly loaded bright field has none. So `state["um_per_px"]` ends as None
+# whatever the file's metadata said, and it is the pixel-size WIDGET that carries the metadata scale
+# into the scale bar and the µm→px cell diameter Cellpose is given.
+#
+# Both halves are pinned here, deliberately and together:
+#   * the widget must NOT inherit the previous image's scale (the live bug, fixed 2026-09-07), and
+#   * state["um_per_px"] stays None on a landmark-free load (the standing project position that a
+#     pixel size is not a calibration without paired landmarks).
+# Neither is expressed as a decision in code — the second falls out of call order — so a change to
+# either shows up here rather than silently in an operator's cell areas.
+
+def _bf_apply_res(path, scale=None, n=8):
+    import numpy as np
+    img = np.zeros((n, n), dtype=np.float32)
+    res = {"path": path, "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0, "W": n, "H": n}
+    if scale is not None:
+        res["scale"] = scale
+    return res
+
+
+def test_a_second_bright_field_without_metadata_does_not_keep_the_first_ones_pixel_size(_app):
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert tw._pxsz_spin.value() == pytest.approx(0.511), "control: image A's own scale reached the widget"
+    tw._apply_bf_loaded(_bf_apply_res("/B.tif"))
+    assert tw._pxsz_spin.value() == pytest.approx(0.363), (
+        "image A's µm/px stayed in the pixel-size widget after image B loaded — B's scale bar would "
+        "be drawn at A's scale and Cellpose would receive A's cell diameter, with no error shown")
+
+
+def test_a_bright_field_load_leaves_um_per_px_uncalibrated_until_landmarks_are_fitted(_app):
+    # MEASURED, not assumed: _update_corner_ui at the end of _apply_bf_loaded re-runs the fit, and a
+    # freshly loaded image has no landmarks. Recorded so the inertness of the metadata state write is
+    # visible to the next reader instead of being rediscovered from a puzzling None.
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert tw._state.get("um_per_px") is None, (
+        "state['um_per_px'] survived a landmark-free bright-field load. That may well be an "
+        "improvement — but it flips analysis_ingest from px² to µm² cell areas on file metadata "
+        "alone, and the project's position is that a pixel size without paired landmarks is not a "
+        "calibration (a scale bar drawn from one was withdrawn on 2026-07-29). Make that change on "
+        "purpose, with the notebook entry, not as a side effect.")
+
+
 # --- _update_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------
 #
 # The arithmetic lives in the acquisition_time module; this reads the spinners and calls it, then fills the

@@ -19,7 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-357 entries across 3 months, newest first — the same order as the notebook itself.
+358 entries across 4 months, newest first — the same order as the notebook itself.
+
+### 2026-09 — 1 entry
+
+- 2026-09-07 — [A second bright field no longer inherits the first one's pixel size](#2026-09-07--a-second-bright-field-no-longer-inherits-the-first-ones-pixel-size)
 
 ### 2026-08 — 19 entries
 
@@ -388,6 +392,133 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — A second bright field no longer inherits the first one's pixel size
+
+### Motivation
+
+The structural guard `src/test_no_conditional_state_restore.py` — the one that exists so the
+cross-session state-carryover bug class cannot be re-introduced silently — began failing on
+`targeting_display.py::_apply_bf_loaded`, on the `um_per_px` key added during the µm/px work of
+2026-08-05/06. The shape it flags is the one that has cost this project real results four times
+already: `if <incoming payload has k>: self._state[k] = ...`. Because `_state` is a single `AppState`
+mutated in place for the whole run, that is not "restore k when present" — it is "keep whatever the
+previously-loaded image left in k", with no error and nothing on screen to say so. `_apply_bf_loaded`
+is the **new-image** path, which makes it the worst place for the shape: the previous *image's*
+number is exactly what must not survive.
+
+The stake is not abstract. The pixel size decides the diameter in pixels that Cellpose is handed
+(through the µm↔px cell-size sync), the length the scale bar draws, and — via `state["um_per_px"]` —
+whether `analysis_ingest` reports cell area in µm² or px². The multi-coverslip design note states the
+consequence plainly: "carrying well A's microns-per-pixel into well B would corrupt every coordinate
+in it." It is precisely because the quantity is re-derived per image that it was deliberately left
+out of `SAVABLE_KEYS`.
+
+### What was measured before anything was changed
+
+The guard reports a code shape, not an observed effect, so the effect was measured on the real,
+fully-constructed targeting window (offscreen), loading image A with an embedded scale and then image
+B without one:
+
+| quantity | before | after |
+| --- | --- | --- |
+| `_pxsz_spin` after A (metadata 0.5109 µm/px) | 0.511 | 0.511 |
+| `_pxsz_spin` after B (**no** metadata) | **0.511 — image A's** | 0.363 (the shipped default) |
+| `state["um_per_px"]` after A | None | None |
+| `state["um_per_px"]` after B | None | None |
+
+Two things fall out of that table, and only the first was expected.
+
+**The live carryover is in the pixel-size widget.** Loading a second bright field that carries no
+embedded scale left the first image's 0.5109 µm/px in the widget, so image B's scale bar was drawn at
+image A's scale and Cellpose received image A's cell diameter — silently. The green "from image
+metadata" readout was correctly hidden, which if anything made the stale number *less* visible rather
+than more.
+
+**`state["um_per_px"]` never carried over at all, because the metadata write is inert.** Tracing every
+write to the field during a real apply showed the value being set from the metadata and then cleared
+two statements later: `_apply_bf_loaded` ends with `_update_corner_ui()`, which re-runs
+`_refresh_fit_accuracy`, which sets `um_per_px = None` whenever fewer than three landmarks are
+present — and a freshly loaded bright field has none, `_do_reset_corners` having just cleared them.
+So on this path the state write is always undone, and `state["um_per_px"]` means, in practice, *the
+landmark-fit scale or nothing*. This was invisible to unit tests: those drive `_apply_bf_loaded` over
+a `MagicMock` window, where every call the method makes after its µm/px block is a no-op, so the
+method's own assignment looks like the end state.
+
+### What was implemented
+
+The assignment is now unconditional, with an explicit empty fallback, plus the clearing counterparts
+for everything drawn from it:
+
+- `self._state["um_per_px"] = _umpp` runs on every load, where `_umpp` is the metadata scale **or
+  `None`** — `None` being the field's established empty value and the thing that makes
+  `analysis_ingest` fall back to reporting px².
+- `_pxsz_spin` is set on every load too: to the metadata scale when there is one, otherwise back to
+  the shipped default, now a named constant `image_scale.PIXEL_SIZE_DEFAULT_UM` used both at widget
+  construction and here (it was a bare `0.363` literal in two places).
+- The green "Scale: … (from image metadata)" readout was already taken down correctly in the
+  no-scale case; that is now pinned by test rather than left to chance.
+- The **interactive** bright-field path additionally says so in the log: "This image carries no pixel
+  scale of its own — µm/px is unset, so cell areas stay in px². Pick the imaging objective, or fit
+  landmarks, to set it." The session-restore path deliberately stays quiet, because it runs the same
+  apply and puts its own saved pixel size back three steps later.
+
+The session path needed no exemption in the guard's allow-list, and this was verified rather than
+assumed: `_restore_bf` runs the apply at step 1, `_restore_landmarks` (step 2) writes `um_per_px` on
+**both** branches of the fit, and `_restore_params` (step 4) puts `manifest["pixel_size_um"]` back
+into the widget. A test drives `_apply_session` with those two restorers running for real and asserts
+that a saved 0.62 µm/px survives the clear.
+
+### Methodological decisions (these touch the quantitative data)
+
+**Clearing is the honest option, not merely the safe one.** `None` for `um_per_px` does not produce a
+wrong number; it produces a *correct unit*. `analysis_ingest` selects between "Cell Area (µm²)" and
+"Cell Area (px²)" on exactly this field, so an unset scale means the app reports px² and says so,
+whereas the inherited value meant it reported µm² computed at another image's scale. The same
+reasoning covers the widget: 0.363 is a placeholder that every existing session manifest carries, and
+the new constant says so in its own docstring.
+
+**The operator's objective selection is deliberately *not* used as a fallback.** It was tempting to
+re-derive µm/px from the imaging-objective picker when an image carries no embedded scale — the
+Keyence path already computes it, and the layering was documented that way ("a file that carries its
+own scale still overrides this"). Measured against the real window, however, the objective combo
+boots pre-selected on "20× (0.45)" and its handler fires only on *change*, so a pristine session
+displays 20× while `um_per_px` is `None`. Falling back to it would therefore manufacture a
+declaration the operator never made — 0.37744 µm/px presented as their choice — which is the same
+failure mode the shipped 0.363 default represents. The log line was added instead, so the operator is
+told the scale is unset rather than handed a plausible number.
+
+**The inert metadata write was left inert, on purpose.** Making `state["um_per_px"]` survive a
+landmark-free load would flip cell areas from px² to µm² on the strength of file metadata alone. That
+is a scientific call, and this project has already taken a position on it: a scale bar drawn from an
+uncalibrated pixel size on 2026-07-29 had to be withdrawn, and the multi-coverslip design note is
+explicit that a pixel size without paired landmarks is not a calibration — "a number alone cannot be
+trusted." Embedded microscope metadata is arguably a better source than a shipped default, so this
+may well deserve revisiting; but it is a change to how areas are reported, not a side effect of a
+carryover fix. The measured behaviour is now recorded in a comment at the site and pinned by a test
+whose failure message spells out what changing it would mean, so it can only be changed deliberately.
+
+### Verification
+
+- The failing static guard (`test_no_conditional_state_restore.py`) passes with **no new `_ALLOWED`
+  entry** — the conditional is gone rather than excused.
+- Nine new tests: five in `test_session_carryover.py` (the unit-level contract of the method, over a
+  real `AppState`, with deliberately distinct scales for images A and B so a wrong binding cannot
+  masquerade as a right one), two in `test_targeting_window.py` for the interactive log line and its
+  controls, and two more that drive the **real** constructed window through an A-then-B load — one
+  pinning that the widget does not inherit, one pinning that `um_per_px` stays `None` until landmarks
+  are fitted.
+- Every one of the nine was **mutation-proven**: each guarded statement was reverted individually and
+  the corresponding test confirmed to go red. The first attempt at the "a failed load does not warn"
+  test did *not* go red — it exercised the read-error branch rather than the raised-apply branch it
+  was meant to protect — and was rewritten until it did.
+- `src/test_no_conditional_state_restore.py` plus the whole `src/raman/targeting` suite: 664 passed.
+  The static guards (bare prints, dangling globals, self-attrs, body identity, codebase metrics, UI
+  title case, targeting surface, closure conversion, notebook TOC): 88 passed. `src/raman/imaging`,
+  `src/raman/core` and the targeting integration/dock suites: 817 passed, 13 skipped.
+- The real `TargetingWindow` was constructed and opened offscreen after the construction change, and
+  the pixel-size widget verified unchanged at its 0.363 default, range 0.001–100, 3 decimals.
+
 
 ## 2026-08-06 — Manual fluorescence-to-brightfield alignment nudge (per-well X/Y offset)
 
