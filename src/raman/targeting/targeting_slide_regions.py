@@ -8,8 +8,16 @@ are applied on the way out. See the multi-coverslip design (2026-07-30).
 
 The coordinate and assignment rules are Qt-free in :mod:`raman.session.capture_split`; the experiment
 commit is done by a controller callback (the window never holds the Experiment). This mixin is the
-thin Qt shell: a button that opens the shared region dialog, a summary of what was drawn, and the
-landmark-coverage warning placed beside the fit-accuracy readout.
+Qt shell: the boxes themselves, a row per box for choosing its well, and the landmark-coverage
+warning placed beside the fit-accuracy readout.
+
+**The boxes are drawn ON THE MAIN IMAGE**, not in a pop-up. An earlier version opened a modal dialog
+showing a downsampled preview, which an operator reported three times as not being what they wanted —
+they were looking for something to place on the picture in front of them. Drawing in place is also
+simply better: the canvas already maps the bright field onto its FULL-RESOLUTION coordinate box
+(``_bf_item.setRect(0, 0, W_full, H_full)``), so a box's position IS the parent-pixel region with no
+conversion, no preview to build, and no 1.58 GB re-read of a whole-slide export. Normal zoom and pan
+keep working, and the operator frames each coverslip against the real image at real resolution.
 """
 from __future__ import annotations
 
@@ -28,31 +36,37 @@ class SlideRegionsMixin(_Base):
         """Build the Slide Regions panel — a draw button, a summary of the drawn regions, and the
         landmark-coverage warning — and add it to the coverage column, just below the fit-accuracy
         readout so the two calibration cues sit together."""
-        from qtpy.QtWidgets import QGroupBox, QLabel, QPushButton, QVBoxLayout
+        from qtpy.QtWidgets import QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
         grp = QGroupBox("Slide Regions")
         grp.setToolTip(
-            "For one stitched image that holds several coverslips: draw a box around each coverslip "
-            "and say which well it is. The whole slide is then segmented and exported once, and the "
-            "results are split back to the wells.")
+            "For one stitched image that holds several coverslips: put a box on the image over each "
+            "coverslip and say which well it is. The whole slide is then segmented and exported "
+            "once, and the results are split back to the wells.")
         v = QVBoxLayout(grp)
         intro = QLabel(
-            "One stitched slide holding several coverslips → segment once and split the results back to "
-            "per-well coverslips. Fluorescence stays comparable across coverslips (the illumination is "
-            "corrected once on the whole slide, never per crop). "
-            "<b>Requires an open experiment</b> (File → New / Open Experiment). Steps: "
-            "① “Draw Slide Regions” opens a dialog — box each coverslip and assign its well; "
+            "One stitched slide holding several coverslips → segment once and split the results back "
+            "to per-well coverslips. Fluorescence stays comparable across coverslips (the "
+            "illumination is corrected once on the whole slide, never per crop).<br>"
+            "① “Add a Coverslip Box” puts a coloured box <b>on the image</b> — drag its middle to "
+            "move it, a corner to resize — then pick that coverslip's well below; "
             "② tick “Segment each coverslip separately” under Segment Cells and run; "
-            "③ “Save Slide Wells”. (The red corner dots on the image are the calibration landmarks, a "
-            "different tool.)")
+            "③ “Save Slide Wells” (needs an open experiment). "
+            "<i>The red corner dots are the calibration landmarks, a different tool.</i>")
         intro.setWordWrap(True)
         intro.setStyleSheet("color: #333; font-size: 11px; padding: 2px;")
         v.addWidget(intro)
-        btn = QPushButton("Draw Slide Regions")
-        btn.setToolTip("Opens a dialog on the loaded slide: drag a box over each coverslip and assign it "
-                       "a well (use “Add Region” for more). Needs an open experiment.")
-        btn.clicked.connect(self._on_draw_slide_regions)
+        btn = QPushButton("Add a Coverslip Box")
+        btn.setToolTip("Put a box on the image over one coverslip, then choose its well below. Add "
+                       "one box per coverslip — each new box copies the size of the last.")
+        btn.clicked.connect(self._on_add_region_box)
         self._slide_regions_btn = btn
         v.addWidget(btn)
+        rows = QWidget()
+        self._slide_regions_rows_l = QVBoxLayout(rows)
+        self._slide_regions_rows_l.setContentsMargins(0, 0, 0, 0)
+        self._slide_regions_rows_l.setSpacing(2)
+        self._slide_region_rows = []        # [(roi, well_combo, row_widget)]
+        v.addWidget(rows)
         save_btn = QPushButton("Save Slide Wells")
         save_btn.setToolTip("Split this slide's segmentation across the coverslips and save each as a "
                             "well, so the Experiment window can compare them. Draw the regions and "
@@ -92,50 +106,203 @@ class SlideRegionsMixin(_Base):
         self._grp_slide_regions = grp          # so the left column can scroll the operator to it
         self._refresh_slide_regions_summary()
 
-    def _on_draw_slide_regions(self):
-        """Open the shared region dialog on the loaded slide, commit the regions to the experiment via
-        the controller callback, and store them for the segmentation split and the coverage warning."""
-        from raman.app import dialogs
-        bf_path = (self._state or {}).get("bf_path")
-        if not bf_path:
-            dialogs.warn(self, "Load the slide's bright field first, then draw a box around "
-                                     "each coverslip.")
-            return
-        commit = (self._targeting_shared or {}).get("commit_slide_regions")
-        if commit is None:
-            dialogs.warn(self, "Slide regions cannot be committed here — no experiment is open.")
-            return
-        fl_path = (self._state.get("fl") or {}).get("path")
-        # A whole-slide bright field is large and has to be previewed before the dialog can appear, so
-        # say so. The BUSY CURSOR is set by the split callback around the preview read only, not here:
-        # commit() runs the modal dialog inside itself, so an override held across this call would put
-        # an hourglass over the entire box-drawing session.
-        # Anything other than a ValueError used to escape this slot entirely: the click then did
-        # NOTHING VISIBLE — no dialog, no message, not even a log line — which is exactly how a
-        # failure here was first reported.
-        self._log("Opening the slide-regions view — reading the bright field…")
+    # --- the boxes, drawn on the main image ------------------------------------------------------
+
+    def _bf_extent(self):
+        """``(width, height)`` of the loaded bright field in PARENT pixels, or ``None``.
+
+        Read off the canvas item rather than from state: ``_apply_bf_loaded`` maps the (possibly
+        downsampled) overview onto the full-resolution box with ``setRect``, so the item's rect in
+        parent coordinates IS the full-res extent whatever the display scale.
+        """
+        item = getattr(self, "_bf_item", None)
+        if item is None:
+            return None
         try:
-            regions = commit(bf_path, fl_path)
-        except ValueError as exc:                     # an overlap or an acquired well, from commit_capture
-            dialogs.warn(self, f"Those regions could not be assigned: {exc}")
+            r = item.mapRectToParent(item.boundingRect())
+            w, h = float(r.width()), float(r.height())
+        except Exception:
+            _logger.debug("bright-field extent unavailable", exc_info=True)
+            return None
+        return (w, h) if w > 0 and h > 0 else None
+
+    def _free_region_spot(self, bw, bh):
+        """Top-left-most position where a ``bw``x``bh`` box clears the boxes already on the image.
+
+        Candidates come from the EDGES of what is already placed, not a lattice anchored at the
+        origin: a lattice offset by wherever the first box happens to sit skips the gap beside it.
+        """
+        from raman.session.capture_split import _rectangles_overlap
+        extent = self._bf_extent()
+        if extent is None:
+            return (0.0, 0.0)
+        w, h = extent
+        placed = self._region_rects()
+        gap = max(2.0, min(bw, bh) * 0.05)
+        xs = sorted({gap, max(0.0, w - bw)} | {r[0] + r[2] + gap for r in placed})
+        ys = sorted({gap, max(0.0, h - bh)} | {r[1] + r[3] + gap for r in placed})
+        for y in ys:
+            if y < 0.0 or y + bh > h + 1e-6:
+                continue
+            for x in xs:
+                if x < 0.0 or x + bw > w + 1e-6:
+                    continue
+                if not any(_rectangles_overlap((x, y, bw, bh), r) for r in placed):
+                    return (x, y)
+        return (gap, gap)
+
+    def _region_rects(self):
+        return [(float(roi.pos()[0]), float(roi.pos()[1]),
+                 float(roi.size()[0]), float(roi.size()[1]))
+                for roi, _c, _r in getattr(self, "_slide_region_rows", [])]
+
+    def _on_add_region_box(self):
+        """Put one more coverslip box on the image, sized like the last one."""
+        from raman.app import dialogs
+        if not (self._state or {}).get("bf_path"):
+            dialogs.warn(self, "Load the slide's bright field first, then add a box over each "
+                               "coverslip.")
             return
-        except MemoryError:
-            _logger.exception("out of memory building the slide preview for %s", bf_path)
-            dialogs.warn(self,
-                         "There was not enough memory to open this slide for region drawing. Close "
-                         "other applications and try again, or re-export the slide at a smaller size.")
-            return
-        except Exception as exc:                      # never let the click do nothing with no reason
-            _logger.exception("could not open the slide-regions dialog for %s", bf_path)
-            dialogs.warn(self,
-                         f"The slide could not be opened for region drawing: {exc}")
-            return
-        if not regions:
-            return                                    # cancelled, or the experiment guard declined
-        self._state["slide_regions"] = dict(regions)
-        self._mark_dirty()
+        self._add_region_box()
+        self._sync_slide_regions_from_boxes()
+
+    def _add_region_box(self, rect=None, well_id=None):
+        """Add one box to the canvas plus its row. ``rect`` is ``(x, y, w, h)`` in PARENT pixels."""
+        import pyqtgraph as pg
+        from qtpy.QtCore import QRectF
+        from qtpy.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
+        from raman.app.capture_split_dialog import _REGION_COLORS
+
+        rows = getattr(self, "_slide_region_rows", None)
+        if rows is None:
+            rows = self._slide_region_rows = []
+        extent = self._bf_extent()
+        if rect is None:
+            if rows:                                   # copy the last box: coverslips match
+                last = rows[-1][0].size()
+                bw, bh = float(last[0]), float(last[1])
+            elif extent is not None:
+                bw = bh = min(extent) * 0.6
+            else:
+                bw = bh = 100.0
+            if extent is not None:
+                bw, bh = min(bw, extent[0]), min(bh, extent[1])
+            x, y = self._free_region_spot(bw, bh)
+            rect = (x, y, bw, bh)
+
+        color = _REGION_COLORS[len(rows) % len(_REGION_COLORS)]
+        bounds = QRectF(0.0, 0.0, *extent) if extent is not None else None
+        roi = pg.RectROI([rect[0], rect[1]], [rect[2], rect[3]],
+                         pen=pg.mkPen(color, width=3), maxBounds=bounds)
+        roi.setZValue(12)                              # above the image, below the landmark dots
+        self._plot.addItem(roi)
+        roi.sigRegionChangeFinished.connect(self._sync_slide_regions_from_boxes)
+
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        lbl = QLabel("")
+        row._region_label = lbl                        # noqa: SLF001 - renumbered below
+        row._region_color = color
+        rl.addWidget(lbl)
+        combo = QComboBox()
+        combo.addItem("Choose a well", "")
+        for wid in self._slide_region_wells():
+            combo.addItem(wid, wid)
+        if well_id:
+            idx = combo.findData(well_id)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        combo.wheelEvent = lambda e: e.ignore()         # no accidental scroll-reassignment
+        combo.currentIndexChanged.connect(self._sync_slide_regions_from_boxes)
+        rl.addWidget(combo, 1)
+        rm = QPushButton("Remove")
+        rm.clicked.connect(lambda _=False, r=roi, w=row: self._remove_region_box(r, w))
+        rl.addWidget(rm)
+        self._slide_regions_rows_l.addWidget(row)
+        rows.append((roi, combo, row))
+        self._renumber_region_rows()
+        return roi
+
+    def _slide_region_wells(self):
+        """Every plate well that is not already acquired. Needs no experiment: without one nothing is
+        acquired yet, and ``assign_regions`` refuses an acquired well again at commit time."""
+        from raman.session.capture_split import plate_well_ids
+        exp_of = (self._targeting_shared or {}).get("get_experiment")
+        exp = None
+        try:
+            exp = exp_of() if callable(exp_of) else None
+        except Exception:
+            _logger.debug("experiment unavailable while listing wells", exc_info=True)
+        ids = list(plate_well_ids())
+        if exp is None:
+            return ids
+        try:
+            return [w for w in ids if exp.well_status_of(w) != "acquired"]
+        except Exception:
+            _logger.debug("well status unavailable; offering every well", exc_info=True)
+            return ids
+
+    def _renumber_region_rows(self):
+        """Label rows from their CURRENT position, with a swatch matching the box on the image."""
+        for i, (_roi, _combo, row) in enumerate(getattr(self, "_slide_region_rows", []), start=1):
+            lbl = getattr(row, "_region_label", None)
+            if lbl is None:
+                continue
+            r, g, b = getattr(row, "_region_color", (230, 159, 0))
+            lbl.setText(f'<span style="color:rgb({r},{g},{b}); font-size:15px;">&#9632;</span> '
+                        f'Coverslip {i}')
+
+    def _remove_region_box(self, roi, row_widget):
+        rows = getattr(self, "_slide_region_rows", [])
+        self._slide_region_rows = [t for t in rows if t[0] is not roi]
+        try:
+            self._plot.removeItem(roi)
+        except Exception:
+            _logger.debug("removing a coverslip box", exc_info=True)
+        row_widget.setParent(None)
+        self._renumber_region_rows()
+        self._sync_slide_regions_from_boxes()
+
+    def _clear_region_boxes(self):
+        """Take every box off the image (a new bright field, or a session load)."""
+        for roi, _c, row in list(getattr(self, "_slide_region_rows", [])):
+            try:
+                self._plot.removeItem(roi)
+            except Exception:
+                _logger.debug("clearing a coverslip box", exc_info=True)
+            row.setParent(None)
+        self._slide_region_rows = []
+        self._renumber_region_rows()
+
+    def _sync_slide_regions_from_boxes(self, *_a):
+        """The boxes are the truth; mirror them into ``_state`` and refresh everything gated on it.
+
+        A box with no well chosen is simply not in the mapping yet — it is still on screen, so the
+        operator can place all the boxes first and name them afterwards.
+        """
+        regions = {}
+        for roi, combo, _row in getattr(self, "_slide_region_rows", []):
+            wid = combo.currentData() or ""
+            if not wid:
+                continue
+            p, s = roi.pos(), roi.size()
+            regions[wid] = (float(p[0]), float(p[1]), float(s[0]), float(s[1]))
+        if regions != ((self._state or {}).get("slide_regions") or {}):
+            self._state["slide_regions"] = regions
+            self._mark_dirty()
         self._refresh_slide_regions_summary()
-        self._log(f"Slide regions set: {', '.join(sorted(regions))}.")
+
+    def _restore_region_boxes(self):
+        """Rebuild the boxes on the image from ``_state`` — a session load, or a well swap."""
+        self._clear_region_boxes()
+        if getattr(self, "_slide_regions_rows_l", None) is None:
+            return                                     # panel not built yet
+        for wid, roi in sorted(((self._state or {}).get("slide_regions") or {}).items()):
+            try:
+                self._add_region_box(rect=tuple(float(v) for v in tuple(roi)[:4]), well_id=wid)
+            except Exception:
+                _logger.debug("could not restore the coverslip box for %s", wid, exc_info=True)
 
     def _on_save_slide_wells(self):
         """Distribute this slide's segmentation across the coverslips and save each as a well, via the
@@ -174,8 +341,8 @@ class SlideRegionsMixin(_Base):
         chk.setEnabled(bool(regions))
         if not regions:
             chk.setChecked(False)            # never leave a ticked box that would refuse to run
-            chk.setToolTip("Draw the coverslip regions first — “Draw Slide Regions”, in the right "
-                           "panel under Fit Accuracy.")
+            chk.setToolTip("Add a box over each coverslip first — “Add a Coverslip Box”, in the "
+                           "Slide Regions panel under Fit Accuracy — and choose each one's well.")
 
     def _refresh_slide_regions_summary(self):
         """Refresh the region summary and the landmark-coverage warning from ``_state``.

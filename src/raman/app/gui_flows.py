@@ -2,8 +2,8 @@
 
 ``gui_capture`` renders panels; this drives *workflows*. It boots the actual app through the same
 ``_CAPTURE_READY`` seam, then finds widgets **by their visible label** and clicks them, because that
-is what an operator does — they do not call ``_on_draw_slide_regions``, they look for a button that
-says "Draw Slide Regions" and press it.
+is what an operator does — they do not call ``_on_add_region_box``, they look for a button that says
+"Add a Coverslip Box" and press it.
 
 Why this exists: the multi-coverslip workflow shipped with unit tests over its coordinate maths, its
 callbacks and its panel construction, all green, while the operator could not complete a single step.
@@ -14,9 +14,9 @@ Two things are captured that a normal test cannot see:
 
 * **Modal dialogs are intercepted, not shown.** ``dialogs.warn``/``info``/``error`` are recorded, so
   "the click popped a warning and did nothing" is a visible, assertable outcome rather than silence.
-* **A modal ``exec()`` is driven.** The region dialog blocks on ``exec()``; the driver replaces it so
-  a scripted interaction (drag a box, choose a well, press OK) runs in its place and the flow can
-  assert on what the dialog actually did.
+* **A modal ``exec()`` can be driven.** ``ModalDriver`` replaces a dialog class's blocking ``exec()``
+  with a scripted interaction, so a flow can assert what a modal actually did. (The coverslip boxes
+  are no longer a modal — they are drawn on the main image — but other flows will need this.)
 
 Run one flow:
 
@@ -258,7 +258,6 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
     import time
 
     from qtpy.QtWidgets import QCheckBox, QPushButton
-    from raman.app import capture_split_dialog as csd
     from raman.app import gui_probe
 
     tw = objs["targeting_window"]
@@ -274,15 +273,14 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
     step("Targeting Setup opens", central is not None)
 
     root = central
-    btns = find_widgets(root, QPushButton, "Draw Slide Regions")
-    step("an operator can SEE a 'Draw Slide Regions' button", bool(btns),
-         f"found {len(btns)}")
+    btns = find_widgets(root, QPushButton, "Add a Coverslip Box")
+    step("an operator can SEE an 'Add a Coverslip Box' button", bool(btns), f"found {len(btns)}")
     if not btns:
         return
 
     # --- press it with no bright field loaded: must EXPLAIN, not sit silent -------------------
     with DialogRecorder() as rec:
-        click(root, "Draw Slide Regions")
+        click(root, "Add a Coverslip Box")
         gui_probe.settle(200)
     step("with no slide loaded the click explains itself", bool(rec.texts),
          f"messages={rec.texts}")
@@ -315,49 +313,65 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
     # --- press it for real ----------------------------------------------------------------------
     seen = {}
 
-    def interact(dlg):
-        seen["dialog"] = dlg
-        seen["rows_on_open"] = len(dlg._rows)
-        seen["can_drag"] = bool(getattr(dlg, "_viewbox", None)
-                                and getattr(dlg._viewbox, "draw_enabled", False))
-        ih, iw = dlg._image.shape[:2]
-        band = iw / 3.0
-        # drag a box over the first coverslip, then let the other two copy its size
-        dlg._on_box_drawn(0.03 * iw, 0.06 * ih, band * 0.85, ih * 0.85)
-        seen["after_drag"] = len(dlg._rows)
-        dlg.add_region()
-        dlg.add_region()
-        for row, wid in zip(dlg._rows, ("A2", "A4", "A6")):
-            idx = row[1].findData(wid)
-            if idx >= 0:
-                row[1].setCurrentIndex(idx)
-        seen["sizes"] = [(round(float(r[0].size()[0]), 1), round(float(r[0].size()[1]), 1))
-                         for r in dlg._rows]
-        seen["validate"] = dlg.validate()
-        seen["assignments"] = dict(dlg.assignments())
-
+    # --- add one box per coverslip, ON THE IMAGE, and name each ----------------------------------
     t0 = time.time()
-    with DialogRecorder() as rec2, ModalDriver(csd._CaptureSplitDialog, interact) as drv:
-        click(root, "Draw Slide Regions")
-        gui_probe.settle(1500)
-    open_s = time.time() - t0
-
-    step("clicking it OPENS the region dialog", bool(drv.instances),
-         f"{open_s:.1f}s; dialogs opened={len(drv.instances)}; warnings={rec2.texts}")
-    if not drv.instances:
+    with DialogRecorder() as rec2:
+        for _ in range(3):
+            click(root, "Add a Coverslip Box")
+            gui_probe.settle(150)
+    add_s = time.time() - t0
+    seen["rows"] = len(getattr(tw, "_slide_region_rows", []))
+    step("each click puts a box on the image", seen["rows"] == 3,
+         f"{add_s:.1f}s; boxes={seen['rows']}; warnings={rec2.texts}")
+    step("  ...with no pop-up dialog in the way", not rec2.errors, f"{rec2.errors}")
+    if seen["rows"] != 3:
         return
-    step("the interaction did not raise", drv.error is None, drv.error or "")
-    step("dragging on the image creates a box", seen.get("after_drag") == 1,
-         f"rows after one drag={seen.get('after_drag')}, drag enabled={seen.get('can_drag')}")
-    sizes = seen.get("sizes") or []
-    step("the other boxes copy that size", len(sizes) == 3 and len(set(sizes)) == 1, f"{sizes}")
-    step("the split is valid (no overlap)", seen.get("validate") is None,
-         repr(seen.get("validate")))
-    step("three wells were assigned", sorted(seen.get("assignments") or {}) == ["A2", "A4", "A6"],
-         f"{sorted(seen.get('assignments') or {})}")
 
+    # The boxes must be in FULL-RESOLUTION slide pixels, not preview pixels: the canvas maps the
+    # (possibly downsampled) overview onto the full-res box, so the extent has to equal the file's
+    # real dimensions and every box has to sit inside it.
+    boxes = tw._region_rects()
+    extent = tw._bf_extent()
+    try:
+        import tifffile
+        with tifffile.TiffFile(str(slide)) as _tf:
+            _shape = _tf.series[0].shape
+        true_wh = (float(_shape[1]), float(_shape[0]))
+    except Exception as exc:
+        true_wh = None
+        step("the slide's true size is readable", False, f"{exc}")
+    inside = all(0 <= b[0] and 0 <= b[1] and b[0] + b[2] <= extent[0] + 1
+                 and b[1] + b[3] <= extent[1] + 1 for b in boxes) if extent else False
+    step("the boxes are in FULL-RESOLUTION slide pixels",
+         bool(boxes) and extent is not None and true_wh is not None
+         and abs(extent[0] - true_wh[0]) < 1 and abs(extent[1] - true_wh[1]) < 1 and inside,
+         f"canvas extent={extent} vs file {true_wh}; inside={inside}; "
+         f"boxes={[tuple(round(v) for v in b) for b in boxes]}")
+
+    from raman.session.capture_split import _rectangles_overlap
+    clash = [(i, j) for i in range(len(boxes)) for j in range(i + 1, len(boxes))
+             if _rectangles_overlap(boxes[i], boxes[j])]
+    step("the boxes do not overlap each other", not clash, f"{clash}")
+    sizes = [(round(b[2], 1), round(b[3], 1)) for b in boxes]
+    step("every box is the same size", len(set(sizes)) == 1, f"{sizes}")
+
+    for (_roi, combo, _row), wid in zip(tw._slide_region_rows, ("A2", "A4", "A6")):
+        idx = combo.findData(wid)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+    gui_probe.settle(150)
     regions = (tw._state or {}).get("slide_regions") or {}
-    step("the regions reach the app state", sorted(regions) == ["A2", "A4", "A6"], f"{sorted(regions)}")
+    step("choosing a well per box records the split", sorted(regions) == ["A2", "A4", "A6"],
+         f"{sorted(regions)}")
+
+    # Moving a box must update the split — the boxes are the source of truth, not a snapshot.
+    roi0 = tw._slide_region_rows[0][0]
+    before = tuple((tw._state["slide_regions"] or {}).get("A2") or ())
+    roi0.setPos([float(roi0.pos()[0]) + 25.0, float(roi0.pos()[1]) + 10.0])
+    gui_probe.settle(150)
+    after = tuple((tw._state["slide_regions"] or {}).get("A2") or ())
+    step("moving a box updates the split", before and after and before != after,
+         f"{tuple(round(v) for v in before)} -> {tuple(round(v) for v in after)}")
 
     chks = find_widgets(root, QCheckBox, "Segment each coverslip separately")
     step("'Segment each coverslip separately' unlocks once regions exist",
@@ -368,17 +382,6 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
     step("'Save Slide Wells' unlocks once regions exist",
          bool(save) and save[0].isEnabled(),
          f"found={len(save)} enabled={save[0].isEnabled() if save else None}")
-
-    # Drawing the regions already registers the wells (commit_capture calls ensure_well), so assert
-    # that HERE — attributing it to Save Slide Wells would be reading the right result off the wrong
-    # step, and would keep passing if Save were broken.
-    exp = objs["experiment_controller"].get_experiment()
-    wells = sorted((getattr(exp, "wells", {}) or {}))
-    step("drawing the regions registers the wells", wells == ["A2", "A4", "A6"], f"{wells}")
-    for wid in wells:
-        src = getattr(exp.wells[wid], "source", None) or {}
-        step(f"  well {wid} records its crop source",
-             src.get("kind") == "crop" and bool(src.get("roi")), f"{src}")
 
     if not save_wells:
         return
@@ -430,7 +433,13 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
          f"messages={rec4.texts}")
 
     exp = objs["experiment_controller"].get_experiment()
-    for wid in sorted(getattr(exp, "wells", {}) or {}):
+    wells = sorted(getattr(exp, "wells", {}) or {})
+    step("Save Slide Wells registers each coverslip as a well", wells == ["A2", "A4", "A6"],
+         f"{wells}")
+    for wid in wells:
+        src = getattr(exp.wells[wid], "source", None) or {}
+        step(f"  well {wid} records its crop source",
+             src.get("kind") == "crop" and bool(src.get("roi")), f"{src}")
         bundle = getattr(exp.wells[wid], "bundle_path", None)
         step(f"  well {wid} has a saved bundle", bool(bundle), f"{bundle}")
 

@@ -4643,8 +4643,14 @@ def _restore_ns(state=None):
     ns._log = lambda *a, **k: None
     ns._slide_regions_summary_lbl = None        # _refresh_slide_regions_summary returns early
     ns._slide_regions_coverage_lbl = None
+    ns._slide_region_rows = []
+    # No _slide_regions_rows_l: _restore_region_boxes then returns after clearing, which is the real
+    # "panel not built yet" path — the boxes themselves need a canvas and are covered by gui_flows.
     ns._refresh_slide_regions_summary = types.MethodType(
         SlideRegionsMixin._refresh_slide_regions_summary, ns)
+    ns._renumber_region_rows = types.MethodType(SlideRegionsMixin._renumber_region_rows, ns)
+    ns._clear_region_boxes = types.MethodType(SlideRegionsMixin._clear_region_boxes, ns)
+    ns._restore_region_boxes = types.MethodType(SlideRegionsMixin._restore_region_boxes, ns)
     ns._restore_slide_regions = types.MethodType(SessionMixin._restore_slide_regions, ns)
     return ns
 
@@ -4684,7 +4690,7 @@ def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):
     f._refresh_slide_regions_summary()
     assert f._chk_seg_by_region.isEnabled() is False, "must be gated while no regions are drawn"
     assert f._chk_seg_by_region.isChecked() is False, "a ticked box here would refuse to segment"
-    assert "Draw the coverslip regions first" in f._chk_seg_by_region.toolTip()
+    assert "Add a box over each coverslip first" in f._chk_seg_by_region.toolTip()
 
     f._state["slide_regions"] = {"A2": (0, 0, 100, 100)}
     f._refresh_slide_regions_summary()

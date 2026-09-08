@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-361 entries across 4 months, newest first — the same order as the notebook itself.
+362 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 4 entries
+### 2026-09 — 5 entries
 
+- 2026-09-07 — [Drawing the coverslip boxes on the image itself, which is what was asked for all along](#2026-09-07--drawing-the-coverslip-boxes-on-the-image-itself-which-is-what-was-asked-for-all-along)
 - 2026-09-07 — [The harness masked the bug it was built to find, and the fix was two-thirds done](#2026-09-07--the-harness-masked-the-bug-it-was-built-to-find-and-the-fix-was-two-thirds-done)
 - 2026-09-07 — [A user-flow harness, and the one-word bug it found in ninety seconds](#2026-09-07--a-user-flow-harness-and-the-one-word-bug-it-found-in-ninety-seconds)
 - 2026-09-07 — ["Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread](#2026-09-07--draw-slide-regions-silently-did-nothing-on-a-real-whole-slide-image-a-36-gb-preview-on-the-ui-thread)
@@ -395,6 +396,72 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — Drawing the coverslip boxes on the image itself, which is what was asked for all along
+
+### Motivation
+
+Three rounds of fixes had gone out and the operator was still not able to do the thing they wanted.
+Their words, twice: *"I still can not click and drag a box or circle around the region of interest"*,
+and then *"still no square or circle icon I can click and drag from the side panel to then place and
+resize on the image to define the sample/well."*
+
+Each round I had fixed a real defect — a panel rendering below the fold, a 3.6 GB preview allocation,
+a dialog parented to a `Path` — and each time reported the workflow as working. What I had not done
+was read the request. The operator was not describing a broken pop-up; they were describing an
+interaction that did not exist. They wanted to mark the coverslips **on the picture in front of
+them**, and every fix I shipped was a repair to a modal dialog that opened somewhere else.
+
+### What was implemented
+
+The pop-up is gone. The Slide Regions panel now has **Add a Coverslip Box**: each press puts a
+coloured rectangle on the main image, dragged by its middle to move and by a corner handle to resize,
+with normal zoom and pan still working. Each box gets a row beneath the button carrying a colour
+swatch that matches it and a dropdown for that coverslip's well. The boxes are the source of truth —
+moving one rewrites the split immediately — and a new box copies the size of the last, because
+coverslips on one slide are the same piece of glass.
+
+The rework **removed** machinery rather than adding it. The canvas already maps the bright field onto
+its full-resolution coordinate box (`_bf_item.setRect(0, 0, W_full, H_full)` — the display may be
+downsampled but the coordinates are not), so a box's position *is* the parent-pixel region. That
+deletes the downsampled preview, the `display_to_parent` conversion, the clamp that corrected its
+outward rounding, the rubber-band drag handler, and the whole 1.58 GB re-read whose cost the previous
+entry describes at length. Two rounds of careful repair had been spent on a preview that only existed
+because the drawing happened somewhere other than where the operator was looking.
+
+### Methodological decisions
+
+**Drawing no longer requires an open experiment.** It used to commit to the experiment at draw time,
+so an operator in an untitled session — which is how they hit it — got a refusal instead of a box.
+The boxes now live in session state and `save_slide_wells` calls `commit_capture` itself, so the
+experiment is needed only where the wells are actually written. That is also the correct place for
+the refusals `assign_regions` owns: an overlap, or a well that already holds spectra. Nothing is
+committed earlier, so nothing has to be rolled back.
+
+**A new bright field clears the boxes, unconditionally.** They are stored in the parent pixels of the
+image they were drawn on, so carrying them onto a different slide would crop the wrong areas and hand
+cells to the wrong wells — silently, since every coordinate would still be in range. `_apply_bf_loaded`
+clears both the boxes and `slide_regions`; a session restore re-adds only what it saved, because
+`_restore_slide_regions` runs after it. This is the same hazard as the stale-`mosaic_cells` and
+`um_per_px` carry-overs recorded elsewhere in this notebook, and it is handled the same way.
+
+### Verification
+
+4283 tests pass. The user-flow harness — which drives the real application by clicking widgets by
+their visible label — runs 26 steps green against the operator's own 1.58 GB Axioscan export, and the
+step that matters most reports `canvas extent=(27100, 9569) vs file (27100, 9569); inside=True`, with
+boxes at `(287, 287, 5741, 5741)`, `(6316, 287, …)` and `(12344, 287, …)`: three coverslips across the
+real width, in true full-resolution slide pixels, no preview anywhere in the path. Save Slide Wells
+then writes the three well bundles in 12 s.
+
+The flow gained steps for the behaviours that are new and only observable in the running app: that a
+click puts a box on the image with no dialog in the way, that the boxes are in full-resolution
+coordinates rather than preview coordinates, that they do not overlap, that they share a size, that
+choosing a well records the split, and that *moving* a box updates it. The last one is the guard
+against the obvious regression, which would be to snapshot the boxes once instead of reading them.
+
+`MAX_SUBSCRIPTS` rose 435 → 438: the mixin now reads and writes `slide_regions` where it previously
+delegated to a dialog, and `_apply_bf_loaded` clears it.
 
 ## 2026-09-07 — The harness masked the bug it was built to find, and the fix was two-thirds done
 

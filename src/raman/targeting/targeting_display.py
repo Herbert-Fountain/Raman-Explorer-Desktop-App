@@ -1115,6 +1115,12 @@ class DisplayMixin(_Base):
         self._state["include_polys"] = []
         self._redraw_region_polys()
         self._redraw_include_polys()
+        # Coverslip boxes are image-specific too: they are stored in PARENT PIXELS of the bright
+        # field they were drawn on, so carrying them onto a different slide would crop the wrong
+        # areas and hand cells to the wrong wells. Cleared unconditionally on every BF load; a
+        # session restore re-adds only what it saved (_restore_slide_regions runs after this).
+        self._state["slide_regions"] = {}
+        self._clear_region_boxes()
         self._bf_detail.clear()
         self._fl_detail.clear()          # a new BF invalidates the previous FL zoom-in crop too
         self._lod_detail_region["box"] = None   # stale crop must not be reused

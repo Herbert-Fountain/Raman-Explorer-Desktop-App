@@ -1254,8 +1254,9 @@ class SessionMixin(_Base):
         self._state["slide_regions"] = parsed        # UNCONDITIONAL — see the docstring
         if parsed:
             self._log(f"  restored {len(parsed)} coverslip region(s): {', '.join(sorted(parsed))}.")
-        # Re-gates "Save Slide Wells" and "Segment each coverslip separately", and redraws the
-        # summary + landmark-coverage warning.
+        # Put the boxes back ON THE IMAGE (this also clears any left over from the previous session),
+        # then re-gate "Save Slide Wells" and "Segment each coverslip separately".
+        self._restore_region_boxes()
         self._refresh_slide_regions_summary()
 
     def _restore_seg_params(self, rec):

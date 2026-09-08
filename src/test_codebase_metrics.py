@@ -207,7 +207,11 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 435       # 433→435 on 2026-09-07: persisting the multi-coverslip split. The manifest
+MAX_SUBSCRIPTS = 438       # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
+                           # the mixin reads/writes `_state["slide_regions"]` where it previously
+                           # handed the whole job to a modal dialog, and `_apply_bf_loaded` clears it
+                           # (image-specific: parent-pixel boxes must never carry to another slide).
+                           # 433→435 on 2026-09-07: persisting the multi-coverslip split. The manifest
                            # write and the UNCONDITIONAL `_restore_slide_regions` each touch
                            # `_state["slide_regions"]`; the restore must be unconditional (see
                            # test_no_conditional_state_restore) or reopening a session inherits the

@@ -360,6 +360,17 @@ class _TargetingSurface(Protocol):
     def _on_save_slide_wells(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
     def _refresh_slide_regions_summary(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _sync_seg_by_region_enabled(self, *args: Any, **kwargs: Any) -> Any: ...     # SlideRegionsMixin
+    def _on_add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
+    def _add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...                 # SlideRegionsMixin
+    def _remove_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
+    def _clear_region_boxes(self, *args: Any, **kwargs: Any) -> Any: ...             # SlideRegionsMixin
+    def _restore_region_boxes(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
+    def _sync_slide_regions_from_boxes(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
+    def _renumber_region_rows(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
+    def _region_rects(self, *args: Any, **kwargs: Any) -> Any: ...                   # SlideRegionsMixin
+    def _free_region_spot(self, *args: Any, **kwargs: Any) -> Any: ...               # SlideRegionsMixin
+    def _slide_region_wells(self, *args: Any, **kwargs: Any) -> Any: ...             # SlideRegionsMixin
+    def _bf_extent(self, *args: Any, **kwargs: Any) -> Any: ...                      # SlideRegionsMixin
     def _restore_slide_regions(self, *args: Any, **kwargs: Any) -> Any: ...          # SessionMixin
     def _rebuild_landmark_table(self, *args: Any, **kwargs: Any) -> Any: ...
     def _redraw_corners(self, *args: Any, **kwargs: Any) -> Any: ...

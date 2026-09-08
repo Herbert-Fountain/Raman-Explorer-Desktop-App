@@ -1627,12 +1627,24 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         regions = (st or {}).get("slide_regions") or {}
         cells = (st or {}).get("mosaic_cells") or []
         if not regions:
-            dialogs.warn(parent, "Draw the coverslip regions first (Slide Regions, then Draw Slide "
-                                 "Regions).")
+            dialogs.warn(parent, "Add a box over each coverslip first (Slide Regions, then “Add a "
+                                 "coverslip box”), and choose each one's well.")
             return None
         if not cells:
             dialogs.warn(parent, "Segment the slide first (Segment Cells), so there are cells to "
                                  "distribute to the coverslips.")
+            return None
+        # Register the capture and stamp each well's crop source HERE. The boxes are drawn on the
+        # main image and live in session state, so an experiment is not needed to draw them — which
+        # is the point: an operator can frame the coverslips before deciding where they are filed.
+        # This is where the experiment first has to exist, and where assign_regions gets to refuse an
+        # overlap or an already-acquired well. Re-committing an unchanged split is harmless: it
+        # registers a fresh capture id and re-stamps the same sources.
+        try:
+            _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
+                               fl=((st or {}).get("fl") or {}).get("path"), regions=regions)
+        except ValueError as exc:                  # overlap, or a well that already holds spectra
+            dialogs.warn(parent, f"Those coverslip boxes could not be assigned: {exc}")
             return None
         cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
         cap_rec = (exp.captures or {}).get(cap) or {}

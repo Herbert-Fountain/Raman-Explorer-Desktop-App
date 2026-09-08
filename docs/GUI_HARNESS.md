@@ -8,8 +8,8 @@ the PNGs). Source: `src/raman/app/gui_probe.py`, `src/raman/app/gui_capture.py`,
 
 `gui_capture` renders panels; **`src/raman/app/gui_flows.py` drives workflows**. It boots the real app
 through the same `_CAPTURE_READY` seam and then finds widgets **by their visible label** and clicks
-them, because that is what an operator does — they do not call `_on_draw_slide_regions`, they look for
-a button that says "Draw Slide Regions" and press it.
+them, because that is what an operator does — they do not call `_on_add_region_box`, they look for
+a button that says "Add a Coverslip Box" and press it.
 
 ```bash
 PYTHONPATH=src python -m raman.app.gui_flows --flow slide_regions
@@ -29,6 +29,12 @@ the dialog was being parented to `TargetingWindow._root`, which is a `Path`, so 
 `TypeError` and the click did nothing. The injected-`split` seam that keeps `plan_slide_regions`
 testable without Qt is precisely what had hidden a Qt-construction bug — a seam that exists to keep a
 test honest also defines a region the tests can never see.
+
+The same lesson bit the harness itself: `DialogRecorder` originally replaced `dialogs.warn` outright,
+so the parent resolution never ran and the flow reported PASS on a call that raised in the real app.
+**A double that replaces more than the thing under test manufactures the blind spot the harness exists
+to close.** The recorder now resolves the owner and builds the real message box (never `exec`s it) and
+records anything that raises, so flows assert a message can be *shown*, not merely produced.
 
 Helpers: `find_widgets(root, cls, text)`, `click(root, text)` (raises if missing **or disabled**, and
 reports the tooltip so a disabled control explains itself), `DialogRecorder`, `ModalDriver`,
