@@ -2,8 +2,8 @@
 
 ``gui_capture`` renders panels; this drives *workflows*. It boots the actual app through the same
 ``_CAPTURE_READY`` seam, then finds widgets **by their visible label** and clicks them, because that
-is what an operator does — they do not call ``_on_add_region_box``, they look for a button that says
-"Add a Coverslip Box" and press it.
+is what an operator does — they do not call ``_on_place_region_boxes``, they look for a button that says
+"Place Boxes" and press it.
 
 Why this exists: the multi-coverslip workflow shipped with unit tests over its coordinate maths, its
 callbacks and its panel construction, all green, while the operator could not complete a single step.
@@ -246,7 +246,7 @@ def make_slide(path, coverslips=3, shape=(957, 2710)):
 
 # --- the flow ----------------------------------------------------------------------------------
 
-def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
+def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False, shot=None):
     """An operator with one slide of three coverslips: open an experiment, load the slide, draw a
     box round each coverslip, assign a well to each, and commit.
 
@@ -273,14 +273,14 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
     step("Targeting Setup opens", central is not None)
 
     root = central
-    btns = find_widgets(root, QPushButton, "Add a Coverslip Box")
-    step("an operator can SEE an 'Add a Coverslip Box' button", bool(btns), f"found {len(btns)}")
+    btns = find_widgets(root, QPushButton, "Place Boxes")
+    step("an operator can SEE a 'Place Boxes' button", bool(btns), f"found {len(btns)}")
     if not btns:
         return
 
     # --- press it with no bright field loaded: must EXPLAIN, not sit silent -------------------
     with DialogRecorder() as rec:
-        click(root, "Add a Coverslip Box")
+        click(root, "Place Boxes")
         gui_probe.settle(200)
     step("with no slide loaded the click explains itself", bool(rec.texts),
          f"messages={rec.texts}")
@@ -316,12 +316,12 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
     # --- add one box per coverslip, ON THE IMAGE, and name each ----------------------------------
     t0 = time.time()
     with DialogRecorder() as rec2:
-        for _ in range(3):
-            click(root, "Add a Coverslip Box")
-            gui_probe.settle(150)
+        tw._slide_regions_count.setValue(3)            # "three coverslips on this slide"
+        click(root, "Place Boxes")
+        gui_probe.settle(300)
     add_s = time.time() - t0
     seen["rows"] = len(getattr(tw, "_slide_region_rows", []))
-    step("each click puts a box on the image", seen["rows"] == 3,
+    step("ONE press places a box per coverslip", seen["rows"] == 3,
          f"{add_s:.1f}s; boxes={seen['rows']}; warnings={rec2.texts}")
     step("  ...with no pop-up dialog in the way", not rec2.errors, f"{rec2.errors}")
     if seen["rows"] != 3:
@@ -364,6 +364,14 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
     step("choosing a well per box records the split", sorted(regions) == ["A2", "A4", "A6"],
          f"{sorted(regions)}")
 
+    if shot:                                   # what the operator will actually be looking at
+        gui_probe.settle(400)
+        try:
+            central.grab().save(str(shot))
+            print(f"    screenshot -> {shot}", flush=True)
+        except Exception as exc:
+            print(f"    screenshot failed: {exc}", flush=True)
+
     # Moving a box must update the split — the boxes are the source of truth, not a snapshot.
     roi0 = tw._slide_region_rows[0][0]
     before = tuple((tw._state["slide_regions"] or {}).get("A2") or ())
@@ -394,11 +402,19 @@ def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False):
         except Exception:
             return float("nan")
 
+    # Defining which coverslip is which well is SETUP. It must NOT require a ~40-minute Cellpose run
+    # first — the operator said so directly, and it is the step they came to do.
+    before_save = _rss_mb()
+    t_setup = time.time()
     with DialogRecorder() as rec3:
         click(root, "Save Slide Wells")
         gui_probe.settle(1500)
-    step("with no cells, Save Slide Wells REFUSES and says why",
-         any("segment" in m.lower() for m in rec3.texts), f"messages={rec3.texts}")
+    step("Save Slide Wells works BEFORE segmenting", not rec3.texts,
+         f"{time.time() - t_setup:.0f}s; messages={rec3.texts}")
+    exp0 = objs["experiment_controller"].get_experiment()
+    step("  ...and the coverslips become wells with no cells yet",
+         sorted(getattr(exp0, "wells", {}) or {}) == ["A2", "A4", "A6"],
+         f"{sorted(getattr(exp0, 'wells', {}) or {})}; RSS {before_save:.0f}->{_rss_mb():.0f} MB")
 
     # Distribution and cropping are the heavy, untested half, and reaching them through Cellpose on a
     # 259-megapixel slide would take ~40 minutes. Stand in for segmentation by placing cells directly,
@@ -456,6 +472,8 @@ def main(argv=None):
     ap.add_argument("--fl", default=None, help="optional fluorescence tiff to load alongside")
     ap.add_argument("--save-wells", action="store_true",
                     help="also press 'Save Slide Wells' (re-reads the slide to cut each coverslip)")
+    ap.add_argument("--shot", default=None,
+                    help="save a screenshot of the window once the boxes are placed")
     args = ap.parse_args(argv)
 
     workdir = tempfile.mkdtemp(prefix="raman_flow_")
@@ -465,7 +483,7 @@ def main(argv=None):
     def on_ready(objs):
         try:
             FLOWS[args.flow](objs, workdir, slide=args.slide, fl=args.fl,
-                             save_wells=args.save_wells)
+                             save_wells=args.save_wells, shot=args.shot)
         except Exception as exc:
             step(f"flow {args.flow} ran to completion", False, f"{type(exc).__name__}: {exc}")
             traceback.print_exc()

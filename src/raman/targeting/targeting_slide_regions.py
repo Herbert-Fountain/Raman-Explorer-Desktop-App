@@ -36,7 +36,9 @@ class SlideRegionsMixin(_Base):
         """Build the Slide Regions panel — a draw button, a summary of the drawn regions, and the
         landmark-coverage warning — and add it to the coverage column, just below the fit-accuracy
         readout so the two calibration cues sit together."""
-        from qtpy.QtWidgets import QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
+        from qtpy.QtWidgets import (
+            QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+        )
         grp = QGroupBox("Slide Regions")
         grp.setToolTip(
             "For one stitched image that holds several coverslips: put a box on the image over each "
@@ -47,20 +49,46 @@ class SlideRegionsMixin(_Base):
             "One stitched slide holding several coverslips → segment once and split the results back "
             "to per-well coverslips. Fluorescence stays comparable across coverslips (the "
             "illumination is corrected once on the whole slide, never per crop).<br>"
-            "① “Add a Coverslip Box” puts a coloured box <b>on the image</b> — drag its middle to "
-            "move it, a corner to resize — then pick that coverslip's well below; "
-            "② tick “Segment each coverslip separately” under Segment Cells and run; "
-            "③ “Save Slide Wells” (needs an open experiment). "
+            "① Say how many coverslips and press “Place Boxes” — a coloured box appears "
+            "<b>on the image</b> for each. Drag one by its middle to move it, by a corner to "
+            "resize, then pick that coverslip's well from its row below.<br>"
+            "② “Save Slide Wells” makes each coverslip a well (needs an open experiment). "
+            "You can do this <b>before segmenting</b>.<br>"
+            "③ Later: tick “Segment each coverslip separately” under Segment Cells, run it, and "
+            "press “Save Slide Wells” again to split the cells across the coverslips.<br>"
             "<i>The red corner dots are the calibration landmarks, a different tool.</i>")
         intro.setWordWrap(True)
         intro.setStyleSheet("color: #333; font-size: 11px; padding: 2px;")
         v.addWidget(intro)
-        btn = QPushButton("Add a Coverslip Box")
-        btn.setToolTip("Put a box on the image over one coverslip, then choose its well below. Add "
-                       "one box per coverslip — each new box copies the size of the last.")
-        btn.clicked.connect(self._on_add_region_box)
+        # How MANY coverslips, asked up front. One button that adds a single box left the operator
+        # with one box and no cue that pressing again would give another — they reported exactly
+        # that ("what about multiple boxes, this is just one"). Saying "3" once puts three boxes on
+        # the slide, spread across it so each already sits roughly on a coverslip.
+        _count_row = QWidget()
+        _cl = QHBoxLayout(_count_row)
+        _cl.setContentsMargins(0, 0, 0, 0)
+        _cl.addWidget(QLabel("Coverslips on this slide:"))
+        spin = QSpinBox()
+        spin.setRange(1, 24)
+        spin.setValue(3)
+        spin.setToolTip("How many coverslips are on this slide. “Place Boxes” puts one box on each.")
+        spin.wheelEvent = lambda e: e.ignore()          # no accidental scroll-change
+        self._slide_regions_count = spin
+        _cl.addWidget(spin)
+        _cl.addStretch(1)
+        v.addWidget(_count_row)
+
+        btn = QPushButton("Place Boxes")
+        btn.setToolTip("Put one box on the image per coverslip, spread across the slide. Drag each "
+                       "onto its coverslip, resize by a corner, then choose its well below.")
+        btn.clicked.connect(self._on_place_region_boxes)
         self._slide_regions_btn = btn
         v.addWidget(btn)
+        add_btn = QPushButton("Add One More Box")
+        add_btn.setToolTip("Add a single extra box, the same size as the last one.")
+        add_btn.clicked.connect(self._on_add_region_box)
+        self._slide_regions_add_btn = add_btn
+        v.addWidget(add_btn)
         rows = QWidget()
         self._slide_regions_rows_l = QVBoxLayout(rows)
         self._slide_regions_rows_l.setContentsMargins(0, 0, 0, 0)
@@ -165,6 +193,45 @@ class SlideRegionsMixin(_Base):
             return
         self._add_region_box()
         self._sync_slide_regions_from_boxes()
+
+    def _on_place_region_boxes(self):
+        """Put one box per coverslip on the image, spread across the slide.
+
+        Coverslips sit in a row along a slide, so ``n`` boxes are laid out in ``n`` equal bands
+        across the width — each already close to a coverslip, so the operator nudges rather than
+        hunts. Existing boxes are kept: pressing this after adding some tops up to ``n`` rather
+        than throwing away positions already chosen.
+        """
+        from raman.app import dialogs
+        if not (self._state or {}).get("bf_path"):
+            dialogs.warn(self, "Load the slide's bright field first, then place a box on each "
+                               "coverslip.")
+            return
+        spin = getattr(self, "_slide_regions_count", None)
+        want = int(spin.value()) if spin is not None else 1
+        have = len(getattr(self, "_slide_region_rows", []))
+        if have >= want:
+            self._log(f"{have} box(es) already on the slide; use “Add One More Box”, or Remove to "
+                      f"take one off.")
+            return
+        extent = self._bf_extent()
+        for i in range(have, want):
+            rect = self._band_rect(i, want, extent) if extent is not None else None
+            self._add_region_box(rect=rect)
+        self._sync_slide_regions_from_boxes()
+        self._log(f"Placed {want - have} box(es) — drag each onto its coverslip, then choose its "
+                  f"well.")
+
+    @staticmethod
+    def _band_rect(i, n, extent):
+        """The ``i``-th of ``n`` boxes, centred in its own vertical band of the slide."""
+        w, h = extent
+        band = w / float(max(1, n))
+        bw = band * 0.80                       # a margin either side so neighbours never touch
+        bh = h * 0.80
+        x = i * band + (band - bw) / 2.0
+        y = (h - bh) / 2.0
+        return (x, y, bw, bh)
 
     def _add_region_box(self, rect=None, well_id=None):
         """Add one box to the canvas plus its row. ``rect`` is ``(x, y, w, h)`` in PARENT pixels."""
@@ -321,10 +388,18 @@ class SlideRegionsMixin(_Base):
             dialogs.warn(self, f"The coverslips could not be saved as wells: {exc}")
             return
         if report:
-            counts = ", ".join(f"{w}: {n}" for w, n in sorted(report.get("by_well", {}).items()))
+            by_well = report.get("by_well", {}) or {}
+            counts = ", ".join(f"{w}: {n}" for w, n in sorted(by_well.items()))
             gap = report.get("unassigned", 0)
-            self._log(f"Saved slide wells — {counts}"
-                      + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."))
+            if not sum(by_well.values()):
+                # Saved as SETUP, before segmentation. Say what happened and what is still to come,
+                # rather than reporting "0 cells" as though something had gone wrong.
+                self._log(f"Saved {len(by_well)} coverslip(s) as wells: {', '.join(sorted(by_well))}. "
+                          f"No cells yet — segment the slide, then press Save Slide Wells again to "
+                          f"distribute them.")
+            else:
+                self._log(f"Saved slide wells — {counts}"
+                          + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."))
 
     def _sync_seg_by_region_enabled(self):
         """Keep "Segment each coverslip separately" enabled only while coverslip regions exist.
@@ -341,7 +416,7 @@ class SlideRegionsMixin(_Base):
         chk.setEnabled(bool(regions))
         if not regions:
             chk.setChecked(False)            # never leave a ticked box that would refuse to run
-            chk.setToolTip("Add a box over each coverslip first — “Add a Coverslip Box”, in the "
+            chk.setToolTip("Place a box over each coverslip first — “Place Boxes”, in the "
                            "Slide Regions panel under Fit Accuracy — and choose each one's well.")
 
     def _refresh_slide_regions_summary(self):

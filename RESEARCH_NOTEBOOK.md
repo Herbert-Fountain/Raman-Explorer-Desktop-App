@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-362 entries across 4 months, newest first — the same order as the notebook itself.
+363 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 5 entries
+### 2026-09 — 6 entries
 
+- 2026-09-07 — [Defining the wells is setup, not a reward for segmenting first](#2026-09-07--defining-the-wells-is-setup-not-a-reward-for-segmenting-first)
 - 2026-09-07 — [Drawing the coverslip boxes on the image itself, which is what was asked for all along](#2026-09-07--drawing-the-coverslip-boxes-on-the-image-itself-which-is-what-was-asked-for-all-along)
 - 2026-09-07 — [The harness masked the bug it was built to find, and the fix was two-thirds done](#2026-09-07--the-harness-masked-the-bug-it-was-built-to-find-and-the-fix-was-two-thirds-done)
 - 2026-09-07 — [A user-flow harness, and the one-word bug it found in ninety seconds](#2026-09-07--a-user-flow-harness-and-the-one-word-bug-it-found-in-ninety-seconds)
@@ -396,6 +397,53 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — Defining the wells is setup, not a reward for segmenting first
+
+### Motivation
+
+With the boxes finally being drawn on the image, the operator got one box, assigned it a well, pressed
+**Save Slide Wells** — and was told to segment the slide first. Their reply named three problems: *"I
+should not have to segment the slide first to be able to do this, also what about multiple boxes this
+is just one, make the UI/UX more intuitive."*
+
+All three are fair, and the first is the one that matters. Marking out which coverslip is which well
+is **setup**. It is what an operator does before deciding anything about cells. Gating it behind a
+Cellpose run that takes roughly forty minutes on a 259-megapixel slide blocks the only step they had
+come to do, and does so for no technical reason: the refusal was a policy check, not a requirement.
+
+### What was implemented
+
+**Save Slide Wells no longer requires segmentation.** With no cells it writes each coverslip as a
+well carrying its crop, its image and the slide's landmarks, and says so — *"Saved 3 coverslip(s) as
+wells: A2, A4, A6. No cells yet — segment the slide, then press Save Slide Wells again to distribute
+them."* Pressing it again after segmenting re-materialises the same wells and fills the cells in. The
+report distinguishes the two, rather than announcing "0 cells" as though something had failed.
+
+**The count is asked for up front.** A button that added one box left the operator with one box and no
+cue that pressing again would give another — which is exactly what they reported. The panel now asks
+*"Coverslips on this slide: [3]"* and **Place Boxes** puts one box on each, laid out in equal bands
+across the width so every box already sits roughly on a coverslip: on the real slide they land at
+x = 928, 9936 and 18970 across 27,100 px. "Add One More Box" remains for odd cases, and pressing Place
+Boxes again tops up to the requested number rather than discarding positions already chosen.
+
+### Methodological note
+
+Nothing here changes what is stored or measured — the regions are the same rectangles in the same
+parent-pixel frame, and `commit_capture` still owns the refusals that protect the data (an overlap
+between coverslips, or a well that already holds spectra). What changed is *when* the operator is
+allowed to reach that point. The one substantive consequence is that a well can now exist with an
+image and a crop but no cells, which is an honest description of a slide that has been marked out but
+not yet segmented, and is what the well status already encodes.
+
+### Verification
+
+4283 tests pass. The user-flow harness runs 27 steps green against the operator's own 1.58 GB
+Axioscan export, including two new ones that pin the complaints directly: *"ONE press places a box per
+coverslip"* and *"Save Slide Wells works BEFORE segmenting"* (11 s, no warning, three wells created).
+The flow also gained a `--shot` option that saves a screenshot of the window once the boxes are
+placed, so the result can be looked at rather than only asserted; the capture on the real slide shows
+three coloured boxes, one per coverslip.
 
 ## 2026-09-07 — Drawing the coverslip boxes on the image itself, which is what was asked for all along
 

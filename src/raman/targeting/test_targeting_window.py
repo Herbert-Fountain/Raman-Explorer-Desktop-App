@@ -4690,7 +4690,7 @@ def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):
     f._refresh_slide_regions_summary()
     assert f._chk_seg_by_region.isEnabled() is False, "must be gated while no regions are drawn"
     assert f._chk_seg_by_region.isChecked() is False, "a ticked box here would refuse to segment"
-    assert "Add a box over each coverslip first" in f._chk_seg_by_region.toolTip()
+    assert "Place a box over each coverslip first" in f._chk_seg_by_region.toolTip()
 
     f._state["slide_regions"] = {"A2": (0, 0, 100, 100)}
     f._refresh_slide_regions_summary()

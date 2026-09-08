@@ -361,6 +361,8 @@ class _TargetingSurface(Protocol):
     def _refresh_slide_regions_summary(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _sync_seg_by_region_enabled(self, *args: Any, **kwargs: Any) -> Any: ...     # SlideRegionsMixin
     def _on_add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
+    def _on_place_region_boxes(self, *args: Any, **kwargs: Any) -> Any: ...          # SlideRegionsMixin
+    def _band_rect(self, *args: Any, **kwargs: Any) -> Any: ...                      # SlideRegionsMixin
     def _add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...                 # SlideRegionsMixin
     def _remove_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
     def _clear_region_boxes(self, *args: Any, **kwargs: Any) -> Any: ...             # SlideRegionsMixin

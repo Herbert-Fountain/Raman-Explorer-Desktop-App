@@ -369,8 +369,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # The operator loads the slide HERE, in the left column, but the multi-coverslip entry point
         # is a panel in the RIGHT column — and nothing on this side said so, which is how an operator
         # with a three-coverslip slide failed to find the feature at all. One always-visible line.
-        _lbl_multi = QLabel("Several coverslips on this slide? Put a box on each with "
-                            "“Add a Coverslip Box”, in the right panel under Fit Accuracy.")
+        _lbl_multi = QLabel("Several coverslips on this slide? Say how many and press “Place Boxes” "
+                            "in the Slide Regions panel, on the right under Fit Accuracy.")
         _lbl_multi.setWordWrap(True)
         _lbl_multi.setStyleSheet("color: gray; font-size: 11px;")
         grp1_layout.addWidget(_lbl_multi)

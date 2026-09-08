@@ -716,7 +716,7 @@ class SegmentationMixin(_Base):
         else:
             # Single loaded image(s): build the source array for the chosen channel(s).
             if _by_region and not _regions:
-                self._log("Add a box over each coverslip first (Add a Coverslip Box), then re-run to "
+                self._log("Place a box over each coverslip first (Slide Regions), then re-run to "
                           "segment each coverslip separately.", color="red")
                 return
             _bfc = _np.asarray(_bf).astype(_np.float32) if _bf is not None else None

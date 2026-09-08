@@ -1630,10 +1630,12 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             dialogs.warn(parent, "Add a box over each coverslip first (Slide Regions, then “Add a "
                                  "coverslip box”), and choose each one's well.")
             return None
-        if not cells:
-            dialogs.warn(parent, "Segment the slide first (Segment Cells), so there are cells to "
-                                 "distribute to the coverslips.")
-            return None
+        # Deliberately NOT gated on segmentation. Defining which coverslip is which well is SETUP —
+        # an operator marks the slide out before deciding anything about cells, and refusing until
+        # Cellpose has run (~40 minutes on a whole-slide export) blocks the one step they came to do.
+        # With no cells this writes each coverslip as a well with its crop, its image and the slide's
+        # landmarks; pressing it again after segmenting re-materialises the same wells and fills in
+        # the cells. The report says which of the two just happened.
         # Register the capture and stamp each well's crop source HERE. The boxes are drawn on the
         # main image and live in session state, so an experiment is not needed to draw them — which
         # is the point: an operator can frame the coverslips before deciding where they are filed.

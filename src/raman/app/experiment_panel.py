@@ -3036,7 +3036,7 @@ class _ExperimentPanel:
     # comparison get drawn" — no longer has two possible answers.
 
     # The old "Add Multi-Well Capture" route was retired 2026-07-30: multi-sample images are now
-    # carved into wells from Targeting Setup ("Add a Coverslip Box"), which matches how the samples
+    # carved into wells from Targeting Setup ("Slide Regions"), which matches how the samples
     # actually arrive and keeps one place to explain. The Qt-free commit rule it shared
     # (register_capture + assign_regions, all-or-nothing) lives on in capture_split.commit_capture,
     # which the Targeting-side controller callback now calls.

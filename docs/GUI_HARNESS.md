@@ -8,8 +8,8 @@ the PNGs). Source: `src/raman/app/gui_probe.py`, `src/raman/app/gui_capture.py`,
 
 `gui_capture` renders panels; **`src/raman/app/gui_flows.py` drives workflows**. It boots the real app
 through the same `_CAPTURE_READY` seam and then finds widgets **by their visible label** and clicks
-them, because that is what an operator does — they do not call `_on_add_region_box`, they look for
-a button that says "Add a Coverslip Box" and press it.
+them, because that is what an operator does — they do not call `_on_place_region_boxes`, they look for
+a button that says "Place Boxes" and press it.
 
 ```bash
 PYTHONPATH=src python -m raman.app.gui_flows --flow slide_regions

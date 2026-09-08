@@ -672,7 +672,7 @@ def test_opening_a_well_reports_a_failure_instead_of_raising_out_of_the_button(_
 
 
 # The "Add Multi-Well Capture…" panel route was retired 2026-07-30 (samples are now carved into wells
-# from Targeting Setup's "Add a Coverslip Box"). Its behaviours are covered where they now live: the
+# from Targeting Setup's "Slide Regions"). Its behaviours are covered where they now live: the
 # register+assign+rollback transaction by test_capture_split.commit_capture, the eligible-wells /
 # cancel / overlap rules by test_capture_split.plan_slide_regions, and the experiment-folder guard by
 # test_napari_explorer_helpers.test_commit_slide_regions_refuses_without_an_experiment_folder.
