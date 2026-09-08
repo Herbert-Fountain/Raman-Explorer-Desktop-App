@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-358 entries across 4 months, newest first — the same order as the notebook itself.
+359 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 1 entry
+### 2026-09 — 2 entries
 
+- 2026-09-07 — [A pixel size and a calibration are two different things, and now they are two different fields](#2026-09-07--a-pixel-size-and-a-calibration-are-two-different-things-and-now-they-are-two-different-fields)
 - 2026-09-07 — [A second bright field no longer inherits the first one's pixel size](#2026-09-07--a-second-bright-field-no-longer-inherits-the-first-ones-pixel-size)
 
 ### 2026-08 — 19 entries
@@ -392,6 +393,190 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — A pixel size and a calibration are two different things, and now they are two different fields
+
+### Motivation
+
+Two positions in this repository had been in flat contradiction for a month, and neither had ever been
+reconciled in code.
+
+The multi-coverslip design note (`docs/superpowers/specs/2026-07-30-multi-coverslip-slide-design.md`)
+says that a pixel size without paired landmarks is not a calibration. It says so from experience: a
+scale bar drawn from an uncalibrated pixel size on 2026-07-29 had to be withdrawn, and the note's
+conclusion is that "a number alone cannot be trusted." The guard built on that position,
+`view_repair._calibration_ran`, accepts a stored `pixel_size_um` only when at least two landmarks
+carry both a pixel and a stage coordinate.
+
+Commit 50635f5 (2026-08-05) then added `raman/imaging/image_scale.py`, which recovers a real µm/px
+from a BioTek Cytation TIFF's own embedded metadata — `ImageWidthMicrons` divided by that same image's
+pixel width, so the result is self-consistent and survives any downsample the export applied (measured
+on the operator's real files: a 20× tile reads 0.349 µm/px, the same field stitched and exported at
+half resolution reads 0.698). Its commit message states that it sets `state["um_per_px"]`.
+
+It does not, and the entry immediately below this one records why: `_apply_bf_loaded` writes the
+metadata scale into `state["um_per_px"]` and then, two statements later, `_update_corner_ui()` re-runs
+`_refresh_fit_accuracy`, which sets that field back to `None` whenever fewer than three complete
+landmarks stand. A freshly loaded bright field never has any. The write was therefore inert, the
+project's stated position was being upheld by an accident of call order rather than by a decision
+expressed anywhere, and the behaviour was pinned by a test whose failure message invited exactly this
+work: make the change on purpose, with a notebook entry, or leave it alone.
+
+### What was measured before anything was changed
+
+The obvious implementation — let `_refresh_fit_accuracy` fall back to the metadata scale instead of to
+`None` when there is no fit — is unsafe, and the measurement that shows it is short.
+
+`state["um_per_px"]` is not only a pixel size. Four sites read `um_per_px is None` as *this mount is
+not registered, block the coordinate export*: `targeting_export.reopen_export_block_reason` and
+`apply_reopen_safe_state`, the round-append in `targeting_acquisition`, and
+`targeting_session._restore_acquisition_sessions`. That interlock is the P1-1 safety default: a well
+with committed acquisition rounds has its day-0 calibration invalidated on reopen, because a
+re-mounted slide's pixel-to-stage map is unknown until the operator re-registers it.
+
+Run against the real functions, on a reopened committed well:
+
+| state | `um_per_px` | `reopen_export_block_reason` |
+| --- | --- | --- |
+| safe state applied (today) | `None` | blocked — "re-register the re-mounted slide" |
+| safe state + a metadata fallback | 0.5109 | **`None` — export allowed** |
+
+And the fallback would have been reached: `_restore_acquisition_sessions` calls
+`_refresh_fit_accuracy()` on the line immediately after `apply_reopen_safe_state` nulls the field. A
+re-mounted slide whose bright field still carried its own metadata would have been exportable, using
+the *previous* mount's landmark fit, with no warning anywhere.
+
+A second, pre-existing instance of the same hole turned up while tracing this.
+`_on_imaging_scale_changed` — the objective picker — wrote `state["um_per_px"]` directly from the
+Keyence S11 table. Choosing "20x" from a combo box therefore satisfied the same interlock and re-armed
+the export on a re-mounted well: a registration claimed from a dropdown. It had a mirror symptom too,
+because `_refresh_fit_accuracy` nulls the field below three landmarks: an operator who picked their
+objective and *then* began placing landmarks watched their scale silently disappear.
+
+### The resolution: the two documents were never actually in conflict
+
+They describe two different physical quantities that had been sharing one field.
+
+A **scale** answers *how many microns is one pixel*. It is a property of the optics and the file.
+Taking a slide off the stage and putting it back does not change how big a pixel is, so a scale
+survives a re-mount, and a file that records its own physical field size can state one without any
+landmarks at all.
+
+A **registration** answers *where is this pixel on the stage*. It is a property of the mount. A
+re-mount destroys it, and only paired landmarks can re-establish it.
+
+The design note's rule — "a number alone cannot be trusted" — is about **provenance**, not about
+landmarks as such. Its own example is `0.363`, the pixel-size widget's shipped default, which is a
+placeholder and a measurement of nothing; `image_scale.py` had already said the same thing about that
+constant in its own comments. Landmarks were used as the test for "this number has an origin" because
+in July 2026 they were the *only* origin available. `image_scale.py` created a second genuine origin.
+The proxy became too strict for scale while remaining exactly right for registration.
+
+So the metadata scale is legitimate **as a scale** and illegitimate **as a calibration**, and the fix
+is to separate the two meanings rather than to change the fallback.
+
+### What was implemented
+
+`ImageState` gains two runtime fields, routed through `AppState` like the rest of the image concern
+(and therefore covered by `well_scoped_keys`, so a well swap clears them without a hand-maintained
+list):
+
+* `image_um_per_px` — the image's own scale, from the file's embedded metadata or the operator's
+  objective pick;
+* `image_um_per_px_source` — the provenance tag that produced it.
+
+`state["um_per_px"]` keeps its meaning exactly, and is now documented as the registration scale. It is
+written by the landmark fit and nulled by the safety states, and by nothing else. **None of the four
+interlocks changed**, so this work carries no change in export-blocking behaviour.
+
+`image_scale.measurement_scale(state)` is the one place the two may be merged. It returns
+`(um_per_px, source)`, preferring the landmark fit and falling back to the image's own scale, and
+`(None, None)` when nothing has supplied one — which is what keeps an uncalibrated cell area honestly
+in px². It reports the provenance exactly as recorded and never invents one; an unrecorded origin
+comes back as `None` rather than being labelled "image_metadata" because that is the usual case. The
+landmark fit is preferred not because it is necessarily the better scale — a least-squares fit over
+3-6 stage points has its own error, and the metadata division may well beat it — but because it is the
+operator's in-place measurement, and silently overriding it would substitute this code's assumption
+for their own. That is the same reasoning `targeting_registration` already applies when it *warns
+about* rather than replaces a fitted scale disagreeing with the locked one.
+
+The consumers that need a scale now ask for one: `build_recipe.recipe_from_explore_state` in both band
+and cells modes (and so `analysis_ingest`'s µm²/px² gate), the blank-clearance constraint in
+`targeting_gating`, the Explore Cell-Area axis, the perplexity-animation area label, and the
+laser-spot overlay in `targeting_registration`. The error circle beside that overlay keeps reading
+`_fit_worst_px` and is untouched: that radius *is* the fit's residual and is meaningless without the
+fit.
+
+### Methodological decisions
+
+**Cell areas now change unit on file metadata alone, and that is the intended scientific effect.** An
+image whose own metadata records a real micron scale will report `Cell Area (µm²)` where it previously
+reported `Cell Area (px²)`, with no landmarks placed. The argument for accepting this is not
+convenience. Pixel areas are not comparable between images acquired or exported at different scales,
+and this project's own two measured values differ by exactly a factor of two (0.349 versus 0.698
+µm/px), which is a factor of **four** in area. Pooling px² areas across a plate whose images were
+exported at different resolutions was therefore silently wrong, and cell geometry is not a peripheral
+variable here — circularity alone reaches 0.724 on the live/dead label, so area feeds the ML endpoint
+directly.
+
+**Figures were deliberately left out of scope.** A scale bar drawn from a metadata scale is still
+refused; `figure_board` and `view_repair._calibration_ran` are unchanged, and the standing rule that a
+scale bar requires paired landmarks holds. Two reasons. The asymmetry of the error: a cell area
+recorded in the wrong unit is recoverable later from px² and a scale, whereas a wrong scale bar
+printed in a paper is not. And the mechanism: `figure_board.scale_bar` reads a *saved record's*
+`um_per_px`, and every legacy bundle manifest carries the 0.363 placeholder, so extending this to
+figures would have drawn bars from the placeholder on old records unless per-record provenance — which
+those records do not have — were built first.
+
+**One consequence of that policy is a real behavioural change, and it is worth stating rather than
+leaving to be discovered.** `well_view` records the live `state["um_per_px"]` into each well
+observation, and `figure_board.scale_bar` is the only thing that reads it. Because the objective picker
+used to write that field, a well saved straight after an objective pick could carry an
+objective-derived scale into its record and get a scale bar drawn from it. It no longer can. That is
+the intended figure policy — a bar still requires paired landmarks — and it also removes a
+nondeterminism worth naming: the old record depended on operator ordering, because
+`_refresh_fit_accuracy` nulls the field below three landmarks, so touching any landmark control after
+picking the objective silently erased the scale the record would otherwise have kept. A well
+observation's `um_per_px` is now exactly one thing, the landmark fit or nothing. Nothing else consumes
+it (`well_compare` carries it through as metadata and gates comparability on `flatfield_scope` and
+`capture_id`), and the bundle manifest is untouched: `manifest["pixel_size_um"]` is written from the
+pixel-size widget, which still receives the metadata and objective values as before.
+
+**What did not change, stated so a reader does not have to infer it.** No interlock behaviour; no
+export gating; no manifest format; no saved field (`um_per_px` remains deliberately unsavable, and the
+two new fields are runtime-only for the same reason). The pinning test from the entry below was kept
+rather than inverted, because its assertion is still correct under the new design — a bright-field
+load must not establish a registration — and only its rationale needed rewriting.
+
+### Verification
+
+The interlock hazard was reproduced against the real `reopen_export_block_reason` before any code was
+written, and is now a regression guard built on a real `AppState` rather than a dict stand-in (routed
+fields are always present and cannot be popped, only set to `None`, which is the safe state's whole
+mechanism).
+
+Every new guard was mutation-proven individually, reverting one statement at a time and confirming the
+intended test went red and the others stayed green:
+
+* interlock reads `measurement_scale` instead of `um_per_px` — both interlock guards red;
+* interlock blocks unconditionally — the complement guard (a fresh re-registration must still unblock)
+  red, proving that pair is not vacuous;
+* metadata scale never stored — the metadata and carryover guards red;
+* metadata scale stored only when present — the carryover guard red alone;
+* objective picker writes `um_per_px` — both objective guards red;
+* recipe reads `um_per_px` again — the three recipe guards red.
+
+End states were checked on a **real** offscreen-constructed `TargetingWindow`, not only over a
+MagicMock window — the MagicMock harness is what hid the original inert write, because every call
+`_apply_bf_loaded` makes after its µm/px block is a no-op there. Both harnesses are kept: the MagicMock
+tests pin what the method itself writes, the real-window tests pin the end state after the follow-on
+calls have run.
+
+Suites: the static guards (`test_no_conditional_state_restore`, `test_no_dangling_globals`,
+`test_self_attrs_exist`, `test_body_identity`, `test_no_bare_prints`, `test_ui_titlecase`) and the
+targeting, imaging, core and analysis suites. `test_codebase_metrics`'s `MAX_SUBSCRIPTS` ceiling was
+raised 432 to 435 on purpose, with the reason recorded in place: the split necessarily adds two state
+keys, written at the two sites that know a scale without knowing a registration.
 
 ## 2026-09-07 — A second bright field no longer inherits the first one's pixel size
 

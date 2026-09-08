@@ -1741,7 +1741,12 @@ def _bf_ns_for_scale():
 
 def test_apply_bf_loaded_sets_pixel_size_and_um_per_px_from_image_metadata(_app):
     """A BF whose file metadata carries a real scale sets the pixel-size widget (→ segmentation cell
-    diameter) AND state['um_per_px'] (→ cell area in µm², µm gating, scale bar), replacing the default."""
+    diameter) AND state['image_um_per_px'] (→ cell area in µm², µm gating), replacing the default.
+
+    Over a MagicMock window, so it pins what _apply_bf_loaded ITSELF writes, independent of the calls
+    it makes afterwards (which are all no-ops here — that is precisely how the inert um_per_px write
+    hid for a month). The end state on a REAL window is pinned separately by
+    test_a_bright_field_loads_its_own_metadata_scale_as_a_measurement_scale."""
     import numpy as np
     ns = _bf_ns_for_scale()
     img = np.zeros((100, 120), dtype=np.float32)
@@ -1749,7 +1754,11 @@ def test_apply_bf_loaded_sets_pixel_size_and_um_per_px_from_image_metadata(_app)
            "scale": {"um_per_px": 0.6978, "objective": "20x", "source": "biotek_metadata"}}
     targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
     ns._pxsz_spin.setValue.assert_any_call(0.6978)
-    assert ns._state["um_per_px"] == 0.6978
+    assert ns._state["image_um_per_px"] == 0.6978          # the MEASUREMENT scale
+    assert ns._state["image_um_per_px_source"] == "image_metadata"
+    assert ns._state["um_per_px"] is None, (
+        "a bright-field load wrote the REGISTRATION scale from file metadata; that re-arms the "
+        "coordinate export on a re-mounted committed well (see test_targeting_export)")
     ns._lbl_bf_scale.setVisible.assert_called_with(True)
 
 
@@ -1762,13 +1771,19 @@ def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
     res = {"path": "/x/plain.tif", "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0,
            "W": 120, "H": 100, "scale": None}
     targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
-    assert ns._state.get("um_per_px") is None, "no metadata scale → um_per_px untouched"
+    assert ns._state.get("image_um_per_px") is None, (
+        "a file with no embedded scale fabricated one, or inherited the previous image's")
+    assert ns._state.get("image_um_per_px_source") is None
+    assert ns._state.get("um_per_px") is None       # never set by a load, with or without metadata
     ns._lbl_bf_scale.setVisible.assert_called_with(False)
 
 
 def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
     """Picking the objective sets µm/px via the Keyence sheet (S₁₁ = 7.54884 / magnification), into the
-    pixel-size widget (whose valueChanged refreshes the scale bar) and state['um_per_px']."""
+    pixel-size widget (whose valueChanged refreshes the scale bar) and state['image_um_per_px'] — the
+    MEASUREMENT scale. Never state['um_per_px']: an objective says how big a pixel is, not where the
+    slide sits on the stage, and writing the registration field there let a combo box re-arm the
+    coordinate export on a re-mounted committed well."""
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = {}
@@ -1779,7 +1794,10 @@ def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
     targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
     val = ns._pxsz_spin.setValue.call_args.args[0]
     assert abs(val - 0.37744) < 1e-4                             # 7.54884 / 20
-    assert abs(ns._state["um_per_px"] - 0.37744) < 1e-4
+    assert abs(ns._state["image_um_per_px"] - 0.37744) < 1e-4
+    assert ns._state["image_um_per_px_source"] == "objective"
+    assert "um_per_px" not in ns._state, (
+        "the objective picker wrote the REGISTRATION scale — a registration claimed from a dropdown")
     ns._lbl_bf_scale.setVisible.assert_called_with(True)
 
 
@@ -2107,18 +2125,74 @@ def test_a_second_bright_field_without_metadata_does_not_keep_the_first_ones_pix
 
 
 def test_a_bright_field_load_leaves_um_per_px_uncalibrated_until_landmarks_are_fitted(_app):
-    # MEASURED, not assumed: _update_corner_ui at the end of _apply_bf_loaded re-runs the fit, and a
-    # freshly loaded image has no landmarks. Recorded so the inertness of the metadata state write is
-    # visible to the next reader instead of being rediscovered from a puzzling None.
+    # A bright-field load must NEVER establish a registration. This is the interlock half of the
+    # scale/registration split: four export guards read `um_per_px is None` as "this mount is not
+    # registered", and _apply_bf_loaded now says so outright rather than leaving it to the fit refresh
+    # that _update_corner_ui triggers two statements later (which would also clear it, but only by
+    # accident of call ORDER — that accident is how 50635f5 came to claim the opposite in its message).
     tw, *_ = _mk()
     tw.open()
     tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
     assert tw._state.get("um_per_px") is None, (
-        "state['um_per_px'] survived a landmark-free bright-field load. That may well be an "
-        "improvement — but it flips analysis_ingest from px² to µm² cell areas on file metadata "
-        "alone, and the project's position is that a pixel size without paired landmarks is not a "
-        "calibration (a scale bar drawn from one was withdrawn on 2026-07-29). Make that change on "
-        "purpose, with the notebook entry, not as a side effect.")
+        "state['um_per_px'] survived a landmark-free bright-field load. That field is the "
+        "REGISTRATION scale: targeting_export.reopen_export_block_reason reads it to keep a "
+        "re-mounted committed well's coordinate export blocked, so a value that did not come from "
+        "paired landmarks re-arms the laser on a slide whose pixel→stage map is unknown. A scale "
+        "read from the file belongs in state['image_um_per_px'] — see raman.imaging.image_scale.")
+
+
+def test_a_bright_field_loads_its_own_metadata_scale_as_a_measurement_scale(_app):
+    # The other half, and the behavioural change: the file's embedded µm/px IS recovered, with its
+    # provenance, and IS what a measurement uses. Before the split it reached only the (hidden)
+    # pixel-size widget, so cell areas were reported in px² for images carrying a real,
+    # downsample-proof micron scale — and px² areas are not comparable across images at different
+    # scales (0.349 vs 0.698 µm/px on this project's own data is a 4x area difference).
+    from raman.imaging.image_scale import measurement_scale
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert tw._state.get("image_um_per_px") == pytest.approx(0.5109)
+    assert tw._state.get("image_um_per_px_source") == "image_metadata"
+    value, source = measurement_scale(tw._state)
+    assert value == pytest.approx(0.5109) and source == "image_metadata", (
+        "the image's own scale did not reach measurement_scale, so analysis_ingest will keep "
+        "reporting cell areas in px² for an image that knows its own micron scale")
+
+
+def test_a_second_bright_field_without_metadata_does_not_keep_the_first_ones_measurement_scale(_app):
+    # The carryover guard 7769bbf established for um_per_px, now owed by image_um_per_px too: _state
+    # is ONE AppState mutated in place for the whole run, so "no metadata" must mean NO SCALE, never
+    # the previous image's. Otherwise every cell area in image B is reported in µm² computed at
+    # image A's scale, silently and with no error.
+    from raman.imaging.image_scale import measurement_scale
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert measurement_scale(tw._state)[0] == pytest.approx(0.5109)   # control: A's scale is live
+    tw._apply_bf_loaded(_bf_apply_res("/B.tif"))                      # B carries no scale at all
+    assert tw._state.get("image_um_per_px") is None, (
+        "image A's µm/px stayed in image B's measurement scale — B's cell areas would be reported in "
+        "µm² computed at A's scale")
+    assert tw._state.get("image_um_per_px_source") is None, (
+        "the provenance tag outlived the value it described")
+    assert measurement_scale(tw._state) == (None, None)
+
+
+def test_the_objective_picker_sets_a_measurement_scale_and_not_a_registration(_app):
+    # It used to write um_per_px directly, so choosing an objective from a dropdown satisfied
+    # reopen_export_block_reason on a re-mounted committed well. An objective says how big a pixel is;
+    # it says nothing about where the slide sits on the stage.
+    from raman.imaging.image_scale import measurement_scale
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/B.tif"))          # no embedded scale -> nothing known yet
+    assert measurement_scale(tw._state) == (None, None)   # control
+    tw._on_imaging_scale_changed()                        # combo defaults to 20x (0.45)
+    assert tw._state.get("um_per_px") is None, (
+        "the objective picker wrote the REGISTRATION scale; picking '20x' from a combo box would "
+        "then re-arm the coordinate export on a re-mounted committed well")
+    value, source = measurement_scale(tw._state)
+    assert value == pytest.approx(0.37744, abs=1e-4) and source == "objective"
 
 
 # --- _update_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------

@@ -554,11 +554,16 @@ def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_u
     from raman.targeting.targeting_display import DisplayMixin
     ns = _bf_scale_ns()
     DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
-    assert ns._state["um_per_px"] == pytest.approx(0.511), "control: image A's own scale was read"
+    assert ns._state["image_um_per_px"] == pytest.approx(0.511), "control: image A's scale was read"
     DisplayMixin._apply_bf_loaded(ns, _bf_res())          # image B: no embedded scale
-    assert ns._state["um_per_px"] is None, (
+    assert ns._state["image_um_per_px"] is None, (
         "the PREVIOUS image's µm/px survived a bright-field load — every cell area in this image "
         "would be reported in µm² computed at the other image's scale, with no error")
+    assert ns._state["image_um_per_px_source"] is None, "the provenance outlived its value"
+    # The scale moved to image_um_per_px when the SCALE was split from the REGISTRATION (a metadata
+    # µm/px must not satisfy the export interlocks that read um_per_px). um_per_px is now None after
+    # any load, with or without metadata — a bright field never establishes a registration.
+    assert ns._state["um_per_px"] is None
 
 
 def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_pixel_size_widget(_app):
@@ -590,7 +595,9 @@ def test_a_new_bright_field_that_carries_a_scale_still_overrides_the_previous_on
     ns = _bf_scale_ns()
     DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
     DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_B))
-    assert ns._state["um_per_px"] == pytest.approx(0.698)
+    assert ns._state["image_um_per_px"] == pytest.approx(0.698)
+    assert ns._state["image_um_per_px_source"] == "image_metadata"
+    assert ns._state["um_per_px"] is None            # still never a registration
     assert ns._pxsz_spin.value() == pytest.approx(0.698)
     ns._lbl_bf_scale.setVisible.assert_called_with(True)
 

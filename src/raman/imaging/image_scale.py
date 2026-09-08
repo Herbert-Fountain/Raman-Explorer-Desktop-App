@@ -1,20 +1,38 @@
 """image_scale.py — recover the REAL micrometres-per-pixel of a microscopy image, so pixel
 measurements become physical: the scale bar, the cell diameter that Cellpose is given, and cell area.
 
-Two sources, in order of trust:
+**A SCALE IS NOT A REGISTRATION, and conflating the two is a laser-safety bug.** A scale answers "how
+many microns is one pixel" — a property of the optics and the file, which a re-mount does not change.
+A registration answers "where is this pixel on the stage" — a property of the MOUNT, which a re-mount
+destroys, and which only paired landmarks can re-establish. ``state["um_per_px"]`` is the REGISTRATION
+scale and is read by four export interlocks as "is this mount registered"; a scale from any other
+source belongs in ``state["image_um_per_px"]`` and is read back through :func:`measurement_scale`.
+Writing a metadata scale into ``um_per_px`` would let a re-mounted slide export stage coordinates
+built on the previous mount's fit (measured, 2026-09-07 — see the research notebook).
 
-1. **The image's OWN embedded metadata** — authoritative and downsample-proof. BioTek Gen5 / Cytation
+Three sources. :func:`measurement_scale` prefers them in this order:
+
+1. **A WITec landmark fit** (``abs(cal.transform.a)``) — the only source that is also a registration.
+   It lives in ``state["um_per_px"]``; the other two never do. It is preferred not because it is
+   necessarily the more accurate SCALE (a least-squares fit over 3–6 stage points has its own error,
+   and source 2 below may well beat it) but because it is the operator's in-place measurement, and
+   silently overriding it would substitute this code's assumption for their measurement — the same
+   reasoning targeting_registration already applies when it WARNS about, rather than replaces, a
+   fitted scale that disagrees with the locked one.
+
+2. **The image's OWN embedded metadata** — authoritative and downsample-proof. BioTek Gen5 / Cytation
    TIFFs carry a ``<BTIImageMetaData>`` XML in the TIFF ImageDescription with the physical field size
    (``ImageWidthMicrons``) and the pixel dimensions. µm/px = ``ImageWidthMicrons / (image pixel width)``.
    Because both the micron span and the pixel count are read from the SAME image, this stays correct even
    when a montage was exported downsampled: the physical span is fixed, the pixel count shrinks, so the
    ratio grows to match (measured on real data: tiles 0.349 µm/px, the half-res stitched montage 0.698).
 
-2. **The objective magnification** (a Keyence-style S₁₁ table) — a fallback for images with no embedded
+3. **The objective magnification** (a Keyence-style S₁₁ table) — a fallback for images with no embedded
    scale. µm/px = ``(S₁₁ = K/magnification) × binning / zoom × downsample``. The operator supplies the
    objective; binning/zoom/downsample default to 1.
 
-This is pure (regex + a division); the loaders call it and push the result into the pixel-size widget.
+This is pure (regex, a division, and a dict read); the loaders call it and push the result into the
+pixel-size widget and ``image_um_per_px``.
 """
 from __future__ import annotations
 
@@ -26,6 +44,51 @@ import re
 #: when the new image supplies no scale of its own: an image with no scale must fall back to the
 #: neutral default, never to the LAST image's number.
 PIXEL_SIZE_DEFAULT_UM = 0.363
+
+#: Provenance tags for a µm/px value. A measurement reported in µm must be able to say which of these
+#: produced its scale — the whole content of the 2026-07-29 withdrawal is that a number whose origin
+#: cannot be named is not evidence. ``PIXEL_SIZE_DEFAULT_UM`` is deliberately NOT one of these: it is a
+#: placeholder, and a measurement must never be derived from it.
+SCALE_SOURCE_FIT = "landmark_fit"          # paired landmarks: a scale AND a registration
+SCALE_SOURCE_METADATA = "image_metadata"   # the file's own embedded physical field size
+SCALE_SOURCE_OBJECTIVE = "objective"       # the operator's objective pick, via the S₁₁ table
+
+
+def measurement_scale(state):
+    """The µm/px a MEASUREMENT may use and where it came from: ``(um_per_px, source)``.
+
+    Returns ``(None, None)`` when no source has supplied a scale, which is what makes a cell area
+    report honest ``px²`` instead of µm² at some other image's scale. Prefers the landmark fit
+    (``state["um_per_px"]``) because it measures the actual imaging path in place; falls back to the
+    image's own scale (``state["image_um_per_px"]`` — file metadata or the objective pick).
+
+    **Do not use this to decide whether to export stage coordinates.** It answers "how big is a pixel",
+    not "is this mount registered", and it deliberately returns a value in exactly the case the export
+    interlocks must refuse: a re-mounted slide whose bright field still carries its own metadata. Those
+    interlocks read ``state["um_per_px"]`` directly and must keep doing so.
+
+    Takes any mapping (AppState or a plain dict), so a caller with a dict stand-in still works. A
+    non-positive or non-numeric scale is treated as absent rather than propagated into an area."""
+    def _pos(v):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return v if v > 0 else None
+    if state is None:
+        return None, None
+    fit = _pos(state.get("um_per_px"))
+    if fit is not None:
+        return fit, SCALE_SOURCE_FIT
+    img = _pos(state.get("image_um_per_px"))
+    if img is not None:
+        # The source is reported EXACTLY as recorded, and stays None when nothing recorded it. Naming
+        # an unrecorded origin "image_metadata" because that is the usual one would manufacture the
+        # very provenance this split exists to protect; a caller that must print the source can say
+        # so instead. A present value with a None source is still unambiguous — (None, None) is the
+        # only "no scale" answer.
+        return img, (state.get("image_um_per_px_source") or None)
+    return None, None
 
 
 #: Keyence objective sheet: the base scaling S₁₁ (µm/px at zoom=1, no binning) is K/magnification for

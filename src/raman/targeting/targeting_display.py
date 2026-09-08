@@ -626,9 +626,19 @@ class DisplayMixin(_Base):
 
     def _on_imaging_scale_changed(self, *_a):
         """Objective (+ binning + zoom) → µm/px via the Keyence S₁₁ table, pushed into the pixel-size
-        widget (whose valueChanged refreshes the scale bar) and state['um_per_px'] (cell area in µm², µm
-        gating). The operator picks the objective they imaged with — no landmarks or embedded file scale
-        needed. A file that carries its own scale still overrides this on load."""
+        widget (whose valueChanged refreshes the scale bar) and state['image_um_per_px'] (cell area in
+        µm², µm gating). The operator picks the objective they imaged with — no landmarks or embedded
+        file scale needed. A file that carries its own scale still overrides this on load.
+
+        It writes the MEASUREMENT scale, never ``state['um_per_px']``. Knowing which objective was on
+        the turret says how big a pixel is; it says nothing about where the slide sits on the stage.
+        This used to write ``um_per_px`` directly, which meant picking an objective from a dropdown
+        silently satisfied ``reopen_export_block_reason`` on a re-mounted committed well and unblocked
+        the coordinate export — a registration claimed from a combo box. It also had the mirror
+        symptom: because ``_refresh_fit_accuracy`` nulls ``um_per_px`` below three landmarks, an
+        operator who picked their objective and THEN began placing landmarks watched their scale
+        vanish. Both were the one field answering two questions; ``image_um_per_px`` is untouched by
+        the fit refresh and invisible to the interlocks."""
         from raman.imaging import image_scale as _iscale
         combo = getattr(self, "_imaging_obj_combo", None)
         mag = combo.currentData() if combo is not None else None
@@ -643,7 +653,8 @@ class DisplayMixin(_Base):
         except ValueError:
             return
         self._pxsz_spin.setValue(umpp)           # valueChanged → _refresh_scale_bar (live bar)
-        self._state["um_per_px"] = umpp
+        self._state["image_um_per_px"] = umpp
+        self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_OBJECTIVE
         _lbl = getattr(self, "_lbl_bf_scale", None)
         if _lbl is not None:
             _lbl.setText(f"Scale: {umpp:.4f} µm/px  ({combo.currentText()}, Keyence objective)")
@@ -1153,45 +1164,49 @@ class DisplayMixin(_Base):
         self._state["bf_orig_name"] = short
         self._lbl_bf_filename.setText(short)
         self._lbl_bf_filename.setStyleSheet("color: black;")
-        # Real µm/pixel from the image's own metadata → the pixel-size widget (which drives the
-        # segmentation cell diameter and the length the scale bar draws) AND state["um_per_px"] (cell
-        # area in µm² rather than px², the Explore Cell-Area axis, µm gating). A later WITec landmark
-        # fit still overrides both.
+        # µm/pixel from the image's OWN metadata. WHERE it goes is the whole point of the
+        # scale/registration split (see raman.imaging.image_scale):
         #
-        # Assigned UNCONDITIONALLY, with "no metadata scale" falling back to NO SCALE. This is the
-        # NEW-IMAGE path and `_state` is one AppState reused for the whole run, so a version that only
-        # skipped the assignment did not leave the value "untouched" — it kept the PREVIOUS IMAGE's
-        # µm/px, silently and with no error, and every cell area in the new image was then reported in
-        # µm² computed at the other image's scale. `um_per_px` is deliberately NOT savable for exactly
-        # this reason ("carrying well A's microns-per-pixel into well B would corrupt every coordinate
-        # in it" — app_state.well_scoped_keys); None is its established empty value and is what makes
-        # analysis_ingest fall back to honest px². The widget has no None, so it returns to the neutral
-        # shipped default rather than staying on the other image's number.
+        #   _pxsz_spin                     -> the Cellpose cell diameter + the scale bar's length
+        #   state["image_um_per_px"]       -> the MEASUREMENT scale: cell area in µm², µm gating, the
+        #                                     laser-spot overlay. Read back via measurement_scale().
+        #   state["um_per_px"]             -> NOT this. That field is the REGISTRATION scale.
         #
-        # The SESSION path needs no exception here: it runs this apply at step 1 and re-establishes
-        # both behind it — _restore_landmarks (step 2) writes um_per_px on BOTH branches of the fit
-        # (the fitted scale, or None under three landmarks) and _restore_params (step 4) puts
-        # manifest["pixel_size_um"] back into the widget. Pinned by test_session_carryover.
+        # The metadata scale is deliberately kept OUT of um_per_px. A scale read from a file says how
+        # big a pixel is; it says nothing about where the slide sits on the stage, and four export
+        # interlocks read `um_per_px is None` as "this mount is not registered, block the export".
+        # MEASURED 2026-09-07: a reopened committed well runs apply_reopen_safe_state (um_per_px ->
+        # None, export blocked) and _refresh_fit_accuracy one line later (targeting_session, in
+        # _restore_acquisition_sessions). Had the metadata scale reached um_per_px by either route,
+        # reopen_export_block_reason would have returned None and the operator could have exported
+        # stage coordinates built on the PREVIOUS mount's fit, with no warning. Pinned by
+        # test_targeting_window + test_targeting_export.
         #
-        # MEASURED, 2026-09-07, on the real window — read this before trusting the state write above.
-        # `_update_corner_ui()` at the end of this method re-runs `_refresh_fit_accuracy`, which sets
-        # um_per_px=None whenever there are fewer than three landmarks. A fresh bright-field load has
-        # none (`_do_reset_corners` just cleared them), so on THIS path the state write is immediately
-        # undone and `state["um_per_px"]` ends as None regardless of what the file's metadata said.
-        # In practice, therefore, `state["um_per_px"]` means "the landmark-fit scale, or nothing" and
-        # the metadata value survives only in the pixel-size widget below. That is the behaviour the
-        # project wants (docs/superpowers/specs/2026-07-30-multi-coverslip-slide-design.md: a pixel
-        # size is not a calibration without paired landmarks, and a scale bar drawn from one had to be
-        # withdrawn) — but it is an accident of call ORDER, not a decision expressed in code, and the
-        # commit that added this block (50635f5) describes the opposite. Left as-is deliberately:
-        # making the metadata value survive would flip analysis_ingest from px² to µm² areas on
-        # file metadata alone, which is a scientific call for the operator, not a drive-by change.
-        # test_targeting_window pins the measured end state so it cannot drift either way in silence.
-        from raman.imaging.image_scale import PIXEL_SIZE_DEFAULT_UM as _PXSZ_DEFAULT
+        # All four are assigned UNCONDITIONALLY, with "no metadata scale" falling back to NO SCALE and
+        # never to the last image's. This is the NEW-IMAGE path and `_state` is one AppState reused
+        # for the whole run, so a version that merely skipped the assignment did not leave the value
+        # "untouched" — it kept the PREVIOUS IMAGE's µm/px silently, and every cell area in the new
+        # image was then reported in µm² computed at the other image's scale (7769bbf). image_um_per_px
+        # is routed into ImageState for the same reason, so well_scoped_keys covers it on a well swap.
+        # The widget has no None, so it returns to the neutral shipped default.
+        #
+        # `um_per_px = None` is STATED here rather than left to the `_update_corner_ui()` below, which
+        # re-runs _refresh_fit_accuracy and would also clear it (a fresh load has no landmarks —
+        # `_do_reset_corners` just ran). Leaning on that made the invariant an accident of call ORDER
+        # instead of a decision expressed in code, which is how 50635f5 came to claim in its message
+        # the opposite of what the code did. A new image carries no registration; say so outright.
+        #
+        # The SESSION path needs no exception: it runs this apply at step 1 and re-establishes
+        # everything behind it — _restore_landmarks (step 2) writes um_per_px on both branches of the
+        # fit, and _restore_params (step 4) puts manifest["pixel_size_um"] back into the widget.
+        # Pinned by test_session_carryover.
+        from raman.imaging import image_scale as _iscale
         _sc = res.get("scale") or {}
         _umpp = float(_sc["um_per_px"]) if _sc.get("um_per_px") else None
-        self._state["um_per_px"] = _umpp
-        self._pxsz_spin.setValue(_umpp if _umpp else _PXSZ_DEFAULT)
+        self._state["um_per_px"] = None                 # registration: a new image has none, ever
+        self._state["image_um_per_px"] = _umpp          # measurement scale (None when the file has none)
+        self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_METADATA if _umpp else None
+        self._pxsz_spin.setValue(_umpp if _umpp else _iscale.PIXEL_SIZE_DEFAULT_UM)
         _lbl_sc = getattr(self, "_lbl_bf_scale", None)
         if _umpp:
             _obj = _sc.get("objective")
@@ -1218,6 +1233,7 @@ class DisplayMixin(_Base):
                  color="orange")
             return
         import os as _os
+        from raman.imaging import image_scale as _iscale_warn   # closed over by _on_done below
         self._state["_bf_loading"] = True
         self._mark_dirty()                            # loading a brightfield image is a saved change
         self._show_loading(f"Loading {_os.path.basename(path)} …")
@@ -1232,7 +1248,11 @@ class DisplayMixin(_Base):
             except Exception as exc:
                 self._log(f"ERROR displaying BF: {exc}", color="red")
                 return
-            if self._state.get("um_per_px") is None:
+            # The MEASUREMENT scale, not the registration field. `um_per_px` is now None after every
+            # bright-field load by construction (a new image has no landmarks), so testing it here
+            # would fire this warning on every load — including the loads that DID recover a real
+            # scale from the file, which is precisely the opposite of what it is for.
+            if _iscale_warn.measurement_scale(self._state)[0] is None:
                 # Say it on the INTERACTIVE path only. The apply clears µm/px for an image that
                 # carries none rather than inheriting the last image's, which is right but silent —
                 # and the operator who had just set the scale from the objective picker would

@@ -68,9 +68,14 @@ class RegistrationMixin(_Base):
         return (1.22 * (self._laser_nm / 1000.0) / na) if na else None
 
     def _laser_spot_radius_px(self):
-        """Spot radius in BF pixels, or None if no calibration / NA yet."""
+        """Spot radius in BF pixels, or None if no scale / NA yet.
+
+        Converting a spot DIAMETER in µm into pixels needs a scale, not a registration, so this asks
+        :func:`image_scale.measurement_scale`. The error circle beside it is different and stays on
+        ``_fit_worst_px``: that radius IS the fit's residual and is meaningless without the fit."""
+        from raman.imaging.image_scale import measurement_scale as _ms_spot
         d = self._laser_spot_diam_um()
-        umpp = self._state.get("um_per_px")
+        umpp = _ms_spot(self._state)[0]
         if not d or not umpp or umpp <= 0:
             return None
         return (d / 2.0) / umpp
@@ -156,13 +161,23 @@ class RegistrationMixin(_Base):
         if len(comp) < 3 or bf is None:
             # No valid fit -> DROP the fit-derived values so nothing downstream reads a registration
             # that no longer exists: _toggle_err_circle gates on _fit_worst_px (its "no fit yet" guard
-            # then fires), and _laser_spot_radius_px + the Explore Cell-Area axis reuse um_per_px.
-            # Otherwise "Clear all" landmarks leaves the error-circle drawable at the DELETED fit's
-            # precision while the text correctly says "need >=3" (task_48230369).
-            # Clear both fit-derived values by SETTING them to None (not popping): both readers use
-            # _state.get(...) + `not r`, so present-None ≡ absent here, and set-None is the form a routed
-            # key requires (a routed key can't be popped/deleted). This makes _fit_worst_px ready to route
-            # into RegistrationState (backlog A2) alongside um_per_px, which is already routed.
+            # then fires). Otherwise "Clear all" landmarks leaves the error-circle drawable at the
+            # DELETED fit's precision while the text correctly says "need >=3" (task_48230369).
+            # Clear both by SETTING them to None (not popping): both readers use _state.get(...) +
+            # `not r`, so present-None ≡ absent here, and set-None is the form a routed key requires (a
+            # routed key can't be popped/deleted). This makes _fit_worst_px ready to route into
+            # RegistrationState (backlog A2) alongside um_per_px, which is already routed.
+            #
+            # Clearing um_per_px here is what makes it mean REGISTRATION rather than "pixel size", and
+            # it is load-bearing: reopen_export_block_reason reads `um_per_px is None` to keep a
+            # re-mounted committed well's coordinate export blocked, and _restore_acquisition_sessions
+            # calls THIS METHOD one line after apply_reopen_safe_state nulls it. A fallback to any
+            # non-landmark scale here (the image's metadata, the objective pick) would therefore
+            # re-arm the export on a slide whose pixel->stage map is unknown — measured 2026-09-07,
+            # and pinned by test_targeting_export. Measurements that need only a SCALE do not read
+            # this field: cell area, µm gating and the laser-spot overlay go through
+            # image_scale.measurement_scale, which falls back to state["image_um_per_px"] and is
+            # untouched by the fit. A pixel size is not a calibration; the two now have two fields.
             self._state["_fit_worst_px"] = None       # error-circle radius: no fit -> no radius
             self._state["um_per_px"] = None           # routed AppState field (default None)
             # No fit yet — leave the readout blank (the "need ≥3…" placeholder was removed). A

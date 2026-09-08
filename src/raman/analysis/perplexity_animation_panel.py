@@ -534,15 +534,16 @@ class PerplexityAnimationPanel:
 
     def _area_label(self):
         """The area colorbar label WITH its unit. Prefer the authoritative `ctx.area_label`
-        (produced by analysis_ingest); else reconstruct it from the pixel calibration exactly as
-        analysis_ingest does (µm² when `um_per_px` is set, else px²); else fall back to a unit-less
-        'Cell area' rather than fabricate a unit we can't verify."""
+        (produced by analysis_ingest); else reconstruct it from the pixel scale exactly as
+        analysis_ingest does (µm² when image_scale.measurement_scale finds one, else px²); else fall
+        back to a unit-less 'Cell area' rather than fabricate a unit we can't verify."""
         lbl = getattr(self.ctx, "area_label", None)
         if lbl:
             return str(lbl)
         st = getattr(self.ctx, "app_state", None)
         try:
-            umpp = st.get("um_per_px") if st is not None else None
+            from raman.imaging.image_scale import measurement_scale as _ms_lbl
+            umpp = _ms_lbl(st)[0] if st is not None else None
         except Exception:
             umpp = None
         if umpp:

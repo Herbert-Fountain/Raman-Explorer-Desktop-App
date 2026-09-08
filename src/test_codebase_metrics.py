@@ -207,7 +207,15 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 432       # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
+MAX_SUBSCRIPTS = 435       # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
+                           # 432→435 on 2026-09-07: splitting the µm/px SCALE off the REGISTRATION
+                           # scale. state["um_per_px"] is read by four export interlocks as "is this
+                           # mount registered", so a scale from file metadata or the objective picker
+                           # cannot live there — it would unblock the coordinate export on a
+                           # re-mounted slide. The image's own scale + its provenance therefore need
+                           # two more keys (image_um_per_px, image_um_per_px_source), written at the
+                           # two sites that know a scale without knowing a registration:
+                           # _apply_bf_loaded (+2) and _on_imaging_scale_changed (+1).
                            # is written into session state as `um_per_px`, from the TWO paths that can set it
                            # — the Keyence objective picker (_on_imaging_scale_changed) and the on-load
                            # metadata read (_apply_bf_loaded) — so the scale bar, segmentation cell diameter,
