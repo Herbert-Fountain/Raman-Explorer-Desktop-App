@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-358 entries across 4 months, newest first — the same order as the notebook itself.
+359 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 1 entry
+### 2026-09 — 2 entries
 
+- 2026-09-07 — ["Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread](#2026-09-07--draw-slide-regions-silently-did-nothing-on-a-real-whole-slide-image-a-36-gb-preview-on-the-ui-thread)
 - 2026-09-07 — [The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable](#2026-09-07--the-multi-coverslip-slide-regions-panel-was-rendering-below-the-fold-and-the-draw-dialogs-defaults-were-unusable)
 
 ### 2026-08 — 19 entries
@@ -392,6 +393,85 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — "Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread
+
+### Motivation
+
+With the panel finally reachable (entry below), the operator restarted the application, clicked
+**Draw Slide Regions** on their three-coverslip slide — and no dialog appeared. No error, no message,
+nothing in the log. Reaching for something that did work, they placed four calibration landmarks at
+the corners of the first coverslip, which is the wrong tool and cannot define a region. They then
+described what they actually wanted: drag a box over a coverslip, resize it, and add identically
+sized boxes on the other two.
+
+### What was wrong
+
+The bright field is an Axioscan export: **9569 × 27100 × 3, uint16, a 1.58 GB file** — 259
+megapixels. `load_capture_preview` read it whole through `skimage.io.imread` (1.56 GB) and then
+called `img.mean(axis=-1)` to collapse the colour planes, which allocates a **float64 copy of the
+full frame, a further 2.07 GB**, before anything was strided down for display. That is a ~3.6 GB
+spike, requested from an application already holding the same bright field and its fluorescence, and
+it happened synchronously on the UI thread inside the button's own slot. The click either thrashed or
+failed to allocate; either way the operator saw nothing at all, because `_on_draw_slide_regions`
+caught only `ValueError`, so anything else left the slot with no dialog, no warning, and no log line.
+
+This had been flagged in review as a theoretical risk at the *re-exported* resolution. It was not
+theoretical — it was the operator's actual working file.
+
+### What was implemented
+
+**The preview is now read strided, not whole.** The tiff is tiled and uncompressed, so the shape can
+be read from metadata without decoding a pixel, and the pixels the stride actually touches can be
+pulled through `tifffile`'s zarr view, which fetches tile by tile. Channel collapse now happens
+*after* striding, on a 479 × 1355 array, so the float64 intermediate is kilobytes rather than
+gigabytes. Anything not readable that way — a non-tiff, an untiled file — falls back to the old full
+read, which is still cheaper than before because the collapse moved. Measured on the operator's own
+file: **0.9 s and 75 MB peak**, against a previous path that asked for roughly 3.6 GB.
+
+`load_capture_preview` now returns `(preview, scale, parent_shape)`; the true full-resolution extent
+cannot be recovered from the preview because striding rounds up, and the region clamp needs it.
+
+**Failures now explain themselves.** The draw slot shows a wait cursor and a status line while the
+slide is read, and catches `MemoryError` and any other exception with an operator-facing message
+instead of returning silently.
+
+**Dragging on the image creates a box**, which is what the operator reached for first and what the
+old hint text had always (wrongly) described. A custom pyqtgraph ViewBox turns a left-drag into a new
+region with a live dashed rubber band, ignoring drags too small to be deliberate; a checkbox hands
+left-drag back to panning when it is unticked. **A new box copies the size of the last one**, read
+from the live ROI so that resizing the first box before adding the second carries the resize over —
+coverslips on one slide are the same glass, so they should be framed identically.
+
+### Methodological decision
+
+The automatic placement of a copied box searches for a genuinely free position rather than computing
+one from a grid. The first attempt at this used a fixed lattice and was wrong in a way that only the
+real geometry exposed: a box framing one coverslip is 431 px tall in a 479 px preview, so only two
+fit across and none fit on a second row; the third box wrapped, could not fit, clamped back to the
+top and landed **on top of the first**. The search tries the copied size first and shrinks only if
+the image truly has no room, and it naturally lays boxes out across the width — which is how
+coverslips sit on a slide. Where nothing useful fits, the dialog refuses with a reason rather than
+committing an overlap. Region geometry is unchanged by any of this: the same rectangles, in the same
+parent frame, reach `assign_regions`.
+
+### Verification
+
+The strided read was measured on the operator's real 1.58 GB file before and after (1.0 s / 66 MB for
+the raw read; 0.9 s / 75 MB through the full loader), and the loader's output was checked to be a
+2-D float32 preview with the correct parent shape. The whole path was then run end to end — preview,
+dialog, drag, two copied boxes, well assignment, `plan_slide_regions`, index write and reload — first
+against the real slide and a **copy** of the operator's real experiment folder, and afterwards, once
+the external drive was disconnected, against a synthetic slide chosen to reproduce the identical
+479 × 1355 preview geometry. It commits A2/A4/A6 against one shared capture and survives a reload.
+
+That end-to-end run is what caught the wrapping defect described above; the earlier unit fixtures all
+used geometry where three boxes fit in one row, so none of them exercised the wrap. The real geometry
+is now a regression test in its own right. Each new guard was mutation-proven by reverting one method
+at runtime — drag disabled, size inheritance removed, strided read forced back to a full read — and
+all three went red for their own reason, with an unmutated control staying green. One mutation
+exposed a wrong expectation in a test of mine, which asserted a shrink in a case where no box of any
+useful size can fit; it now asserts what should actually happen, which is that the operator is told.
 
 ## 2026-09-07 — The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable
 

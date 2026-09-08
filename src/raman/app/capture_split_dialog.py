@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 from qtpy.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -65,15 +66,121 @@ def load_capture_preview(path, max_edge: int = PREVIEW_MAX_EDGE):
     :func:`display_to_parent` deliberately ceils outward and would otherwise hand back a window that
     ``well_source.apply_roi`` refuses much later, at "Save Slide Wells", after a whole-slide segmentation.
     """
+    shape = _capture_shape(path)
+    if shape is None:                      # not a tiff we can measure cheaply: read it and measure
+        from skimage.io import imread
+        img = np.asarray(imread(str(path)))
+        shape = (int(img.shape[0]), int(img.shape[1]))
+        step = _preview_step(shape, max_edge)
+        sub = img[::step, ::step]          # stride BEFORE collapsing channels (see below)
+    else:
+        step = _preview_step(shape, max_edge)
+        sub = _read_strided(path, step)
+    if sub.ndim == 3:                      # collapse an RGB export the way the BF loader does
+        sub = sub.mean(axis=-1)            # on the STRIDED array: kilobytes, not gigabytes
+    return (np.ascontiguousarray(sub).astype(np.float32, copy=False),
+            float(step), (int(shape[0]), int(shape[1])))
+
+
+def _preview_step(shape, max_edge: int) -> int:
+    longest = max(int(shape[0]), int(shape[1]))
+    return 1 if longest <= max_edge else int(np.ceil(longest / float(max_edge)))
+
+
+def _capture_shape(path):
+    """``(rows, cols)`` read from tiff metadata without decoding a pixel, or ``None``."""
+    try:
+        import tifffile
+        with tifffile.TiffFile(str(path)) as tf:
+            shape = tf.series[0].shape
+        return (int(shape[0]), int(shape[1]))
+    except Exception:
+        _logger.debug("capture shape not readable from tiff metadata: %s", path, exc_info=True)
+        return None
+
+
+def _read_strided(path, step: int):
+    """Every ``step``-th pixel of a capture, WITHOUT materialising the full image where possible.
+
+    A whole-slide export is enormous — a real Axioscan bright field here is 9569x27100x3 uint16, a
+    1.58 GB file. The previous implementation read it whole (1.56 GB) and then called ``.mean(axis=-1)``
+    on it, which allocates a float64 copy of the full frame (a further 2.07 GB) before anything is
+    strided down. Attempted from the running app, which already holds that same bright field and its
+    fluorescence, that ~3.6 GB spike is what made "Draw Slide Regions" appear to do nothing at all.
+
+    A tiled tiff can be sliced through tifffile's zarr view, which fetches only the tiles a stride
+    touches and streams them: measured at 1.0 s and 66 MB peak on that same file. Everything falls
+    back to the plain read, which is still cheaper than it was because the channel collapse now
+    happens after striding.
+    """
+    try:
+        import tifffile
+        import zarr
+        with tifffile.TiffFile(str(path)) as tf:
+            z = zarr.open(tf.aszarr(level=0), mode="r")
+            return np.asarray(z[::step, ::step])
+    except Exception:
+        _logger.debug("strided tiff read unavailable, falling back to a full read: %s",
+                      path, exc_info=True)
     from skimage.io import imread
-    img = np.asarray(imread(str(path)))
-    if img.ndim == 3:                      # collapse an RGB export the way the BF loader does
-        img = img.mean(axis=-1)
-    parent_shape = (int(img.shape[0]), int(img.shape[1]))
-    longest = max(img.shape[0], img.shape[1])
-    step = 1 if longest <= max_edge else int(np.ceil(longest / float(max_edge)))
-    return (np.ascontiguousarray(img[::step, ::step]).astype(np.float32, copy=False),
-            float(step), parent_shape)
+    return np.asarray(imread(str(path)))[::step, ::step]
+
+
+def _make_region_viewbox(on_drawn):
+    """A pyqtgraph ViewBox whose left-drag draws a NEW region box instead of panning.
+
+    Defined in a factory so pyqtgraph is imported lazily, like every other Qt-heavy import here.
+    ``on_drawn(x, y, w, h)`` is called once, on release, with the dragged rectangle in image pixels;
+    a drag too small to be deliberate is ignored so a stray click does not litter the image. While
+    ``draw_enabled`` is False the box behaves normally and left-drag pans.
+    """
+    import pyqtgraph as pg
+    from qtpy.QtCore import Qt
+
+    class _RegionViewBox(pg.ViewBox):
+        MIN_DRAG_PX = 4.0                     # below this it was a click, not a drag
+
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.draw_enabled = True
+            self._on_drawn = on_drawn
+            self._band = None
+
+        def _rect_from(self, ev):
+            p0 = self.mapToView(ev.buttonDownPos())
+            p1 = self.mapToView(ev.pos())
+            x0, x1 = sorted((float(p0.x()), float(p1.x())))
+            y0, y1 = sorted((float(p0.y()), float(p1.y())))
+            return x0, y0, x1 - x0, y1 - y0
+
+        def mouseDragEvent(self, ev, axis=None):
+            if not self.draw_enabled or ev.button() != Qt.MouseButton.LeftButton:
+                super().mouseDragEvent(ev, axis)
+                return
+            ev.accept()
+            x, y, w, h = self._rect_from(ev)
+            if ev.isFinish():
+                self._clear_band()
+                if w >= self.MIN_DRAG_PX and h >= self.MIN_DRAG_PX:
+                    self._on_drawn(x, y, w, h)
+                return
+            if self._band is None:            # live rubber band while the drag is in progress
+                self._band = pg.RectROI([x, y], [w, h], movable=False, resizable=False,
+                                        pen=pg.mkPen((120, 120, 120), style=Qt.PenStyle.DashLine))
+                self._band.setZValue(10)
+                self.addItem(self._band)
+            else:
+                self._band.setPos([x, y]); self._band.setSize([w, h])
+
+        def _clear_band(self):
+            if self._band is not None:
+                try:
+                    self.removeItem(self._band)
+                except Exception:
+                    _logger.debug("clearing the region rubber band", exc_info=True)
+                self._band = None
+
+    return _RegionViewBox()
 
 
 class _CaptureSplitDialog(QDialog):
@@ -100,19 +207,17 @@ class _CaptureSplitDialog(QDialog):
     # --- construction --------------------------------------------------------
     def _build(self):
         outer = QVBoxLayout(self)
-        # The old wording said "drag a rectangle over each well", but dragging on the image only pans
-        # the view — a box can ONLY be created with the button below, which the text never named. That
-        # left a first-time operator on an empty canvas with nothing working.
-        hint = QLabel("Click <b>“Add Region”</b> below once per coverslip, then drag each coloured "
-                      "box over its coverslip and choose that coverslip's well — each box's colour "
-                      "matches its row. Drag a box by its middle to move it, or by a corner handle "
-                      "to resize. Boxes may be different sizes — frame each coverslip to fit what is "
-                      "actually in it. Boxes must not overlap.")
+        hint = QLabel(
+            "<b>Drag a box over the first coverslip</b>, then choose its well below. Drag again for "
+            "the next coverslip — each new box copies the size of the one before it, so the "
+            "coverslips are framed identically; drag a box by its middle to move it, or by a corner "
+            "handle to resize. “Add Region” adds one without dragging. Boxes must not overlap.")
         hint.setWordWrap(True)
         outer.addWidget(hint)
 
         import pyqtgraph as pg
-        self._plot = pg.PlotWidget()
+        self._viewbox = _make_region_viewbox(self._on_box_drawn)
+        self._plot = pg.PlotWidget(viewBox=self._viewbox)
         self._plot.setAspectLocked(True)
         self._plot.invertY(True)                         # image row-major: y grows downward
         item = pg.ImageItem(self._image, axisOrder="row-major")
@@ -125,9 +230,22 @@ class _CaptureSplitDialog(QDialog):
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self._rows_box)
 
+        _tools = QWidget()
+        _tl = QHBoxLayout(_tools)
+        _tl.setContentsMargins(0, 0, 0, 0)
+        # Left-drag creates a box, which is what an operator reaches for first. That takes the button
+        # away from panning, so make the trade explicit and reversible rather than silent.
+        self._chk_drag = QCheckBox("Drag on the image to create a box")
+        self._chk_drag.setChecked(True)
+        self._chk_drag.setToolTip("On: dragging on the image draws a new region box. "
+                                  "Off: dragging pans the image instead. The mouse wheel always zooms.")
+        self._chk_drag.toggled.connect(self._on_drag_mode_toggled)
+        _tl.addWidget(self._chk_drag, 1)
         add = QPushButton("Add Region")
+        add.setToolTip("Add a box without dragging — same size as the last one you drew.")
         add.clicked.connect(lambda: self.add_region())
-        outer.addWidget(add)
+        _tl.addWidget(add)
+        outer.addWidget(_tools)
 
         self._notice = QLabel("")
         self._notice.setWordWrap(True)
@@ -144,24 +262,83 @@ class _CaptureSplitDialog(QDialog):
         self._refresh_notice()
 
     # --- regions -------------------------------------------------------------
-    def _default_rect(self):
-        """A fresh box placed so it does NOT overlap the boxes already on the image.
+    def _on_drag_mode_toggled(self, checked):
+        self._viewbox.draw_enabled = bool(checked)
 
-        The previous default stepped by half a side, so three clicks of "Add Region" produced three
-        boxes overlapping by 50% each — and overlap was not detected until after the dialog closed,
-        which threw away every box the operator had drawn. Step by a full side plus a gap instead,
-        wrapping onto a new row at the image edge, so the naive "click once per coverslip, assign,
-        press OK" path is valid before anything is dragged.
+    def _on_box_drawn(self, x, y, w, h):
+        """A box the operator dragged on the image, in display pixels.
+
+        Clamped to the image here rather than only on the way out: a drag that starts off the edge of
+        the picture produces a negative origin, and while ``_clamp_to_parent`` would trim the
+        committed region, the box left on screen would still show the untrimmed rectangle — so what
+        the operator saw would not be what was saved.
+        """
+        ih, iw = (float(v) for v in self._image.shape[:2])
+        x0, y0 = max(0.0, float(x)), max(0.0, float(y))
+        x1, y1 = min(iw, float(x) + float(w)), min(ih, float(y) + float(h))
+        if x1 - x0 <= 0 or y1 - y0 <= 0:
+            return                              # dragged entirely outside the image
+        self.add_region(rect=(x0, y0, x1 - x0, y1 - y0))
+
+    def _last_size(self):
+        """``(w, h)`` of the most recently added box, or ``None``.
+
+        Coverslips on one slide are the same piece of glass, so once the operator has framed the
+        first, every other box should start out that size — this is the "add the same sized squares
+        in the other regions" the operator asked for. Taken from the LIVE ROI, so resizing the first
+        box before adding the second carries the resize over.
+        """
+        if not self._rows:
+            return None
+        size = self._rows[-1][0].size()
+        return float(size[0]), float(size[1])
+
+    def _placed_rects(self):
+        return [(float(r[0].pos()[0]), float(r[0].pos()[1]),
+                 float(r[0].size()[0]), float(r[0].size()[1])) for r in self._rows]
+
+    def _free_spot(self, bw, bh, existing):
+        """The first position on a ``bw``x``bh`` lattice where the box clears everything already
+        drawn, or ``None`` if the image has no room for it at that size."""
+        h, w = (float(v) for v in self._image.shape[:2])
+        gap = max(2.0, min(bw, bh) * 0.05)
+        y = gap
+        while y + bh <= h + 1e-6:
+            x = gap
+            while x + bw <= w + 1e-6:
+                if not any(_rectangles_overlap((x, y, bw, bh), e) for e in existing):
+                    return (x, y)
+                x += bw + gap
+            y += bh + gap
+        return None
+
+    def _default_rect(self):
+        """A fresh box the size of the last one, placed where it does NOT overlap what is drawn.
+
+        Two earlier attempts at this were wrong, both in ways that produced an overlapping split.
+        The original stepped by HALF a side, so three "Add Region" clicks gave three 50%-overlapping
+        boxes. Replacing that with a fixed grid then failed on the real slide: a box copied from a
+        coverslip is nearly as tall as the preview (431 of 479 px), so only two fit per row, and the
+        third wrapped to a second row that could not fit, clamped back to the top and landed on top
+        of the first. Search for a genuinely free position instead of computing one, and shrink the
+        box only if the image truly has no room — the search naturally lays boxes out across the
+        width, which is how coverslips sit on a slide.
         """
         h, w = (float(v) for v in self._image.shape[:2])
-        side = min(max(8.0, min(h, w) * 0.3), w, h)
-        gap = side * 0.1
-        step = side + gap
-        per_row = max(1, int((w - gap) // step)) if step > 0 else 1
-        n = len(self._rows)
-        x = min(gap + (n % per_row) * step, max(0.0, w - side))
-        y = min(gap + (n // per_row) * step, max(0.0, h - side))
-        return (x, y, side, side)
+        last = self._last_size()
+        if last is None:
+            side = min(max(8.0, min(h, w) * 0.3), w, h)
+            bw = bh = side
+        else:
+            bw, bh = min(float(last[0]), w), min(float(last[1]), h)
+        bw, bh = max(8.0, bw), max(8.0, bh)
+        existing = self._placed_rects()
+        for shrink in (1.0, 0.75, 0.5, 0.35, 0.25):
+            cw, ch = max(8.0, bw * shrink), max(8.0, bh * shrink)
+            spot = self._free_spot(cw, ch, existing)
+            if spot is not None:
+                return (spot[0], spot[1], cw, ch)
+        return (0.0, 0.0, bw, bh)          # genuinely no room; validate() will say so
 
     def add_region(self, rect=None, well_id=None):
         """Add a draggable region. ``rect`` is in DISPLAY pixels; a default is placed inside the

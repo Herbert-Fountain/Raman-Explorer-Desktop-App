@@ -106,11 +106,32 @@ class SlideRegionsMixin(_Base):
             dialogs.warn(self._root, "Slide regions cannot be committed here — no experiment is open.")
             return
         fl_path = (self._state.get("fl") or {}).get("path")
+        # A whole-slide bright field is large and has to be previewed before the dialog can appear, so
+        # show the operator that something is happening. Anything other than a ValueError used to
+        # escape this slot entirely: the click then did NOTHING VISIBLE — no dialog, no message, not
+        # even a log line — which is exactly how a failure here was first reported.
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import QApplication
+        self._log("Opening the slide-regions view — reading the bright field…")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             regions = commit(bf_path, fl_path)
         except ValueError as exc:                     # an overlap or an acquired well, from commit_capture
             dialogs.warn(self._root, f"Those regions could not be assigned: {exc}")
             return
+        except MemoryError:
+            _logger.exception("out of memory building the slide preview for %s", bf_path)
+            dialogs.warn(self._root,
+                         "There was not enough memory to open this slide for region drawing. Close "
+                         "other applications and try again, or re-export the slide at a smaller size.")
+            return
+        except Exception as exc:                      # never let the click do nothing with no reason
+            _logger.exception("could not open the slide-regions dialog for %s", bf_path)
+            dialogs.warn(self._root,
+                         f"The slide could not be opened for region drawing: {exc}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
         if not regions:
             return                                    # cancelled, or the experiment guard declined
         self._state["slide_regions"] = dict(regions)

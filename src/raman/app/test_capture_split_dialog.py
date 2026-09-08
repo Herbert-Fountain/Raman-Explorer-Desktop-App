@@ -180,7 +180,162 @@ def test_region_rows_are_renumbered_after_a_removal(_app):
     assert numbers == ["1", "2", "3"], f"duplicate/gapped region numbers: {numbers}"
 
 
+# --- drag on the image to create a box, and reuse the last box's size ---------------------------------
+
+def test_dragging_on_the_image_creates_a_region(_app):
+    """The operator's first instinct is to drag a box over the coverslip. That used to only pan the
+    view, leaving them with no way to create a region except a button the hint never named."""
+    d = _dlg()
+    assert d._viewbox.draw_enabled is True, "dragging must create a box by default"
+    d._on_box_drawn(10.0, 20.0, 30.0, 40.0)          # what the viewbox reports on drag release
+    assert len(d._rows) == 1
+    roi = d._rows[0][0]
+    assert (float(roi.pos()[0]), float(roi.pos()[1])) == (10.0, 20.0)
+    assert (float(roi.size()[0]), float(roi.size()[1])) == (30.0, 40.0)
+
+
+def test_a_new_box_copies_the_size_of_the_previous_one(_app):
+    """Coverslips on one slide are the same glass, so after framing the first the operator wants the
+    others framed identically rather than re-dragging each by eye."""
+    d = _dlg(shape=(400, 900))
+    d._on_box_drawn(10.0, 10.0, 120.0, 90.0)          # frame the first coverslip by dragging
+    d.add_region()                                     # "Add Region" for the second
+    d.add_region()                                     # and the third
+    sizes = [(float(r[0].size()[0]), float(r[0].size()[1])) for r in d._rows]
+    assert sizes == [(120.0, 90.0)] * 3, f"boxes should share the drawn size, got {sizes}"
+
+
+def test_boxes_that_copy_a_size_still_do_not_overlap(_app):
+    from raman.session.capture_split import _rectangles_overlap
+    d = _dlg(shape=(400, 900))
+    d._on_box_drawn(10.0, 10.0, 120.0, 90.0)
+    for wid in ("A1", "A3", "A5"):
+        d.add_region(well_id=wid)
+    placed = [(float(r[0].pos()[0]), float(r[0].pos()[1]),
+               float(r[0].size()[0]), float(r[0].size()[1])) for r in d._rows]
+    for i in range(len(placed)):
+        for j in range(i + 1, len(placed)):
+            assert not _rectangles_overlap(placed[i], placed[j]), f"{placed[i]} vs {placed[j]}"
+
+
+def test_copied_boxes_do_not_overlap_when_only_two_fit_per_row(_app):
+    """The real slide's geometry: the preview is 479x1355 and a box framing one coverslip is 431 px
+    tall, so only two fit across and NOTHING fits on a second row. A fixed-grid default wrapped the
+    third box to a row that could not fit, clamped it back to the top, and landed it on the first.
+    Caught only by running the real slide end to end — the earlier fixtures all fit three per row."""
+    from raman.session.capture_split import _rectangles_overlap
+    d = _dlg(shape=(479, 1355))
+    d._on_box_drawn(27.0, 24.0, 406.5, 431.1)          # dragged over the first coverslip
+    for wid in ("A4", "A6"):
+        d.add_region(well_id=wid)
+    placed = [(float(r[0].pos()[0]), float(r[0].pos()[1]),
+               float(r[0].size()[0]), float(r[0].size()[1])) for r in d._rows]
+    assert len(placed) == 3
+    for i in range(len(placed)):
+        for j in range(i + 1, len(placed)):
+            assert not _rectangles_overlap(placed[i], placed[j]), \
+                f"box {i} {placed[i]} overlaps box {j} {placed[j]}"
+
+
+def test_a_box_shrinks_to_fit_rather_than_overlapping(_app):
+    """When a copied box will not fit beside what is drawn but a smaller one will, shrink it —
+    never place an overlapping one, because overlap is refused and costs the whole drawing."""
+    from raman.session.capture_split import _rectangles_overlap
+    d = _dlg(shape=(200, 340))
+    d._on_box_drawn(5.0, 5.0, 190.0, 190.0)            # leaves a strip too narrow for a full copy
+    d.add_region(well_id="A3")
+    a, b = [(float(r[0].pos()[0]), float(r[0].pos()[1]),
+             float(r[0].size()[0]), float(r[0].size()[1])) for r in d._rows]
+    assert not _rectangles_overlap(a, b), f"{a} vs {b}"
+    assert b[2] < a[2], "the second box should have shrunk to fit the remaining strip"
+
+
+def test_an_image_with_no_room_left_is_explained_not_silently_overlapped(_app):
+    """If nothing useful fits, the operator is TOLD, in the dialog, while their boxes still exist —
+    rather than the split being accepted and refused after the dialog has closed."""
+    d = _dlg(shape=(200, 220))
+    d._on_box_drawn(5.0, 5.0, 190.0, 190.0)            # fills the image
+    d.add_region(well_id="A3")
+    for row, wid in zip(d._rows, ("A1", "A3")):
+        row[1].setCurrentIndex(row[1].findData(wid))
+    reason = d.validate()
+    assert reason is not None and "overlap" in reason.lower(), \
+        "a split with no room must be refused with a reason, not accepted"
+
+
+def test_a_box_dragged_past_the_image_edge_is_trimmed_to_the_image(_app):
+    """A drag starting off the picture gives a negative origin. The committed region would be
+    clamped, but the box left on screen would show the untrimmed rectangle — so what the operator
+    sees would not be what is saved."""
+    d = _dlg(shape=(200, 300))
+    d._on_box_drawn(-40.0, -30.0, 150.0, 120.0)
+    roi = d._rows[0][0]
+    x, y = float(roi.pos()[0]), float(roi.pos()[1])
+    w, h = float(roi.size()[0]), float(roi.size()[1])
+    assert (x, y) == (0.0, 0.0), f"origin not trimmed: {(x, y)}"
+    assert x + w <= 300 and y + h <= 200
+    assert (w, h) == (110.0, 90.0), f"the visible box must be the trimmed one, got {(w, h)}"
+
+
+def test_a_drag_entirely_outside_the_image_creates_nothing(_app):
+    d = _dlg(shape=(200, 300))
+    d._on_box_drawn(-500.0, -500.0, 100.0, 100.0)
+    assert d._rows == [], "a drag off the picture must not leave a phantom region"
+
+
+def test_turning_the_drag_mode_off_restores_panning(_app):
+    d = _dlg()
+    d._chk_drag.setChecked(False)
+    assert d._viewbox.draw_enabled is False, "unticking must hand left-drag back to panning"
+    d._chk_drag.setChecked(True)
+    assert d._viewbox.draw_enabled is True
+
+
 # --- the preview loader ------------------------------------------------------------------------------
+
+def test_preview_of_a_huge_rgb_capture_never_materialises_the_full_frame(tmp_path):
+    """The operator's real bright field is 9569x27100x3 uint16 — a 1.58 GB file. The loader used to
+    read it whole and then call .mean(axis=-1), allocating a further float64 copy of the FULL frame
+    (~2.07 GB) before striding. Attempted from the running app, which already held that image and its
+    fluorescence, the spike made "Draw Slide Regions" appear to do nothing. Collapse channels AFTER
+    striding, and read only the strided pixels where the tiff is tiled."""
+    import tifffile
+    p = tmp_path / "big_rgb.tif"
+    # tiled + uncompressed, the same layout as the Axioscan export
+    tifffile.imwrite(str(p), np.zeros((2100, 4300, 3), dtype=np.uint16), tile=(256, 256))
+
+    calls = {"n": 0}
+    real_imread = csd_imread_ref()
+
+    def _counting_imread(*a, **k):
+        calls["n"] += 1
+        return real_imread(*a, **k)
+
+    import skimage.io
+    orig = skimage.io.imread
+    skimage.io.imread = _counting_imread
+    try:
+        img, scale, parent_shape = csd.load_capture_preview(str(p), max_edge=1400)
+    finally:
+        skimage.io.imread = orig
+
+    assert parent_shape == (2100, 4300)
+    assert img.ndim == 2, "channels must be collapsed"
+    assert max(img.shape) <= 1400 and scale > 1.0
+    assert calls["n"] == 0, "a tiled tiff must be read strided, not through a full skimage.io.imread"
+
+
+def csd_imread_ref():
+    import skimage.io
+    return skimage.io.imread
+
+
+def test_preview_falls_back_to_a_full_read_for_a_non_tiff(tmp_path):
+    import imageio.v3 as iio
+    p = tmp_path / "small.png"
+    iio.imwrite(str(p), np.zeros((120, 200), dtype=np.uint8))
+    img, scale, parent_shape = csd.load_capture_preview(str(p), max_edge=1400)
+    assert parent_shape == (120, 200) and scale == 1.0 and img.shape == (120, 200)
 
 def test_preview_downsamples_a_large_capture_and_reports_the_scale(tmp_path):
     import tifffile
