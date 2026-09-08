@@ -148,6 +148,18 @@ def test_overlapping_boxes_are_refused_in_the_dialog_not_after_it_closes(_app):
     assert d.result() != QDialog.DialogCode.Accepted, "must not close on an overlapping split"
 
 
+def test_a_box_clamped_to_zero_area_is_refused_with_its_own_reason(_app):
+    """A region clamped to nothing survives the overlap check (_rectangles_overlap calls a zero-area
+    rect overlapping, so it gets blamed on the wrong thing) and is otherwise only refused by
+    well_source.apply_roi at Save Slide Wells — after the slide has been segmented."""
+    d = csd._CaptureSplitDialog(image=np.zeros((400, 600), dtype=np.float32), scale=1.0,
+                                wells=["A1"], parent_shape=(100, 100))   # parent smaller than preview
+    d.add_region(rect=(200, 200, 50, 50), well_id="A1")                  # entirely outside the parent
+    assert d.assignments()["A1"][2:] == (0, 0), d.assignments()
+    reason = d.validate()
+    assert reason is not None and "none of the slide" in reason, repr(reason)
+
+
 def test_touching_boxes_are_still_allowed(_app):
     # Adjacent coverslips share an edge; zero shared AREA is legal (capture_split uses a strict <).
     d = _dlg()

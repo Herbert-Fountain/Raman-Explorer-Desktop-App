@@ -457,6 +457,14 @@ class _CaptureSplitDialog(QDialog):
         # was refused, the dialog was gone, and every box the operator had drawn was lost, because the
         # next attempt opens an empty dialog. Refuse here instead, while the boxes still exist.
         placed = self.assignments()
+        # A box clamped to nothing (dragged off the slide, or a preview/parent mismatch) survives the
+        # overlap check — _rectangles_overlap reports a zero-area rect as overlapping, so it would be
+        # blamed on the wrong thing — and is only refused by well_source.apply_roi far downstream, at
+        # "Save Slide Wells", after the slide has been segmented.
+        empty = sorted(w for w, (_x, _y, ww, hh) in placed.items() if ww <= 0 or hh <= 0)
+        if empty:
+            return (f"The box for {', '.join(empty)} covers none of the slide — drag it back over "
+                    f"the coverslip.")
         items = sorted(placed.items())
         for i in range(len(items)):
             for j in range(i + 1, len(items)):

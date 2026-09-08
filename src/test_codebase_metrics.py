@@ -207,7 +207,19 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 432       # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
+MAX_SUBSCRIPTS = 435       # 433→435 on 2026-09-07: persisting the multi-coverslip split. The manifest
+                           # write and the UNCONDITIONAL `_restore_slide_regions` each touch
+                           # `_state["slide_regions"]`; the restore must be unconditional (see
+                           # test_no_conditional_state_restore) or reopening a session inherits the
+                           # PREVIOUS slide's coverslip boxes. `slide_regions` is not a routed key, so
+                           # there is no typed accessor to migrate to.
+                           # 432→433 on 2026-09-07: gui_flows, the operator-perspective harness, writes
+                           # `_state["mosaic_cells"]` once to stand in for a Cellpose run so the flow can
+                           # exercise the REAL crop + per-well write on a real whole-slide image without a
+                           # ~40-minute segmentation. `mosaic_cells` is a ROUTED key whose subscript form is
+                           # the established idiom for it (app_state.py notes ~50 such accesses), so there is
+                           # no typed accessor to migrate to. Harness-only; no production path added one.
+                           # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
                            # is written into session state as `um_per_px`, from the TWO paths that can set it
                            # — the Keyence objective picker (_on_imaging_scale_changed) and the on-load
                            # metadata read (_apply_bf_loaded) — so the scale bar, segmentation cell diameter,

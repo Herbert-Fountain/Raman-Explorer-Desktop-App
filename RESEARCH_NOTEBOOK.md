@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-360 entries across 4 months, newest first — the same order as the notebook itself.
+361 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 3 entries
+### 2026-09 — 4 entries
 
+- 2026-09-07 — [The harness masked the bug it was built to find, and the fix was two-thirds done](#2026-09-07--the-harness-masked-the-bug-it-was-built-to-find-and-the-fix-was-two-thirds-done)
 - 2026-09-07 — [A user-flow harness, and the one-word bug it found in ninety seconds](#2026-09-07--a-user-flow-harness-and-the-one-word-bug-it-found-in-ninety-seconds)
 - 2026-09-07 — ["Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread](#2026-09-07--draw-slide-regions-silently-did-nothing-on-a-real-whole-slide-image-a-36-gb-preview-on-the-ui-thread)
 - 2026-09-07 — [The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable](#2026-09-07--the-multi-coverslip-slide-regions-panel-was-rendering-below-the-fold-and-the-draw-dialogs-defaults-were-unusable)
@@ -395,6 +396,83 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-07 — The harness masked the bug it was built to find, and the fix was two-thirds done
+
+### Motivation
+
+The previous entry reported the multi-coverslip workflow fixed and verified by a new user-flow
+harness. A three-lens adversarial review of that work found the central claim was wrong: the bug was
+still live in two places, and the harness could not see it.
+
+### What was wrong
+
+**The `Path`-as-dialog-parent fault survived in the controller.** The six call sites in the Slide
+Regions mixin were corrected; `napari_explorer.py` still had two, in `commit_slide_regions` and
+`save_slide_wells`. The mechanism is worse than first understood. `dialogs.main_parent` probes
+`owner._viewer.window._qt_window`, then `owner.root`, then `owner._central`, and accepts the first
+result that `is not None`. **`pathlib.Path` has a `.root` attribute** — `'\\'` on Windows, `''` when
+relative — so a Path owner returned a *string*, and `QMessageBox(str)` raises `TypeError`. Measured:
+`main_parent(Path('C:/x')) -> '\\'`.
+
+The consequence was the same symptom the operator had reported twice. `_on_save_slide_wells` had no
+exception handler at all, so pressing **Save Slide Wells** before segmenting raised into the Qt slot
+and the button did nothing, with no message — on code that had just been declared fixed.
+
+**The harness could not see it.** Its `DialogRecorder` replaced `dialogs.warn`/`info`/`error`
+outright, so `main_parent` was never called and the real message box never constructed. The flow
+recorded the message text and reported PASS. A test double that replaces *more* than the thing under
+test manufactures precisely the blind spot the harness existed to close — the same shape of error as
+the injected `split` seam described in the entry below, one layer up.
+
+### What was implemented
+
+The fix is at three levels, because fixing only the call sites would leave the trap armed for the
+next one. `main_parent` now returns a value only when `isinstance(got, QWidget)`; both controller
+sites pass the owner rather than a Path; and `save()` is wrapped so that button can never again be
+the one that does nothing. The existing unit test asserted `main_parent(root="ROOT") == "ROOT"` — it
+had pinned the defect in place with strings — and now uses real widgets, alongside a guard that
+`main_parent(Path(...)) is None`, mutation-proven red against the old `is not None` check. The
+recorder now resolves the owner and builds the real box (never `exec`s it), and records anything that
+raises; replayed against the old code it reports the TypeError, so this class of fault is visible to
+the harness from now on.
+
+Three further defects from the same review. A box clamped to zero area passed `validate()` — and
+`_rectangles_overlap` calls a zero-area rectangle *overlapping*, so it would have been blamed on the
+wrong thing — and was refused only by `apply_roi` at Save Slide Wells, after segmentation; it is now
+refused in the dialog with its own reason. `ModalDriver` restored the **inherited** `QDialog.exec`
+into the subclass's `__dict__`, where it can no longer bind, so the region dialog could never be
+opened twice in one process; it now restores the class's own attribute or deletes it. And the wait
+cursor was set around a call that runs the modal *inside itself*, leaving an hourglass over the whole
+drawing session on a drag-to-draw interface; it now covers only the preview read.
+
+### Methodological decision
+
+`slide_regions` is now persisted — added to `SAVABLE_KEYS`, written to the session manifest, and
+restored by `_restore_slide_regions`. Raman acquisition spans sittings, so a split that evaporates on
+reopen is not a usable workflow: the coverslip boxes were lost and per-coverslip segmentation
+re-locked itself.
+
+The restore is **unconditional**, and that is the load-bearing part. `_state` is one `AppState` reused
+for the whole run and mutated in place, so `if rec: self._state[k] = rec` does not mean "restore" — it
+means "keep whatever the previously-open session left here". For this key that would silently split
+one slide by *another slide's* geometry, assigning cells to the wrong wells with no error anywhere.
+A session carrying no regions therefore clears them, and that behaviour has its own test, red under a
+conditional-restore mutation. JSON returns lists where tuples went in, so the shape is normalised to a
+4-tuple of floats at the restore boundary and nowhere else.
+
+### Verification
+
+4283 tests pass. The flow runs 26 steps green against the operator's own 1.58 GB Axioscan export: the
+dialog opens in 2.3 s, three drawn regions commit as `A2 [813, 574, 7679, 8144]`, `A4 [8875, 383, …]`
+and `A6 [16937, 383, …]`, Save Slide Wells honestly refuses with no cells, and with stand-in cells it
+writes the three well bundles in 13 s (resident memory 1.73 → 2.54 GB while cutting three
+~7679 × 8144 crops from a 259-megapixel image). Two new flow steps assert that the guard messages can
+actually be *shown*, not merely that their text was produced — the distinction that hid the bug.
+
+`MAX_SUBSCRIPTS` rose 432 → 435: one for the harness standing in for segmentation, two for persisting
+the split. `test_no_conditional_state_restore` still fails on the pre-existing `um_per_px` carry-over
+in `_apply_bf_loaded`, which is tracked separately; the new restore is not flagged by it.
+
 ## 2026-09-07 — A user-flow harness, and the one-word bug it found in ninety seconds
 
 ### Motivation
@@ -461,6 +539,25 @@ rejected, and the search skipped the perfectly good gap beside it, shrinking the
 to half size on a slide with room for three. Candidates now come from the edges of the boxes already
 placed. That is a regression test at the operator's real 479 × 1355 geometry, mutation-proven by
 restoring the lattice (third box 191.9 px wide instead of 383.9).
+
+**Measured on the real slide, whole loop.** Once the external drive was reconnected the flow was run
+against the operator's own 1.58 GB Axioscan export with `--slide` and `--save-wells`, which adds the
+step that re-reads the bright field to cut each coverslip out. Twenty-four steps green: the slide
+loads in 18 s cold / 3 s warm, the region dialog opens in **2.3 s** (against a path that previously
+asked for ~3.6 GB and never opened at all), the three drawn regions commit as
+`A2 [813, 574, 7679, 8144]`, `A4 [8875, 383, …]`, `A6 [16937, 383, …]` — three coverslips across the
+27,100 px width, all the same size — and Save Slide Wells writes `A2.zip`, `A4.zip` and `A6.zip` in
+**13 s**, with resident memory going 1.72 → 2.53 GB while three ~7679 × 8144 crops are cut out of a
+259-megapixel image.
+
+One honest caveat about that last step. Save Slide Wells distributes *segmented cells* to the
+coverslips, and running Cellpose on a 259-megapixel slide takes roughly forty minutes, so the flow
+places fifteen stand-in cells inside the drawn regions rather than segmenting. That exercises the
+real split, crop and per-well write against the real image; it says nothing about segmentation
+quality. The flow separately asserts the honest refusal an operator gets with no cells at all
+("Segment the slide first"), and it attributes well creation to *drawing the regions*, which is where
+`commit_capture` actually registers them — reading that result off the Save step would have kept
+passing even if Save were broken.
 
 ## 2026-09-07 — "Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread
 

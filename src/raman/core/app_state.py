@@ -35,6 +35,9 @@ SAVABLE_KEYS = frozenset({
     "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",
+    "slide_regions",   # {well_id: (x, y, w, h)} in PARENT px — the multi-coverslip split. Saved
+                       # because Raman acquisition spans sittings: without it, reopening a session
+                       # loses the coverslip boxes and re-locks per-coverslip segmentation.
 })
 
 

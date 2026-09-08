@@ -1551,9 +1551,18 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         """Open the shared region dialog on ``bf_path`` and return ``{well_id: (x,y,w,h)}`` in parent
         pixels on accept, else ``None``. The Qt half of :func:`capture_split.plan_slide_regions`;
         injectable so that function stays testable without a dialog."""
+        from qtpy.QtCore import Qt as _Qt
+        from qtpy.QtWidgets import QApplication as _QApp
         from raman.app import dialogs
         from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
-        image, scale, parent_shape = load_capture_preview(bf_path)
+        # The busy cursor belongs ONLY around the preview read. setOverrideCursor is
+        # application-wide, so holding it across dlg.exec() below would leave an hourglass over the
+        # whole drawing session — on a drag-to-draw UI, suppressing every resize-handle cursor.
+        _QApp.setOverrideCursor(_Qt.CursorShape.WaitCursor)
+        try:
+            image, scale, parent_shape = load_capture_preview(bf_path)
+        finally:
+            _QApp.restoreOverrideCursor()
         # dialogs.main_parent, NOT targeting_window._root: `_root` is the project-root Path the
         # window was constructed with, and QDialog(Path) raises TypeError. That made this dialog
         # impossible to open in the real app — the operator's click simply did nothing, because the
@@ -1577,7 +1586,10 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         from raman.app import dialogs
         from raman.session import capture_split as _cs
         exp = _get_experiment()
-        parent = getattr(targeting_window, "_root", None)
+        # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
+        # Path the window was built with, and Path HAS a .root attribute (a str), which
+        # main_parent used to hand straight to QMessageBox -> TypeError into a Qt slot.
+        parent = targeting_window
         if exp is None or getattr(exp, "folder", None) is None:
             dialogs.warn(parent, "Create or open an experiment first (File then New or Open "
                                  "Experiment). The coverslip regions are saved into its wells.")
@@ -1605,7 +1617,10 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         from raman.session.well_source import apply_roi as _apply_roi
         exp = _get_experiment()
         st = _state()
-        parent = getattr(targeting_window, "_root", None)
+        # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
+        # Path the window was built with, and Path HAS a .root attribute (a str), which
+        # main_parent used to hand straight to QMessageBox -> TypeError into a Qt slot.
+        parent = targeting_window
         if exp is None or getattr(exp, "folder", None) is None:
             dialogs.warn(parent, "Create or open an experiment first.")
             return None

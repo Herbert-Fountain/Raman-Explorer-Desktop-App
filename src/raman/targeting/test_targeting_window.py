@@ -4627,6 +4627,51 @@ def test_slide_regions_is_not_stranded_after_the_trailing_stretch(_app):
     assert idx < min(stretches), "Slide Regions must sit BEFORE the trailing stretch, not after it"
 
 
+# ---- Slide Regions: the split survives a save/reload ----
+
+def _restore_ns(state=None):
+    """A stand-in carrying just what _restore_slide_regions touches."""
+    import types
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_session import SessionMixin
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin
+
+    ns = types.SimpleNamespace()
+    ns._state = AppState()                      # the REAL AppState: routed keys cannot be popped
+    for k, v in (state or {}).items():
+        ns._state[k] = v
+    ns._log = lambda *a, **k: None
+    ns._slide_regions_summary_lbl = None        # _refresh_slide_regions_summary returns early
+    ns._slide_regions_coverage_lbl = None
+    ns._refresh_slide_regions_summary = types.MethodType(
+        SlideRegionsMixin._refresh_slide_regions_summary, ns)
+    ns._restore_slide_regions = types.MethodType(SessionMixin._restore_slide_regions, ns)
+    return ns
+
+
+def test_slide_regions_survive_a_save_and_reload(_app):
+    """Raman acquisition spans sittings; without this the coverslip boxes are lost on reopen."""
+    ns = _restore_ns()
+    ns._restore_slide_regions({"A2": [10, 20, 100, 200], "A4": [200, 20, 100, 200]})
+    got = ns._state["slide_regions"]
+    assert sorted(got) == ["A2", "A4"]
+    assert got["A2"] == (10.0, 20.0, 100.0, 200.0), "JSON lists must come back as a 4-tuple of floats"
+
+
+def test_a_session_with_no_regions_CLEARS_the_previous_session_s(_app):
+    """_state is ONE AppState reused for the whole run. A conditional restore would mean "keep the
+    last slide's boxes", silently splitting this slide by another slide's geometry."""
+    ns = _restore_ns({"slide_regions": {"A2": (10, 20, 100, 200)}})
+    ns._restore_slide_regions(None)
+    assert ns._state["slide_regions"] == {}, "the previous session's regions leaked into this one"
+
+
+def test_an_unusable_region_record_is_dropped_not_crashed_on(_app):
+    ns = _restore_ns()
+    ns._restore_slide_regions({"A2": [10, 20, 100, 200], "A4": "nonsense", "A6": [1, 2]})
+    assert sorted(ns._state["slide_regions"]) == ["A2"]
+
+
 def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):
     """The checkbox's comment claimed it was "enabled only once regions exist" — there was no such
     code. Ticking it with no regions made Segment Cells abort with only a line in the status box."""

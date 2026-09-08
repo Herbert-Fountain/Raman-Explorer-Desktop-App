@@ -324,6 +324,10 @@ class SessionMixin(_Base):
             # made at something else entirely, which misreports what was done AND made "Find More
             # Cells" step backwards (measured: 9941 cells replaced by 6059).
             "seg_params": self._state.get("seg_params"),
+            # The multi-coverslip split: {well_id: (x, y, w, h)} in PARENT pixels. JSON has no tuples,
+            # so it round-trips as lists; every consumer indexes [0..3] rather than unpacking a tuple
+            # type, and capture_split coerces with int()/float() at the boundary.
+            "slide_regions": self._state.get("slide_regions") or None,
             "roi_source": str(self._cfg.get("targeting", {}).get("roi_source", "polygon")),
             "scan": (
                 {"filename": _os.path.basename(self._state["scan_path"]),
@@ -1225,6 +1229,34 @@ class SessionMixin(_Base):
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))
+        self._restore_slide_regions(manifest.get("slide_regions"))
+
+    def _restore_slide_regions(self, rec):
+        """Restore the multi-coverslip split, and refresh everything gated on it.
+
+        UNCONDITIONAL, like ``_restore_seg_params``: ``_state`` is one AppState reused for the whole
+        run, so ``if rec: self._state[k] = rec`` would mean "keep the PREVIOUS session's coverslip
+        boxes" whenever a session carries none — silently splitting one slide by another slide's
+        geometry. A session saved before regions were persisted simply has none.
+
+        JSON gives lists back where tuples went in; consumers index [0..3] and coerce at the
+        boundary, so the shape is normalised to a 4-tuple of floats here and nowhere else.
+        """
+        parsed = {}
+        if isinstance(rec, dict):
+            for wid, roi in rec.items():
+                try:
+                    x, y, w, h = (float(v) for v in tuple(roi)[:4])
+                except (TypeError, ValueError):
+                    _logger.debug("session carried an unusable slide region for %r: %r", wid, roi)
+                    continue
+                parsed[str(wid)] = (x, y, w, h)
+        self._state["slide_regions"] = parsed        # UNCONDITIONAL — see the docstring
+        if parsed:
+            self._log(f"  restored {len(parsed)} coverslip region(s): {', '.join(sorted(parsed))}.")
+        # Re-gates "Save Slide Wells" and "Segment each coverslip separately", and redraws the
+        # summary + landmark-coverage warning.
+        self._refresh_slide_regions_summary()
 
     def _restore_seg_params(self, rec):
         """Put the Cellpose settings that produced this well's cells back into the state AND the

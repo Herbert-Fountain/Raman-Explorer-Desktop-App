@@ -107,13 +107,13 @@ class SlideRegionsMixin(_Base):
             return
         fl_path = (self._state.get("fl") or {}).get("path")
         # A whole-slide bright field is large and has to be previewed before the dialog can appear, so
-        # show the operator that something is happening. Anything other than a ValueError used to
-        # escape this slot entirely: the click then did NOTHING VISIBLE — no dialog, no message, not
-        # even a log line — which is exactly how a failure here was first reported.
-        from qtpy.QtCore import Qt
-        from qtpy.QtWidgets import QApplication
+        # say so. The BUSY CURSOR is set by the split callback around the preview read only, not here:
+        # commit() runs the modal dialog inside itself, so an override held across this call would put
+        # an hourglass over the entire box-drawing session.
+        # Anything other than a ValueError used to escape this slot entirely: the click then did
+        # NOTHING VISIBLE — no dialog, no message, not even a log line — which is exactly how a
+        # failure here was first reported.
         self._log("Opening the slide-regions view — reading the bright field…")
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             regions = commit(bf_path, fl_path)
         except ValueError as exc:                     # an overlap or an acquired well, from commit_capture
@@ -130,8 +130,6 @@ class SlideRegionsMixin(_Base):
             dialogs.warn(self,
                          f"The slide could not be opened for region drawing: {exc}")
             return
-        finally:
-            QApplication.restoreOverrideCursor()
         if not regions:
             return                                    # cancelled, or the experiment guard declined
         self._state["slide_regions"] = dict(regions)
@@ -147,7 +145,14 @@ class SlideRegionsMixin(_Base):
         if save is None:
             dialogs.warn(self, "Saving slide wells is unavailable here — no experiment is open.")
             return
-        report = save()
+        # Guarded for the same reason the draw slot is: an unhandled exception in a Qt slot makes the
+        # button do NOTHING VISIBLE, which is the single failure mode this workflow keeps producing.
+        try:
+            report = save()
+        except Exception as exc:
+            _logger.exception("could not save the slide wells")
+            dialogs.warn(self, f"The coverslips could not be saved as wells: {exc}")
+            return
         if report:
             counts = ", ".join(f"{w}: {n}" for w, n in sorted(report.get("by_well", {}).items()))
             gap = report.get("unassigned", 0)

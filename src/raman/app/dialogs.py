@@ -124,7 +124,17 @@ def main_parent(owner=None):
     Prefers ``owner._viewer.window._qt_window`` (the stable main window — a dialog parented there
     centres identically whichever tab is active), then ``owner._central`` / ``owner.root`` /
     ``owner._viewer``-less fallbacks, then ``None``. Never raises.
+
+    Only a real ``QWidget`` is ever returned. The probes are duck-typed, so anything with a matching
+    attribute name gets picked up — and ``pathlib.Path`` HAS a ``.root`` (``'\\\\'`` on Windows,
+    ``''`` for a relative path). Passing a Path as the owner therefore used to return a *string*,
+    which `is not None`, and `QMessageBox(str)` raises ``TypeError``. That is not hypothetical: the
+    Targeting window is constructed with ``root=<project Path>``, several call sites passed
+    ``self._root``, and the resulting TypeError landed in a Qt slot with no handler — so the button
+    did nothing at all, with no message, which is exactly how an operator reported it. Type-check the
+    result rather than trusting the probe.
     """
+    from qtpy.QtWidgets import QWidget
     for expr in (
         lambda o: o._viewer.window._qt_window,
         lambda o: o.root,
@@ -132,7 +142,7 @@ def main_parent(owner=None):
     ):
         try:
             got = expr(owner)
-            if got is not None:
+            if isinstance(got, QWidget):        # NOT `is not None`: a Path's .root is a str
                 return got
         except Exception:
             continue
