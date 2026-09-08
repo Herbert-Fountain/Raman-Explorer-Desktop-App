@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-359 entries across 4 months, newest first — the same order as the notebook itself.
+360 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 2 entries
+### 2026-09 — 3 entries
 
+- 2026-09-07 — [A user-flow harness, and the one-word bug it found in ninety seconds](#2026-09-07--a-user-flow-harness-and-the-one-word-bug-it-found-in-ninety-seconds)
 - 2026-09-07 — ["Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread](#2026-09-07--draw-slide-regions-silently-did-nothing-on-a-real-whole-slide-image-a-36-gb-preview-on-the-ui-thread)
 - 2026-09-07 — [The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable](#2026-09-07--the-multi-coverslip-slide-regions-panel-was-rendering-below-the-fold-and-the-draw-dialogs-defaults-were-unusable)
 
@@ -393,6 +394,73 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — A user-flow harness, and the one-word bug it found in ninety seconds
+
+### Motivation
+
+Two rounds of fixes had gone out and the operator was still stuck: *"I still can not click and drag a
+box around the region of interest. I still am stuck placing red dots that don't lead anywhere."* They
+asked, correctly, for a harness that drives the application the way a user does, as a validation step.
+
+That request is the substance of this entry. Everything shipped for this feature had been verified
+*behind* the button: the coordinate maths, the region model, the panel construction, the dialog's own
+methods, the commit path with an injected dialog. Around 4,270 tests passed. Not one of them pressed
+the button. The whole workflow was unreachable and every test agreed it was fine.
+
+### What was wrong
+
+`src/raman/app/gui_flows.py` boots the real application through the same `_CAPTURE_READY` seam
+`gui_capture` uses, then finds widgets **by their visible label** — because that is what an operator
+does; they do not call `_on_draw_slide_regions`, they look for a button that says "Draw Slide Regions"
+and press it. It intercepts modal dialogs rather than showing them, so "the click popped a warning
+and did nothing" becomes an assertable outcome instead of silence, and it drives the region dialog's
+blocking `exec()` with a scripted interaction.
+
+Its first run found the bug immediately:
+
+```
+_default_slide_split(...):
+    dlg = _CaptureSplitDialog(..., parent=getattr(targeting_window, "_root", None), ...)
+TypeError: 'QDialog.__init__' called with wrong argument types: QDialog.__init__(WindowsPath)
+```
+
+`TargetingWindow._root` is the **project-root `Path`** the window was constructed with, not a Qt
+widget. `QDialog(Path)` raises, so the region dialog could never be constructed — in any session, on
+any image, since the feature was written. The caller caught only `ValueError`, so the exception
+escaped the slot and the click did nothing at all. That is precisely the symptom reported twice.
+
+The same mistake was in all six `dialogs.warn(self._root, …)` calls in the mixin. Those did not crash,
+because `dialogs.main_parent` politely falls through to `None` for an object with no `_viewer`,
+`root` or `_central` — but the resulting message boxes were **unparented**, and an unparented modal
+on Windows can appear behind the main window. So even the explanatory warnings may never have been
+seen. Every other call site in `targeting/` passes `self`; only this module passed `self._root`.
+
+### Methodological note
+
+The two earlier fixes were not wasted — the panel really was rendering below the fold, and the
+preview really would have demanded ~3.6 GB on the operator's 259-megapixel slide — but neither was
+*the* blocker, and I could not have known that from unit tests, because the failing call was in the
+one seam every test had stubbed out. The injected-`split` parameter that makes `plan_slide_regions`
+testable without Qt is exactly what hid a Qt-construction bug. A seam that exists to keep a test
+honest also defines a region the tests can never see; something has to drive the real thing.
+
+### Verification
+
+The harness reports pass/fail per operator-visible step and exits non-zero on any failure, so it is
+usable as a gate. It now runs 14 steps green: an experiment can be created, Targeting Setup opens,
+the button is *visible*, pressing it with no slide loaded *explains itself*, a slide loads, pressing
+it *opens the dialog*, dragging on the image creates a box, the next boxes copy that size, the split
+validates, three wells are assigned, the regions reach the application state, and both "Segment each
+coverslip separately" and "Save Slide Wells" unlock.
+
+The harness also found a second defect no unit test had: the free-position search took candidates
+from a lattice anchored at the image corner, so a first box dragged slightly inside the margin offset
+every later slot by that amount — the next candidate landed two pixels inside the first box, was
+rejected, and the search skipped the perfectly good gap beside it, shrinking the third coverslip box
+to half size on a slide with room for three. Candidates now come from the edges of the boxes already
+placed. That is a regression test at the operator's real 479 × 1355 geometry, mutation-proven by
+restoring the lattice (third box 191.9 px wide instead of 383.9).
 
 ## 2026-09-07 — "Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread
 

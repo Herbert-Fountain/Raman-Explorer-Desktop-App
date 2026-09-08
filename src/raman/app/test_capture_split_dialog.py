@@ -237,6 +237,23 @@ def test_copied_boxes_do_not_overlap_when_only_two_fit_per_row(_app):
                 f"box {i} {placed[i]} overlaps box {j} {placed[j]}"
 
 
+def test_three_coverslip_boxes_all_keep_the_drawn_size(_app):
+    """Found by the user-flow harness, not by a unit test. Candidate positions used to come from a
+    lattice anchored at the image corner, so a first box dragged slightly inside the margin offset
+    every later slot by that amount: the next candidate landed two pixels inside the first box, was
+    rejected, and the search skipped the perfectly good gap beside it — so the third box shrank to
+    half size on a slide with room for three at full size."""
+    d = _dlg(shape=(479, 1355))                       # the operator's real preview geometry
+    d._on_box_drawn(40.65, 28.7, 383.9, 407.15)       # dragged, and NOT flush to the corner
+    for wid in ("A3", "A5"):
+        d.add_region(well_id=wid)
+    for row, wid in zip(d._rows, ("A1", "A3", "A5")):  # the dragged box needs a well too
+        row[1].setCurrentIndex(row[1].findData(wid))
+    sizes = [(round(float(r[0].size()[0]), 1), round(float(r[0].size()[1]), 1)) for r in d._rows]
+    assert sizes == [(383.9, 407.1)] * 3, f"boxes did not all keep the drawn size: {sizes}"
+    assert d.validate() is None, d.validate()
+
+
 def test_a_box_shrinks_to_fit_rather_than_overlapping(_app):
     """When a copied box will not fit beside what is drawn but a smaller one will, shrink it —
     never place an overlapping one, because overlap is refused and costs the whole drawing."""

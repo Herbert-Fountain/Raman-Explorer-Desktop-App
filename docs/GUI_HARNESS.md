@@ -4,6 +4,37 @@ Tools for **seeing and regression-testing the desktop app's GUI without a live d
 mode's panel can be inspected and diffed from the terminal (incl. by an AI assistant, which can read
 the PNGs). Source: `src/raman/app/gui_probe.py`, `src/raman/app/gui_capture.py`, `src/test_gui_golden.py`.
 
+## `gui_flows` — drive the app as an OPERATOR, not as a caller
+
+`gui_capture` renders panels; **`src/raman/app/gui_flows.py` drives workflows**. It boots the real app
+through the same `_CAPTURE_READY` seam and then finds widgets **by their visible label** and clicks
+them, because that is what an operator does — they do not call `_on_draw_slide_regions`, they look for
+a button that says "Draw Slide Regions" and press it.
+
+```bash
+PYTHONPATH=src python -m raman.app.gui_flows --flow slide_regions
+```
+
+It prints PASS/FAIL per operator-visible step and **exits non-zero on any failure**, so it works as a
+gate. Two things it sees that an ordinary test cannot: modal `dialogs.warn`/`info`/`error` calls are
+**recorded instead of shown**, so "the click popped a warning and did nothing" is an assertable
+outcome rather than silence; and a blocking `exec()` is **driven** by a scripted interaction via
+`ModalDriver`, so the flow can assert on what the dialog actually did.
+
+**Write a flow whenever a feature has an operator-visible entry point.** The multi-coverslip workflow
+shipped with ~4,270 passing tests covering its coordinate maths, region model, panel construction and
+commit path — and was completely unusable, because every one of those tests asserted something
+*behind* the button and nothing pressed it. The first run of a flow found the cause in ninety seconds:
+the dialog was being parented to `TargetingWindow._root`, which is a `Path`, so `QDialog(Path)` raised
+`TypeError` and the click did nothing. The injected-`split` seam that keeps `plan_slide_regions`
+testable without Qt is precisely what had hidden a Qt-construction bug — a seam that exists to keep a
+test honest also defines a region the tests can never see.
+
+Helpers: `find_widgets(root, cls, text)`, `click(root, text)` (raises if missing **or disabled**, and
+reports the tooltip so a disabled control explains itself), `DialogRecorder`, `ModalDriver`,
+`make_slide()` (a synthetic multi-coverslip slide whose preview geometry matches a real whole-slide
+export). Add a flow by writing a `(objs, workdir)` function and registering it in `gui_flows.FLOWS`.
+
 ## Why the native platform (not `offscreen`)
 
 The fast unit suite uses `QT_QPA_PLATFORM=offscreen`, which on Windows has **no font rasterizer and no

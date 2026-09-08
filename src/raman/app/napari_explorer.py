@@ -1551,10 +1551,16 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         """Open the shared region dialog on ``bf_path`` and return ``{well_id: (x,y,w,h)}`` in parent
         pixels on accept, else ``None``. The Qt half of :func:`capture_split.plan_slide_regions`;
         injectable so that function stays testable without a dialog."""
+        from raman.app import dialogs
         from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
         image, scale, parent_shape = load_capture_preview(bf_path)
+        # dialogs.main_parent, NOT targeting_window._root: `_root` is the project-root Path the
+        # window was constructed with, and QDialog(Path) raises TypeError. That made this dialog
+        # impossible to open in the real app — the operator's click simply did nothing, because the
+        # only exception the caller caught was ValueError. main_parent resolves the napari main
+        # window, so the dialog is also centred on the app instead of floating unparented.
         dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells,
-                                  parent=getattr(targeting_window, "_root", None),
+                                  parent=dialogs.main_parent(targeting_window),
                                   title="Draw one box per coverslip",
                                   parent_shape=parent_shape)
         dlg.resize(1000, 760)

@@ -98,12 +98,12 @@ class SlideRegionsMixin(_Base):
         from raman.app import dialogs
         bf_path = (self._state or {}).get("bf_path")
         if not bf_path:
-            dialogs.warn(self._root, "Load the slide's bright field first, then draw a box around "
+            dialogs.warn(self, "Load the slide's bright field first, then draw a box around "
                                      "each coverslip.")
             return
         commit = (self._targeting_shared or {}).get("commit_slide_regions")
         if commit is None:
-            dialogs.warn(self._root, "Slide regions cannot be committed here — no experiment is open.")
+            dialogs.warn(self, "Slide regions cannot be committed here — no experiment is open.")
             return
         fl_path = (self._state.get("fl") or {}).get("path")
         # A whole-slide bright field is large and has to be previewed before the dialog can appear, so
@@ -117,17 +117,17 @@ class SlideRegionsMixin(_Base):
         try:
             regions = commit(bf_path, fl_path)
         except ValueError as exc:                     # an overlap or an acquired well, from commit_capture
-            dialogs.warn(self._root, f"Those regions could not be assigned: {exc}")
+            dialogs.warn(self, f"Those regions could not be assigned: {exc}")
             return
         except MemoryError:
             _logger.exception("out of memory building the slide preview for %s", bf_path)
-            dialogs.warn(self._root,
+            dialogs.warn(self,
                          "There was not enough memory to open this slide for region drawing. Close "
                          "other applications and try again, or re-export the slide at a smaller size.")
             return
         except Exception as exc:                      # never let the click do nothing with no reason
             _logger.exception("could not open the slide-regions dialog for %s", bf_path)
-            dialogs.warn(self._root,
+            dialogs.warn(self,
                          f"The slide could not be opened for region drawing: {exc}")
             return
         finally:
@@ -145,7 +145,7 @@ class SlideRegionsMixin(_Base):
         from raman.app import dialogs
         save = (self._targeting_shared or {}).get("save_slide_wells")
         if save is None:
-            dialogs.warn(self._root, "Saving slide wells is unavailable here — no experiment is open.")
+            dialogs.warn(self, "Saving slide wells is unavailable here — no experiment is open.")
             return
         report = save()
         if report:

@@ -298,18 +298,29 @@ class _CaptureSplitDialog(QDialog):
                  float(r[0].size()[0]), float(r[0].size()[1])) for r in self._rows]
 
     def _free_spot(self, bw, bh, existing):
-        """The first position on a ``bw``x``bh`` lattice where the box clears everything already
-        drawn, or ``None`` if the image has no room for it at that size."""
+        """The topmost-leftmost position where a ``bw``x``bh`` box clears everything already drawn,
+        or ``None`` if the image has no room for it at that size.
+
+        Candidates are taken from the EDGES of the boxes already placed, not from a lattice anchored
+        at the origin. A lattice steps by the box width from the corner, so if the operator dragged
+        their first box a little inside the margin every later slot is offset by that same amount:
+        the next candidate lands a couple of pixels inside the first box, is rejected, and the search
+        skips a perfectly good gap beside it — which made a third coverslip box shrink to half size
+        on a slide with room for three. Anchoring to "just past the right edge of what is there"
+        packs them the way the coverslips actually sit.
+        """
         h, w = (float(v) for v in self._image.shape[:2])
         gap = max(2.0, min(bw, bh) * 0.05)
-        y = gap
-        while y + bh <= h + 1e-6:
-            x = gap
-            while x + bw <= w + 1e-6:
+        xs = sorted({gap, max(0.0, w - bw)} | {e[0] + e[2] + gap for e in existing})
+        ys = sorted({gap, max(0.0, h - bh)} | {e[1] + e[3] + gap for e in existing})
+        for y in ys:
+            if y < 0.0 or y + bh > h + 1e-6:
+                continue
+            for x in xs:
+                if x < 0.0 or x + bw > w + 1e-6:
+                    continue
                 if not any(_rectangles_overlap((x, y, bw, bh), e) for e in existing):
                     return (x, y)
-                x += bw + gap
-            y += bh + gap
         return None
 
     def _default_rect(self):
