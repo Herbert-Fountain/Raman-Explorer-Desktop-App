@@ -642,3 +642,112 @@ def test_real_bright_field_loaded_as_fluorescence_is_flagged_as_a_composite():
     warning = fl_slots.select_slot_plane(arr, photometric_rgb, "blue").warning
     assert warning is not None
     assert "the red plane (" in warning and "the green plane (" in warning
+
+
+# ---- Section 2b: shift_plane_to_bf / channel_label / readout "failed" status --------------------
+
+def _s2b_gradient_plane(h=37, w=53, dtype=np.uint16):
+    """Non-square, and every pixel value encodes its own (row, col): value = 1000*y + x. A shift by
+    (dx, dy) therefore moves each cell's mean by exactly -(1000*dy + dx), so a wrong sign or a swapped
+    axis cannot produce the expected numbers by coincidence."""
+    yy, xx = np.mgrid[0:h, 0:w]
+    return (1000 * yy + xx).astype(dtype)
+
+
+_S2B_CELLS = [{"id": 1, "x": 16.0, "y": 13.0, "outline": [[10, 8], [22, 8], [22, 19], [10, 19]]},
+              {"id": 2, "x": 35.0, "y": 24.0, "outline": [[30, 20], [41, 20], [41, 29], [30, 29]]}]
+
+
+@pytest.mark.parametrize("offset", [(3, -2), (-4, 5), (7, 0), (0, -6)])
+def test_shift_plane_to_bf_matches_the_readout_sampling_convention(offset):
+    """The segmentation plane and the readouts must agree on where a color's fluorescence lies under a
+    bright-field cell. `compute_cell_readouts(offset=...)` samples plane pixel (x-dx, y-dy); a cell mean
+    taken on the SHIFTED plane at the bright-field outline must be the same number."""
+    from raman.imaging.fl_channels import compute_cell_readouts
+    plane = _s2b_gradient_plane()
+    shifted = fl_slots.shift_plane_to_bf(plane, offset)
+    assert compute_cell_readouts(_S2B_CELLS, shifted, offset=(0, 0)) == \
+        compute_cell_readouts(_S2B_CELLS, plane, offset=offset)
+    # and the OPPOSITE sign gives different numbers (the guard can fail)
+    wrong = fl_slots.shift_plane_to_bf(plane, (-offset[0], -offset[1]))
+    assert compute_cell_readouts(_S2B_CELLS, wrong, offset=(0, 0)) != \
+        compute_cell_readouts(_S2B_CELLS, plane, offset=offset)
+
+
+def test_shift_plane_to_bf_pixel_mapping_fill_and_dtype():
+    plane = _s2b_gradient_plane()
+    out = fl_slots.shift_plane_to_bf(plane, (3, -2))
+    assert out.shape == plane.shape and out.dtype == plane.dtype
+    assert out[10, 20] == plane[12, 17]                  # out[y, x] == plane[y - dy, x - dx]
+    assert (out[:, :3] == 0).all()                       # no source left of x = dx
+    assert (out[-2:, :] == 0).all()                      # no source below y = H + dy
+    assert out[0, 3] == plane[2, 0]
+
+
+def test_shift_plane_to_bf_identity_is_the_same_array_and_huge_offsets_are_empty():
+    plane = _s2b_gradient_plane(dtype=np.uint8)
+    assert fl_slots.shift_plane_to_bf(plane, (0, 0)) is plane
+    assert fl_slots.shift_plane_to_bf(plane, (0.4, -0.4)) is plane          # rounds to whole pixels
+    far = fl_slots.shift_plane_to_bf(plane, (53, 0))
+    assert far.shape == plane.shape and not far.any()
+
+
+def test_channel_label_names_the_color_and_the_stain():
+    fl = {"channels": {"0": dict(fl_slots.new_channel("0"), name="EdU"),
+                       "1": dict(fl_slots.new_channel("1"), name="  "),
+                       "2": dict(fl_slots.new_channel("2"), name="Red")}}
+    assert fl_slots.channel_label(fl, "0") == "Blue (EdU)"
+    assert fl_slots.channel_label(fl, "1") == "Green"           # blank name -> the color alone
+    assert fl_slots.channel_label(fl, "2") == "Red"             # never "Red (Red)"
+    assert fl_slots.channel_label({}, "1") == "Green"           # no record -> the color alone
+    assert fl_slots.channel_label(None, "0") == "Blue"          # a reader: fl=None is fine
+    assert fl_slots.channel_label(fl, "7") == "7"               # display-tolerant: a stray key stays visible
+    assert fl_slots.channel_label(fl, None) == "None"           # ... and never raises
+    probe = {}
+    assert fl_slots.channel_label(probe, "0") == "Blue" and probe == {}      # never creates keys
+
+
+def _s2b_status_fl():
+    """Blue computed and current, Green computed but its last recompute FAILED, Red not loaded."""
+    blue = dict(fl_slots.new_channel("0"), plane=np.zeros((3, 5), np.uint16), offset=[1, 2])
+    green = dict(fl_slots.new_channel("1"), plane=np.zeros((3, 5), np.uint16),
+                 readout_error="MemoryError")
+    fl = {"channels": {"0": blue, "1": green},
+          "readout_flatfield": {"0": {"applied": False, "method": None, "scope": None,
+                                      "rot": 0, "offset": [1, 2]},
+                                "1": {"applied": False, "method": None, "scope": None,
+                                      "rot": 0, "offset": [0, 0]}}}
+    cells = [{"id": 1, "fl": {"0": 11.0, "1": 22.0}}]
+    return fl, cells
+
+
+def test_readout_status_never_shows_a_check_for_a_color_whose_last_compute_failed():
+    fl, cells = _s2b_status_fl()
+    txt = fl_slots.readout_status_text(fl, cells)
+    assert txt == "Readouts: Blue ✓ · Green failed · Red not loaded", txt
+    fl["channels"]["1"].pop("readout_error")                   # a later successful compute clears it
+    assert fl_slots.readout_status_text(fl, cells) == "Readouts: Blue ✓ · Green ✓ · Red not loaded"
+
+
+def test_readout_status_states_section_1_owns_are_unchanged_by_the_failed_status():
+    # Control (passes before Step 3): out of date / not computed / file missing / no record keep Section 1's
+    # rules — "not computed" means no cell has a non-None value, whatever the provenance says.
+    fl, cells = _s2b_status_fl()
+    fl["channels"]["1"].pop("readout_error")
+    fl["channels"]["0"]["offset"] = [4, 2]                      # Blue nudged after computing
+    cells[0]["fl"].pop("1")                                     # Green's values gone, provenance kept
+    fl["channels"]["2"] = dict(fl_slots.new_channel("2"), file_missing=True)   # Red reopened, file unreadable
+    assert fl_slots.readout_status_text(fl, cells) == \
+        "Readouts: Blue out of date · Green not computed · Red file missing"
+    assert fl_slots.readout_status_text({}, cells) == "Readout Not Computed"
+
+
+def test_readout_status_failed_ranks_below_not_loaded_and_file_missing_but_above_not_computed():
+    """Precedence, first match wins: not loaded > file missing > failed > not computed > out of date > ✓.
+    Red's FIRST compute failed (no values anywhere): it must read "failed", not "not computed"."""
+    fl = {"channels": {
+        "0": dict(fl_slots.new_channel("0"), readout_error="MemoryError: x"),                 # no plane yet
+        "1": dict(fl_slots.new_channel("1"), file_missing=True, readout_error="MemoryError: x"),
+        "2": dict(fl_slots.new_channel("2"), plane=np.zeros((3, 5), np.uint8), readout_error="MemoryError: x")}}
+    assert fl_slots.readout_status_text(fl, [{"id": 1, "fl": {}}]) == \
+        "Readouts: Blue not loaded · Green file missing · Red failed"

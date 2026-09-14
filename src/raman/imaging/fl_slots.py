@@ -223,10 +223,13 @@ def readouts_out_of_date(fl: dict, cid: str) -> bool:
 def readout_status_text(fl: dict, cells: list | None) -> str:
     """Per-color readout status line, e.g. ``"Readouts: Blue ✓ · Green out of date · Red not loaded"``.
 
-    Per slot, in SLOTS order and by slot label: ``not loaded`` (no record, or a record with neither a
-    plane nor a missing file), ``file missing`` (metadata-only record), ``not computed`` (no cell has a
-    non-None readout for it; NaN counts as computed), ``out of date`` (:func:`readouts_out_of_date`),
-    else ``✓``. ``"Readout Not Computed"`` when no channel record exists at all.
+    Per slot, in SLOTS order and by slot label, first match wins: ``not loaded`` (no record, or a record
+    with neither a plane nor a missing file), ``file missing`` (metadata-only record), ``failed`` (the
+    record carries ``readout_error``: the last compute for this color raised — its earlier readouts are
+    kept, but the indicator never shows ✓ for it), ``not computed`` (no cell has a non-None readout for
+    it; NaN counts as computed; provenance alone does not count), ``out of date``
+    (:func:`readouts_out_of_date`), else ``✓``. ``"Readout Not Computed"`` when no channel record exists
+    at all. ``readout_error`` is runtime-only (never persisted).
     """
     recs = _records(fl)
     if not any(recs.get(s.cid) is not None for s in SLOTS):
@@ -243,6 +246,8 @@ def readout_status_text(fl: dict, cells: list | None) -> str:
             status = "not loaded"
         elif rec.get("plane") is None:
             status = "file missing" if rec.get("file_missing") else "not loaded"
+        elif rec.get("readout_error"):
+            status = "failed"
         elif s.cid not in with_readouts:
             status = "not computed"
         elif readouts_out_of_date(fl, s.cid):
@@ -361,3 +366,44 @@ def select_slot_plane(arr, photometric_rgb: bool, slot_key: str) -> PlaneSelecti
         warning = (f"This {slot.label} file also has signal in {listed}. It may be a multi-stain "
                    f"composite; only the {slot.key} plane is used.")
     return PlaneSelection(_take(slot.rgb_index), sums, warning)
+
+
+def channel_label(fl, cid) -> str:
+    """The ONE operator-facing name of a color: ``"Green (LaminB1)"`` when a stain name is typed, else
+    ``"Green"``. Used wherever the operator must tell colors apart (the "Gate used for targeting" and
+    "Fluorescence channel" dropdowns, the export preview's Gate line, gate/readout logs, Explore's export
+    summary). Machine-facing names (manifest gate channel, export target names) use display_name.
+
+    Display-tolerant, unlike the cid-validating accessors: a cid outside SLOTS is returned as ``str(cid)``
+    so a stray key is visible rather than silently renamed or raised on. A reader: accepts ``fl=None``
+    and never creates keys."""
+    slot = SLOT_BY_CID.get(str(cid))
+    if slot is None:
+        return str(cid)
+    rec = _records(fl).get(slot.cid) or {}
+    name = str(rec.get("name") or "").strip()
+    return f"{slot.label} ({name})" if name and name != slot.label else slot.label
+
+
+def shift_plane_to_bf(plane, offset):
+    """Return ``plane`` shifted into the bright-field frame by the operator's alignment ``offset``.
+
+    ``offset`` is ``(dx, dy)`` in full-resolution pixels with the 2026-08-06 convention the overlay and
+    ``fl_channels.compute_cell_readouts`` use: the fluorescence is DISPLAYED shifted by (dx, dy), so the
+    fluorescence under bright-field pixel (x, y) is plane pixel (x - dx, y - dy). The output therefore
+    satisfies ``out[y, x] == plane[y - dy, x - dx]``; pixels with no source are 0. Offsets are rounded to
+    whole pixels (the alignment spinboxes are integer). Same shape and dtype as ``plane``.
+
+    A (0, 0) offset returns ``plane`` itself, not a copy — callers must not write into the result."""
+    a = np.asarray(plane)
+    dx = int(round(float(offset[0])))
+    dy = int(round(float(offset[1])))
+    if dx == 0 and dy == 0:
+        return a
+    h, w = int(a.shape[0]), int(a.shape[1])
+    out = np.zeros_like(a)
+    if abs(dx) >= w or abs(dy) >= h:
+        return out
+    out[max(dy, 0):h + min(dy, 0), max(dx, 0):w + min(dx, 0)] = \
+        a[max(-dy, 0):h + min(-dy, 0), max(-dx, 0):w + min(-dx, 0)]
+    return out
