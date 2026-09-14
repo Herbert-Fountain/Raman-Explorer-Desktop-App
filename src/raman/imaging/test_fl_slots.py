@@ -268,3 +268,106 @@ def test_clear_channel_mutates_the_appstate_held_objects_in_place_without_firing
     # A nested mutation is invisible to AppState's whole-value dirty hook: every caller of
     # clear_channel (Remove, Replace) must call _mark_dirty() itself.
     assert fired == []
+
+
+# ---- targeting gate, out-of-date readouts, status line -----------------------------------------------------
+
+def test_gates_for_targeting_passes_only_the_operators_chosen_color():
+    fl, _cells = _three_color_state()
+    fl["gate_channel"] = RED
+    out = fl_slots.gates_for_targeting(fl)
+    assert list(out) == [RED] and out[RED] is fl["gates"][RED]
+    assert out[RED]["thresholds"] == [4.5]
+    out.pop(RED)
+    assert set(fl["gates"]) == {BLUE, GREEN, RED}                  # a new dict, never the stored one
+
+
+@pytest.mark.parametrize("gate_channel, gates", [
+    (None, {"1": {"thresholds": [2.0], "groups": []}}),
+    ("1", {"0": {"thresholds": [1.0], "groups": []}}),            # the chosen color has no gate
+    ("1", {"1": {}}),                                              # an empty config is not a gate
+    ("1", None),
+    ("7", {"7": {"thresholds": [1.0], "groups": []}}),            # not a slot id
+])
+def test_gates_for_targeting_is_empty_without_a_chosen_gated_color(gate_channel, gates):
+    assert fl_slots.gates_for_targeting({"gate_channel": gate_channel, "gates": gates}) == {}
+
+
+def test_gates_for_targeting_on_an_empty_or_missing_fl():
+    assert fl_slots.gates_for_targeting({}) == {}
+    assert fl_slots.gates_for_targeting(None) == {}
+
+
+_PROV = {"applied": True, "method": "polynomial", "scope": "image", "rot": 1, "offset": [3, -2]}
+
+
+def _aligned(rot, offset, prov):
+    fl = {"readout_flatfield": {GREEN: prov}}
+    fl_slots.ensure_channel(fl, GREEN).update(plane=np.zeros((H, W), np.uint16), rot=rot, offset=offset)
+    return fl
+
+
+def test_readouts_are_current_when_rot_and_offset_match_the_compute_time_values():
+    assert fl_slots.readouts_out_of_date(_aligned(1, [3, -2], dict(_PROV)), GREEN) is False
+    # rot is compared in quarter turns; a tuple offset equals its JSON-round-tripped list
+    assert fl_slots.readouts_out_of_date(_aligned(5, (3, -2), dict(_PROV)), GREEN) is False
+
+
+@pytest.mark.parametrize("rot, offset", [(2, [3, -2]), (1, [4, -2]), (1, [3, -1]), (1, [-2, 3])])
+def test_a_rotation_or_either_offset_axis_change_marks_readouts_out_of_date(rot, offset):
+    assert fl_slots.readouts_out_of_date(_aligned(rot, offset, dict(_PROV)), GREEN) is True
+
+
+@pytest.mark.parametrize("prov", [
+    {"applied": True, "method": "polynomial", "scope": "image"},            # legacy: no rot/offset
+    {"applied": True, "method": "polynomial", "scope": "image", "rot": 0},   # offset missing
+    {"applied": False, "method": None, "scope": "", "offset": [9, 9]},      # rot missing
+    None,
+])
+def test_legacy_or_absent_provenance_is_never_out_of_date(prov):
+    assert fl_slots.readouts_out_of_date(_aligned(3, [7, 8], prov), GREEN) is False
+
+
+def test_unreadable_provenance_is_out_of_date_and_a_missing_record_is_not():
+    bad = {"applied": True, "method": "local", "scope": "image", "rot": 0, "offset": "3,-2"}
+    assert fl_slots.readouts_out_of_date(_aligned(0, [3, -2], bad), GREEN) is True
+    orphan = {"readout_flatfield": {RED: {"rot": 1, "offset": [0, 0]}}}
+    assert fl_slots.readouts_out_of_date(orphan, RED) is False
+
+
+def test_readout_status_text_without_any_channel_record():
+    assert fl_slots.readout_status_text({}, None) == "Readout Not Computed"
+    assert fl_slots.readout_status_text({"channels": {}}, []) == "Readout Not Computed"
+    assert fl_slots.readout_status_text(None, [{"id": 1, "fl": {BLUE: 5.0}}]) == "Readout Not Computed"
+
+
+def test_readout_status_text_computed_out_of_date_and_not_loaded():
+    fl, cells = _three_color_state()
+    fl_slots.clear_channel(fl, cells, RED)
+    fl_slots.channel(fl, GREEN)["offset"] = [2, -3]                # computed at [2, -4]
+    assert (fl_slots.readout_status_text(fl, cells)
+            == "Readouts: Blue \u2713 \u00b7 Green out of date \u00b7 Red not loaded")
+
+
+def test_readout_status_text_file_missing_not_computed_and_record_without_plane():
+    fl, cells = _three_color_state()
+    fl_slots.channel(fl, BLUE).update(plane=None, file_missing=True)   # metadata-only: readouts kept
+    for c in cells:                                                    # Red provenance stays, values gone
+        for key in ("fl", "fl_raw"):
+            (c.get(key) or {}).pop(RED, None)
+    assert (fl_slots.readout_status_text(fl, cells)
+            == "Readouts: Blue file missing \u00b7 Green \u2713 \u00b7 Red not computed")
+    assert (fl_slots.readout_status_text(fl, None)
+            == "Readouts: Blue file missing \u00b7 Green not computed \u00b7 Red not computed")
+    fl_slots.channel(fl, GREEN)["plane"] = None                        # record, no plane, not missing
+    assert (fl_slots.readout_status_text(fl, cells)
+            == "Readouts: Blue file missing \u00b7 Green not loaded \u00b7 Red not computed")
+
+
+def test_a_none_readout_is_not_computed_but_a_nan_readout_is():
+    fl = {}
+    fl_slots.ensure_channel(fl, RED)["plane"] = np.zeros((H, W), np.uint8)
+    assert (fl_slots.readout_status_text(fl, [{"id": 1, "fl": {RED: None}}])
+            == "Readouts: Blue not loaded \u00b7 Green not loaded \u00b7 Red not computed")
+    assert (fl_slots.readout_status_text(fl, [{"id": 1, "fl": {RED: float("nan")}}])
+            == "Readouts: Blue not loaded \u00b7 Green not loaded \u00b7 Red \u2713")

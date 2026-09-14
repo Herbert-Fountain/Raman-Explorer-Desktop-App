@@ -179,3 +179,74 @@ def clear_channel(fl: dict, cells: list | None, cid: str) -> None:
             rec[heavy] = None
     if fl.get("gate_channel") == cid:
         fl["gate_channel"] = None
+
+
+def gates_for_targeting(fl: dict) -> dict:
+    """``{gate_channel: its gate}`` when the operator chose a color for targeting and that color has a
+    gate; else ``{}``. A new dict every call (the gate config itself is not copied). Other colors'
+    gates are remembered but never select or exclude cells."""
+    fl = fl or {}
+    gc = fl.get("gate_channel")
+    if not isinstance(gc, str) or gc not in SLOT_BY_CID:
+        return {}
+    gate = (fl.get("gates") or {}).get(gc)
+    return {gc: gate} if gate else {}
+
+
+def _as_offset(value):
+    if isinstance(value, (list, tuple, np.ndarray)) and len(value) == 2:
+        try:
+            return (int(value[0]), int(value[1]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def readouts_out_of_date(fl: dict, cid: str) -> bool:
+    """True when ``cid``'s readout provenance records the rotation and offset used at compute time AND
+    either differs from the channel's current value. Legacy provenance without both keys, no
+    provenance, or no record -> False. Present-but-unreadable provenance -> True (it cannot prove the
+    readouts match the current alignment)."""
+    _slot(cid)
+    prov = ((fl or {}).get("readout_flatfield") or {}).get(cid)
+    rec = _records(fl).get(cid)
+    if not isinstance(prov, dict) or rec is None or "rot" not in prov or "offset" not in prov:
+        return False
+    then_rot, then_off = _as_rot(prov.get("rot")), _as_offset(prov.get("offset"))
+    if then_rot is None or then_off is None:
+        return True
+    return (then_rot != _as_rot(rec.get("rot", 0))
+            or then_off != _as_offset(rec.get("offset", [0, 0])))
+
+
+def readout_status_text(fl: dict, cells: list | None) -> str:
+    """Per-color readout status line, e.g. ``"Readouts: Blue ✓ · Green out of date · Red not loaded"``.
+
+    Per slot, in SLOTS order and by slot label: ``not loaded`` (no record, or a record with neither a
+    plane nor a missing file), ``file missing`` (metadata-only record), ``not computed`` (no cell has a
+    non-None readout for it; NaN counts as computed), ``out of date`` (:func:`readouts_out_of_date`),
+    else ``✓``. ``"Readout Not Computed"`` when no channel record exists at all.
+    """
+    recs = _records(fl)
+    if not any(recs.get(s.cid) is not None for s in SLOTS):
+        return "Readout Not Computed"
+    with_readouts: set = set()
+    for c in (cells or []):
+        per_cid = c.get("fl")
+        if isinstance(per_cid, dict):
+            with_readouts.update(k for k, v in per_cid.items() if v is not None)
+    parts = []
+    for s in SLOTS:
+        rec = recs.get(s.cid)
+        if rec is None:
+            status = "not loaded"
+        elif rec.get("plane") is None:
+            status = "file missing" if rec.get("file_missing") else "not loaded"
+        elif s.cid not in with_readouts:
+            status = "not computed"
+        elif readouts_out_of_date(fl, s.cid):
+            status = "out of date"
+        else:
+            status = "✓"
+        parts.append(f"{s.label} {status}")
+    return "Readouts: " + " · ".join(parts)
