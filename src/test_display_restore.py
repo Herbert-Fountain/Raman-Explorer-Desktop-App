@@ -50,8 +50,9 @@ def raman_logs():
 def _window_without_widgets(current=False):
     """A TargetingWindow with just enough state to enter the method, and NO widgets.
 
-    `self._fl_color_combo` therefore raises AttributeError partway through the display `try` — which
-    is exactly the real-world failure being guarded against, reproduced without a running Qt app.
+    The first widget call inside the display `try` — whichever widget that is; the block's contents change
+    as the panel changes — therefore raises AttributeError partway through, which is exactly the
+    real-world failure being guarded against, reproduced without a running Qt app.
     """
     w = object.__new__(tw.TargetingWindow)
     w._state = {"subtract_background": current}
@@ -61,7 +62,7 @@ def _window_without_widgets(current=False):
 
 def test_subtract_background_is_restored_even_when_the_display_restore_fails(raman_logs):
     w = _window_without_widgets(current=False)
-    w._restore_display_settings({"subtract_background": True, "fl_color": "blue"})
+    w._restore_display_settings({"subtract_background": True})
 
     # The science flag came back...
     assert w._state["subtract_background"] is True, (
@@ -71,7 +72,8 @@ def test_subtract_background_is_restored_even_when_the_display_restore_fails(ram
     # ...and the CONTROL: the display restore really did blow up partway, so the test is not passing
     # for the trivial reason that nothing failed.
     assert "view_flip_h" not in w._state, "the display try did not fail — this test proves nothing"
-    assert any("display restore skipped" in m for m in raman_logs)
+    assert any("display restore skipped" in m and "has no attribute '_" in m for m in raman_logs), (
+        "the display try must have failed on a missing WIDGET, the failure this test reproduces")
 
 
 def test_a_false_flag_is_also_restored_faithfully():
