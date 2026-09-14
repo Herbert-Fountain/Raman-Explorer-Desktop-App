@@ -922,6 +922,64 @@ class DisplayMixin(_Base):
         return {"path": path, "stack": stack, "n_in": n_in, "plane_peaks": plane_peaks,
                 "capture_field": capture_field, "resampled_from": _resampled_from}
 
+    def _read_fl_channel(self, path, bf_hw, rot, slot_key, roi=None, parent_hw=None):
+        """Qt-free, worker-safe read of ONE color's tiff (no Qt, no state mutation). In order:
+
+        1. read the file and whether it is photometric RGB;
+        2. select the ONE plane for this color row FIRST (fl_slots.select_slot_plane: an RGB file uses
+           the row's own color plane, grayscale is used as is, anything else is refused with
+           operator-facing text) — before any resample, so a lower-resolution RGB export never
+           allocates three bright-field-size planes. A plane cut out of a multi-plane file is copied,
+           so the rest of the file is freed rather than kept alive behind a view;
+        3. resample that single plane if it is a same-field, different-resolution copy;
+        4. for a well of a shared multi-well capture (``roi``), fit the illumination model on THIS
+           color's whole parent plane, then crop (a copy, so the capture's plane is freed) — one model
+           per color;
+        5. rotate by this color's ``rot`` and validate against the bright field.
+
+        Raises on a refused or mismatched file. Rotation together with a ``roi`` is refused: the
+        per-well regions are recorded in the capture's own frame."""
+        from raman.imaging import fl_channels as _flc
+        from raman.imaging import fl_slots as _fls
+        import numpy as _np
+        if roi is not None and int(rot) % 4:
+            raise ValueError(
+                "a multi-well capture cannot be rotated: its per-well regions are recorded in the "
+                "capture's own frame, so rotating first would crop the wrong pixels")
+        arr, photometric_rgb = _fls.read_fl_file(path)
+        sel = _fls.select_slot_plane(arr, photometric_rgb, slot_key)
+        plane = sel.plane if sel.plane is arr else _np.array(sel.plane, order="C", copy=True)
+        del arr
+        _resampled_from = None
+        _matched = _flc.resample_fl_to_bf(plane, parent_hw or bf_hw)
+        if _matched is not None:
+            _resampled_from = (int(plane.shape[0]), int(plane.shape[1]))
+            plane = _matched
+        capture_field = None
+        if roi is not None:
+            # Fit over the WHOLE capture before cropping — one model spanning every well is what makes
+            # their fluorescence comparable (2026-07-26); per crop it equals no correction between wells.
+            model = _flc.estimate_flatfield(plane)
+            capture_field = {"model": model, "shape": (int(plane.shape[0]), int(plane.shape[1])),
+                             "origin": (int(roi[0]), int(roi[1]))}
+            from raman.session.well_source import apply_roi as _apply_roi
+            # A copy, not a view: a view would keep the whole capture's plane resident for this well.
+            plane = _np.array(_apply_roi(plane, roi), order="C", copy=True)
+        rotated = _flc.rotate_stack(_np.asarray(plane)[None, ...], rot)
+        _flc.validate_fl_dims(rotated, bf_hw)
+        return {"path": path, "plane": rotated[0], "collapse": "plane",
+                "plane_sums": tuple(sel.plane_sums), "warning": sel.warning,
+                "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4}
+
+    def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
+        """The LEGACY read — per-pixel max over the file's planes (collapse "max") via the unchanged
+        _read_fl_arrays, which view_repair mirrors. Kept ONLY to re-derive a color migrated from a
+        schema-3 session, so its stored readouts reproduce exactly. Same keys as _read_fl_channel."""
+        res = self._read_fl_arrays(path, bf_hw, rot, roi=roi, parent_hw=parent_hw)
+        return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
+                "warning": None, "capture_field": res["capture_field"],
+                "resampled_from": res["resampled_from"], "rot": int(rot) % 4}
+
     def _load_fl_async(self, path):
         """Interactive FL load: read the (possibly multi-GB) tiff on a worker
         thread behind the busy dialog so the window stays responsive, then
