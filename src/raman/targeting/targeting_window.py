@@ -1321,6 +1321,23 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "Bright field + Fluorescence hands the model both as one 2-channel image.")
         _seg_input_h.addWidget(seg_input_combo, 1)
         grp_seg_layout.addWidget(_seg_input_row)
+        # Which loaded COLOR "Fluorescence" / "Bright field + Fluorescence" segments on (per-color
+        # channels, 2026-09-14). Visible only for those two modes; lists the loaded colors. The chosen
+        # color's plane is shifted into the bright-field frame by its own alignment offset first.
+        _seg_fl_row = QWidget()
+        _seg_fl_h = QHBoxLayout(_seg_fl_row)
+        _seg_fl_h.setContentsMargins(0, 0, 0, 0)
+        _seg_fl_h.addWidget(QLabel("Fluorescence channel:"))
+        seg_fl_channel_combo = QComboBox()
+        seg_fl_channel_combo.setObjectName("cmb_seg_fl_channel")
+        seg_fl_channel_combo.setToolTip(
+            "Which fluorescence color Cellpose segments on. The image is shifted by that color's "
+            "horizontal/vertical alignment offset so the cells line up with the bright field.")
+        self._seg_fl_channel_combo = seg_fl_channel_combo
+        _seg_fl_h.addWidget(seg_fl_channel_combo, 1)
+        grp_seg_layout.addWidget(_seg_fl_row)
+        seg_input_combo.currentIndexChanged.connect(lambda _i: self._refresh_seg_fl_channel_combo())
+        self._refresh_seg_fl_channel_combo()
         _seg_diam_row = QWidget()
         _seg_diam_h = QHBoxLayout(_seg_diam_row)
         _seg_diam_h.setContentsMargins(0, 0, 0, 0)

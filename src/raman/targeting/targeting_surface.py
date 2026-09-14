@@ -160,6 +160,7 @@ class _TargetingSurface(Protocol):
     _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
+    _seg_fl_channel_combo: "QComboBox"   # which loaded color "Segment on" fluorescence uses (cid data)
     _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
     _bc_target_combo: "QComboBox"
@@ -272,6 +273,7 @@ class _TargetingSurface(Protocol):
     def _load_band_result(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
     def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
     def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # guarded by hasattr in AcquisitionMixin
+    def _refresh_seg_fl_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _refresh_nucleus_points(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_segment_lock(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin; called by Acquisition + Session
     def _refresh_cell_edit_lock(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin; paired with the segment lock

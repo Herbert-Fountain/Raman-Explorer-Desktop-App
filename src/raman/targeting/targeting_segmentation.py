@@ -660,11 +660,8 @@ class SegmentationMixin(_Base):
         _mode = self._seg_input_combo.currentData()          # "bf" | "fl" | "both"
         _fl2d = None
         if _mode in ("fl", "both"):
-            _flstack = (self._state.get("fl") or {}).get("stack")
-            if _flstack is not None and len(_flstack):
-                _fl2d = _np.asarray(_flstack[0])
+            _fl2d = self._segmentation_fl_plane()           # the chosen color, in the BF frame
             if _fl2d is None:
-                self._log("Segment on fluorescence needs a fluorescence image loaded first.", color="red")
                 return
             if _bf is not None and tuple(_fl2d.shape[:2]) != (int(_bf.shape[0]), int(_bf.shape[1])):
                 self._log(f"Bright field {tuple(_bf.shape[:2])} and fluorescence {tuple(_fl2d.shape[:2])} "
@@ -952,6 +949,53 @@ class SegmentationMixin(_Base):
             # aboutToQuit -> waitForDone. Finalising the interpreter under a live CUDA call is its
             # own class of fatal error.
             on_quit=cancel_ev.set)
+
+    def _segmentation_fl_plane(self):
+        """The fluorescence plane "Segment on: Fluorescence" (or "Bright field + Fluorescence") hands
+        Cellpose: the color chosen in "Fluorescence channel", shifted into the bright-field frame by that
+        color's alignment offset (fl_slots.shift_plane_to_bf — the same x-dx, y-dy convention the
+        readouts use), so the cells are cut where the operator aligned the fluorescence, not in the raw
+        file frame. Returns the 2-D plane, or None after logging why (nothing chosen / not loaded)."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        combo = getattr(self, "_seg_fl_channel_combo", None)
+        cid = combo.currentData() if combo is not None and combo.count() else None
+        plane = _fls.plane(fl, cid) if cid is not None else None
+        if plane is None:
+            self._log("Segment on fluorescence needs a fluorescence image loaded first — add a color, "
+                      "then choose it in 'Fluorescence channel'.", color="red")
+            return None
+        dx, dy = self._fl_offset(cid)
+        if round(dx) or round(dy):
+            self._log(f"Segmenting on {_fls.channel_label(fl, cid)}, shifted by its alignment offset "
+                      f"({int(round(dx)):+d}, {int(round(dy)):+d}) px into the bright-field frame.")
+        else:
+            self._log(f"Segmenting on {_fls.channel_label(fl, cid)}.")
+        return _fls.shift_plane_to_bf(plane, (dx, dy))
+
+    def _refresh_seg_fl_channel_combo(self):
+        """Re-list the loaded colors in "Fluorescence channel" (keeping the chosen color when it is still
+        loaded) and show the row only when "Segment on:" uses fluorescence. Signals blocked: a refresh is
+        never an operator choice."""
+        from raman.imaging import fl_slots as _fls
+        combo = getattr(self, "_seg_fl_channel_combo", None)
+        if combo is None:
+            return
+        fl = self._state.get("fl") or {}
+        prev = combo.currentData() if combo.count() else None
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for cid in _fls.loaded_cids(fl):
+                combo.addItem(_fls.channel_label(fl, cid), cid)
+            idx = combo.findData(prev) if prev is not None else -1
+            combo.setCurrentIndex(idx if idx >= 0 else (0 if combo.count() else -1))
+        finally:
+            combo.blockSignals(False)
+        combo.setEnabled(combo.count() > 0)
+        row = combo.parentWidget()
+        if row is not None:
+            row.setVisible(self._seg_input_combo.currentData() in ("fl", "both"))
 
     def _on_flatfield_method_changed(self, *_):
         """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it
