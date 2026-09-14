@@ -112,7 +112,7 @@ class _TargetingSurface(Protocol):
     _btn_err_circle: "QPushButton"            # checkable
     _export_btn: "QPushButton"
     _tgl_bf: "QPushButton"                    # checkable
-    _tgl_fl: "QPushButton"                    # checkable
+    _tgl_fl_channels: "dict[str, QPushButton]"   # cid -> checkable "<Color> Fluorescence" Display toggle
     _btn_flip_h: "QPushButton"               # checkable
     _btn_flip_v: "QPushButton"               # checkable
     _btn_rotate_fl: "QPushButton"
@@ -164,7 +164,6 @@ class _TargetingSurface(Protocol):
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
     _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
-    _fl_color_combo: "QComboBox"
     _bc_target_combo: "QComboBox"
     _ff_method_combo: "QComboBox"
     _laser_obj_combo: "QComboBox"
@@ -181,12 +180,12 @@ class _TargetingSurface(Protocol):
     _fl_rows_layout: "QVBoxLayout"
 
     # ── pyqtgraph scene items ───────────────────────────────────────────────────
-    _fl_item: "pg.ImageItem"
+    _fl_items: "dict[str, pg.ImageItem]"       # cid -> FL overview item (z 2.0 + 0.1*cid)
     _coverage_item: "pg.ImageItem"
     _band_overlay_item: "pg.ImageItem"
     _bf_item: "pg.ImageItem"
     _bf_detail: "pg.ImageItem"
-    _fl_detail: "pg.ImageItem"                 # DisplayMixin: full-res FL zoom-in overlay
+    _fl_details: "dict[str, pg.ImageItem]"     # cid -> full-res FL zoom-in item (z 3.0 + 0.1*cid)
     _nucleus_overlay_item: "pg.ImageItem"
     _band_sel_edge_item: "pg.PlotCurveItem"
     _region_polys_item: "pg.PlotCurveItem"
@@ -224,7 +223,7 @@ class _TargetingSurface(Protocol):
     _laser_nm: float
     _lm_row_widgets: list[Any]                 # parallel to _state["landmarks"]; mutated in place
     _ld_resyncers: list[Callable[..., Any]]    # resync callbacks; .append()ed in place
-    _bc_vals: dict[str, list[int]]             # {"bf": [b, c], "fl": [b, c]}; mutated in place
+    _bc_vals: dict[str, list[int]]             # {"bf", "fl0", "fl1", "fl2"} -> [b, c]; mutated in place
     _region_inprog: dict[str, Any]             # {"verts": [...]} in-progress draw buffer
     _lod_detail_region: dict[str, Any]         # {"box": ...} level-of-detail state
 
@@ -336,6 +335,9 @@ class _TargetingSurface(Protocol):
     def _apply_fl_loaded(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_scan_from_path(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_fl_status(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _show_fl_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # DisplayMixin
+    def _clear_fl_channel_items(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _fl_item_pair(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _apply_view_flip(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_view_rot(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_view_orient(self, *args: Any, **kwargs: Any) -> Any: ...

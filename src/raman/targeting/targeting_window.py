@@ -263,26 +263,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # The image, the corner-click scatter, and the result scatters
         # all live in this single plot.
         self._build_bf_display_items(_pg_setup, plot)
-        # Fluorescence overlay: the single collapsed FL channel, colorized via a
-        # colour+alpha LUT (dark = transparent so the BF shows through; bright =
-        # the chosen colour) at an adjustable opacity. Sits above the BF, below
-        # the coverage / cell-marker overlays.
-        _fl_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
-        self._fl_item = _fl_item   # Phase-B: read by the display-restore methods
-        _fl_item.setZValue(2)
-        _fl_item.setVisible(False)
-        plot.addItem(_fl_item)
-        # Full-resolution FL detail overlay — mirrors _bf_detail for the bright field. The base
-        # _fl_item shows the downsampled overview; on zoom-in _lod_update_single composites native FL
-        # pixels for the visible region onto this so the fluorescence sharpens like the BF does. Above
-        # the FL overview (z=2) so it replaces it where drawn; the overview is hidden while it covers
-        # the viewport so the two semi-transparent overlays do not stack. Display only — the full-res
-        # FL stack still drives the readouts/gating.
-        _fl_detail = _pg_setup.ImageItem(axisOrder='row-major')
-        self._fl_detail = _fl_detail   # read by the _lod_update / FL-display methods
-        _fl_detail.setZValue(3)
-        _fl_detail.setVisible(False)
-        plot.addItem(_fl_detail)
+        # Fluorescence overlays: one overview + zoom-detail ImageItem pair per color (Blue, Green, Red),
+        # above the BF and below the coverage / cell-marker overlays.
+        self._build_fl_image_items(_pg_setup, plot)
         self._build_coverage_and_status_fill_items(_pg_setup, plot)
         self._build_plot_overlay_items(_pg_setup, plot)
         self._build_scalebar_and_laser_overlays(_pg_setup, plot)
@@ -379,7 +362,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         left_layout.addWidget(grp1)
 
-        self._build_display_brightness_contrast(_targeting_shared, _fl_item, left_layout, plot)
+        self._build_display_brightness_contrast(_targeting_shared, left_layout, plot)
 
         # ---- Section 2: Calibration landmarks ------------------------------
         # A landmark table (pixel ↔ WITec stage µm). Every complete landmark
@@ -1774,6 +1757,39 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _lod_detail_region = {"box": None}
         self._lod_detail_region = _lod_detail_region   # Phase-B: the SAME dict the LOD methods mutate in place (never rebound), so the seam holds
 
+    def _build_fl_image_items(self, _pg_setup, plot):
+        """One overview + one full-resolution zoom-detail ImageItem PER COLOR (Blue, Green, Red), added
+        to the plot. Each color is its own pair, so its LUT, levels, offset and visibility never touch
+        another color's.
+
+        Default SourceOver compositing with the intensity-alpha LUT (dark → transparent so the bright
+        field shows through, bright → the color); additive modes are not used because they wash out on
+        the white plot background and on a bright bright field. Stacked Blue (bottom) → Green → Red at
+        fractional Z inside the fluorescence band: overviews 2.0 / 2.1 / 2.2, details 3.0 / 3.1 / 3.2 —
+        above the bright-field detail (1), below the band overlay (4) and the cell outlines (5). Where
+        two stains overlap, the upper color occludes the lower; the per-color toggles are the remedy.
+        A color's overview is hidden while its detail covers the view, so its two semi-transparent
+        layers never stack. Display only — the full-res planes drive readouts and gating.
+
+        Built here rather than inline in open(), which sits close to the function-length ceiling."""
+        from raman.imaging import fl_slots as _fls
+        self._fl_items = {}
+        self._fl_details = {}
+        for _slot in _fls.SLOTS:
+            _k = int(_slot.cid)
+            _lut = self._fl_lut(_slot.key)
+            _ov = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
+            _ov.setZValue(2.0 + 0.1 * _k)
+            _det = _pg_setup.ImageItem(axisOrder='row-major')
+            _det.setZValue(3.0 + 0.1 * _k)
+            for _it in (_ov, _det):
+                _it.setVisible(False)
+                _it.setLookupTable(_lut)
+                _it.setOpacity(0.70)          # the Fluorescence Opacity slider's default
+                plot.addItem(_it)
+            self._fl_items[_slot.cid] = _ov
+            self._fl_details[_slot.cid] = _det
+
     def _build_target_dot_and_error_items(self, _pg_setup, plot):
         """Build the acquisition target/blank scatter overlays (yellow zoom-scaled cell dots + orange
         zoom-scaled blank squares + the screen-px timeseries-blank squares) and the draggable targeting-
@@ -2053,31 +2069,34 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         splitter.setStretchFactor(2, 0)
         splitter.setSizes([_SIDE_PANEL_W, 1900, _SIDE_PANEL_W])
 
-    def _build_display_brightness_contrast(self, _targeting_shared, _fl_item, left_layout, plot):
-        """Build the Display brightness/contrast view controls (per-layer BC sliders, FL colour/opacity,
-        flatfield). Extracted VERBATIM from open() (Track B / B1.3); shared open()-locals are threaded as
-        SAME-NAMED params and open()'s main()-capture Qt classes are imported in-method."""
+    def _build_display_brightness_contrast(self, _targeting_shared, left_layout, plot):
+        """Build the Display group: layer toggles (bright field + one per fluorescence color), view
+        mirroring/rotation, the shared fluorescence opacity, and per-image brightness/contrast. Extracted
+        from open() (Track B / B1.3); shared open()-locals are threaded as SAME-NAMED params and open()'s
+        main()-capture Qt classes are imported in-method."""
         from qtpy.QtCore import QTimer
         from qtpy.QtWidgets import QGroupBox, QLabel, QPushButton, QVBoxLayout
         # ---- Display: brightness / contrast (non-destructive view controls) --
         from qtpy.QtWidgets import QSlider as _QSlider, QComboBox as _QCombo
         from qtpy.QtCore import Qt as _QtBC
-
-        # Colorized fluorescence LUTs: dark → transparent (BF shows through),
-        # bright → the chosen colour. Default blue (Hoechst is usually blue).
-        # (_FL_COLORS lifted to module scope — a pure constant.)
+        from raman.imaging import fl_slots as _fls
 
         grp_bc = QGroupBox("Display")
         grp_bc_layout = QVBoxLayout(grp_bc)
 
-        # Layer visibility toggles: Bright Field / Fluorescence (both on = overlay).
+        # Layer visibility toggles: Bright Field + one per fluorescence color (any combination overlays).
+        # A color's toggle stays disabled until that color is loaded; its display color IS the row's color.
         tgl_bf = QPushButton("Bright Field"); tgl_bf.setCheckable(True)
         self._tgl_bf = tgl_bf   # Phase-B: read by the _save_session method
         tgl_bf.setChecked(True)
-        tgl_fl = QPushButton("Fluorescence 1"); tgl_fl.setCheckable(True)
-        self._tgl_fl = tgl_fl   # Phase-B: read by the _save_session method
-        tgl_fl.setEnabled(False)
-        grp_bc_layout.addWidget(self._hrow(tgl_bf, tgl_fl))
+        self._tgl_fl_channels = {}
+        for _slot in _fls.SLOTS:
+            _tgl = QPushButton(f"{_slot.label} Fluorescence"); _tgl.setCheckable(True)
+            _tgl.setObjectName(f"tgl_fl_{_slot.key}")
+            _tgl.setEnabled(False)
+            self._tgl_fl_channels[_slot.cid] = _tgl
+        grp_bc_layout.addWidget(self._hrow(tgl_bf, self._tgl_fl_channels["0"]))
+        grp_bc_layout.addWidget(self._hrow(self._tgl_fl_channels["1"], self._tgl_fl_channels["2"]))
 
         # View mirroring — orientation aid ONLY. The Keyence images the slide from
         # below (inverted objective) while the Raman images it from above, so the
@@ -2140,26 +2159,22 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # un-rotated frame never flashes; _apply_view_orient re-enables paint once oriented.
         _targeting_shared["hold_targeting_paint"] = lambda: plot.setUpdatesEnabled(False)
 
-        # FL colour + overlay opacity (meaningful once an FL image is loaded).
-        fl_color_combo = _QCombo()
-        self._fl_color_combo = fl_color_combo   # Phase-B: read by the _save_session method
-        for _cn in _FL_COLORS:
-            # Display Title-Cased ("Blue"); the lowercase name stays as the item DATA so the LUT
-            # lookup + session round-trip read it via currentData()/findData() unchanged.
-            fl_color_combo.addItem(_cn.capitalize(), _cn)
+        # One overlay opacity for every fluorescence color (meaningful once a color is loaded).
         sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
         self._sld_fl_opacity = sld_fl_opacity   # Phase-B: read by the _save_session method
         sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
-        grp_bc_layout.addWidget(self._hrow(QLabel("Fluorescence Color"), fl_color_combo))
         grp_bc_layout.addWidget(QLabel("Fluorescence Opacity"))
         grp_bc_layout.addWidget(sld_fl_opacity)
 
-        # Brightness / contrast, applied to whichever image is selected here. Each
-        # image keeps its own values (stored in _bc_vals, persisted per session).
+        # Brightness / contrast, applied to whichever image is selected here. Each image — the bright
+        # field and each color — keeps its own values (stored in _bc_vals, persisted per session). A color
+        # that is not loaded is listed but disabled.
         bc_target_combo = _QCombo()
         self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
         bc_target_combo.addItem("Bright Field", "bf")
-        bc_target_combo.addItem("Fluorescence", "fl")
+        for _slot in _fls.SLOTS:
+            bc_target_combo.addItem(f"{_slot.label} Fluorescence", "fl" + _slot.cid)
+            bc_target_combo.model().item(bc_target_combo.count() - 1).setEnabled(False)
         grp_bc_layout.addWidget(self._hrow(QLabel("Adjusting"), bc_target_combo))
         sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
         self._sld_bright = sld_bright   # Phase-B: read by the display-restore methods
@@ -2175,8 +2190,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_bc_layout.addWidget(_btn_bc_reset)
         left_layout.addWidget(grp_bc)
 
-        # Per-image brightness/contrast slider values (persisted per session).
-        _bc_vals = {"bf": [0, 0], "fl": [0, 0]}
+        # Per-image brightness/contrast slider values (persisted per session): "bf" plus "fl<cid>" per color.
+        _bc_vals = {"bf": [0, 0], **{"fl" + _slot.cid: [0, 0] for _slot in _fls.SLOTS}}
         self._bc_vals = _bc_vals   # Phase-B: the SAME dict the slider callbacks mutate in place (never rebound), so the seam holds
 
         sld_bright.valueChanged.connect(self._on_bc_slider)
@@ -2184,13 +2199,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         bc_target_combo.currentIndexChanged.connect(self._on_bc_target_changed)
         _btn_bc_reset.clicked.connect(self._reset_bc)
         tgl_bf.toggled.connect(self._on_toggle_layers)
-        tgl_fl.toggled.connect(self._on_toggle_layers)
-        fl_color_combo.currentTextChanged.connect(self._on_fl_color)
+        for _tgl in self._tgl_fl_channels.values():
+            _tgl.toggled.connect(self._on_toggle_layers)
         sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
-        _fl_item.setLookupTable(self._fl_lut("blue"))
-        _fl_item.setOpacity(0.70)
-        self._fl_detail.setLookupTable(self._fl_lut("blue"))
-        self._fl_detail.setOpacity(0.70)
 
 
     def _build_fl_channels_panel(self, _state, grp1, left_layout):

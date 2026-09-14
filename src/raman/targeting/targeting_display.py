@@ -74,56 +74,75 @@ class DisplayMixin(_Base):
         self._cells_item.setSize(size_data)
         self._blanks_item.setSize(size_data)
 
-    def _fl_overview_visible(self) -> bool:
-        """Whether the FL OVERVIEW layer should show right now: the FL toggle is on, an FL image is
-        loaded, and the full-res detail is NOT covering the viewport (when it is, the overview is
-        hidden so the two semi-transparent overlays do not stack into a darker patch)."""
-        return (self._tgl_fl.isChecked()
-                and getattr(self._fl_item, "image", None) is not None
+    def _fl_overview_visible(self, cid) -> bool:
+        """Whether color ``cid``'s FL OVERVIEW should show right now: that color's toggle is on, its
+        image is drawn, and the full-res detail is NOT covering the viewport (when it is, the overview
+        is hidden so that color's two semi-transparent layers do not stack into a darker patch)."""
+        item = self._fl_items.get(cid)
+        tgl = self._tgl_fl_channels.get(cid)
+        return (item is not None and tgl is not None and tgl.isChecked()
+                and getattr(item, "image", None) is not None
                 and self._lod_detail_region["box"] is None)
 
     def _clear_lod_detail(self) -> None:
-        """Drop the full-res detail overlays (bright field AND fluorescence) and fall back to the
-        overviews — the FL overview returns to view because the detail no longer covers it."""
+        """Drop the full-res detail overlays (bright field AND every fluorescence color) and fall back
+        to the overviews — each color's overview returns to view because its detail no longer covers it."""
         self._bf_detail.clear()
-        self._fl_detail.clear()
+        for _det in self._fl_details.values():
+            _det.clear()
         self._lod_detail_region["box"] = None
-        self._fl_item.setVisible(self._fl_overview_visible())
+        for _cid, _item in self._fl_items.items():
+            _item.setVisible(self._fl_overview_visible(_cid))
 
-    def _fl_offset(self):
-        """The operator's FL-to-BF alignment nudge as (dx, dy) floats, in full-res pixels. The FL overlay
-        (overview AND zoom-in detail) is drawn shifted by this, and readout sampling is shifted to match,
-        so the value reported for a cell is taken where the FL is aligned on screen. (0, 0) is identity."""
-        off = (self._state.get("fl") or {}).get("offset") or (0, 0)
+    def _fl_offset(self, cid):
+        """Color ``cid``'s FL-to-BF alignment nudge as (dx, dy) ints, in full-res pixels. That color's
+        overlay (overview AND zoom-in detail) is drawn shifted by this, and its readout sampling is
+        shifted to match (the 2026-08-06 sign convention, now per color). (0, 0) is identity, and is
+        what a color with no record reports."""
+        from raman.imaging import fl_slots as _fls
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        off = (ch or {}).get("offset") or (0, 0)
         try:
-            return float(off[0]), float(off[1])
+            return int(off[0]), int(off[1])
         except (TypeError, ValueError, IndexError):
-            return 0.0, 0.0
+            return 0, 0
 
-    def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect) -> None:
-        """Crop the full-res FL for the same region as the bright-field detail onto ``_fl_detail`` so
-        the fluorescence sharpens on zoom exactly like the bright field, matching the FL overview's
-        colour / opacity / levels, and hide the overview while the detail covers the viewport. A no-op
-        that leaves the overview showing when no FL is loaded."""
+    def _fl_item_pair(self, cid):
+        """(overview ImageItem, zoom-detail ImageItem) of color ``cid``."""
+        return self._fl_items[cid], self._fl_details[cid]
+
+    def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect, cids=None) -> None:
+        """Crop each loaded color's full-res plane for the same region as the bright-field detail onto
+        that color's detail item, so fluorescence sharpens on zoom exactly like the bright field — with
+        that color's LUT, the shared opacity, that color's levels and that color's offset — and hide
+        that color's overview while its detail covers the viewport. ``cids`` limits the work to some
+        colors (the one just drawn); None means every color. A color with no plane gets its detail
+        cleared and its overview hidden: it has nothing to show."""
         import numpy as _np
-        stack = (self._state.get("fl") or {}).get("stack")
-        fl_on = self._tgl_fl.isChecked()
-        if stack is None:
-            self._fl_detail.clear()
-            self._fl_item.setVisible(fl_on and getattr(self._fl_item, "image", None) is not None)
-            return
-        fcrop = _np.asarray(stack[0])[cy0:cy1, cx0:cx1]
-        lv = getattr(self._fl_item, "levels", None)
-        if lv is not None:
-            self._fl_detail.setImage(fcrop, levels=(float(lv[0]), float(lv[1])), autoLevels=False)
-        else:
-            self._fl_detail.setImage(fcrop, autoLevels=False)
-        _dx, _dy = self._fl_offset()
-        self._fl_detail.setRect(rect.translated(_dx, _dy) if (_dx or _dy) else rect)
-        self._fl_detail.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
-        self._fl_detail.setOpacity(self._sld_fl_opacity.value() / 100.0)
-        self._fl_detail.setVisible(fl_on)
-        self._fl_item.setVisible(False)     # the detail covers the viewport → don't double-draw the FL
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        _op = self._sld_fl_opacity.value() / 100.0
+        for _slot in _fls.SLOTS:
+            if cids is not None and _slot.cid not in cids:
+                continue
+            item, detail = self._fl_item_pair(_slot.cid)
+            plane = _fls.plane(fl, _slot.cid)
+            if plane is None:
+                detail.clear()
+                item.setVisible(False)
+                continue
+            fcrop = _np.asarray(plane)[cy0:cy1, cx0:cx1]
+            lv = getattr(item, "levels", None)
+            if lv is not None:
+                detail.setImage(fcrop, levels=(float(lv[0]), float(lv[1])), autoLevels=False)
+            else:
+                detail.setImage(fcrop, autoLevels=False)
+            _dx, _dy = self._fl_offset(_slot.cid)
+            detail.setRect(rect.translated(_dx, _dy) if (_dx or _dy) else rect)
+            detail.setLookupTable(self._fl_lut(_slot.key))
+            detail.setOpacity(_op)
+            detail.setVisible(self._tgl_fl_channels[_slot.cid].isChecked())
+            item.setVisible(False)      # this color's detail covers the viewport → don't double-draw it
 
     @staticmethod
     def _centered_prefetch_box(x0, y0, x1, y1, W, H, crop_max):
@@ -146,10 +165,10 @@ class DisplayMixin(_Base):
     def _lod_update_single(self):
         """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
         in past a threshold, crop the visible region from the full-res arrays
-        (the bright field AND the FL stack) onto _bf_detail / _fl_detail so
-        native pixels show through the downsampled overviews; clear them when
-        zoomed out. No-op until a big BF (overview downsample factor > 1) is
-        loaded.
+        (the bright field AND every loaded fluorescence color) onto _bf_detail
+        and each color's detail item so native pixels show through the
+        downsampled overviews; clear them when zoomed out. No-op until a big BF
+        (overview downsample factor > 1) is loaded.
 
         To keep panning sharp, the crop covers the viewport PLUS a margin, and
         a re-crop is skipped entirely while the viewport stays inside the
@@ -372,14 +391,23 @@ class DisplayMixin(_Base):
         return self._bc_target_combo.currentData() or "bf"
 
     def _levels_for(self, which):
-        base = self._state.get("bf_base_levels" if which == "bf"
-                          else "fl_base_levels")
+        """Display window (lo, hi) for image ``which`` — "bf" or "fl<cid>" — from THAT image's own
+        percentile base levels and THAT image's own brightness/contrast values (never another image's:
+        the 2026-06-23 rule, per color)."""
+        if which == "bf":
+            base = self._state.get("bf_base_levels")
+        else:
+            from raman.imaging import fl_slots as _fls
+            _cid = str(which)[2:]
+            _ch = _fls.channel(self._state.get("fl") or {}, _cid) if _cid in _fls.SLOT_BY_CID else None
+            base = (_ch or {}).get("base_levels")
         if not base:
             return None
         lo0, hi0 = base
         mid = 0.5 * (lo0 + hi0); width = max(1e-6, hi0 - lo0)
-        b = self._bc_vals[which][0] / 100.0
-        c = self._bc_vals[which][1] / 100.0
+        _bc = self._bc_vals.setdefault(which, [0, 0])
+        b = _bc[0] / 100.0
+        c = _bc[1] / 100.0
         w = width * (1.0 - 0.85 * c) if c >= 0 else width * (1.0 - 2.0 * c)
         m = mid - b * 0.5 * width          # +brightness lifts the window
         lo = m - 0.5 * w; hi = m + 0.5 * w
@@ -396,34 +424,42 @@ class DisplayMixin(_Base):
                 self._bf_item.setLevels(lv)
                 if getattr(self._bf_detail, "image", None) is not None:
                     self._bf_detail.setLevels(lv)
-            elif getattr(self._fl_item, "image", None) is not None:
-                self._fl_item.setLevels(lv)
-                if getattr(self._fl_detail, "image", None) is not None:
-                    self._fl_detail.setLevels(lv)
+                return
+            item, detail = self._fl_item_pair(str(which)[2:])
+            if getattr(item, "image", None) is not None:
+                item.setLevels(lv)
+                if getattr(detail, "image", None) is not None:
+                    detail.setLevels(lv)
         except Exception:
             _logger.debug("brightness/contrast display level update skipped", exc_info=True)
 
     def _apply_bc(self):
-        """Re-apply both images' stored B/C (after a load / session restore)."""
-        self._apply_levels("bf"); self._apply_levels("fl")
+        """Re-apply every image's stored B/C (after a load / session restore): the bright field and each
+        fluorescence color, each from its own values."""
+        from raman.imaging import fl_slots as _fls
+        self._apply_levels("bf")
+        for _slot in _fls.SLOTS:
+            self._apply_levels("fl" + _slot.cid)
 
     def _on_bc_target_changed(self, _=None):
         which = self._bc_target()
-        for _s, _v in ((self._sld_bright, self._bc_vals[which][0]),
-                       (self._sld_contrast, self._bc_vals[which][1])):
+        _vals = self._bc_vals.setdefault(which, [0, 0])
+        for _s, _v in ((self._sld_bright, _vals[0]), (self._sld_contrast, _vals[1])):
             _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
 
     def _on_toggle_layers(self, _=None):
         self._bf_item.setVisible(self._tgl_bf.isChecked())
         self._bf_detail.setVisible(self._tgl_bf.isChecked())
-        # FL: when zoomed in the full-res detail is what shows and the overview is hidden; when zoomed
-        # out the overview shows. _fl_overview_visible() encodes exactly that, and the detail follows
-        # the toggle only while it is actually covering the viewport (a box is loaded).
-        _fl_on = self._tgl_fl.isChecked() and getattr(self._fl_item, "image", None) is not None
-        _detail_active = (self._lod_detail_region["box"] is not None
-                          and getattr(self._fl_detail, "image", None) is not None)
-        self._fl_detail.setVisible(_fl_on and _detail_active)
-        self._fl_item.setVisible(self._fl_overview_visible())
+        # Per color: when zoomed in, that color's full-res detail is what shows and its overview is
+        # hidden; when zoomed out, its overview shows. _fl_overview_visible(cid) encodes exactly that,
+        # and the detail follows the color's toggle only while it is actually covering the viewport.
+        _box_on = self._lod_detail_region["box"] is not None
+        for _cid, _item in self._fl_items.items():
+            _detail = self._fl_details[_cid]
+            _on = (self._tgl_fl_channels[_cid].isChecked()
+                   and getattr(_item, "image", None) is not None)
+            _detail.setVisible(_on and _box_on and getattr(_detail, "image", None) is not None)
+            _item.setVisible(self._fl_overview_visible(_cid))
 
     def _apply_view_flip(self):
         try:
@@ -516,14 +552,19 @@ class DisplayMixin(_Base):
         only the picture was wrong — which is the failure mode nothing downstream can catch.
 
         The status labels are NOT set here: ``_refresh_fl_status`` and ``_refresh_readouts_indicator``
-        already derive theirs from state, so calling them after a reset IS the clear. Only the two
-        image items and the bright-field filename have no state-derived refresher of their own.
+        already derive theirs from state, so calling them after a reset IS the clear. Only the image
+        items and the bright-field filename have no state-derived refresher of their own.
         """
-        # _bf_detail / _fl_detail are the zoom-in layers holding full-res pixels cropped from bf_img /
-        # the FL stack — they survive independently of the overview items and would keep showing the
-        # previous well at high zoom.
-        for name in ("_bf_item", "_fl_item", "_bf_detail", "_fl_detail"):
-            item = getattr(self, name, None)
+        # _bf_detail and every color's detail item are the zoom-in layers holding full-res pixels cropped
+        # from bf_img / that color's plane — they survive independently of the overview items and would
+        # keep showing the previous well at high zoom (and keep its full-res plane alive).
+        _items = [("_bf_item", getattr(self, "_bf_item", None)),
+                  ("_bf_detail", getattr(self, "_bf_detail", None))]
+        for _cid, _it in (getattr(self, "_fl_items", None) or {}).items():
+            _items.append((f"fluorescence overview {_cid}", _it))
+        for _cid, _it in (getattr(self, "_fl_details", None) or {}).items():
+            _items.append((f"fluorescence detail {_cid}", _it))
+        for name, item in _items:
             if item is None:
                 continue
             try:
@@ -695,43 +736,57 @@ class DisplayMixin(_Base):
         ov = _np.ascontiguousarray(_np.rint(ov).astype(arr.dtype))
         return ov, ds, H, W
 
-    def _show_fl_image(self):
-        """(Re)display the current FL channel as the colorized overlay layer,
-        recomputing its percentile base levels and re-applying its B/C."""
+    def _show_fl_channel(self, cid):
+        """(Re)draw color ``cid``: build its overview, recompute its 2/98 % base levels into its record,
+        map the overview onto the full-res box at its offset, give both of its items its LUT and the
+        shared opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
+        loaded — composite its full-res detail for that box right away. Leaving the detail to
+        _lod_update_single drew NOTHING while zoomed in, because that method returns early while the
+        view stays inside the loaded box. Other colors' items and levels are not touched."""
         import numpy as _np
-        stack = self._state["fl"].get("stack")
-        if stack is None:
-            return
-        img = _np.asarray(stack[0])
         from qtpy.QtCore import QRectF as _QRectF
-        ov, ds, H_full, W_full = self._make_overview(img)
+        from raman.imaging import fl_slots as _fls
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        plane = None if ch is None else ch.get("plane")
+        if plane is None:
+            self._clear_fl_channel_items(cid)
+            return
+        item, detail = self._fl_item_pair(cid)
+        ov, ds, H_full, W_full = self._make_overview(_np.asarray(plane))
         lo = float(_np.percentile(ov, 2.0))
         hi = float(_np.percentile(ov, 98.0))
         if hi <= lo:
             hi = lo + 1.0
-        self._state["fl_base_levels"] = (lo, hi)
-        # Show the FL as a fixed overview mapped onto the full-res box (same
-        # as the BF), so zoom/pan blits a small image instead of re-rendering
-        # the whole mosaic each frame.
-        self._fl_item.setOpts(autoDownsample=False)
-        self._fl_item.setImage(ov, autoLevels=False)
-        # Map the overview onto the full-res box, shifted by the operator's FL-to-BF alignment nudge.
-        # Always set the rect (even at ds == 1) so the offset applies and any stale rect from a previous,
-        # larger FL is reset. _make_overview returns the full-res dims in both the downsampled and 1:1 cases.
-        dx, dy = self._fl_offset()
-        self._fl_item.setRect(_QRectF(dx, dy, float(W_full), float(H_full)))
-        _fl_lut_cur = self._fl_lut(self._fl_color_combo.currentData())
-        _fl_op_cur = self._sld_fl_opacity.value() / 100.0
-        self._fl_item.setLookupTable(_fl_lut_cur)
-        self._fl_item.setOpacity(_fl_op_cur)
-        # A new FL invalidates the zoom-in detail (it was cropped from the previous stack); drop it and
-        # give it the current colour/opacity so a re-crop composites it correctly. _lod_update_single
-        # (wired to the view) recomposites it if the view is already zoomed in.
-        self._fl_detail.clear()
-        self._fl_detail.setLookupTable(_fl_lut_cur)
-        self._fl_detail.setOpacity(_fl_op_cur)
-        self._apply_levels("fl")
-        self._lod_update_single()
+        ch["base_levels"] = (lo, hi)
+        item.setOpts(autoDownsample=False)
+        item.setImage(ov, autoLevels=False)
+        # Always set the rect (even at ds == 1) so the offset applies and a stale rect from a previous,
+        # larger image of this color is reset.
+        dx, dy = self._fl_offset(cid)
+        item.setRect(_QRectF(float(dx), float(dy), float(W_full), float(H_full)))
+        _lut = self._fl_lut(_fls.SLOT_BY_CID[cid].key)
+        _op = self._sld_fl_opacity.value() / 100.0
+        for _it in (item, detail):
+            _it.setLookupTable(_lut)
+            _it.setOpacity(_op)
+        self._apply_levels("fl" + cid)
+        box = self._lod_detail_region["box"]
+        if box is not None:
+            _bx0, _by0, _bx1, _by1 = box
+            self._composite_fl_detail(
+                _bx0, _by0, _bx1, _by1,
+                _QRectF(float(_bx0), float(_by0), float(_bx1 - _bx0), float(_by1 - _by0)), cids=(cid,))
+        else:
+            detail.clear()
+        item.setVisible(self._fl_overview_visible(cid))
+        self._lod_update_single()          # re-crops everything only if the view has left the box
+
+    def _clear_fl_channel_items(self, cid):
+        """Take color ``cid`` off the canvas: clear BOTH its overview and its zoom detail (an ImageItem
+        keeps its last pixels — and a reference to the full-res plane — until cleared) and hide them."""
+        for _it in self._fl_item_pair(cid):
+            _it.clear()
+            _it.setVisible(False)
 
     def _apply_fl_loaded(self, res, announce=True, clear_readouts=True, orig_name=None):
         """Main-thread half of an FL load: store the collapsed stack and
@@ -1371,11 +1426,8 @@ class DisplayMixin(_Base):
         self._mosaic_region_outlines_item.setVisible(on)
 
     def _on_fl_opacity(self, _=None):
+        """One opacity for every color: set it on each color's overview AND zoom detail together."""
         _op = self._sld_fl_opacity.value() / 100.0
-        self._fl_item.setOpacity(_op)
-        self._fl_detail.setOpacity(_op)       # keep the zoom-in detail in step with the overview
-
-    def _on_fl_color(self, _=None):
-        _lut = self._fl_lut(self._fl_color_combo.currentData())
-        self._fl_item.setLookupTable(_lut)
-        self._fl_detail.setLookupTable(_lut)
+        for _cid, _item in self._fl_items.items():
+            _item.setOpacity(_op)
+            self._fl_details[_cid].setOpacity(_op)
