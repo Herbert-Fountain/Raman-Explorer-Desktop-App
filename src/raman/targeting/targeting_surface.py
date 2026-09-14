@@ -343,6 +343,7 @@ class _TargetingSurface(Protocol):
     def _refresh_fl_row(self, *args: Any, **kwargs: Any) -> Any: ...           # DisplayMixin; GatingMixin calls it
     def _aligning_cid(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _on_aligning_channel_changed(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _place_fl_channel_items(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin (nudge: setRect only)
     def _on_fl_name_edited(self, *args: Any, **kwargs: Any) -> Any: ...        # GatingMixin
     def _on_fl_mode_changed(self, *args: Any, **kwargs: Any) -> Any: ...       # GatingMixin
     def _apply_view_flip(self, *args: Any, **kwargs: Any) -> Any: ...

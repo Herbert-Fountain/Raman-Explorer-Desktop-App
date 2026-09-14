@@ -846,6 +846,24 @@ class DisplayMixin(_Base):
         item.setVisible(self._fl_overview_visible(cid))
         self._lod_update_single()          # re-crops everything only if the view has left the box
 
+    def _place_fl_channel_items(self, cid):
+        """Move color ``cid``'s two items to its current offset — setRect only. A nudge changes nothing
+        but the translation, so rebuilding the overview and its percentiles (measured 0.27–0.75 s per
+        120 Mpx on the GUI thread, per spin-box click) is not needed. The detail keeps its crop of the
+        loaded box and is re-translated with it."""
+        from qtpy.QtCore import QRectF as _QRectF
+        from raman.imaging import fl_slots as _fls
+        plane = _fls.plane(self._state.get("fl") or {}, cid)
+        if plane is None:
+            return
+        item, detail = self._fl_item_pair(cid)
+        dx, dy = self._fl_offset(cid)
+        item.setRect(_QRectF(float(dx), float(dy), float(plane.shape[1]), float(plane.shape[0])))
+        box = self._lod_detail_region["box"]
+        if box is not None and getattr(detail, "image", None) is not None:
+            detail.setRect(_QRectF(float(box[0] + dx), float(box[1] + dy),
+                                   float(box[2] - box[0]), float(box[3] - box[1])))
+
     def _clear_fl_channel_items(self, cid):
         """Take color ``cid`` off the canvas: clear BOTH its overview and its zoom detail (an ImageItem
         keeps its last pixels — and a reference to the full-res plane — until cleared) and hide them."""
@@ -922,35 +940,58 @@ class DisplayMixin(_Base):
         return True
 
     def _on_rotate_fl(self):
+        """Rotate the ALIGNING color's image 90° on a worker thread (only that color). On success that
+        color's rotation is incremented and the session marked dirty. Its readouts are NOT deleted —
+        fl_slots.readouts_out_of_date now reports them out of date, as for a nudge. Refused while a load
+        or rotation is in flight, and for a well cut from a shared capture (its per-well region and
+        illumination model are in the capture's own frame). A rotation that finishes after the bright
+        field or that color's image changed is dropped with a log line."""
         from raman.imaging import fl_channels as _flc
-        stack = self._state["fl"]["stack"]
-        if stack is None:
+        from raman.imaging import fl_slots as _fls
+        cid = self._aligning_cid()
+        ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
+        plane = None if ch is None else ch.get("plane")
+        if plane is None:
             return
-        if self._state.get("_fl_rotating"):
-            self._log("Still rotating — please wait.", color="orange")
+        if self._state.get("_fl_rotating") or self._state.get("_fl_loading"):
+            self._log("Still loading or rotating a fluorescence image — please wait.", color="orange")
             return
-        bf_hw = self._state["bf_img"].shape[:2]
-        # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
-        # worker thread behind the busy dialog so the window stays responsive.
+        label = _fls.SLOT_BY_CID[cid].label
+        if ch.get("capture_field") is not None:
+            self._log(f"{label} belongs to a well cut from a shared capture and cannot be rotated: its "
+                      f"region and illumination model are in the capture's own frame.", color="red")
+            return
+        bf_img = self._state.get("bf_img")
+        if bf_img is None:
+            return
+        bf_hw = bf_img.shape[:2]
+        # rot90 of a ~800 Mpx plane is a multi-GB transpose; run it on a worker thread behind the busy
+        # dialog so the window stays responsive.
         self._state["_fl_rotating"] = True
-        self._mark_dirty()                            # the FL orientation is a saved change
-        self._show_loading("Rotating fluorescence 90° …")
+        self._show_loading(f"Rotating {label} fluorescence 90° …")
+
         def _on_done(res):
             self._state["_fl_rotating"] = False
             self._hide_loading()
+            _now = _fls.channel(self._state.get("fl") or {}, cid)
+            if self._state.get("bf_img") is not bf_img or _now is None or _now.get("plane") is not plane:
+                self._log(f"Dropped a {label} rotation that finished after its image changed.", color="gray")
+                return
             if isinstance(res, Exception):
                 self._log(f"Rotate rejected: {res}", color="red")
                 return
-            self._state["fl"]["stack"] = res
-            self._state["fl"]["rot"] = (self._state["fl"]["rot"] + 1) % 4
-            self._show_fl_image()
-            self._refresh_fl_status()
-            self._log("Rotated FL 90°.")
+            _now["plane"] = res
+            _now["rot"] = (int(_now.get("rot") or 0) + 1) % 4
+            self._mark_dirty()                        # the color's orientation is a saved change
+            self._show_fl_channel(cid)
+            self._rebuild_fl_rows()
+            self._refresh_readouts_indicator()        # its readouts are now out of date
+            self._log(f"Rotated {label} fluorescence 90°.")
 
         def _rotate_fl():
-            rotated = _flc.rotate_stack(stack, 1)
+            rotated = _flc.rotate_stack(plane[None, ...], 1)
             _flc.validate_fl_dims(rotated, bf_hw)
-            return rotated
+            return rotated[0]
 
         from raman.core import qt_worker as _qw
         self._state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
@@ -1000,23 +1041,25 @@ class DisplayMixin(_Base):
         self._sync_fl_offset_controls()
 
     def _nudge_fl(self):
-        """Apply the operator's FL-to-BF alignment offset (the X/Y nudge spinboxes, in full-res pixels) to
-        the overlay, live. The FL is displayed shifted by this so it can be slid into register with the
-        bright field. Readouts are NOT recomputed here — that is the 'Compute per-cell readouts' step, which
-        samples the current offset when next run; only the on-screen overlay moves."""
-        fl = self._state.get("fl")
-        if not isinstance(fl, dict) or fl.get("stack") is None:
+        """Apply the X/Y spin boxes (full-res pixels) as the ALIGNING color's FL-to-BF offset, live. Only
+        that color's two items move (setRect). Readouts are NOT recomputed here (2026-08-06 rule); the
+        color's readouts now report out of date until Compute Per-Cell Readouts runs again."""
+        from raman.imaging import fl_slots as _fls
+        cid = self._aligning_cid()
+        ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
+        if ch is None or ch.get("plane") is None:
             return
         dx = int(self._spn_fl_dx.value())
         dy = int(self._spn_fl_dy.value())
-        if list(fl.get("offset") or [0, 0]) == [dx, dy]:
+        if list(ch.get("offset") or [0, 0]) == [dx, dy]:
             return                                    # no change → don't churn the render or the dirty flag
-        fl["offset"] = [dx, dy]
-        self._mark_dirty()                            # the FL alignment is a saved change
-        self._show_fl_image()                         # re-map the overview (and the zoom detail) at the offset
+        ch["offset"] = [dx, dy]
+        self._mark_dirty()                            # the color's alignment is a saved change
+        self._place_fl_channel_items(cid)
+        self._refresh_readouts_indicator()
 
     def _reset_fl_alignment(self):
-        """Zero the FL-to-BF alignment nudge and re-render, via the same path as an ordinary nudge."""
+        """Zero the ALIGNING color's offset, via the same path as an ordinary nudge."""
         for _s in (self._spn_fl_dx, self._spn_fl_dy):
             _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
         self._nudge_fl()

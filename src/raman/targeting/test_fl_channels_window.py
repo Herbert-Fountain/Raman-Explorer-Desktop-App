@@ -633,3 +633,127 @@ def test_a_replaced_color_keeps_its_own_rotation(_app, monkeypatch):
     w._load_fl_channel_async("/x/green_v2.tif", "1")
     jobs[-1][0]()                                         # the worker reads at the rotation decided at start
     assert seen == [1]
+
+
+# ---- alignment of one color: nudge, reset, rotate (Task 2a.6) -----------------------------------------
+
+def test_choosing_an_aligning_channel_never_nudges_anything(_app):
+    w = _window()
+    _load(w, "0")
+    _load(w, "2")
+    fl = w._state["fl"]
+    fl_slots.channel(fl, "0")["offset"] = [4, -3]
+    fl_slots.channel(fl, "2")["offset"] = [-9, 8]
+    combo = w._fl_align_combo
+    combo.setCurrentIndex(combo.findData("2"))
+    w.dirty.clear()
+    rect_before = w._fl_items["0"].mapRectToParent(w._fl_items["0"].boundingRect())
+    combo.setCurrentIndex(combo.findData("0"))
+    assert (w._spn_fl_dx.value(), w._spn_fl_dy.value()) == (4, -3)
+    assert not w.dirty and fl_slots.channel(fl, "0")["offset"] == [4, -3]
+    assert fl_slots.channel(fl, "2")["offset"] == [-9, 8]
+    assert w._fl_items["0"].mapRectToParent(w._fl_items["0"].boundingRect()) == rect_before
+
+
+def test_a_nudge_moves_only_the_aligning_color_and_never_rebuilds_its_overview(_app):
+    w = _window()
+    for c in ("0", "1", "2"):
+        _load(w, c)
+    _seed_derived(w)
+    fl = w._state["fl"]
+    w._fl_align_combo.setCurrentIndex(w._fl_align_combo.findData("1"))
+    calls = []
+    real = tw.TargetingWindow._make_overview
+    w._make_overview = lambda *a, **k: calls.append(1) or real(w, *a, **k)
+    blue, red = _snapshot(w, "0"), _snapshot(w, "2")
+    green_image = w._fl_items["1"].image
+    w.dirty.clear()
+    w._spn_fl_dx.setValue(7)
+    w._spn_fl_dy.setValue(-5)
+    assert fl_slots.channel(fl, "1")["offset"] == [7, -5]
+    assert calls == [], "a nudge must only setRect, not rebuild the overview and percentiles"
+    assert w._fl_items["1"].image is green_image
+    r = w._fl_items["1"].mapRectToParent(w._fl_items["1"].boundingRect())
+    assert (r.x(), r.y(), r.width(), r.height()) == (7.0, -5.0, float(_W), float(_H))
+    assert w.dirty
+    assert fl_slots.readouts_out_of_date(fl, "1")
+    assert not fl_slots.readouts_out_of_date(fl, "0") and not fl_slots.readouts_out_of_date(fl, "2")
+    assert [c["fl"]["1"] for c in w._state["mosaic_cells"]] == [_READ["1"], _READ["1"] * 2], "readouts changed"
+    assert _snapshot(w, "0") == blue and _snapshot(w, "2") == red
+
+
+def test_a_nudge_while_zoomed_in_moves_the_aligning_colors_detail(_app):
+    w, bf_hw = _zoomed_window()
+    _load(w, "2", hw=bf_hw)
+    tw.TargetingWindow._lod_update_single(w)
+    x0, y0, x1, y1 = w._lod_detail_region["box"]
+    w._spn_fl_dx.setValue(12)
+    r = w._fl_details["2"].mapRectToParent(w._fl_details["2"].boundingRect())
+    assert (r.x(), r.y(), r.width()) == (float(x0 + 12), float(y0), float(x1 - x0))
+    assert w._fl_details["2"].image is not None
+
+
+def test_reset_alignment_zeroes_only_the_aligning_color(_app):
+    w = _window()
+    _load(w, "0")
+    _load(w, "1")
+    fl = w._state["fl"]
+    fl_slots.channel(fl, "0")["offset"] = [2, 2]
+    w._fl_align_combo.setCurrentIndex(w._fl_align_combo.findData("1"))
+    w._spn_fl_dx.setValue(9)
+    assert fl_slots.channel(fl, "1")["offset"] == [9, 0]
+    w._btn_reset_fl_align.click()
+    assert fl_slots.channel(fl, "1")["offset"] == [0, 0]
+    assert fl_slots.channel(fl, "0")["offset"] == [2, 2]
+
+
+def test_rotate_turns_only_the_aligning_color_and_marks_its_readouts_out_of_date(_app):
+    w = _window((64, 64))                                  # square: a quarter turn must still fit the BF
+    for c in ("0", "1", "2"):
+        _load(w, c, hw=(64, 64))
+    _seed_derived(w)
+    fl = w._state["fl"]
+    w._fl_align_combo.setCurrentIndex(w._fl_align_combo.findData("2"))
+    before_red = fl_slots.plane(fl, "2").copy()
+    blue = _snapshot(w, "0")
+    w.dirty.clear()
+    w._btn_rotate_fl.click()                               # RAMAN_SYNC_COMPUTE runs the worker inline
+    assert np.array_equal(fl_slots.plane(fl, "2"), np.rot90(before_red, k=1))
+    assert fl_slots.channel(fl, "2")["rot"] == 1 and w.dirty
+    assert fl_slots.readouts_out_of_date(fl, "2") and not fl_slots.readouts_out_of_date(fl, "1")
+    assert [c["fl"]["2"] for c in w._state["mosaic_cells"]] == [_READ["2"], _READ["2"] * 2], "readouts changed"
+    assert int(w._fl_items["2"].image[61, 1]) == _VAL["2"] + 7, "the drawn Red image is not the rotated plane"
+    assert _snapshot(w, "0") == blue
+
+
+def test_a_rotation_that_no_longer_fits_the_bright_field_is_rejected_and_changes_nothing(_app):
+    w = _window()                                          # non-square: a quarter turn cannot fit
+    _load(w, "1")
+    fl = w._state["fl"]
+    plane = fl_slots.plane(fl, "1")
+    w.dirty.clear()
+    w._btn_rotate_fl.click()
+    assert fl_slots.plane(fl, "1") is plane and fl_slots.channel(fl, "1")["rot"] == 0
+    assert any(col == "red" for _m, col in w.logs) and not w.dirty
+
+
+def test_a_color_from_a_shared_capture_cannot_be_rotated(_app):
+    w = _window((64, 64))
+    _load(w, "0", hw=(64, 64))
+    fl_slots.channel(w._state["fl"], "0")["capture_field"] = {"model": "M", "shape": (64, 64), "origin": (0, 0)}
+    w._btn_rotate_fl.click()
+    assert fl_slots.channel(w._state["fl"], "0")["rot"] == 0
+    assert any(col == "red" and "shared capture" in msg for msg, col in w.logs)
+
+
+def test_a_rotation_that_finishes_after_its_image_was_replaced_is_dropped(_app, monkeypatch):
+    jobs = _capture_worker(monkeypatch)
+    w = _window((64, 64))
+    _load(w, "1", hw=(64, 64))
+    w._on_rotate_fl()
+    _load(w, "1", hw=(64, 64))                             # replaced while the rotation ran
+    fresh = fl_slots.plane(w._state["fl"], "1")
+    fn, on_done, name = jobs[0]
+    assert name == "fl-rotate"
+    on_done(fn())
+    assert fl_slots.plane(w._state["fl"], "1") is fresh and fl_slots.channel(w._state["fl"], "1")["rot"] == 0
