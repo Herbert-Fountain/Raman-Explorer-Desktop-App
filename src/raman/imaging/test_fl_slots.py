@@ -593,3 +593,52 @@ def test_selecting_the_plane_before_resampling_is_bit_identical_to_resampling_ev
         assert np.array_equal(one, every_plane_last[..., slot.rgb_index])
         via_helper = fl_channels.resample_fl_to_bf(sel.plane, bf_hw)
         assert via_helper is not None and np.array_equal(via_helper, one)
+
+
+# ---- the real 2026-09-14 per-color exports (skipped where the files are absent) ----------------------------
+
+_LAMINB1_DIR = os.environ.get("RAMAN_LAMINB1_DIR", os.path.join(os.path.expanduser("~"), "Downloads"))
+
+
+def _real(filename):
+    path = os.path.join(_LAMINB1_DIR, filename)
+    if not os.path.isfile(path):
+        pytest.skip(f"real 2026-09-14 export not present: {path} (set RAMAN_LAMINB1_DIR)")
+    return fl_slots.read_fl_file(path)
+
+
+@pytest.mark.parametrize("color, key, rgb_index, dtype", [
+    ("Blue", "blue", 2, np.uint16), ("Green", "green", 1, np.uint16), ("Red", "red", 0, np.uint8)])
+def test_real_laminb1_exports_load_their_own_color_plane_without_a_warning(color, key, rgb_index, dtype):
+    arr, photometric_rgb = _real(f"LaminB1_{color}.tif")
+    assert photometric_rgb is True and arr.shape == (1485, 1981, 3) and arr.dtype == dtype
+    sel = fl_slots.select_slot_plane(arr, photometric_rgb, key)
+    assert sel.plane.dtype == dtype and np.array_equal(sel.plane, arr[..., rgb_index])
+    assert sel.warning is None
+    assert max(sel.plane_sums) == sel.plane_sums[rgb_index] > 0
+
+
+def test_real_laminb1_red_leakage_is_nonzero_but_more_than_ten_times_below_the_fraction():
+    arr, photometric_rgb = _real("LaminB1_Red.tif")
+    r, g, b = fl_slots.select_slot_plane(arr, photometric_rgb, "red").plane_sums
+    assert g > 0 and b > 0                                         # the other planes really are non-zero
+    assert max(g, b) / r < fl_slots.CROSS_PLANE_SIGNAL_FRACTION / 10   # measured 0.09 %
+
+
+def test_real_blue_export_in_the_red_row_is_refused():
+    arr, photometric_rgb = _real("LaminB1_Blue.tif")
+    with pytest.raises(ValueError, match="in the blue plane, but this is the Red row — load it into the Blue row"):
+        fl_slots.select_slot_plane(arr, photometric_rgb, "red")
+
+
+def test_real_red_export_in_the_green_row_is_refused_despite_its_leakage():
+    arr, photometric_rgb = _real("LaminB1_Red.tif")
+    with pytest.raises(ValueError, match="in the red plane, but this is the Green row — load it into the Red row"):
+        fl_slots.select_slot_plane(arr, photometric_rgb, "green")
+
+
+def test_real_bright_field_loaded_as_fluorescence_is_flagged_as_a_composite():
+    arr, photometric_rgb = _real("20260914113038.tif")
+    warning = fl_slots.select_slot_plane(arr, photometric_rgb, "blue").warning
+    assert warning is not None
+    assert "the red plane (" in warning and "the green plane (" in warning
