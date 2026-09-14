@@ -371,3 +371,225 @@ def test_a_none_readout_is_not_computed_but_a_nan_readout_is():
             == "Readouts: Blue not loaded \u00b7 Green not loaded \u00b7 Red not computed")
     assert (fl_slots.readout_status_text(fl, [{"id": 1, "fl": {RED: float("nan")}}])
             == "Readouts: Blue not loaded \u00b7 Green not loaded \u00b7 Red \u2713")
+
+
+# ---- reading a file and selecting the row's plane ----------------------------------------------------------
+
+def _ramp(scale, offset, dtype=np.uint16):
+    """A non-constant (H, W) plane with distinct values; scale/offset make each plane's content unique."""
+    return (np.arange(H * W, dtype=np.int64).reshape(H, W) * scale + offset).astype(dtype)
+
+
+def _stack(planes, channels_first):
+    return np.stack(planes, axis=0 if channels_first else -1)
+
+
+def _one_pixel_planes(values):
+    """R, G, B uint16 planes each holding its whole summed signal in ONE pixel (exact sums)."""
+    planes = [np.zeros((H, W), np.uint16) for _ in range(3)]
+    for i, v in enumerate(values):
+        planes[i][1, 2] = v
+    return np.stack(planes, axis=-1)
+
+
+def test_cross_plane_signal_fraction_is_one_percent():
+    assert fl_slots.CROSS_PLANE_SIGNAL_FRACTION == 0.01
+
+
+@pytest.mark.parametrize("name, data, kwargs, rgb", [
+    ("rgb_last", np.arange(H * W * 3, dtype=np.uint16).reshape(H, W, 3), {"photometric": "rgb"}, True),
+    ("rgb_first", np.arange(3 * H * W, dtype=np.uint16).reshape(3, H, W),
+     {"photometric": "rgb", "planarconfig": "separate"}, True),
+    ("rgba_last", np.arange(H * W * 4, dtype=np.uint16).reshape(H, W, 4),
+     {"photometric": "rgb", "extrasamples": ["unassalpha"]}, True),
+    ("rgb_uint8", (np.arange(H * W * 3) % 251).astype(np.uint8).reshape(H, W, 3), {"photometric": "rgb"}, True),
+    ("gray", np.arange(H * W, dtype=np.uint16).reshape(H, W), {"photometric": "minisblack"}, False),
+    ("gray_planes", np.arange(3 * H * W, dtype=np.uint16).reshape(3, H, W), {"photometric": "minisblack"}, False),
+])
+def test_read_fl_file_returns_the_imread_array_and_whether_page_zero_is_rgb(tmp_path, name, data, kwargs, rgb):
+    path = tmp_path / f"{name}.tif"
+    tifffile.imwrite(str(path), data, **kwargs)
+    arr, photometric_rgb = fl_slots.read_fl_file(path)
+    assert photometric_rgb is rgb
+    assert arr.dtype == data.dtype and arr.shape == data.shape
+    assert np.array_equal(arr, data) and np.array_equal(arr, tifffile.imread(str(path)))
+
+
+def test_read_fl_file_reads_a_binary_file_object_as_well_as_a_path():
+    # Section 4's view repair decodes a session-zip member as io.BytesIO(zf.read(member)); str() of a
+    # file object is "<_io.BytesIO object at ...>", which tifffile would try to open as a filename.
+    data = np.stack((_ramp(1, 5000), _ramp(2, 700), _ramp(3, 9000)), axis=-1)
+    written = io.BytesIO()
+    tifffile.imwrite(written, data, photometric="rgb")
+    arr, photometric_rgb = fl_slots.read_fl_file(io.BytesIO(written.getvalue()))
+    assert photometric_rgb is True
+    assert arr.dtype == data.dtype and arr.shape == data.shape and np.array_equal(arr, data)
+
+
+@pytest.mark.parametrize("photometric_rgb", [False, True])
+def test_a_grayscale_image_passes_through_untouched(photometric_rgb):
+    img = _ramp(5, 3)
+    sel = fl_slots.select_slot_plane(img, photometric_rgb, "red")
+    assert sel.plane is img and sel.plane_sums == () and sel.warning is None
+
+
+@pytest.mark.parametrize("axis", [0, 2])
+def test_a_single_plane_on_a_third_axis_is_that_plane(axis):
+    img = _ramp(5, 3)
+    arr = np.expand_dims(img, axis)
+    sel = fl_slots.select_slot_plane(arr, False, "green")
+    assert sel.plane.shape == (H, W) and np.array_equal(sel.plane, img)
+    assert np.shares_memory(sel.plane, arr) and sel.plane_sums == () and sel.warning is None
+
+
+@pytest.mark.parametrize("channels_first", [False, True], ids=["channels_last", "channels_first"])
+@pytest.mark.parametrize("slot", fl_slots.SLOTS, ids=lambda s: s.key)
+def test_an_rgb_file_uses_its_rows_color_plane_as_a_view(slot, channels_first):
+    r, g, b = _ramp(1, 5000), _ramp(2, 700), _ramp(3, 9000)
+    arr = _stack((r, g, b), channels_first)
+    sel = fl_slots.select_slot_plane(arr, True, slot.key)
+    assert sel.plane.shape == (H, W) and sel.plane.dtype == np.uint16
+    assert np.array_equal(sel.plane, (r, g, b)[slot.rgb_index])
+    assert np.shares_memory(sel.plane, arr)                        # a view: no full-size copy
+    assert sel.plane_sums == (int(r.sum()), int(g.sum()), int(b.sum()))
+    assert all(type(s) is int for s in sel.plane_sums)
+
+
+@pytest.mark.parametrize("slot", fl_slots.SLOTS, ids=lambda s: s.key)
+def test_a_single_color_export_loads_into_its_own_row_without_a_warning(slot):
+    planes = [np.zeros((H, W), np.uint16) for _ in range(3)]
+    planes[slot.rgb_index] = _ramp(7, 1)
+    sel = fl_slots.select_slot_plane(np.stack(planes, axis=-1), True, slot.key)
+    assert sel.warning is None and np.array_equal(sel.plane, planes[slot.rgb_index])
+
+
+@pytest.mark.parametrize("channels_first", [False, True], ids=["channels_last", "channels_first"])
+def test_the_alpha_plane_never_votes_or_warns(channels_first):
+    zero = np.zeros((H, W), np.uint16)
+    b = _ramp(3, 9000)
+    alpha = np.full((H, W), 65535, np.uint16)
+    arr = _stack((zero, zero, b, alpha), channels_first)
+    sel = fl_slots.select_slot_plane(arr, True, "blue")
+    assert np.array_equal(sel.plane, b) and sel.warning is None
+    assert sel.plane_sums == (0, 0, int(b.sum()))
+    with pytest.raises(ValueError, match="in the blue plane, but this is the Red row"):
+        fl_slots.select_slot_plane(arr, True, "red")
+
+
+_WRONG_ROWS = [(signal, row) for signal in fl_slots.SLOTS for row in fl_slots.SLOTS if signal != row]
+
+
+@pytest.mark.parametrize("signal, row", _WRONG_ROWS,
+                         ids=[f"{s.key}_file_in_{r.key}_row" for s, r in _WRONG_ROWS])
+def test_a_file_loaded_into_the_wrong_color_row_is_refused_naming_the_right_row(signal, row):
+    planes = [np.zeros((H, W), np.uint16) for _ in range(3)]
+    planes[signal.rgb_index] = _ramp(7, 1)
+    with pytest.raises(ValueError) as err:
+        fl_slots.select_slot_plane(np.stack(planes, axis=-1), True, row.key)
+    msg = str(err.value)
+    assert f"in the {signal.key} plane" in msg
+    assert f"this is the {row.label} row" in msg
+    assert f"load it into the {signal.label} row" in msg
+
+
+def test_a_row_plane_at_exactly_one_percent_of_the_strongest_is_accepted_and_below_is_refused():
+    ok = fl_slots.select_slot_plane(_one_pixel_planes((100, 0, 10000)), True, "red")
+    assert ok.plane[1, 2] == 100 and ok.plane_sums == (100, 0, 10000)
+    with pytest.raises(ValueError, match="in the blue plane, but this is the Red row"):
+        fl_slots.select_slot_plane(_one_pixel_planes((99, 0, 10000)), True, "red")
+
+
+def test_a_composite_warning_fires_from_exactly_one_percent_of_the_row_plane():
+    warning = fl_slots.select_slot_plane(_one_pixel_planes((10000, 100, 0)), True, "red").warning
+    assert warning is not None
+    assert "the green plane (1.00% of the red plane's signal)" in warning
+    assert "multi-stain composite" in warning and "only the red plane is used" in warning
+    assert fl_slots.select_slot_plane(_one_pixel_planes((10000, 99, 0)), True, "red").warning is None
+
+
+def test_the_composite_warning_names_every_plane_over_the_fraction():
+    r, g, b = _ramp(1, 5000), _ramp(2, 700), _ramp(3, 9000)
+    warning = fl_slots.select_slot_plane(np.stack((r, g, b), axis=-1), True, "green").warning
+    assert "the red plane (" in warning and "the blue plane (" in warning
+    assert "only the green plane is used" in warning
+
+
+def test_an_all_zero_rgb_file_is_accepted_without_a_spurious_composite_warning():
+    sel = fl_slots.select_slot_plane(_one_pixel_planes((0, 0, 0)), True, "green")
+    assert sel.plane_sums == (0, 0, 0) and sel.warning is None
+
+
+def test_float_planes_sum_as_floats_so_a_faint_stain_still_names_its_plane():
+    planes = [np.zeros((H, W), np.float32) for _ in range(3)]
+    planes[0][2, 3] = 0.25                                         # a red signal far below 1.0 in total
+    arr = np.stack(planes, axis=-1)
+    assert fl_slots.select_slot_plane(arr, True, "red").plane_sums == (0.25, 0.0, 0.0)
+    with pytest.raises(ValueError, match="in the red plane, but this is the Green row"):
+        fl_slots.select_slot_plane(arr, True, "green")
+
+
+@pytest.mark.parametrize("shape", [(H, W, 3), (3, H, W), (H, W, 4), (4, H, W)])
+def test_a_multi_plane_file_that_is_not_rgb_is_refused(shape):
+    with pytest.raises(ValueError, match="is not an RGB color image.*load one channel per row"):
+        fl_slots.select_slot_plane(np.ones(shape, np.uint16), False, "blue")
+
+
+@pytest.mark.parametrize("photometric_rgb", [False, True])
+@pytest.mark.parametrize("shape", [(H, W, 2), (2, H, W)])
+def test_a_two_plane_file_is_refused(shape, photometric_rgb):
+    with pytest.raises(ValueError, match="has 2 image planes.*load one channel per row"):
+        fl_slots.select_slot_plane(np.ones(shape, np.uint16), photometric_rgb, "blue")
+
+
+@pytest.mark.parametrize("shape", [(5, H, W), (H, W, 7), (2, H, W, 3), (H, 3, W), (3, 4, W)])
+def test_other_layouts_are_refused(shape):
+    with pytest.raises(ValueError, match="Unsupported fluorescence image layout.*load one channel per row"):
+        fl_slots.select_slot_plane(np.ones(shape, np.uint16), True, "red")
+
+
+@pytest.mark.parametrize("dtype", [np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(">u2")],
+                         ids=["uint8", "uint16", "uint16_big_endian"])
+def test_the_selected_plane_keeps_the_files_dtype(dtype):
+    planes = [np.zeros((H, W), dtype) for _ in range(3)]
+    planes[1] = (np.arange(H * W).reshape(H, W) % 250 + 1).astype(dtype)
+    arr = np.stack(planes, axis=-1).astype(dtype)          # np.stack alone would return native order
+    assert arr.dtype == dtype
+    sel = fl_slots.select_slot_plane(arr, True, "green")
+    assert sel.plane.dtype == dtype and np.array_equal(sel.plane, planes[1])
+
+
+@pytest.mark.parametrize("bad", ["magenta", "Blue", "0", None])
+def test_an_unknown_row_key_is_refused(bad):
+    with pytest.raises(ValueError, match="unknown fluorescence color row"):
+        fl_slots.select_slot_plane(np.ones((H, W), np.uint16), False, bad)
+
+
+def test_a_written_blue_rgb_tiff_reads_and_selects_its_blue_plane(tmp_path):
+    b = _ramp(11, 40)
+    zero = np.zeros((H, W), np.uint16)
+    path = tmp_path / "blue_export.tif"
+    tifffile.imwrite(str(path), np.stack((zero, zero, b), axis=-1), photometric="rgb")
+    arr, photometric_rgb = fl_slots.read_fl_file(path)
+    sel = fl_slots.select_slot_plane(arr, photometric_rgb, "blue")
+    assert sel.warning is None and np.array_equal(sel.plane, b)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("channels_first", [False, True], ids=["channels_last", "channels_first"])
+def test_selecting_the_plane_before_resampling_is_bit_identical_to_resampling_every_plane(channels_first, dtype):
+    rng = np.random.default_rng(20260914)
+    fh, fw = 37, 53                                                # a 1/3-resolution export
+    bf_hw = (3 * fh, 3 * fw)                                       # of a 111 x 159 bright field
+    rgb_last = rng.integers(0, np.iinfo(dtype).max, size=(fh, fw, 3), dtype=dtype, endpoint=True)
+    arr = np.ascontiguousarray(np.moveaxis(rgb_last, -1, 0)) if channels_first else rgb_last
+    every_plane = fl_channels.resample_fl_to_bf(arr, bf_hw)       # today's order: resample, then choose
+    assert every_plane is not None
+    every_plane_last = np.moveaxis(every_plane, 0, -1) if channels_first else every_plane
+    for slot in fl_slots.SLOTS:
+        sel = fl_slots.select_slot_plane(arr, True, slot.key)
+        one = cv2.resize(np.ascontiguousarray(sel.plane), (bf_hw[1], bf_hw[0]),
+                         interpolation=cv2.INTER_CUBIC)
+        assert one.dtype == every_plane.dtype
+        assert np.array_equal(one, every_plane_last[..., slot.rgb_index])
+        via_helper = fl_channels.resample_fl_to_bf(sel.plane, bf_hw)
+        assert via_helper is not None and np.array_equal(via_helper, one)

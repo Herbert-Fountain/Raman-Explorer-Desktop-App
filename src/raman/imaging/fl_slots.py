@@ -17,6 +17,7 @@ docs/superpowers/specs/2026-09-14-per-color-fluorescence-channels-design.md (sec
 """
 from __future__ import annotations
 
+import os
 from typing import NamedTuple
 
 import numpy as np
@@ -250,3 +251,113 @@ def readout_status_text(fl: dict, cells: list | None) -> str:
             status = "✓"
         parts.append(f"{s.label} {status}")
     return "Readouts: " + " · ".join(parts)
+
+
+# Acceptance/warning threshold for an RGB file loaded into a color row (it never changes a value):
+# refuse when the row's plane carries < 1 % of the strongest plane's summed signal; warn "possible
+# multi-stain composite" when another plane carries >= 1 % of the row plane's. Rationale (measured
+# 2026-09-14): the largest cross-plane leakage in real per-color exports is 0.09 % (LaminB1_Red.tif:
+# green 49,699 and blue 22,945 against red 54,051,843), and the Keyence green scan-line is ~5 orders of
+# magnitude below the stain plane; 1 % sits >10x above measured leakage and far below any real stain.
+CROSS_PLANE_SIGNAL_FRACTION = 0.01
+
+_LOAD_ONE = "load one channel per row"
+
+
+def read_fl_file(path) -> tuple[np.ndarray, bool]:
+    """Read a fluorescence tiff from a path (str or PathLike) or a binary file object (e.g. the
+    ``io.BytesIO`` of a session-zip member): ``(array exactly as tifffile.imread returns it, page 0 is
+    photometric RGB)``. One open serves both answers."""
+    import tifffile
+    src = path if hasattr(path, "read") else os.fspath(path)
+    with tifffile.TiffFile(src) as tif:
+        photometric_rgb = tif.pages.first.photometric == tifffile.PHOTOMETRIC.RGB
+        arr = np.asarray(tif.asarray())
+    return arr, bool(photometric_rgb)
+
+
+class PlaneSelection(NamedTuple):
+    plane: np.ndarray       # 2-D, native dtype, may be a view into the input
+    plane_sums: tuple       # (red, green, blue) summed signal; () when no plane choice was made
+    warning: str | None     # operator-facing composite warning, or None
+
+
+def _plane_sum(p):
+    """Summed signal of one plane: a Python int for integer data (wide accumulator, no overflow), a
+    Python float for floating-point data (NaN ignored) so a faint float stain is not truncated to 0."""
+    kind = p.dtype.kind
+    if kind in "ub":
+        return int(p.sum(dtype=np.uint64))
+    if kind == "i":
+        return int(p.sum(dtype=np.int64))
+    return float(np.nansum(p, dtype=np.float64))
+
+
+def _share(part, whole) -> str:
+    return f"{100.0 * part / whole:.2f}%" if whole else "0.00%"
+
+
+def select_slot_plane(arr, photometric_rgb: bool, slot_key: str) -> PlaneSelection:
+    """Reduce a fluorescence file's array to the ONE plane a color row uses. No value is changed.
+
+    * 2-D -> used as-is.
+    * One plane on a third axis ((1, H, W) or (H, W, 1)) -> that plane.
+    * Photometric RGB with 3 or 4 samples, channels-last or channels-first -> the row's color plane
+      (red 0, green 1, blue 2; a 4th alpha plane is ignored everywhere). Refused (ValueError) when the
+      row's plane carries < CROSS_PLANE_SIGNAL_FRACTION of the strongest plane's summed signal; the
+      message names the plane holding the signal and the row to use. When another plane carries
+      >= CROSS_PLANE_SIGNAL_FRACTION of the row plane's signal, the plane is returned with a composite
+      warning.
+    * Anything else (2 planes, 3/4 planes that are not RGB, >= 5 planes, an ambiguous or >3-D layout)
+      -> ValueError telling the operator to load one channel per row.
+
+    Select BEFORE any resample: resampling the selected plane is bit-identical to resampling every plane
+    and then taking this one (per-plane cubic resize), at a third of the transient memory.
+    """
+    slot = SLOT_BY_KEY.get(slot_key) if isinstance(slot_key, str) else None
+    if slot is None:
+        raise ValueError(f"unknown fluorescence color row {slot_key!r}; expected one of "
+                         f"{sorted(SLOT_BY_KEY)}")
+    a = np.asarray(arr)
+    if a.ndim == 2:
+        return PlaneSelection(a, (), None)
+    layout_error = (f"Unsupported fluorescence image layout (array shape {tuple(a.shape)}) — "
+                    f"{_LOAD_ONE}, as a single-plane or RGB tiff.")
+    if a.ndim != 3:
+        raise ValueError(layout_error)
+    small = [ax for ax in range(3) if int(a.shape[ax]) <= 4]
+    if len(small) != 1 or small[0] == 1:
+        raise ValueError(layout_error)
+    axis = small[0]
+    n = int(a.shape[axis])
+
+    def _take(i):
+        return a[i] if axis == 0 else a[..., i]
+
+    if n == 1:
+        return PlaneSelection(_take(0), (), None)
+    if n == 2 or not photometric_rgb:
+        not_rgb = "" if n == 2 else " and is not an RGB color image"
+        raise ValueError(
+            f"This fluorescence file has {n} image planes (array shape {tuple(a.shape)}){not_rgb}, so "
+            f"its planes cannot be matched to the Blue, Green and Red rows — {_LOAD_ONE}.")
+    sums = tuple(_plane_sum(_take(i)) for i in range(3))
+    strongest = max(range(3), key=lambda i: sums[i])
+    row_sum = sums[slot.rgb_index]
+    if row_sum < CROSS_PLANE_SIGNAL_FRACTION * sums[strongest]:
+        home = _SLOT_BY_RGB_INDEX[strongest]
+        shares = ", ".join(f"{_SLOT_BY_RGB_INDEX[i].key} {_share(sums[i], sums[strongest])}"
+                           for i in range(3))
+        raise ValueError(
+            f"The signal in this file is in the {home.key} plane, but this is the {slot.label} row — "
+            f"load it into the {home.label} row. (Summed signal per plane, as a share of the "
+            f"strongest: {shares}.)")
+    others = [i for i in range(3) if i != slot.rgb_index and sums[i] > 0
+              and sums[i] >= CROSS_PLANE_SIGNAL_FRACTION * row_sum]
+    warning = None
+    if others:
+        listed = " and ".join(f"the {_SLOT_BY_RGB_INDEX[i].key} plane ({_share(sums[i], row_sum)} of "
+                              f"the {slot.key} plane's signal)" for i in others)
+        warning = (f"This {slot.label} file also has signal in {listed}. It may be a multi-stain "
+                   f"composite; only the {slot.key} plane is used.")
+    return PlaneSelection(_take(slot.rgb_index), sums, warning)
