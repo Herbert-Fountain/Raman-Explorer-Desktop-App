@@ -150,9 +150,12 @@ _state["fl"] = {
     "gates": {cid: gate},             # unchanged shape, cid-keyed
     "gate_channel": cid | None,       # decision 3
     "readout_flatfield": {cid: prov}, # prov gains "rot" and "offset" used at compute time
-    "rows": [...],                    # runtime-only Qt widget refs (renamed from "channels")
 }
 ```
+
+Qt widget references no longer live in state (today `_state["fl"]["channels"]` is a list of row widgets
+that Explore reads names from); they move to `self._fl_row_widgets`, and names are read from the channel
+records.
 
 - **No `(N,H,W)` stack.** Planes stay separate 2-D arrays (dtypes may differ; stacking would double peak
   memory). A small pure accessor module (`raman.imaging.fl_slots`) owns `SLOTS`, `loaded_cids(fl)`,
@@ -195,8 +198,11 @@ _state["fl"] = {
    with a roi stays refused.
 5. Rotate by the color's `rot`, validate against the BF size.
 
-Legacy max-merge (`collapse="max"`, via the existing `_read_fl_arrays`) is kept **only** to re-derive a
-channel migrated from a v3 session, so its stored readouts reproduce exactly. `view_repair` mirrors the
+Legacy max-merge (`collapse="max"`, via the existing `_read_fl_arrays`) is kept for legacy inputs only:
+(a) re-deriving a channel migrated from a v3 session, so its stored readouts reproduce exactly, and (b) a
+never-saved experiment well whose source/capture has only the legacy single `fl` file, which loads into
+the Blue row (lead's decision 2026-09-14: the plane rule would refuse such a file when its signal is not in
+B and block opening existing wells). Only per-color files use the plane rule. `view_repair` mirrors the
 per-channel rule it finds in the manifest.
 
 ### 5.2 Applying a load (GUI thread)
@@ -307,7 +313,7 @@ cid-keyed `mosaic_cells.csv` `fl`/`fl_raw` columns are unchanged. Display: `disp
 
 | Area | Change |
 |---|---|
-| `well_swap._build_fresh` | Load a never-saved well's FL per color: a capture/source `fl_channels: {cid: path}` if present, else the legacy single `fl` path → Blue row (logged). Read every color before applying any (atomic). `fl-load` worker naming/classification kept. |
+| `well_swap._build_fresh` | Load a never-saved well's FL per color: a capture/source `fl_channels: {cid: path}` if present (plane rule), else the legacy single `fl` path → Blue row by the legacy max-merge (logged). Read every color before applying any (atomic). `fl-load` worker naming/classification kept. |
 | `napari_explorer.save_slide_wells` + `slide_bundle` | Crop **each** loaded color's plane per coverslip; well bundles embed one member per color with names (v4 manifest); per-cid provenance. The capture record keeps legacy `fl` and gains optional `fl_channels` (forward-compatible; consumed by the follow-up build). |
 | `well_view.write_view_record` | `fl_image` (C,h,w) built from the loaded colors in cid order (per-plane decimation, never an N×H×W full-res stack); records `fl_channels` cids **and names**; records which cid the flat `fl`/`fl_raw` column is. |
 | `well_compare` / Compare Wells | Comparability warns when compared wells' flat column is a different color (channel picker is the follow-up build). |
