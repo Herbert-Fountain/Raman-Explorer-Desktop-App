@@ -136,3 +136,135 @@ def test_initial_rot_is_the_rotation_shared_by_every_loaded_channel_else_zero():
     ("magenta", "0"), ("cyan", "0"), ("gray", "0"), ("", "0"), (None, "0")])
 def test_legacy_slot_cid_places_a_v3_channel_by_its_saved_display_color(color, cid):
     assert fl_slots.legacy_slot_cid(color) == cid
+
+
+# ---- exact per-color clearing ------------------------------------------------------------------------------
+
+def _three_color_state():
+    """A loaded Blue / Green / Red state in which every per-color value is a distinct sentinel."""
+    fl = {"gates": {}, "readout_flatfield": {}, "gate_channel": GREEN}
+    planes = {BLUE: np.arange(H * W, dtype=np.uint16).reshape(H, W) + 1000,
+              GREEN: (np.arange(H * W, dtype=np.uint8).reshape(H, W) % 200) + 7,
+              RED: np.arange(H * W, dtype=np.uint16).reshape(H, W) * 3 + 50000}
+    for k, s in enumerate(fl_slots.SLOTS, start=1):
+        rec = fl_slots.ensure_channel(fl, s.cid)
+        rec.update(plane=planes[s.cid], path=f"C:/data/{s.key}.tif", orig_name=f"{s.key}.tif",
+                   name=f"Stain{k}", rot=k % 4, offset=[k, -2 * k],
+                   base_levels=(10 * k, 100 * k), capture_field={"origin": (k, k + 1)})
+        fl["gates"][s.cid] = {"thresholds": [1.5 * k], "groups": [
+            {"name": "negative", "exclude": False, "target": False},
+            {"name": "positive", "exclude": False, "target": True, "limit": k}]}
+        fl["readout_flatfield"][s.cid] = {"applied": True, "method": "polynomial", "scope": "image",
+                                          "rot": k % 4, "offset": [k, -2 * k]}
+    cells = [{"id": i,
+              "fl": {BLUE: 100.5 + i, GREEN: 200.25 + i, RED: 300.125 + i},
+              "fl_raw": {BLUE: 1100.5 + i, GREEN: 1200.25 + i, RED: 1300.125 + i}}
+             for i in (11, 12, 13)]
+    cells.append({"id": 14, "fl": {GREEN: 222.0}, "fl_raw": {GREEN: 2222.0}})   # Green-only cell
+    cells.append({"id": 15, "excluded": True})                                    # no readouts at all
+    return fl, cells
+
+
+def _snapshot(fl, cells, cid):
+    """Everything in the state that belongs to ONE color: (deep copy, the plane object, a plane copy)."""
+    rec = (fl.get("channels") or {}).get(cid)
+    view = {
+        "record": None if rec is None else {k: v for k, v in rec.items() if k != "plane"},
+        "gate": (fl.get("gates") or {}).get(cid),
+        "prov": (fl.get("readout_flatfield") or {}).get(cid),
+        "fl": [(c["id"], (c.get("fl") or {}).get(cid, "absent")) for c in cells],
+        "fl_raw": [(c["id"], (c.get("fl_raw") or {}).get(cid, "absent")) for c in cells],
+    }
+    plane = None if rec is None else rec["plane"]
+    return copy.deepcopy(view), plane, (None if plane is None else plane.copy())
+
+
+def _assert_color_unchanged(fl, cells, cid, before):
+    view, plane_obj, plane_copy = before
+    now_view, now_plane, _ = _snapshot(fl, cells, cid)
+    assert now_view == view
+    assert now_plane is plane_obj                                  # the SAME array is still stored
+    assert now_plane.dtype == plane_copy.dtype and np.array_equal(now_plane, plane_copy)
+
+
+def test_clear_channel_removes_exactly_one_color_and_leaves_the_others_bit_unchanged():
+    fl, cells = _three_color_state()
+    fl_slots.channel(fl, GREEN)["readout_error"] = "MemoryError: simulated"   # Section 2b's runtime key
+    blue_before = _snapshot(fl, cells, BLUE)
+    red_before = _snapshot(fl, cells, RED)
+
+    fl_slots.clear_channel(fl, cells, GREEN)
+
+    assert fl_slots.channel(fl, GREEN) is None
+    assert GREEN not in fl["gates"] and GREEN not in fl["readout_flatfield"]
+    assert all(GREEN not in (c.get("fl") or {}) for c in cells)
+    assert all(GREEN not in (c.get("fl_raw") or {}) for c in cells)
+    assert fl["gate_channel"] is None                              # Green was the targeting gate
+    _assert_color_unchanged(fl, cells, BLUE, blue_before)
+    _assert_color_unchanged(fl, cells, RED, red_before)
+    assert fl_slots.loaded_cids(fl) == [BLUE, RED]
+    assert "readout_error" not in fl_slots.ensure_channel(fl, GREEN)   # a reloaded row starts clean
+
+
+def test_clear_channel_pops_a_cells_readout_dict_only_when_it_empties():
+    fl, cells = _three_color_state()
+    fl_slots.clear_channel(fl, cells, GREEN)
+    by_id = {c["id"]: c for c in cells}
+    assert "fl" not in by_id[14] and "fl_raw" not in by_id[14]    # the Green-only cell emptied
+    assert by_id[11]["fl"] == {BLUE: 111.5, RED: 311.125}
+    assert by_id[11]["fl_raw"] == {BLUE: 1111.5, RED: 1311.125}
+    assert by_id[15] == {"id": 15, "excluded": True}               # nothing added to a readout-less cell
+
+
+def test_clear_channel_keeps_the_targeting_gate_when_another_color_is_cleared():
+    fl, cells = _three_color_state()
+    green_gate = fl["gates"][GREEN]
+    fl_slots.clear_channel(fl, cells, RED)
+    assert fl["gate_channel"] == GREEN and fl["gates"][GREEN] is green_gate
+
+
+def test_clear_channel_releases_the_plane_from_a_stale_record_alias():
+    fl, cells = _three_color_state()
+    alias = fl_slots.channel(fl, BLUE)
+    fl_slots.clear_channel(fl, cells, BLUE)
+    assert alias["plane"] is None and alias["capture_field"] is None and alias["base_levels"] is None
+    assert alias["rot"] == 1 and alias["offset"] == [1, -2]       # alignment stays readable for a Replace
+
+
+def test_clear_channel_on_an_absent_color_is_a_no_op():
+    fl = {"gate_channel": None}
+    fl_slots.clear_channel(fl, None, RED)
+    assert fl == {"gate_channel": None}
+    fl, cells = _three_color_state()
+    fl_slots.clear_channel(fl, cells, GREEN)
+    before = copy.deepcopy({k: v for k, v in fl.items() if k != "channels"}), copy.deepcopy(cells)
+    fl_slots.clear_channel(fl, cells, GREEN)                       # clearing it again changes nothing
+    assert ({k: v for k, v in fl.items() if k != "channels"}, cells) == before
+
+
+def test_clear_channel_refuses_an_int_id_without_touching_state():
+    fl, cells = _three_color_state()
+    before = copy.deepcopy(cells), copy.deepcopy(fl["gates"]), fl["gate_channel"]
+    with pytest.raises(ValueError, match="unknown fluorescence channel id"):
+        fl_slots.clear_channel(fl, cells, 1)
+    assert (cells, fl["gates"], fl["gate_channel"]) == before
+    assert fl_slots.loaded_cids(fl) == [BLUE, GREEN, RED]
+
+
+def test_clear_channel_mutates_the_appstate_held_objects_in_place_without_firing_dirty():
+    st = AppState()
+    fl, cells = _three_color_state()
+    st["fl"] = fl
+    st["mosaic_cells"] = cells
+    fired = []
+    st._dirty_cb = fired.append
+    st["mosaic_cells"] = cells                                     # control: the hook IS live for a
+    assert fired == ["mosaic_cells"]                               # whole-value write of a savable key
+    fired.clear()
+    fl_slots.clear_channel(st["fl"], st["mosaic_cells"], GREEN)
+    assert st["fl"] is fl and st["mosaic_cells"] is cells
+    assert GREEN not in st["fl"]["channels"] and GREEN not in st["fl"]["gates"]
+    assert all(GREEN not in (c.get("fl") or {}) for c in st["mosaic_cells"])
+    # A nested mutation is invisible to AppState's whole-value dirty hook: every caller of
+    # clear_channel (Remove, Replace) must call _mark_dirty() itself.
+    assert fired == []

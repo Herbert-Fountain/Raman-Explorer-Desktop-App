@@ -142,3 +142,40 @@ def legacy_slot_cid(fl_color: str | None) -> str:
     key = fl_color.strip().lower() if isinstance(fl_color, str) else ""
     slot = SLOT_BY_KEY.get(key)
     return slot.cid if slot is not None else SLOTS[0].cid
+
+
+# Fields released IN PLACE when a record is cleared, so a stale alias to the old record can neither
+# render the removed plane nor keep a gigabyte-sized array alive.
+_HEAVY_FIELDS = ("plane", "capture_field", "base_levels")
+
+
+def clear_channel(fl: dict, cells: list | None, cid: str) -> None:
+    """Drop EVERYTHING derived from color ``cid``, together, and nothing belonging to another color.
+
+    Removes each cell's ``fl[cid]`` and ``fl_raw[cid]`` (and the cell's ``fl`` / ``fl_raw`` key when that
+    empties it), ``readout_flatfield[cid]``, ``gates[cid]`` and the channel record; resets
+    ``gate_channel`` to None only if it named ``cid``. The removed record's plane, capture field and
+    display levels are released in place; its rotation and offset stay readable. Callers read anything
+    they must keep (name, mode, rot) BEFORE calling. Raw and active readouts and their provenance go
+    together (RESEARCH_NOTEBOOK 2026-07-15), so a reused cid can never inherit another stain's data.
+    Does not mark the session dirty: nested mutation is invisible to the AppState hook, so callers call
+    ``_mark_dirty()``.
+    """
+    _slot(cid)
+    for c in (cells or []):
+        for key in ("fl", "fl_raw"):
+            per_cid = c.get(key)
+            if isinstance(per_cid, dict) and cid in per_cid:
+                del per_cid[cid]
+                if not per_cid:
+                    del c[key]
+    for key in ("readout_flatfield", "gates"):
+        by_cid = fl.get(key)
+        if isinstance(by_cid, dict):
+            by_cid.pop(cid, None)
+    rec = _records(fl).pop(cid, None)
+    if isinstance(rec, dict):
+        for heavy in _HEAVY_FIELDS:
+            rec[heavy] = None
+    if fl.get("gate_channel") == cid:
+        fl["gate_channel"] = None
