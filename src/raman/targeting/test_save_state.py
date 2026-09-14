@@ -100,7 +100,8 @@ _DIRTY_HANDLERS = {
                                   "_mk_stage_upd", "_mk_z_upd"],
     "targeting_acquisition.py": ["_set_band_results"],
     "targeting_gating.py": ["_toggle_cell_exclusion", "_place_or_remove_blank", "_clear_blanks",
-                            "_commit_region_polygon", "_commit_include_polygon"],
+                            "_commit_region_polygon", "_commit_include_polygon",
+                            "_on_fl_name_edited", "_on_fl_mode_changed"],
 }
 
 
@@ -195,12 +196,14 @@ def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
 
 
 def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():
-    # Targeting FL channel-name field: textEdited (user keystrokes only) -> _mark_dirty, so the title
-    # flips to "Unsaved changes" as you type rather than only on focus-out. textEdited NOT textChanged,
-    # so the programmatic setText() during session restore does not falsely dirty a fresh load.
-    gat = open(os.path.join(_HERE, "targeting_gating.py"), encoding="utf-8").read()
-    assert "_name.textEdited.connect(lambda *_a: self._mark_dirty())" in gat
-    assert "_name.textChanged" not in gat          # textChanged would false-dirty on restore setText
+    # Targeting FL stain-name field (one per color row, built in targeting_window._build_fl_channel_row):
+    # textEdited (user keystrokes only) -> _on_fl_name_edited, which stores the name on that color's record
+    # and marks dirty (listed in _DIRTY_HANDLERS), so the title flips to "Unsaved changes" as you type
+    # rather than only on focus-out. textEdited NOT textChanged, so the programmatic setText() during a
+    # session restore or a row refresh does not falsely dirty a fresh load.
+    win = open(os.path.join(_HERE, "targeting_window.py"), encoding="utf-8").read()
+    assert "edt_name.textEdited.connect(lambda _text, _cid=cid: self._on_fl_name_edited(_cid, _text))" in win
+    assert "edt_name.textChanged" not in win       # textChanged would false-dirty on restore setText
     # Explore gate group-name fields: textEdited -> _write_fl_gate_config flushes the typed name into
     # fl['gates'] AND marks dirty per keystroke; editingFinished keeps the expensive BF recolor on commit.
     ex = open(os.path.join(_HERE, "..", "app", "explore_window.py"), encoding="utf-8").read()

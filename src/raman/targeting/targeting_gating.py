@@ -362,40 +362,34 @@ class GatingMixin(_Base):
                                    _np.array(oy, dtype=float))
 
     def _rebuild_fl_rows(self):
-        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QComboBox, QPushButton, QLineEdit as _QLE
-        while self._fl_rows_layout.count():
-            _w = self._fl_rows_layout.takeAt(0).widget()
-            if _w is not None:
-                _w.setParent(None)
-        self._state["fl"]["channels"] = []
-        stack = self._state["fl"]["stack"]
-        if stack is None:
+        """Refresh every color row from its channel record. Nothing is destroyed or recreated — the
+        rows are built once with the panel — so a stain name typed in one row, or its readout mode,
+        survives a load, replace or remove in another row."""
+        from raman.imaging import fl_slots as _fls
+        for _slot in _fls.SLOTS:
+            self._refresh_fl_row(_slot.cid)
+
+    def _on_fl_name_edited(self, cid, text):
+        """A keystroke in color ``cid``'s stain-name field: store it on THAT color's record (the name
+        export labels, the Gate dialog and Explore read) and mark the session dirty — a nested write the
+        AppState hook cannot see. Stored as typed; display_name() strips it."""
+        from raman.imaging import fl_slots as _fls
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        if ch is None:
             return
-        for _i in range(stack.shape[0]):
-            _row = QWidget()
-            _rl = QHBoxLayout(_row)
-            _rl.setContentsMargins(0, 0, 0, 0)
-            _rl.addWidget(QLabel(f"Ch {_i}:"))
-            _name = _QLE()
-            _name.setPlaceholderText(f"channel {_i} name")
-            # Mark the session dirty as the channel name is typed. textEdited (NOT textChanged) fires
-            # on USER keystrokes only, so the programmatic setText() during session restore
-            # (targeting_session.py) does not falsely dirty a freshly-loaded session.
-            _name.textEdited.connect(lambda *_a: self._mark_dirty())
-            _rl.addWidget(_name)
-            _mode = QComboBox()
-            _mode.addItem("Intensity", "intensity")   # display Title-Cased; data drives the readout
-            _mode.addItem("Object", "object")
-            _rl.addWidget(_mode)
-            _gate_btn = QPushButton("Gate")
-            _gate_btn.setToolTip("Threshold this channel's per-cell readout "
-                                 "into two groups (compute readouts first).")
-            _rl.addWidget(_gate_btn)
-            self._fl_rows_layout.addWidget(_row)
-            _ch = {"index": _i, "name_w": _name, "mode_w": _mode}
-            self._state["fl"]["channels"].append(_ch)
-            _gate_btn.clicked.connect(
-                (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
+        ch["name"] = str(text)
+        self._mark_dirty()
+
+    def _on_fl_mode_changed(self, cid):
+        """Color ``cid``'s readout mode changed (Intensity / Object): store it on that color's record — it
+        decides whether Compute Per-Cell Readouts measures the color — and mark the session dirty."""
+        from raman.imaging import fl_slots as _fls
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        w = (getattr(self, "_fl_row_widgets", None) or {}).get(cid)
+        if ch is None or w is None:
+            return
+        ch["mode"] = w["mode"].currentData() or "intensity"
+        self._mark_dirty()
 
     def _on_exclude_no_nucleus(self):
         _cstat = self._state.get("nucleus_cell_status") or {}

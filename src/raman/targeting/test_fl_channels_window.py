@@ -198,3 +198,182 @@ def test_the_well_canvas_clear_blanks_every_colors_items(_app):
     w._clear_well_display()
     for c in ("0", "1", "2"):
         assert w._fl_items[c].image is None and w._fl_details[c].image is None
+
+
+# ---- rows, names, modes, placement, the aligning channel, a new bright field (Task 2a.4) ---------------
+
+def _seed_derived(w):
+    """Per-color readouts, raw readouts, flat-field records (with the rot/offset they were computed at)
+    and gates, each distinct."""
+    fl = w._state["fl"]
+    w._state["mosaic_cells"] = [
+        {"id": 1, "fl": dict(_READ), "fl_raw": {c: v + 0.5 for c, v in _READ.items()}},
+        {"id": 2, "fl": {c: v * 2 for c, v in _READ.items()},
+         "fl_raw": {c: v * 2 + 0.5 for c, v in _READ.items()}},
+    ]
+    for c in ("0", "1", "2"):
+        fl["readout_flatfield"][c] = {"applied": True, "method": "polynomial", "scope": "image",
+                                      "rot": 0, "offset": [0, 0]}
+        fl["gates"][c] = {"thresholds": [_READ[c]],
+                          "groups": [{"name": f"neg{c}", "exclude": False, "target": False, "limit": 0}]}
+
+
+def _snapshot(w, cid):
+    """Everything that belongs to color `cid`, for a bit-for-bit 'untouched' comparison."""
+    import copy
+    fl = w._state["fl"]
+    ch = fl_slots.channel(fl, cid)
+    return {
+        "cells": [(c.get("fl", {}).get(cid), c.get("fl_raw", {}).get(cid)) for c in w._state["mosaic_cells"]],
+        "gate": copy.deepcopy(fl["gates"].get(cid)),
+        "prov": copy.deepcopy(fl["readout_flatfield"].get(cid)),
+        "record": None if ch is None else {k: v for k, v in ch.items() if k != "plane"},
+        "plane_id": None if ch is None else id(ch["plane"]),
+        "overview": w._fl_items[cid].image,
+        "detail": w._fl_details[cid].image,
+        "bc": list(w._bc_vals["fl" + cid]),
+    }
+
+
+def test_every_row_widget_has_a_stable_object_name_and_starts_empty(_app):
+    w = _window()
+    for s in fl_slots.SLOTS:
+        r = w._fl_row_widgets[s.cid]
+        assert r["add"].objectName() == f"btn_fl_add_{s.key}" and r["add"].text() == "Add Tiff File"
+        assert r["remove"].objectName() == f"btn_fl_remove_{s.key}"
+        assert r["file"].objectName() == f"lbl_fl_file_{s.key}" and r["file"].text() == "(no file loaded)"
+        assert r["name"].objectName() == f"edt_fl_name_{s.key}"
+        assert r["mode"].objectName() == f"cmb_fl_mode_{s.key}"
+        assert r["gate"].objectName() == f"btn_fl_gate_{s.key}"
+        assert r["remove"].isHidden() and r["details"].isHidden()
+    titles = [g.title() for g in w.host.findChildren(QGroupBox)]
+    assert "Load Fluorescence Channel Images" in titles
+
+
+def test_a_loaded_row_and_a_metadata_only_row_show_what_they_hold(_app):
+    w = _window()
+    _draw(w, "0")
+    fl_slots.channel(w._state["fl"], "0")["orig_name"] = "LaminB1_Blue.tif"
+    fl_slots.ensure_channel(w._state["fl"], "2").update(name="EdU", file_missing=True)
+    w._refresh_fl_status()
+    b, r = w._fl_row_widgets["0"], w._fl_row_widgets["2"]
+    assert b["add"].text() == "Replace Tiff File" and b["file"].text() == "LaminB1_Blue.tif"
+    assert not b["remove"].isHidden() and not b["details"].isHidden()
+    assert r["add"].text() == "Add Tiff File" and r["file"].text() == "File not found — add it again"
+    assert "orange" in r["file"].styleSheet() and r["name"].text() == "EdU" and not r["remove"].isHidden()
+    g = w._fl_row_widgets["1"]
+    assert g["file"].text() == "(no file loaded)" and g["remove"].isHidden() and g["details"].isHidden()
+
+
+def test_typing_a_stain_name_writes_only_that_colors_record_and_marks_dirty(_app):
+    w = _window()
+    for c in ("0", "1"):
+        _draw(w, c)
+    w._refresh_fl_status()
+    w.dirty.clear()
+    w._fl_row_widgets["1"]["name"].textEdited.emit("LaminB1")
+    fl = w._state["fl"]
+    assert fl_slots.channel(fl, "1")["name"] == "LaminB1" and fl_slots.channel(fl, "0")["name"] == ""
+    assert w.dirty
+    w.dirty.clear()
+    w._rebuild_fl_rows()                                   # a programmatic refresh never dirties
+    assert not w.dirty and w._fl_row_widgets["1"]["name"].text() == "LaminB1"
+
+
+def test_changing_a_readout_mode_writes_only_that_colors_record_and_marks_dirty(_app):
+    w = _window()
+    for c in ("0", "2"):
+        _draw(w, c)
+    w._refresh_fl_status()
+    w.dirty.clear()
+    mode = w._fl_row_widgets["2"]["mode"]
+    mode.setCurrentIndex(mode.findData("object"))
+    fl = w._state["fl"]
+    assert fl_slots.channel(fl, "2")["mode"] == "object" and fl_slots.channel(fl, "0")["mode"] == "intensity"
+    assert w.dirty
+
+
+def test_the_fluorescence_group_sits_directly_under_the_bright_field_group(_app):
+    """Built late in open() and inserted by index: a bare addWidget would strand it behind the left
+    column's trailing stretch (the placement trap this column has hit twice)."""
+    w = _window()
+    titles = [w.left.itemAt(i).widget().title()
+              if isinstance(w.left.itemAt(i).widget(), QGroupBox) else None
+              for i in range(w.left.count())]
+    i_bf = titles.index("Load Bright Field Image")
+    assert titles[i_bf + 1] == "Load Fluorescence Channel Images"
+    stretches = [i for i in range(w.left.count()) if w.left.itemAt(i).spacerItem() is not None]
+    assert stretches and titles.index("Load Fluorescence Channel Images") < min(stretches)
+
+
+def test_open_builds_the_fluorescence_panel_after_the_bright_field_group_and_before_the_stretch(_app):
+    """The placement test above hands the BF group in by hand; this pins that open() really adds it
+    before building the panel, and that the live column really ends in the stretch being modelled."""
+    import inspect
+    src = inspect.getsource(tw.TargetingWindow.open)
+    assert src.index("left_layout.addWidget(grp1)") < src.index("_build_fl_channels_panel(") \
+        < src.index("left_layout.addStretch(1)")
+    assert "_build_fl_image_items(" in src
+
+
+def test_the_aligning_channel_offers_only_loaded_colors_and_shows_each_ones_offset(_app):
+    w = _window()
+    combo = w._fl_align_combo
+    assert combo.objectName() == "cmb_fl_align" and not combo.isEnabled()
+    for c in ("0", "2"):
+        _draw(w, c)
+    fl = w._state["fl"]
+    fl_slots.channel(fl, "0")["offset"] = [4, -3]
+    fl_slots.channel(fl, "2")["offset"] = [-9, 8]
+    w._refresh_fl_status()
+    assert combo.isEnabled()
+    assert [combo.model().item(i).isEnabled() for i in range(3)] == [True, False, True]
+    combo.setCurrentIndex(combo.findData("0"))
+    assert (w._spn_fl_dx.value(), w._spn_fl_dy.value()) == (4, -3)
+    combo.setCurrentIndex(combo.findData("2"))
+    assert (w._spn_fl_dx.value(), w._spn_fl_dy.value()) == (-9, 8)
+    assert w._spn_fl_dx.isEnabled() and w._btn_rotate_fl.isEnabled() and w._btn_reset_fl_align.isEnabled()
+
+
+def test_a_new_bright_field_clears_every_color_from_state_and_canvas(_app):
+    w = _window()
+    for c in ("0", "1", "2"):
+        _draw(w, c)
+    _seed_derived(w)
+    w._state["fl"]["gate_channel"] = "2"
+    w._bc_vals["fl1"] = [30, -20]
+    for name in ("_coverage_item", "_cells_item", "_blanks_item", "_lbl_bf_filename", "_lbl_next_corner",
+                 "_btn_excl_nonuc", "_pxsz_spin"):
+        setattr(w, name, MagicMock())
+    w._cell_fill_items = {}
+    w._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    for name in ("_clear_nucleus_overlay", "_redraw_region_polys", "_redraw_include_polys", "_clear_region_boxes",
+                 "_invalidate_sample_pts_cache", "_show_mosaic_cells", "_do_reset_corners", "_update_corner_ui"):
+        setattr(w, name, lambda *a, **k: None)
+    img = np.zeros((_H, _W), np.float32)
+    w._apply_bf_loaded({"path": "/b/new.tif", "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0,
+                        "W": _W, "H": _H})
+    fl = w._state["fl"]
+    assert fl["channels"] == {} and fl["gates"] == {} and fl["gate_channel"] is None
+    assert not fl.get("readout_flatfield")
+    assert w._bc_vals["fl1"] == [0, 0]
+    for c in ("0", "1", "2"):
+        assert w._fl_items[c].image is None and w._fl_details[c].image is None, f"color {c} still drawn"
+        assert not w._tgl_fl_channels[c].isEnabled() and not w._tgl_fl_channels[c].isChecked()
+        assert w._fl_row_widgets[c]["add"].text() == "Add Tiff File"
+
+
+def test_removing_the_bright_field_takes_every_color_off_the_canvas_and_resets_the_rows(_app):
+    w, bf_hw = _zoomed_window()
+    for c in ("0", "1", "2"):
+        _draw(w, c, hw=bf_hw)
+    tw.TargetingWindow._lod_update_single(w)
+    w._refresh_fl_status()
+    w._lbl_bf_filename = MagicMock()
+    w._invalidate_sample_pts_cache = lambda *a, **k: None
+    w._remove_bf()
+    assert w._state["fl"]["channels"] == {}
+    for c in ("0", "1", "2"):
+        assert w._fl_items[c].image is None and w._fl_details[c].image is None, f"color {c} still drawn"
+        assert w._fl_row_widgets[c]["add"].text() == "Add Tiff File" and w._fl_row_widgets[c]["remove"].isHidden()
+        assert not w._tgl_fl_channels[c].isEnabled()

@@ -101,7 +101,6 @@ class _TargetingSurface(Protocol):
     _slide_regions_coverage_lbl: "QLabel"      # SlideRegionsMixin
     _lbl_fb_status: "QLabel"
     _lbl_focus_accuracy: "QLabel"
-    _lbl_fl_status: "QLabel"
     _lbl_laser_spot: "QLabel"
     _nuc_status: "QLabel"
     _export_preview_lbl: "QLabel"
@@ -119,7 +118,6 @@ class _TargetingSurface(Protocol):
     _btn_reset_fl_align: "QPushButton"
     _btn_compute_readouts: "QPushButton"
     _btn_remove_bf: "QPushButton"
-    _btn_remove_fl: "QPushButton"
     _btn_laser_spot: "QPushButton"           # checkable
 
     # ── checkboxes ──────────────────────────────────────────────────────────────
@@ -177,7 +175,9 @@ class _TargetingSurface(Protocol):
     _tbl_acq_sens: "QTableWidget"
     _status_box: "QPlainTextEdit"
     _lm_table_l: "QVBoxLayout"
-    _fl_rows_layout: "QVBoxLayout"
+    _fl_row_widgets: "dict[str, dict[str, Any]]"   # cid -> {"add","remove","file","name","mode","gate","details"}
+    _fl_load_gen: "dict[str, int]"       # cid -> generation of that row's latest load (a Remove bumps it)
+    _fl_align_combo: "QComboBox"         # "Aligning channel": the color rotate / offset / reset act on
 
     # ── pyqtgraph scene items ───────────────────────────────────────────────────
     _fl_items: "dict[str, pg.ImageItem]"       # cid -> FL overview item (z 2.0 + 0.1*cid)
@@ -338,6 +338,11 @@ class _TargetingSurface(Protocol):
     def _show_fl_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # DisplayMixin
     def _clear_fl_channel_items(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
     def _fl_item_pair(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
+    def _refresh_fl_row(self, *args: Any, **kwargs: Any) -> Any: ...           # DisplayMixin; GatingMixin calls it
+    def _aligning_cid(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
+    def _on_aligning_channel_changed(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _on_fl_name_edited(self, *args: Any, **kwargs: Any) -> Any: ...        # GatingMixin
+    def _on_fl_mode_changed(self, *args: Any, **kwargs: Any) -> Any: ...       # GatingMixin
     def _apply_view_flip(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_view_rot(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_view_orient(self, *args: Any, **kwargs: Any) -> Any: ...

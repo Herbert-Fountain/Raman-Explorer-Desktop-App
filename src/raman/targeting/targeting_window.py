@@ -2205,41 +2205,54 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
 
     def _build_fl_channels_panel(self, _state, grp1, left_layout):
-        """Build the Fluorescence-channels panel (Phase 0: load + config + per-cell readout). Extracted
-        VERBATIM from open() (Track B / B1.2); the shared locals _state/grp1/left_layout are threaded as
-        SAME-NAMED params (body byte-identical) and open()'s main()-capture Qt/app_state locals are imported
-        in-method."""
-        from qtpy.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
+        """Build the "Load Fluorescence Channel Images" panel: one row per color (Blue, Green, Red) with
+        its own Add / Replace Tiff File, filename + Remove and — once present — stain name, readout mode
+        and Gate; then the Aligning channel with the rotate / offset / reset controls that act on it, the
+        flat-field options, Compute Per-Cell Readouts and the readout indicator. Inserted directly under
+        the bright-field group (grp1), although open() builds it later."""
+        from qtpy.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
                                     QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
         from raman.core import app_state as _app_state
-        # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
-        from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
-        from raman.imaging import fl_channels as _flc
-        from raman.core import app_state as _app_state
+        from raman.imaging import fl_slots as _fls
         _state.setdefault("fl", _app_state.FLState.new_state_dict())
+        self._fl_load_gen = {}      # cid -> generation of that row's latest load; a Remove bumps it too
 
-        grp_fl = QGroupBox("Load Fluorescence Channel Image")
+        grp_fl = QGroupBox("Load Fluorescence Channel Images")
         grp_fl_layout = QVBoxLayout(grp_fl)
-        btn_load_fl = QPushButton("Add Tiff File")
-        btn_load_fl.setToolTip("Optional: load one fluorescence tiff acquired at the SAME field of "
-                               "view as the brightfield (it must match the BF size). Needed only if "
-                               "you want per-cell fluorescence intensities.")
-        grp_fl_layout.addWidget(btn_load_fl)
-        btn_rotate_fl = QPushButton("Rotate Fluorescence Image 90°")
-        self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
-        btn_rotate_fl.setEnabled(False)
-        grp_fl_layout.addWidget(btn_rotate_fl)
-        # Fine FL-to-BF alignment nudge (full-resolution pixels): the fluorescence and bright field are
-        # acquired separately and do not always register perfectly, so the operator can slide the FL
-        # overlay into place. The overlay moves live; per-cell readouts are sampled at this offset the
-        # next time they are computed.
+        _rows_form = QFormLayout()
+        _rows_form.setContentsMargins(0, 0, 0, 0)
+        self._fl_row_widgets = {}
+        for _slot in _fls.SLOTS:
+            self._fl_row_widgets[_slot.cid] = self._build_fl_channel_row(_slot, _rows_form)
+        grp_fl_layout.addLayout(_rows_form)
+        _sep = QFrame()
+        _sep.setFrameShape(QFrame.Shape.HLine)
+        _sep.setFrameShadow(QFrame.Shadow.Sunken)
+        grp_fl_layout.addWidget(_sep)
+        # Rotation and the FL-to-BF alignment nudge are PER COLOR (each color is its own file and may
+        # register differently). The block below acts on the Aligning channel; choosing a color shows its
+        # stored values without moving anything. The overlay moves live; per-cell readouts are sampled at
+        # a color's offset the next time they are computed.
         _fl_align_form = QFormLayout()
         _fl_align_form.setContentsMargins(0, 0, 0, 0)
+        fl_align_combo = QComboBox()
+        fl_align_combo.setObjectName("cmb_fl_align")
+        for _slot in _fls.SLOTS:
+            fl_align_combo.addItem(_slot.label, _slot.cid)
+        fl_align_combo.setEnabled(False)
+        fl_align_combo.setToolTip("The color the rotate, offset and reset controls below act on. Each color "
+                                  "keeps its own rotation and alignment offset.")
+        self._fl_align_combo = fl_align_combo
+        _fl_align_form.addRow("Aligning channel", fl_align_combo)
+        btn_rotate_fl = QPushButton("Rotate Fluorescence Image 90°")
+        self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _sync_fl_offset_controls method
+        btn_rotate_fl.setEnabled(False)
+        _fl_align_form.addRow(btn_rotate_fl)
         spn_fl_dx = QSpinBox()
         spn_fl_dx.setRange(-100000, 100000)
         spn_fl_dx.setSingleStep(1)
         spn_fl_dx.setEnabled(False)
-        spn_fl_dx.setToolTip("Shift the fluorescence overlay horizontally, in full-resolution pixels, to "
+        spn_fl_dx.setToolTip("Shift the aligning color's overlay horizontally, in full-resolution pixels, to "
                              "line it up with the bright field. Positive moves it right. Recompute per-cell "
                              "readouts after aligning.")
         self._spn_fl_dx = spn_fl_dx
@@ -2247,42 +2260,21 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         spn_fl_dy.setRange(-100000, 100000)
         spn_fl_dy.setSingleStep(1)
         spn_fl_dy.setEnabled(False)
-        spn_fl_dy.setToolTip("Shift the fluorescence overlay vertically, in full-resolution pixels, to "
+        spn_fl_dy.setToolTip("Shift the aligning color's overlay vertically, in full-resolution pixels, to "
                              "line it up with the bright field. Positive moves it down. Recompute per-cell "
                              "readouts after aligning.")
         self._spn_fl_dy = spn_fl_dy
         _fl_align_form.addRow("Horizontal alignment offset (pixels)", spn_fl_dx)
         _fl_align_form.addRow("Vertical alignment offset (pixels)", spn_fl_dy)
-        grp_fl_layout.addLayout(_fl_align_form)
         btn_reset_fl_align = QPushButton("Reset Fluorescence Alignment")
         btn_reset_fl_align.setEnabled(False)
         self._btn_reset_fl_align = btn_reset_fl_align
-        grp_fl_layout.addWidget(btn_reset_fl_align)
-        lbl_fl_status = QLabel("(no Fluorescence loaded)")
-        self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
-        lbl_fl_status.setStyleSheet("color: gray;")
-        lbl_fl_status.setWordWrap(True)
-        _fl_name_row = QHBoxLayout()
-        _fl_name_row.setContentsMargins(0, 0, 0, 0)
-        _fl_name_row.addWidget(lbl_fl_status, 1)
-        btn_remove_fl = QPushButton("Remove")
-        btn_remove_fl.setObjectName("btn_remove_fl")
-        btn_remove_fl.setToolTip("Unload the fluorescence image (and its channels + readouts) so you can "
-                                 "load a different one. Keeps the bright field and cells.")
-        self._btn_remove_fl = btn_remove_fl
-        btn_remove_fl.clicked.connect(self._remove_fl)
-        _fl_name_row.addWidget(btn_remove_fl, 0)
-        grp_fl_layout.addLayout(_fl_name_row)
-        # one row per channel: [name field] [mode combo]; rebuilt on load
-        _fl_rows_holder = QWidget()
-        _fl_rows_layout = QVBoxLayout(_fl_rows_holder)
-        self._fl_rows_layout = _fl_rows_layout   # Phase-B: read by the _rebuild_fl_rows method
-        _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
-        grp_fl_layout.addWidget(_fl_rows_holder)
+        _fl_align_form.addRow(btn_reset_fl_align)
+        grp_fl_layout.addLayout(_fl_align_form)
         btn_compute_readouts = QPushButton("Compute Per-Cell Readouts")
-        self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _apply_fl_loaded method
+        self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _reset_fl_controls method
         btn_compute_readouts.setEnabled(False)
-        btn_compute_readouts.setToolTip("For each intensity channel, compute each "
+        btn_compute_readouts.setToolTip("For each loaded color in Intensity mode, compute each "
                                         "cell's mean intensity inside its outline.")
         # NB: added to the layout further down — it sits below "Method:" and just above the readout
         # indicator, so the flat-field method is chosen first and the button reads as "now compute".
@@ -2291,8 +2283,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         chk_flatfield.setToolTip(
             "Corrects for uneven illumination across the image, so a cell's brightness reflects its "
             "staining and not where it happens to sit in the field. The illumination is estimated "
-            "from the background (cells excluded) and divided out. Off = raw values. The raw values "
-            "are always kept either way.")
+            "from the background (cells excluded) and divided out, separately for each color. Off = raw "
+            "values. The raw values are always kept either way.")
         grp_fl_layout.addWidget(chk_flatfield)
         ff_method_combo = QComboBox()
         self._ff_method_combo = ff_method_combo   # Phase-B: read by the _save_session method
@@ -2320,24 +2312,90 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_readouts = QLabel("Readout Not Computed")
         self._lbl_readouts = lbl_readouts   # Phase-B: read by _refresh_readouts_indicator method
         lbl_readouts.setStyleSheet("color: gray;")
+        lbl_readouts.setWordWrap(True)
         grp_fl_layout.addWidget(lbl_readouts)
         # Place the FL panel directly under the brightfield group (grp1), even
         # though this code runs later in the build order.
         left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
 
-        btn_load_fl.clicked.connect(self._on_load_fl)
         btn_rotate_fl.clicked.connect(self._on_rotate_fl)
+        fl_align_combo.currentIndexChanged.connect(self._on_aligning_channel_changed)
         spn_fl_dx.valueChanged.connect(lambda _v: self._nudge_fl())
         spn_fl_dy.valueChanged.connect(lambda _v: self._nudge_fl())
         btn_reset_fl_align.clicked.connect(self._reset_fl_alignment)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once
-        # cells + an FL stack are actually loaded — otherwise it's a no-op.
+        # cells + a loaded color actually exist — otherwise it's a no-op.
         chk_flatfield.toggled.connect(
             lambda _=None: self._on_compute_readouts()
-            if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
+            if (_state.get("mosaic_cells") and _fls.loaded_cids(_state.get("fl") or {}))
             else None)
         ff_method_combo.currentIndexChanged.connect(self._on_flatfield_method_changed)
+
+    def _build_fl_channel_row(self, slot, form):
+        """One color row of the fluorescence panel, added to ``form`` under the color's label. Returns its
+        widgets keyed "add", "remove", "file", "name", "mode", "gate", "details".
+
+        Every widget carries a stable objectName (btn_fl_add_<color>, btn_fl_remove_<color>,
+        lbl_fl_file_<color>, edt_fl_name_<color>, cmb_fl_mode_<color>, btn_fl_gate_<color>): the bright-
+        field group also has "Add Tiff File" and "Remove", so a harness must never click by label. Each
+        handler binds the color's cid as a DEFAULT argument, never a late-binding loop variable, so row k
+        can only ever act on color k."""
+        from qtpy.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
+        from qtpy.QtWidgets import QVBoxLayout, QWidget
+        cid, key, label = slot.cid, slot.key, slot.label
+        box = QWidget()
+        box_l = QVBoxLayout(box)
+        box_l.setContentsMargins(0, 0, 0, 0)
+        box_l.setSpacing(2)
+        btn_add = QPushButton("Add Tiff File")
+        btn_add.setObjectName(f"btn_fl_add_{key}")
+        btn_add.setToolTip(f"Load the {label} fluorescence tiff, acquired at the same field of view as the "
+                           f"bright field. An RGB file uses its {key} plane; a grayscale file is used as is.")
+        box_l.addWidget(btn_add)
+        lbl_file = QLabel("(no file loaded)")
+        lbl_file.setObjectName(f"lbl_fl_file_{key}")
+        lbl_file.setStyleSheet("color: gray;")
+        lbl_file.setWordWrap(True)
+        btn_remove = QPushButton("Remove")
+        btn_remove.setObjectName(f"btn_fl_remove_{key}")
+        btn_remove.setToolTip(f"Unload the {label} fluorescence image together with its per-cell readouts and "
+                              f"gate. The other colors, the bright field and the cells are kept.")
+        btn_remove.setVisible(False)
+        file_row = QHBoxLayout()
+        file_row.setContentsMargins(0, 0, 0, 0)
+        file_row.addWidget(lbl_file, 1)
+        file_row.addWidget(btn_remove, 0)
+        box_l.addLayout(file_row)
+        details = QWidget()
+        det_form = QFormLayout(details)
+        det_form.setContentsMargins(0, 0, 0, 0)
+        edt_name = QLineEdit()
+        edt_name.setObjectName(f"edt_fl_name_{key}")
+        edt_name.setPlaceholderText(f"{label} stain name")
+        cmb_mode = QComboBox()
+        cmb_mode.setObjectName(f"cmb_fl_mode_{key}")
+        cmb_mode.addItem("Intensity", "intensity")   # display Title-Cased; data drives the readout
+        cmb_mode.addItem("Object", "object")
+        btn_gate = QPushButton("Gate")
+        btn_gate.setObjectName(f"btn_fl_gate_{key}")
+        btn_gate.setToolTip(f"Threshold the {label} per-cell readout into two groups (compute readouts first).")
+        det_form.addRow("Stain name", edt_name)
+        det_form.addRow("Readout mode", self._hrow(cmb_mode, btn_gate))
+        details.setVisible(False)
+        box_l.addWidget(details)
+        lbl_color = QLabel(label)
+        lbl_color.setStyleSheet("font-weight: bold;")
+        form.addRow(lbl_color, box)
+        btn_add.clicked.connect(lambda *_a, _cid=cid: self._on_load_fl_channel(_cid))
+        btn_remove.clicked.connect(lambda *_a, _cid=cid: self._remove_fl_channel(_cid))
+        btn_gate.clicked.connect(lambda *_a, _cid=cid: self._open_gate_dialog(_cid))
+        # textEdited fires on USER keystrokes only (NOT textChanged): a programmatic setText during a
+        # session restore or a row refresh must not mark a freshly loaded session dirty.
+        edt_name.textEdited.connect(lambda _text, _cid=cid: self._on_fl_name_edited(_cid, _text))
+        cmb_mode.currentIndexChanged.connect(lambda *_a, _cid=cid: self._on_fl_mode_changed(_cid))
+        return {"add": btn_add, "remove": btn_remove, "file": lbl_file, "name": edt_name,
+                "mode": cmb_mode, "gate": btn_gate, "details": details}
 
     def _build_laser_spot_controls(self, cfg, grp3, grp3_layout, cov_layout, btn_err_circle):
         """Build the laser-spot footprint controls (objective/NA picker, spot-Ø label, show-spot

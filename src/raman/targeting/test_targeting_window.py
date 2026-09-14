@@ -155,6 +155,29 @@ def test_apply_fl_loaded_new_image_drops_stale_readouts_and_gates(_app):
 # every per-cell readout — including the preserved raw (fl_raw) and the readout provenance — exactly
 # like the FL-new-image path. Otherwise a save in the BF-reload window persists an orphaned fl_raw
 # (raw belonging to a different image, empty active) — the raw/active mismatch fl_raw exists to prevent.
+_CELL_FL = [{"0": 111.0, "1": 121.0, "2": 131.0}, {"0": 211.0, "1": 221.0, "2": 231.0}]
+_CELL_RAW = [{"0": 112.0, "1": 122.0, "2": 132.0}, {"0": 212.0, "1": 222.0, "2": 232.0}]
+
+
+def _per_color_fl_state():
+    """A REAL AppState with three loaded colors, each with DISTINCT readouts, raw readouts, a flat-field
+    record and a gate; Green's gate is the one used for targeting."""
+    import copy
+    from raman.core.app_state import AppState, FLState
+    from raman.imaging import fl_slots
+    st = AppState()
+    st["mosaic_cells"] = [{"id": i + 1, "fl": copy.deepcopy(_CELL_FL[i]), "fl_raw": copy.deepcopy(_CELL_RAW[i])}
+                          for i in range(2)]
+    fl = FLState.new_state_dict()
+    for cid in ("0", "1", "2"):
+        fl_slots.ensure_channel(fl, cid)["plane"] = f"PLANE{cid}"
+        fl["gates"][cid] = {"thresholds": [float(cid) + 0.5], "groups": []}
+        fl["readout_flatfield"][cid] = {"applied": True, "method": "local", "tag": cid}
+    fl["gate_channel"] = "1"
+    st["fl"] = fl
+    return st
+
+
 def _bf_apply_self(state):
     from unittest.mock import MagicMock
     ns = MagicMock()
@@ -175,9 +198,10 @@ def test_apply_bf_loaded_new_fov_clears_the_previous_segmentation(_app):
     """A new BF is a NEW IMAGE, so the previous well's segmentation must be CLEARED, not kept: keeping
     the old cells (in the old image's coordinates) is what rendered them mis-scaled — compressed into
     the top-left corner — on a differently-sized new image. Cells, the id-keyed label mask and the
-    settings all go, the overlay is wiped (not just the store), and the readout provenance is dropped."""
+    settings all go, the overlay is wiped (not just the store), and the readout provenance is dropped —
+    together with every fluorescence color's record, gate and canvas items."""
     import numpy as np
-    st = _seeded_state()
+    st = _per_color_fl_state()
     st["labels"] = np.ones((4, 4), dtype=int)
     st["seg_params"] = {"flow_threshold": 0.4, "cellprob_threshold": -1.0}
     ns = _bf_apply_self(st)
@@ -187,8 +211,12 @@ def test_apply_bf_loaded_new_fov_clears_the_previous_segmentation(_app):
         "new (differently-sized) image")
     assert st["labels"] is None and st["seg_params"] is None, "the stale label mask + settings go too"
     assert ns._show_mosaic_cells.called, "the cell overlay must be redrawn (wiped), not just the store"
-    assert "readout_flatfield" not in st["fl"], (
+    assert not st["fl"]["readout_flatfield"], (
         "a new BF must drop the readout provenance describing the now-stale readouts")
+    assert st["fl"]["channels"] == {} and st["fl"]["gates"] == {} and st["fl"]["gate_channel"] is None, (
+        "a new BF is a new field of view: every color's record and gate are stale too")
+    assert [c.args[0] for c in ns._clear_fl_channel_items.call_args_list] == ["0", "1", "2"], (
+        "every color's overlay items must come off the canvas, not just the store")
 
 
 def test_apply_fl_loaded_restore_keeps_readouts_and_gates(_app):
@@ -1445,10 +1473,14 @@ def test_apply_session_does_not_bleed_well_a_savable_keys_into_well_b(_app, monk
     # Well A is the active session: stitch, an FL overlay (+ per-cell readouts), and band results all live.
     a_state = {
         "stitch": {"tiles": 7, "overview_factor": 2},
-        "fl": {"stack": "A_STACK", "path": "a.tif", "orig_name": "a-fl",
-               "readout_flatfield": {"ch0": "X"}, "channels": []},
+        "fl": {"channels": {"0": {"cid": "0", "plane": "A_PLANE_BLUE", "path": "a0.tif", "orig_name": "a-blue",
+                                  "rot": 1, "offset": [3, 4]},
+                            "2": {"cid": "2", "plane": "A_PLANE_RED", "path": "a2.tif", "orig_name": "a-red",
+                                  "rot": 0, "offset": [0, 0]}},
+               "gates": {"2": {"thresholds": [9.0], "groups": []}}, "gate_channel": "2",
+               "readout_flatfield": {"0": "X", "2": "Y"}},
         "band_results": object(), "band_results_token": "A_TOKEN", "band_results_npz": "a.npz",
-        "mosaic_cells": [{"id": 1, "fl": {"mean": 5.0}, "fl_raw": {"mean": 5.0}}],
+        "mosaic_cells": [{"id": 1, "fl": {"0": 5.0, "2": 6.0}, "fl_raw": {"0": 5.0, "2": 6.0}}],
     }
     ns = _bleed_ns(a_state)
     # Load well B (omits stitch / fl / band_results) through the REAL orchestrator.
@@ -1459,11 +1491,12 @@ def test_apply_session_does_not_bleed_well_a_savable_keys_into_well_b(_app, monk
     assert ns._state["band_results_npz"] is None
     # stitch: wiped for the new FOV in _apply_bf_loaded, not restored (B has none).
     assert ns._state["stitch"] is None
-    # fl overlay + per-cell readouts: invalidated for the new FOV.
-    assert ns._state["fl"]["stack"] is None
-    assert ns._state["fl"]["path"] is None
-    assert ns._state["fl"]["orig_name"] is None
-    assert "readout_flatfield" not in ns._state["fl"]
+    # every fluorescence color + its provenance, gate and canvas items: invalidated for the new FOV.
+    assert ns._state["fl"]["channels"] == {}, "no color of well A (plane, path, name, rot, offset) may survive"
+    assert ns._state["fl"]["gates"] == {} and ns._state["fl"]["gate_channel"] is None
+    assert not ns._state["fl"]["readout_flatfield"]
+    assert [c.args[0] for c in ns._clear_fl_channel_items.call_args_list] == ["0", "1", "2"], (
+        "every color's overlay items must come off the canvas, not just the store")
     # A new BF clears the previous well's cells entirely (stronger than stripping their FL): well A's
     # segmentation, in A's image coordinates, must not survive into B where it would render mis-scaled.
     assert ns._state["mosaic_cells"] == []
@@ -1676,9 +1709,12 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     from unittest.mock import MagicMock
     import numpy as np
     ns = MagicMock()
-    ns._state = {"fl": {"stack": "S", "path": "P", "orig_name": "O"},
-                 "mosaic_cells": [{"id": 5, "fl": {"mean": 1.0}}]}
-    ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}   # empty -> the QPainterPath loop no-ops
+    ns._state = {"fl": {"channels": {"1": {"cid": "1", "plane": "S", "path": "P", "orig_name": "O"}},
+                        "gates": {"1": {"thresholds": [2.0], "groups": []}}, "gate_channel": "1",
+                        "readout_flatfield": {"1": {"applied": False}}},
+                 "mosaic_cells": [{"id": 5, "fl": {"1": 1.0}}]}
+    ns._bc_vals = {"bf": [5, 5], "fl0": [11, 12], "fl1": [21, 22], "fl2": [31, 32]}
+    ns._lod_detail_region = {}; ns._cell_fill_items = {}   # empty -> the QPainterPath loop no-ops
     ns._bc_target.return_value = "bf"                                        # exercise the slider-reset branch
     ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
     img = np.zeros((80, 100), dtype=np.float32)
@@ -1696,9 +1732,13 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     assert ns._state["stitch"] is None
     assert ns._state["region_polys"] == [] and ns._state["include_polys"] == []
     assert ns._state["_cov_args"] is None and ns._state["measured_ids"] is None and ns._state["scan_path"] is None
-    assert ns._state["fl"]["stack"] is None, "the loaded FL overlay is invalidated for the new FOV"
+    assert ns._state["fl"]["channels"] == {}, "every loaded color is invalidated for the new FOV"
+    assert ns._state["fl"]["gates"] == {} and ns._state["fl"]["gate_channel"] is None
+    assert ns._bc_vals == {"bf": [0, 0], "fl0": [0, 0], "fl1": [0, 0], "fl2": [0, 0]}, (
+        "each color's brightness/contrast belonged to the previous image")
     assert ns._state["mosaic_cells"] == [], "the previous image's cells are cleared, not kept"
-    assert ns._do_reset_corners.called and ns._fl_item.clear.called
+    assert ns._do_reset_corners.called
+    assert [c.args[0] for c in ns._clear_fl_channel_items.call_args_list] == ["0", "1", "2"]
     assert ns._state["bf_orig_name"] == "scan01.tif"
     ns._lbl_bf_filename.setText.assert_called_with("scan01.tif")
 
@@ -1714,7 +1754,8 @@ def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app
     import numpy as np
     from qtpy.QtCore import QRectF
     ns = MagicMock()
-    ns._state = {"fl": {"stack": "S"}, "mosaic_cells": []}
+    from raman.core.app_state import FLState
+    ns._state = {"fl": FLState.new_state_dict(), "mosaic_cells": []}
     ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
     ns._bc_target.return_value = "bf"
     ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
@@ -1731,8 +1772,9 @@ def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app
 
 def _bf_ns_for_scale():
     from unittest.mock import MagicMock
+    from raman.core.app_state import FLState
     ns = MagicMock()
-    ns._state = {"fl": {"stack": None}, "mosaic_cells": []}
+    ns._state = {"fl": FLState.new_state_dict(), "mosaic_cells": []}
     ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
     ns._bc_target.return_value = "bf"
     ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]

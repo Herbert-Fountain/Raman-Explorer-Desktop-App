@@ -577,36 +577,76 @@ class DisplayMixin(_Base):
             lbl.setStyleSheet("color: gray;")
 
     def _refresh_fl_status(self):
-        # Show JUST the fluorescence tiff's filename (like the brightfield name above it), not the
-        # channel-count / dimensions / rotation detail.
-        stack = self._state["fl"]["stack"]
-        if stack is None:
-            self._lbl_fl_status.setText("(no file loaded)")
-            self._lbl_fl_status.setStyleSheet("color: gray;")
+        """Repaint every color row and every fluorescence control from the channel records. It derives
+        everything from state, so calling it after any reset IS the clear — the well swap relies on that
+        (it is one of its overlay refreshers): a swap into an empty well must not leave the previous
+        well's filenames, Remove or Gate buttons live."""
+        self._rebuild_fl_rows()
+        self._reset_fl_controls()
+
+    def _refresh_fl_row(self, cid):
+        """Repaint one color row from its record: "Add Tiff File" vs "Replace Tiff File" (disabled while
+        any fluorescence file is loading), the filename (gray "(no file loaded)"; orange "File not
+        found — add it again" for a metadata-only record), Remove only when there is a record, and the
+        stain name / readout mode / Gate details only for a record. Programmatic writes block signals,
+        so a refresh never marks the session dirty or rewrites the record."""
+        import os as _os
+        from raman.imaging import fl_slots as _fls
+        w = (getattr(self, "_fl_row_widgets", None) or {}).get(cid)
+        if w is None:
             return
-        import os as _osfl
-        _fl_name = (self._state["fl"].get("orig_name")
-                    or _osfl.path.basename(self._state["fl"].get("path") or ""))
-        self._lbl_fl_status.setText(_fl_name or "(loaded)")
-        self._lbl_fl_status.setStyleSheet("color: black;")
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        loaded = ch is not None and ch.get("plane") is not None
+        w["add"].setText("Replace Tiff File" if loaded else "Add Tiff File")
+        w["add"].setEnabled(not self._state.get("_fl_loading"))
+        if loaded:
+            _txt = str(ch.get("orig_name") or _os.path.basename(str(ch.get("path") or "")) or "(loaded)")
+            _style = "color: black;"
+        elif ch is not None and ch.get("file_missing"):
+            _txt, _style = "File not found — add it again", "color: orange;"
+        else:
+            _txt, _style = "(no file loaded)", "color: gray;"
+        w["file"].setText(_txt)
+        w["file"].setStyleSheet(_style)
+        w["remove"].setVisible(ch is not None)
+        w["details"].setVisible(ch is not None)
+        w["gate"].setEnabled(ch is not None)
+        if ch is None:
+            return
+        _nm = str(ch.get("name") or "")
+        if w["name"].text() != _nm:
+            w["name"].blockSignals(True); w["name"].setText(_nm); w["name"].blockSignals(False)
+        _mi = w["mode"].findData(ch.get("mode") or "intensity")
+        if _mi >= 0 and _mi != w["mode"].currentIndex():
+            w["mode"].blockSignals(True); w["mode"].setCurrentIndex(_mi); w["mode"].blockSignals(False)
 
     def _reset_fl_controls(self):
-        """Return the fluorescence controls to their no-FL state (rotate / compute / align / overlay off)."""
-        for _b in ("_btn_rotate_fl", "_btn_compute_readouts", "_btn_reset_fl_align",
-                   "_spn_fl_dx", "_spn_fl_dy"):
-            _w = getattr(self, _b, None)
-            if _w is not None:
-                _w.setEnabled(False)
-        for _sn in ("_spn_fl_dx", "_spn_fl_dy"):     # zero the nudge without firing _nudge_fl
-            _s = getattr(self, _sn, None)
-            if _s is not None:
-                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-        _t = getattr(self, "_tgl_fl", None)
-        if _t is not None:
-            _t.blockSignals(True)
-            _t.setChecked(False)
-            _t.setEnabled(False)
-            _t.blockSignals(False)
+        """Put every fluorescence control in the state the channel records call for: a color's Display
+        toggle is enabled only while its image is loaded (and unchecked when it is not), the Adjusting
+        list offers only the bright field and loaded colors (falling back to Bright Field), Compute is
+        available once any color is loaded, and the alignment block follows the Aligning channel. With
+        nothing loaded this IS the no-fluorescence state."""
+        from raman.imaging import fl_slots as _fls
+        loaded = _fls.loaded_cids(self._state.get("fl") or {})
+        for _cid, _t in (getattr(self, "_tgl_fl_channels", None) or {}).items():
+            if _cid not in loaded:
+                _t.blockSignals(True); _t.setChecked(False); _t.blockSignals(False)
+            _t.setEnabled(_cid in loaded)
+        _combo = getattr(self, "_bc_target_combo", None)
+        if _combo is not None:
+            _model = _combo.model()
+            for _i in range(_combo.count()):
+                _key = str(_combo.itemData(_i) or "")
+                _row = _model.item(_i) if hasattr(_model, "item") else None
+                if _row is not None:
+                    _row.setEnabled(_key == "bf" or _key[2:] in loaded)
+            _cur = str(_combo.currentData() or "bf")
+            if _cur != "bf" and _cur[2:] not in loaded:
+                _combo.setCurrentIndex(max(0, _combo.findData("bf")))   # the sliders follow via the signal
+        _btn = getattr(self, "_btn_compute_readouts", None)
+        if _btn is not None:
+            _btn.setEnabled(bool(loaded))
+        self._sync_fl_offset_controls()
 
     def _remove_fl(self):
         """Unload the fluorescence image + its channels/readouts, keeping the bright field and cells
@@ -879,18 +919,48 @@ class DisplayMixin(_Base):
         self._state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
 
     def _sync_fl_offset_controls(self):
-        """Push the stored FL offset into the X/Y nudge spinboxes (without re-firing the nudge) and enable
-        the alignment controls. Called after an FL loads or is restored so the widgets show the real value."""
-        off = (self._state.get("fl") or {}).get("offset") or [0, 0]
-        pairs = ((getattr(self, "_spn_fl_dx", None), off[0] if len(off) > 0 else 0),
-                 (getattr(self, "_spn_fl_dy", None), off[1] if len(off) > 1 else 0))
-        for _s, _v in pairs:
+        """Point the alignment block at the Aligning channel: its list offers only loaded colors (moving
+        to the first loaded color when its choice is not loaded), the X/Y spin boxes show THAT color's
+        stored offset without firing a nudge, and Rotate / the spin boxes / Reset are enabled only while
+        that color is loaded."""
+        from raman.imaging import fl_slots as _fls
+        loaded = _fls.loaded_cids(self._state.get("fl") or {})
+        _combo = getattr(self, "_fl_align_combo", None)
+        if _combo is not None:
+            _combo.blockSignals(True)
+            _model = _combo.model()
+            for _i in range(_combo.count()):
+                _row = _model.item(_i) if hasattr(_model, "item") else None
+                if _row is not None:
+                    _row.setEnabled(_combo.itemData(_i) in loaded)
+            if loaded and _combo.currentData() not in loaded:
+                _combo.setCurrentIndex(_combo.findData(loaded[0]))
+            _combo.setEnabled(bool(loaded))
+            _combo.blockSignals(False)
+        cid = self._aligning_cid()
+        off = self._fl_offset(cid) if cid is not None else (0, 0)
+        for _sn, _v in (("_spn_fl_dx", off[0]), ("_spn_fl_dy", off[1])):
+            _s = getattr(self, _sn, None)
             if _s is not None:
                 _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
-                _s.setEnabled(True)
-        _r = getattr(self, "_btn_reset_fl_align", None)
-        if _r is not None:
-            _r.setEnabled(True)
+                _s.setEnabled(cid is not None)
+        for _bn in ("_btn_rotate_fl", "_btn_reset_fl_align"):
+            _b = getattr(self, _bn, None)
+            if _b is not None:
+                _b.setEnabled(cid is not None)
+
+    def _aligning_cid(self):
+        """The color the rotate / offset / reset controls act on: the Aligning channel's choice, or None
+        when that color is not loaded (the controls are then disabled)."""
+        from raman.imaging import fl_slots as _fls
+        _combo = getattr(self, "_fl_align_combo", None)
+        cid = _combo.currentData() if _combo is not None else None
+        return cid if cid in _fls.loaded_cids(self._state.get("fl") or {}) else None
+
+    def _on_aligning_channel_changed(self, *_):
+        """A different Aligning channel was chosen: show that color's stored offset (signals blocked, so
+        choosing a color never nudges it)."""
+        self._sync_fl_offset_controls()
 
     def _nudge_fl(self):
         """Apply the operator's FL-to-BF alignment offset (the X/Y nudge spinboxes, in full-res pixels) to
@@ -1235,17 +1305,20 @@ class DisplayMixin(_Base):
         self._state["slide_regions"] = {}
         self._clear_region_boxes()
         self._bf_detail.clear()
-        self._fl_detail.clear()          # a new BF invalidates the previous FL zoom-in crop too
         self._lod_detail_region["box"] = None   # stale crop must not be reused
-        # A new/different BF invalidates any loaded FL overlay (different FOV)
-        # and its per-cell readouts; force a fresh FL load + recompute.
+        # A new/different BF is a different field of view, so EVERY color is stale: its plane, overlay
+        # items, rotation, offset, levels, capture model, per-cell readouts, flat-field record and gate.
+        # Each color goes through the same exact per-color clear Replace and Remove use, so no path can
+        # leave behind something another path clears. (The cells themselves are cleared just below.)
+        from raman.imaging import fl_slots as _fls
         _fl = self._state.get("fl")
+        for _slot in _fls.SLOTS:
+            if _fl is not None:
+                _fls.clear_channel(_fl, None, _slot.cid)
+            self._clear_fl_channel_items(_slot.cid)
+            self._bc_vals["fl" + _slot.cid] = [0, 0]
         if _fl is not None:
-            _fl["stack"] = None; _fl["path"] = None; _fl["orig_name"] = None
-            _fl.pop("readout_flatfield", None)   # provenance describes the now-stale readouts
-        self._fl_item.clear()
-        self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(False)
-        self._tgl_fl.setEnabled(False); self._tgl_fl.blockSignals(False)
+            _fl["readout_flatfield"] = {}          # provenance describes the now-stale readouts
         # A new BF is a NEW IMAGE, so the previous well's SEGMENTATION is stale in exactly the way its
         # nuclei are (cleared above): the cells, their id-keyed label MASK and the settings that made
         # them all belong to the old image. The bare-BF-load path ("Add Tiff File") has nothing running
