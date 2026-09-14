@@ -54,11 +54,17 @@ def test_fl_defaults():
 
 
 def test_fl_new_state_dict_is_canonical_default_and_fresh():
+    # One record per color lives under "channels" (cid -> record); gates and flat-field provenance are
+    # cid-keyed; gate_channel names the one color whose gate drives targeting (None = no fluorescence gate).
     a = app_state.FLState.new_state_dict()
-    assert a == {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
+    assert a == {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}
     b = app_state.FLState.new_state_dict()
-    b["channels"].append("x")          # must not leak into the next default
-    assert app_state.FLState.new_state_dict()["channels"] == []
+    b["channels"]["1"] = {"cid": "1"}          # none of these may leak into the next default
+    b["gates"]["1"] = {"thresholds": [1.0]}
+    b["readout_flatfield"]["1"] = {"applied": True}
+    b["gate_channel"] = "1"
+    assert app_state.FLState.new_state_dict() == {"channels": {}, "gates": {}, "gate_channel": None,
+                                                  "readout_flatfield": {}}
 
 
 def test_fl_offset_roundtrips_and_from_dict_sanitizes():
@@ -330,17 +336,18 @@ def test_appstate_routes_layer_display_and_scale_bar_to_display_and_round_trips(
     assert reloaded["scale_bar"]["visible"] is True
 
 
-def test_appstate_routes_fl_base_levels_to_fl_runtime():
-    # A4c-ii: fl_base_levels (runtime FL contrast (lo,hi)) routes to FLState but is NOT persisted (excluded
-    # from to_dict — the analog of ImageState.bf_base_levels). Read via the dynamic key in _levels_for.
+def test_fl_display_levels_are_per_color_runtime_state_and_never_persisted():
+    # The FL display contrast levels (lo, hi) used to be ONE routed key (fl_base_levels) for the one FL
+    # image. Each color now keeps its own, on its channel record inside the "fl" dict — runtime-only, so the
+    # routed key and the FLState field are gone and nothing about display levels can reach the saved form.
     s = app_state.AppState()
-    assert s.get("fl_base_levels") is None                # runtime, default None
-    s["fl_base_levels"] = (10.0, 250.0)                   # dict-write -> typed field
-    assert s.fl.fl_base_levels == (10.0, 250.0)
-    assert "fl_base_levels" not in s._extra               # routed, not the _extra bag
-    assert "fl_base_levels" not in s.fl.to_dict()         # runtime-only: never serialized
-    s.fl.fl_base_levels = None                            # typed-write -> dict-read
-    assert s.get("fl_base_levels") is None
+    assert "fl_base_levels" not in app_state.AppState._ROUTED
+    assert not hasattr(app_state.FLState(), "fl_base_levels")
+    assert "base_levels" not in repr(app_state.FLState().to_dict())
+    fl = s.setdefault("fl", app_state.FLState.new_state_dict())
+    fl["channels"]["2"] = {"cid": "2", "base_levels": (10.0, 250.0)}
+    app_state.reset_well_state(s)                          # a well change drops every color's levels
+    assert not s.get("fl")
 
 
 def test_appstate_routes_bf_overview_ds_and_stitch_to_image():
@@ -642,7 +649,9 @@ def _seeded_state():
     s["landmarks"] = [{"label": "TL"}]
     s["band_results"] = "A1-bands"
     s["measured_ids"] = [1, 2]
-    s["fl"] = {"stack": "A1-fl"}
+    s["fl"] = {"channels": {"1": {"cid": "1", "plane": "A1-green-plane", "orig_name": "A1_Green.tif"}},
+               "gates": {"1": {"thresholds": [7.0], "groups": []}}, "gate_channel": "1",
+               "readout_flatfield": {"1": {"applied": True}}}
     s["experiment_meta"] = {"name": "old plate"}
     s["ml_runs"] = [{"run": 1}]
     return s

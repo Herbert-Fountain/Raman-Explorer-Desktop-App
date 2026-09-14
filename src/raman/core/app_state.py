@@ -143,10 +143,6 @@ class FLState:
     # acquisitions/stitches of one field, so a few-pixel channel offset is normal). Applied to the FL
     # overlay AND to per-cell readout sampling, so [0, 0] is a no-op.
     offset: list = field(default_factory=lambda: [0, 0])
-    # A4c-ii runtime-only: FL display contrast levels (lo, hi), recomputed from the FL stack on load — the
-    # analog of ImageState.bf_base_levels. Deliberately absent from to_dict (never persisted); read via
-    # _state.get("fl_base_levels") (default None) through the dynamic key in targeting_display._levels_for.
-    fl_base_levels: object = None
 
     def to_dict(self) -> dict:
         return {
@@ -173,9 +169,12 @@ class FLState:
     def new_state_dict() -> dict:
         """The canonical default runtime ``_state['fl']`` dict (a fresh copy each call).
 
-        Replaces the ``{"stack": None, "rot": 0, "channels": []}`` literal duplicated at
-        napari_explorer.py:7540 / :11303 / :11386."""
-        return {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
+        One record per color slot lives under ``channels`` (``{cid: record}``, see
+        ``raman.imaging.fl_slots.new_channel``) — each record carries its own plane, rotation,
+        offset, display levels and capture-scoped illumination model, so no color's state can
+        leak into another's. ``gates`` / ``readout_flatfield`` are cid-keyed; ``gate_channel`` is
+        the one color whose gate drives WITec targeting (None = no fluorescence gate)."""
+        return {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}
 
 
 @dataclass
@@ -495,10 +494,6 @@ class AppState(MutableMapping):
             # `.get(k[, 1])`/`.get(k) or {}`, writes are `_state[k]=`, no del/pop; the "stitch not in _state"
             # test uses a plain-dict `_state` stand-in, so routing does not touch it.
             "bf_overview_ds", "stitch")},
-        # A4c-ii: fl_base_levels (runtime FL contrast levels) -> the FLState slice. Route-safe: read via
-        # _state.get("fl_base_levels") (default None, through the dynamic key in _levels_for), written via
-        # _state["fl_base_levels"]=; no del/pop. Runtime-only -> excluded from FLState.to_dict (never persisted).
-        **{k: "fl" for k in ("fl_base_levels",)},
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
             "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp")},
