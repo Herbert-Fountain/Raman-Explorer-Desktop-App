@@ -21,21 +21,6 @@ else:
 
 
 class GatingMixin(_Base):
-    def _fl_name_for_index(self, idx):
-        """Current display NAME for FL channel plane ``idx`` — widget text, else the persisted
-        channel_names map, else the ``ch{idx}`` fallback. The stable KEY is ``_flc.cid(idx)``;
-        the name is display-only (axis labels, dialog titles, export target names)."""
-        for _ch in (self._state.get("fl") or {}).get("channels", []):
-            if _ch.get("index") == idx:
-                _nm = _ch["name_w"].text().strip()
-                if _nm:
-                    return _nm
-                break
-        _names = (self._state.get("fl") or {}).get("channel_names") or []
-        if 0 <= idx < len(_names) and str(_names[idx]).strip():
-            return str(_names[idx]).strip()
-        return f"ch{idx}"
-
     def _recompute_spatial_gates(self):
         """Re-derive each cell's exclusion from the saved gate sources so they
         COMPOSE correctly and are auditable. Precedence: a manual click-exclude
@@ -92,18 +77,13 @@ class GatingMixin(_Base):
                 self._append_exclusion_log(c, "restored_no_nucleus")   # provenance for the re-inclusion
 
     def _fl_cid_to_name(self):
-        """``{cid: current display name}`` for every FL channel plane. The id->name map that
-        keeps art['fl'], Explore axis labels and export target names name-based on top of
-        id-keyed storage. Falls back to the persisted channel_names when no widgets exist yet."""
-        from raman.imaging import fl_channels as _flc
-        out = {}
-        _chs = (self._state.get("fl") or {}).get("channels", [])
-        if _chs:
-            for _ch in _chs:
-                out[_flc.cid(_ch["index"])] = self._fl_name_for_index(_ch["index"])
-        else:
-            for _i, _nm in enumerate((self._state.get("fl") or {}).get("channel_names") or []):
-                out[_flc.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+        """``{cid: current display name}`` for all three color slots: a present color's typed stain
+        name (fl_slots.cid_to_name), else its slot label. The id->name map that keeps export target
+        names name-based on top of cid-keyed storage; a rename changes the name, never the key, so
+        gates and readouts are not orphaned."""
+        from raman.imaging import fl_slots as _fls
+        out = {s.cid: s.label for s in _fls.SLOTS}
+        out.update(_fls.cid_to_name(self._state.get("fl") or {}))
         return out
 
     def _fl_label_to_name(self, label):
@@ -113,31 +93,38 @@ class GatingMixin(_Base):
         _c, _sep, _grp = str(label).partition(":")
         return f"{self._fl_cid_to_name().get(_c, _c)}{_sep}{_grp}"
 
-    def _open_gate_dialog(self, ch_index):
-        """Histogram + one draggable threshold splitting a channel's per-cell
-        readouts into two named groups (e.g. negative/positive), each with
-        exclude/target. Writes _state['fl']['gates'][cid] where cid = the stable
-        channel id (plane index) — NOT the mutable name — so the gate survives a
-        rename. The channel name is used only for the dialog title / messages. The
-        continuous readout cell['fl'][cid] is never modified — gating derives labels."""
+    def _open_gate_dialog(self, cid):
+        """Histogram + one draggable threshold splitting a color's per-cell readouts into two named
+        groups (e.g. negative/positive), each with exclude/target. ``cid`` is the color's fixed slot id
+        ("0" Blue, "1" Green, "2" Red; an int is accepted and canonicalised).
+
+        On OK it writes ONLY this color's gate (``fl['gates'][cid]``) — other colors' gates are
+        untouched — keeps any per-group ``limit`` (top-N cap) already set on this color in Explore,
+        marks the session dirty (a nested write the AppState hook cannot see) and makes this color the
+        gate used for WITec targeting (``_set_gate_channel(cid, by_operator=True)``). The continuous
+        readout ``cell['fl'][cid]`` is never modified — gating derives labels."""
         from qtpy.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget, QLineEdit as _QLE
         from raman.imaging import fl_channels as _flc
+        from raman.imaging import fl_slots as _fls
         import numpy as _np
         import pyqtgraph as _pg_setup
         from qtpy.QtWidgets import (QDialog, QDialogButtonBox,
                                     QCheckBox as _QCB)
         from raman.app import dialogs as _dialogs
-        _cid = _flc.cid(ch_index)
-        ch_name = self._fl_name_for_index(ch_index)
+        _cid = _flc.cid(cid)
+        fl = self._state.get("fl")
+        if not isinstance(fl, dict):
+            return
+        ch_name = _fls.channel_label(fl, _cid)
         cells = self._state.get("mosaic_cells") or []
         vals = [c["fl"][_cid] for c in cells
                 if c.get("fl") and c["fl"].get(_cid) is not None
                 and c["fl"][_cid] == c["fl"][_cid]]   # drop NaN
         if not vals:
-            self._log(f"Compute readouts for '{ch_name}' first.", color="red")
+            self._log(f"Compute readouts for {ch_name} first.", color="red")
             return
         varr = _np.asarray(vals, dtype=float)
-        prev = (self._state["fl"].get("gates") or {}).get(_cid)
+        prev = (fl.get("gates") or {}).get(_cid)
         dlg = QDialog(self._central)
         dlg.setWindowTitle(f"Gate channel: {ch_name}")
         dlg.resize(540, 460)
@@ -204,12 +191,73 @@ class GatingMixin(_Base):
                   {"name": g1["name"].text().strip() or "positive",
                    "exclude": g1["exclude"].isChecked(),
                    "target": g1["target"].isChecked()}]
-        self._state["fl"].setdefault("gates", {})[_cid] = {
+        # This dialog has no top-N field, so a per-group cap set on this color in Explore must survive
+        # the OK — dropping it would silently export every cell of that group instead of the top N.
+        for _k, _prev_grp in enumerate((prev or {}).get("groups") or []):
+            if _k < len(groups) and _prev_grp.get("limit") is not None:
+                groups[_k]["limit"] = _prev_grp.get("limit")
+        fl.setdefault("gates", {})[_cid] = {
             "thresholds": [float(line.value())], "groups": groups}
+        self._mark_dirty()                            # nested fl['gates'] write — the hook can't see it
         _excl = [g["name"] for g in groups if g["exclude"]]
         _tgt = [g["name"] for g in groups if g["target"]]
-        self._log(f"Gate '{ch_name}': threshold {line.value():.1f}; "
+        self._log(f"Gate {ch_name}: threshold {line.value():.1f}; "
              f"exclude={_excl or 'none'}, target={_tgt or 'none'}.")
+        self._set_gate_channel(_cid, by_operator=True)
+
+    def _set_gate_channel(self, cid, *, by_operator=True):
+        """Choose which ONE color's gate selects the cells for WITec targeting (``None`` = no
+        fluorescence gate). Other colors' gates stay stored but never select or exclude cells.
+
+        ``by_operator=True`` (the Gate dialog's OK, the "Gate used for targeting" dropdown): a change
+        marks the session dirty and is logged. ``by_operator=False``: a programmatic sync, silent. A
+        color with no usable gate (none, an empty config, or not a color slot) is refused (logged) — the
+        choice must always name a gate that fl_slots.gates_for_targeting will actually apply."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl")
+        if not isinstance(fl, dict):
+            return
+        new = None if cid is None else str(cid)
+        if new is not None and (new not in _fls.SLOT_BY_CID or not (fl.get("gates") or {}).get(new)):
+            self._log(f"{_fls.channel_label(fl, new)} has no gate yet — set one with its Gate button "
+                      f"first.", color="orange")
+            self._refresh_export_preview()
+            return
+        old = fl.get("gate_channel")
+        fl["gate_channel"] = new
+        if by_operator and new != old:
+            self._mark_dirty()
+            if new is None:
+                self._log("WITec targeting now uses no fluorescence gate — all eligible cells will be "
+                          "targeted.", color="orange")
+            else:
+                self._log(f"WITec targeting now uses the {_fls.channel_label(fl, new)} gate.")
+        self._refresh_export_preview()
+
+    def _refresh_gate_channel_combo(self):
+        """Re-list "Gate used for targeting": "No Fluorescence Gate" plus each color that HAS a usable
+        gate (e.g. "Green (LaminB1)", fl_slots.channel_label), selecting ``gate_channel``. Signals
+        blocked — a refresh is never an operator choice. A ``gate_channel`` whose gate no longer exists
+        shows as "No Fluorescence Gate" (the export applies no gate then, and the preview says so in
+        orange)."""
+        from raman.imaging import fl_slots as _fls
+        combo = getattr(self, "_gate_channel_combo", None)
+        if combo is None:
+            return
+        fl = self._state.get("fl") or {}
+        gates = fl.get("gates") or {}
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem("No Fluorescence Gate", None)
+            for s in _fls.SLOTS:
+                if gates.get(s.cid):                  # an empty config is not a gate (gates_for_targeting)
+                    combo.addItem(_fls.channel_label(fl, s.cid), s.cid)
+            gc = fl.get("gate_channel")
+            idx = combo.findData(gc) if gc is not None else 0
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            combo.blockSignals(False)
 
     def _ensure_exclusion_log(self, path):
         """Make `path` exist with the current header. If it holds an older, narrower
@@ -372,13 +420,19 @@ class GatingMixin(_Base):
     def _on_fl_name_edited(self, cid, text):
         """A keystroke in color ``cid``'s stain-name field: store it on THAT color's record (the name
         export labels, the Gate dialog and Explore read) and mark the session dirty — a nested write the
-        AppState hook cannot see. Stored as typed; display_name() strips it."""
+        AppState hook cannot see. Stored as typed; display_name() strips it.
+
+        Then refresh the readouts indicator, which re-lists the two dropdowns that label colors with the
+        stain name ("Fluorescence channel", "Gate used for targeting" — fl_slots.channel_label), so they
+        never show the old name. The export preview's Gate line relabels at its next refresh (it re-plans
+        the export, too expensive per keystroke)."""
         from raman.imaging import fl_slots as _fls
         ch = _fls.channel(self._state.get("fl") or {}, cid)
         if ch is None:
             return
         ch["name"] = str(text)
         self._mark_dirty()
+        self._refresh_readouts_indicator()
 
     def _on_fl_mode_changed(self, cid):
         """Color ``cid``'s readout mode changed (Intensity / Object): store it on that color's record — it

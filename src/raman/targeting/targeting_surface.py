@@ -274,6 +274,9 @@ class _TargetingSurface(Protocol):
     def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
     def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # guarded by hasattr in AcquisitionMixin
     def _refresh_seg_fl_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _set_gate_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin
+    def _refresh_gate_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # GatingMixin; Acquisition + Segmentation call it
+    def _open_gate_dialog(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin; a color row's Gate button
     def _refresh_nucleus_points(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_segment_lock(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin; called by Acquisition + Session
     def _refresh_cell_edit_lock(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin; paired with the segment lock

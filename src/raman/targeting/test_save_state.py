@@ -102,7 +102,7 @@ _DIRTY_HANDLERS = {
     "targeting_acquisition.py": ["_set_band_results"],
     "targeting_gating.py": ["_toggle_cell_exclusion", "_place_or_remove_blank", "_clear_blanks",
                             "_commit_region_polygon", "_commit_include_polygon",
-                            "_on_fl_name_edited", "_on_fl_mode_changed"],
+                            "_on_fl_name_edited", "_on_fl_mode_changed", "_open_gate_dialog", "_set_gate_channel"],
 }
 
 
