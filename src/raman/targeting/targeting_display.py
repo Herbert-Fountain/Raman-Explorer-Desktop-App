@@ -648,28 +648,53 @@ class DisplayMixin(_Base):
             _btn.setEnabled(bool(loaded))
         self._sync_fl_offset_controls()
 
-    def _remove_fl(self):
-        """Unload the fluorescence image + its channels/readouts, keeping the bright field and cells
-        (the FL is optional and same-field-of-view, so removing it is a local clear). No-op if none is
-        loaded."""
-        _fl = self._state.get("fl")
-        if not isinstance(_fl, dict) or _fl.get("stack") is None:
+    def _fl_discard_confirmed(self, cid, verb):
+        """True when replacing or removing color ``cid`` may go ahead: nothing derived from that color
+        exists (no per-cell readout or raw readout, no flat-field record, no gate), or the operator
+        confirmed discarding it. ``verb`` is "Replacing" or "Removing"."""
+        from raman.app import dialogs
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        derived = (cid in (fl.get("gates") or {}) or cid in (fl.get("readout_flatfield") or {})
+                   or any(cid in (c.get("fl") or {}) or cid in (c.get("fl_raw") or {})
+                          for c in (self._state.get("mosaic_cells") or [])))
+        if not derived:
+            return True
+        label = _fls.SLOT_BY_CID[cid].label
+        return bool(dialogs.confirm(self, f"{verb} {label} discards its per-cell readouts and gate."))
+
+    def _remove_fl_channel(self, cid, *, confirm=True):
+        """Unload color ``cid``: its image, its two overlay items and its brightness/contrast, and —
+        exactly and completely — everything derived from it: each cell's readout and raw readout, its
+        flat-field record and its gate (targeting falls back to no fluorescence gate if it was this
+        color's, said in orange). The other colors, the bright field and the cells are untouched. Asks
+        first when there is something to discard. A load of this row still in flight is invalidated so
+        it cannot land afterwards. No-op when the color has no record."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl")
+        if not isinstance(fl, dict) or _fls.channel(fl, cid) is None:
             return
-        _fl["stack"] = None
-        _fl["path"] = None
-        _fl["orig_name"] = None
-        _fl["offset"] = [0, 0]           # a new FL needs its own alignment; don't carry this one's nudge
-        _fl.pop("readout_flatfield", None)
-        try:
-            self._fl_item.clear()
-            self._fl_detail.clear()
-        except Exception:
-            _logger.debug("clearing the FL image items on remove failed", exc_info=True)
-        self._rebuild_fl_rows()          # stack is None now → drops every per-channel row
+        if confirm and not self._fl_discard_confirmed(cid, "Removing"):
+            return
+        label = _fls.SLOT_BY_CID[cid].label
+        _was_targeting = fl.get("gate_channel") == cid
+        self._fl_load_gen[cid] = self._fl_load_gen.get(cid, 0) + 1
+        _fls.clear_channel(fl, self._state.get("mosaic_cells"), cid)
+        self._mark_dirty()                        # a saved change, before any display refresh can raise
+        self._bc_vals["fl" + cid] = [0, 0]
+        self._clear_fl_channel_items(cid)
+        self._on_toggle_layers()
+        self._rebuild_fl_rows()
         self._reset_fl_controls()
-        self._refresh_fl_status()        # label → "(no file loaded)"
-        self._mark_dirty()
-        self._log("Removed the fluorescence image.")
+        self._refresh_readouts_indicator()
+        try:                                      # its Gate line may still name this color's gate
+            self._refresh_export_preview()
+        except Exception as _pe:                  # display-only: never undo or hide the Remove
+            self._log(f"Could not refresh the export preview: {_pe}", color="orange")
+        self._log(f"Removed the {label} fluorescence image with its per-cell readouts and gate.")
+        if _was_targeting:
+            self._log(f"The {label} gate was the gate used for targeting — targeting now uses no "
+                      f"fluorescence gate.", color="orange")
 
     def _repaint_well_overlays(self):
         """Repaint every per-well overlay/widget from the current state (a cleared state clears the
@@ -828,60 +853,72 @@ class DisplayMixin(_Base):
             _it.clear()
             _it.setVisible(False)
 
-    def _apply_fl_loaded(self, res, announce=True, clear_readouts=True, orig_name=None):
-        """Main-thread half of an FL load: store the collapsed stack and
-        refresh the overlay + dependent UI. MUST run on the GUI thread.
-
-        ``orig_name`` is the operator-facing filename shown in the status label (the interactive load
-        passes the picked file's name; session restore sets it separately afterwards)."""
-        path = res["path"]; stack = res["stack"]
-        n_in = res["n_in"]; plane_peaks = res["plane_peaks"]
-        if clear_readouts:
-            for _c in (self._state.get("mosaic_cells") or []):
-                _c.pop("fl", None)        # old readouts are stale for a new FL
-                _c.pop("fl_raw", None)    # ...and their preserved-raw counterparts
-            # The per-channel flat-field provenance describes the OLD readouts; drop it too.
-            if self._state.get("fl") is not None:
-                self._state["fl"].pop("readout_flatfield", None)
-            # A genuinely-new FL may map plane indices to different stains, so id-keyed
-            # gates from the previous FL are stale — drop them. (Session restore passes
-            # clear_readouts=False and keeps its restored gates.) Guards the plane-index
-            # identity against silently applying an old gate to a different stain.
-            if (self._state.get("fl") or {}).get("gates"):
-                self._state["fl"]["gates"] = {}
-        self._state["fl"]["stack"] = stack
-        self._state["fl"]["path"] = path
-        self._state["fl"]["orig_name"] = orig_name   # picked filename; restore sets its own afterwards
-        self._bc_vals["fl"] = [0, 0]
-        if self._bc_target() == "fl":
+    def _apply_fl_channel_loaded(self, res, cid, *, restoring=False, orig_name=None):
+        """Main-thread half of loading one color (GUI thread only). An interactive load or replace
+        (``restoring=False``) first clears color ``cid`` exactly — fl_slots.clear_channel drops each
+        cell's readout and raw readout, the flat-field record, the gate and the record — keeping only
+        the row's stain name and readout mode. A session restore keeps what the restore already put
+        back. It then stores the plane and its provenance (path, original filename, how the file became
+        one plane, the rotation it was read at, the capture-scoped illumination model), draws the
+        color, turns its toggle on and refreshes the rows and controls. Other colors — their readouts,
+        gates, names, brightness/contrast and alignment — are never touched."""
+        import os as _os
+        from raman.core import app_state as _as
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.setdefault("fl", _as.FLState.new_state_dict())
+        slot = _fls.SLOT_BY_CID[cid]
+        prev = _fls.channel(fl, cid)
+        _keep = {k: prev.get(k) for k in ("name", "mode")} if prev is not None else {}
+        if not restoring:
+            if fl.get("gate_channel") == cid:
+                self._log(f"The {slot.label} gate was the gate used for targeting — targeting now uses no "
+                          f"fluorescence gate.", color="orange")
+            _fls.clear_channel(fl, self._state.get("mosaic_cells"), cid)
+        ch = _fls.ensure_channel(fl, cid)
+        if not restoring:
+            ch.update({k: v for k, v in _keep.items() if v is not None})
+        plane = res["plane"]
+        ch["plane"] = plane
+        ch["path"] = res.get("path")
+        ch["orig_name"] = orig_name
+        ch["collapse"] = res.get("collapse") or "plane"
+        ch["rot"] = int(res.get("rot", ch.get("rot") or 0)) % 4
+        ch["capture_field"] = res.get("capture_field")
+        ch["file_missing"] = False
+        self._bc_vals["fl" + cid] = [0, 0]
+        if self._bc_target() == "fl" + cid:
             for _s in (self._sld_bright, self._sld_contrast):
                 _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-        self._show_fl_image()
-        self._tgl_fl.setEnabled(True)
-        self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(True)
-        self._tgl_fl.blockSignals(False)
+        self._show_fl_channel(cid)
+        _t = self._tgl_fl_channels[cid]
+        _t.setEnabled(True)
+        _t.blockSignals(True); _t.setChecked(True); _t.blockSignals(False)
         self._on_toggle_layers()
-        self._btn_rotate_fl.setEnabled(True)
-        self._btn_compute_readouts.setEnabled(True)
-        self._sync_fl_offset_controls()      # reflect the restored/zero offset, then enable the nudge
+        if not restoring:                      # align what was just added
+            _ac = getattr(self, "_fl_align_combo", None)
+            if _ac is not None:
+                _ac.blockSignals(True); _ac.setCurrentIndex(_ac.findData(cid)); _ac.blockSignals(False)
         self._rebuild_fl_rows()
-        self._refresh_fl_status()
+        self._reset_fl_controls()
         self._refresh_readouts_indicator()
-        if announce:
+        try:                                      # a replaced color's gate may be the one it names
+            self._refresh_export_preview()
+        except Exception as _pe:                  # display-only: a restore must not call this color missing
+            self._log(f"Could not refresh the export preview: {_pe}", color="orange")
+        if not restoring:
             _rs = res.get("resampled_from")
             if _rs is not None:
-                self._log(f"Fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this bright "
-                          f"field — auto-resampled to {stack.shape[1]}×{stack.shape[2]} to match. VERIFY "
-                          f"this is the correct FL for this bright field: a matching field-of-view SHAPE "
-                          f"is not proof it is the same field.", color="orange")
-            if plane_peaks is not None:
-                self._log(f"FL tiff had {n_in} color planes (peak per plane: "
-                     f"{plane_peaks}); collapsed to 1 channel by max "
-                     f"projection. If more than one peak is high this image "
-                     f"may be multi-stain - tell me and I'll keep the "
-                     f"channels separate.", color="gray")
-            self._log(f"Loaded FL: {stack.shape[0]} channel(s) at "
-                 f"{stack.shape[1]}×{stack.shape[2]}.")
+                self._log(f"{slot.label} fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this "
+                          f"bright field — auto-resampled to {plane.shape[0]}×{plane.shape[1]} to match. VERIFY "
+                          f"this is the correct {slot.label} file for this bright field: a matching "
+                          f"field-of-view SHAPE is not proof it is the same field.", color="orange")
+            if res.get("warning"):
+                self._log(f"{slot.label}: {res.get('warning')}", color="orange")
+            if res.get("plane_sums"):
+                self._log(f"{slot.label} file color-plane signal sums (red, green, blue): "
+                          f"{list(res.get('plane_sums'))}; used the {slot.key} plane.", color="gray")
+            _shown = orig_name or _os.path.basename(str(res.get("path") or ""))
+            self._log(f"Loaded {slot.label} fluorescence: {_shown} ({plane.shape[0]}×{plane.shape[1]}).")
         return True
 
     def _on_rotate_fl(self):
@@ -1105,36 +1142,66 @@ class DisplayMixin(_Base):
                 "warning": None, "capture_field": res["capture_field"],
                 "resampled_from": res["resampled_from"], "rot": int(rot) % 4}
 
-    def _load_fl_async(self, path):
-        """Interactive FL load: read the (possibly multi-GB) tiff on a worker
-        thread behind the busy dialog so the window stays responsive, then
-        apply it on the main thread when ready."""
-        if self._state.get("bf_img") is None:
+    def _load_fl_channel_async(self, path, cid):
+        """Interactive load of one color: read, select its plane, resample and rotate on a worker thread
+        behind the busy dialog, then apply on the GUI thread.
+
+        Single-flight: one fluorescence decode at a time bounds peak memory, and every Add/Replace
+        button is disabled meanwhile (no silently refused click). The rotation is decided HERE, at the
+        start, because the worker applies it: a replaced (or metadata-only) color keeps its own; a new
+        color takes the rotation shared by the loaded colors, or 0 when they disagree (said in orange).
+        The result is applied only if the bright field and this row's load generation are still the
+        ones the load started from — one that finishes after a bright-field swap, a well swap or a
+        Remove is dropped with a log line."""
+        import os as _os
+        from raman.core import app_state as _as
+        from raman.imaging import fl_slots as _fls
+        bf_img = self._state.get("bf_img")
+        if bf_img is None:
             self._log("Load a brightfield image first.", color="red")
             return
-        if self._state.get("_fl_loading"):
-            self._log("Still loading the previous image — please wait.",
-                 color="orange")
+        if self._state.get("_fl_loading") or self._state.get("_fl_rotating"):
+            self._log("Still loading or rotating a fluorescence image — please wait.", color="orange")
             return
-        import os as _os, threading
-        bf_hw = self._state["bf_img"].shape[:2]
-        rot = self._state["fl"]["rot"]
+        fl = self._state.setdefault("fl", _as.FLState.new_state_dict())
+        slot = _fls.SLOT_BY_CID[cid]
+        prev = _fls.channel(fl, cid)
+        if prev is not None:
+            rot = int(prev.get("rot") or 0) % 4
+        else:
+            rot = _fls.initial_rot(fl)
+            _rots = {int((_fls.channel(fl, c) or {}).get("rot") or 0) % 4 for c in _fls.loaded_cids(fl)}
+            if len(_rots) > 1:
+                self._log(f"The loaded colors have different rotations, so {slot.label} starts unrotated — "
+                          f"rotate it if it does not line up.", color="orange")
+        bf_hw = bf_img.shape[:2]
+        gen = self._fl_load_gen.get(cid, 0) + 1
+        self._fl_load_gen[cid] = gen
+        name = _os.path.basename(str(path))
         self._state["_fl_loading"] = True
-        self._show_loading(f"Loading {_os.path.basename(str(path))} …")
+        self._rebuild_fl_rows()                       # every Add/Replace is disabled while this decodes
+        self._show_loading(f"Loading {name} …")
+
         def _on_done(res):
             self._state["_fl_loading"] = False
             self._hide_loading()
-            if isinstance(res, Exception):
-                self._log(f"FL rejected: {res}", color="red")
-                return
             try:
-                self._apply_fl_loaded(res, orig_name=_os.path.basename(str(path)))
+                if self._state.get("bf_img") is not bf_img or self._fl_load_gen.get(cid) != gen:
+                    self._log(f"Dropped the {slot.label} fluorescence load of {name}: the bright field or "
+                              f"that row changed while it was loading.", color="gray")
+                    return
+                if isinstance(res, Exception):
+                    self._log(f"{slot.label} fluorescence rejected: {res}", color="red")
+                    return
+                self._apply_fl_channel_loaded(res, cid, orig_name=name)
             except Exception as exc:
-                self._log(f"ERROR displaying FL: {exc}", color="red")
+                self._log(f"ERROR displaying {slot.label} fluorescence: {exc}", color="red")
+            finally:
+                self._rebuild_fl_rows()               # re-enable every Add/Replace
 
         from raman.core import qt_worker as _qw
         self._state["_fl_load_sig"] = _qw.run_in_thread(     # off-thread decode, applied on the main thread
-            lambda: self._read_fl_arrays(str(path), bf_hw, rot), _on_done, name="fl-load")
+            lambda: self._read_fl_channel(str(path), bf_hw, rot, slot.key), _on_done, name="fl-load")
 
     def _mk_slider(self, layer, field, lo, hi, scale):
         from qtpy.QtWidgets import QSlider as _QSl
@@ -1418,17 +1485,27 @@ class DisplayMixin(_Base):
         except Exception:
             _logger.debug("scale bar label reposition on move failed", exc_info=True)
 
-    def _on_load_fl(self):
+    def _on_load_fl_channel(self, cid):
+        """A color row's Add / Replace Tiff File: pick that color's tiff (the dialog title names the
+        color), confirm when replacing would discard that color's readouts or gate, then load it off the
+        GUI thread."""
         from raman.app import dialogs
+        from raman.imaging import fl_slots as _fls
         if self._state.get("bf_img") is None:
             self._log("Load a brightfield image first.", color="red")
             return
-        path = dialogs.get_open_file(
-            self, "Select multichannel FL tiff", filt="Images (*.tif *.tiff)")
+        if self._state.get("_fl_loading") or self._state.get("_fl_rotating"):
+            self._log("Still loading or rotating a fluorescence image — please wait.", color="orange")
+            return
+        label = _fls.SLOT_BY_CID[cid].label
+        path = dialogs.get_open_file(self, f"Select the {label} fluorescence tiff",
+                                     filt="Images (*.tif *.tiff)")
         if not path:
             return
-        self._mark_dirty()                            # loading an FL image is a saved change
-        self._load_fl_async(path)
+        if not self._fl_discard_confirmed(cid, "Replacing"):
+            return
+        self._mark_dirty()                            # loading a fluorescence image is a saved change
+        self._load_fl_channel_async(path, cid)
 
     def _on_excl_vis(self, on):
         self._state["layer_display"]["excluded_cells"]["visible"] = bool(on)

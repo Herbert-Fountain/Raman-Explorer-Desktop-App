@@ -94,61 +94,62 @@ def test_open_builds_panel_offscreen(_app):
     assert again is central                          # singleton reuse (guard hit)
 
 
-# --- _apply_fl_loaded: the gate-drop on genuinely-new FL (dual-review finding #3, 2026-07-10) --------
+# --- _apply_fl_channel_loaded: a NEW file in a color row drops THAT color's stale readouts and gate --------
 #
-# `_apply_fl_loaded(clear_readouts=True)` runs when the user loads a NEW fluorescence image. A new FL may
-# map plane indices to different stains, so it MUST drop (a) the per-cell FL readouts and (b) the id-keyed
-# FL gates carried over from the previous image — otherwise an old gate would be silently re-applied to a
-# different stain, and the FL gate decides which cells get acquired. Session RESTORE calls the same method
-# with clear_readouts=False and must KEEP its just-restored gates/readouts. Both paths were previously
-# unguarded by any test (the golden only drives restore, i.e. clear_readouts=False).
+# (First pinned 2026-07-10, dual-review finding #3, for the single fluorescence image.) A new file in a
+# color row may be a different stain, so it MUST drop that color's per-cell readouts, raw readouts,
+# flat-field provenance and gate — otherwise an old gate is silently re-applied to a different stain, and
+# the FL gate decides which cells get acquired. Since 2026-09-14 each color is its own file, so the clear
+# is EXACT: every other color's readouts, raw readouts, provenance and gate must come through
+# byte-identical. Session RESTORE applies with restoring=True and must KEEP its just-restored data.
 #
-# The gate-drop block runs before any widget is touched, so we drive the real method with a MagicMock as
-# `self` — real dicts for the two mutated containers (`_state`, `_bc_vals`) so the mutations are
-# observable, everything downstream auto-stubbed (robust: a new downstream call can't break the test).
-# Distinct sentinel values (not the post-clear defaults) so we're pinning bindings, not coincidences.
+# The clear runs on state before any widget matters, so the real method is driven with a MagicMock as
+# `self` over a REAL AppState, with real `_bc_vals`. Every color carries DISTINCT sentinels, so a clear
+# bound to the wrong color cannot pass for the right one.
 
 def _fl_apply_self(state):
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = state
-    ns._bc_vals = {}
-    ns._bc_target = MagicMock(return_value="bf")   # not "fl" → skip the slider-reset branch
+    ns._bc_vals = {"bf": [0, 0], "fl0": [0, 0], "fl1": [0, 0], "fl2": [0, 0]}
+    ns._bc_target = MagicMock(return_value="bf")   # not a fluorescence key → skip the slider-reset branch
     return ns
 
 
 def _seeded_state():
-    return {
-        "mosaic_cells": [
-            # distinct per-cell readouts + their preserved raw (both must be dropped on new FL)
-            {"id": 1, "fl": {"mean": 111.0}, "fl_raw": {"mean": 121.0}},
-            {"id": 2, "fl": {"mean": 222.0}, "fl_raw": {"mean": 232.0}},
-        ],
-        "fl": {"gates": {"stainA": {"threshold": 0.5}},    # a carried-over gate (dropped on new FL)
-               # per-channel readout provenance describing THESE readouts (dropped on new FL)
-               "readout_flatfield": {"mean": {"applied": True, "method": "local"}}},
-    }
+    """Three loaded colors with distinct readouts, raw readouts, provenance and gates (see
+    _per_color_fl_state, shared with the bright-field tests below)."""
+    return _per_color_fl_state()
 
 
 def _fl_res():
     import numpy as np
-    return {"path": "new.tif", "stack": np.zeros((1, 2, 2), dtype=float),
-            "n_in": 1, "plane_peaks": None}
+    return {"path": "new.tif", "plane": np.zeros((3, 5), dtype=np.uint16), "collapse": "plane",
+            "plane_sums": (), "warning": None, "capture_field": None, "resampled_from": None, "rot": 0}
 
 
-def test_apply_fl_loaded_new_image_drops_stale_readouts_and_gates(_app):
+def _without(dicts, cid):
+    return [{k: v for k, v in d.items() if k != cid} for d in dicts]
+
+
+def test_apply_fl_channel_loaded_new_file_drops_only_that_colors_stale_readouts_and_gate(_app):
     st = _seeded_state()
-    targeting_window.TargetingWindow._apply_fl_loaded(
-        _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=True)
-    assert all("fl" not in c for c in st["mosaic_cells"]), (
-        "new FL must drop every cell's stale readout (clear_readouts=True)")
-    assert all("fl_raw" not in c for c in st["mosaic_cells"]), (
-        "new FL must ALSO drop the preserved raw — else fl_raw is orphaned (raw/active mismatch)")
-    assert "readout_flatfield" not in st["fl"], (
-        "new FL must drop the per-channel provenance describing the now-stale readouts")
-    assert st["fl"]["gates"] == {}, (
-        "new FL must drop id-keyed gates from the previous image — else an old gate is silently re-applied "
-        "to a different stain and the wrong cells get acquired")
+    ns = _fl_apply_self(st)
+    targeting_window.TargetingWindow._apply_fl_channel_loaded(ns, _fl_res(), "1")
+    cells = st["mosaic_cells"]
+    assert [c["fl"] for c in cells] == _without(_CELL_FL, "1"), (
+        "a new Green file must drop Green's stale readouts and leave Blue's and Red's byte-identical")
+    assert [c["fl_raw"] for c in cells] == _without(_CELL_RAW, "1"), (
+        "…and ALSO Green's preserved raw — else fl_raw is orphaned (raw/active mismatch)")
+    assert set(st["fl"]["readout_flatfield"]) == {"0", "2"}, (
+        "Green's provenance describes the now-stale readouts; the other colors' must survive")
+    assert st["fl"]["readout_flatfield"]["2"]["tag"] == "2"
+    assert set(st["fl"]["gates"]) == {"0", "2"} and st["fl"]["gates"]["0"]["thresholds"] == [0.5], (
+        "a new file must drop THAT color's gate — else an old gate is silently re-applied to a different "
+        "stain and the wrong cells get acquired — and keep the other colors' gates")
+    assert st["fl"]["gate_channel"] is None, "targeting must not keep using a gate that no longer exists"
+    ns._refresh_readouts_indicator.assert_called()   # both color dropdowns relabel
+    ns._refresh_export_preview.assert_called()       # the preview must stop naming the dropped gate
 
 
 # --- _apply_bf_loaded: a NEW/different BF is a new FOV, so it must invalidate the FL overlay AND
@@ -219,18 +220,19 @@ def test_apply_bf_loaded_new_fov_clears_the_previous_segmentation(_app):
         "every color's overlay items must come off the canvas, not just the store")
 
 
-def test_apply_fl_loaded_restore_keeps_readouts_and_gates(_app):
+def test_apply_fl_channel_loaded_restore_keeps_readouts_and_gates(_app):
     st = _seeded_state()
-    targeting_window.TargetingWindow._apply_fl_loaded(
-        _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=False)
-    assert [c.get("fl") for c in st["mosaic_cells"]] == [{"mean": 111.0}, {"mean": 222.0}], (
-        "session restore (clear_readouts=False) must preserve restored per-cell readouts")
-    assert [c.get("fl_raw") for c in st["mosaic_cells"]] == [{"mean": 121.0}, {"mean": 232.0}], (
+    ns = _fl_apply_self(st)
+    targeting_window.TargetingWindow._apply_fl_channel_loaded(ns, _fl_res(), "1", restoring=True)
+    assert [c["fl"] for c in st["mosaic_cells"]] == _CELL_FL, (
+        "session restore (restoring=True) must preserve restored per-cell readouts")
+    assert [c["fl_raw"] for c in st["mosaic_cells"]] == _CELL_RAW, (
         "session restore must preserve the restored per-cell RAW readouts")
-    assert st["fl"].get("readout_flatfield") == {"mean": {"applied": True, "method": "local"}}, (
+    assert set(st["fl"]["readout_flatfield"]) == {"0", "1", "2"}, (
         "session restore must preserve its just-restored readout provenance")
-    assert st["fl"]["gates"] == {"stainA": {"threshold": 0.5}}, (
-        "session restore must preserve its just-restored gates")
+    assert set(st["fl"]["gates"]) == {"0", "1", "2"} and st["fl"]["gate_channel"] == "1", (
+        "session restore must preserve its just-restored gates and targeting choice")
+    ns._refresh_export_preview.assert_called()   # the restored gate's preview line is shown, not a stale one
 
 
 # --- _on_exclude_no_nucleus: the "exclude all cells with no nucleus" button (B2.53) -------------------
@@ -1964,25 +1966,33 @@ def test_switching_to_cpsam_resets_the_knobs_to_cpsam_defaults(_app):
     assert ns._seg_mosaic_diam.value() == 0
 
 
-def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
-    """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
-    while keeping the bright field and cells, so the operator can load a different one."""
-    from unittest.mock import MagicMock
+def test_remove_fl_channel_clears_that_color_and_keeps_the_brightfield_and_cells(_app):
+    """A color row's 'Remove' unloads that color — its record, per-cell readouts, raw readouts, flat-field
+    record and gate — while keeping the bright field, the cells and every other color, so the operator
+    can load a different file. (Until 2026-09-14 Remove kept the readouts and gate its tooltip said it
+    removed; this test asserting nothing about them is how that survived, so now it asserts all of it.)"""
     import numpy as np
-    ns = MagicMock()
-    ns._state = {"fl": {"stack": np.zeros((2, 4, 4), np.float32), "path": "/f.tif",
-                        "orig_name": "f.tif", "readout_flatfield": {"x": 1}},
-                 "bf_img": np.zeros((4, 4), np.float32)}
-    targeting_window.TargetingWindow._remove_fl(ns)
-    assert ns._state["fl"]["stack"] is None and ns._state["fl"]["path"] is None
-    assert "readout_flatfield" not in ns._state["fl"]
-    assert ns._state["bf_img"] is not None                 # the brightfield is kept
-    ns._rebuild_fl_rows.assert_called()                    # per-channel rows dropped
-    ns._refresh_fl_status.assert_called()                  # label → "(no file loaded)"
+    st = _seeded_state()
+    st["bf_img"] = np.zeros((4, 6), np.float32)
+    ns = _fl_apply_self(st)
+    ns._fl_load_gen = {}
+    targeting_window.TargetingWindow._remove_fl_channel(ns, "2", confirm=False)
+    fl = st["fl"]
+    assert set(fl["channels"]) == {"0", "1"}
+    assert [c["fl"] for c in st["mosaic_cells"]] == _without(_CELL_FL, "2")
+    assert [c["fl_raw"] for c in st["mosaic_cells"]] == _without(_CELL_RAW, "2")
+    assert set(fl["gates"]) == {"0", "1"} and set(fl["readout_flatfield"]) == {"0", "1"}
+    assert fl["gate_channel"] == "1", "another color's targeting gate is untouched"
+    assert st["bf_img"] is not None and len(st["mosaic_cells"]) == 2   # the bright field and cells are kept
+    ns._clear_fl_channel_items.assert_called_once_with("2")            # off the canvas, not just the store
+    ns._rebuild_fl_rows.assert_called()
+    ns._reset_fl_controls.assert_called()
+    ns._refresh_readouts_indicator.assert_called()                     # both color dropdowns relabel
+    ns._refresh_export_preview.assert_called()                         # the preview's Gate line follows
     ns._mark_dirty.assert_called()
-    ns2 = MagicMock(); ns2._state = {"fl": {"stack": None}}
-    targeting_window.TargetingWindow._remove_fl(ns2)       # no-op when nothing is loaded
-    ns2._mark_dirty.assert_not_called()
+    ns._mark_dirty.reset_mock()
+    targeting_window.TargetingWindow._remove_fl_channel(ns, "2", confirm=False)   # no-op: Red has no record
+    ns._mark_dirty.assert_not_called()
 
 
 def test_remove_bf_resets_the_well_to_a_clean_slate(_app):
@@ -2473,39 +2483,43 @@ def test_scale_bar_setters_write_only_their_own_key_with_the_right_cast(_app):
 # Clicking a band region on the brightfield highlights that band (via _select_band); a click outside any band
 # is a no-op. Pins the guard + the delegation.
 
-# --- _on_load_fl: the "Load FL" dialog handler (B2.95) ------------------------------------------------
+# --- _on_load_fl_channel: a color row's "Add Tiff File" dialog handler (B2.95, per color 2026-09-14) -----
 #
-# Guards on a brightfield being loaded (FL is aligned to the BF FOV), then dialog -> _load_fl_async. FL gates
-# acquisition, so pin the no-BF guard + the delegation.
+# Guards on a brightfield being loaded (FL is aligned to the BF FOV), then dialog -> _load_fl_channel_async
+# for THAT color. FL gates acquisition, so pin the no-BF guard, the delegation with the row's cid, and that
+# the dialog names the color.
 
-def test_on_load_fl_requires_a_brightfield(_app, monkeypatch):
+def test_on_load_fl_channel_requires_a_brightfield(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
     dlg = MagicMock(return_value=("/x/fl.tif", ""))
     monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
     ns = MagicMock(); ns._state = {"bf_img": None}   # no brightfield loaded
-    targeting_window.TargetingWindow._on_load_fl(ns)
-    assert not dlg.called and not ns._load_fl_async.called, "no FL dialog/load without a brightfield"
+    targeting_window.TargetingWindow._on_load_fl_channel(ns, "1")
+    assert not dlg.called and not ns._load_fl_channel_async.called, "no FL dialog/load without a brightfield"
 
 
-def test_on_load_fl_starts_async_load_for_a_chosen_file(_app, monkeypatch):
+def test_on_load_fl_channel_starts_async_load_for_a_chosen_file_into_that_color(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
-    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/fl.tif", ""))
+    dlg = MagicMock(return_value=("/x/fl.tif", ""))
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
     ns = MagicMock(); ns._state = {"bf_img": "IMG"}
-    targeting_window.TargetingWindow._on_load_fl(ns)
-    ns._load_fl_async.assert_called_once_with("/x/fl.tif")
+    ns._fl_discard_confirmed.return_value = True
+    targeting_window.TargetingWindow._on_load_fl_channel(ns, "1")
+    ns._load_fl_channel_async.assert_called_once_with("/x/fl.tif", "1")
+    assert "Green" in dlg.call_args.args[1], "the file dialog must name the color being filled"
 
 
-def test_on_load_fl_noop_when_dialog_cancelled(_app, monkeypatch):
+def test_on_load_fl_channel_noop_when_dialog_cancelled(_app, monkeypatch):
     # A cancelled file dialog returns an empty path -> no load starts (dual-review NIT: without this an inverted
-    # `if path:` guard would fire _load_fl_async("") on cancel, feeding the empty string to the FL loader).
+    # `if path:` guard would fire the loader with "" on cancel, feeding the empty string to the FL reader).
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
     monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
     ns = MagicMock(); ns._state = {"bf_img": "IMG"}
-    targeting_window.TargetingWindow._on_load_fl(ns)
-    assert not ns._load_fl_async.called, "cancelling the dialog starts no FL load"
+    targeting_window.TargetingWindow._on_load_fl_channel(ns, "2")
+    assert not ns._load_fl_channel_async.called, "cancelling the dialog starts no FL load"
 
 
 # --- _on_open_bf: the "Open BF" dialog handler (B2.134) -----------------------------------------------

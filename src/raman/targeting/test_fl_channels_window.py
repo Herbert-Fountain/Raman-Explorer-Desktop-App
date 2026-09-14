@@ -377,3 +377,259 @@ def test_removing_the_bright_field_takes_every_color_off_the_canvas_and_resets_t
         assert w._fl_items[c].image is None and w._fl_details[c].image is None, f"color {c} still drawn"
         assert w._fl_row_widgets[c]["add"].text() == "Add Tiff File" and w._fl_row_widgets[c]["remove"].isHidden()
         assert not w._tgl_fl_channels[c].isEnabled()
+
+
+# ---- load / replace / remove one color (Task 2a.5) ----------------------------------------------------
+
+def _res(cid, *, hw=(_H, _W), rot=0):
+    return {"path": f"/fl/{cid}.tif", "plane": _plane(cid, hw), "collapse": "plane", "plane_sums": (),
+            "warning": None, "capture_field": None, "resampled_from": None, "rot": rot}
+
+
+def _load(w, cid, *, hw=(_H, _W), rot=0):
+    """Apply a decoded color on the GUI-thread path an interactive load uses."""
+    assert w._apply_fl_channel_loaded(_res(cid, hw=hw, rot=rot), cid, orig_name=f"stain_{cid}.tif") is True
+
+
+def _capture_worker(monkeypatch):
+    """Hold worker jobs instead of running them, so a test decides when (and after what) they finish."""
+    from raman.core import qt_worker
+    jobs = []
+    monkeypatch.setattr(qt_worker, "run_in_thread",
+                        lambda fn, on_done, name=None: jobs.append((fn, on_done, name)))
+    return jobs
+
+
+def test_loading_a_color_draws_it_and_enables_only_its_controls(_app):
+    w = _window()
+    _load(w, "1")
+    assert w._fl_items["1"].image is not None and int(w._fl_items["1"].image[0, 0]) == _VAL["1"]
+    assert w._tgl_fl_channels["1"].isEnabled() and w._tgl_fl_channels["1"].isChecked()
+    assert not w._tgl_fl_channels["0"].isEnabled() and not w._tgl_fl_channels["2"].isEnabled()
+    combo = w._bc_target_combo
+    assert combo.model().item(combo.findData("fl1")).isEnabled()
+    assert not combo.model().item(combo.findData("fl0")).isEnabled()
+    assert w._fl_align_combo.currentData() == "1", "the color just added is the one to align"
+    ch = fl_slots.channel(w._state["fl"], "1")
+    assert ch["orig_name"] == "stain_1.tif" and ch["collapse"] == "plane" and ch["rot"] == 0
+    assert w._fl_row_widgets["1"]["add"].text() == "Replace Tiff File"
+
+
+def test_replacing_green_clears_exactly_greens_derived_data_and_nothing_else(_app):
+    w = _window()
+    for c in ("0", "1", "2"):
+        _load(w, c)
+    fl = w._state["fl"]
+    fl_slots.channel(fl, "1")["name"] = "LaminB1"
+    fl_slots.channel(fl, "1")["mode"] = "object"
+    fl_slots.channel(fl, "0")["offset"] = [3, -2]
+    fl["gate_channel"] = "1"
+    _seed_derived(w)
+    blue, red = _snapshot(w, "0"), _snapshot(w, "2")
+    new = _res("1")
+    new["plane"] = np.full((_H, _W), 4444, np.uint16)
+    w._apply_fl_channel_loaded(new, "1", orig_name="replacement.tif")
+    ch = fl_slots.channel(fl, "1")
+    assert all("1" not in c.get("fl", {}) and "1" not in c.get("fl_raw", {}) for c in w._state["mosaic_cells"])
+    assert "1" not in fl["gates"] and "1" not in fl["readout_flatfield"]
+    assert fl["gate_channel"] is None
+    assert any(col == "orange" and "targeting" in msg for msg, col in w.logs)
+    assert ch["orig_name"] == "replacement.tif" and int(w._fl_items["1"].image[0, 0]) == 4444
+    assert ch["name"] == "LaminB1" and ch["mode"] == "object", "the row's stain name and mode are kept"
+    assert _snapshot(w, "0") == blue and _snapshot(w, "2") == red, "another color was disturbed"
+
+
+def test_a_session_restore_apply_keeps_the_restored_readouts_and_gate(_app):
+    w = _window()
+    fl = w._state["fl"]
+    fl_slots.ensure_channel(fl, "2")["name"] = "Restored"
+    _seed_derived(w)
+    w._apply_fl_channel_loaded(_res("2"), "2", restoring=True, orig_name="saved_red.tif")
+    assert [c["fl"]["2"] for c in w._state["mosaic_cells"]] == [_READ["2"], _READ["2"] * 2]
+    assert [c["fl_raw"]["2"] for c in w._state["mosaic_cells"]] == [_READ["2"] + 0.5, _READ["2"] * 2 + 0.5]
+    assert fl["gates"]["2"]["thresholds"] == [_READ["2"]] and "2" in fl["readout_flatfield"]
+    assert fl_slots.channel(fl, "2")["name"] == "Restored"
+    assert fl_slots.channel(fl, "2")["orig_name"] == "saved_red.tif"
+
+
+def test_removing_green_takes_all_of_green_away_and_leaves_blue_and_red_untouched(_app, monkeypatch):
+    from raman.app import dialogs
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda owner, text, **k: asked.append(text) or True)
+    w = _window()
+    for c in ("0", "1", "2"):
+        _load(w, c)
+    fl = w._state["fl"]
+    fl_slots.channel(fl, "2")["offset"] = [5, 6]
+    fl["gate_channel"] = "1"
+    _seed_derived(w)
+    blue, red = _snapshot(w, "0"), _snapshot(w, "2")
+    w.dirty.clear()
+    w._fl_row_widgets["1"]["remove"].click()            # the real row button
+    assert asked and "Green" in asked[0], "removing a color with readouts or a gate must ask first"
+    assert fl_slots.channel(fl, "1") is None
+    assert w._fl_items["1"].image is None and w._fl_details["1"].image is None, "Green is still drawn"
+    assert all("1" not in c.get("fl", {}) and "1" not in c.get("fl_raw", {}) for c in w._state["mosaic_cells"])
+    assert "1" not in fl["gates"] and "1" not in fl["readout_flatfield"] and fl["gate_channel"] is None
+    assert any(col == "orange" and "targeting" in msg for msg, col in w.logs)
+    assert not w._tgl_fl_channels["1"].isEnabled() and not w._tgl_fl_channels["1"].isChecked()
+    assert w.dirty, "a Remove is a saved change"
+    assert _snapshot(w, "0") == blue and _snapshot(w, "2") == red
+
+
+def test_declining_the_remove_confirmation_changes_nothing(_app, monkeypatch):
+    from raman.app import dialogs
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: False)
+    w = _window()
+    _load(w, "1")
+    _seed_derived(w)
+    before = _snapshot(w, "1")
+    w._remove_fl_channel("1")
+    assert _snapshot(w, "1") == before
+
+
+def test_removing_a_color_with_nothing_derived_does_not_ask(_app, monkeypatch):
+    from raman.app import dialogs
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: pytest.fail("asked with nothing to discard"))
+    w = _window()
+    _load(w, "0")
+    w._remove_fl_channel("0")
+    assert fl_slots.channel(w._state["fl"], "0") is None
+
+
+def test_a_failing_export_preview_refresh_neither_fails_a_load_nor_leaves_a_remove_unsaved(_app):
+    """Load and Remove refresh the export preview (its Gate line may name this color's gate). That refresh
+    is display-only: if it raises, the load must still apply — a session restore would otherwise report the
+    color's file as missing — and the Remove must still be a saved change."""
+    w = _window()
+
+    def _boom():
+        raise RuntimeError("preview exploded")
+
+    w._refresh_export_preview = _boom
+    _load(w, "1")
+    assert fl_slots.plane(w._state["fl"], "1") is not None and w._fl_items["1"].image is not None
+    assert ("Could not refresh the export preview: preview exploded", "orange") in w.logs, (
+        "the load never refreshed the export preview")
+    w.logs.clear()
+    w.dirty.clear()
+    w._remove_fl_channel("1", confirm=False)
+    assert fl_slots.channel(w._state["fl"], "1") is None and w._fl_items["1"].image is None
+    assert w.dirty, "a Remove whose preview refresh failed is still an unsaved change"
+    assert ("Could not refresh the export preview: preview exploded", "orange") in w.logs, (
+        "the Remove never refreshed the export preview")
+
+
+def test_each_rows_add_button_loads_into_its_own_color(_app, monkeypatch):
+    import qtpy.QtWidgets as _QtW
+    w = _window()
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/picked.tif", ""))
+    started = []
+    w._load_fl_channel_async = lambda path, cid: started.append((path, cid))
+    for s in reversed(fl_slots.SLOTS):
+        w._fl_row_widgets[s.cid]["add"].click()
+    assert started == [("/x/picked.tif", "2"), ("/x/picked.tif", "1"), ("/x/picked.tif", "0")]
+    assert len(w.dirty) == 3
+
+
+def test_add_needs_a_bright_field_and_a_cancelled_dialog_loads_nothing(_app, monkeypatch):
+    import qtpy.QtWidgets as _QtW
+    w = _window()
+    started = []
+    w._load_fl_channel_async = lambda path, cid: started.append(cid)
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+    w._on_load_fl_channel("1")
+    assert not started
+    w._state["bf_img"] = None
+    dlg = MagicMock(return_value=("/x/fl.tif", ""))
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
+    w._on_load_fl_channel("1")
+    assert not dlg.called and not started
+
+
+def test_replacing_a_color_with_readouts_asks_and_a_no_starts_no_load(_app, monkeypatch):
+    import qtpy.QtWidgets as _QtW
+    from raman.app import dialogs
+    w = _window()
+    _load(w, "2")
+    _seed_derived(w)
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/new_red.tif", ""))
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda owner, text, **k: asked.append(text) or False)
+    started = []
+    w._load_fl_channel_async = lambda path, cid: started.append(cid)
+    w._on_load_fl_channel("2")
+    assert asked and asked[0].startswith("Replacing Red")
+    assert not started and "2" in w._state["fl"]["gates"]
+
+
+def test_a_load_is_single_flight_and_disables_every_add_button_meanwhile(_app, monkeypatch):
+    jobs = _capture_worker(monkeypatch)
+    w = _window()
+    w._read_fl_channel = lambda path, bf_hw, rot, key: _res(fl_slots.SLOT_BY_KEY[key].cid)
+    w._load_fl_channel_async("/x/blue.tif", "0")
+    assert len(jobs) == 1 and jobs[0][2] == "fl-load"
+    assert all(not w._fl_row_widgets[c]["add"].isEnabled() for c in ("0", "1", "2"))
+    w._load_fl_channel_async("/x/red.tif", "2")
+    assert len(jobs) == 1, "a second decode must not start while one is in flight"
+    fn, on_done, _ = jobs[0]
+    on_done(fn())
+    assert fl_slots.plane(w._state["fl"], "0") is not None
+    assert all(w._fl_row_widgets[c]["add"].isEnabled() for c in ("0", "1", "2"))
+    assert w._fl_row_widgets["0"]["add"].text() == "Replace Tiff File"
+
+
+def test_a_load_that_finishes_after_the_bright_field_changed_is_dropped(_app, monkeypatch):
+    jobs = _capture_worker(monkeypatch)
+    w = _window()
+    w._read_fl_channel = lambda path, bf_hw, rot, key: _res("1")
+    w._load_fl_channel_async("/x/green.tif", "1")
+    w._state["bf_img"] = np.zeros((_H, _W), np.float32)   # a different bright field (identity)
+    fn, on_done, _ = jobs[0]
+    on_done(fn())
+    assert fl_slots.channel(w._state["fl"], "1") is None and w._fl_items["1"].image is None
+    assert any("Dropped" in msg for msg, _c in w.logs)
+    assert w._state.get("_fl_loading") is False
+
+
+def test_a_load_that_finishes_after_its_row_was_removed_is_dropped(_app, monkeypatch):
+    jobs = _capture_worker(monkeypatch)
+    w = _window()
+    _load(w, "1")                                         # Green loaded...
+    w._read_fl_channel = lambda path, bf_hw, rot, key: _res("1")
+    w._load_fl_channel_async("/x/green_v2.tif", "1")     # ...replacing it starts...
+    w._remove_fl_channel("1", confirm=False)             # ...and the operator removes Green meanwhile
+    fn, on_done, _ = jobs[0]
+    on_done(fn())
+    assert fl_slots.channel(w._state["fl"], "1") is None and w._fl_items["1"].image is None
+
+
+def test_a_new_color_starts_at_the_rotation_the_loaded_colors_share(_app, monkeypatch):
+    jobs = _capture_worker(monkeypatch)
+    w = _window()
+    seen = []
+    w._read_fl_channel = lambda path, bf_hw, rot, key: seen.append(rot) or _res(
+        fl_slots.SLOT_BY_KEY[key].cid, rot=rot)
+    for c in ("0", "2"):
+        _load(w, c, rot=2)
+    w._load_fl_channel_async("/x/green.tif", "1")
+    jobs[-1][1](jobs[-1][0]())
+    assert seen[-1] == 2 and fl_slots.channel(w._state["fl"], "1")["rot"] == 2
+    fl_slots.channel(w._state["fl"], "2")["rot"] = 3      # now the loaded colors disagree
+    w._remove_fl_channel("1", confirm=False)
+    w.logs.clear()
+    w._load_fl_channel_async("/x/green.tif", "1")
+    jobs[-1][1](jobs[-1][0]())
+    assert seen[-1] == 0 and any(col == "orange" and "rotations" in msg for msg, col in w.logs)
+
+
+def test_a_replaced_color_keeps_its_own_rotation(_app, monkeypatch):
+    jobs = _capture_worker(monkeypatch)
+    w = _window()
+    seen = []
+    w._read_fl_channel = lambda path, bf_hw, rot, key: seen.append(rot) or _res("1", rot=rot)
+    _load(w, "0", rot=2)
+    _load(w, "1", rot=1)
+    w._load_fl_channel_async("/x/green_v2.tif", "1")
+    jobs[-1][0]()                                         # the worker reads at the rotation decided at start
+    assert seen == [1]
