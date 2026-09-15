@@ -1183,3 +1183,118 @@ def test_band_build_stamps_the_FROZEN_signature_not_one_recomputed_at_apply(_app
         release.set()
         qt_worker.set_synchronous(prev)
         QTest.qWait(50)
+
+
+# --- Per-color fluorescence channels (2026-09-14): Explore's gate writer is per color, and only an
+# operator's drag release decides which color's gate WITec targeting uses (fl["gate_channel"]). ------
+#
+# A REAL AppState (the production bridge state) and DISTINCT per-color readouts: Blue 100/300/500,
+# Green 5000/7000/9000, so a gate line placed from the wrong color's median, or a write that lands on the
+# wrong cid, changes a number these tests pin.
+
+def _per_color_state(gate_channel="0"):
+    import numpy as np
+    from raman.core.app_state import AppState
+    from raman.imaging import fl_slots
+    st = AppState()
+    st["bf_img"] = np.zeros((6, 9), dtype=float)          # non-square
+    st["um_per_px"] = 1.0
+    st["mosaic_cells"] = [
+        {"id": 1, "x": 1.0, "y": 1.0, "area_px": 10.0, "fl": {"0": 100.0, "1": 5000.0}},
+        {"id": 2, "x": 3.0, "y": 3.0, "area_px": 20.0, "fl": {"0": 300.0, "1": 7000.0}},
+        {"id": 3, "x": 5.0, "y": 4.0, "area_px": 30.0, "fl": {"0": 500.0, "1": 9000.0}},
+    ]
+    st["fl"] = {
+        "channels": {"0": dict(fl_slots.new_channel("0"), name="EdU"),
+                     "1": dict(fl_slots.new_channel("1"), name="LaminB1")},
+        "gates": {"0": {"thresholds": [250.0], "groups": [
+            {"name": "dim", "exclude": True, "target": False, "limit": 0},
+            {"name": "bright", "exclude": False, "target": True, "limit": 2}]}},
+        "gate_channel": gate_channel, "readout_flatfield": {}}
+    return st
+
+
+def _built(st):
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_cells()
+    return ew
+
+
+def _select_color(ew, cid):
+    ew._fl_combo.setCurrentIndex(ew._fl_combo.findData(cid))     # fires the real currentTextChanged wiring
+
+
+def test_explore_names_colors_from_channel_records(_app):
+    ew = _built(_per_color_state())
+    assert [(ew._fl_combo.itemText(i), ew._fl_combo.itemData(i)) for i in range(ew._fl_combo.count())] \
+        == [("EdU", "0"), ("LaminB1", "1")]
+
+
+def test_explore_automatic_median_gate_never_wipes_other_colors_or_moves_gate_channel(_app):
+    import copy
+    st = _per_color_state(gate_channel="0")
+    blue_gate = copy.deepcopy(st["fl"]["gates"]["0"])
+    ew = _built(st)
+    _select_color(ew, "1")                                  # browse to Green: no saved gate -> median line
+    gates = st["fl"]["gates"]
+    assert gates["0"] == blue_gate, "browsing to Green rewrote or wiped Blue's gate"
+    assert gates["1"]["thresholds"] == [7000.0]              # Green's own median, not Blue's threshold
+    assert st["fl"]["gate_channel"] == "0", "an automatic median gate moved WITec targeting to Green"
+
+
+def test_explore_automatic_gate_does_not_inherit_the_previous_colors_groups(_app):
+    st = _per_color_state()
+    ew = _built(st)                                          # widgets now show Blue's dim/bright, cap 2
+    _select_color(ew, "1")
+    g1 = st["fl"]["gates"]["1"]["groups"]
+    assert [(g["name"], g["exclude"], g["target"], g["limit"]) for g in g1] == \
+        [("negative", False, False, 0), ("positive", False, True, 0)]
+
+
+def test_explore_drag_release_makes_the_displayed_color_the_targeting_gate(_app):
+    st = _per_color_state(gate_channel="0")
+    ew = _built(st)
+    _select_color(ew, "1")
+    ew._thr_line.setValue(8000.0)
+    ew._thr_line.sigPositionChangeFinished.emit(ew._thr_line)    # the operator releases the dragged line
+    assert st["fl"]["gate_channel"] == "1"
+    assert st["fl"]["gates"]["1"]["thresholds"] == [8000.0]
+    assert "0" in st["fl"]["gates"]                            # Blue's gate is remembered
+
+
+def test_explore_checkbox_edits_write_the_gate_but_do_not_move_gate_channel(_app):
+    st = _per_color_state(gate_channel="0")
+    ew = _built(st)
+    _select_color(ew, "1")
+    ew._neg_excl_w.setChecked(True)                           # real toggled wiring -> _write_fl_gate_config()
+    assert st["fl"]["gates"]["1"]["groups"][0]["exclude"] is True
+    assert st["fl"]["gate_channel"] == "0"
+
+
+def test_explore_color_choice_survives_a_rebuild(_app):
+    st = _per_color_state(gate_channel="0")
+    ew = _built(st)
+    _select_color(ew, "1")
+    ew._build_cells()                                         # e.g. readouts recomputed -> autobuild
+    assert ew._current_fl_cid() == "1", "a rebuild moved the gate line back to the first color"
+
+
+def test_explore_first_build_shows_the_targeting_gates_color(_app):
+    ew = _built(_per_color_state(gate_channel="1"))
+    assert ew._current_fl_cid() == "1"
+
+
+def test_explore_export_summary_describes_only_the_targeting_gate(_app):
+    st = _per_color_state(gate_channel="0")
+    ew = _built(st)
+    st["fl"]["gates"]["1"] = {"thresholds": [6000.0], "groups": [                 # a remembered Green gate
+        {"name": "green-dim", "exclude": False, "target": False},
+        {"name": "green-bright", "exclude": False, "target": True}]}
+    ew._refresh_export_summary()
+    txt = ew._lbl_export.text()
+    assert txt.startswith("Gate used for targeting: Blue (EdU)."), txt
+    assert "bright (2)" in txt and "green-bright" not in txt, txt
+    st["fl"]["gate_channel"] = None
+    ew._refresh_export_summary()
+    assert ew._lbl_export.text().startswith("No fluorescence gate is used for targeting")

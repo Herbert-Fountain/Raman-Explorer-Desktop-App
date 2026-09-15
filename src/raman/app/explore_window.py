@@ -231,21 +231,15 @@ class ExploreWindow:
 
 
     def _fl_cid_to_name_expl(self):
-        """``{cid: current display name}`` for FL channels, read from the bridged targeting
-        state (widgets if present, else the persisted channel_names). Used on the MAIN thread
-        to translate the id-keyed per-cell readouts into a name-keyed art['fl'] for display."""
-        from raman.imaging import fl_channels as _flc_e
+        """``{cid: current display name}`` for the three color slots, read from the bridged targeting
+        state's channel RECORDS (a present color's typed stain name, else its slot label) — never from
+        Targeting's row widgets, which a Remove may have deleted. Same map as
+        GatingMixin._fl_cid_to_name. Used on the MAIN thread to translate the cid-keyed per-cell
+        readouts into a name-keyed art['fl'] for display."""
+        from raman.imaging import fl_slots as _fls_e
         _fl = (self._targeting_bridge.state or {}).get("fl") or {}
-        out = {}
-        _chs = _fl.get("channels") or []
-        if _chs:
-            for _ch in _chs:
-                _nm = (_ch["name_w"].text().strip()
-                       if _ch.get("name_w") else "") or f"ch{_ch['index']}"
-                out[_flc_e.cid(_ch["index"])] = _nm
-        else:
-            for _i, _nm in enumerate(_fl.get("channel_names") or []):
-                out[_flc_e.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+        out = {s.cid: s.label for s in _fls_e.SLOTS}
+        out.update(_fls_e.cid_to_name(_fl))
         return out
 
 
@@ -316,11 +310,23 @@ class ExploreWindow:
 
 
     def _sync_fl_combo(self, names):
+        """Repopulate the Fluorescence Gate channel combo (itemData = cid), KEEPING the color that was
+        selected when it is still listed — a rebuild (new readouts, a well refresh) must not silently
+        move the gate line to another stain. With nothing selected yet, the color whose gate is used
+        for targeting is preferred; else the first color."""
+        _prev = self._current_fl_cid()
+        if _prev is None:
+            _gc = ((self._targeting_bridge.state or {}).get("fl") or {}).get("gate_channel")
+            _prev = str(_gc) if _gc is not None else None
         self._fl_combo.blockSignals(True)
         self._fl_combo.clear()
         _fc = self._art.get("fl_cid") or {}
         for n in names:
             self._fl_combo.addItem(n, _fc.get(n))     # itemData = stable channel id (cid)
+        if _prev is not None:
+            _i = self._fl_combo.findData(_prev)
+            if _i >= 0:
+                self._fl_combo.setCurrentIndex(_i)
         self._fl_combo.blockSignals(False)
 
 
@@ -335,16 +341,26 @@ class ExploreWindow:
             self._targeting_bridge.refresh_export_preview()
         except Exception:
             pass
+        from raman.imaging import fl_slots as _flse
         st = self._targeting_bridge.state or {}
         cells = [c for c in (st.get("mosaic_cells") or [])
                  if not c.get("excluded")]
-        gates = (st.get("fl") or {}).get("gates") or {}
-        if not cells or not gates:
-            self._lbl_export.setText("")
-            return
-        _, targets = _flce.resolve_gates(cells, gates)
+        fl = st.get("fl") or {}
         _tail = (" — Targeting Setup shows the final export (after the "
                  "landmark-hull clip) and the total point count.")
+        if not cells or not (fl.get("gates") or {}):
+            self._lbl_export.setText("")
+            return
+        # Only the gate chosen for targeting selects cells — describe THAT one, by color.
+        gates = _flse.gates_for_targeting(fl)
+        if not gates:
+            self._lbl_export.setText(
+                "No fluorescence gate is used for targeting — all eligible cells will be targeted. "
+                "Release the threshold line on a color, or choose a gate in Targeting Setup."
+                + _tail)
+            return
+        _head = f"Gate used for targeting: {_flse.channel_label(fl, next(iter(gates)))}. "
+        _, targets = _flce.resolve_gates(cells, gates)
         if targets:
             capped = _flce.cap_gate_targets(cells, gates, targets)
             parts = []
@@ -358,10 +374,10 @@ class ExploreWindow:
                     parts.append(f"{name} ({direction} {n_cap} of {n_all})")
                 else:
                     parts.append(f"{name} ({n_all})")
-            self._lbl_export.setText("Gated: " + ", ".join(parts) + _tail)
+            self._lbl_export.setText(_head + "Gated: " + ", ".join(parts) + _tail)
         else:
             self._lbl_export.setText(
-                f"No group marked 'target' — {len(cells)} gated-in cell(s)." + _tail)
+                _head + f"No group marked 'target' — {len(cells)} gated-in cell(s)." + _tail)
 
 
     def _on_export_targets(self):
@@ -1202,9 +1218,16 @@ class ExploreWindow:
         self._targeting_bridge.mark_dirty()
 
 
-    def _write_fl_gate_config(self, t=None):
-        """Persist the slider into the SAME gate config the WITec export
-        reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
+    def _write_fl_gate_config(self, t=None, *, by_operator=False):
+        """Persist the slider into the SAME gate config the WITec export reads, for the DISPLAYED color
+        only: ``_state['fl']['gates'][cid] = {thresholds: [t], groups: [...]}``. Other colors' gates are
+        left exactly as they are (per-color channels, 2026-09-14 — this used to replace the whole dict,
+        wiping every other color's gate).
+
+        ``by_operator=True`` — ONLY the release of a dragged threshold line — also makes this color the
+        gate used for WITec targeting (``gate_channel``). Every other writer (the automatic median line
+        placed on a build / color switch, checkbox and cap edits, name edits) never sets or moves
+        ``gate_channel``, so opening Explore can't put a gate nobody set in charge of the laser."""
         if self._axis_state["y"] != "fluor":
             return
         _cid = self._current_fl_cid()
@@ -1217,11 +1240,12 @@ class ExploreWindow:
         if not isinstance(fl_state, dict):
             fl_state = {}
             st["fl"] = fl_state
-        # Single-stain workflow: keep exactly ONE active FL gate, so merely
-        # browsing the channel dropdown can't leave stale per-channel gates
-        # that the WITec export would all apply. (Revisit for multi-channel.)
-        # Keyed by the STABLE channel id (cid) so a rename never orphans it.
-        fl_state["gates"] = {_cid: {"thresholds": [float(t)], "groups": [
+        gates = fl_state.get("gates")
+        if not isinstance(gates, dict):
+            gates = {}
+            fl_state["gates"] = gates
+        # Keyed by the color's FIXED slot cid so a rename never orphans it.
+        gates[_cid] = {"thresholds": [float(t)], "groups": [
             {"name": self._neg_name_w.text().strip() or "negative",
              "exclude": self._neg_excl_w.isChecked(),
              "target": self._neg_tgt_w.isChecked(),
@@ -1230,7 +1254,9 @@ class ExploreWindow:
              "exclude": self._pos_excl_w.isChecked(),
              "target": self._pos_tgt_w.isChecked(),
              "limit": self._limit_val(self._pos_limit_w)},
-        ]}}
+        ]}
+        if by_operator:
+            fl_state["gate_channel"] = _cid
         self._targeting_bridge.mark_dirty()      # nested fl['gates'] write — hook can't see it
 
 
@@ -1245,6 +1271,16 @@ class ExploreWindow:
         st = self._targeting_bridge.state or {}
         g = ((st.get("fl") or {}).get("gates") or {}).get(_cid)
         if not g or not g.get("thresholds"):
+            # No saved gate for THIS color: reset the group widgets to their defaults, so the automatic
+            # gate written for it never inherits the previously shown color's names, target/exclude
+            # flags or top-N caps.
+            for _w, _txt in ((self._neg_name_w, "negative"), (self._pos_name_w, "positive")):
+                _w.blockSignals(True); _w.setText(_txt); _w.blockSignals(False)
+            for _w, _v in ((self._neg_excl_w, False), (self._neg_tgt_w, False),
+                           (self._pos_excl_w, False), (self._pos_tgt_w, True)):
+                _w.blockSignals(True); _w.setChecked(_v); _w.blockSignals(False)
+            for _w in (self._neg_limit_w, self._pos_limit_w):
+                self._set_limit(_w, 0)
             return None
         groups = g.get("groups") or []
         if len(groups) >= 2:
@@ -1357,10 +1393,11 @@ class ExploreWindow:
         self._lbl_status.setStyleSheet("color: black;")
 
 
-    def _apply_threshold(self, finalize=False):
+    def _apply_threshold(self, finalize=False, *, by_operator=False):
         """Split cells by the draggable line: > line = positive (gated red).
         During a drag only the dots recolor (cheap); the BF membrane outline
-        (an expensive full-image trace) catches up when the drag finishes."""
+        (an expensive full-image trace) catches up when the drag finishes.
+        ``by_operator`` is True only for the release of a dragged line (see _write_fl_gate_config)."""
         if not self._thr_line.isVisible() or self._art.get("ids") is None:
             return
         _, yv = self._axis_values(self._axis_state["y"])
@@ -1383,7 +1420,7 @@ class ExploreWindow:
             # Persist the gate config + refresh the export summary only on RELEASE.
             # During a drag these ran on EVERY pixel (dict rebuild + widget scans)
             # for no visible benefit — only the final threshold matters.
-            self._write_fl_gate_config(t)
+            self._write_fl_gate_config(t, by_operator=by_operator)
             self._refresh_export_summary()
             self._set_selection_outline(set())        # clear any single-cell outline
             # Persist the split as named groups so the BF fills / group tools
@@ -2546,7 +2583,7 @@ class ExploreWindow:
         self._chk_combine = chk_combine   # Phase-B batch promotion
         chk_combine.setToolTip(
             "Write BOTH targeted gates into a SINGLE WITec point list — each point "
-            "name-prefixed by its group (e.g. ch0_positive_cell42) so you can "
+            "name-prefixed by its group (e.g. LaminB1_positive_cell42) so you can "
             "capture and label both populations in one run. Off = one file per "
             "group.")
         chk_combine.setChecked(True)   # default: one combined, labeled file
@@ -2688,8 +2725,8 @@ class ExploreWindow:
         _thr_throttle.timeout.connect(lambda: self._apply_threshold(False))
         _thr_line.sigPositionChanged.connect(
             lambda: None if _thr_throttle.isActive() else _thr_throttle.start())
-        _thr_line.sigPositionChangeFinished.connect(
-            lambda: (_thr_throttle.stop(), self._apply_threshold(True)))
+        _thr_line.sigPositionChangeFinished.connect(      # operator released the line: it may set gate_channel
+            lambda: (_thr_throttle.stop(), self._apply_threshold(True, by_operator=True)))
         fl_combo.currentTextChanged.connect(
             lambda _=None: (self._recompute_scatter(), self._position_threshold()))
 
