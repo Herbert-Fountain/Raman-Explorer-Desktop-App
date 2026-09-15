@@ -332,7 +332,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_open_bf = QPushButton("Add Tiff File")
         grp1_layout.addWidget(btn_open_bf)
 
-        lbl_bf_filename = QLabel("(no file loaded)")
+        from raman.targeting.file_name_label import FileNameLabel   # a long name never widens the column
+        lbl_bf_filename = FileNameLabel("(no file loaded)")
         self._lbl_bf_filename = lbl_bf_filename   # Phase-B: read by _apply_bf_loaded / _restore_bf methods
         lbl_bf_filename.setWordWrap(True)
         lbl_bf_filename.setStyleSheet("color: gray;")
@@ -2408,7 +2409,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_add.setToolTip(f"Load the {label} fluorescence tiff, acquired at the same field of view as the "
                            f"bright field. An RGB file uses its {key} plane; a grayscale file is used as is.")
         box_l.addWidget(btn_add)
-        lbl_file = QLabel("(no file loaded)")
+        from raman.targeting.file_name_label import FileNameLabel
+        lbl_file = FileNameLabel("(no file loaded)")        # a long name never widens the fixed-width column
         lbl_file.setObjectName(f"lbl_fl_file_{key}")
         lbl_file.setStyleSheet("color: gray;")
         lbl_file.setWordWrap(True)
