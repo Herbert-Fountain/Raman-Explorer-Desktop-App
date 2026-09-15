@@ -139,7 +139,9 @@ def test_the_real_plate_a_well_a1_v3_session_opens_into_the_blue_row_with_its_re
                             "stored_as": "fluorescence.tif", "sha256": man["fluorescence"]["sha256"],
                             "rot": 0, "offset": [0, 0], "name": "SA-B-Gal", "mode": "intensity",
                             "collapse": "max", "shape": [3468, 3612],
-                            "readout_flatfield": {"applied": False, "method": None}}
+                            # + the saved alignment its readouts correspond to (migration rule 4)
+                            "readout_flatfield": {"applied": False, "method": None, "rot": 0,
+                                                  "offset": [0, 0]}}
     assert bundle["fl_gate_channel"] == "0" and bundle["warnings"] == []
 
     # ...then through the REAL restore steps, in the pinned order's FL-relevant part.
@@ -159,7 +161,7 @@ def test_the_real_plate_a_well_a1_v3_session_opens_into_the_blue_row_with_its_re
     assert list(fl["gates"]) == ["0"] and fl["gates"]["0"]["thresholds"] == [5001.842498775801]
     assert fl["gates"]["0"]["groups"][0]["limit"] == 10                  # the top-N cap survived
     assert fl["gate_channel"] == "0"
-    assert fl["readout_flatfield"] == {"0": {"applied": False, "method": None}}
+    assert fl["readout_flatfield"] == {"0": {"applied": False, "method": None, "rot": 0, "offset": [0, 0]}}
     blue = fl_slots.channel(fl, "0")
     assert (blue["name"], blue["collapse"], blue["orig_name"]) == ("SA-B-Gal", "max", "tmp6t4to4x3.tif")
     assert fl_slots.present_cids(fl) == ["0"]
