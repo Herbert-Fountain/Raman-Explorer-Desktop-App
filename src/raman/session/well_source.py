@@ -41,6 +41,10 @@ class ResolvedSource:
     file source, so downstream code can always add it without asking which kind it has.
     ``capture_id`` is non-``None`` only for a crop, and two wells sharing it are the recorded basis
     for comparing their fluorescence.
+
+    ``fl_channels`` is the per-colour file plan, ``((cid, path), ...)`` in slot order (Blue ``"0"``,
+    Green ``"1"``, Red ``"2"``), empty when the source names no colour files. ``fl_path`` is the legacy
+    single fluorescence file, kept so a source written before per-colour files still resolves.
     """
     bf_path: str
     fl_path: str | None = None
@@ -48,6 +52,7 @@ class ResolvedSource:
     origin: tuple[int, int] = (0, 0)
     capture_id: str | None = None
     um_per_px: float | None = None
+    fl_channels: tuple = ()
 
 
 def _roi_tuple(raw) -> tuple[int, int, int, int]:
@@ -63,6 +68,41 @@ def _roi_tuple(raw) -> tuple[int, int, int, int]:
     if w <= 0 or h <= 0:
         raise ValueError(f"roi width and height must be positive, got w={w}, h={h}")
     return (x, y, w, h)
+
+
+def normalize_fl_channels(raw, where: str) -> tuple:
+    """Validate a per-colour ``{cid: path}`` map into ``((cid, path), ...)`` in slot order.
+
+    Refused, never guessed: a non-map, an id that is not a colour slot, the same colour given twice
+    (``0`` and ``"0"``), or an empty path. Each of those, if guessed at, would read one stain's file
+    into another colour's row. A colour whose path is ``None`` is simply absent. ``where`` names the
+    record in the error ("this well's source", "capture 'cap_1'").
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} fl_channels must be a {{channel id: path}} map, "
+                         f"got {type(raw).__name__}")
+    from raman.imaging.fl_slots import SLOT_BY_CID, SLOTS
+    norm = {}
+    for key, path in raw.items():
+        cid = str(key)
+        if cid in norm:
+            raise ValueError(f"{where} fl_channels gives channel {cid!r} twice")
+        norm[cid] = path
+    unknown = sorted(cid for cid in norm if cid not in SLOT_BY_CID)
+    if unknown:
+        raise ValueError(f"{where} fl_channels names unknown channel id(s) {unknown} "
+                         f"(Blue is '0', Green '1', Red '2')")
+    out = []
+    for slot in SLOTS:
+        path = norm.get(slot.cid)
+        if path is None:
+            continue
+        if not str(path).strip():
+            raise ValueError(f"{where} fl_channels gives the {slot.label} channel an empty path")
+        out.append((slot.cid, str(path)))
+    return tuple(out)
 
 
 def resolve_source(source: dict, captures: dict | None = None) -> "ResolvedSource":
@@ -86,7 +126,9 @@ def resolve_source(source: dict, captures: dict | None = None) -> "ResolvedSourc
             raise ValueError("a file source needs a bright field image")
         return ResolvedSource(bf_path=str(bf),
                               fl_path=str(source["fl"]) if source.get("fl") else None,
-                              um_per_px=source.get("um_per_px"))
+                              um_per_px=source.get("um_per_px"),
+                              fl_channels=normalize_fl_channels(source.get("fl_channels"),
+                                                                "this well's source"))
 
     cap_id = source.get("capture")
     cap = (captures or {}).get(cap_id)
@@ -101,7 +143,9 @@ def resolve_source(source: dict, captures: dict | None = None) -> "ResolvedSourc
                           roi=roi,
                           origin=(roi[0], roi[1]),
                           capture_id=str(cap_id),
-                          um_per_px=cap.get("um_per_px"))
+                          um_per_px=cap.get("um_per_px"),
+                          fl_channels=normalize_fl_channels(cap.get("fl_channels"),
+                                                            f"capture {cap_id!r}"))
 
 
 def apply_roi(arr, roi):
