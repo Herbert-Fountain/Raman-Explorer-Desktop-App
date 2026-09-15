@@ -875,8 +875,8 @@ class DisplayMixin(_Base):
         """Main-thread half of loading one color (GUI thread only). An interactive load or replace
         (``restoring=False``) first clears color ``cid`` exactly — fl_slots.clear_channel drops each
         cell's readout and raw readout, the flat-field record, the gate and the record — keeping only
-        the row's stain name and readout mode. A session restore keeps what the restore already put
-        back. It then stores the plane and its provenance (path, original filename, how the file became
+        the row's stain name, readout mode and alignment offset (its rotation was decided when the load
+        started and arrives in ``res``). A session restore keeps what the restore already put back. It then stores the plane and its provenance (path, original filename, how the file became
         one plane, the rotation it was read at, the capture-scoped illumination model), draws the
         color, turns its toggle on and refreshes the rows and controls. Other colors — their readouts,
         gates, names, brightness/contrast and alignment — are never touched."""
@@ -887,6 +887,11 @@ class DisplayMixin(_Base):
         slot = _fls.SLOT_BY_CID[cid]
         prev = _fls.channel(fl, cid)
         _keep = {k: prev.get(k) for k in ("name", "mode")} if prev is not None else {}
+        if prev is not None:
+            # The offset is the operator's registration of this ROW, not a property of the file, so a
+            # Replace (or re-adding a file-missing color) keeps it exactly as it keeps the rotation.
+            # Recreated at (0, 0) it was silently undone, and the next compute sampled off-alignment.
+            _keep["offset"] = list(self._fl_offset(cid))
         if not restoring:
             if fl.get("gate_channel") == cid:
                 self._log(f"The {slot.label} gate was the gate used for targeting — targeting now uses no "
@@ -1207,7 +1212,8 @@ class DisplayMixin(_Base):
         button is disabled meanwhile (no silently refused click). The rotation is decided HERE, at the
         start, because the worker applies it: a replaced (or metadata-only) color keeps its own; a new
         color takes the rotation shared by the loaded colors, or 0 when they disagree (said in orange).
-        The result is applied only if the bright field and this row's load generation are still the
+        The alignment offset needs no decision here: the apply keeps a replaced color's own, and a new
+        color starts at (0, 0). The result is applied only if the bright field and this row's load generation are still the
         ones the load started from — one that finishes after a bright-field swap, a well swap or a
         Remove is dropped with a log line."""
         import os as _os

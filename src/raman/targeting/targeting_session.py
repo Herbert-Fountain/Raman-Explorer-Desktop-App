@@ -1397,8 +1397,10 @@ class SessionMixin(_Base):
         _rec.update(plane=None, path=None, base_levels=None, capture_field=None)   # even a half-applied plane
         self._clear_fl_channel_items(_st.cid)
         self._log(f"⚠ {_label} fluorescence ({_shown}): {_problem} — {_why or 'no image was saved'}. "
-                  f"Its per-cell readouts and gate were kept; add the file again with Add Tiff File in "
-                  f"the {_label} row.", color="orange")
+                  f"Its per-cell readouts and gate were kept for now. Adding the file again with Add Tiff "
+                  f"File in the {_label} row keeps its rotation and alignment but discards its per-cell "
+                  f"readouts and gate — compute per-cell readouts and set its gate again afterwards.",
+                  color="orange")
         return False
 
     def _read_session(self, path, progress_cb=None):
