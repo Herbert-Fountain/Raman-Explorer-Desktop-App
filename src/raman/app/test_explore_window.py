@@ -1298,3 +1298,33 @@ def test_explore_export_summary_describes_only_the_targeting_gate(_app):
     st["fl"]["gate_channel"] = None
     ew._refresh_export_summary()
     assert ew._lbl_export.text().startswith("No fluorescence gate is used for targeting")
+
+
+def test_explore_names_colours_from_the_channel_records():
+    """Explore turns id-keyed readouts into display names through the SAME records Targeting edits.
+    Distinct names per colour, one unnamed colour and one colour restored without its file, so a
+    positional, widget-based or plane-only lookup cannot pass. Then a well with only the Red record:
+    Blue and Green keep their slot labels, because readouts keyed to a colour with no record (not yet
+    restored, or removed) must still have a column name."""
+    import numpy as np
+    from raman.core.app_state import AppState, FLState
+    from raman.imaging import fl_slots
+    from raman.targeting.targeting_gating import GatingMixin
+    state = AppState()
+    state.setdefault("fl", FLState.new_state_dict())
+    fl = state.get("fl")
+    fl_slots.ensure_channel(fl, "2").update(plane=None, file_missing=True, name="LaminB1")
+    fl_slots.ensure_channel(fl, "0").update(plane=np.ones((6, 10)), name="EdU")
+    fl_slots.ensure_channel(fl, "1").update(plane=np.ones((6, 10)), name="")
+    fake = types.SimpleNamespace(_targeting_bridge=types.SimpleNamespace(state=state), _state=state)
+    assert explore_window.ExploreWindow._fl_cid_to_name_expl(fake) == {
+        "0": "EdU", "1": "Green", "2": "LaminB1"}
+
+    only_red = AppState()
+    only_red.setdefault("fl", FLState.new_state_dict())
+    fl_slots.ensure_channel(only_red.get("fl"), "2").update(plane=np.ones((6, 10)), name="LaminB1")
+    fake_red = types.SimpleNamespace(_targeting_bridge=types.SimpleNamespace(state=only_red),
+                                     _state=only_red)
+    got = explore_window.ExploreWindow._fl_cid_to_name_expl(fake_red)
+    assert got == {"0": "Blue", "1": "Green", "2": "LaminB1"}, got
+    assert got == GatingMixin._fl_cid_to_name(fake_red), "Explore and Targeting name the colours differently"
