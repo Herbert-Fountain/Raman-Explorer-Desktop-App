@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-363 entries across 4 months, newest first — the same order as the notebook itself.
+364 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 6 entries
+### 2026-09 — 7 entries
 
+- 2026-09-14 — [Per-color fluorescence channels: one tiff per stain color, each its own channel](#2026-09-14--per-color-fluorescence-channels-one-tiff-per-stain-color-each-its-own-channel)
 - 2026-09-07 — [Defining the wells is setup, not a reward for segmenting first](#2026-09-07--defining-the-wells-is-setup-not-a-reward-for-segmenting-first)
 - 2026-09-07 — [Drawing the coverslip boxes on the image itself, which is what was asked for all along](#2026-09-07--drawing-the-coverslip-boxes-on-the-image-itself-which-is-what-was-asked-for-all-along)
 - 2026-09-07 — [The harness masked the bug it was built to find, and the fix was two-thirds done](#2026-09-07--the-harness-masked-the-bug-it-was-built-to-find-and-the-fix-was-two-thirds-done)
@@ -397,6 +398,380 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-14 — Per-color fluorescence channels: one tiff per stain color, each its own channel
+
+### Motivation
+
+Stains now arrive as separate per-color files. On 2026-09-14 a LaminB1 experiment was exported as
+`LaminB1_Blue.tif`, `LaminB1_Green.tif` and `LaminB1_Red.tif`, beside the bright field
+`20260914113038.tif`, all 1485 × 1981 px. The Targeting Setup fluorescence panel accepted exactly one
+tiff and collapsed it to one plane, and everything after it — the overlay, per-cell readouts,
+flat-field correction, gating, WITec target export and the saved session — assumed one channel.
+Loading a second file replaced the first and wiped every readout and gate, so a well could carry only
+one stain.
+
+The original multichannel design (2026-06-19) put "separate FL acquisitions" out of scope, and the
+stable-id design (2026-07-08) defined a channel as a plane of one fluorescence stack. Both assumptions
+break when each stain is its own file, so this change amends both: a channel is now a fixed color slot.
+
+Measuring the real files also showed a quantitative problem with the existing loader, described under
+the first decision below.
+
+### What was implemented
+
+- **Three fixed color rows — Blue, Green, Red.** Each row has its own Add Tiff File (Replace Tiff File
+  once loaded), Remove, stain name, Intensity/Object mode and Gate. Any row may stay empty. While any file
+  is loading, every Add/Replace button is disabled, so a click is never silently refused.
+- **Fixed channel ids.** Blue is `"0"`, Green `"1"`, Red `"2"` in every well and every session. The ids
+  stay decimal strings, so JSON round-trips, `"{cid}:{group}"` label parsing and `int(cid)` consumers are
+  unchanged. Removing a color never renumbers the others. A small pure module,
+  `raman.imaging.fl_slots`, owns the slot table, plane selection, the exact per-color clear, the readout
+  status line and the legacy migration.
+- **Per-color display.** Each color has its own overview and zoom-detail image layer, drawn in its own
+  color with the existing intensity-alpha lookup table and stacked Blue (bottom), Green, Red (top). The
+  Display group has one toggle per color and one shared opacity slider, and brightness/contrast is kept
+  per color. The old "Fluorescence Color" dropdown is gone: a row's color is its display color.
+- **Per-color alignment.** An "Aligning channel" dropdown chooses which color the rotate, offset and
+  reset controls act on. A nudge now moves only that color's two image layers; it no longer rebuilds the
+  overview and its contrast percentiles, which had cost roughly 0.3–0.75 s per 120 megapixels per spin-box
+  click on the interface thread.
+- **Readouts per color.** Compute Per-Cell Readouts loops over the loaded Intensity colors, each on its
+  own plane, at its own offset, with its own illumination model. The readout line reports each color as
+  ✓, "out of date", "not computed", "not loaded", "file missing" or "failed". A color whose compute
+  raises keeps its earlier readouts, if any, and is shown "failed", never ✓; the other colors still
+  compute, and when the failed color is the targeting gate the export preview warns that the gate uses
+  readouts from an earlier compute.
+- **One gate drives targeting.** Each color keeps its own gate. A "Gate used for targeting" dropdown in
+  Export WITec Coordinates chooses which one the export applies.
+- **Segment on fluorescence** gained a "Fluorescence channel" dropdown.
+- **Sessions, schema 4.** One manifest entry per color, member files named by color, and legacy sessions
+  migrated on open.
+- **Downstream.** A never-saved well's colors are all read before any is applied. Save Slide Wells crops
+  every color. Well view records store every color's picture plane with its id and name, and record which
+  color the flat `fl` column is. Compare Wells warns when compared wells' flat columns are different
+  colors. View repair and the figure board read each color's member with that color's own collapse rule.
+- **Verification harness.** A `fl_channels` operator flow in `gui_flows`, a whole-slide-size runner
+  (`scripts/fl_channels_real_size.py`), and a fix that makes the flow harness run on the operator's Qt
+  binding.
+
+### Methodological decisions (these touch the quantitative data)
+
+**1. An RGB file loaded into a color row uses that row's color plane, not the per-pixel maximum.**
+A two-dimensional file is used as it is. A photometric-RGB file (3 or 4 samples) contributes only the
+row's plane — red 0, green 1, blue 2 — and any alpha plane is ignored. Any other multi-plane layout is
+refused with "load one channel per row".
+
+The 2026-06-23 entry chose the per-pixel maximum across planes. The files then in use held one stain in
+an unknown plane, and the maximum picks the signal plane without scaling. A per-color export is
+different: the row already says which plane is the stain. The maximum can only differ from that plane
+where another plane is brighter, and there it replaces the stain's value with the other plane's.
+
+Measured with tifffile on the real files:
+
+- **Blue and Green.** `LaminB1_Blue.tif` (uint16) holds signal only in B (sum 6.74 × 10¹⁰); R and G are
+  zero. `LaminB1_Green.tif` holds signal only in G (sum 5.12 × 10¹⁰). For both, plane selection and the
+  maximum are bit-identical.
+- **Red.** `LaminB1_Red.tif` is uint8 and tiled. R reaches 131 with a sum of 5.41 × 10⁷. G reaches 8
+  (sum 4.97 × 10⁴) and B reaches 9 (sum 2.29 × 10⁴). The stronger stray plane therefore carries 0.092 % of
+  the stain plane's signal. The maximum would have raised 688 of 2,941,785 pixels (0.023 %), 677 of them
+  zero in R, by at most 5 counts (mean 1.43) — 981 counts in total, or 0.0018 % of the Red signal.
+
+For this file the difference is negligible, and that is the point: the method must not depend on
+whether a given export happens to be clean. The Keyence full-scale RGB export records its stain in B
+with a scan-line artifact in G (recorded when that export mismatch was investigated on 2026-08-06; not
+re-measured here), and the maximum would add that artifact into every Blue readout. The 2026-06-23
+acquisition advice still stands: export raw 16-bit single-channel images where the software allows it.
+The Red export here was 8-bit.
+
+Plane selection happens *before* the same-field resample. The resample is a per-plane cubic resize, so
+selecting and then resampling is bit-identical to resampling and then selecting (pinned by a test), and a
+⅓-resolution RGB export no longer allocates three bright-field-size planes on the way in.
+
+**The 1 % threshold** only decides acceptance and warnings. It never changes a value, and per-plane sums
+are logged on every load.
+
+- **Wrong row: refuse.** A file is refused when its slot plane carries less than 1 % of the strongest
+  plane's summed signal, and the message names the row it belongs in. Measured: the Blue and Green files
+  hold exactly 0 % in every other plane. The Red file would hold 0.092 % in the Green row and 0.042 % in
+  the Blue row, so both are refused.
+- **Possible composite: warn.** When another plane carries at least 1 % of the slot plane's signal, the
+  file loads with an orange warning that it may be a multi-stain composite and only the slot's plane is
+  used. The Red file's 0.092 % does not trigger it.
+- **Why 1 %.** It is more than 10× the largest cross-plane leakage measured in a real per-color export
+  (0.092 %) and far below any real stain.
+
+Grayscale files load exactly as before. **Sessions saved before this change keep the maximum:** each
+migrated channel records `collapse: "max"` and is re-derived with the original loader, so stored
+readouts reproduce exactly. View repair reads the collapse rule per channel from the manifest. A
+never-saved well whose image source names one legacy fluorescence file also keeps the maximum
+(decision 9); the plane rule applies only to a file loaded into a color row or named in a per-color
+file map.
+
+**2. Channel identity is the color slot, and Replace/Remove clear exactly that color.** A color's id is
+reused when a new file goes into the same row. Replace and Remove therefore drop that color's data
+together and completely: each cell's active *and* raw readout for that id, its flat-field provenance, its
+gate (and the targeting choice, if it was that color), its capture-scoped illumination model, both drawn
+layers and its brightness/contrast. Every other color is untouched. Both actions ask for confirmation
+when there is something to discard. Replace keeps the row's stain name and readout mode, because they
+describe the row the operator set up, not the file. Tests use distinct per-color sentinel values, so a
+wrong or partial clear is visible rather than hidden by equal numbers.
+
+This fixes an existing defect. The old Remove dropped only the flat-field provenance and kept every
+cell's readouts and the gate, contradicting its own tooltip and the 2026-08-05 entry. A save after it
+persisted corrected values with no record that they had been corrected.
+
+**3. Rotation and alignment offset are per color, with the 2026-08-06 conventions unchanged.** Each color
+is displayed shifted by its own (dx, dy). Its readout samples the fluorescence at (x − dx, y − dy). The
+flat-field lookup stays at the cell's unshifted bright-field position, because illumination belongs to
+where the cell physically sits. A nudge still never recomputes readouts. What is new is that each
+color's flat-field provenance records the rotation and offset its readouts were measured at. A later
+rotate or nudge of that color marks only its readouts "out of date"; they are not deleted.
+
+A newly added color starts at the rotation shared by the colors already loaded when they agree,
+otherwise at 0 (logged), and at offset (0, 0). A replaced color keeps its own rotation.
+
+**Deliberate behavior change: rotating a color cut from a shared capture is now refused.** Its crop
+window and its capture-scoped illumination model are both in the capture's frame, so a turned crop would
+be measured against the wrong part of the model. Before, loading a crop with a rotation was refused, but
+rotating a crop after it loaded was stopped only when the turned image no longer fit the bright field.
+
+**4. Flat-field correction is per color, in both scopes, and a cross-well leak is fixed.** The on/off
+checkbox and the method stay global.
+
+- **Image scope.** As before, each color's model is fitted on its own plane.
+- **Capture scope** (a well cut from a shared multi-well capture). Each color's model is now fitted on
+  that color's own parent-capture plane before cropping. It is stored on the color's channel record, so
+  one stain's illumination field can never divide another stain's intensities.
+- **The leak.** The single runtime capture model survived `reset_well_state`. Opening a crop well and
+  then another well let the first well's model, at the first well's origin, correct the second well's
+  readouts while provenance said `scope: capture`. The model now lives and dies with its channel record.
+- **Unchanged, recorded here.** The capture-scope fit still uses the `local` method with no cell mask,
+  whatever the interface setting. That is a separate quantitative question for its own entry.
+- **Unchanged, recorded here: one cell mask for every color.** In image scope, the mask of segmented
+  cells that keeps cells out of the flat-field background estimate is built once from the bright-field
+  cell outlines and shared by every color. It is not shifted by a color's alignment offset, so for a color nudged by a few
+  pixels the background estimate excludes a region a few pixels away from where that color's cells
+  actually are. Readout sampling does use the offset (decision 3).
+
+**5. The WITec export applies one color's gate at a time.** The export, the focal-band path and the
+preview pass only the chosen color's gate to the planner. A probe of the planner with two gated channels
+of the same name showed why combining them is unsafe. Both produced the same file suffix, so one CSV
+overwrote the other while the manifest listed both. A cell positive in both was targeted twice, a double
+laser dose. Other colors' gates are remembered but select nothing. The export manifest records only the
+applied gate, with its color id (`cid`) beside its name and a flag saying whether that color's readouts
+were out of date, so the record of a run names exactly the gate that chose its cells. A focal-band plan
+stores a copy of the gate it was computed with, and the preview warns when that differs from the chosen
+gate. The Targeting Gate dialog now also keeps a group's top-N limit set in Explore and marks the session
+unsaved. Explore's gate writer now writes only the displayed color's gate; it used to replace the whole
+gate dictionary.
+
+**A new bright field drops every color's gate and the targeting choice.** Loading a bright field on its
+own is a new field of view, so every color is cleared through the same per-color clear Replace and Remove
+use: plane, readouts, flat-field provenance, gate, and the gate used for targeting. Before, the gates
+survived a new bright field, so thresholds set on one image could later select cells in another.
+Reopening a session is unaffected: it installs the session's own gates after its bright field loads.
+
+**Deliberate behavior change.** Only an operator action chooses the targeting gate: releasing a dragged
+threshold in Explore, OK in the Gate dialog, or the export dropdown. Explore's automatic median line may
+still create a gate for the displayed color. It never chooses or changes the gate used for targeting.
+Before this change, simply opening Explore wrote a median gate that the export then applied, although
+the operator had never set it. Now the export preview says "No fluorescence gate — all eligible cells
+will be targeted" until a gate is chosen. If the chosen color's gate is removed, the choice falls back to
+no gate and the log and preview say so in orange, never silently switching to another color. Legacy
+sessions with a saved gate have it chosen during migration, so their exports are unchanged.
+
+**6. Segmenting on fluorescence uses the chosen color, in the bright-field frame.** When "Segment on:" is
+Fluorescence or Both, the plane of the color picked in "Fluorescence channel" is shifted by that color's
+offset into the bright-field frame. Before, the first plane was used and the offset ignored, so a nudged
+image was segmented in the wrong frame. As 2026-07-30 records, this changes only what Cellpose sees,
+never a measurement.
+
+**7. Sessions: schema 4 and legacy migration.**
+
+- **What is saved.** The manifest holds one entry per color with its original filename, stored member
+  (`fluorescence_<color>.<ext>`), SHA-256, rotation, offset, name, mode, collapse rule, shape and
+  flat-field provenance, plus the chosen targeting gate. The per-cell `fl`/`fl_raw` columns and
+  `fl_gates.json` keep their id-keyed shape. No legacy single-fluorescence block is written, and the
+  three schema constants moved to 4 together.
+- **What is fixed on save.** The recorded filename is now the original one (a reopened-then-saved
+  session used to record the scratch temp name). Embedded images are hashed and copied in chunks instead
+  of being read whole into memory. The bytes are hashed again as they are copied, and the save is
+  refused if a file changed between the two (an export still being written, or a sync client replacing
+  it). The previous session file is left untouched, so a manifest can never record a checksum for
+  different pixels than the bundle holds.
+- **Opening schema 4.** Colors are decoded one at a time. A color whose file cannot be decoded is kept as
+  a metadata-only channel, with its name, readouts, gate and provenance intact and an orange message to
+  add the file again. Schema-4 sessions are never passed through the name-based id migration, which drops
+  or merges non-contiguous ids.
+- **Opening schema 3 and older** runs the existing name-to-id migration, then places the single channel
+  in the row matching the saved display color if it was blue, green or red, otherwise in Blue (logged). It
+  re-keys readouts, raw readouts, gates and provenance from `"0"` to that color's id, carries rotation,
+  offset, original name, stain name, brightness/contrast and visibility, and sets `collapse: "max"`. The
+  migration runs exactly once, when the file is read, and only for schema 3 and older.
+- **Keys a single-plane image cannot hold are dropped, by name.** After v3's single-plane collapse only id
+  `"0"` can exist. A readout, gate or provenance key that maps anywhere else (from a session saved before
+  the collapse, when one file could hold several planes) is dropped with a warning naming it. It is never
+  moved onto another color's row, where it would be read as a different stain.
+- **Old losses fixed.**
+  - An empty `channel_names` beside a real fluorescence image is treated as one unnamed channel. Slide-cut
+    well bundles wrote exactly that and lost their readouts and gates on reopen.
+  - A v3 session with no fluorescence block whose cells or gates still carry fluorescence keys (saved
+    after Remove, or with its file gone) becomes one metadata-only row in its display color. Its readouts
+    and gate stay attached to that row, marked "file missing", instead of being dropped on reopen.
+- **One consequence for analysis caches.** A legacy session whose color was green or red has its readouts
+  under a different id after migration. The analysis staleness signature hashes id → value, so cached
+  Explore results rebuild once; the values themselves do not change.
+
+**8. Display only: stacked colors can hide each other.** Each color is an ordinary alpha-blended layer
+over the bright field. Additive blending was rejected because it washes out to white on the white plot
+background and a bright bright field. Where two stains overlap, the upper color hides the lower, so the
+composite cannot be used to judge colocalization. Toggle colors individually for that. No measurement
+depends on the drawing.
+
+**9. Downstream records and comparisons.**
+
+- **The view record says which color its flat columns are.** A well's view record keeps a thumbnail for
+  every loaded color, with its id and name. The flat `fl` and `fl_raw` columns that existing consumers
+  read stay the first color present (Blue, then Green, then Red), and the record now names that color
+  (`fl_flat_cid`, `fl_raw_flat_cid`) and every readout column (`fl_channel_names`).
+- **`flatfield_scope` describes only the flat column's color.** Each color's own scope is stored beside
+  it (`fl_flatfield_scopes`). Before, the scope merged every color: an uncorrected Blue flat column beside
+  a capture-corrected Red read "capture", and the comparison then vouched for uncorrected numbers. A
+  legacy record whose readouts are bare numbers keeps the merged rule.
+- **Thumbnails are float32, one plane per color, in native units.** Each color is decimated on its own
+  and stored as float32, which holds every uint8 and uint16 value exactly (a Red 131 stays 131.0 beside a
+  Blue 40000.0). There is no common rescale across colors: they are different stains on different
+  detectors, and consumers range each plane separately.
+- **Compare Wells warns when the compared wells' flat columns are different stains.** The verdict carries
+  a separate `channel_caveat` naming each well's color and stain, and the same text is added to the
+  general caveat every comparison surface already prints. A record written before colors were tracked is
+  labelled as such, never guessed as Blue.
+- **A never-saved well whose source names one legacy fluorescence file** loads it into the Blue row by
+  the old per-pixel maximum, exactly as before this change, and the color records `collapse: "max"`, so
+  a session saved from it reopens by the same rule. Its numbers are therefore unchanged. Such a file
+  comes with no row that says which plane holds its stain, which is the case the 2026-06-23 maximum was
+  chosen for. Only a source's per-color file map is read by each row's plane rule (decision 1). The
+  operator is told which row the legacy file went into.
+- **Legacy bundles are repaired by the old maximum, under id `"0"`.** View repair reads a schema-3 bundle
+  with the per-pixel maximum its stored readouts were measured on, and keeps its channel under `"0"`
+  because the cells table beside it is keyed `"0"` and repair never re-keys it. A schema-4 bundle is read
+  color by color with each color's recorded collapse rule, bit-identical to the live loader.
+- **Save Slide Wells refuses a rotated color** (orange warning, nothing committed). Coverslip wells are
+  cut from each color's file as saved, and a crop is never rotated, so a rotated color would be cut in
+  the wrong place on every reopen. Before, the save recorded rotation 0 over a rotated image and every
+  reopen cut the wrong pixels without saying so.
+- **Capture records** gain an optional per-color file map beside the legacy single `fl` path. The
+  experiment index schema did not change, so older builds still open these experiments.
+
+**Not in this build** (a follow-up): per-color files in Experiment well setup; per-color shared-capture
+records; a channel picker in Compare Wells, the plate-wide gate and the figure board; per-color imaging
+rounds for gate scoping; combined multi-color targeting.
+
+Reopening a slide-cut coverslip bundle does not yet cut the coverslip's window. The bundle embeds each
+color's whole capture file beside a bright-field shape set to the crop, and the session read passes no
+crop window (`roi`) or parent shape to the readers; the bright field has the same gap, which predates
+this change. Until the follow-up threads the manifest origin and parent shape into both readers, each
+color of such a well fails its bright-field size check and restores metadata-only (name, readouts, gate
+and provenance kept), with an orange message, although its file is embedded. A test pins that a
+coverslip of a different aspect ratio is refused rather than resampled. One residual hazard comes from
+a pre-existing geometry limit: a crop whose aspect ratio matches its capture's within 0.5 % passes the
+same-field rule, so its colors would instead be resampled silently from the whole capture, putting the
+slide's pixels under the coverslip's cells without a warning.
+
+### Verification
+
+**Unit and window tests.**
+
+- **Pure `fl_slots` tests** cover plane selection for each slot, grayscale, RGBA, refusal, the composite
+  warning, the non-RGB refusal and the bit-identity of select-then-resample, plus the exact per-color
+  clear, the v3 migration cases, gate filtering for the export, and a schema-4 manifest round trip that
+  includes a metadata-only channel.
+- **Headless window tests** run against a real `AppState` with real per-color containers. They load Blue,
+  Green and Red with distinct values, remove Green, and assert that Blue's and Red's readouts, gates,
+  offsets and *rendered* images are unchanged while Green's are all gone. They also check that a rotate
+  or nudge marks only that color out of date, and that a late load result is dropped.
+- **Mutation checks.** Each new guard was shown to fail when the statement it protects was reverted.
+- **The fast file-level sweep.** 1,967 tests in 43 files passed in 3 min 28 s (2026-09-15); the one failure is the pre-existing finding described below. The static
+  and metric guards held (`MAX_SUBSCRIPTS` 438, `MAX_FN_LINES` 803, the mypy targeting surface, dirty
+  handlers, worker-name classification, title case). `test_no_conditional_state_restore` reports only its
+  pre-existing, unrelated `um_per_px` finding.
+- **Lint.** Ruff (`F`, `E9`) over every Python file this change touched reports 54 findings, all present before it (62 at the branch point); none is new.
+
+**The operator flow on the real files.** `python -m raman.app.gui_flows --flow fl_channels` drives the
+real application by pressing its buttons. It adds each color from its own row, with the file dialog
+answered and the buttons found by object name inside the fluorescence group, and it checks each color's
+channel record, rendered overview, color, depth, placement, row and toggle. It refuses the Blue file in
+the Red row, and checks that the message names the Blue row and nothing else changes. On 48 stand-in
+cells, it checks that every color's readout equals an independent recomputation from that color's own
+plane, and that the three colors differ. It sets Green's offset to (7, −5) and checks that only Green's
+drawing moved, that no overview was rebuilt, and that only Green went out of date; recomputing then
+moves only Green's readouts. It gates Blue and Green through the real Gate dialog, chooses no gate and
+then Green for targeting, and checks the preview each time. The expected dropdown items and preview
+names come from the application's own color-and-stain label rule, so the flow checks which colors are
+offered, not a spelling of its own. It removes Blue, checks that every trace of
+Blue is gone and its plane released while Green and Red are bit-unchanged, and saves. It checks the
+schema-4 manifest, clears the well, reopens, and checks every color again. Result on Herb's LaminB1
+files (PySide6, 2026-09-15): 99/99 steps passed.
+
+**The same flow at whole-slide size.** `scripts/fl_channels_real_size.py` streamed the bright field out
+of the Antimycin session (9569 × 27100 RGB uint16, stored uncompressed) and wrote three per-color RGB
+tiffs of that size with distinct content. It then ran the flow under memory budgets derived from the
+image size and from measurements of the app taken before this change on the same slide (PySide6):
+
+- 670–672 MB with Targeting Setup open;
+- +1,069 MB for the float32 bright field;
+- +529 MB for one fluorescence plane through the old loader, with a 2,123 MB load transient;
+- +1,041 MB for the label mask built by the first readout computation;
+- after Remove (bright field), 676 MB against the 672 MB start, once the probe's own references to the
+  bright field and label mask were discounted — the basis for the 300 MB release allowance.
+
+Results (2026-09-15, after the two fixes below): 3,297 MB with all three colors loaded against a 3,634 MB
+budget; a peak working set of 4,884 MB through the save against 5,423 MB; 75 MB above the starting level
+after Remove (bright field) against 300 MB; a peak of 6,374 MB through the reopen against 8,218 MB;
+102/102 steps passed, including every color drawing its full-resolution detail while zoomed in.
+
+**The first whole-slide run failed three budgets, and both causes were older memory defects, not the
+per-color code.** It reached 5,946 MB through the save (budget 5,423), kept 2,148 MB after Remove (bright
+field) (allowance 300) and peaked at 8,480 MB through the reopen (budget 8,218). A probe that ran the same
+flow at a smaller, still-downsampled size traced what survived Remove with `gc.get_referrers` and
+`tracemalloc`:
+
+- **A finished background job kept its callbacks.** Targeting Setup keeps each load, rotate and save
+  `Task` handle in a runtime flag until the next job of that kind replaces it, and a finished `Task` still
+  held its done-callback. The last fluorescence load's callback had captured the bright field (1,066 MB)
+  and the last save's had captured the save payload with the label mask (1,037 MB), so neither was freed
+  when the bright field was removed; the reopen then started 2,148 MB higher. A task now drops every
+  callback once its result has been delivered (or suppressed).
+- **Hashing the label mask copied it twice.** `labels_sha256` and the two nucleus-mask hashes hashed
+  `a.tobytes() + repr(shape) + repr(dtype)`: `tobytes` copies the array and the `+` copies it again,
+  8 bytes per pixel for the int32 mask, a 2,075 MB transient at every save and every reopen. The array's
+  own buffer is now fed to the hash in place. The digest is byte-identical (pinned by a test against the
+  old recipe), so hashes stored in existing sessions still match.
+
+Neither fix changes a stored or measured value. Each has a test that fails when the fix is reverted.
+
+These budgets are sized to fail on the plausible memory mistakes:
+
+- a color plane kept as a view of its whole RGB read (+1,037 MB per color);
+- float32 planes (+519 MB per color);
+- a stacked copy of all colors (+1,556 MB);
+- two color loads at once (+2,075 MB);
+- a save that reads the embedded images into memory (about +4,750 MB);
+- a removed image still pinned by a drawn layer or a record.
+
+**The harness ran on the wrong Qt binding.** `gui_flows` imported napari before anything chose a binding,
+so qtpy picked PyQt5 while the operator's application runs PySide6 — every earlier flow drove a binding
+the operator never uses. `boot()` now defaults `QT_API` to `pyside6`. Before the change, the existing
+`slide_regions` flow was run on PySide6 with Save Slide Wells and passed 27/27 steps. A probe on PyQt5
+also hit a PyQt5-only `TypeError` when reopening a session with saved segmentation settings
+(`QSpinBox.setValue(float)` in `_restore_seg_params`). That defect predates this change and is recorded
+here, not fixed.
+
+**Boot check.** `python -m raman.app.gui_capture --session data/targeting/sessions/Plate_A_Well_A1.zip`
+captured 6/6 modes with no load error and no traceback on PySide6. This legacy schema-3 session has
+one channel named SA-B-Gal, display color blue and a saved gate. It opened in the Blue row with that name,
+Green and Red empty, and "Blue (SA-B-Gal)" as the gate used for targeting.
 
 ## 2026-09-07 — Defining the wells is setup, not a reward for segmenting first
 
