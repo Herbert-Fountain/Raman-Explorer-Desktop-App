@@ -415,6 +415,10 @@ def _existing_provenance(view_path: str) -> dict:
             out["has_fl_image"] = "fl_image" in names
             if "fl_image_cids" in names:
                 out["fl_image_cids"] = tuple(str(c) for c in np.asarray(z["fl_image_cids"]).ravel())
+            if "fl_flat_cid" in names:
+                # The colour of the record's numbers: the figure board's full resolution export draws
+                # that colour, not the first picture plane (figure_board._full_panel_cid).
+                out["fl_flat_cid"] = str(z["fl_flat_cid"])
     except Exception:
         _logger.debug("could not read the provenance of %s", view_path, exc_info=True)
     return out
@@ -668,17 +672,23 @@ def _bundle_channel_plane(zf, manifest, entry, bf_hw, *, parent_hw=None, roi=Non
 
 def _bundle_fl_planes(zf, bf_hw, manifest, *, parent_hw=None, roi=None, cids=None) -> dict:
     """The bundle's fluorescence as the live app holds it:
-    ``{"planes": {cid: 2-D plane}, "names": {cid: name}, "readout_flatfield": {cid: prov}}``.
+    ``{"planes": {cid: 2-D plane}, "names": {cid: name}, "readout_flatfield": {cid: prov},
+    "colours_recorded": bool}``.
 
     Colours are decoded ONE AT A TIME in slot order, and each decoded file is released before the next
     is read, so the peak is one file plus the planes already kept (the planes a live well holds anyway).
     ``cids`` limits which colours are DECODED (the figure board draws one); names and provenance are
     returned for every colour regardless, because a colour whose file cannot be decoded still has
     readouts on the cells.
+
+    ``colours_recorded`` is ``False`` for a schema 3 bundle: its one channel is kept under ``"0"`` (see
+    :func:`_bundle_fl_entries`), and that ``"0"`` names no colour, so a record written from it must say
+    so rather than let the id read as Blue.
     """
     wanted = None if cids is None else {str(c) for c in cids}
     planes, names, prov = {}, {}, {}
-    for entry in _bundle_fl_entries(manifest):
+    entries = _bundle_fl_entries(manifest)
+    for entry in entries:
         cid = str(entry.get("cid"))
         if entry.get("name"):
             names[cid] = str(entry.get("name"))
@@ -688,7 +698,8 @@ def _bundle_fl_planes(zf, bf_hw, manifest, *, parent_hw=None, roi=None, cids=Non
         plane = _bundle_channel_plane(zf, manifest, entry, bf_hw, parent_hw=parent_hw, roi=roi)
         if plane is not None:
             planes[cid] = plane
-    return {"planes": planes, "names": names, "readout_flatfield": prov}
+    return {"planes": planes, "names": names, "readout_flatfield": prov,
+            "colours_recorded": not any(entry.get("legacy") for entry in entries)}
 
 
 def _bundle_well_frame(zf, view_origin, well_hw_fallback=None):
@@ -888,10 +899,14 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
         "fl": fl_state_from_planes(bundled["planes"], names=bundled["names"],
                                    readout_flatfield=bundled["readout_flatfield"]),
     }
+    # A schema 3 bundle's channel stays under "0" beside its "0"-keyed cells, and the record says that
+    # "0" is not a colour: labelling it Blue would contradict the migration that files the same stain
+    # under its display colour the moment the well is opened.
     written = write_view_record(state, view_path, well_id=well_id,
                                 capture_id=(prior.get("capture_id", "") if capture_id is None
                                             else capture_id),
-                                origin=origin_out, signature=prior.get("signature"))
+                                origin=origin_out, signature=prior.get("signature"),
+                                colours_recorded=bundled["colours_recorded"])
     if written is not None and carried is not None:
         _restore_fl_image(view_path, carried, well_id)
     return written
