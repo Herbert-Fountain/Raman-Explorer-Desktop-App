@@ -294,8 +294,13 @@ def _slide_controller(tmp_path, monkeypatch):
     import types as _t
     import raman.app.dialogs as _dlg
     from raman.core.app_state import AppState
+    from raman.session import session_io as _sio
     warned = []
     monkeypatch.setattr(_dlg, "warn", lambda *a, **k: warned.append(a))
+    # The bootstrap experiment is read from the module-global current session path, which an earlier
+    # test in the same run can leave pointing at a saved session; its A1 then arrives "holding
+    # measurements" and the coverslip commit is refused. Start from no open session.
+    monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
     state = AppState()
     deps, _ = _experiment_controller_deps()
     deps["targeting_window"] = _t.SimpleNamespace(_state=state, _targeting_shared={})
