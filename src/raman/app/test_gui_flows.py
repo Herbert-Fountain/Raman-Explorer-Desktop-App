@@ -204,3 +204,135 @@ def test_modal_driver_drives_exec_and_exec_underscore_and_restores(_app):
         assert _Sub().exec_() == QDialog.DialogCode.Rejected
     assert bad.error == "RuntimeError: layout changed"
     assert "exec_" not in _Sub.__dict__ and "exec" not in _Sub.__dict__
+
+
+def test_stand_in_cells_are_app_shaped_disjoint_and_inside():
+    h, w = 1485, 1981                                            # the LaminB1 frame: non-square
+    cells = gui_flows.stand_in_cells(h, w)
+    assert len(cells) == 48 and [c["id"] for c in cells] == list(range(1, 49))
+    assert all(set(c) == {"id", "x", "y", "area_px", "outline"} for c in cells)
+    boxes = []
+    for c in cells:
+        xs = [p[0] for p in c["outline"]]
+        ys = [p[1] for p in c["outline"]]
+        assert min(xs) - 7 >= 0 and max(xs) + 7 < w and min(ys) - 7 >= 0 and max(ys) + 7 < h
+        boxes.append((min(xs), min(ys), max(xs), max(ys)))
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            assert a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]
+
+
+def test_plane_digest_binds_shape_dtype_and_content():
+    a = np.arange(300 * 500, dtype=np.uint16).reshape(300, 500)
+    assert gui_flows.plane_digest(a) == gui_flows.plane_digest(a.copy())
+    b = a.copy()
+    b[97, 89] += 1                                               # a sampled pixel
+    assert gui_flows.plane_digest(b) != gui_flows.plane_digest(a)
+    assert gui_flows.plane_digest(a.view(np.int16)) != gui_flows.plane_digest(a)   # same bytes, other dtype
+    assert gui_flows.plane_digest(a[:, :499]) != gui_flows.plane_digest(a)
+
+
+def test_overview_matches_plane_agrees_with_the_real_overview_rule():
+    from raman.targeting.targeting_display import DisplayMixin
+    rng = np.random.default_rng(3)
+    green = rng.integers(0, 60000, (130, 170), dtype=np.uint16)
+    red = rng.integers(0, 60000, (130, 170), dtype=np.uint16)
+    ov, ds, _h, _w = DisplayMixin._make_overview(None, green, max_side=40, max_px=1000)
+    assert ds > 1
+    assert gui_flows.overview_matches_plane(ov, green, ds)
+    assert not gui_flows.overview_matches_plane(ov, red, ds)          # same shape, other color
+    assert not gui_flows.overview_matches_plane(ov.astype(np.float32), green, ds)
+    full, ds1, _h, _w = DisplayMixin._make_overview(None, green)
+    assert ds1 == 1 and gui_flows.overview_matches_plane(full, green, 1)
+    assert not gui_flows.overview_matches_plane(full, red, 1)
+
+
+def test_item_rect_lut_rgb_and_rect_if_drawn_read_the_rendered_item(_app):
+    import pyqtgraph as pg
+    from qtpy.QtCore import QRectF
+    from raman.targeting.targeting_common import _FL_COLORS
+    item = pg.ImageItem()
+    assert gui_flows.rect_if_drawn(item) is None and gui_flows.lut_rgb(item) is None
+    item.setImage(np.zeros((30, 50), dtype=np.uint16), autoLevels=False, levels=(0, 1))
+    item.setRect(QRectF(7.0, -5.0, 1981.0, 1485.0))
+    lut = np.zeros((256, 4), dtype=np.ubyte)
+    lut[:, :3] = np.arange(256)[:, None] * np.array(_FL_COLORS["green"]) // 255   # dark -> the color
+    lut[:, 3] = np.arange(256)
+    item.setLookupTable(lut)
+    assert gui_flows.item_rect(item) == (7.0, -5.0, 1981.0, 1485.0)
+    assert gui_flows.rect_if_drawn(item) == (7.0, -5.0, 1981.0, 1485.0)
+    assert gui_flows.lut_rgb(item) == tuple(_FL_COLORS["green"])
+
+
+def test_make_fl_channel_tiffs_puts_each_stain_in_its_own_plane_with_distinct_content(tmp_path):
+    from raman.imaging import fl_channels
+    h, w = 37, 53
+    paths = gui_flows.make_fl_channel_tiffs(tmp_path, (h, w), tile=(16, 16), chunk_rows=10)
+    assert sorted(paths) == ["blue", "green", "red"]
+    stain_plane = {"red": 0, "green": 1, "blue": 2}               # photometric RGB order, stated here
+    planes = {}
+    for key, path in paths.items():
+        with tifffile.TiffFile(path) as tf:
+            assert tf.pages[0].photometric.name == "RGB"
+            arr = tf.asarray()
+        assert arr.shape == (h, w, 3) and arr.dtype == np.uint16
+        for k in range(3):
+            if k == stain_plane[key]:
+                assert arr[..., k].min() > 0
+            else:
+                assert not arr[..., k].any()
+        assert gui_flows.tiff_plane_info(path) == (h, w, np.dtype(np.uint16))
+        planes[key] = arr[..., stain_plane[key]].copy()
+    keys = sorted(planes)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1:]:
+            assert not np.array_equal(planes[a], planes[b])
+    cell = [{"id": 1, "outline": [[10, 8], [30, 8], [30, 24], [10, 24]]}]
+    for key in keys:                                            # a nudge changes every color's readout
+        still = fl_channels.compute_cell_readouts(cell, planes[key])[1]
+        moved = fl_channels.compute_cell_readouts(cell, planes[key], offset=(7, -5))[1]
+        assert still != moved
+
+
+def test_extract_zip_member_streams_and_skips_an_identical_copy(tmp_path):
+    payload = os.urandom(200_000)
+    zp = tmp_path / "session.zip"
+    with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_STORED) as z:
+        z.writestr("bright_field.tif", payload)
+    dst = tmp_path / "out" / "bright_field.tif"
+    assert gui_flows.extract_zip_member(zp, "bright_field.tif", dst) == str(dst)
+    assert dst.read_bytes() == payload
+    os.utime(dst, (1_000_000, 1_000_000))
+    gui_flows.extract_zip_member(zp, "bright_field.tif", dst)
+    assert dst.stat().st_mtime == 1_000_000                       # same size: not rewritten
+    assert not (tmp_path / "out" / "bright_field.tif.part").exists()
+
+
+def test_budget_verdict_never_passes_an_unmeasured_budget():
+    assert gui_flows.budget_verdict(3000.0, 3600.0)[0] is True
+    assert gui_flows.budget_verdict(3601.0, 3600.0)[0] is False
+    assert gui_flows.budget_verdict(float("nan"), 3600.0)[0] is False
+    ok, detail = gui_flows.budget_verdict(5000.0, None)
+    assert ok is True and "no budget" in detail
+    assert gui_flows.rss_mb() > 0
+
+
+def test_wait_fl_load_waits_for_the_flag_AND_the_color_record(_app):
+    from types import SimpleNamespace
+    from qtpy.QtCore import QTimer
+    from raman.core.app_state import AppState, FLState
+    from raman.imaging import fl_slots
+    st = AppState()
+    st.setdefault("fl", FLState.new_state_dict())
+    st["_fl_loading"] = True
+    tw = SimpleNamespace(_state=st)
+
+    def _finish_green():
+        fl_slots.ensure_channel(st.get("fl"), "1")["plane"] = np.zeros((5, 9), dtype=np.uint16)
+        st["_fl_loading"] = False
+
+    assert gui_flows.wait_fl_load(tw, "1", timeout_s=0.3) is False           # still loading
+    QTimer.singleShot(50, _finish_green)
+    assert gui_flows.wait_fl_load(tw, "1", timeout_s=10) is True
+    assert gui_flows.wait_fl_load(tw, "2", timeout_s=0.3) is False           # idle, but Red never loaded
+    assert gui_flows.wait_fl_load(tw, None, timeout_s=0.3) is True           # idle is enough for a refusal

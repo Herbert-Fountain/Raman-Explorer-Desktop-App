@@ -468,6 +468,194 @@ def make_slide(path, coverslips=3, shape=(957, 2710)):
     return path
 
 
+_DOWNLOADS = Path.home() / "Downloads"
+DEFAULT_BF = str(_DOWNLOADS / "20260914113038.tif")          # Herb's real LaminB1 set, 2026-09-14
+DEFAULT_FL = {"blue": str(_DOWNLOADS / "LaminB1_Blue.tif"),
+              "green": str(_DOWNLOADS / "LaminB1_Green.tif"),
+              "red": str(_DOWNLOADS / "LaminB1_Red.tif")}
+
+
+def stand_in_cells(h, w, rows=6, cols=8):
+    """A grid of square stand-in cells in the app's own cell shape (``id``, ``x``, ``y``, ``area_px``,
+    ``outline``), spread over an ``h`` x ``w`` image. They stand in for a Cellpose run exactly as
+    ``flow_slide_regions`` does; they validate the fluorescence path, not segmentation. Each square is 60%
+    of its grid pitch, so cells never overlap and a nudge of a few pixels keeps every one inside the image."""
+    half = max(2, int(min(h / rows, w / cols) * 0.3))
+    cells, k = [], 1
+    for i in range(rows):
+        for j in range(cols):
+            cx = (j + 0.5) * w / cols
+            cy = (i + 0.5) * h / rows
+            cells.append({"id": k, "x": float(cx), "y": float(cy), "area_px": int((2 * half) ** 2),
+                          "outline": [[cx - half, cy - half], [cx + half, cy - half],
+                                      [cx + half, cy + half], [cx - half, cy + half]]})
+            k += 1
+    return cells
+
+
+def plane_digest(arr, step=(97, 89)):
+    """A cheap fingerprint of an image plane: its shape, dtype and a strided sample of its pixels. Holds no
+    reference to the array, so a flow can compare a plane before and after without pinning GBs."""
+    import hashlib
+    import numpy as np
+    a = np.asarray(arr)
+    h = hashlib.sha1(f"{a.shape}|{a.dtype.str}".encode())
+    h.update(np.ascontiguousarray(a[::step[0], ::step[1]]).tobytes())
+    return h.hexdigest()
+
+
+def overview_matches_plane(ov, plane, ds, samples=16):
+    """True when the RENDERED overview ``ov`` is the display overview of this very ``plane``.
+
+    Mirrors ``DisplayMixin._make_overview``: at ``ds`` 1 the overview is the plane itself; above 1 each
+    overview pixel is the rounded mean of its ``ds`` x ``ds`` block. Checking sampled blocks binds the drawn
+    image to a specific color's plane, which a shape check cannot (all three planes share a shape)."""
+    import numpy as np
+    ov = np.asarray(ov)
+    plane = np.asarray(plane)
+    ds = int(ds)
+    if ov.dtype != plane.dtype:
+        return False
+    if ds <= 1:
+        return ov.shape == plane.shape and bool(np.array_equal(ov, plane))
+    if ov.shape != (plane.shape[0] // ds, plane.shape[1] // ds):
+        return False
+    rng = np.random.default_rng(0)
+    for r, c in zip(rng.integers(0, ov.shape[0], samples), rng.integers(0, ov.shape[1], samples), strict=True):
+        block = plane[r * ds:(r + 1) * ds, c * ds:(c + 1) * ds]
+        if int(ov[r, c]) != int(np.rint(block.mean())):
+            return False
+    return True
+
+
+def item_rect(item):
+    """``(x, y, w, h)`` of a pyqtgraph ``ImageItem`` in its parent's (full-resolution image) coordinates."""
+    r = item.mapRectToParent(item.boundingRect())
+    return (round(r.x(), 3), round(r.y(), 3), round(r.width(), 3), round(r.height(), 3))
+
+
+def rect_if_drawn(item):
+    """``item_rect`` for an item that currently holds an image, else None (an empty item has no extent)."""
+    return item_rect(item) if getattr(item, "image", None) is not None else None
+
+
+def lut_rgb(item):
+    """The RGB of the brightest entry of an ``ImageItem``'s lookup table — the color it is drawn in."""
+    import numpy as np
+    lut = getattr(item, "lut", None)
+    if lut is None or callable(lut):
+        return None
+    return tuple(int(v) for v in np.asarray(lut)[-1][:3])
+
+
+def tiff_plane_info(path):
+    """``(h, w, dtype)`` of a tiff's first series, read from the header without decoding any pixels
+    (channels-last layouts, which is what the microscope exports)."""
+    import tifffile
+    with tifffile.TiffFile(str(path)) as tf:
+        s = tf.series[0]
+        return int(s.shape[0]), int(s.shape[1]), s.dtype
+
+
+def make_fl_channel_tiffs(out_dir, shape, *, tile=(256, 256), chunk_rows=512):
+    """Write one RGB uint16 tiff per color slot, each carrying its stain ONLY in its own color plane, with
+    content that is DISTINCT per color and varies along both axes.
+
+    Distinct content is the point: the only real whole-slide fluorescence on disk carries one stain, so
+    splitting it gives colors that are all-zero or identical, and a readout, gate or image bound to the
+    wrong color would pass every check. Each pattern is a fine sawtooth (so a nudge of a few pixels
+    changes a cell's mean) plus a coarse gradient in a different direction per color (so per-cell values
+    spread and a median gate splits them). Written row-chunked, so a 9569 x 27100 slide needs one output
+    array, not several full-size intermediates. Returns ``{key: path}``."""
+    import numpy as np
+    import tifffile
+    from raman.imaging import fl_slots
+    h, w = int(shape[0]), int(shape[1])
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    xs = np.arange(w, dtype=np.uint32)[None, :]
+    paths = {}
+    for slot in fl_slots.SLOTS:
+        arr = np.zeros((h, w, 3), dtype=np.uint16)
+        for y0 in range(0, h, chunk_rows):
+            ys = np.arange(y0, min(h, y0 + chunk_rows), dtype=np.uint32)[:, None]
+            if slot.key == "blue":
+                v = 500 + (xs % 97) * 150 + (xs * 30000) // w + ys * 0
+            elif slot.key == "green":
+                v = 800 + (ys % 89) * 200 + (xs % 83) * 60 + (ys * 30000) // h
+            else:
+                v = 1200 + ((xs + ys) % 101) * 150 + ((xs + ys) * 30000) // (w + h)
+            arr[y0:y0 + v.shape[0], :, slot.rgb_index] = v.astype(np.uint16)
+        path = out / f"synthetic_{slot.key}.tif"
+        tifffile.imwrite(str(path), arr, photometric="rgb", tile=tile)
+        paths[slot.key] = str(path)
+        del arr
+    return paths
+
+
+def extract_zip_member(zip_path, member, dst):
+    """Stream one member of a (multi-GB) zip to ``dst`` in 64 MB chunks; skip when a copy of the same size
+    is already there. Returns ``dst`` as a string."""
+    import zipfile
+    dst = Path(dst)
+    with zipfile.ZipFile(str(zip_path)) as z:
+        info = z.getinfo(member)
+        if dst.exists() and dst.stat().st_size == info.file_size:
+            return str(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        part = dst.with_name(dst.name + ".part")
+        with z.open(info) as src, open(part, "wb") as out:
+            shutil.copyfileobj(src, out, 64 << 20)
+        os.replace(part, dst)
+    return str(dst)
+
+
+def rss_mb():
+    """This process's resident memory in MB (NaN when psutil is unavailable)."""
+    try:
+        import psutil
+        return psutil.Process(os.getpid()).memory_info().rss / 1e6
+    except Exception:
+        return float("nan")
+
+
+def peak_rss_mb():
+    """This process's PEAK working set in MB — the number a transient allocation blows, which a sampled
+    RSS misses. Windows only (psutil ``peak_wset``); NaN elsewhere, and a budget against NaN fails."""
+    try:
+        import psutil
+        pk = getattr(psutil.Process(os.getpid()).memory_info(), "peak_wset", None)
+        return pk / 1e6 if pk is not None else float("nan")
+    except Exception:
+        return float("nan")
+
+
+def budget_verdict(measured_mb, budget_mb):
+    """``(ok, detail)`` for a memory step. No budget: informational and always ok. A budget against a value
+    that could not be measured FAILS — an unmeasured budget must never read as a met one."""
+    import math
+    if budget_mb is None:
+        return True, f"{measured_mb:.0f} MB (no budget set)"
+    if measured_mb is None or math.isnan(measured_mb):
+        return False, f"could not measure memory against the {budget_mb:.0f} MB budget"
+    return measured_mb <= budget_mb, f"{measured_mb:.0f} MB vs budget {budget_mb:.0f} MB"
+
+
+def wait_fl_load(tw, cid=None, timeout_s=900.0):
+    """Wait until no fluorescence load is in flight and, when ``cid`` is given, that color holds a loaded
+    plane. A concurrent load is refused with only a status line, so clicking the next row without this
+    wait silently loads one color, not two."""
+    from raman.core.qt_wait import wait_for
+    from raman.imaging import fl_slots
+
+    def _done():
+        st = tw._state
+        if st.get("_fl_loading"):
+            return False
+        return cid is None or fl_slots.plane(st.get("fl") or {}, cid) is not None
+    return wait_for(_done, timeout_s=timeout_s)
+
+
 # --- the flow ----------------------------------------------------------------------------------
 
 def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False, shot=None):
