@@ -187,7 +187,8 @@ MUST_BE_LOUD = [
     "[exclusions] header migrate skipped",     # corrupts the exclusion audit trail
     "[blanks] mask reconstruction failed",     # drops nucleus footprint clipping
     "band-results rehydrate skipped",          # session silently loses its Raman
-    "[session] FL image apply skipped",        # session opens missing an FL channel
+    # Per-colour restore (2026-09-14) reworded the old single-image "[session] FL image apply skipped".
+    "[session] applying the {_label} fluorescence image failed",   # session opens missing a colour
 ]
 
 
