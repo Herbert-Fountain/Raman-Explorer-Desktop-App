@@ -157,7 +157,8 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         ``fl``, ``outline``) in overview*fac pixel coordinates.
     hull : landmark convex hull (as from ``landmarks.convex_hull_polygon``) in
         the same overview*fac space, or None to skip the trust-region clip.
-    gates : the FL gate config (``_state['fl']['gates']``), possibly empty.
+    gates : the FL gate(s) to APPLY, possibly empty. Callers pass only the gate chosen for
+        targeting — ``fl_slots.gates_for_targeting(fl)`` ({cid: gate} or {}) — never every color's.
     transform : the fitted pixel->stage ``registration.Similarity``.
     npts : points sampled per cell (1 = centroid only).
     tile_um : focal-tile side length in um (0 = one file per group).

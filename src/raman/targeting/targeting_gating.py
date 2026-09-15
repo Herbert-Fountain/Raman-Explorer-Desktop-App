@@ -259,6 +259,10 @@ class GatingMixin(_Base):
         finally:
             combo.blockSignals(False)
 
+    def _on_gate_channel_combo_changed(self, *_):
+        """The operator picked a gate in "Gate used for targeting"."""
+        self._set_gate_channel(self._gate_channel_combo.currentData(), by_operator=True)
+
     def _ensure_exclusion_log(self, path):
         """Make `path` exist with the current header. If it holds an older, narrower
         header (a session saved before these columns existed), migrate it in place

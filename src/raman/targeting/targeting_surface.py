@@ -104,6 +104,7 @@ class _TargetingSurface(Protocol):
     _lbl_laser_spot: "QLabel"
     _nuc_status: "QLabel"
     _export_preview_lbl: "QLabel"
+    _export_gate_warning_lbl: "QLabel"      # orange targeting-gate warnings under the export preview
 
     # ── buttons ─────────────────────────────────────────────────────────────────
     _btn_export_remaining: "QPushButton"
@@ -161,6 +162,7 @@ class _TargetingSurface(Protocol):
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
     _seg_fl_channel_combo: "QComboBox"   # which loaded color "Segment on" fluorescence uses (cid data)
+    _gate_channel_combo: "QComboBox"     # "Gate used for targeting": None or the gated color's cid
     _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
     _bc_target_combo: "QComboBox"
@@ -272,11 +274,12 @@ class _TargetingSurface(Protocol):
     def _read_stage_pairs(self, *args: Any, **kwargs: Any) -> Any: ...
     def _load_band_result(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
     def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
-    def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # guarded by hasattr in AcquisitionMixin
+    def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # GatingMixin; used by _fl_label_to_name
     def _refresh_seg_fl_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _set_gate_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin
     def _refresh_gate_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # GatingMixin; Acquisition + Segmentation call it
     def _open_gate_dialog(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin; a color row's Gate button
+    def _gate_warning_text(self, *args: Any, **kwargs: Any) -> Any: ...         # AcquisitionMixin
     def _refresh_nucleus_points(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_segment_lock(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin; called by Acquisition + Session
     def _refresh_cell_edit_lock(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin; paired with the segment lock

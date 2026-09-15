@@ -176,3 +176,208 @@ def test_renaming_a_stain_relabels_the_targeting_gate_dropdown(_app):
     assert fl["channels"]["1"]["name"] == "Nucleoporin" and tw.dirty
     assert tw._gate_channel_combo.currentText() == "Green (Nucleoporin)"
     assert tw._gate_channel_combo.currentData() == "1" and fl["gate_channel"] == "1"
+
+
+# ---- export: only the chosen gate selects cells; the dropdown; preview warnings (Task 2b.4) --------
+
+@pytest.mark.parametrize("gate_channel, expected", [("0", {1}), ("1", {2}), (None, {1, 2})])
+def test_export_targets_only_the_cells_the_chosen_colors_gate_selects(tmp_path, gate_channel, expected):
+    st = _export_state(cells=_two_color_cells())
+    st["fl"] = _two_color_fl(gate_channel)
+    out = os.path.join(str(tmp_path), "gated.csv")
+    msg = _StubWindow(st, out)._export_gated_targets()
+    assert not str(msg).startswith("ERROR"), msg
+    written = set()
+    for f in os.listdir(str(tmp_path)):
+        if f.startswith("gated") and f.endswith(".csv"):
+            written |= plr.point_list_cell_ids(os.path.join(str(tmp_path), f))
+    assert written == expected
+
+
+def test_band_selection_uses_only_the_chosen_colors_gate():
+    st = _export_state(cells=_two_color_cells())
+    st["fl"] = _two_color_fl("0")                  # Blue chosen; Green's gate would give {2} instead
+    win = _StubWindow(st, "unused")
+    _cells, _stg, ids, _t, cell_group = win._gated_cells_for_banding()
+    assert set(int(i) for i in ids) == {1}
+    assert set(cell_group) == {1} and cell_group[1].startswith("0_")   # the Blue ('0') gate label
+
+
+def test_band_plan_snapshots_the_gate_it_was_computed_with():
+    """The band export reuses the band plan's cells, so the plan must remember which gate chose them —
+    that is what lets the preview warn after the operator picks a different gate."""
+    quad = [(0, 0), (100, 0), (0, 100), (100, 100), (50, 50), (20, 80)]
+    lms = [{"label": f"L{i}", "pixel": [px, py], "stage": [2.0 * px + 1000.0, 2.0 * py + 2000.0],
+            "z": 0.01 * py} for i, (px, py) in enumerate(quad)]
+    st = AppState()
+    for k, v in _export_state(landmarks=lms, cells=_two_color_cells()).items():
+        st[k] = v
+    st["fl"] = _two_color_fl("0")
+    win = _StubWindow(st, "unused")
+    win._band_tol_spin = _Spin(1.0)
+    win._refresh_focus_accuracy = lambda *a, **k: None
+    ok, note = win._compute_band_plan()
+    assert ok, note
+    bp = st["band_plan"]
+    assert set(bp["cell_ids"]) == {1}
+    assert bp["gates_used"] == {"0": st["fl"]["gates"]["0"]}
+    assert bp["gates_used"]["0"] is not st["fl"]["gates"]["0"]      # a snapshot, not a live alias
+
+
+def test_manifest_records_only_the_applied_gate_with_its_color(tmp_path):
+    st = _export_state(cells=_two_color_cells())
+    st["fl"] = _two_color_fl("1")
+    out = os.path.join(str(tmp_path), "gated.csv")
+    msg = _StubWindow(st, out)._export_gated_targets()
+    assert not str(msg).startswith("ERROR"), msg
+    man = json.load(open(os.path.join(str(tmp_path), "gated.manifest.json"), encoding="utf-8"))
+    assert {(g["cid"], g["channel"]) for g in man["gates"]} == {("1", "LaminB1")}
+    assert all(g["readouts_out_of_date"] is False for g in man["gates"])
+
+
+def test_renaming_a_color_does_not_orphan_its_gate_selection():
+    st = _export_state(cells=_two_color_cells())
+    st["fl"] = _two_color_fl("1")
+    st["fl"]["channels"]["1"]["name"] = "Nucleoporin"            # renamed after gating
+    _c, _s, ids, _t, _g = _StubWindow(st, "unused")._gated_cells_for_banding()
+    assert set(int(i) for i in ids) == {2}
+
+
+def test_choosing_in_the_dropdown_sets_gate_channel_and_the_preview_names_it(_app):
+    fl = _two_color_fl("1")
+    tw = _targeting_win(fl, real_preview=True)
+    tw._refresh_gate_channel_combo()
+    tw._gate_channel_combo.currentIndexChanged.connect(tw._on_gate_channel_combo_changed)
+    tw._gate_channel_combo.setCurrentIndex(tw._gate_channel_combo.findData("0"))
+    assert fl["gate_channel"] == "0" and tw.dirty
+    assert "Blue (EdU)" in tw._export_preview_lbl.text()
+    assert "Green" not in tw._export_preview_lbl.text()
+    tw._gate_channel_combo.setCurrentIndex(0)
+    assert fl["gate_channel"] is None
+    assert "No fluorescence gate" in tw._export_gate_warning_lbl.text()
+    assert not tw._export_gate_warning_lbl.isHidden()
+
+
+def test_preview_refresh_resyncs_the_dropdown_after_explore_changes_the_gate(_app):
+    """Explore's drag release writes gate_channel straight into the shared state and then asks Targeting
+    to refresh its export preview; that refresh must move the dropdown, or it would show a gate that is
+    no longer the one used."""
+    fl = _two_color_fl("1")
+    tw = _targeting_win(fl, real_preview=True)
+    tw._refresh_gate_channel_combo()
+    fl["gate_channel"] = "0"                              # written by Explore
+    tw._refresh_export_preview()
+    assert tw._gate_channel_combo.currentData() == "0"
+
+
+def test_preview_warns_when_the_gate_colors_readouts_are_out_of_date(_app):
+    fl = _two_color_fl("1")
+    _prov = {"applied": False, "method": None, "scope": None, "rot": 0, "offset": [0, 0]}
+    fl["readout_flatfield"] = {"0": dict(_prov), "1": dict(_prov)}
+    fl["channels"]["1"]["offset"] = [2, 0]                        # Green nudged after computing
+    tw = _targeting_win(fl, real_preview=True)
+    tw._refresh_export_preview()
+    warn = tw._export_gate_warning_lbl
+    assert "out of date" in warn.text() and "Green" in warn.text()
+    fl["gate_channel"] = "0"                                      # Blue is current: no warning
+    tw._refresh_export_preview()
+    assert warn.text() == "" and warn.isHidden()
+
+
+def test_preview_warns_when_the_chosen_gate_no_longer_exists_or_has_no_readouts(_app):
+    fl = _two_color_fl("1")
+    fl["gates"].pop("1")
+    assert "no longer exists" in _targeting_win(fl)._gate_warning_text()
+    tw2 = _targeting_win(_two_color_fl("1"), cells=[{"id": 1, "x": 5.0, "y": 5.0, "fl": {"0": 900.0}}])
+    assert "no per-cell readouts" in tw2._gate_warning_text()
+
+
+def test_preview_warns_when_the_gate_colors_last_compute_failed(_app):
+    fl = _two_color_fl("1")
+    tw = _targeting_win(fl)
+    assert "failed" not in tw._gate_warning_text()
+    fl["channels"]["1"]["readout_error"] = "MemoryError: simulated"
+    assert "Computing Green (LaminB1) readouts failed" in tw._gate_warning_text()
+    fl["gate_channel"] = "0"                          # Blue's gate: Green's failure does not apply
+    assert "failed" not in tw._gate_warning_text()
+
+
+def test_preview_warns_when_bands_were_computed_with_a_different_gate(_app):
+    fl = _two_color_fl("0")
+    tw = _targeting_win(fl)
+    tw._state["band_plan"] = {"gates_used": {"1": copy.deepcopy(fl["gates"]["1"])}}
+    assert "Compute Bands again" in tw._gate_warning_text()
+    tw._state["band_plan"] = {"gates_used": {"0": copy.deepcopy(fl["gates"]["0"])}}
+    assert "Compute Bands" not in tw._gate_warning_text()
+
+
+_NO_GATE = "No fluorescence gate — all eligible cells will be targeted."
+
+
+@pytest.mark.parametrize("fl", [
+    {},                                                                       # bright field only
+    {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}},
+])
+def test_preview_says_no_fluorescence_gate_in_orange_whenever_none_is_chosen(_app, fl):
+    """Spec §3.3 literal: the orange line shows whenever no gate is chosen — a bright-field-only well too."""
+    tw = _targeting_win(fl, cells=[{"id": 1, "x": 5.0, "y": 5.0}], real_preview=True)
+    tw._refresh_export_preview()
+    assert tw._export_gate_warning_lbl.text() == _NO_GATE
+    assert not tw._export_gate_warning_lbl.isHidden()
+    assert "Gate: No fluorescence gate" in tw._export_preview_lbl.text()
+    assert [tw._gate_channel_combo.itemData(i) for i in range(tw._gate_channel_combo.count())] == [None]
+
+
+def test_removing_the_targeting_color_falls_back_to_no_gate_in_orange(_app):
+    """Remove/Replace of the targeting color (fl_slots.clear_channel, then Section 2a's preview refresh) must
+    fall back to "No Fluorescence Gate" and say so in orange — never switch to another color's gate."""
+    fl = _two_color_fl("1")
+    tw = _targeting_win(fl, real_preview=True)
+    tw._refresh_export_preview()
+    assert tw._export_gate_warning_lbl.text() == "" and tw._export_gate_warning_lbl.isHidden()
+    fl_slots.clear_channel(fl, tw._state["mosaic_cells"], "1")
+    tw._refresh_export_preview()
+    assert fl["gate_channel"] is None and "0" in fl["gates"]             # Blue's gate kept, NOT chosen
+    combo = tw._gate_channel_combo
+    assert [combo.itemData(i) for i in range(combo.count())] == [None, "0"] and combo.currentData() is None
+    assert tw._export_gate_warning_lbl.text() == _NO_GATE and not tw._export_gate_warning_lbl.isHidden()
+    assert "Gate: No fluorescence gate" in tw._export_preview_lbl.text()
+
+
+def test_a_band_export_manifest_records_the_gate_the_band_cells_were_selected_with(tmp_path):
+    """The band export writes the band plan's cells, chosen with the gate snapshotted at Compute Bands. If the
+    operator then picks another gate, the manifest must still name the gate that selected those cells."""
+    from raman.targeting.test_export_unification import _with_band_plan
+    st = _export_state(cells=_two_color_cells())
+    st["fl"] = _two_color_fl("0")                               # bands computed with Blue's gate ...
+    win = _StubWindow(st, os.path.join(str(tmp_path), "p.csv"), npts=1)
+    bp = _with_band_plan(win, [1])
+    bp["gates_used"] = {"0": copy.deepcopy(st["fl"]["gates"]["0"])}
+    st["selected_band"] = 0
+    st["fl"]["gate_channel"] = "1"                              # ... then Green was chosen for targeting
+    win._refresh_band_list = lambda *a, **k: None
+    win._refresh_band_overlay = lambda *a, **k: None
+    msg = win._export_with_confirm()
+    assert "wrote" in str(msg), msg
+    base = os.path.splitext(st["point_list_path"])[0]
+    man = json.load(open(base + ".manifest.json", encoding="utf-8"))
+    assert {(g["cid"], g["channel"]) for g in man["gates"]} == {("0", "EdU")}, man["gates"]
+
+
+def test_the_built_panel_puts_the_gate_dropdown_above_the_preview(_app):
+    """Built through the REAL open(): a construction exception is a FAILURE here, not a skip."""
+    from qtpy.QtWidgets import QGroupBox
+    from raman.targeting.test_targeting_window import _mk
+    tw, _reg, _ops, _shared = _mk()
+    central = tw.open()
+    exp = next(g for g in central.findChildren(QGroupBox) if g.title() == "Export WITec Coordinates")
+    gate = exp.findChild(QComboBox, "cmb_gate_channel")
+    assert gate is tw._gate_channel_combo
+    assert gate.itemText(0) == "No Fluorescence Gate" and gate.itemData(0) is None
+    lay = exp.layout()
+    items = [lay.itemAt(i) for i in range(lay.count())]
+    form_idx = next(i for i, it in enumerate(items)
+                    if it.layout() is not None and it.layout().indexOf(gate) >= 0)
+    prev_idx = next(i for i, it in enumerate(items) if it.widget() is tw._export_preview_lbl)
+    warn_idx = next(i for i, it in enumerate(items) if it.widget() is tw._export_gate_warning_lbl)
+    assert form_idx < prev_idx < warn_idx                  # dropdown above the preview, warning below

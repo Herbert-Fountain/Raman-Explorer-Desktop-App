@@ -2043,16 +2043,37 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # _refresh_export_preview(); updates when you pick a band / gate / blank.
         _exp_grp = QGroupBox("Export WITec Coordinates")
         _exp_v = QVBoxLayout(_exp_grp)
+        # ONE color's fluorescence gate selects the targeted cells (per-color channels, 2026-09-14);
+        # the other colors' gates are remembered but never select or exclude cells.
+        from qtpy.QtWidgets import QComboBox as _QCB_gate, QFormLayout as _QFL_gate
+        _gate_form = _QFL_gate()
+        _gate_form.setContentsMargins(0, 0, 0, 0)
+        gate_channel_combo = _QCB_gate()
+        gate_channel_combo.setObjectName("cmb_gate_channel")
+        gate_channel_combo.setToolTip(
+            "Which color's fluorescence gate selects the cells to target. Only one gate is used at a "
+            "time; the other colors' gates are kept but do not select or exclude cells.")
+        self._gate_channel_combo = gate_channel_combo
+        _gate_form.addRow("Gate used for targeting", gate_channel_combo)
+        _exp_v.addLayout(_gate_form)
         export_preview_lbl = QLabel("")
         export_preview_lbl.setWordWrap(True)
         export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
         _exp_v.addWidget(export_preview_lbl)
+        export_gate_warning_lbl = QLabel("")
+        export_gate_warning_lbl.setObjectName("lbl_export_gate_warning")
+        export_gate_warning_lbl.setWordWrap(True)
+        export_gate_warning_lbl.setStyleSheet("font-size: 11px; color: #c65d00; font-weight: bold;")
+        export_gate_warning_lbl.setVisible(False)
+        self._export_gate_warning_lbl = export_gate_warning_lbl
+        _exp_v.addWidget(export_gate_warning_lbl)
         btn_export = QPushButton("Export WITec Coordinates")
         btn_export.setStyleSheet("font-weight: bold; padding: 6px;")
         _exp_v.addWidget(btn_export)
         grp_fb_l.addWidget(_exp_grp)
         self._export_btn = btn_export
         self._export_preview_lbl = export_preview_lbl
+        gate_channel_combo.currentIndexChanged.connect(self._on_gate_channel_combo_changed)
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         btn_compute_bands.clicked.connect(self._on_compute_bands)

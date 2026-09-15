@@ -328,14 +328,19 @@ def test_export_writes_a_manifest_sidecar_with_the_plan_counts(tmp_path):
 def test_manifest_records_a_target_gate_with_rank_and_limit(tmp_path):
     # A real target gate exercises _gates_meta + gate_rank_direction (the smoke
     # test session had no target/exclude group, so this path was uncovered).
-    gates = {"0": {"thresholds": [0.5],
+    # Per-color channels (2026-09-14): only the gate chosen in "Gate used for targeting"
+    # (fl["gate_channel"]) is applied, so the gate is chosen here; the manifest also names its
+    # color's cid and display name.
+    from raman.imaging import fl_slots
+    gates = {"1": {"thresholds": [0.5],
                    "groups": [{"name": "neg", "exclude": False, "target": False},
                               {"name": "pos", "exclude": False, "target": True,
                                "limit": 10}]}}
-    cells = [{"id": 1, "x": 50.0, "y": 50.0, "fl": {"0": 0.9}},
-             {"id": 2, "x": 40.0, "y": 60.0, "fl": {"0": 0.8}}]
+    cells = [{"id": 1, "x": 50.0, "y": 50.0, "fl": {"1": 0.9}},
+             {"id": 2, "x": 40.0, "y": 60.0, "fl": {"1": 0.8}}]
     st = _state(cells=cells)
-    st["fl"] = {"gates": gates}
+    st["fl"] = {"channels": {"1": dict(fl_slots.new_channel("1"), name="LaminB1")},
+                "gates": gates, "gate_channel": "1", "readout_flatfield": {}}
     win, out, msg = _run_gated(tmp_path, state=st)
     assert not str(msg).startswith("ERROR"), msg
     man = json.load(open(os.path.splitext(out)[0] + ".manifest.json", encoding="utf-8"))
@@ -344,6 +349,24 @@ def test_manifest_records_a_target_gate_with_rank_and_limit(tmp_path):
     assert g[0]["name"] == "pos" and g[0]["target"] is True
     assert g[0]["rank"] == "highest" and g[0]["thresholds"] == [0.5]
     assert g[0]["limit"] == 10
+    assert g[0]["cid"] == "1" and g[0]["channel"] == "LaminB1"
+
+
+def test_a_saved_gate_that_is_not_chosen_for_targeting_is_not_applied_or_recorded(tmp_path):
+    # The same kind of gate with NO gate_channel: remembered, but it must neither select nor exclude
+    # cells, and must not appear in the manifest as applied (both in-hull cells export).
+    gates = {"1": {"thresholds": [0.85],
+                   "groups": [{"name": "neg", "exclude": True, "target": False},
+                              {"name": "pos", "exclude": False, "target": True}]}}
+    cells = [{"id": 1, "x": 50.0, "y": 50.0, "fl": {"1": 0.9}},
+             {"id": 2, "x": 40.0, "y": 60.0, "fl": {"1": 0.8}}]
+    st = _state(cells=cells)
+    st["fl"] = {"gates": gates, "gate_channel": None}
+    win, out, msg = _run_gated(tmp_path, state=st)
+    assert not str(msg).startswith("ERROR"), msg
+    assert plr.point_list_cell_ids(out) == {1, 2}        # cell 2 would be gate-EXCLUDED if applied
+    man = json.load(open(os.path.splitext(out)[0] + ".manifest.json", encoding="utf-8"))
+    assert man["gates"] == []
 
 
 # --- Stage 1 side-effect fixes (kept) --------------------------------------- #

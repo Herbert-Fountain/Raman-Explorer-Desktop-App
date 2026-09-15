@@ -419,7 +419,10 @@ class AcquisitionMixin(_Base):
         _hull = _lmk.convex_hull_polygon(self._corner_pts())
         if _hull is not None and cells:
             cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)
-        gates = (self._state.get("fl") or {}).get("gates") or {}
+        # ONLY the gate chosen in "Gate used for targeting" — other colors' gates never select or exclude
+        # cells (one color at a time, so a cell is never targeted twice under two colors' labels).
+        from raman.imaging import fl_slots as _fls_gc
+        gates = _fls_gc.gates_for_targeting(self._state.get("fl") or {})
         g_excl, g_targets = _flcx.resolve_gates(cells, gates)
         cells = [c for c in cells if c.get("id") not in g_excl]
         cell_group = {}
@@ -558,7 +561,9 @@ class AcquisitionMixin(_Base):
         # refers to a DIFFERENT physical band — drop it so nothing stale survives
         # (and the time estimate can't be silently wrong). An identical recompute
         # keeps it. Restore sets _band_plan_sig=None so it can re-apply saved state.
+        import copy as _copy_bp
         import math as _math_bp
+        from raman.imaging import fl_slots as _fls_bp
         _z0 = float(plan.z_min_um)
         _new_sig = (round(_z0, 4) if _math_bp.isfinite(_z0) else "empty",
                     round(float(plan.band_width_um), 4), int(plan.n_raw_bins))
@@ -600,6 +605,10 @@ class AcquisitionMixin(_Base):
             "cell_ids": ids.tolist(), "cell_band": cell_band,
             "band_cells": band_cells, "cells": cells,
             "cell_group": cell_group,               # cell_id -> gate label
+            # The targeting gate the band cells were selected with. The band export reuses this
+            # snapshot, so the preview warns when the live choice/thresholds have since changed.
+            "gates_used": _copy_bp.deepcopy(
+                _fls_bp.gates_for_targeting(self._state.get("fl") or {})),
             "band_blanks": band_blanks,             # band_idx -> [blank idx]
             "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
             "blank_ids_snap": _blank_ids_snap,      # stable id by blank idx (fallback)
@@ -625,7 +634,10 @@ class AcquisitionMixin(_Base):
         cells_all = self._state.get("mosaic_cells") or []
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         hull = _lmk.convex_hull_polygon(self._corner_pts())
-        gates = (self._state.get("fl") or {}).get("gates") or {}
+        # ONLY the gate chosen in "Gate used for targeting" ({} = no fluorescence gate): other colors'
+        # gates are remembered but never select or exclude cells.
+        from raman.imaging import fl_slots as _fls_pt
+        gates = _fls_pt.gates_for_targeting(self._state.get("fl") or {})
         npts = int(self._pts_per_cell_spin.value())
         tile_um = float(self._focal_tile_spin.value())
         combine = bool((self._state.get("fl") or {}).get("combine_export", True))
@@ -680,15 +692,16 @@ class AcquisitionMixin(_Base):
         self._write_export_manifest(plan, base, paths, scope)
         return paths
 
-    def _write_export_manifest(self, plan, base, csv_paths, scope):
+    def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None):
         """Write the {base}.manifest.json provenance sidecar. Best-effort: a
         manifest failure must never block the point-list export the operator
-        needs, so it is logged, not raised."""
+        needs, so it is logged, not raised. ``gates``: the {cid: gate} that
+        selected these cells (None = the live targeting gate; see _gates_meta)."""
         import os as _os, json as _json
         from raman.targeting.targeting_export import build_export_manifest as _bem
         try:
             manifest = _bem(
-                plan, scope=scope, gates_meta=self._gates_meta(),
+                plan, scope=scope, gates_meta=self._gates_meta(gates),
                 fiducial_labels=self._fiducial_labels(),
                 output_files=[_os.path.basename(p) for p in csv_paths],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
@@ -727,13 +740,18 @@ class AcquisitionMixin(_Base):
         return [str(lm.get("label", f"L{i}")) for i, lm in
                 enumerate(_lmk.complete_landmarks(self._state["landmarks"]))]
 
-    def _gates_meta(self):
-        """The applied FL gates as plain dicts for the manifest — channel name,
-        group name, thresholds, rank direction, target/exclude, per-group cap."""
+    def _gates_meta(self, gates=None):
+        """The APPLIED FL gate as plain dicts for the manifest: channel display name + its cid, whether its
+        readouts were out of date at export, group name, thresholds, rank direction, target/exclude,
+        per-group cap. Other colors' gates did not select cells, so they are not recorded as applied.
+
+        ``gates`` is the ``{cid: gate}`` that selected the exported cells: by default the live choice
+        (``fl_slots.gates_for_targeting``); a focal-band export passes the band plan's ``gates_used``
+        snapshot, because its cells were selected when the bands were computed ({} = no gate)."""
         from raman.imaging import fl_channels as _flc
-        gates = (self._state.get("fl") or {}).get("gates") or {}
-        cid2name = (self._fl_cid_to_name()
-                    if hasattr(self, "_fl_cid_to_name") else {})
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        gates = _fls.gates_for_targeting(fl) if gates is None else gates
         out = []
         for cid, g in gates.items():
             ths = list(g.get("thresholds") or [])
@@ -744,7 +762,8 @@ class AcquisitionMixin(_Base):
                     rank = _flc.gate_rank_direction(gates, f"{cid}:{grp.get('name')}")
                 except Exception:
                     rank = None
-                out.append({"channel": cid2name.get(cid, cid),
+                out.append({"channel": _fls.display_name(fl, cid), "cid": cid,
+                            "readouts_out_of_date": bool(_fls.readouts_out_of_date(fl, cid)),
                             "name": grp.get("name"), "thresholds": ths,
                             "rank": rank, "target": bool(grp.get("target")),
                             "exclude": bool(grp.get("exclude")),
@@ -752,18 +771,62 @@ class AcquisitionMixin(_Base):
         return out
 
     def _gate_desc_text(self):
-        """One-line human description of the current gate for the preview."""
-        gates = (self._state.get("fl") or {}).get("gates") or {}
+        """One-line description of the gate used for targeting, for the preview's "Gate:" line —
+        which color, its target/exclude groups and its threshold."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        gates = _fls.gates_for_targeting(fl)
         if not gates:
-            return "no gate — all cells in scope"
+            return "No fluorescence gate — all eligible cells will be targeted"
+        cid, g = next(iter(gates.items()))
         parts = []
-        for cid, g in gates.items():
-            for grp in (g.get("groups") or []):
-                if grp.get("target"):
-                    parts.append(f"{grp.get('name')} (target)")
-                elif grp.get("exclude"):
-                    parts.append(f"{grp.get('name')} (exclude)")
-        return ", ".join(parts) if parts else "gated (no target/exclude group)"
+        for grp in (g.get("groups") or []):
+            if grp.get("target"):
+                parts.append(f"{grp.get('name')} (target)")
+            elif grp.get("exclude"):
+                parts.append(f"{grp.get('name')} (exclude)")
+        ths = ", ".join(f"{float(t):.1f}" for t in (g.get("thresholds") or []))
+        return (f"{_fls.channel_label(fl, cid)} — "
+                + (", ".join(parts) if parts else "no target or exclude group")
+                + (f"; threshold {ths}" if ths else ""))
+
+    def _gate_warning_text(self):
+        """Orange warnings about the targeting gate for the export preview ("" when none). Never blocks
+        the export; it makes a surprising selection visible before instrument time is spent.
+
+        With no gate chosen it ALWAYS says "No fluorescence gate — all eligible cells will be targeted."
+        (spec §3.3 literal) — for a bright-field-only well too, and after Remove/Replace of the targeting
+        color (clear_channel resets gate_channel to None): never a silent fallback."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        gc = fl.get("gate_channel")
+        gates = _fls.gates_for_targeting(fl)
+        lines = []
+        if not gates:
+            if gc is None:
+                lines.append("No fluorescence gate — all eligible cells will be targeted.")
+            else:
+                lines.append(f"The {_fls.channel_label(fl, gc)} gate chosen for targeting no longer "
+                             f"exists — no fluorescence gate is applied; all eligible cells will be "
+                             f"targeted.")
+        else:
+            label = _fls.channel_label(fl, gc)
+            cells = self._state.get("mosaic_cells") or []
+            if not any((c.get("fl") or {}).get(gc) is not None for c in cells):
+                lines.append(f"{label} has no per-cell readouts, so its gate selects and excludes "
+                             f"nothing — compute per-cell readouts first.")
+            if (_fls.channel(fl, gc) or {}).get("readout_error"):
+                lines.append(f"Computing {label} readouts failed — the gate uses the readouts from an "
+                             f"earlier compute.")
+            if _fls.readouts_out_of_date(fl, gc):
+                lines.append(f"{label} readouts are out of date (its rotation or alignment changed "
+                             f"since they were computed) — compute per-cell readouts again before "
+                             f"exporting.")
+        bp = self._state.get("band_plan")
+        if bp is not None and bp.get("gates_used", gates) != gates:
+            lines.append("Focal bands were computed with a different fluorescence gate — click Compute "
+                         "Bands again so the band export uses the gate shown here.")
+        return "\n".join(lines)
 
     def _preview_plan(self, force_whole=False):
         """Plan the export for the CURRENT scope WITHOUT writing or side effects
@@ -1368,6 +1431,12 @@ class AcquisitionMixin(_Base):
         lbl = getattr(self, "_export_preview_lbl", None)
         if lbl is None:
             return
+        self._refresh_gate_channel_combo()
+        _gwarn = getattr(self, "_export_gate_warning_lbl", None)
+        if _gwarn is not None:
+            _gtxt = self._gate_warning_text()
+            _gwarn.setText(_gtxt)
+            _gwarn.setVisible(bool(_gtxt))
         # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
         # the preview label + disable export, short-circuiting the (now meaningless) plan preview.
         _reopen = _tex.reopen_export_block_reason(self._state)
@@ -1421,9 +1490,12 @@ class AcquisitionMixin(_Base):
             msg = self._export_one_band(prev["band_idx"])
             if "wrote" in str(msg) and self._state.get("point_list_path"):
                 _base = _osm.path.splitext(self._state["point_list_path"])[0]
+                # The band cells were selected at Compute Bands with the gate the band plan snapshotted;
+                # record THAT gate, not whatever is chosen now (the preview warns when the two differ).
                 self._write_export_manifest(
                     prev["plan"], _base,
-                    [_osm.path.basename(self._state["point_list_path"])], prev["scope"])
+                    [_osm.path.basename(self._state["point_list_path"])], prev["scope"],
+                    gates=(self._state.get("band_plan") or {}).get("gates_used"))
             self._refresh_band_list(); self._refresh_band_overlay()
             return msg
         if _tex.export_needs_confirm(prev["summary"]):
