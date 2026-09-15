@@ -336,3 +336,47 @@ def test_wait_fl_load_waits_for_the_flag_AND_the_color_record(_app):
     assert gui_flows.wait_fl_load(tw, "1", timeout_s=10) is True
     assert gui_flows.wait_fl_load(tw, "2", timeout_s=0.3) is False           # idle, but Red never loaded
     assert gui_flows.wait_fl_load(tw, None, timeout_s=0.3) is True           # idle is enough for a refusal
+
+
+def test_main_hands_each_color_its_own_path_and_the_budgets(monkeypatch):
+    seen = {}
+
+    def _flow(objs, workdir, **kw):
+        seen.update(kw)
+
+    monkeypatch.setitem(gui_flows.FLOWS, "fl_channels", _flow)
+    monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
+    rc = gui_flows.main(["--flow", "fl_channels", "--bf", "bf.tif", "--fl-blue", "b.tif",
+                         "--fl-green", "g.tif", "--fl-red", "r.tif", "--rss-steady-mb", "3634",
+                         "--rss-peak-mb", "5423", "--rss-release-slack-mb", "300",
+                         "--rss-reopen-peak-mb", "8218"])
+    assert rc == 0
+    assert seen["bf"] == "bf.tif"
+    assert seen["fl"] == {"blue": "b.tif", "green": "g.tif", "red": "r.tif"}
+    assert seen["rss"] == {"steady": 3634.0, "peak": 5423.0, "release_slack": 300.0,
+                           "reopen_peak": 8218.0}
+    for key in ("slide", "save_wells", "shot"):
+        assert key in seen
+
+
+def test_main_defaults_to_the_real_laminb1_files_and_has_no_single_fl_flag(monkeypatch):
+    seen = {}
+    monkeypatch.setitem(gui_flows.FLOWS, "fl_channels", lambda objs, workdir, **kw: seen.update(kw))
+    monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
+    gui_flows.main(["--flow", "fl_channels"])
+    assert seen["bf"] == gui_flows.DEFAULT_BF and seen["fl"] == gui_flows.DEFAULT_FL
+    assert seen["rss"] == {"steady": None, "peak": None, "release_slack": None, "reopen_peak": None}
+    with pytest.raises(SystemExit):
+        gui_flows.main(["--flow", "fl_channels", "--fl", "x.tif"])
+
+
+def test_boot_selects_the_operators_qt_binding_before_napari_imports_qt():
+    src = inspect.getsource(gui_flows.boot)
+    assert 'os.environ.setdefault("QT_API", "pyside6")' in src
+    assert src.index('os.environ.setdefault("QT_API", "pyside6")') < src.index("import napari")
+
+
+def test_flow_slide_regions_accepts_the_shared_keyword_set():
+    params = inspect.signature(gui_flows.flow_slide_regions).parameters
+    assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    assert "fl" not in params

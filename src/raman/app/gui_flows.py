@@ -430,8 +430,15 @@ def boot(on_ready):
     context at construction and dies with ``GLError(invalid operation)`` without one. The window
     stays invisible because the capture seam flags it ``WA_DontShowOnScreen`` — the same trick
     ``gui_capture`` relies on.
+
+    ``QT_API`` defaults to ``pyside6`` BEFORE napari is imported, because that is the binding the
+    operator's app runs (``napari_explorer`` sets the same default at import). Importing napari first
+    let qtpy pick PyQt5, so every flow before 2026-09-14 drove the app on a binding the operator never
+    uses (measured: ``QSize`` printed as ``PyQt5.QtCore.QSize`` inside a flow). ``setdefault`` keeps an
+    explicit ``QT_API=pyqt5`` available for checking the other binding on purpose.
     """
     os.environ.pop("QT_QPA_PLATFORM", None)
+    os.environ.setdefault("QT_API", "pyside6")
     import napari
     napari.run = lambda *a, **k: None
     from raman.app import napari_explorer
@@ -658,11 +665,11 @@ def wait_fl_load(tw, cid=None, timeout_s=900.0):
 
 # --- the flow ----------------------------------------------------------------------------------
 
-def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False, shot=None):
+def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, **_unused):
     """An operator with one slide of three coverslips: open an experiment, load the slide, draw a
     box round each coverslip, assign a well to each, and commit.
 
-    ``slide``/``fl`` point the flow at a REAL export instead of the synthetic stand-in — worth doing
+    ``slide`` points the flow at a REAL export instead of the synthetic stand-in — worth doing
     at least once per change, because a real whole-slide image is three orders of magnitude larger
     than any fixture and has already produced two failures no fixture reproduced. ``save_wells``
     additionally runs "Save Slide Wells", which re-reads the bright field to cut each coverslip out.
@@ -876,16 +883,29 @@ FLOWS = {"slide_regions": flow_slide_regions}
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Drive the real app as an operator would.")
+    ap = argparse.ArgumentParser(description="Drive the real app as an operator would.", allow_abbrev=False)
     ap.add_argument("--flow", default="slide_regions", choices=sorted(FLOWS))
     ap.add_argument("--keep", action="store_true", help="keep the temporary work directory")
     ap.add_argument("--slide", default=None,
                     help="run against a REAL slide export instead of the synthetic stand-in")
-    ap.add_argument("--fl", default=None, help="optional fluorescence tiff to load alongside")
+    ap.add_argument("--bf", default=DEFAULT_BF,
+                    help="bright-field tiff for the fl_channels flow (default: the 2026-09-14 LaminB1 set)")
+    ap.add_argument("--fl-blue", default=DEFAULT_FL["blue"], help="tiff to add in the Blue row")
+    ap.add_argument("--fl-green", default=DEFAULT_FL["green"], help="tiff to add in the Green row")
+    ap.add_argument("--fl-red", default=DEFAULT_FL["red"], help="tiff to add in the Red row")
     ap.add_argument("--save-wells", action="store_true",
                     help="also press 'Save Slide Wells' (re-reads the slide to cut each coverslip)")
     ap.add_argument("--shot", default=None,
-                    help="save a screenshot of the window once the boxes are placed")
+                    help="save a screenshot of the window at the flow's main checkpoint")
+    ap.add_argument("--rss-steady-mb", type=float, default=None,
+                    help="fl_channels: fail if RSS after the three colors load exceeds this")
+    ap.add_argument("--rss-peak-mb", type=float, default=None,
+                    help="fl_channels: fail if the process PEAK working set before the reopen exceeds this")
+    ap.add_argument("--rss-release-slack-mb", type=float, default=None,
+                    help="fl_channels: fail if Remove (bright field) leaves more than this above the "
+                         "RSS measured when Targeting Setup opened")
+    ap.add_argument("--rss-reopen-peak-mb", type=float, default=None,
+                    help="fl_channels: fail if the PEAK working set after reopening the session exceeds this")
     args = ap.parse_args(argv)
 
     workdir = tempfile.mkdtemp(prefix="raman_flow_")
@@ -894,8 +914,12 @@ def main(argv=None):
 
     def on_ready(objs):
         try:
-            FLOWS[args.flow](objs, workdir, slide=args.slide, fl=args.fl,
-                             save_wells=args.save_wells, shot=args.shot)
+            FLOWS[args.flow](objs, workdir, slide=args.slide, bf=args.bf,
+                             fl={"blue": args.fl_blue, "green": args.fl_green, "red": args.fl_red},
+                             save_wells=args.save_wells, shot=args.shot,
+                             rss={"steady": args.rss_steady_mb, "peak": args.rss_peak_mb,
+                                  "release_slack": args.rss_release_slack_mb,
+                                  "reopen_peak": args.rss_reopen_peak_mb})
         except Exception as exc:
             step(f"flow {args.flow} ran to completion", False, f"{type(exc).__name__}: {exc}")
             traceback.print_exc()
