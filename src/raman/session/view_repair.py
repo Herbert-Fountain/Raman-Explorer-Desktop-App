@@ -33,9 +33,9 @@ a File ▸ Open Experiment. A repair must never lose what it did not measure.
 
 THE CROP CASE
 -------------
-A well cut out of a shared multi-well capture re-embeds the WHOLE capture, in both channels: the
-session stores the bytes of ``state["bf_path"]`` / ``state["fl"]["path"]``, and for a crop those are
-the capture's files while ``state["bf_img"]`` is the crop. Taking the bundled images at face value
+A well cut out of a shared multi-well capture re-embeds the WHOLE capture: the bright field and every
+fluorescence colour's file are the capture's own bytes, while ``state["bf_img"]`` is the crop. Taking
+the bundled images at face value
 would therefore record a picture of the whole plate as one well's thumbnail. The window is
 recoverable — the manifest records the CROP's shape (it is taken from ``bf_img``) and the record
 records its ``origin`` — so :func:`_bundle_well_frame` cuts the same well out of the same capture,
@@ -413,6 +413,8 @@ def _existing_provenance(view_path: str) -> dict:
                 if key in names:
                     out[key] = tuple(int(n) for n in np.asarray(z[key]).ravel())
             out["has_fl_image"] = "fl_image" in names
+            if "fl_image_cids" in names:
+                out["fl_image_cids"] = tuple(str(c) for c in np.asarray(z["fl_image_cids"]).ravel())
     except Exception:
         _logger.debug("could not read the provenance of %s", view_path, exc_info=True)
     return out
@@ -576,6 +578,191 @@ def _bundle_fl_stack(zf, bf_hw, manifest, *, parent_hw=None, roi=None):
     return stack
 
 
+def _bundle_fl_entries(manifest) -> list:
+    """The bundle's fluorescence colours in slot order, each as
+    ``{cid, slot, stored_as, rot, collapse, name, provenance, legacy}``.
+
+    A schema 4 manifest lists one ``fluorescence_channels`` entry per colour, each with its OWN
+    rotation, collapse rule and flat-field provenance. An entry whose collapse rule is not one this
+    build knows is left out (logged) rather than read by a guessed rule.
+
+    An older manifest has one ``fluorescence`` block for one image, whose readouts are keyed ``"0"``. It
+    becomes a single legacy entry under ``"0"``, read by the legacy per-pixel max, because the readouts
+    in that very bundle were measured on the max projection. The repair does NOT re-key it into a colour
+    row: the cells table beside it still says ``"0"``, and re-keying one without the other would put a
+    picture under one colour and its numbers under another. That migration belongs to opening the well,
+    after which a save writes schema 4.
+    """
+    from raman.imaging import fl_slots as _fls
+    m = manifest if isinstance(manifest, dict) else {}
+    listed = m.get("fluorescence_channels")
+    if isinstance(listed, list):
+        by_cid = {}
+        for raw in listed:
+            if isinstance(raw, dict) and str(raw.get("cid")) in _fls.SLOT_BY_CID:
+                by_cid[str(raw.get("cid"))] = raw
+        out = []
+        for slot in _fls.SLOTS:
+            raw = by_cid.get(slot.cid)
+            if raw is None:
+                continue
+            collapse = str(raw.get("collapse") or "plane")
+            if collapse not in ("plane", "max"):
+                _logger.info("the bundled %s fluorescence names an unknown collapse rule %r, so it is "
+                             "left out of the rebuild", slot.label, collapse)
+                continue
+            prov = raw.get("readout_flatfield")
+            out.append({"cid": slot.cid, "slot": slot.key, "stored_as": raw.get("stored_as"),
+                        "rot": int(raw.get("rot") or 0) % 4, "collapse": collapse,
+                        "name": str(raw.get("name") or ""),
+                        "provenance": ({slot.cid: dict(prov)} if isinstance(prov, dict) else {}),
+                        "legacy": False})
+        return out
+    block = m.get("fluorescence") if isinstance(m.get("fluorescence"), dict) else {}
+    names = [str(n) for n in (block.get("channel_names") or []) if n]
+    prov = block.get("readout_flatfield")
+    return [{"cid": "0", "slot": _fls.SLOT_BY_CID["0"].key, "stored_as": block.get("stored_as"),
+             "rot": int(block.get("rot") or 0) % 4, "collapse": "max",
+             "name": names[0] if names else "",
+             "provenance": ({str(k): dict(v or {}) for k, v in prov.items()}
+                            if isinstance(prov, dict) else {}),
+             "legacy": True}]
+
+
+def _colour_label(entry) -> str:
+    """How a log line names a colour entry."""
+    from raman.imaging import fl_slots as _fls
+    if entry.get("legacy"):
+        return "single-channel"
+    slot = _fls.SLOT_BY_KEY.get(str(entry.get("slot")))
+    return slot.label if slot is not None else str(entry.get("slot"))
+
+
+def _bundle_channel_member(zf, manifest, entry):
+    """The member holding one colour's file, or ``None``.
+
+    A legacy entry defers to :func:`_bundle_member` (the manifest's ``stored_as``, then the
+    ``fluorescence`` stem). A schema 4 colour asks its OWN ``stored_as`` first and then the
+    ``fluorescence_<colour>`` stem (a member stored under another extension), and never the bare
+    ``fluorescence`` stem, so another colour's file can never answer for this one. A colour recorded
+    without a file (``stored_as`` of ``None``) has none.
+    """
+    if entry.get("legacy"):
+        return _bundle_member(zf, manifest, _FL_STEM)
+    stored = entry.get("stored_as")
+    if not stored:
+        return None
+    names = zf.namelist()
+    if stored in names:
+        return str(stored)
+    stem = f"{_FL_STEM}_{entry.get('slot')}"
+    for name in sorted(names):
+        base = os.path.basename(name)
+        if base and os.path.splitext(base)[0].lower() == stem:
+            return name
+    return None
+
+
+def _bundle_slot_plane(zf, member, slot_key, target_hw):
+    """Decode one colour member and return its OWN plane at ``target_hw``, or ``None`` when it will not
+    decode. Decoded by :func:`raman.imaging.fl_slots.read_fl_file` — the live loader's reader, handed the
+    member's bytes — so "is this file photometric RGB" is decided by one rule, not two. The plane is
+    selected BEFORE the resample, as the live loader does, so a third-resolution RGB export never
+    allocates three full-size planes."""
+    from raman.imaging import fl_slots as _fls
+    from raman.imaging.fl_channels import resample_fl_to_bf
+    try:
+        arr, photometric_rgb = _fls.read_fl_file(io.BytesIO(zf.read(member)))
+    except Exception:
+        _logger.info("could not decode the bundled fluorescence %s", member, exc_info=True)
+        return None
+    plane = _fls.select_slot_plane(arr, photometric_rgb, str(slot_key)).plane
+    matched = resample_fl_to_bf(plane, target_hw)
+    return plane if matched is None else matched
+
+
+def _bundle_max_plane(zf, member, target_hw):
+    """The legacy member collapsed by per-pixel max at ``target_hw`` — ``_read_fl_arrays``'s rule, kept
+    for bundles whose readouts were measured on the max projection. ``None`` when it will not decode."""
+    raw = _bundle_image(zf, member)
+    if raw is None:
+        return None
+    from raman.imaging.fl_channels import as_channel_stack, collapse_single_stain, resample_fl_to_bf
+    matched = resample_fl_to_bf(raw, target_hw)
+    if matched is not None:
+        raw = matched
+    return collapse_single_stain(as_channel_stack(raw, target_hw))[0]
+
+
+def _bundle_channel_plane(zf, manifest, entry, bf_hw, *, parent_hw=None, roi=None):
+    """One colour's plane the way the live loader holds it, or ``None`` (logged) when it cannot be put
+    in the bright field's frame.
+
+    Repeats the live loader's order of operations for THAT colour's rule, and the order is the point:
+
+    * ``collapse == "plane"`` mirrors ``DisplayMixin._read_fl_channel``: the colour's own plane first
+      (:func:`_bundle_slot_plane`), then the same-field resample of that one plane;
+    * ``collapse == "max"`` mirrors ``_read_fl_arrays``: resample every plane, resolve the channel axis
+      against the parent, collapse by per-pixel max (:func:`_bundle_max_plane`);
+    * then, for both, this well's window is cut out of the parent frame, the rotation is applied LAST,
+      and the result is validated against the bright field. A rotation together with a window is
+      refused, as the live loader refuses it: rotating first would crop the wrong pixels.
+
+    The result is a contiguous copy, so neither the decoded file nor a whole capture plane stays alive
+    behind a well-sized crop.
+    """
+    member = _bundle_channel_member(zf, manifest, entry)
+    if not member:
+        return None
+    from raman.imaging.fl_channels import rotate_stack, validate_fl_dims
+    from raman.session.well_source import apply_roi
+    target_hw = parent_hw or bf_hw
+    rot = int(entry.get("rot") or 0) % 4
+    try:
+        if roi is not None and rot:
+            raise ValueError("a well cropped from a multi-well capture cannot also be rotated")
+        if entry.get("collapse") == "plane":
+            plane = _bundle_slot_plane(zf, member, entry.get("slot"), target_hw)
+        else:
+            plane = _bundle_max_plane(zf, member, target_hw)
+        if plane is None:
+            return None
+        if roi is not None:
+            plane = apply_roi(plane, roi)
+        stack = rotate_stack(np.asarray(plane)[None, ...], rot)
+        validate_fl_dims(stack, bf_hw)
+    except (ValueError, IndexError, TypeError) as exc:
+        _logger.info("the bundled %s fluorescence %s does not fit the bright field %s (%s), so the "
+                     "record is rebuilt without it", _colour_label(entry), member, tuple(bf_hw), exc)
+        return None
+    return np.ascontiguousarray(stack[0])
+
+
+def _bundle_fl_planes(zf, bf_hw, manifest, *, parent_hw=None, roi=None, cids=None) -> dict:
+    """The bundle's fluorescence as the live app holds it:
+    ``{"planes": {cid: 2-D plane}, "names": {cid: name}, "readout_flatfield": {cid: prov}}``.
+
+    Colours are decoded ONE AT A TIME in slot order, and each decoded file is released before the next
+    is read, so the peak is one file plus the planes already kept (the planes a live well holds anyway).
+    ``cids`` limits which colours are DECODED (the figure board draws one); names and provenance are
+    returned for every colour regardless, because a colour whose file cannot be decoded still has
+    readouts on the cells.
+    """
+    wanted = None if cids is None else {str(c) for c in cids}
+    planes, names, prov = {}, {}, {}
+    for entry in _bundle_fl_entries(manifest):
+        cid = str(entry.get("cid"))
+        if entry.get("name"):
+            names[cid] = str(entry.get("name"))
+        prov.update(entry.get("provenance") or {})
+        if wanted is not None and cid not in wanted:
+            continue
+        plane = _bundle_channel_plane(zf, manifest, entry, bf_hw, parent_hw=parent_hw, roi=roi)
+        if plane is not None:
+            planes[cid] = plane
+    return {"planes": planes, "names": names, "readout_flatfield": prov}
+
+
 def _bundle_well_frame(zf, view_origin, well_hw_fallback=None):
     """``(bf, roi, manifest, parent_hw)`` — this well's OWN bright field out of the bundle, as the
     single 2-D grayscale plane a live save would record.
@@ -632,14 +819,21 @@ def _same_field_of_view(prior: dict, bf_hw, origin) -> bool:
             and prior_origin == tuple(int(n) for n in origin)[:2])
 
 
+#: What a carry-forward keeps: the picture and, when the record has them, the colour of each plane.
+_CARRIED_FL_KEYS = ("fl_image", "fl_image_cids", "fl_image_names")
+
+
 def _carried_fl_image(view_path: str, well_id: str):
-    """The record's EXISTING ``fl_image``, read out BEFORE the rebuild overwrites the file. ``None``
-    when there is none, or when it will not decompress.
+    """The record's EXISTING fluorescence picture — ``fl_image`` plus, when present, the colour id and
+    name of each plane — read out BEFORE the rebuild overwrites the file, as a dict. ``None`` when there
+    is none, or when it will not decompress.
 
     Reached only on the one path where the bundle cannot redraw the picture, which is why this is the
     only place in the module that decompresses a thumbnail (~10 MB) rather than reading its header.
     Everywhere else that cost would be paid for every well of a plate on every open; here the
-    alternative is deleting the only surviving copy of a measured image.
+    alternative is deleting the only surviving copy of a measured image. The plane colours travel with
+    it: a carried picture whose planes lost their colour ids would be drawn under whichever colour a
+    consumer assumes.
 
     A thumbnail that cannot be read is reported and then treated as absent: the rebuild still repairs
     the per-cell table, which is the data.
@@ -648,21 +842,21 @@ def _carried_fl_image(view_path: str, well_id: str):
         with np.load(view_path, allow_pickle=False) as z:
             if "fl_image" not in z.files:
                 return None
-            return np.asarray(z["fl_image"])
+            return {k: np.asarray(z[k]) for k in _CARRIED_FL_KEYS if k in z.files}
     except Exception:
         _logger.warning("well %s: the record's existing fluorescence thumbnail could not be read, so "
                         "the repaired record will have none", well_id, exc_info=True)
         return None
 
 
-def _restore_fl_image(view_path: str, thumbnail, well_id: str) -> bool:
-    """Put a carried-forward thumbnail back into the record just rewritten. ``True`` on success.
+def _restore_fl_image(view_path: str, carried, well_id: str) -> bool:
+    """Put a carried-forward picture (``fl_image`` and its plane colours) back into the record just
+    rewritten. ``True`` on success.
 
     A second write of the record, and deliberately so. ``write_view_record`` owns the payload — the
-    shape contract, the flat-field scope, the obs columns — and re-implementing it here to slip one
-    extra key in would be a second writer to keep in step with the first. This path is rare (the
-    bundle lost its fluorescence file), so one extra ~4.5 MB round trip is the cheap side of that
-    trade.
+    shape contract, the flat-field scope, the obs columns — and re-implementing it here to slip extra
+    keys in would be a second writer to keep in step with the first. This path is rare (the bundle lost
+    its fluorescence files), so one extra ~4.5 MB round trip is the cheap side of that trade.
 
     A failure here leaves the record with its per-cell table REPAIRED and no picture, which is the
     right way round to fail: the numbers are the data, the thumbnail is for looking at.
@@ -670,7 +864,7 @@ def _restore_fl_image(view_path: str, thumbnail, well_id: str) -> bool:
     try:
         with np.load(view_path, allow_pickle=False) as z:
             payload = {k: z[k] for k in z.files}
-        payload["fl_image"] = np.asarray(thumbnail)
+        payload.update({k: np.asarray(v) for k, v in dict(carried).items()})
         np.savez_compressed(view_path, **payload)
         return True
     except Exception:
@@ -734,13 +928,13 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
             if bf is None:
                 _logger.info("no bright field in %s — nothing to rebuild", bundle_path)
                 return None
-            fl_stack = _bundle_fl_stack(zf, np.asarray(bf).shape[:2], manifest,
+            bundled = _bundle_fl_planes(zf, np.asarray(bf).shape[:2], manifest,
                                         parent_hw=parent_hw, roi=roi)
     except (OSError, ValueError, zipfile.BadZipFile):
         _logger.info("could not open bundle %s", bundle_path, exc_info=True)
         return None
     carried = None
-    if fl_stack is None and prior.get("has_fl_image"):
+    if not bundled["planes"] and prior.get("has_fl_image"):
         bf_hw = tuple(int(n) for n in np.asarray(bf).shape[:2])
         if _same_field_of_view(prior, bf_hw, origin_out):
             _logger.warning(
@@ -763,10 +957,8 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
         "mosaic_cells": bundle_cells(bundle_path),
         # The record first, the bundle manifest second. Never NaN when either can answer.
         "um_per_px": prior.get("um_per_px") or _manifest_um_per_px(manifest),
-        "fl": fl_state_from_planes(
-            {} if fl_stack is None else {"0": fl_stack[0]},
-            readout_flatfield=((manifest or {}).get("fluorescence") or {})
-            .get("readout_flatfield") or {}),
+        "fl": fl_state_from_planes(bundled["planes"], names=bundled["names"],
+                                   readout_flatfield=bundled["readout_flatfield"]),
     }
     written = write_view_record(state, view_path, well_id=well_id,
                                 capture_id=(prior.get("capture_id", "") if capture_id is None

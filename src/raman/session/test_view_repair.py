@@ -982,3 +982,244 @@ def test_a_manifest_without_a_scale_stays_none():
         m = _calibrated(); m["pixel_size_um"] = bad
         assert _manifest_um_per_px(m) is None, bad
     assert _manifest_um_per_px({}) is None
+
+
+# --- per-colour bundles (session schema 4) ----------------------------------------------------------
+#
+# A schema 4 bundle embeds one member per colour, each the operator's ORIGINAL per-colour export, with
+# its own rotation, collapse rule and flat-field provenance. The repair reads each with that colour's
+# rule, one colour at a time, and must land on exactly the plane the live per-colour loader holds.
+
+_RGB_INDEX = {"blue": 2, "green": 1, "red": 0}
+
+
+def _rgb_bytes(arr):
+    buf = io.BytesIO()
+    tifffile.imwrite(buf, arr, photometric="rgb")
+    return buf.getvalue()
+
+
+def _colour_export(shape, slot_key, level, dtype=np.uint16, leak=0):
+    """A per-colour RGB export: ``level`` over the LEFT half of the colour's own plane, zero on the
+    right. ``leak`` puts a constant into the next plane over everywhere, the way the real LaminB1 Red
+    export carries a few counts in G, so a max projection and a plane selection disagree on the right
+    half."""
+    arr = np.zeros(tuple(shape) + (3,), dtype=dtype)
+    arr[:, : shape[1] // 2, _RGB_INDEX[slot_key]] = level
+    if leak:
+        arr[..., (_RGB_INDEX[slot_key] + 1) % 3] = leak
+    return arr
+
+
+def _v4_bundle(path, cells, shape, colours, *, well_shape=None, bf_image=None):
+    """A schema 4 well bundle: the ``_bundle`` bright field and cells, a ``fluorescence_channels``
+    manifest, and one member per colour whose ``data`` is not ``None``."""
+    base = _bundle(path, cells, shape=shape, with_fl=False, well_shape=well_shape, bf_image=bf_image)
+    with zipfile.ZipFile(base) as zf:
+        members = {n: zf.read(n) for n in zf.namelist()}
+    manifest = json.loads(members["manifest.json"])
+    manifest.pop("fluorescence", None)
+    manifest["schema_version"] = 4
+    manifest["fl_gate_channel"] = None
+    manifest["fluorescence_channels"] = []
+    for c in colours:
+        member = c.get("member", f"fluorescence_{c['slot']}.tif")
+        if c.get("data") is not None:
+            members[member] = c["data"]
+        manifest["fluorescence_channels"].append({
+            "cid": c["cid"], "slot": c["slot"], "filename": f"LaminB1_{c['slot']}.tif",
+            "stored_as": member if c.get("data") is not None else None, "sha256": None,
+            "rot": c.get("rot", 0), "offset": [0, 0], "name": c.get("name", ""),
+            "mode": "intensity", "collapse": c.get("collapse", "plane"), "shape": list(shape),
+            "readout_flatfield": c.get("readout_flatfield")})
+    members["manifest.json"] = json.dumps(manifest).encode("utf-8")
+    with zipfile.ZipFile(base, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return base
+
+
+def test_each_colour_is_rebuilt_from_its_own_file_by_its_own_plane(tmp_path):
+    """Distinct level and dtype per colour; the Red export leaks 8 counts into G. A repair that took the
+    max over planes (or read one colour's member for another) lands on different numbers."""
+    shape = (60, 40)
+    colours = [
+        {"cid": "0", "slot": "blue", "data": _rgb_bytes(_colour_export(shape, "blue", 40000))},
+        {"cid": "1", "slot": "green", "data": _rgb_bytes(_colour_export(shape, "green", 2222))},
+        {"cid": "2", "slot": "red",
+         "data": _rgb_bytes(_colour_export(shape, "red", 131, dtype=np.uint8, leak=8))},
+    ]
+    bundle = _v4_bundle(tmp_path / "A1.zip", _cells(3), shape, colours)
+    view = str(tmp_path / "A1.npz")
+    assert view_repair.rebuild_view_record(bundle, view, well_id="A1") == view
+    rec = read_view_record(view)
+    assert rec["fl_image"].shape == (3,) + shape
+    assert list(rec["fl_image_cids"]) == ["0", "1", "2"]
+    for k, level in enumerate((40000.0, 2222.0, 131.0)):
+        assert float(rec["fl_image"][k][:, :20].min()) == level, k
+        assert float(rec["fl_image"][k][:, 20:].max()) == 0.0, (
+            f"plane {k}: the right half is not zero, so another plane was mixed in (a max "
+            f"projection reads the Red export's leak of 8 there)")
+
+
+_MIRROR_CASES = {
+    #             file (h, w)  bf (h, w)  rot  roi                parent (h, w)
+    "exact":     ((60, 40), (60, 40), 0, None, None),
+    "resampled": ((30, 20), (60, 40), 0, None, None),
+    "rotated":   ((40, 60), (60, 40), 1, None, None),
+    "crop":      ((60, 80), (20, 30), 0, (40, 30, 30, 20), (60, 80)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MIRROR_CASES))
+def test_the_repair_mirrors_the_live_per_colour_loader(tmp_path, case):
+    """"Repair mirrors the live loader", per colour: the bundle read lands bit for bit, in the same
+    dtype, on the plane ``DisplayMixin._read_fl_channel`` returns for the same file, for every colour and
+    every loader path (exact size, resampled, rotated, cut out of a capture). A texture per pixel and per
+    colour, so a transposed, mis-resampled or wrong-plane read cannot match by coincidence."""
+    from raman.imaging import fl_slots
+    from raman.targeting.targeting_display import DisplayMixin
+    file_hw, bf_hw, rot, roi, parent_hw = _MIRROR_CASES[case]
+    y, x = np.meshgrid(np.arange(file_hw[0]), np.arange(file_hw[1]), indexing="ij")
+    for k, slot in enumerate(fl_slots.SLOTS):
+        arr = np.zeros(file_hw + (3,), dtype=np.uint16)
+        arr[..., slot.rgb_index] = (1 + 97 * k + 31 * y + 7 * x).astype(np.uint16)
+        disk = tmp_path / f"{case}_{slot.key}.tif"
+        tifffile.imwrite(str(disk), arr, photometric="rgb")
+        live = DisplayMixin._read_fl_channel(None, str(disk), bf_hw, rot, slot.key,
+                                             roi=roi, parent_hw=parent_hw)
+        bundle = _v4_bundle(tmp_path / f"{case}_{slot.key}.zip", _cells(3), parent_hw or bf_hw,
+                            [{"cid": slot.cid, "slot": slot.key, "data": disk.read_bytes(),
+                              "rot": rot}], well_shape=bf_hw)
+        with zipfile.ZipFile(bundle) as zf:
+            got = view_repair._bundle_fl_planes(zf, bf_hw, view_repair._bundle_manifest(zf),
+                                                parent_hw=parent_hw, roi=roi)
+        want = np.asarray(live["plane"])
+        plane = got["planes"][slot.cid]
+        assert plane.dtype == want.dtype, (case, slot.label)
+        assert np.array_equal(plane, want), (case, slot.label)
+
+
+@pytest.mark.parametrize("case", sorted(_MIRROR_CASES))
+def test_a_colour_read_by_the_max_merge_is_repaired_by_the_max_merge(tmp_path, case):
+    """A never-saved well whose source names one legacy fluorescence file opens with that file in the Blue
+    row read by the per-pixel max (collapse ``"max"``, well_swap Task 4.3), and a save records exactly that
+    for cid ``"0"``. The repair of that bundle must land bit for bit, in the same dtype, on the plane
+    ``DisplayMixin._read_fl_channel_legacy`` holds, on every loader path. The stain is in the GREEN plane
+    and Red rises above it on the right half, so the Blue plane rule (which refuses this file) and any
+    single plane both land on different numbers."""
+    import types
+    from raman.targeting.targeting_display import DisplayMixin
+    file_hw, bf_hw, rot, roi, parent_hw = _MIRROR_CASES[case]
+    y, x = np.meshgrid(np.arange(file_hw[0]), np.arange(file_hw[1]), indexing="ij")
+    arr = np.zeros(file_hw + (3,), dtype=np.uint16)
+    arr[..., 1] = (3000 + 31 * y + 7 * x).astype(np.uint16)
+    right = slice(file_hw[1] // 2, None)
+    arr[:, right, 0] = (3500 + 13 * y[:, right]).astype(np.uint16)
+    assert not any(np.array_equal(arr.max(axis=2), arr[..., i]) for i in range(3)), \
+        "premise: the per-pixel max is not any single plane"
+    disk = tmp_path / f"{case}_legacy.tif"
+    tifffile.imwrite(str(disk), arr, photometric="rgb")
+    reader = types.SimpleNamespace(
+        _read_fl_arrays=lambda *a, **k: DisplayMixin._read_fl_arrays(None, *a, **k))
+    live = DisplayMixin._read_fl_channel_legacy(reader, str(disk), bf_hw, rot, roi=roi, parent_hw=parent_hw)
+    assert live["collapse"] == "max"
+    bundle = _v4_bundle(tmp_path / f"{case}_legacy.zip", _cells(3), parent_hw or bf_hw,
+                        [{"cid": "0", "slot": "blue", "data": disk.read_bytes(), "rot": rot,
+                          "collapse": "max"}], well_shape=bf_hw)
+    with zipfile.ZipFile(bundle) as zf:
+        got = view_repair._bundle_fl_planes(zf, bf_hw, view_repair._bundle_manifest(zf),
+                                            parent_hw=parent_hw, roi=roi)
+    assert list(got["planes"]) == ["0"], f"{case}: the max-merge colour was dropped from the rebuild"
+    want = np.asarray(live["plane"])
+    plane = got["planes"]["0"]
+    assert plane.dtype == want.dtype, case
+    assert np.array_equal(plane, want), case
+
+
+def test_a_colour_whose_file_is_missing_is_left_out_and_the_others_are_kept(tmp_path):
+    shape = (60, 40)
+    colours = [
+        {"cid": "0", "slot": "blue", "data": _rgb_bytes(_colour_export(shape, "blue", 500))},
+        {"cid": "1", "slot": "green", "data": None, "name": "LaminB1"},
+        {"cid": "2", "slot": "red", "data": _rgb_bytes(_colour_export(shape, "red", 90, np.uint8))},
+    ]
+    bundle = _v4_bundle(tmp_path / "A1.zip", _cells(3), shape, colours)
+    view = str(tmp_path / "A1.npz")
+    assert view_repair.rebuild_view_record(bundle, view, well_id="A1") == view
+    rec = read_view_record(view)
+    assert list(rec["fl_image_cids"]) == ["0", "2"]
+    assert [float(rec["fl_image"][k].max()) for k in range(2)] == [500.0, 90.0]
+
+
+def test_each_colours_flatfield_provenance_reaches_the_record_by_colour(tmp_path):
+    shape = (60, 40)
+    cells = [{"id": i, "x": float(i), "y": 2.0, "area_px": 300, "fl": {"0": 10.0 * i, "2": 99.0 * i}}
+             for i in (1, 2, 3)]
+    colours = [
+        {"cid": "0", "slot": "blue", "data": _rgb_bytes(_colour_export(shape, "blue", 500)),
+         "readout_flatfield": {"applied": True, "method": "poly", "scope": "capture"}},
+        {"cid": "2", "slot": "red", "data": _rgb_bytes(_colour_export(shape, "red", 90, np.uint8)),
+         "readout_flatfield": {"applied": False, "method": "poly", "scope": ""}},
+    ]
+    bundle = _v4_bundle(tmp_path / "A1.zip", cells, shape, colours)
+    view = str(tmp_path / "A1.npz")
+    view_repair.rebuild_view_record(bundle, view, well_id="A1")
+    rec = read_view_record(view)
+    assert str(rec["flatfield_scope"]) == "capture"
+    assert list(rec["fl_channels"]) == ["0", "2"]
+    assert list(rec["fl_flatfield_scopes"]) == ["capture", ""]
+
+
+def test_a_slide_cut_coverslip_bundle_is_cut_out_colour_by_colour(tmp_path):
+    """End to end through the real slide writer: the bundle embeds each colour's WHOLE slide file, the
+    manifest records the coverslip's shape, and the repair must cut every colour's own window. Each
+    colour fills this coverslip's window with its own value, so a wrong window, a wrong colour or a
+    whole-slide picture lands on a different number."""
+    from raman.imaging import fl_slots
+    from raman.session import slide_bundle
+    parent, well, x, y = (60, 80), (20, 30), 40, 30
+    tifffile.imwrite(str(tmp_path / "slide_BF.tif"), np.full(parent, 7, np.uint16))
+    fl = {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}
+    for k, slot in enumerate(fl_slots.SLOTS):
+        arr = np.zeros(parent + (3,), np.uint16)
+        arr[y:y + well[0], x:x + well[1], slot.rgb_index] = 1000 * (k + 1)
+        path = tmp_path / f"slide_{slot.key}.tif"
+        tifffile.imwrite(str(path), arr, photometric="rgb")
+        fl_slots.ensure_channel(fl, slot.cid).update(plane=arr[..., slot.rgb_index], path=str(path))
+    bundle = str(tmp_path / "A1.zip")
+    slide_bundle.write_well_bundle(bundle, bf_path=str(tmp_path / "slide_BF.tif"), crop_hw=well,
+                                   labels=None, cells=_cells(3), landmarks=[], um_per_px=None,
+                                   fl_channels=slide_bundle.slide_fl_channels(fl))
+    view = _saved_record(tmp_path / "A1.npz", origin=(x, y), shape=well, with_fl=False)
+    assert view_repair.rebuild_view_record(bundle, view, well_id="A1") == view
+    rec = read_view_record(view)
+    assert rec["fl_image"].shape == (3,) + well
+    for k in range(3):
+        plane = rec["fl_image"][k]
+        assert float(plane.min()) == float(plane.max()) == 1000.0 * (k + 1), k
+
+
+def test_a_legacy_bundle_is_recorded_under_its_own_channel_id(tmp_path):
+    """A schema 3 bundle's one channel stays ``"0"``: its cells table is keyed ``"0"``, and a repair
+    that filed the picture under another colour would put it beside numbers it does not describe."""
+    bundle = _bundle(tmp_path / "A1.zip", _cells(3), shape=(60, 40),
+                     fl_image=np.full((60, 40), 55, np.uint16))
+    view = str(tmp_path / "A1.npz")
+    view_repair.rebuild_view_record(bundle, view, well_id="A1")
+    rec = read_view_record(view)
+    assert list(rec["fl_image_cids"]) == ["0"] and str(rec["fl_flat_cid"]) == "0"
+
+
+def test_a_carried_picture_keeps_the_colour_of_each_plane(tmp_path):
+    parent, origin = (60, 40), (5, 6)
+    write_view_record({"bf_img": np.full(parent, 3, np.uint16),
+                       "fl": fl_state_from_planes({"1": np.full(parent, 77, np.uint16)}),
+                       "mosaic_cells": _NAN_CELL}, str(tmp_path / "A1.npz"), well_id="A1",
+                      origin=origin)
+    view = str(tmp_path / "A1.npz")
+    bundle = _bundle(tmp_path / "A1.zip", _cells(3), shape=parent, with_fl=False)
+    view_repair.rebuild_view_record(bundle, view, well_id="A1", origin=origin)
+    rec = read_view_record(view)
+    assert float(rec["fl_image"].max()) == 77.0
+    assert list(rec["fl_image_cids"]) == ["1"], "the carried plane lost the colour it is"
