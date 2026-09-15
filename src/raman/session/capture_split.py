@@ -21,11 +21,12 @@ import math
 import uuid as _uuid
 
 from raman.session.experiment import plate_well_ids, well_status
-from raman.session.well_source import normalize_fl_channels
+from raman.session.well_source import normalize_fl_channels, normalize_fl_collapse
 
 
 def register_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict | None = None,
-                     um_per_px=None, acquired_at=None, capture_id: str | None = None) -> str:
+                     fl_collapse: dict | None = None, um_per_px=None, acquired_at=None,
+                     capture_id: str | None = None) -> str:
     """Record a shared multi-well capture on ``exp`` and return its id.
 
     The bright field is required — it defines the geometry every region is drawn against, and the
@@ -36,10 +37,17 @@ def register_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict |
     experiment index, and it is stored (in slot order) only when it names at least one colour. It sits
     BESIDE the legacy single ``fl`` path rather than replacing it: an earlier build ignores the unknown
     key and still finds one usable file, which is why the index schema does not move.
+
+    ``fl_collapse`` is each colour file's collapse rule ``{cid: "plane" | "max"}``; a colour it does not
+    name is ``"plane"``. It is stored beside ``fl_channels`` with a rule for EVERY colour file, because a
+    well cut from this capture is later rebuilt from this record alone: a colour carried over from a
+    schema-3 session was measured on the per-pixel max of its planes, and a record holding only its
+    path would have it re-read by its row's plane rule. Additive as well, and validated here too.
     """
     if not bf:
         raise ValueError("a capture needs a bright field image")
     colours = normalize_fl_channels(fl_channels, "a capture's")
+    rules = normalize_fl_collapse(fl_collapse, colours, "a capture's")
     cap_id = capture_id or f"cap_{_uuid.uuid4().hex[:8]}"
     record = {
         "bf": str(bf),
@@ -49,22 +57,23 @@ def register_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict |
     }
     if colours:
         record["fl_channels"] = dict(colours)
+        record["fl_collapse"] = dict(rules)
     exp.captures[cap_id] = record
     return cap_id
 
 
 def commit_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict | None = None,
-                   regions: dict) -> str:
+                   fl_collapse: dict | None = None, regions: dict) -> str:
     """Register a slide capture and point each well at its region as ONE transaction; return the id.
 
     If the assignment is refused — an overlapping region, a well that already holds measurements, a
     non-plate id — the just-registered capture is popped so no orphan capture record is left pointing
-    at nothing. A malformed ``fl_channels`` map is refused by :func:`register_capture` before anything
-    is registered. Both entry points share this: the Experiment panel's Add-Multi-Well route and
-    Targeting Setup's Slide Regions panel, so the register/assign/rollback rule lives and is tested in
-    one place.
+    at nothing. A malformed ``fl_channels`` or ``fl_collapse`` map is refused by
+    :func:`register_capture` before anything is registered. Both entry points share this: the
+    Experiment panel's Add-Multi-Well route and Targeting Setup's Slide Regions panel, so the
+    register/assign/rollback rule lives and is tested in one place.
     """
-    cap_id = register_capture(exp, bf=bf, fl=fl, fl_channels=fl_channels)
+    cap_id = register_capture(exp, bf=bf, fl=fl, fl_channels=fl_channels, fl_collapse=fl_collapse)
     try:
         assign_regions(exp, cap_id, regions)
     except ValueError:
@@ -74,7 +83,7 @@ def commit_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict | N
 
 
 def plan_slide_regions(exp, *, bf: str, fl: str | None = None, fl_channels: dict | None = None,
-                       split) -> dict | None:
+                       fl_collapse: dict | None = None, split) -> dict | None:
     """Draw one region per coverslip on a loaded slide and commit them, from the Targeting side.
 
     ``split(bf, eligible_wells) -> {well_id: (x, y, w, h)} | None`` is INJECTED — the real one opens the
@@ -88,7 +97,8 @@ def plan_slide_regions(exp, *, bf: str, fl: str | None = None, fl_channels: dict
     regions = split(bf, eligible)
     if not regions:
         return None
-    commit_capture(exp, bf=bf, fl=fl, fl_channels=fl_channels, regions=regions)
+    commit_capture(exp, bf=bf, fl=fl, fl_channels=fl_channels, fl_collapse=fl_collapse,
+                   regions=regions)
     return dict(regions)
 
 

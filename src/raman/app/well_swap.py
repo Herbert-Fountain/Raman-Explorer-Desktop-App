@@ -338,8 +338,12 @@ class WellSwapDriver:
         """``[(cid, path, read result), ...]`` for this well's fluorescence colours in slot order: all
         READ, none applied.
 
-        The source's per-colour map (``fl_channels``) wins, and each colour file is read by its own
-        row's plane rule (``_read_fl_channel``).
+        The source's per-colour map (``fl_channels``) wins, and each colour file is read by the collapse
+        rule the source records for it (``ResolvedSource.collapse_of``): its own row's plane rule
+        (``_read_fl_channel``), or, for a colour recorded ``"max"``, the legacy per-pixel max
+        (``_read_fl_channel_legacy``). A ``"max"`` colour is one a slide carried over from a schema-3
+        session: its readouts, and those of every sibling well saved from the same capture, were
+        measured on the max, and its row's plane rule would give it other pixels or refuse the file.
 
         A source recorded before per-colour files names one legacy ``fl`` file instead. That file is
         read by the LEGACY per-pixel max over its planes (``_read_fl_channel_legacy``, collapse
@@ -357,11 +361,10 @@ class WellSwapDriver:
         """
         import os
         from raman.imaging import fl_slots as _fls
-        legacy = False
         if src.fl_channels:
-            plan = list(src.fl_channels)
+            plan = [(cid, path, src.collapse_of(cid)) for cid, path in src.fl_channels]
         elif src.fl_path:
-            plan, legacy = [("0", str(src.fl_path))], True
+            plan = [("0", str(src.fl_path), "max")]
             blue = _fls.SLOT_BY_CID["0"].label
             self._say(f"This well's image source names one fluorescence file "
                       f"({os.path.basename(str(src.fl_path))}) from before per-colour files, so it is "
@@ -373,9 +376,9 @@ class WellSwapDriver:
         # A crop reads its well out of the shared capture: every colour gets the region and parent shape.
         crop = {} if src.roi is None else {"roi": src.roi, "parent_hw": self._parent_hw(src)}
         reads = []
-        for cid, path in plan:
-            if legacy:
-                # The legacy max-merge, never the Blue row's plane rule (see the docstring).
+        for cid, path, rule in plan:
+            if rule == "max":
+                # The legacy max-merge, never the row's plane rule (see the docstring).
                 res = self._tw._read_fl_channel_legacy(path, bf_hw, rot, **crop)
             else:
                 key = _fls.SLOT_BY_CID[cid].key

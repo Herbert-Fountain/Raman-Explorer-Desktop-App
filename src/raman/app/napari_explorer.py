@@ -1609,9 +1609,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         landmarks + scale onto each well (the materialize reset would otherwise wipe them), and writes
         ``views/<well>.npz`` plus the well's bundle for each. The per-cell readouts were measured once on
         the slide and ride ON the cells, so each well inherits the same values and each colour's own
-        flat-field provenance. The capture is registered with each colour's file (``fl_channels``) and,
-        for builds that do not know colours, the first colour's file as ``fl``. Returns the per-well
-        counts, or ``None`` if a prerequisite is missing.
+        flat-field provenance. The capture is registered with each colour's file (``fl_channels``) and
+        collapse rule (``fl_collapse``) and, for builds that do not know colours, the first colour's
+        file as ``fl``. Returns the per-well counts, or ``None`` if a prerequisite is missing.
         """
         from raman.app import dialogs
         from raman.imaging import fl_slots as _fls
@@ -1662,10 +1662,16 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # registers a fresh capture id and re-stamps the same sources.
         fl_channels = _sb.slide_fl_channels(fl)
         fl_files = {ch["cid"]: ch["path"] for ch in fl_channels if ch["path"]}
+        # Each colour's collapse rule goes into the capture with its file. A coverslip whose bundle
+        # could not be written is rebuilt from the capture alone, and a colour this slide carried over
+        # from a schema-3 session was measured on the per-pixel max of its planes: recorded as a bare
+        # path it would be re-read by its row's plane rule — other pixels, or a refused file.
+        fl_rules = {ch["cid"]: ch["collapse"] for ch in fl_channels if ch["path"]}
         try:
             _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
                                fl=next(iter(fl_files.values()), None),
-                               fl_channels=fl_files or None, regions=regions)
+                               fl_channels=fl_files or None, fl_collapse=fl_rules or None,
+                               regions=regions)
         except ValueError as exc:                  # overlap, or a well that already holds spectra
             dialogs.warn(parent, f"Those coverslip boxes could not be assigned: {exc}")
             return None
