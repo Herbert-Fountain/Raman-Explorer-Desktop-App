@@ -438,7 +438,12 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
     2. Only id ``"0"`` exists after v3's single-plane collapse. A key that maps elsewhere (a
        pre-collapse multi-plane session) or not at all is DROPPED and named in ``warnings`` — never
        moved onto another color's row. Two keys that land on the same id (the last one wins, as in
-       migrate_fl_identity) are reported too.
+       migrate_fl_identity) are reported too. This is decided BEFORE migrate_fl_identity runs, because
+       with at most one recorded name its single-channel fallback maps EVERY key to ``"0"``: only
+       ``"0"``, ``"ch0"`` and a recorded name at index 0 can name the one plane — plus the documented
+       rename recovery, a name key beside exactly ONE recorded name (a gate keyed "Live/Dead" after
+       the channel was renamed "Live&Dead"). A plane id ``"1"``/``"2"``, a ``chN`` with N > 0, or a
+       name with no recorded name to be a renamed form of is dropped, named as the session saved it.
     3. ``gate_channel`` is that row's id exactly when a gate survived; ``collapse`` is ``"max"`` (the
        per-pixel max-merge the stored readouts were measured on, so they reproduce); rotation, offset,
        original filename, name, ``bc.fl`` and ``fl_visible`` are carried.
@@ -479,9 +484,24 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
     mig_names = names or [""]
     dropped, collided = set(), set()
 
+    def _names_plane_zero(key):
+        """Whether ``key`` can name the image's ONE plane (rule 2). A recorded name resolves by its
+        index; a decimal id or ``chN`` by its number; any other name only by the rename recovery."""
+        ks = str(key)
+        if ks in names:
+            return names.index(ks) == 0
+        number = ks[2:] if ks.startswith("ch") else ks
+        if number.isdigit():
+            return int(number) == 0
+        return len(names) == 1
+
     def _rekey(d, what):
         if not isinstance(d, dict) or not d:
             return {}
+        # Screen first: fed a one-entry name list, migrate_fl_identity would map another plane's key
+        # onto "0" (its single-channel fallback), and that value would replace plane 0's on the row.
+        dropped.update(str(k) for k in d if not _names_plane_zero(k))
+        d = {k: v for k, v in d.items() if _names_plane_zero(k)}
         got, lost = _flc.migrate_fl_identity(d, mig_names, report=True)
         if len(got) + len(lost) < len(d):
             collided.add(what)
