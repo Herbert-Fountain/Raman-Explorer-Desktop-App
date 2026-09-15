@@ -1178,8 +1178,10 @@ class DisplayMixin(_Base):
 
     def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """The LEGACY read — per-pixel max over the file's planes (collapse "max") via the unchanged
-        _read_fl_arrays, which view_repair mirrors. Kept ONLY to re-derive a color migrated from a
-        schema-3 session, so its stored readouts reproduce exactly. Same keys as _read_fl_channel."""
+        _read_fl_arrays, which view_repair mirrors. Kept ONLY for legacy inputs, so their numbers
+        reproduce: a color migrated from a schema-3 session, and a never-saved experiment well whose
+        source names one pre-per-colour ``fl`` file (well_swap.WellSwapDriver._read_fl_colours, which
+        places it in the Blue row). Same keys as _read_fl_channel."""
         res = self._read_fl_arrays(path, bf_hw, rot, roi=roi, parent_hw=parent_hw)
         return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
                 "warning": None, "capture_field": res["capture_field"],

@@ -236,15 +236,20 @@ class WellSwapDriver:
     #: into them, so a well opened after a segmented one showed the PREVIOUS well's cell dots and blank
     #: markers on top of the new bright field — the data was right and the picture was wrong, which is
     #: the more dangerous way round: nothing downstream disagrees, so nothing catches it.
-    #: Most entries redraw a CANVAS overlay, but the last two are per-well Qt WIDGETS (the landmark
-    #: table and the acquisition-rounds list). They are refreshed only on the bundle-load path, so a
-    #: never-imaged well was left showing the previously-open well's 27 landmark rows and its
-    #: "Session 0 — N cells, M spectra" round; both re-read their state, so calling them after a reset
+    #: Most entries redraw a CANVAS overlay, but several are per-well Qt WIDGETS (the fluorescence colour
+    #: rows and controls, the "Gate used for targeting" menu, the landmark table and the
+    #: acquisition-rounds list). A swap into a well without fluorescence that left the previous well's
+    #: colour rows on screen would offer a Remove or a Gate button acting on the new well's state; a
+    #: never-imaged well was once left showing the previous well's 27 landmark rows and its
+    #: "Session 0 — N cells, M spectra" round. All re-read their state, so calling them after a reset
     #: empties them.
     OVERLAY_REFRESHERS = (
-        "_clear_well_display",       # the BRIGHT FIELD + fluorescence images and the BF filename label
-        "_refresh_fl_status",        # the fluorescence filename label
-        "_refresh_readouts_indicator",   # "Readout Computed: N Cells"
+        "_clear_well_display",       # the BRIGHT FIELD + every colour's images and the BF filename label
+        "_refresh_fl_status",        # every colour row's filename label
+        "_rebuild_fl_rows",          # the colour rows: stain name, mode, Gate and Remove per colour
+        "_reset_fl_controls",        # rotate / align / compute and the colour toggles, to no-FL state
+        "_refresh_gate_channel_combo",   # "Gate used for targeting": no colour gate carries to a well
+        "_refresh_readouts_indicator",   # the per-colour readout status line
         "_show_mosaic_cells",        # cell dots + outlines, excluded, measured, region, sample points
         "_refresh_blank_overlay",    # the orange blank squares
         "_redraw_region_polys",      # exclude-region polygons
@@ -290,9 +295,23 @@ class WellSwapDriver:
 
     def _build_fresh(self, state, src) -> None:
         """Reset the shared state, then load this well's images into it. Split out so the
-        dirty-suppression bracket in :meth:`_materialize_fresh_well` stays one statement."""
+        dirty-suppression bracket in :meth:`_materialize_fresh_well` stays one statement.
+
+        Every fluorescence colour is READ before anything is APPLIED. The bright field is decoded, each
+        colour is decoded against that bright field's size (:meth:`_read_fl_colours`), and only when
+        every read has succeeded is the bright field applied and each colour applied into its own row.
+        A missing or mismatched Green file therefore raises with nothing applied, rather than leaving a
+        well holding a bright field and half its colours while the active pointer still names the
+        previous well.
+
+        Each colour's capture-scoped illumination model travels inside its own read result and is kept
+        in that colour's channel record by ``_apply_fl_channel_loaded``. It is never written to a
+        well-independent state key: that is how one crop well's model used to be applied to the next
+        well's readouts, because the well reset does not clear such a key.
+        """
         import os
         from raman.core import app_state as _as
+        from raman.imaging import fl_slots as _fls
 
         _as.reset_well_state(state)
         # The reset restores the PRISTINE state, in which the legacy "fl" glue dict is simply absent —
@@ -304,23 +323,75 @@ class WellSwapDriver:
         # A crop reads its well out of a shared capture; roi is None for a well that owns its files.
         bf = self._tw._read_bf_arrays(src.bf_path, roi=src.roi) if src.roi is not None \
             else self._tw._read_bf_arrays(src.bf_path)
+        reads = self._read_fl_colours(state, src, tuple(int(n) for n in bf["img"].shape[:2]))
         self._tw._apply_bf_loaded(bf)
         state["well_origin"] = tuple(src.origin)           # (0, 0) unless this well is a crop
-        if not src.fl_path:
-            return
-        img = state.get("bf_img")
-        bf_hw = img.shape[:2] if img is not None else None
-        rot = (state.get("fl") or {}).get("rot", 0)
-        if src.roi is None:
-            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot)
+        for cid, path, res in reads:
+            # The per-colour applier returns True or raises (Section 2a); a False would be a contract
+            # break and fails the swap loudly. An exception it raises propagates with its own reason.
+            if self._tw._apply_fl_channel_loaded(res, cid, orig_name=os.path.basename(path)) is False:
+                raise RuntimeError(
+                    f"the {_fls.SLOT_BY_CID[cid].label} fluorescence of this well was read but not "
+                    f"applied ({path}), so the well was not opened with it")
+
+    def _read_fl_colours(self, state, src, bf_hw) -> list:
+        """``[(cid, path, read result), ...]`` for this well's fluorescence colours in slot order: all
+        READ, none applied.
+
+        The source's per-colour map (``fl_channels``) wins, and each colour file is read by its own
+        row's plane rule (``_read_fl_channel``).
+
+        A source recorded before per-colour files names one legacy ``fl`` file instead. That file is
+        read by the LEGACY per-pixel max over its planes (``_read_fl_channel_legacy``, collapse
+        ``"max"``) and placed in the Blue row, and the operator is told. It is deliberately NOT read by
+        the Blue row's plane rule. Per-colour design decision 4 keeps the max-merge for legacy inputs so
+        their numbers reproduce: the build that wrote such a source read the file by the max, so a
+        sibling well of the same experiment that was opened and measured then holds readouts from the
+        max projection, and a never-saved well read another way would not be comparable with it. The
+        plane rule would also refuse a legacy file whose stain is not in B (an EdU export carrying it in
+        G), so an existing well could not be opened at all. Per-colour files only ever arrive through
+        ``fl_channels``.
+
+        Colours are read one after another, so each reader's decoded file is released before the next
+        is read, and a crop's parent shape is probed once for all of them.
+        """
+        import os
+        from raman.imaging import fl_slots as _fls
+        legacy = False
+        if src.fl_channels:
+            plan = list(src.fl_channels)
+        elif src.fl_path:
+            plan, legacy = [("0", str(src.fl_path))], True
+            blue = _fls.SLOT_BY_CID["0"].label
+            self._say(f"This well's image source names one fluorescence file "
+                      f"({os.path.basename(str(src.fl_path))}) from before per-colour files, so it is "
+                      f"loaded into the {blue} row and read as before: the per-pixel maximum over its "
+                      f"colour planes.")
         else:
-            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot, roi=src.roi,
-                                          parent_hw=self._parent_hw(src))
-        self._tw._apply_fl_loaded(fl, orig_name=os.path.basename(str(src.fl_path)))
-        # The capture-scoped illumination model + this well's parent-frame origin, for the per-cell
-        # readouts. Runtime-only and re-derived on every materialize, so it is deliberately NOT a
-        # savable key — a stale model must never outlive the capture it was fitted on.
-        state["fl_capture_field"] = (fl or {}).get("capture_field")
+            return []
+        rot = _fls.initial_rot(state.get("fl") or {})
+        # A crop reads its well out of the shared capture: every colour gets the region and parent shape.
+        crop = {} if src.roi is None else {"roi": src.roi, "parent_hw": self._parent_hw(src)}
+        reads = []
+        for cid, path in plan:
+            if legacy:
+                # The legacy max-merge, never the Blue row's plane rule (see the docstring).
+                res = self._tw._read_fl_channel_legacy(path, bf_hw, rot, **crop)
+            else:
+                key = _fls.SLOT_BY_CID[cid].key
+                res = self._tw._read_fl_channel(path, bf_hw, rot, key, **crop)
+            reads.append((cid, path, res))
+        return reads
+
+    def _say(self, msg: str) -> None:
+        """Tell the operator (the Targeting Setup status box, when there is one) and the developer log."""
+        _logger.info(msg)
+        say = getattr(self._tw, "_log", None)
+        if callable(say):
+            try:
+                say(msg)
+            except Exception:
+                _logger.debug("status log write failed", exc_info=True)
 
     def _parent_hw(self, src):
         """The CAPTURE's (H, W). Needed before cropping so the fluorescence channel axis is resolved
