@@ -420,6 +420,24 @@ def _pair_or_default(value, default):
     return list(default)
 
 
+# The name the pre-per-colour build gave an unnamed channel: ``ch{plane index}``, and a v3 session's one
+# collapsed plane is index 0.
+LEGACY_UNNAMED_CHANNEL = "ch0"
+
+
+def legacy_channel_name(channel_names) -> str:
+    """The stain name a schema-3 session's ONE channel carries into its color row: its recorded name, or
+    ``"ch0"`` when it had none (no names recorded, or a blank one).
+
+    Not the row's color label. The old build named an unnamed channel ``ch0`` everywhere, including the
+    WITec point names its gate groups are persisted by (``ch0_positive_c42_p0``); falling back to the row
+    label would export the same well's cells as ``Green_positive_…`` after the upgrade, splitting bands
+    collected before and after it into two gate groups for one gated population. A named channel keeps
+    its name as recorded."""
+    first = str((list(channel_names or []) or [""])[0])
+    return first if first.strip() else LEGACY_UNNAMED_CHANNEL
+
+
 def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
     """Carry a schema-v3 session's ONE fluorescence image into the fixed color rows. Pure.
 
@@ -446,7 +464,8 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
        name with no recorded name to be a renamed form of is dropped, named as the session saved it.
     3. ``gate_channel`` is that row's id exactly when a gate survived; ``collapse`` is ``"max"`` (the
        per-pixel max-merge the stored readouts were measured on, so they reproduce); rotation, offset,
-       original filename, name, ``bc.fl`` and ``fl_visible`` are carried.
+       original filename, name, ``bc.fl`` and ``fl_visible`` are carried. An unnamed channel is named
+       ``"ch0"`` (:func:`legacy_channel_name`), the name its gate groups were exported under.
     4. When the row has per-cell readouts, its provenance records the saved rotation and offset (the
        alignment those readouts correspond to), so a later rotate or nudge marks them out of date
        (:func:`readouts_out_of_date`). Only ``rot`` / ``offset`` are added — an alignment-only record
@@ -556,7 +575,7 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
         prov.setdefault("offset", list(offset))
     out["channels"] = [{
         "cid": cid, "slot": slot.key, "filename": b.get("filename"), "stored_as": b.get("stored_as"),
-        "sha256": b.get("sha256"), "rot": rot, "offset": offset, "name": (names[0] if names else ""),
+        "sha256": b.get("sha256"), "rot": rot, "offset": offset, "name": legacy_channel_name(names),
         "mode": "intensity", "collapse": "max",
         "shape": ([int(n) for n in shape[-2:]]
                   if isinstance(shape, (list, tuple)) and len(shape) >= 2 else None),

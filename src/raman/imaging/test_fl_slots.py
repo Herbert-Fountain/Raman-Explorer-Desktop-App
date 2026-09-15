@@ -819,7 +819,7 @@ def test_migrate_v3_treats_empty_channel_names_beside_a_block_as_one_channel():
         _v3_block(channel_names=[]), {"fl_color": "green"}, _v3_cells(), {"0": copy.deepcopy(_GATE_V3)})
     assert out["cells"][0]["fl"] == {"1": 7714.2} and out["cells"][1]["fl_raw"] == {"1": 1250.0}
     assert out["gates"] == {"1": _GATE_V3} and out["gate_channel"] == "1"
-    assert out["channels"][0]["name"] == ""
+    assert out["channels"][0]["name"] == "ch0"            # the name its gate groups were exported under
     assert out["warnings"] == []
 
 
