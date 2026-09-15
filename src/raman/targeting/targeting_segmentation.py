@@ -405,8 +405,9 @@ class SegmentationMixin(_Base):
 
     def _refresh_readouts_indicator(self):
         """Per-color readout status (fl_slots.readout_status_text): ✓ / out of date / failed / not
-        computed / not loaded / file missing for Blue, Green and Red. Orange when any loaded color is
-        out of date or its last compute failed, green when every loaded color is current, gray
+        (re)computed (Object mode) / not computed / not loaded / file missing for Blue, Green and Red.
+        Orange when any loaded color is out of date, its last compute failed, or it holds readouts that
+        Compute no longer updates (Object mode); green when every loaded color is current, gray
         otherwise. Also re-syncs the two dropdowns that list colors ("Fluorescence channel" for
         segmentation, "Gate used for targeting") — this refresher already runs after every per-color
         load, remove, restore and well swap (well_swap.OVERLAY_REFRESHERS)."""
@@ -418,7 +419,9 @@ class SegmentationMixin(_Base):
         loaded = _fls.loaded_cids(fl)
         stale = [cid for cid in loaded
                  if (_fls.channel(fl, cid) or {}).get("readout_error")
-                 or _fls.readouts_out_of_date(fl, cid)]
+                 or _fls.readouts_out_of_date(fl, cid)
+                 or (not _fls.measures_intensity(fl, cid)
+                     and any((c.get("fl") or {}).get(cid) is not None for c in cells))]
         if stale:
             self._lbl_readouts.setStyleSheet("color: #c65d00; font-weight: bold;")
         elif loaded and "✓" in text and "not computed" not in text:
@@ -1115,12 +1118,17 @@ class SegmentationMixin(_Base):
             return
         if self._state.get("_readouts_running"):
             return                                   # ignore re-entrant calls
-        chans = [cid for cid in loaded
-                 if ((_fls.channel(fl, cid) or {}).get("mode") or "intensity") == "intensity"]
+        chans = [cid for cid in loaded if _fls.measures_intensity(fl, cid)]
         if not chans:
             self._log("No loaded color is set to Intensity — set a color's mode to Intensity to compute "
                       "its readouts.", color="red")
             return
+        _skipped = [_fls.channel_label(fl, cid) for cid in loaded if cid not in chans]
+        if _skipped:
+            # Said, not silent: a skipped color keeps readouts from an earlier compute (from before any cell
+            # edit or flat-field change since), a cell added since has none, and its gate may still target.
+            self._log(f"Not recomputed (Object mode): {', '.join(_skipped)} — earlier readouts, if any, are "
+                      f"kept as they were. Set a color's mode to Intensity to compute it.", color="orange")
         # Computed on the MAIN thread on purpose. A background-threaded version
         # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
         # worker thread isn't reliably safe and can segfault (no catchable

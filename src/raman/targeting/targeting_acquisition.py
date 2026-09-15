@@ -818,6 +818,10 @@ class AcquisitionMixin(_Base):
             if (_fls.channel(fl, gc) or {}).get("readout_error"):
                 lines.append(f"Computing {label} readouts failed — the gate uses the readouts from an "
                              f"earlier compute.")
+            if not _fls.measures_intensity(fl, gc):
+                lines.append(f"{label} is set to Object mode, so Compute Per-Cell Readouts does not update its "
+                             f"readouts — the gate uses whatever an earlier compute left, and cells added "
+                             f"since have none. Set it to Intensity and compute again before exporting.")
             if _fls.readouts_out_of_date(fl, gc):
                 lines.append(f"{label} readouts are out of date (its rotation or alignment changed "
                              f"since they were computed) — compute per-cell readouts again before "

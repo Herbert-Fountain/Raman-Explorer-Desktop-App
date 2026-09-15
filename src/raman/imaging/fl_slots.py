@@ -194,6 +194,15 @@ def gates_for_targeting(fl: dict) -> dict:
     return {gc: gate} if gate else {}
 
 
+def measures_intensity(fl: dict, cid: str) -> bool:
+    """True when Compute Per-Cell Readouts measures color ``cid``: its readout mode is Intensity, which is also
+    what an unset mode or a missing record means. An Object-mode color is skipped by Compute, so any readouts
+    it holds are never brought up to date. The ONE rule the compute, the status line and the export preview's
+    gate warning share."""
+    _slot(cid)
+    return ((_records(fl).get(cid) or {}).get("mode") or "intensity") == "intensity"
+
+
 def _as_offset(value):
     if isinstance(value, (list, tuple, np.ndarray)) and len(value) == 2:
         try:
@@ -226,10 +235,13 @@ def readout_status_text(fl: dict, cells: list | None) -> str:
     Per slot, in SLOTS order and by slot label, first match wins: ``not loaded`` (no record, or a record
     with neither a plane nor a missing file), ``file missing`` (metadata-only record), ``failed`` (the
     record carries ``readout_error``: the last compute for this color raised — its earlier readouts are
-    kept, but the indicator never shows ✓ for it), ``not computed`` (no cell has a non-None readout for
-    it; NaN counts as computed; provenance alone does not count), ``out of date``
-    (:func:`readouts_out_of_date`), else ``✓``. ``"Readout Not Computed"`` when no channel record exists
-    at all. ``readout_error`` is runtime-only (never persisted).
+    kept, but the indicator never shows ✓ for it), ``not recomputed (Object mode)`` / ``not computed
+    (Object mode)`` (the color's mode is Object — :func:`measures_intensity` — so Compute skips it: readouts
+    it holds are from an earlier compute and never shown as ✓, and "out of date" would ask for a recompute
+    it never gets), ``not computed`` (no cell has a non-None readout for it; NaN counts as computed;
+    provenance alone does not count), ``out of date`` (:func:`readouts_out_of_date`), else ``✓``.
+    ``"Readout Not Computed"`` when no channel record exists at all. ``readout_error`` is runtime-only
+    (never persisted).
     """
     recs = _records(fl)
     if not any(recs.get(s.cid) is not None for s in SLOTS):
@@ -248,6 +260,8 @@ def readout_status_text(fl: dict, cells: list | None) -> str:
             status = "file missing" if rec.get("file_missing") else "not loaded"
         elif rec.get("readout_error"):
             status = "failed"
+        elif not measures_intensity(fl, s.cid):
+            status = ("not recomputed" if s.cid in with_readouts else "not computed") + " (Object mode)"
         elif s.cid not in with_readouts:
             status = "not computed"
         elif readouts_out_of_date(fl, s.cid):
