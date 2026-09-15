@@ -751,3 +751,125 @@ def test_readout_status_failed_ranks_below_not_loaded_and_file_missing_but_above
         "2": dict(fl_slots.new_channel("2"), plane=np.zeros((3, 5), np.uint8), readout_error="MemoryError: x")}}
     assert fl_slots.readout_status_text(fl, [{"id": 1, "fl": {}}]) == \
         "Readouts: Blue not loaded · Green file missing · Red failed"
+
+
+# ---- migrate_v3_fluorescence (Section 3) -------------------------------------------------------------
+# Every per-cell value, gate threshold and provenance record below is DISTINCT, so a readout re-keyed
+# onto the wrong row, or swapped with another cell's, cannot pass for a right one.
+
+_GATE_V3 = {"thresholds": [5001.84],
+            "groups": [{"name": "negative", "exclude": False, "target": False, "limit": 10},
+                       {"name": "positive", "exclude": False, "target": True, "limit": 0}]}
+_PROV_V3 = {"applied": True, "method": "polynomial"}
+
+
+def _v3_block(**over):
+    b = {"filename": "A1_SA-B-Gal.tif", "stored_as": "fluorescence.tif", "sha256": "ab" * 32,
+         "rot": 1, "offset": [4, -6], "channel_names": ["SA-B-Gal"], "shape": [1, 34, 36],
+         "readout_flatfield": {"0": dict(_PROV_V3)}}
+    b.update(over)
+    return b
+
+
+def _v3_cells():
+    return [{"id": 1, "x": 1.0, "y": 2.0, "fl": {"0": 7714.2}, "fl_raw": {"0": 7801.5}},
+            {"id": 2, "x": 3.0, "y": 4.0, "fl": {"0": 1203.9}, "fl_raw": {"0": 1250.0}},
+            {"id": 3, "x": 5.0, "y": 6.0}]                    # a cell with no readout at all
+
+
+@pytest.mark.parametrize("color,cid", [("blue", "0"), ("green", "1"), ("red", "2")])
+def test_migrate_v3_places_the_single_channel_in_its_display_colors_row(color, cid):
+    out = fl_slots.migrate_v3_fluorescence(
+        _v3_block(), {"fl_color": color}, _v3_cells(), {"0": copy.deepcopy(_GATE_V3)})
+    assert [c.get("fl") for c in out["cells"]] == [{cid: 7714.2}, {cid: 1203.9}, None]
+    assert [c.get("fl_raw") for c in out["cells"]] == [{cid: 7801.5}, {cid: 1250.0}, None]
+    assert "fl" not in out["cells"][2] and "fl_raw" not in out["cells"][2]
+    assert out["gates"] == {cid: _GATE_V3}
+    assert out["gate_channel"] == cid
+    (entry,) = out["channels"]
+    assert entry == {"cid": cid, "slot": fl_slots.SLOT_BY_CID[cid].key,
+                     "filename": "A1_SA-B-Gal.tif", "stored_as": "fluorescence.tif",
+                     "sha256": "ab" * 32, "rot": 1, "offset": [4, -6], "name": "SA-B-Gal",
+                     "mode": "intensity", "collapse": "max", "shape": [34, 36],
+                     "readout_flatfield": _PROV_V3}
+    assert out["warnings"] == []
+
+
+@pytest.mark.parametrize("color", ["magenta", "cyan", "gray"])
+def test_migrate_v3_puts_a_non_rgb_display_color_in_the_blue_row_and_says_so(color):
+    out = fl_slots.migrate_v3_fluorescence(_v3_block(), {"fl_color": color}, _v3_cells(), None)
+    assert out["channels"][0]["cid"] == "0" and out["cells"][0]["fl"] == {"0": 7714.2}
+    assert any(color in w and "Blue row" in w for w in out["warnings"]), out["warnings"]
+
+
+def test_migrate_v3_rekeys_a_name_keyed_pre_2026_07_08_session():
+    cells = [{"id": 1, "fl": {"SA-B-Gal": 88.5}, "fl_raw": {"SA-B-Gal": 91.25}}]
+    gates = {"SA-B-Gal": copy.deepcopy(_GATE_V3)}
+    block = _v3_block(readout_flatfield={"SA-B-Gal": dict(_PROV_V3)})
+    out = fl_slots.migrate_v3_fluorescence(block, {"fl_color": "red"}, cells, gates)
+    assert out["cells"][0]["fl"] == {"2": 88.5} and out["cells"][0]["fl_raw"] == {"2": 91.25}
+    assert out["gates"] == {"2": _GATE_V3} and out["gate_channel"] == "2"
+    assert out["channels"][0]["readout_flatfield"] == _PROV_V3
+
+
+def test_migrate_v3_treats_empty_channel_names_beside_a_block_as_one_channel():
+    # Every slide-cut bundle wrote channel_names []; the old restore dropped all of its readouts.
+    out = fl_slots.migrate_v3_fluorescence(
+        _v3_block(channel_names=[]), {"fl_color": "green"}, _v3_cells(), {"0": copy.deepcopy(_GATE_V3)})
+    assert out["cells"][0]["fl"] == {"1": 7714.2} and out["cells"][1]["fl_raw"] == {"1": 1250.0}
+    assert out["gates"] == {"1": _GATE_V3} and out["gate_channel"] == "1"
+    assert out["channels"][0]["name"] == ""
+    assert out["warnings"] == []
+
+
+def test_migrate_v3_without_a_block_keeps_leftover_readouts_on_a_metadata_only_row():
+    out = fl_slots.migrate_v3_fluorescence(None, {"fl_color": "blue"}, _v3_cells(), None)
+    (entry,) = out["channels"]
+    assert entry["cid"] == "0" and entry["stored_as"] is None and entry["filename"] is None
+    assert out["cells"][0]["fl"] == {"0": 7714.2}
+    assert out["gate_channel"] is None                   # no gate -> nothing may drive targeting
+
+
+def test_migrate_v3_of_a_session_that_never_had_fluorescence_is_empty():
+    cells = [{"id": 1, "x": 0.0, "y": 0.0}]
+    out = fl_slots.migrate_v3_fluorescence(None, {"fl_color": "red"}, cells, None)
+    assert out["channels"] == [] and out["gates"] == {} and out["gate_channel"] is None
+    assert out["display"] == {"fl_channels": {}, "fl_opacity": 70}
+    assert out["cells"] == cells and out["warnings"] == []
+
+
+def test_migrate_v3_sets_gate_channel_only_when_a_gate_exists():
+    out = fl_slots.migrate_v3_fluorescence(_v3_block(), {"fl_color": "green"}, _v3_cells(), {})
+    assert out["gates"] == {} and out["gate_channel"] is None
+
+
+def test_migrate_v3_carries_display_visibility_brightness_contrast_and_opacity():
+    disp = {"fl_color": "green", "fl_visible": False, "fl_opacity": 40,
+            "bc": {"bf": [3, 4], "fl": [12, -7]}}
+    out = fl_slots.migrate_v3_fluorescence(_v3_block(), disp, _v3_cells(), None)
+    assert out["display"] == {"fl_channels": {"1": {"visible": False, "bc": [12, -7]}},
+                              "fl_opacity": 40}
+
+
+def test_migrate_v3_drops_and_names_keys_a_single_plane_session_cannot_hold():
+    # A pre-collapse session with three named planes: only plane 0 exists in the collapsed image, so
+    # "1"/"2" must NOT land on the Green/Red rows (that would put one stain's values on another).
+    block = _v3_block(channel_names=["DAPI", "GFP", "RFP"])
+    cells = [{"id": 1, "fl": {"0": 10.5, "1": 20.5, "2": 30.5}}]
+    out = fl_slots.migrate_v3_fluorescence(block, {"fl_color": "blue"}, cells, None)
+    assert out["cells"][0]["fl"] == {"0": 10.5}
+    assert any("['1', '2']" in w for w in out["warnings"]), out["warnings"]
+
+
+def test_migrate_v3_reports_two_keys_that_collapse_onto_one_channel():
+    cells = [{"id": 1, "fl": {"0": 10.5, "SA-B-Gal": 11.5}}]
+    out = fl_slots.migrate_v3_fluorescence(_v3_block(), {"fl_color": "blue"}, cells, None)
+    assert any("per-cell readouts" in w for w in out["warnings"]), out["warnings"]
+
+
+def test_migrate_v3_never_mutates_its_inputs():
+    block, disp, cells, gates = (_v3_block(), {"fl_color": "red"}, _v3_cells(),
+                                 {"0": copy.deepcopy(_GATE_V3)})
+    before = copy.deepcopy((block, disp, cells, gates))
+    fl_slots.migrate_v3_fluorescence(block, disp, cells, gates)
+    assert (block, disp, cells, gates) == before

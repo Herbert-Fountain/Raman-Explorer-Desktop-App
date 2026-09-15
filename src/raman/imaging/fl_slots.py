@@ -407,3 +407,133 @@ def shift_plane_to_bf(plane, offset):
     out[max(dy, 0):h + min(dy, 0), max(dx, 0):w + min(dx, 0)] = \
         a[max(-dy, 0):h + min(-dy, 0), max(-dx, 0):w + min(-dx, 0)]
     return out
+
+
+# --------------------------------------------------------------------------------------------------
+# Schema-v3 migration (Section 3, spec 2026-09-14 §6.2)
+# --------------------------------------------------------------------------------------------------
+
+def _pair_or_default(value, default):
+    """``value`` as a 2-item list when it is a list/tuple of at least two items, else ``default``."""
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        return [value[0], value[1]]
+    return list(default)
+
+
+def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
+    """Carry a schema-v3 session's ONE fluorescence image into the fixed color rows. Pure.
+
+    A v3 session holds a single fluorescence image (``manifest["fluorescence"]`` = ``fl_block``), whose
+    per-cell readouts (``c["fl"]`` / ``c["fl_raw"]``), gates and flat-field provenance are keyed ``"0"``
+    — or, before 2026-07-08, by the channel NAME. This places that one channel in the row of the color
+    it was displayed in (``display["fl_color"]`` blue / green / red; any other color → Blue, with a
+    warning) and re-keys everything onto that row's fixed id:
+
+    1. ``fl_channels.migrate_fl_identity`` maps each key with the v3 ``channel_names``. An EMPTY list
+       beside a fluorescence block (every slide-cut bundle wrote ``[]``) is ONE unnamed channel — the
+       old restore dropped all of its readouts instead. A session with no fluorescence block whose
+       cells or gates still carry fluorescence keys (a v3 save after Remove, or with the file gone) is
+       ALSO one channel, restored metadata-only (``stored_as`` None), so those values stay attached to
+       a row instead of vanishing.
+    2. Only id ``"0"`` exists after v3's single-plane collapse. A key that maps elsewhere (a
+       pre-collapse multi-plane session) or not at all is DROPPED and named in ``warnings`` — never
+       moved onto another color's row. Two keys that land on the same id (the last one wins, as in
+       migrate_fl_identity) are reported too.
+    3. ``gate_channel`` is that row's id exactly when a gate survived; ``collapse`` is ``"max"`` (the
+       per-pixel max-merge the stored readouts were measured on, so they reproduce); rotation, offset,
+       original filename, name, ``bc.fl`` and ``fl_visible`` are carried.
+
+    Returns ``{"channels": [v4 manifest entry] (0 or 1), "cells": list | None (new dicts; the inputs are
+    never mutated), "gates": {cid: gate}, "gate_channel": cid | None,
+    "display": {"fl_channels": {cid: {"visible", "bc"}}, "fl_opacity": int}, "warnings": [str]}``.
+    """
+    from raman.imaging import fl_channels as _flc
+    display = display if isinstance(display, dict) else {}
+    block = fl_block if isinstance(fl_block, dict) else None
+    gates_in = gates if isinstance(gates, dict) else {}
+    rf_in = (block or {}).get("readout_flatfield")
+    rf_in = rf_in if isinstance(rf_in, dict) else {}
+    names = [str(n) for n in ((block or {}).get("channel_names") or [])]
+    try:
+        opacity = int(display.get("fl_opacity", 70))
+    except (TypeError, ValueError):
+        opacity = 70
+    out = {"channels": [], "cells": cells, "gates": {}, "gate_channel": None,
+           "display": {"fl_channels": {}, "fl_opacity": opacity}, "warnings": []}
+
+    keys = set(gates_in) | set(rf_in)
+    for c in cells or []:
+        for k in ("fl", "fl_raw"):
+            if isinstance(c.get(k), dict):
+                keys |= set(c[k])
+    if block is None and not keys:
+        return out                                   # this session never had fluorescence
+
+    color = display.get("fl_color")
+    cid = legacy_slot_cid(color)
+    slot = SLOT_BY_CID[cid]
+    if color is not None and color not in SLOT_BY_KEY:
+        out["warnings"].append(
+            f"This session's fluorescence image was shown in {color!r}, which is not one of the Blue, "
+            f"Green or Red rows, so it was placed in the {slot.label} row.")
+    mig_names = names or [""]
+    dropped, collided = set(), set()
+
+    def _rekey(d, what):
+        if not isinstance(d, dict) or not d:
+            return {}
+        got, lost = _flc.migrate_fl_identity(d, mig_names, report=True)
+        if len(got) + len(lost) < len(d):
+            collided.add(what)
+        dropped.update(str(k) for k in lost)
+        dropped.update(k for k in got if k != "0")
+        return {cid: got["0"]} if "0" in got else {}
+
+    if cells is not None:
+        new_cells = []
+        for c in cells:
+            nc = dict(c)
+            for k in ("fl", "fl_raw"):
+                if k in nc:
+                    v = _rekey(nc[k], "per-cell readouts")
+                    if v:
+                        nc[k] = v
+                    else:
+                        nc.pop(k)
+            new_cells.append(nc)
+        out["cells"] = new_cells
+    out["gates"] = _rekey(gates_in, "gates")
+    rf = _rekey(rf_in, "flat-field provenance")
+    out["gate_channel"] = cid if out["gates"] else None
+
+    b = block or {}
+    try:
+        rot = int(b.get("rot") or 0) % 4
+    except (TypeError, ValueError):
+        rot = 0
+    try:
+        offset = [int(b["offset"][0]), int(b["offset"][1])]
+    except (KeyError, TypeError, ValueError, IndexError):
+        offset = [0, 0]
+    shape = b.get("shape")
+    _bc_block = display.get("bc") if isinstance(display.get("bc"), dict) else {}
+    out["channels"] = [{
+        "cid": cid, "slot": slot.key, "filename": b.get("filename"), "stored_as": b.get("stored_as"),
+        "sha256": b.get("sha256"), "rot": rot, "offset": offset, "name": (names[0] if names else ""),
+        "mode": "intensity", "collapse": "max",
+        "shape": ([int(n) for n in shape[-2:]]
+                  if isinstance(shape, (list, tuple)) and len(shape) >= 2 else None),
+        "readout_flatfield": (dict(rf[cid]) if isinstance(rf.get(cid), dict) else None),
+    }]
+    out["display"]["fl_channels"] = {cid: {
+        "visible": bool(display.get("fl_visible", True)),
+        "bc": _pair_or_default(_bc_block.get("fl"), [0, 0])}}
+    if dropped:
+        out["warnings"].append(
+            f"{len(dropped)} fluorescence key(s) from this older session could not be placed in the "
+            f"{slot.label} row and were dropped (its image had one channel): {sorted(dropped)}")
+    if collided:
+        out["warnings"].append(
+            "Two different fluorescence keys mapped to the same channel in this older session's "
+            f"{', '.join(sorted(collided))}; only one value was kept for each.")
+    return out
