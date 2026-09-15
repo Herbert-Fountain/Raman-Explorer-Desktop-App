@@ -165,41 +165,15 @@ class SessionMixin(_Base):
         bf_ext = _os.path.splitext(bf_path)[1].lower() or ".png"
         bf_stored = "bright_field" + bf_ext
 
-        _fl_path = (self._state.get("fl") or {}).get("path")
-        from raman.core import app_state as _app_state
-        # The persisted FL concern (rot / channel_names / orig_name / gates) round-trips
-        # through the typed FLState — one place for the rot % 4 + gate-shape normalization.
-        # Built unconditionally so the gates key below is typed even when no FL image path
-        # exists (gates persist independently of the image).
-        _fl_typed = _app_state.FLState(
-            rot=int((self._state.get("fl") or {}).get("rot", 0)),
-            channel_names=[ch["name_w"].text().strip()
-                           for ch in (self._state.get("fl") or {}).get("channels", [])],
-            orig_name=(_os.path.basename(_fl_path) if _fl_path else None),
-            gates=(self._state.get("fl") or {}).get("gates"),
-            offset=(self._state.get("fl") or {}).get("offset") or [0, 0],
-        ).to_dict()
-        fl_stored = None; fl_manifest = None
-        if _fl_path and _os.path.exists(_fl_path):
-            _fl_ext = _os.path.splitext(_fl_path)[1].lower() or ".tif"
-            fl_stored = "fluorescence" + _fl_ext
-            _fl_stack = self._state["fl"].get("stack")
-            fl_manifest = {
-                "filename": _os.path.basename(_fl_path),
-                "stored_as": fl_stored,
-                "sha256": None,                 # filled by the worker
-                "rot": _fl_typed["rot"],
-                "offset": _fl_typed["offset"],  # FL-to-BF alignment nudge (display + readout sampling)
-                "channel_names": _fl_typed["channel_names"],
-                "shape": (list(_fl_stack.shape)
-                          if _fl_stack is not None else None),
-                # Per-channel readout provenance {cid: {"applied", "method"}} — recorded when
-                # readouts were computed, so a loaded session knows exactly which stored `fl`
-                # values are flat-field corrected (independent of the display toggle).
-                "readout_flatfield": (self._state.get("fl") or {}).get("readout_flatfield") or None,
-            }
-        else:
-            _fl_path = None
+        # Fluorescence (schema v4): one manifest entry per color the session holds — loaded OR
+        # metadata-only — so each color's name, mode, alignment and readout provenance survive even
+        # when its file is gone; one embedded member per color whose file is still on disk. Each
+        # entry's filename is the color's ORIGINAL name, never the basename of its path (after a
+        # reopen that path is a session-scratch extract). The builder is Qt-free and unit-tested.
+        from raman.session import session_io as _sio_fl
+        _fl_block = _sio_fl.fl_save_block(self._state.get("fl"))
+        for _flw in _fl_block["warnings"]:
+            self._log(f"⚠ {_flw}", color="orange")
 
         from raman.core import sample_pts_cache as _spc_s
         _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig
@@ -211,10 +185,9 @@ class SessionMixin(_Base):
         _disp_state = _app_state.DisplayState.from_dict(self._state)
         display_manifest = {
             "bf_visible": bool(self._tgl_bf.isChecked()),
-            "fl_visible": bool(self._tgl_fl.isChecked()),
-            "fl_color": self._fl_color_combo.currentData(),
-            "fl_opacity": int(self._sld_fl_opacity.value()),
-            "bc": {"bf": list(self._bc_vals["bf"]), "fl": list(self._bc_vals["fl"])},
+            # Per color {cid: {"visible", "bc"}} + the one shared opacity (schema v4).
+            **self._fl_display_manifest(),
+            "bc": {"bf": list(self._bc_vals["bf"])},
             "flatfield": bool(self._chk_flatfield.isChecked()),
             "flatfield_method": self._ff_method_combo.currentData() or "local",
             "view_flip_h": _disp_state.view_flip_h,
@@ -335,7 +308,8 @@ class SessionMixin(_Base):
                 if (self._state.get("scan_path") and _os.path.exists(self._state["scan_path"]))
                 else None
             ),
-            "fluorescence": fl_manifest,
+            "fluorescence_channels": _fl_block["channels"],
+            "fl_gate_channel": _fl_block["gate_channel"],
             "display": display_manifest,
             # Cross-session re-acquisition: the monotonic session revision (bumped on a round commit;
             # 0 for a fresh well). read_session exposes it so a later commit can arm the concurrent-
@@ -400,7 +374,7 @@ class SessionMixin(_Base):
             "zip_path": path,
             "manifest": manifest,
             "bf_path": bf_path, "bf_stored": bf_stored,
-            "fl_path": _fl_path, "fl_stored": fl_stored,
+            "fl_members": _fl_block["members"],
             "labels": self._state.get("labels"),
             "nucleus_mask": self._state.get("nucleus_mask"),
             "nucleus_manual_mask": self._state.get("nucleus_manual_mask"),
@@ -412,7 +386,7 @@ class SessionMixin(_Base):
                             if (self._state.get("stitch")
                                 and self._state["stitch"].get("plan")) else None),
             "mosaic_cells_csv": mosaic_cells_csv,
-            "gates": _fl_typed["gates"] or None,
+            "gates": _fl_block["gates"] or None,
             "region_polys": self._state.get("region_polys") or None,
             "include_polys": self._state.get("include_polys") or None,
             "blank_px": ([[float(x), float(y)] for x, y in _bpx] if _bpx else None),
@@ -475,6 +449,17 @@ class SessionMixin(_Base):
         from raman.core import qt_worker as _qw
         self._state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
             lambda: self._write_session_zip(data), _on_done, name="session-save")
+
+    def _fl_display_manifest(self):
+        """The per-color display part of a save: ``{"fl_channels": {cid: {"visible", "bc"}},
+        "fl_opacity"}`` for every color the session holds (loaded or metadata-only). Each color's
+        brightness/contrast is its own ``_bc_vals["fl<cid>"]`` pair — never another color's."""
+        from raman.imaging import fl_slots as _fls
+        _fl = self._state.get("fl") or {}
+        return {"fl_channels": {_c: {"visible": bool(self._tgl_fl_channels[_c].isChecked()),
+                                     "bc": list(self._bc_vals["fl" + _c])}
+                                for _c in _fls.present_cids(_fl)},
+                "fl_opacity": int(self._sld_fl_opacity.value())}
 
     def _restore_display_settings(self, disp, fl_display=None):
         """Re-apply a session's saved display settings — and, first and separately, the one saved value

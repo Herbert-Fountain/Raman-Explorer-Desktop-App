@@ -35,3 +35,24 @@ def test_perplexity_live_scenario_is_registered():
     # grab the scatter + right-side colorbar + animation frames)
     assert "perplexity_live" in gui_capture._SCENARIOS
     assert gui_capture._SCENARIOS["perplexity_live"] is gui_capture._scenario_perplexity_live
+
+
+def test_the_save_fingerprint_masks_each_colors_scratch_path_but_pins_its_color_and_member():
+    """After a session load every fluorescence color's path is a randomly named scratch extract, so
+    hashing it (even by basename) would make the save golden differ run to run. Two runs that differ
+    ONLY in those scratch names must fingerprint identically, and the color + member name stay pinned."""
+    def _data(tag):
+        return {"manifest": {"schema_version": 4,
+                             "fluorescence_channels": [{"cid": "0", "stored_as": "fluorescence_blue.tif",
+                                                        "filename": "LaminB1_Blue.tif"}]},
+                "fl_members": [
+                    {"cid": "0", "path": f"C:/scratch/pid1_{tag}/tmp{tag}a.tif",
+                     "stored_as": "fluorescence_blue.tif"},
+                    {"cid": "2", "path": f"C:/scratch/pid1_{tag}/tmp{tag}b.tif",
+                     "stored_as": "fluorescence_red.tif"}]}
+    a = gui_capture._save_session_fingerprint(_data("x7"))
+    b = gui_capture._save_session_fingerprint(_data("q2"))
+    assert a == b
+    assert a["artifacts"]["fl_members"] == [
+        {"cid": "0", "stored_as": "fluorescence_blue.tif", "path": "<present>"},
+        {"cid": "2", "stored_as": "fluorescence_red.tif", "path": "<present>"}]

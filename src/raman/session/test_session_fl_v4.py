@@ -405,3 +405,10 @@ def test_a_loaded_session_resaves_each_colors_original_bytes_from_its_scratch_ex
     assert [e["filename"] for e in man["fluorescence_channels"]] == [
         "LaminB1_Blue.tif", "LaminB1_Green.tif", "LaminB1_Red.tif"]
     assert all(os.path.dirname(m["path"]) == session_io._scratch_dir for m in block["members"])
+
+
+def test_the_three_session_schema_constants_move_together():
+    from raman.session import slide_bundle
+    from raman.targeting import targeting_common
+    assert (session_io._KNOWN_SCHEMA_VERSION == targeting_common._SESSION_SCHEMA_VERSION
+            == slide_bundle._SCHEMA_VERSION == 4)

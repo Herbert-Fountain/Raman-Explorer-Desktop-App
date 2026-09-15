@@ -35,10 +35,12 @@ _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
               "magenta": (230, 0, 230), "cyan": (0, 210, 210),
               "red": (255, 40, 40), "gray": (235, 235, 235)}
 
-# Schema version STAMPED into every session we write (v3 adds the FL image + display settings).
-# Its reader-side counterpart is ``session_io._KNOWN_SCHEMA_VERSION``, which flags a session written
-# by a NEWER app. The two are separate constants and must be bumped together; see the roadmap note.
-_SESSION_SCHEMA_VERSION = 3
+# Schema version STAMPED into every session we write (v3 added the FL image + display settings; v4,
+# 2026-09-14, stores fluorescence PER COLOR — "fluorescence_channels", one member per color).
+# Its reader-side counterpart is ``session_io._KNOWN_SCHEMA_VERSION`` (which also decides whether a
+# bundle is read as v4 or migrated from v3), and ``slide_bundle._SCHEMA_VERSION`` stamps slide-cut
+# wells. The three move together — pinned by test_session_fl_v4.py.
+_SESSION_SCHEMA_VERSION = 4
 
 # --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------
 # These seven were proven self-contained by ``symtable`` (zero free variables — they read

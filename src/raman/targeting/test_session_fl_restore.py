@@ -76,3 +76,24 @@ def test_restore_display_passes_the_per_color_block_to_the_display_restore(_app)
     SessionMixin._restore_display(ns, {"fl_display": fl_display},
                                   {"display": {"bf_visible": True}}, [], "wellB.zip")
     ns._restore_display_settings.assert_called_once_with({"bf_visible": True}, fl_display)
+
+
+def test_the_saved_display_block_records_each_present_colors_own_visibility_and_contrast(_app):
+    ns = _window(present=("0", "2"))
+    out = SessionMixin._fl_display_manifest(ns)
+    assert out == {"fl_channels": {"0": {"visible": True, "bc": [10, 20]},
+                                   "2": {"visible": False, "bc": [-5, 7]}},
+                   "fl_opacity": 55}
+
+
+def test_the_save_path_writes_the_v4_fluorescence_keys_and_none_of_the_retired_ones(_app):
+    """Pinned against _save_session itself (the restore mentions the same keys, so a family-wide search
+    could not fail): the per-color manifest + members are written, the single-image keys are not."""
+    import inspect
+    src = inspect.getsource(SessionMixin._save_session)
+    for key in ('"fluorescence_channels"', '"fl_gate_channel"', '"fl_members"', "fl_save_block",
+                "self._fl_display_manifest()"):
+        assert key in src, key
+    for retired in ('"fluorescence":', '"fl_path"', '"fl_stored"', '"fl_color"', '"fl_visible"',
+                    "_fl_color_combo", "basename(_fl_path)"):
+        assert retired not in src, retired

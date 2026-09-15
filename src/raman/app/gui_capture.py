@@ -246,9 +246,10 @@ def _save_session_fingerprint(data):
     Three classes of value are deliberately excluded, each for a measured reason:
 
       * `created` — wall-clock timestamp.
-      * the extracted-image temp NAMES (`bf_path`, `fl_path`, `fluorescence.filename`, …) — a session
-        load extracts into a fresh randomly-named scratch dir every time, so the name is per-run.
-        Their PRESENCE is pinned; their random name is not.
+      * the extracted-image temp NAMES (`bf_path`, each `fl_members[i].path`, `bright_field.filename`,
+        …) — a session load extracts into a fresh randomly-named scratch dir every time, so the name is
+        per-run. Their PRESENCE is pinned; their random name is not. (Each fluorescence color's
+        manifest `filename` is its ORIGINAL name since schema v4, so it is pinned.)
       * `results_snapshot` / `results_csv` — these carry PCA coordinates, and PCA here is **not
         bit-reproducible**: running the identical code twice moves PC1/PC2 by up to 6.2e-15 absolute
         (threaded/randomized SVD). Measured, not assumed — see the 2026-07-10 notebook entry. They are
@@ -320,18 +321,25 @@ def _save_session_fingerprint(data):
                        for f in sorted(dataclasses.fields(v), key=lambda f: f.name)}}
         return {"type": type(v).__name__}
 
-    VOLATILE_PATHS = {"bf_path", "fl_path", "point_list_path", "scan_path",
+    VOLATILE_PATHS = {"bf_path", "point_list_path", "scan_path",
                       "exclusions_log_path", "results_emb_path", "zip_path"}
     NONDETERMINISTIC = {"results_snapshot", "results_csv"}
 
     manifest = {k: v for k, v in (data.get("manifest") or {}).items() if k != "created"}
-    for _sec in ("bright_field", "fluorescence"):       # drop the per-run extracted temp name
+    for _sec in ("bright_field",):                      # drop the per-run extracted temp name
         if isinstance(manifest.get(_sec), dict):
             manifest[_sec] = {k: v for k, v in manifest[_sec].items() if k != "filename"}
 
     artifacts = {}
     for k, v in data.items():
         if k == "manifest" or k in NONDETERMINISTIC:
+            continue
+        if k == "fl_members":
+            # One member per fluorescence color. After a session load each `path` is a randomly named
+            # scratch extract, so only its PRESENCE is pinned; the color and member name are stable.
+            artifacts[k] = [{"cid": m.get("cid"), "stored_as": m.get("stored_as"),
+                             "path": ("<present>" if m.get("path") else "<absent>")}
+                            for m in (v or [])]
             continue
         artifacts[k] = ("<present>" if v else "<absent>") if k in VOLATILE_PATHS else _fp(v)
 
