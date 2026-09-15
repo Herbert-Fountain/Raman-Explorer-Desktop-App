@@ -134,6 +134,7 @@ class ExploreWindow:
     _hist: "pg.BarGraphItem"
     _hist_h: "pg.BarGraphItem"
     _thr_line: "pg.InfiniteLine"
+    _thr_drag_cancelled: bool                  # the line's next "finished" signal is a right-click cancel
     # NOTE: ``_brush`` is intentionally NOT declared here — it is a METHOD name
     # (``def _brush(self, rgba)``) that the code also overwrites with an attribute
     # (``self._brush = pg.mkBrush(...)``). Declaring it would collide with the method
@@ -1397,7 +1398,8 @@ class ExploreWindow:
         """Split cells by the draggable line: > line = positive (gated red).
         During a drag only the dots recolor (cheap); the BF membrane outline
         (an expensive full-image trace) catches up when the drag finishes.
-        ``by_operator`` is True only for the release of a dragged line (see _write_fl_gate_config)."""
+        ``by_operator`` is True only for the release of a dragged line (see _write_fl_gate_config), never
+        for a drag cancelled with a right-click (see _on_threshold_line_finished)."""
         if not self._thr_line.isVisible() or self._art.get("ids") is None:
             return
         _, yv = self._axis_values(self._axis_state["y"])
@@ -1443,6 +1445,38 @@ class ExploreWindow:
                 if _fls:
                     self._lbl_status.setText("Stain threshold → " + _fls)
                     self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _on_threshold_line_clicked(self, line, ev):
+        """sigClicked of the threshold line: note whether this click CANCELS a drag. pyqtgraph's InfiniteLine
+        answers a right-click during a drag by snapping back to where the drag started and emitting
+        sigPositionChangeFinished — the same signal a release emits. sigClicked fires first, while the line
+        is still ``moving``, which is the only moment the two can be told apart."""
+        from qtpy.QtCore import Qt as _Qt_c
+        self._thr_drag_cancelled = bool(line.moving) and ev.button() == _Qt_c.MouseButton.RightButton
+
+
+    def _on_threshold_line_dragged(self, line):
+        """sigDragged of the threshold line: while a drag is really in progress (``moving``), no earlier
+        cancel note applies, so a stale one can never swallow this drag's release. pyqtgraph's own cancel
+        emits sigDragged after clearing ``moving``, so it leaves its note in place."""
+        if line.moving:
+            self._thr_drag_cancelled = False
+
+
+    def _on_threshold_line_finished(self):
+        """sigPositionChangeFinished of the threshold line: a release or a right-click cancel.
+
+        A release is the operator's completed action: apply the split, save the gate and make the shown
+        color the gate used for targeting. A cancel only redraws the split at the restored line. Nothing
+        is written during a drag, so writing nothing leaves every gate and ``gate_channel`` exactly as they
+        were before it — an abandoned gesture must not choose the targeting gate (spec §5.6), least of all
+        a color showing only its automatic median gate, which nobody set."""
+        cancelled, self._thr_drag_cancelled = self._thr_drag_cancelled, False
+        if cancelled:
+            self._apply_threshold(False)
+        else:
+            self._apply_threshold(True, by_operator=True)
 
 
     def _set_external_selection(self, ids):
@@ -2725,8 +2759,13 @@ class ExploreWindow:
         _thr_throttle.timeout.connect(lambda: self._apply_threshold(False))
         _thr_line.sigPositionChanged.connect(
             lambda: None if _thr_throttle.isActive() else _thr_throttle.start())
-        _thr_line.sigPositionChangeFinished.connect(      # operator released the line: it may set gate_channel
-            lambda: (_thr_throttle.stop(), self._apply_threshold(True, by_operator=True)))
+        # pyqtgraph emits sigPositionChangeFinished for a RIGHT-CLICK that cancels a drag as well as for a
+        # release; sigClicked runs first, while the line is still moving, so a cancel is noted there.
+        self._thr_drag_cancelled = False
+        _thr_line.sigClicked.connect(self._on_threshold_line_clicked)
+        _thr_line.sigDragged.connect(self._on_threshold_line_dragged)
+        _thr_line.sigPositionChangeFinished.connect(      # released (may set gate_channel) or cancelled
+            lambda: (_thr_throttle.stop(), self._on_threshold_line_finished()))
         fl_combo.currentTextChanged.connect(
             lambda _=None: (self._recompute_scatter(), self._position_threshold()))
 

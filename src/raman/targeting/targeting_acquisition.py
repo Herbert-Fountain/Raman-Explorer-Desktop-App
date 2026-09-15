@@ -598,6 +598,8 @@ class AcquisitionMixin(_Base):
                  f"exported / {_n_col} collected band(s); recorded to the band "
                  "audit trail (saved with the session).", color="orange")
         self._state["_band_plan_sig"] = _new_sig
+        _fl_bp = self._state.get("fl") or {}
+        _gates_used = _copy_bp.deepcopy(_fls_bp.gates_for_targeting(_fl_bp))
         self._state["band_plan"] = {
             "plan": plan, "surface": surf, "transform": transform,
             "tolerance_um": tol, "z0_um": float(plan.z_min_um),
@@ -607,8 +609,13 @@ class AcquisitionMixin(_Base):
             "cell_group": cell_group,               # cell_id -> gate label
             # The targeting gate the band cells were selected with. The band export reuses this
             # snapshot, so the preview warns when the live choice/thresholds have since changed.
-            "gates_used": _copy_bp.deepcopy(
-                _fls_bp.gates_for_targeting(self._state.get("fl") or {})),
+            "gates_used": _gates_used,
+            # ... and the readouts that gate read (per gated color: provenance alignment + a digest of
+            # every cell's value). Recomputing readouts leaves the gate dict unchanged, so without this a
+            # realign + recompute cleared every warning while the band export still wrote the cells the
+            # OLD readouts selected (review finding, 2026-09-15).
+            "readouts_used": {cid: _fls_bp.readout_basis(_fl_bp, self._state.get("mosaic_cells"), cid)
+                              for cid in _gates_used},
             "band_blanks": band_blanks,             # band_idx -> [blank idx]
             "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
             "blank_ids_snap": _blank_ids_snap,      # stable id by blank idx (fallback)
@@ -692,16 +699,17 @@ class AcquisitionMixin(_Base):
         self._write_export_manifest(plan, base, paths, scope)
         return paths
 
-    def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None):
+    def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None, readouts_used=None):
         """Write the {base}.manifest.json provenance sidecar. Best-effort: a
         manifest failure must never block the point-list export the operator
         needs, so it is logged, not raised. ``gates``: the {cid: gate} that
-        selected these cells (None = the live targeting gate; see _gates_meta)."""
+        selected these cells (None = the live targeting gate); ``readouts_used``:
+        the readouts that gate read (None = the live readouts; see _gates_meta)."""
         import os as _os, json as _json
         from raman.targeting.targeting_export import build_export_manifest as _bem
         try:
             manifest = _bem(
-                plan, scope=scope, gates_meta=self._gates_meta(gates),
+                plan, scope=scope, gates_meta=self._gates_meta(gates, readouts_used),
                 fiducial_labels=self._fiducial_labels(),
                 output_files=[_os.path.basename(p) for p in csv_paths],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
@@ -740,21 +748,31 @@ class AcquisitionMixin(_Base):
         return [str(lm.get("label", f"L{i}")) for i, lm in
                 enumerate(_lmk.complete_landmarks(self._state["landmarks"]))]
 
-    def _gates_meta(self, gates=None):
-        """The APPLIED FL gate as plain dicts for the manifest: channel display name + its cid, whether its
-        readouts were out of date at export, group name, thresholds, rank direction, target/exclude,
-        per-group cap. Other colors' gates did not select cells, so they are not recorded as applied.
+    def _gates_meta(self, gates=None, readouts_used=None):
+        """The APPLIED FL gate as plain dicts for the manifest: channel display name + its cid, whether the
+        readouts that selected the cells were out of date at export, group name, thresholds, rank
+        direction, target/exclude, per-group cap. Other colors' gates did not select cells, so they are
+        not recorded as applied.
 
         ``gates`` is the ``{cid: gate}`` that selected the exported cells: by default the live choice
         (``fl_slots.gates_for_targeting``); a focal-band export passes the band plan's ``gates_used``
-        snapshot, because its cells were selected when the bands were computed ({} = no gate)."""
+        snapshot, because its cells were selected when the bands were computed ({} = no gate).
+
+        ``readouts_used`` is the matching ``{cid: fl_slots.readout_basis}`` (the band plan's): the readouts
+        those cells were selected FROM. They are out of date when the color's alignment has moved since
+        they were computed, or when its readouts have been recomputed or changed since the bands were
+        computed — the band's cells then came from superseded readouts, even if the live ones are current.
+        None (a whole-population export, or a plan without the record) = the live readouts."""
         from raman.imaging import fl_channels as _flc
         from raman.imaging import fl_slots as _fls
         fl = self._state.get("fl") or {}
+        cells = self._state.get("mosaic_cells")
         gates = _fls.gates_for_targeting(fl) if gates is None else gates
         out = []
         for cid, g in gates.items():
             ths = list(g.get("thresholds") or [])
+            stale = bool(_fls.readouts_out_of_date(fl, cid)
+                         or _fls.readouts_changed_since((readouts_used or {}).get(cid), fl, cells, cid))
             for grp in (g.get("groups") or []):
                 if not (grp.get("target") or grp.get("exclude")):
                     continue
@@ -763,7 +781,7 @@ class AcquisitionMixin(_Base):
                 except Exception:
                     rank = None
                 out.append({"channel": _fls.display_name(fl, cid), "cid": cid,
-                            "readouts_out_of_date": bool(_fls.readouts_out_of_date(fl, cid)),
+                            "readouts_out_of_date": stale,
                             "name": grp.get("name"), "thresholds": ths,
                             "rank": rank, "target": bool(grp.get("target")),
                             "exclude": bool(grp.get("exclude")),
@@ -827,9 +845,19 @@ class AcquisitionMixin(_Base):
                              f"since they were computed) — compute per-cell readouts again before "
                              f"exporting.")
         bp = self._state.get("band_plan")
-        if bp is not None and bp.get("gates_used", gates) != gates:
+        # Compared by what the gate SELECTS (fl_slots.same_targeting_gates), not dict equality: Explore
+        # rewrites the shown color's unchanged gate with "limit: 0" where the Gate dialog wrote no key.
+        if bp is not None and not _fls.same_targeting_gates(bp.get("gates_used", gates), gates):
             lines.append("Focal bands were computed with a different fluorescence gate — click Compute "
                          "Bands again so the band export uses the gate shown here.")
+        elif bp is not None and gates and _fls.readouts_changed_since(
+                (bp.get("readouts_used") or {}).get(gc), fl, self._state.get("mosaic_cells"), gc):
+            # Same gate, different readouts: realigned and recomputed (as the line above asks), the
+            # flat-field toggle, a replaced plane. The band export would write the cells the OLD readouts
+            # selected.
+            lines.append(f"{_fls.channel_label(fl, gc)} readouts changed after the focal bands were "
+                         f"computed — click Compute Bands again so the band export targets the cells the "
+                         f"current readouts select.")
         return "\n".join(lines)
 
     def _preview_plan(self, force_whole=False):
@@ -1501,12 +1529,14 @@ class AcquisitionMixin(_Base):
             msg = self._export_one_band(prev["band_idx"])
             if "wrote" in str(msg) and self._state.get("point_list_path"):
                 _base = _osm.path.splitext(self._state["point_list_path"])[0]
-                # The band cells were selected at Compute Bands with the gate the band plan snapshotted;
-                # record THAT gate, not whatever is chosen now (the preview warns when the two differ).
+                # The band cells were selected at Compute Bands with the gate the band plan snapshotted,
+                # reading the readouts it recorded; record THAT gate and whether THOSE readouts are out of
+                # date, not whatever is chosen or recomputed now (the preview warns when they differ).
+                _bp_m = self._state.get("band_plan") or {}
                 self._write_export_manifest(
                     prev["plan"], _base,
                     [_osm.path.basename(self._state["point_list_path"])], prev["scope"],
-                    gates=(self._state.get("band_plan") or {}).get("gates_used"))
+                    gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"))
             self._refresh_band_list(); self._refresh_band_overlay()
             return msg
         if _tex.export_needs_confirm(prev["summary"]):

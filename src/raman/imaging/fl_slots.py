@@ -229,6 +229,92 @@ def readouts_out_of_date(fl: dict, cid: str) -> bool:
             or then_off != _as_offset(rec.get("offset", [0, 0])))
 
 
+# ---- what a targeting gate selected its cells FROM ----------------------------------------------------
+# A focal-band plan keeps the cells its gate selected at Compute Bands, and the band export writes those
+# cells later. The plan therefore records the gate AND the readouts it read; the export preview compares
+# both with the live state, and the band manifest's ``readouts_out_of_date`` describes the readouts the
+# band's cells were chosen with — not whatever was recomputed afterwards (review finding, 2026-09-15).
+
+def _gate_selection_key(gate):
+    """``gate`` reduced to what decides which cells it selects and how they are labelled, or None when it
+    cannot be read as a gate. Mirrors how ``fl_channels.resolve_gates`` and ``cap_gate_targets`` READ a
+    gate: thresholds as sorted floats; per group, in order, its name, truthy exclude / target, and the cap
+    ``int(limit or 0)`` where anything <= 0 means no cap. Explore writes "no cap" as ``limit: 0`` and the
+    Gate dialog omits the key — the same gate, so it must not look like a gate change."""
+    try:
+        thresholds = tuple(sorted(float(t) for t in gate["thresholds"]))
+        groups = []
+        for g in gate["groups"]:
+            try:
+                cap = int(g.get("limit") or 0)
+            except (TypeError, ValueError):
+                cap = 0
+            groups.append((g.get("name"), bool(g.get("exclude")), bool(g.get("target")), max(cap, 0)))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return thresholds, tuple(groups)
+
+
+def same_targeting_gates(a, b) -> bool:
+    """True when two ``{cid: gate}`` dicts (:func:`gates_for_targeting`'s shape) select and label the same
+    cells: the same colors, each gate equal under the resolve/cap reading. A gate that cannot be read that
+    way is compared by plain equality, so an unreadable change is never hidden."""
+    a, b = a or {}, b or {}
+    if set(a) != set(b):
+        return False
+    for cid in a:
+        ka, kb = _gate_selection_key(a[cid]), _gate_selection_key(b[cid])
+        if ka is None or kb is None:
+            if a[cid] != b[cid]:
+                return False
+        elif ka != kb:
+            return False
+    return True
+
+
+def _exact_value(v) -> str:
+    try:
+        return float(v).hex()          # exact, and one spelling for numpy and Python floats ('nan' for NaN)
+    except (TypeError, ValueError):
+        return repr(v)
+
+
+def readout_signature(cells, cid) -> str:
+    """Digest of every cell's ``fl[cid]`` readout — the numbers a gate on ``cid`` selects cells from. Exact
+    values keyed by cell id, independent of list order; cells with no value for ``cid`` (None) are skipped,
+    as ``resolve_gates`` skips them. Any changed value, or a cell gaining or losing a readout, changes the
+    digest; another color's values never do."""
+    import hashlib
+    pairs = sorted((str(c.get("id")), _exact_value(v)) for c in (cells or [])
+                   if isinstance(c.get("fl"), dict) and (v := c["fl"].get(cid)) is not None)
+    h = hashlib.blake2b(digest_size=16)
+    for cell_id, value in pairs:
+        h.update(f"{cell_id}={value}\n".encode())
+    return h.hexdigest()
+
+
+def readout_basis(fl, cells, cid) -> dict:
+    """What ``cid``'s readouts are right now: ``{"rot", "offset"}`` = the alignment its provenance says they
+    were computed at (None when unrecorded) and ``"signature"`` = :func:`readout_signature`. A band plan
+    stores this per gated color; :func:`readouts_changed_since` compares it with the live readouts. The
+    alignment is kept beside the values because a recompute at another alignment is new readouts even
+    when the numbers happen to coincide."""
+    prov = ((fl or {}).get("readout_flatfield") or {}).get(cid)
+    prov = prov if isinstance(prov, dict) else {}
+    offset = _as_offset(prov.get("offset"))
+    return {"rot": _as_rot(prov.get("rot")), "offset": (list(offset) if offset is not None else None),
+            "signature": readout_signature(cells, cid)}
+
+
+def readouts_changed_since(basis, fl, cells, cid) -> bool:
+    """True when ``cid``'s readouts are no longer the ones ``basis`` (a :func:`readout_basis` record) was
+    taken from — recomputed at another alignment, or with any different value. Only ``cid``'s own
+    readouts count. No basis (nothing was recorded) -> False: there is nothing to compare against."""
+    if not isinstance(basis, dict):
+        return False
+    return basis != readout_basis(fl, cells, cid)
+
+
 def readout_status_text(fl: dict, cells: list | None) -> str:
     """Per-color readout status line, e.g. ``"Readouts: Blue ✓ · Green out of date · Red not loaded"``.
 
