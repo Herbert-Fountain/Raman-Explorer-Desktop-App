@@ -2377,12 +2377,20 @@ def test_flatfield_method_local_warns_and_reverts_on_decline(_app):
     ns._on_compute_readouts.assert_not_called()
 
 
+def _one_loaded_color_fl():
+    """Per-color channels (2026-09-14): a loaded color is a channel record with a plane (was fl['stack'])."""
+    import numpy as np
+    from raman.imaging import fl_slots
+    return {"channels": {"1": dict(fl_slots.new_channel("1"), plane=np.zeros((3, 5), np.uint16))},
+            "gates": {}, "gate_channel": None, "readout_flatfield": {}}
+
+
 def test_flatfield_method_local_applies_on_confirm(_app):
     from unittest.mock import MagicMock, patch
     ns = MagicMock()
     ns._ff_method_combo.currentData.return_value = "local"
     ns._chk_flatfield.isChecked.return_value = True
-    ns._state = {"mosaic_cells": [{"id": 1}], "fl": {"stack": "S"}}
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": _one_loaded_color_fl()}
     with patch("raman.app.dialogs.confirm", return_value=True):
         targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
     ns._on_compute_readouts.assert_called_once()            # confirmed -> recompute with Local Patchy
@@ -2393,11 +2401,25 @@ def test_flatfield_method_polynomial_applies_without_a_warning(_app):
     ns = MagicMock()
     ns._ff_method_combo.currentData.return_value = "polynomial"
     ns._chk_flatfield.isChecked.return_value = True
-    ns._state = {"mosaic_cells": [{"id": 1}], "fl": {"stack": "S"}}
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": _one_loaded_color_fl()}
     with patch("raman.app.dialogs.confirm") as _c:
         targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
     assert not _c.called, "the safe default is applied without a warning"
     ns._on_compute_readouts.assert_called_once()
+
+
+def test_flatfield_method_change_does_not_recompute_with_no_color_loaded(_app):
+    # The control for the two above: a record without a plane (file missing) is not a loaded color.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._ff_method_combo.currentData.return_value = "polynomial"
+    ns._chk_flatfield.isChecked.return_value = True
+    fl = _one_loaded_color_fl()
+    fl["channels"]["1"]["plane"] = None
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": fl}
+    with patch("raman.app.dialogs.confirm"):
+        targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
+    ns._on_compute_readouts.assert_not_called()
 
 
 # --- _on_laser_obj_changed: objective picker -> NA field + laser-spot refresh (B2.136) ----------------

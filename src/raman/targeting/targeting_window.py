@@ -2362,12 +2362,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         spn_fl_dy.valueChanged.connect(lambda _v: self._nudge_fl())
         btn_reset_fl_align.clicked.connect(self._reset_fl_alignment)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
-        # Toggling flat-field re-runs the readouts (units change), but only once
-        # cells + a loaded color actually exist — otherwise it's a no-op.
-        chk_flatfield.toggled.connect(
-            lambda _=None: self._on_compute_readouts()
-            if (_state.get("mosaic_cells") and _fls.loaded_cids(_state.get("fl") or {}))
-            else None)
+        # Toggling flat-field re-runs the readouts (units change), but only once cells and at least one
+        # color are loaded — otherwise it's a no-op (SegmentationMixin._on_flatfield_toggled).
+        chk_flatfield.toggled.connect(self._on_flatfield_toggled)
         ff_method_combo.currentIndexChanged.connect(self._on_flatfield_method_changed)
 
     def _build_fl_channel_row(self, slot, form):

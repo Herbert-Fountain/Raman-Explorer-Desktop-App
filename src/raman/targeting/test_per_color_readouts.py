@@ -141,3 +141,150 @@ def test_the_built_panel_has_the_fluorescence_channel_row_under_segment_on(_app)
     assert combo.parentWidget().isHidden()                 # "Segment on:" defaults to bright field
     tw._seg_input_combo.setCurrentIndex(tw._seg_input_combo.findData("fl"))
     assert not combo.parentWidget().isHidden()
+
+
+# ---- per-color readouts (Task 2b.5) ---------------------------------------------------------------
+
+def test_each_color_is_read_from_its_own_plane_at_its_own_offset(_app):
+    tw = _win(_three_colors())
+    cells = tw._state["mosaic_cells"]
+    cells[0]["fl"] = {"2": 777.0}
+    cells[0]["fl_raw"] = {"2": 778.0}                        # Red (Object mode) sentinel
+    tw._on_compute_readouts()
+    blue_exp = _flc.compute_cell_readouts(_cells(), _plane(1000), offset=(0, 0))
+    green_exp = _flc.compute_cell_readouts(_cells(), _plane(20000), offset=(3, -2))
+    for c in cells:
+        assert c["fl"]["0"] == blue_exp[c["id"]]
+        assert c["fl"]["1"] == green_exp[c["id"]]
+        assert c["fl_raw"]["1"] == green_exp[c["id"]]
+    assert cells[0]["fl"]["2"] == 777.0 and cells[0]["fl_raw"]["2"] == 778.0   # Object mode untouched
+    assert "2" not in cells[1].get("fl", {})
+    prov = tw._state["fl"]["readout_flatfield"]
+    assert prov["1"]["offset"] == [3, -2] and prov["1"]["rot"] == 0
+    assert prov["0"]["offset"] == [0, 0] and set(prov) == {"0", "1"}
+    assert tw.dirty, "per-cell readouts are a saved change"
+
+
+def test_recomputing_one_color_leaves_the_others_bit_identical(_app):
+    fl = _three_colors()
+    tw = _win(fl)
+    tw._on_compute_readouts()
+    green_before = [c["fl"]["1"] for c in tw._state["mosaic_cells"]]
+    green_prov = dict(fl["readout_flatfield"]["1"])
+    fl["channels"]["1"]["mode"] = "object"                 # only Blue is recomputed now
+    fl["channels"]["0"]["plane"] = _plane(5000)            # ... from a changed plane
+    tw._on_compute_readouts()
+    blue_exp = _flc.compute_cell_readouts(_cells(), _plane(5000), offset=(0, 0))
+    assert [c["fl"]["0"] for c in tw._state["mosaic_cells"]] == [blue_exp[1], blue_exp[2]]
+    assert [c["fl"]["1"] for c in tw._state["mosaic_cells"]] == green_before
+    assert fl["readout_flatfield"]["1"] == green_prov
+
+
+def test_a_colors_capture_model_is_never_applied_to_another_color(_app):
+    tw = _win(_three_colors(), flatfield=True)
+    tw._on_compute_readouts()
+    prov = tw._state["fl"]["readout_flatfield"]
+    raw_g = _flc.compute_cell_readouts(_cells(), _plane(20000), offset=(3, -2))
+    assert prov["1"]["scope"] == "capture"
+    assert [c["fl"]["1"] for c in tw._state["mosaic_cells"]] == [raw_g[1] / 2.0, raw_g[2] / 2.0]
+    assert prov["0"]["scope"] != "capture", "Green's capture model was applied to Blue"
+
+
+def test_every_color_gets_the_bright_field_cell_mask_even_after_labels_were_cleared(_app, monkeypatch):
+    """Behavioral twin of test_resegment_invalidation's static guard: with the label mask cleared (as a
+    re-segmentation leaves it), each color's flat-field still excludes the cells."""
+    seen = []
+    real = _flc.compute_readouts_dual
+
+    def _spy(cells, image, **kw):
+        seen.append(kw.get("cell_mask"))
+        return real(cells, image, **kw)
+    monkeypatch.setattr(_flc, "compute_readouts_dual", _spy)
+    tw = _win(_three_colors(), flatfield=True)
+    tw._state["labels"] = None
+    tw._on_compute_readouts()
+    assert len(seen) == 2 and all(m is not None and m.any() for m in seen)
+
+
+def test_a_failed_color_keeps_its_old_readouts_but_never_shows_a_check(_app, monkeypatch):
+    fl = _three_colors()
+    tw = _win(fl)
+    tw._on_compute_readouts()                                # both Intensity colors computed once
+    green_before = [c["fl"]["1"] for c in tw._state["mosaic_cells"]]
+    real = _flc.compute_readouts_dual
+    green_plane = fl["channels"]["1"]["plane"]
+
+    def _boom(cells, image, **kw):
+        if image is green_plane:
+            raise MemoryError("simulated")
+        return real(cells, image, **kw)
+    monkeypatch.setattr(_flc, "compute_readouts_dual", _boom)
+    fl["channels"]["0"]["plane"] = _plane(3000)
+    tw._on_compute_readouts()
+    blue_exp = _flc.compute_cell_readouts(_cells(), _plane(3000), offset=(0, 0))
+    assert [c["fl"]["0"] for c in tw._state["mosaic_cells"]] == [blue_exp[1], blue_exp[2]]
+    assert [c["fl"]["1"] for c in tw._state["mosaic_cells"]] == green_before   # kept, not wiped
+    assert fl["channels"]["1"]["readout_error"].startswith("MemoryError")
+    text = tw._lbl_readouts.text()
+    assert "Green failed" in text and "Green ✓" not in text and "Blue ✓" in text, text
+    assert any(c == "red" and "Green" in m for c, m in tw.logs)
+    monkeypatch.setattr(_flc, "compute_readouts_dual", real)
+    tw._on_compute_readouts()                                 # a later success clears the failure
+    assert "readout_error" not in fl["channels"]["1"]
+    assert "Green ✓" in tw._lbl_readouts.text()
+
+
+def test_nothing_loaded_refuses_and_names_missing_files(_app):
+    fl = _three_colors()
+    for rec in fl["channels"].values():
+        rec["plane"] = None
+        rec["file_missing"] = True
+    tw = _win(fl)
+    tw._on_compute_readouts()
+    assert not any("fl" in c for c in tw._state["mosaic_cells"])
+    assert tw.logs and tw.logs[-1][0] == "red" and "file not found" in tw.logs[-1][1]
+
+
+def test_flatfield_toggle_recomputes_only_when_cells_and_a_color_are_loaded(_app):
+    calls = []
+    tw = _win(_three_colors())
+    tw._on_compute_readouts = lambda: calls.append(1)
+    tw._on_flatfield_toggled(True)
+    assert calls == [1]
+    tw._state["fl"] = {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}
+    tw._on_flatfield_toggled(True)
+    assert calls == [1], "no color loaded -> the toggle must not recompute"
+
+
+def test_the_built_flatfield_checkbox_recomputes_when_a_color_is_loaded(_app):
+    from raman.targeting.test_targeting_window import _mk
+    tw, _reg, _ops, _shared = _mk()
+    tw.open()
+    calls = []
+    tw._on_compute_readouts = lambda: calls.append(1)
+    tw._chk_flatfield.setChecked(not tw._chk_flatfield.isChecked())     # nothing loaded: no-op
+    assert calls == []
+    tw._state["mosaic_cells"] = _cells()
+    tw._state["fl"] = _three_colors()
+    tw._chk_flatfield.setChecked(not tw._chk_flatfield.isChecked())
+    assert calls == [1]
+
+
+def test_a_stain_rename_relabels_both_color_dropdowns_through_the_real_indicator(_app):
+    """Section 2a's name handler calls _refresh_readouts_indicator (Task 2b.3). This pins, with the REAL
+    indicator, that it re-lists BOTH dropdowns that label colors with the stain name — rendered combo text,
+    not only the record — and keeps both choices."""
+    fl = _three_colors()
+    fl["gates"]["1"] = {"thresholds": [1.0], "groups": [
+        {"name": "negative", "exclude": False, "target": False},
+        {"name": "positive", "exclude": False, "target": True}]}
+    fl["gate_channel"] = "1"
+    tw = _seg_win(fl, "1")
+    tw._gate_channel_combo = QComboBox()
+    tw._refresh_gate_channel_combo()
+    assert tw._seg_fl_channel_combo.currentText() == "Green (LaminB1)"
+    tw._on_fl_name_edited("1", "Nucleoporin")
+    assert tw._seg_fl_channel_combo.currentText() == "Green (Nucleoporin)"
+    assert tw._gate_channel_combo.currentText() == "Green (Nucleoporin)"
+    assert tw._seg_fl_channel_combo.currentData() == "1" and tw._gate_channel_combo.currentData() == "1"
+    assert tw._lbl_readouts.text().startswith("Readouts: ")

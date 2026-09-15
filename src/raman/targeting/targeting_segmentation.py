@@ -393,14 +393,29 @@ class SegmentationMixin(_Base):
                   f"{d['flow_threshold']:.2f}, detection {d['cellprob_threshold']:.2f}, {diam_txt}.")
 
     def _refresh_readouts_indicator(self):
+        """Per-color readout status (fl_slots.readout_status_text): ✓ / out of date / failed / not
+        computed / not loaded / file missing for Blue, Green and Red. Orange when any loaded color is
+        out of date or its last compute failed, green when every loaded color is current, gray
+        otherwise. Also re-syncs the two dropdowns that list colors ("Fluorescence channel" for
+        segmentation, "Gate used for targeting") — this refresher already runs after every per-color
+        load, remove, restore and well swap (well_swap.OVERLAY_REFRESHERS)."""
+        from raman.imaging import fl_slots as _fls
         cells = self._state.get("mosaic_cells") or []
-        n = sum(1 for c in cells if c.get("fl"))
-        if n:
-            self._lbl_readouts.setText(f"✓ Readout Computed: {n} Cells")
+        fl = self._state.get("fl") or {}
+        text = _fls.readout_status_text(fl, cells)
+        self._lbl_readouts.setText(text)
+        loaded = _fls.loaded_cids(fl)
+        stale = [cid for cid in loaded
+                 if (_fls.channel(fl, cid) or {}).get("readout_error")
+                 or _fls.readouts_out_of_date(fl, cid)]
+        if stale:
+            self._lbl_readouts.setStyleSheet("color: #c65d00; font-weight: bold;")
+        elif loaded and "✓" in text and "not computed" not in text:
             self._lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
         else:
-            self._lbl_readouts.setText("Readout Not Computed")
             self._lbl_readouts.setStyleSheet("color: gray;")
+        self._refresh_seg_fl_channel_combo()
+        self._refresh_gate_channel_combo()
 
     def _show_mosaic_cells(self):
         """Overlay segmented cells on the BF in overview coords: included =
@@ -1017,28 +1032,45 @@ class SegmentationMixin(_Base):
                     self._ff_method_combo.setCurrentIndex(_pi)
                 self._ff_method_combo.blockSignals(False)
                 return
+        from raman.imaging import fl_slots as _fls
         if (self._chk_flatfield.isChecked() and self._state.get("mosaic_cells")
-                and (self._state.get("fl") or {}).get("stack") is not None):
+                and _fls.loaded_cids(self._state.get("fl") or {})):
+            self._on_compute_readouts()
+
+    def _on_flatfield_toggled(self, *_):
+        """"Apply Flatfield Correction" toggled: the readout units change, so recompute every loaded
+        Intensity color — but only once cells and at least one color are loaded (otherwise a no-op)."""
+        from raman.imaging import fl_slots as _fls
+        if self._state.get("mosaic_cells") and _fls.loaded_cids(self._state.get("fl") or {}):
             self._on_compute_readouts()
 
     def _on_compute_readouts(self):
+        """Compute per-cell readouts for every LOADED color whose mode is Intensity, each from its own
+        plane, with its own alignment offset and its own capture-scoped illumination model. The flat-field
+        checkbox and method are global. Other colors' stored readouts, and Object-mode colors, are left
+        exactly as they were (per-cid merge). A color whose compute raises keeps its earlier readouts but
+        is marked failed (``readout_error`` on its record), so the indicator never shows ✓ for it."""
         from raman.imaging import fl_channels as _flc
+        from raman.imaging import fl_slots as _fls
         cells = self._state.get("mosaic_cells") or []
-        stack = self._state["fl"]["stack"]
+        fl = self._state.get("fl") or {}
         if not cells:
             self._log("Segment cells first.", color="red")
             return
-        if stack is None:
-            self._log("Load an FL tiff first.", color="red")
+        loaded = _fls.loaded_cids(fl)
+        if not loaded:
+            _missing = [_fls.channel_label(fl, c) for c in _fls.present_cids(fl)]
+            self._log("Load a fluorescence tiff into a color row first."
+                      + (f" ({', '.join(_missing)}: file not found — add it again.)" if _missing else ""),
+                      color="red")
             return
         if self._state.get("_readouts_running"):
             return                                   # ignore re-entrant calls
-        chans = [(ch["index"],
-                  ch["name_w"].text().strip() or f"ch{ch['index']}")
-                 for ch in self._state["fl"]["channels"]
-                 if ch["mode_w"].currentData() == "intensity"]
+        chans = [cid for cid in loaded
+                 if ((_fls.channel(fl, cid) or {}).get("mode") or "intensity") == "intensity"]
         if not chans:
-            self._log("No intensity channels configured.", color="red")
+            self._log("No loaded color is set to Intensity — set a color's mode to Intensity to compute "
+                      "its readouts.", color="red")
             return
         # Computed on the MAIN thread on purpose. A background-threaded version
         # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
@@ -1067,48 +1099,64 @@ class SegmentationMixin(_Base):
         # indicator is painted first. It was briefly placed before it.
         labels = self._ensure_blank_labels()
         cmask = (labels > 0) if labels is not None else None
+        _failed = []
         try:
-            for idx, name in chans:
-                img = stack[idx]
-                # Keep BOTH the raw and the (optionally) flat-field-corrected readout, and
-                # record the modification — the raw is never discarded (data traceability).
-                # A well cropped from a shared multi-well capture carries the model fitted over that
-                # whole capture. Passing it makes the wells comparable; refitting per crop would
-                # leave the between-well illumination difference entirely uncorrected.
-                raw, active, prov = _flc.compute_readouts_dual(
-                    cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method,
-                    field=self._state.get("fl_capture_field"), offset=self._fl_offset())
+            for cid_key in chans:
+                ch = _fls.channels(fl).get(cid_key)
+                name = _fls.channel_label(fl, cid_key)
+                try:
+                    # Keep BOTH the raw and the (optionally) flat-field-corrected readout, and record the
+                    # modification — the raw is never discarded (data traceability). Each color brings
+                    # its OWN plane, its OWN alignment offset (readouts sample at x-dx, y-dy; the
+                    # flat-field lookup stays at the unshifted centroid — 2026-08-06) and its OWN
+                    # capture-scoped illumination model: one color's model must never divide another
+                    # color's intensities. A well cropped from a shared multi-well capture carries the
+                    # model fitted over that whole capture; refitting per crop would leave the
+                    # between-well illumination difference uncorrected. The ONE bright-field cell mask
+                    # is shared by every color (built above via _ensure_blank_labels).
+                    raw, active, prov = _flc.compute_readouts_dual(
+                        cells, ch["plane"], flatfield_on=flatfield_on, cell_mask=cmask, method=method,
+                        field=ch.get("capture_field"), offset=self._fl_offset(cid_key))
+                except Exception as _exc:
+                    # Per color: earlier readouts (if any) stay, but the color is marked failed so the
+                    # indicator and the export preview never present them as a current ✓.
+                    ch["readout_error"] = f"{type(_exc).__name__}: {_exc}"
+                    _failed.append(name)
+                    self._log(f"ERROR computing {name} readouts: {_exc} — its earlier readouts, if any, "
+                              f"are kept and marked failed.", color="red")
+                    continue
                 if prov["applied"] and prov.get("scope") == "capture":
-                    self._log(f"Channel '{name}': flat-field corrected using the model fitted over "
+                    self._log(f"{name}: flat-field corrected using the model fitted over "
                               f"the whole capture (comparable across its wells).", color="gray")
                 elif prov["applied"]:
-                    self._log(f"Channel '{name}': flat-field corrected (per image).",
-                              color="gray")
+                    self._log(f"{name}: flat-field corrected (per image).", color="gray")
                 elif flatfield_on:
-                    self._log(f"Channel '{name}': flat-field skipped — too little "
-                              "background.", color="orange")
-                cid_key = _flc.cid(idx)
+                    self._log(f"{name}: flat-field skipped — too little background.", color="orange")
+                # The alignment the values were sampled at: a later rotate/nudge of this color makes
+                # them "out of date" (fl_slots.readouts_out_of_date) instead of silently current.
+                prov = dict(prov, rot=int(ch.get("rot") or 0),
+                            offset=list(ch.get("offset") or [0, 0]))
                 for c in cells:
-                    # Key per-cell readouts by the STABLE channel id (plane index), not the
-                    # mutable name, so a later rename never orphans them. `name` is kept for
-                    # the log lines / flat-field messages only. `fl` = the active (corrected
-                    # when applied) value the app uses; `fl_raw` = the always-preserved raw.
-                    cid = c.get("id")
-                    c.setdefault("fl", {})[cid_key] = active.get(cid)
-                    c.setdefault("fl_raw", {})[cid_key] = raw.get(cid)
-                # Per-channel readout provenance, recorded at compute time (more robust than
-                # the display-toggle flag, which can drift from the stored values).
-                self._state["fl"].setdefault("readout_flatfield", {})[cid_key] = prov
+                    # Keyed by the color's FIXED slot cid, merged per cid: recomputing Green never
+                    # touches Blue's or Red's stored values. `fl` = the active (corrected when applied)
+                    # value the app uses; `fl_raw` = the always-preserved raw.
+                    _id = c.get("id")
+                    c.setdefault("fl", {})[cid_key] = active.get(_id)
+                    c.setdefault("fl_raw", {})[cid_key] = raw.get(_id)
+                fl.setdefault("readout_flatfield", {})[cid_key] = prov
+                ch.pop("readout_error", None)
                 vals = [v for v in active.values() if v == v]  # drop NaN
                 if vals:
-                    self._log(f"Channel '{name}': readout range "
-                         f"[{min(vals):.1f}, {max(vals):.1f}] over "
-                         f"{len(vals)} cells.")
+                    self._log(f"{name}: readout range [{min(vals):.1f}, {max(vals):.1f}] over "
+                              f"{len(vals)} cells.")
         except Exception as _exc:
             self._log(f"ERROR computing readouts: {_exc}", color="red")
         finally:
             self._state["_readouts_running"] = False
             self._hide_loading()
+        if _failed:
+            self._log(f"Readouts failed for {', '.join(_failed)} — see the errors above. The other "
+                      f"colors were computed.", color="red")
         self._refresh_readouts_indicator()
 
     def _nucleus_cell_footprint(self):
