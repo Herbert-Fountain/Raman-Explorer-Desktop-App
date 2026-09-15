@@ -1434,8 +1434,10 @@ class SessionMixin(_Base):
         self._clear_fl_channel_items(_st.cid)
         _kept = ", and the image stays in the session file when it is saved" if _extract else ""
         self._log(f"⚠ {_label} fluorescence ({_shown}): {_problem} — {_why or 'no image was saved'}. "
-                  f"Its per-cell readouts and gate were kept{_kept}; add the file again with Add Tiff File "
-                  f"in the {_label} row.", color="orange")
+                  f"Its per-cell readouts and gate were kept for now{_kept}. Adding the file again with Add "
+                  f"Tiff File in the {_label} row keeps its rotation and alignment but discards its per-cell "
+                  f"readouts and gate — compute per-cell readouts and set its gate again afterwards.",
+                  color="orange")
         return False
 
     def _read_session(self, path, progress_cb=None):

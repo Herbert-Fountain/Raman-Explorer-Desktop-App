@@ -282,6 +282,7 @@ class _TargetingSurface(Protocol):
     def _refresh_gate_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # GatingMixin; Acquisition + Segmentation call it
     def _open_gate_dialog(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin; a color row's Gate button
     def _gate_warning_text(self, *args: Any, **kwargs: Any) -> Any: ...         # AcquisitionMixin
+    def _refresh_export_gate_warning(self, *args: Any, **kwargs: Any) -> Any: ...  # AcquisitionMixin; Display calls it after a nudge/rotation
     def _refresh_nucleus_points(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_segment_lock(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin; called by Acquisition + Session
     def _refresh_cell_edit_lock(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin; paired with the segment lock

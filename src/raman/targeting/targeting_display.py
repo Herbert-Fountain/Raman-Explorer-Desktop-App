@@ -875,8 +875,8 @@ class DisplayMixin(_Base):
         """Main-thread half of loading one color (GUI thread only). An interactive load or replace
         (``restoring=False``) first clears color ``cid`` exactly — fl_slots.clear_channel drops each
         cell's readout and raw readout, the flat-field record, the gate and the record — keeping only
-        the row's stain name and readout mode. A session restore keeps what the restore already put
-        back. It then stores the plane and its provenance (path, original filename, how the file became
+        the row's stain name, readout mode and alignment offset (its rotation was decided when the load
+        started and arrives in ``res``). A session restore keeps what the restore already put back. It then stores the plane and its provenance (path, original filename, how the file became
         one plane, the rotation it was read at, the capture-scoped illumination model), draws the
         color, turns its toggle on and refreshes the rows and controls. Other colors — their readouts,
         gates, names, brightness/contrast and alignment — are never touched."""
@@ -887,6 +887,11 @@ class DisplayMixin(_Base):
         slot = _fls.SLOT_BY_CID[cid]
         prev = _fls.channel(fl, cid)
         _keep = {k: prev.get(k) for k in ("name", "mode")} if prev is not None else {}
+        if prev is not None:
+            # The offset is the operator's registration of this ROW, not a property of the file, so a
+            # Replace (or re-adding a file-missing color) keeps it exactly as it keeps the rotation.
+            # Recreated at (0, 0) it was silently undone, and the next compute sampled off-alignment.
+            _keep["offset"] = list(self._fl_offset(cid))
         if not restoring:
             if fl.get("gate_channel") == cid:
                 self._log(f"The {slot.label} gate was the gate used for targeting — targeting now uses no "
@@ -935,6 +940,15 @@ class DisplayMixin(_Base):
             if res.get("plane_sums"):
                 self._log(f"{slot.label} file color-plane signal sums (red, green, blue): "
                           f"{list(res.get('plane_sums'))}; used the {slot.key} plane.", color="gray")
+            _peaks = res.get("plane_peaks")
+            if res.get("collapse") == "max" and _peaks:
+                # The legacy rule MERGES planes, so without this line a two-stain composite merged into
+                # one readout would leave no record (the pre-per-colour load logged the same peaks).
+                self._log(f"{slot.label} file had {len(_peaks)} color planes (peak per plane, in file "
+                          f"order: {list(_peaks)}); they were merged into one plane by the per-pixel "
+                          f"maximum, the legacy rule for this file. If more than one peak is high, the "
+                          f"file may hold more than one stain and every {slot.label} readout mixes them.",
+                          color="gray")
             _shown = orig_name or _os.path.basename(str(res.get("path") or ""))
             self._log(f"Loaded {slot.label} fluorescence: {_shown} ({plane.shape[0]}×{plane.shape[1]}).")
         return True
@@ -942,10 +956,11 @@ class DisplayMixin(_Base):
     def _on_rotate_fl(self):
         """Rotate the ALIGNING color's image 90° on a worker thread (only that color). On success that
         color's rotation is incremented and the session marked dirty. Its readouts are NOT deleted —
-        fl_slots.readouts_out_of_date now reports them out of date, as for a nudge. Refused while a load
-        or rotation is in flight, and for a well cut from a shared capture (its per-well region and
-        illumination model are in the capture's own frame). A rotation that finishes after the bright
-        field or that color's image changed is dropped with a log line."""
+        fl_slots.readouts_out_of_date now reports them out of date, as for a nudge (the readouts line and
+        the export gate warning are refreshed the same way). Refused while a load or rotation is in
+        flight, and for a well cut from a shared capture (its per-well region and illumination model are
+        in the capture's own frame). A rotation that finishes after the bright field or that color's
+        image changed is dropped with a log line."""
         from raman.imaging import fl_channels as _flc
         from raman.imaging import fl_slots as _fls
         cid = self._aligning_cid()
@@ -986,6 +1001,10 @@ class DisplayMixin(_Base):
             self._show_fl_channel(cid)
             self._rebuild_fl_rows()
             self._refresh_readouts_indicator()        # its readouts are now out of date
+            try:                                      # ...which the warning beside Export must say at once
+                self._refresh_export_gate_warning()
+            except Exception as _pe:                  # display-only: never hide the rotation that happened
+                self._log(f"Could not refresh the export gate warning: {_pe}", color="orange")
             self._log(f"Rotated {label} fluorescence 90°.")
 
         def _rotate_fl():
@@ -1043,7 +1062,10 @@ class DisplayMixin(_Base):
     def _nudge_fl(self):
         """Apply the X/Y spin boxes (full-res pixels) as the ALIGNING color's FL-to-BF offset, live. Only
         that color's two items move (setRect). Readouts are NOT recomputed here (2026-08-06 rule); the
-        color's readouts now report out of date until Compute Per-Cell Readouts runs again."""
+        color's readouts now report out of date until Compute Per-Cell Readouts runs again — in the
+        readouts line and, when it is the targeting gate's color, in the warning beside Export. Only that
+        warning is rewritten: an offset changes no stored readout, so no gated cell, and re-planning the
+        export on every spin-box click is not needed."""
         from raman.imaging import fl_slots as _fls
         cid = self._aligning_cid()
         ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
@@ -1057,6 +1079,10 @@ class DisplayMixin(_Base):
         self._mark_dirty()                            # the color's alignment is a saved change
         self._place_fl_channel_items(cid)
         self._refresh_readouts_indicator()
+        try:
+            self._refresh_export_gate_warning()
+        except Exception as _pe:                      # display-only: the nudge is already applied and saved
+            self._log(f"Could not refresh the export gate warning: {_pe}", color="orange")
 
     def _reset_fl_alignment(self):
         """Zero the ALIGNING color's offset, via the same path as an ordinary nudge."""
@@ -1181,9 +1207,12 @@ class DisplayMixin(_Base):
         _read_fl_arrays, which view_repair mirrors. Kept ONLY for legacy inputs, so their numbers
         reproduce: a color migrated from a schema-3 session, and a never-saved experiment well whose
         source names one pre-per-colour ``fl`` file (well_swap.WellSwapDriver._read_fl_colours, which
-        places it in the Blue row). Same keys as _read_fl_channel."""
+        places it in the Blue row). Same keys as _read_fl_channel, plus ``plane_peaks``: the peak of each
+        plane that was merged (None for a one-plane file), so the apply can leave an audit line of what
+        each merged plane carried — the only sign that a composite's stains were merged into one."""
         res = self._read_fl_arrays(path, bf_hw, rot, roi=roi, parent_hw=parent_hw)
         return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
+                "plane_peaks": res["plane_peaks"],
                 "warning": None, "capture_field": res["capture_field"],
                 "resampled_from": res["resampled_from"], "rot": int(rot) % 4}
 
@@ -1195,7 +1224,8 @@ class DisplayMixin(_Base):
         button is disabled meanwhile (no silently refused click). The rotation is decided HERE, at the
         start, because the worker applies it: a replaced (or metadata-only) color keeps its own; a new
         color takes the rotation shared by the loaded colors, or 0 when they disagree (said in orange).
-        The result is applied only if the bright field and this row's load generation are still the
+        The alignment offset needs no decision here: the apply keeps a replaced color's own, and a new
+        color starts at (0, 0). The result is applied only if the bright field and this row's load generation are still the
         ones the load started from — one that finishes after a bright-field swap, a well swap or a
         Remove is dropped with a log line."""
         import os as _os
