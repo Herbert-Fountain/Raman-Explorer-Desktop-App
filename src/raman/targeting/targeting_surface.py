@@ -162,6 +162,7 @@ class _TargetingSurface(Protocol):
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
     _seg_fl_channel_combo: "QComboBox"   # which loaded color "Segment on" fluorescence uses (cid data)
+    _seg_fl_choice: "str | None"         # the operator's chosen segmentation color (cid), kept across reloads
     _gate_channel_combo: "QComboBox"     # "Gate used for targeting": None or the gated color's cid
     _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
@@ -276,6 +277,7 @@ class _TargetingSurface(Protocol):
     def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
     def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # GatingMixin; used by _fl_label_to_name
     def _refresh_seg_fl_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _on_seg_fl_channel_chosen(self, *args: Any, **kwargs: Any) -> Any: ...     # SegmentationMixin
     def _set_gate_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin
     def _refresh_gate_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # GatingMixin; Acquisition + Segmentation call it
     def _open_gate_dialog(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin; a color row's Gate button

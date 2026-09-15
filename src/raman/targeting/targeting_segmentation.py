@@ -980,6 +980,12 @@ class SegmentationMixin(_Base):
             self._log("Segment on fluorescence needs a fluorescence image loaded first — add a color, "
                       "then choose it in 'Fluorescence channel'.", color="red")
             return None
+        chosen = getattr(self, "_seg_fl_choice", None)
+        if chosen is not None and chosen != cid:
+            # The operator's color is not loaded in this well, so the dropdown fell back to another one.
+            # Said in orange: a cell set cut from a different stain is not comparable with the last one.
+            self._log(f"{_fls.channel_label(fl, chosen)}, the color chosen for segmentation, is not loaded "
+                      f"— segmenting on {_fls.channel_label(fl, cid)} instead.", color="orange")
         dx, dy = self._fl_offset(cid)
         if round(dx) or round(dy):
             self._log(f"Segmenting on {_fls.channel_label(fl, cid)}, shifted by its alignment offset "
@@ -988,22 +994,39 @@ class SegmentationMixin(_Base):
             self._log(f"Segmenting on {_fls.channel_label(fl, cid)}.")
         return _fls.shift_plane_to_bf(plane, (dx, dy))
 
+    def _on_seg_fl_channel_chosen(self):
+        """The operator picked a color in "Fluorescence channel": remember it as THE choice, apart from the
+        dropdown's contents. A well swap, session open or bright-field load clears every color — emptying
+        the dropdown for a moment — and re-adds the new well's colors Blue first, so a choice kept only in
+        the dropdown came back as Blue while "Segment on:" stayed on Fluorescence, and the next Segment
+        Cells ran on another stain. Wired to ``activated`` as well as ``currentIndexChanged``: deliberately
+        re-picking the color already shown (a fallback) is a choice too."""
+        combo = getattr(self, "_seg_fl_channel_combo", None)
+        cid = combo.currentData() if combo is not None and combo.count() else None
+        if cid is not None:
+            self._seg_fl_choice = cid
+
     def _refresh_seg_fl_channel_combo(self):
-        """Re-list the loaded colors in "Fluorescence channel" (keeping the chosen color when it is still
-        loaded) and show the row only when "Segment on:" uses fluorescence. Signals blocked: a refresh is
-        never an operator choice."""
+        """Re-list the loaded colors in "Fluorescence channel" and show the row only when "Segment on:" uses
+        fluorescence. Selects the operator's chosen color (``_seg_fl_choice``) whenever it is loaded — even
+        after the list was emptied in between — else keeps the color shown, else the first loaded one; a
+        fallback never replaces the choice. Signals blocked: a refresh is never an operator choice."""
         from raman.imaging import fl_slots as _fls
         combo = getattr(self, "_seg_fl_channel_combo", None)
         if combo is None:
             return
         fl = self._state.get("fl") or {}
         prev = combo.currentData() if combo.count() else None
+        chosen = getattr(self, "_seg_fl_choice", None)
         combo.blockSignals(True)
         try:
             combo.clear()
             for cid in _fls.loaded_cids(fl):
                 combo.addItem(_fls.channel_label(fl, cid), cid)
-            idx = combo.findData(prev) if prev is not None else -1
+            idx = -1
+            for want in (chosen, prev):
+                if want is not None and idx < 0:
+                    idx = combo.findData(want)
             combo.setCurrentIndex(idx if idx >= 0 else (0 if combo.count() else -1))
         finally:
             combo.blockSignals(False)

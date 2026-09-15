@@ -1336,6 +1336,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._seg_fl_channel_combo = seg_fl_channel_combo
         _seg_fl_h.addWidget(seg_fl_channel_combo, 1)
         grp_seg_layout.addWidget(_seg_fl_row)
+        # The operator's color is kept apart from the list, which every well swap empties for a moment.
+        self._seg_fl_choice = None
+        seg_fl_channel_combo.currentIndexChanged.connect(lambda _i: self._on_seg_fl_channel_chosen())
+        seg_fl_channel_combo.activated.connect(lambda _i: self._on_seg_fl_channel_chosen())
         seg_input_combo.currentIndexChanged.connect(lambda _i: self._refresh_seg_fl_channel_combo())
         self._refresh_seg_fl_channel_combo()
         _seg_diam_row = QWidget()
