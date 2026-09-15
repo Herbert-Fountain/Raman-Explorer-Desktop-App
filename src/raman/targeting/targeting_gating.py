@@ -440,7 +440,11 @@ class GatingMixin(_Base):
 
     def _on_fl_mode_changed(self, cid):
         """Color ``cid``'s readout mode changed (Intensity / Object): store it on that color's record — it
-        decides whether Compute Per-Cell Readouts measures the color — and mark the session dirty."""
+        decides whether Compute Per-Cell Readouts measures the color — and mark the session dirty.
+
+        Then refresh the readouts indicator and the export preview: an Object-mode color's readouts are no
+        longer kept current, so neither may go on showing them as a ✓ or gating on them without a warning
+        until something else happens to refresh them."""
         from raman.imaging import fl_slots as _fls
         ch = _fls.channel(self._state.get("fl") or {}, cid)
         w = (getattr(self, "_fl_row_widgets", None) or {}).get(cid)
@@ -448,6 +452,8 @@ class GatingMixin(_Base):
             return
         ch["mode"] = w["mode"].currentData() or "intensity"
         self._mark_dirty()
+        self._refresh_readouts_indicator()
+        self._refresh_export_preview()
 
     def _on_exclude_no_nucleus(self):
         _cstat = self._state.get("nucleus_cell_status") or {}

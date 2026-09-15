@@ -1297,6 +1297,17 @@ class SessionMixin(_Base):
         refresh = getattr(self, "_refresh_sensitivity_label", None)
         if callable(refresh):
             refresh()
+        # The color these cells were segmented on becomes the "Fluorescence channel" choice again, so Segment
+        # Cells / Find More Cells on the reopened well runs on that stain. It is applied when the colors are
+        # (they are restored after this). Only a record naming a real color moves it: a bright-field run or a
+        # session saved before the input was recorded names none, and the operator's own choice stands.
+        from raman.imaging.fl_slots import SLOT_BY_CID
+        _seg_cid = (parsed or {}).get("fl_cid")
+        if isinstance(_seg_cid, str) and _seg_cid in SLOT_BY_CID:
+            self._seg_fl_choice = _seg_cid
+            refresh_fl = getattr(self, "_refresh_seg_fl_channel_combo", None)
+            if callable(refresh_fl):
+                refresh_fl()
         if parsed is None and (self._state.get("mosaic_cells") or []):
             # Saved before the settings travelled with the cells. Worth saying: "Find More Cells" has
             # nothing to step forward FROM, so it starts from Cellpose's defaults and its first press

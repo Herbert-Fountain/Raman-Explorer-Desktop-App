@@ -74,9 +74,10 @@ class SegmentationMixin(_Base):
                 labels = None
         return labels
 
-    def _apply_segmentation_result(self, cells, for_well=None):
+    def _apply_segmentation_result(self, cells, for_well=None, seg_input=None):
         """Install a fresh segmentation result into state, invalidating everything keyed to the OLD
-        cell numbering.
+        cell numbering. ``seg_input`` is which image the run segmented, captured when it was launched
+        (see :meth:`_record_segmentation_params`).
 
         Extracted from the ``_finish_ok`` closure inside ``_on_segment_mosaic`` so the invalidation
         set is a single testable unit — as a nested closure it could not be exercised without
@@ -107,7 +108,7 @@ class SegmentationMixin(_Base):
         self._state["mosaic_cells"] = cells
         # Record the settings alongside the cells they produced. Without this the next session cannot
         # tell what made them, and "find more cells" steps from Cellpose's defaults instead.
-        self._record_segmentation_params(len(cells))
+        self._record_segmentation_params(len(cells), seg_input)
         self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
         # The label MASK is keyed on cell id too, and is the one that bites hardest: consumers do
         # `labels[y, x] -> cid` (the Results BF click handler) and `labels == cid` (the BF overlays),
@@ -270,18 +271,28 @@ class SegmentationMixin(_Base):
         return {"flow_threshold": max(flow, knobs["flow_threshold"]),
                 "cellprob_threshold": min(prob, knobs["cellprob_threshold"])}
 
-    def _record_segmentation_params(self, n_cells):
-        """Remember what produced this cell set, so a later session can step forward from it."""
+    def _record_segmentation_params(self, n_cells, seg_input=None):
+        """Remember what produced this cell set, so a later session can step forward from it.
+
+        ``seg_input`` (from the launch) adds WHICH image Cellpose saw: ``input`` ("bf" | "fl" | "both") and,
+        for fluorescence, ``fl_cid``, ``fl_name``, ``fl_offset`` and ``fl_rot``. That is part of the method as
+        much as the knobs are: the manifest and the slide / coverslip bundles copy only this record, and a cell
+        set cut from a fluorescence stain is biased toward the cells that stain marks, so without it a reopened
+        well could not say whether its cells came from bright field, Blue or Green, or at what offset. Absent
+        (a caller that does not know) records the knobs alone, as before."""
         knobs = self._segmentation_knobs()
         _combo = getattr(self, "_seg_model_combo", None)
         _model = _combo.currentData() if _combo is not None else "cpsam"
-        self._state["seg_params"] = {
+        rec = {
             "flow_threshold": float(knobs["flow_threshold"]),
             "cellprob_threshold": float(knobs["cellprob_threshold"]),
             "diameter_px": float(self._seg_mosaic_diam.value()),
             "model": _model if isinstance(_model, str) else "cpsam",  # cpsam | cyto3 — segmentation provenance
             "n_cells": int(n_cells),
         }
+        # Fresh lists: the record is saved state and must not alias the launch's capture.
+        rec.update({k: (list(v) if isinstance(v, (list, tuple)) else v) for k, v in (seg_input or {}).items()})
+        self._state["seg_params"] = rec
 
     def _refresh_sensitivity_label(self):
         """Say which rung is in use, or 'custom' once the knobs no longer match one.
@@ -394,8 +405,9 @@ class SegmentationMixin(_Base):
 
     def _refresh_readouts_indicator(self):
         """Per-color readout status (fl_slots.readout_status_text): ✓ / out of date / failed / not
-        computed / not loaded / file missing for Blue, Green and Red. Orange when any loaded color is
-        out of date or its last compute failed, green when every loaded color is current, gray
+        (re)computed (Object mode) / not computed / not loaded / file missing for Blue, Green and Red.
+        Orange when any loaded color is out of date, its last compute failed, or it holds readouts that
+        Compute no longer updates (Object mode); green when every loaded color is current, gray
         otherwise. Also re-syncs the two dropdowns that list colors ("Fluorescence channel" for
         segmentation, "Gate used for targeting") — this refresher already runs after every per-color
         load, remove, restore and well swap (well_swap.OVERLAY_REFRESHERS)."""
@@ -407,7 +419,9 @@ class SegmentationMixin(_Base):
         loaded = _fls.loaded_cids(fl)
         stale = [cid for cid in loaded
                  if (_fls.channel(fl, cid) or {}).get("readout_error")
-                 or _fls.readouts_out_of_date(fl, cid)]
+                 or _fls.readouts_out_of_date(fl, cid)
+                 or (not _fls.measures_intensity(fl, cid)
+                     and any((c.get("fl") or {}).get(cid) is not None for c in cells))]
         if stale:
             self._lbl_readouts.setStyleSheet("color: #c65d00; font-weight: bold;")
         elif loaded and "✓" in text and "not computed" not in text:
@@ -674,10 +688,12 @@ class SegmentationMixin(_Base):
         # pixel frame as BF (they are, being acquired/stitched together).
         _mode = self._seg_input_combo.currentData()          # "bf" | "fl" | "both"
         _fl2d = None
+        _seg_input = {"input": _mode}                        # recorded with the cells (seg_params)
         if _mode in ("fl", "both"):
             _fl2d = self._segmentation_fl_plane()           # the chosen color, in the BF frame
             if _fl2d is None:
                 return
+            _seg_input.update(self._segmentation_fl_source())   # captured NOW: the plane just taken
             if _bf is not None and tuple(_fl2d.shape[:2]) != (int(_bf.shape[0]), int(_bf.shape[1])):
                 self._log(f"Bright field {tuple(_bf.shape[:2])} and fluorescence {tuple(_fl2d.shape[:2])} "
                           f"are different sizes; they must match to segment on fluorescence.", color="red")
@@ -712,6 +728,7 @@ class SegmentationMixin(_Base):
                 self._log("Segment on fluorescence/combined needs the loaded images; this restored "
                           "mosaic has only bright field — segmenting bright field.", color="orange")
                 _mode = "bf"; _mode_label = "bright field"
+                _seg_input = {"input": "bf"}
             if _by_region:
                 self._log("Per-coverslip segmentation needs the loaded slide image — segmenting the "
                           "whole mosaic instead.", color="orange")
@@ -816,7 +833,7 @@ class SegmentationMixin(_Base):
             dlg.setValue(done)
 
         def _finish_ok(cells):
-            self._apply_segmentation_result(cells, for_well=seg_for_well)
+            self._apply_segmentation_result(cells, for_well=seg_for_well, seg_input=_seg_input)
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
@@ -980,6 +997,12 @@ class SegmentationMixin(_Base):
             self._log("Segment on fluorescence needs a fluorescence image loaded first — add a color, "
                       "then choose it in 'Fluorescence channel'.", color="red")
             return None
+        chosen = getattr(self, "_seg_fl_choice", None)
+        if chosen is not None and chosen != cid:
+            # The operator's color is not loaded in this well, so the dropdown fell back to another one.
+            # Said in orange: a cell set cut from a different stain is not comparable with the last one.
+            self._log(f"{_fls.channel_label(fl, chosen)}, the color chosen for segmentation, is not loaded "
+                      f"— segmenting on {_fls.channel_label(fl, cid)} instead.", color="orange")
         dx, dy = self._fl_offset(cid)
         if round(dx) or round(dy):
             self._log(f"Segmenting on {_fls.channel_label(fl, cid)}, shifted by its alignment offset "
@@ -988,22 +1011,51 @@ class SegmentationMixin(_Base):
             self._log(f"Segmenting on {_fls.channel_label(fl, cid)}.")
         return _fls.shift_plane_to_bf(plane, (dx, dy))
 
+    def _segmentation_fl_source(self):
+        """Which fluorescence plane "Segment on" handed Cellpose, for the method record (seg_params): the color
+        shown in "Fluorescence channel", its stain name (display_name), and the alignment offset and rotation its
+        plane was in. Called at launch right after :meth:`_segmentation_fl_plane` succeeded, on the GUI thread,
+        so it describes that plane — a nudge or a re-pick while Cellpose runs must not rewrite the record."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        cid = self._seg_fl_channel_combo.currentData()
+        dx, dy = self._fl_offset(cid)
+        return {"fl_cid": cid, "fl_name": _fls.display_name(fl, cid), "fl_offset": [int(dx), int(dy)],
+                "fl_rot": int((_fls.channel(fl, cid) or {}).get("rot") or 0)}
+
+    def _on_seg_fl_channel_chosen(self):
+        """The operator picked a color in "Fluorescence channel": remember it as THE choice, apart from the
+        dropdown's contents. A well swap, session open or bright-field load clears every color — emptying
+        the dropdown for a moment — and re-adds the new well's colors Blue first, so a choice kept only in
+        the dropdown came back as Blue while "Segment on:" stayed on Fluorescence, and the next Segment
+        Cells ran on another stain. Wired to ``activated`` as well as ``currentIndexChanged``: deliberately
+        re-picking the color already shown (a fallback) is a choice too."""
+        combo = getattr(self, "_seg_fl_channel_combo", None)
+        cid = combo.currentData() if combo is not None and combo.count() else None
+        if cid is not None:
+            self._seg_fl_choice = cid
+
     def _refresh_seg_fl_channel_combo(self):
-        """Re-list the loaded colors in "Fluorescence channel" (keeping the chosen color when it is still
-        loaded) and show the row only when "Segment on:" uses fluorescence. Signals blocked: a refresh is
-        never an operator choice."""
+        """Re-list the loaded colors in "Fluorescence channel" and show the row only when "Segment on:" uses
+        fluorescence. Selects the operator's chosen color (``_seg_fl_choice``) whenever it is loaded — even
+        after the list was emptied in between — else keeps the color shown, else the first loaded one; a
+        fallback never replaces the choice. Signals blocked: a refresh is never an operator choice."""
         from raman.imaging import fl_slots as _fls
         combo = getattr(self, "_seg_fl_channel_combo", None)
         if combo is None:
             return
         fl = self._state.get("fl") or {}
         prev = combo.currentData() if combo.count() else None
+        chosen = getattr(self, "_seg_fl_choice", None)
         combo.blockSignals(True)
         try:
             combo.clear()
             for cid in _fls.loaded_cids(fl):
                 combo.addItem(_fls.channel_label(fl, cid), cid)
-            idx = combo.findData(prev) if prev is not None else -1
+            idx = -1
+            for want in (chosen, prev):
+                if want is not None and idx < 0:
+                    idx = combo.findData(want)
             combo.setCurrentIndex(idx if idx >= 0 else (0 if combo.count() else -1))
         finally:
             combo.blockSignals(False)
@@ -1066,12 +1118,17 @@ class SegmentationMixin(_Base):
             return
         if self._state.get("_readouts_running"):
             return                                   # ignore re-entrant calls
-        chans = [cid for cid in loaded
-                 if ((_fls.channel(fl, cid) or {}).get("mode") or "intensity") == "intensity"]
+        chans = [cid for cid in loaded if _fls.measures_intensity(fl, cid)]
         if not chans:
             self._log("No loaded color is set to Intensity — set a color's mode to Intensity to compute "
                       "its readouts.", color="red")
             return
+        _skipped = [_fls.channel_label(fl, cid) for cid in loaded if cid not in chans]
+        if _skipped:
+            # Said, not silent: a skipped color keeps readouts from an earlier compute (from before any cell
+            # edit or flat-field change since), a cell added since has none, and its gate may still target.
+            self._log(f"Not recomputed (Object mode): {', '.join(_skipped)} — earlier readouts, if any, are "
+                      f"kept as they were. Set a color's mode to Intensity to compute it.", color="orange")
         # Computed on the MAIN thread on purpose. A background-threaded version
         # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
         # worker thread isn't reliably safe and can segfault (no catchable
