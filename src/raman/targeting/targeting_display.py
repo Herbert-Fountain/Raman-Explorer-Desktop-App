@@ -935,6 +935,15 @@ class DisplayMixin(_Base):
             if res.get("plane_sums"):
                 self._log(f"{slot.label} file color-plane signal sums (red, green, blue): "
                           f"{list(res.get('plane_sums'))}; used the {slot.key} plane.", color="gray")
+            _peaks = res.get("plane_peaks")
+            if res.get("collapse") == "max" and _peaks:
+                # The legacy rule MERGES planes, so without this line a two-stain composite merged into
+                # one readout would leave no record (the pre-per-colour load logged the same peaks).
+                self._log(f"{slot.label} file had {len(_peaks)} color planes (peak per plane, in file "
+                          f"order: {list(_peaks)}); they were merged into one plane by the per-pixel "
+                          f"maximum, the legacy rule for this file. If more than one peak is high, the "
+                          f"file may hold more than one stain and every {slot.label} readout mixes them.",
+                          color="gray")
             _shown = orig_name or _os.path.basename(str(res.get("path") or ""))
             self._log(f"Loaded {slot.label} fluorescence: {_shown} ({plane.shape[0]}×{plane.shape[1]}).")
         return True
@@ -1181,9 +1190,12 @@ class DisplayMixin(_Base):
         _read_fl_arrays, which view_repair mirrors. Kept ONLY for legacy inputs, so their numbers
         reproduce: a color migrated from a schema-3 session, and a never-saved experiment well whose
         source names one pre-per-colour ``fl`` file (well_swap.WellSwapDriver._read_fl_colours, which
-        places it in the Blue row). Same keys as _read_fl_channel."""
+        places it in the Blue row). Same keys as _read_fl_channel, plus ``plane_peaks``: the peak of each
+        plane that was merged (None for a one-plane file), so the apply can leave an audit line of what
+        each merged plane carried — the only sign that a composite's stains were merged into one."""
         res = self._read_fl_arrays(path, bf_hw, rot, roi=roi, parent_hw=parent_hw)
         return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
+                "plane_peaks": res["plane_peaks"],
                 "warning": None, "capture_field": res["capture_field"],
                 "resampled_from": res["resampled_from"], "rot": int(rot) % 4}
 
