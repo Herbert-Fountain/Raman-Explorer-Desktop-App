@@ -25,7 +25,7 @@ import json as _json
 
 import numpy as np
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4          # moves together with session_io._KNOWN_SCHEMA_VERSION + targeting_common
 
 
 def _cells_csv(cells) -> str:

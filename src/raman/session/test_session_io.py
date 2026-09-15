@@ -22,19 +22,29 @@ def test_module_exposes_the_two_io_functions():
 
 def test_read_session_injects_the_four_helpers_as_kwonly():
     params = inspect.signature(session_io.read_session).parameters
-    assert set(params) == {"path", "read_bf_arrays", "read_fl_arrays",
+    assert set(params) == {"path", "read_bf_arrays", "read_fl_arrays", "read_fl_channel",
                            "exclusions_log_path", "results_embcache_path", "progress_cb"}
     for k in ("read_bf_arrays", "read_fl_arrays", "exclusions_log_path", "results_embcache_path"):
         assert params[k].kind == inspect.Parameter.KEYWORD_ONLY
+        assert params[k].default is inspect.Parameter.empty          # the four stay REQUIRED
+    # read_fl_channel (session schema v4, 2026-09-14) is the per-color reader for a color whose file
+    # became one plane by taking that color's own RGB plane (collapse "plane"); read_fl_arrays keeps
+    # its role as the per-file max-merge reader, now called once per "max" color (a v3 session's
+    # image). It is OPTIONAL so the helper stubs of sessions without fluorescence keep working — and
+    # when it is absent a "plane" color is NOT decoded (it stays metadata-only with an error) rather
+    # than re-read by the max-merge, which would silently change its pixel values
+    # (test_session_fl_v4.py::test_a_plane_color_is_never_decoded_by_the_max_merge_reader).
+    assert params["read_fl_channel"].kind == inspect.Parameter.KEYWORD_ONLY
+    assert params["read_fl_channel"].default is None
     # progress_cb is an OPTIONAL keyword-only load-progress hook (default None -> silent no-op).
     assert params["progress_cb"].kind == inspect.Parameter.KEYWORD_ONLY
     assert params["progress_cb"].default is None
 
 
-def _minimal_session_zip(path, labels=None):
+def _minimal_session_zip(path, labels=None, schema_version=3):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("manifest.json", json.dumps({
-            "schema_version": 3,
+            "schema_version": schema_version,
             "bright_field": {"stored_as": "bf.png", "shape": [2, 3]},
         }))
         z.writestr("bf.png", b"FAKE-BF-BYTES")          # decoded by the injected stub reader
@@ -258,10 +268,19 @@ def test_save_survives_a_point_list_path_that_was_never_written(tmp_path):
 
 def test_read_session_records_current_schema_without_warning(tmp_path):
     zp = tmp_path / "s.zip"
-    _minimal_session_zip(zp)
+    _minimal_session_zip(zp, schema_version=session_io._KNOWN_SCHEMA_VERSION)
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["schema_version"] == session_io._KNOWN_SCHEMA_VERSION == 4
+    assert bundle["warnings"] == []
+    assert bundle["fl_channels"] == [] and bundle["fl_gate_channel"] is None
+
+
+def test_read_session_reads_an_older_v3_session_without_a_newer_schema_warning(tmp_path):
+    zp = tmp_path / "v3.zip"
+    _minimal_session_zip(zp, schema_version=3)
     bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
     assert bundle["schema_version"] == 3
-    assert bundle["warnings"] == []
+    assert not any("newer than this app" in w for w in bundle["warnings"])
 
 
 def test_read_session_warns_on_newer_schema(tmp_path):
