@@ -124,14 +124,35 @@ def fl_state_from_planes(planes, *, names=None, readout_flatfield=None) -> dict:
     return fl
 
 
-def _channel_name(fl, cid) -> str:
+def _channel_name(fl, cid, colours_recorded=True) -> str:
     """The display name a record stores for ``cid``: the typed stain name, else the colour's label. A
-    readout key that is not a colour slot (a legacy scalar column is keyed ``""``) is stored as itself."""
+    readout key that is not a colour slot (a legacy scalar column is keyed ``""``) is stored as itself.
+
+    When the ids are NOT colours (``colours_recorded`` False, a schema 3 bundle's one channel kept under
+    ``"0"``) there is no colour label to fall back on: the typed stain name, or ``""``. Falling back to
+    the slot label wrote "Blue" for a stain that may have been displayed in green."""
     from raman.imaging import fl_slots as _fls
     cid = str(cid)
     if cid not in _fls.SLOT_BY_CID:
         return cid
+    if not colours_recorded:
+        return str((_fls.channel(fl, cid) or {}).get("name") or "").strip()
     return str(_fls.display_name(fl, cid))
+
+
+def colours_recorded(record) -> bool:
+    """Does this record say which COLOUR each of its channel ids is?
+
+    ``False`` for two kinds of record, whose ids are keys and not colour slots: one written before
+    colours were tracked (it has no ``fl_flat_cid``), and one that says so itself
+    (``fl_colours_recorded`` False, which :func:`write_view_record` writes for a repaired schema 3
+    bundle). A consumer matching stains across wells, or ranging pictures by colour, must not read such
+    an id as Blue, Green or Red.
+    """
+    if "fl_flat_cid" not in record:
+        return False
+    flag = record.get("fl_colours_recorded")
+    return True if flag is None else bool(np.asarray(flag))
 
 
 def _fl_plane_thumbnail(plane, bf_hw):
@@ -305,7 +326,7 @@ def _fl_matrix(cells, key, channels):
     return out
 
 
-def _obs_arrays(cells, fl=None) -> dict:
+def _obs_arrays(cells, fl=None, colours_recorded=True) -> dict:
     fl = fl if fl is not None else {}
     out = {"cell_id": np.array([c.get("id") for c in cells], dtype=np.int64) if cells
            else np.zeros(0, dtype=np.int64)}
@@ -324,7 +345,8 @@ def _obs_arrays(cells, fl=None) -> dict:
         # so a comparison can tell when two wells' flat columns are different stains.
         out[key] = matrix[:, 0] if matrix.size else np.zeros(len(cells), dtype=np.float64)
         out[f"{key}_flat_cid"] = np.array(str(channels[0]) if channels else "")
-    out["fl_channel_names"] = np.array([_channel_name(fl, c) for c in out["fl_channels"]], dtype=str)
+    out["fl_channel_names"] = np.array([_channel_name(fl, c, colours_recorded)
+                                        for c in out["fl_channels"]], dtype=str)
     out["excluded"] = np.array([1 if c.get("excluded") else 0 for c in cells], dtype=np.int8) \
         if cells else np.zeros(0, dtype=np.int8)
     return out
@@ -338,7 +360,8 @@ def _as_float(v):
 
 
 def write_view_record(state, path: str, *, well_id: str, capture_id: str | None = None,
-                      origin=(0, 0), signature: str | None = None) -> str | None:
+                      origin=(0, 0), signature: str | None = None,
+                      colours_recorded: bool = True) -> str | None:
     """Write this well's comparison record to ``path``; return the path, or ``None`` if there is
     nothing to record.
 
@@ -367,6 +390,12 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
     ``fl_raw`` columns, ``fl_channel_names`` names each ``fl_channels`` column,
     ``fl_flatfield_scopes`` holds each column's correction scope, and ``flatfield_scope`` is the flat
     column's.
+
+    ``colours_recorded`` (stored as ``fl_colours_recorded``) says whether those ids ARE colours. It is
+    ``False`` for exactly one caller, the repair of a schema 3 bundle: that bundle's one channel is kept
+    under ``"0"`` because its cells table is keyed ``"0"``, but the ``"0"`` was a plane index and the
+    stain may have been displayed in green or red. The ids still bind each picture plane to its readout
+    column; they are simply not a colour anyone may be told (:func:`colours_recorded`).
     """
     bf = state.get("bf_img")
     if bf is None:
@@ -374,7 +403,7 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
     bf_hw = tuple(int(n) for n in np.asarray(bf).shape[:2])
     cells = _cells_of(state)
     fl = state.get("fl") or {}
-    obs = _obs_arrays(cells, fl)
+    obs = _obs_arrays(cells, fl, colours_recorded)
     flat_cid = str(obs["fl_flat_cid"])
     prov = fl.get("readout_flatfield") or {}
     payload = {
@@ -386,13 +415,15 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
         "signature": np.array(str(signature) if signature else view_signature(state)),
         "flatfield_scope": np.array(_flatfield_scope(state, flat_cid)),
         "fl_flatfield_scopes": np.array([_scope_of(prov, c) for c in obs["fl_channels"]], dtype=str),
+        "fl_colours_recorded": np.array(bool(colours_recorded)),
         "bf": _bf_thumbnail(bf),
     }
     fl_image, image_cids = _fl_image(fl, bf_hw, well_id)
     if fl_image is not None:
         payload["fl_image"] = fl_image
         payload["fl_image_cids"] = np.array(image_cids, dtype=str)
-        payload["fl_image_names"] = np.array([_channel_name(fl, c) for c in image_cids], dtype=str)
+        payload["fl_image_names"] = np.array([_channel_name(fl, c, colours_recorded)
+                                              for c in image_cids], dtype=str)
     payload.update(obs)
     np.savez_compressed(path, **payload)
     return path
@@ -433,7 +464,8 @@ def record_fl_stats(path: str):
 _OBS_KEYS = ("well_id", "capture_id", "flatfield_scope", "um_per_px", "signature",
              "cell_id", "x", "y", "area_px", "fl", "fl_raw", "excluded",
              "fl_channels", "fl_all", "fl_raw_channels", "fl_raw_all",
-             "fl_flat_cid", "fl_raw_flat_cid", "fl_channel_names", "fl_flatfield_scopes")
+             "fl_flat_cid", "fl_raw_flat_cid", "fl_channel_names", "fl_flatfield_scopes",
+             "fl_colours_recorded")
 
 
 def read_view_obs(path: str) -> dict:

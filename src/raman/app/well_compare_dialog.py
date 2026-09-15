@@ -218,6 +218,12 @@ _RANGE_CLAIM_SINGLE = "One well is shown, so the range makes no comparison betwe
 _RANGE_CLAIM_CHANNELS = (
     "A brighter panel holds brighter pixels, not necessarily a brighter well. The banner names the "
     "stain each well reports, and they are not the same stain.")
+#: A well's colour was never recorded (``channel_match`` is ``"unrecorded"``): its record predates
+#: colours, so whether it is the stain its neighbours report is unknown. Neither the confident caption
+#: (which vouches for one stain) nor :data:`_RANGE_CLAIM_CHANNELS` (which asserts two) is true of it.
+_RANGE_CLAIM_UNRECORDED_COLOUR = (
+    "A brighter panel holds brighter pixels, not necessarily a brighter well. At least one well was "
+    "recorded before colours were tracked, so whether these wells report the same stain cannot be told.")
 
 #: Said once, under the columns, rather than repeated in all twenty-four of them.
 _NO_THRESHOLD_TEXT = ("No gate threshold is set, so no cell here is counted positive or negative. "
@@ -554,11 +560,20 @@ class WellCompareView(QWidget):
         if len(self._result.get("wells") or []) < 2:
             return _RANGE_CLAIM_SINGLE
         if (self._result.get("comparability") or {}).get("channel_caveat"):
-            return _RANGE_CLAIM_CHANNELS
+            return (_RANGE_CLAIM_UNRECORDED_COLOUR if self._colour_unrecorded()
+                    else _RANGE_CLAIM_CHANNELS)
         if self._verdict_ok():
             return _RANGE_CLAIM_OK
         comparable = bool((self._result.get("comparability") or {}).get("comparable"))
         return _RANGE_CLAIM_UNCORRECTED if comparable else _RANGE_CLAIM_UNVERIFIED
+
+    def _colour_unrecorded(self):
+        """Is the channel caveat about a colour that was never RECORDED, rather than two that differ?
+
+        Read off ``channel_match``. A verdict built without that key (an older caller) keeps the
+        different-stains wording it was written for."""
+        from raman.session.well_compare import CHANNELS_UNRECORDED
+        return (self._result.get("comparability") or {}).get("channel_match") == CHANNELS_UNRECORDED
 
     def _apply_banner(self):
         verdict = self._result.get("comparability") or {}
@@ -625,6 +640,9 @@ class WellCompareView(QWidget):
             return line
         verdict = self._result.get("comparability") or {}
         if verdict.get("channel_caveat"):
+            if self._colour_unrecorded():
+                return line + ("  Descriptive only. Whether these medians are the same stain cannot "
+                               "be told from the records.")
             return line + "  Descriptive only. These medians are not the same stain."
         comparable = bool(verdict.get("comparable"))
         return line + ("  Descriptive only. The between-well illumination difference has not been "
