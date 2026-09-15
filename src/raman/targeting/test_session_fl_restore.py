@@ -97,3 +97,71 @@ def test_the_save_path_writes_the_v4_fluorescence_keys_and_none_of_the_retired_o
     for retired in ('"fluorescence":', '"fl_path"', '"fl_stored"', '"fl_color"', '"fl_visible"',
                     "_fl_color_combo", "basename(_fl_path)"):
         assert retired not in src, retired
+
+
+# ---- a REAL schema-v3 session, end to end ----------------------------------------------------------
+
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_PLATE_A1 = os.path.join(_REPO, "data", "targeting", "sessions", "Plate_A_Well_A1.zip")
+
+
+@pytest.mark.skipif(not os.path.exists(_PLATE_A1), reason="untracked real v3 session not on this machine")
+def test_the_real_plate_a_well_a1_v3_session_opens_into_the_blue_row_with_its_readouts_and_gate(
+        _app, tmp_path, monkeypatch):
+    """Plate_A_Well_A1.zip (probed read-only 2026-09-14): schema 3, ONE fluorescence.tif (3468×3612 RGB,
+    SA-β-Gal in the B plane), channel_names ['SA-B-Gal'], display fl_color 'blue', 4100 cells all with
+    fl/fl_raw keyed '0', one gate on '0' at 5001.842498775801, readout_flatfield {'0': not applied}.
+    The manifest filename is the scratch temp name the old save recorded (defect 9) — kept as found."""
+    from raman.session import session_io
+    from raman.session.session_incremental import file_sha256
+    monkeypatch.setattr(session_io, "_scratch_root", lambda: str(tmp_path / "scratchroot"))
+    monkeypatch.setattr(session_io, "_scratch_dir", None)
+    monkeypatch.setattr(session_io, "_stale_scratch", [])
+    monkeypatch.setattr(session_io, "_atexit_registered", False)
+    monkeypatch.setattr(session_io, "_atexit", types.SimpleNamespace(register=lambda f: None))
+    with zipfile.ZipFile(_PLATE_A1) as z:
+        man = json.loads(z.read("manifest.json"))
+    legacy_calls, plane_calls = [], []
+
+    def _legacy(path, bf_hw, rot):
+        legacy_calls.append((file_sha256(path), tuple(bf_hw), rot))
+        return {"path": path, "plane": np.zeros((3468, 3612), np.uint16), "collapse": "max"}
+
+    bundle = session_io.read_session(
+        _PLATE_A1, read_bf_arrays=lambda p: {"img": np.zeros((3468, 3612), np.float32)},
+        read_fl_arrays=_legacy, read_fl_channel=lambda *a: plane_calls.append(a),
+        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+        results_embcache_path=lambda: tmp_path / "emb.npz")
+    # Decoded by the legacy max-merge, at the manifest's size and rotation, from the exact bytes saved.
+    assert legacy_calls == [(man["fluorescence"]["sha256"], (3468, 3612), 0)] and plane_calls == []
+    (item,) = bundle["fl_channels"]
+    assert item["meta"] == {"cid": "0", "slot": "blue", "filename": "tmp6t4to4x3.tif",
+                            "stored_as": "fluorescence.tif", "sha256": man["fluorescence"]["sha256"],
+                            "rot": 0, "offset": [0, 0], "name": "SA-B-Gal", "mode": "intensity",
+                            "collapse": "max", "shape": [3468, 3612],
+                            "readout_flatfield": {"applied": False, "method": None}}
+    assert bundle["fl_gate_channel"] == "0" and bundle["warnings"] == []
+
+    # ...then through the REAL restore steps, in the pinned order's FL-relevant part.
+    ns = MagicMock()
+    ns._state = AppState()
+    ns._state["fl"] = FLState.new_state_dict()
+    for _m in ("_restore_cells", "_restore_gates_and_overlays", "_restore_fl", "_restore_fl_channel"):
+        setattr(ns, _m, types.MethodType(getattr(SessionMixin, _m), ns))
+    ns._restore_cells(bundle, man, bundle["names"], _PLATE_A1)
+    ns._restore_gates_and_overlays(bundle, man, bundle["names"], _PLATE_A1)
+    ns._restore_fl(bundle, man, bundle["names"], _PLATE_A1)
+    cells = ns._state["mosaic_cells"]
+    assert len(cells) == 4100
+    assert all(set(c["fl"]) == {"0"} and set(c["fl_raw"]) == {"0"} for c in cells)
+    assert cells[0]["id"] == 1 and cells[0]["fl"]["0"] == 7714.19801980198
+    fl = ns._state["fl"]
+    assert list(fl["gates"]) == ["0"] and fl["gates"]["0"]["thresholds"] == [5001.842498775801]
+    assert fl["gates"]["0"]["groups"][0]["limit"] == 10                  # the top-N cap survived
+    assert fl["gate_channel"] == "0"
+    assert fl["readout_flatfield"] == {"0": {"applied": False, "method": None}}
+    blue = fl_slots.channel(fl, "0")
+    assert (blue["name"], blue["collapse"], blue["orig_name"]) == ("SA-B-Gal", "max", "tmp6t4to4x3.tif")
+    assert fl_slots.present_cids(fl) == ["0"]
+    (call,) = ns._apply_fl_channel_loaded.call_args_list
+    assert call.args[1] == "0" and call.kwargs == {"restoring": True, "orig_name": "tmp6t4to4x3.tif"}
