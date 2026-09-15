@@ -42,15 +42,19 @@ def test_appstate_has_display():
     assert isinstance(s.display, app_state.DisplayState)
 
 
-# --- Slice 2: FLState -------------------------------------------------------
+# --- Slice 2: FLState (per-color, session schema v4) ------------------------------------------------
+# Distinct values per color everywhere: a field bound to the wrong color cannot pass for a right one.
+
+def _green(**over):
+    d = {"cid": "1", "slot": "green", "name": "LaminB1", "mode": "object", "rot": 3,
+         "offset": [4, -6], "orig_name": "LaminB1_Green.tif", "collapse": "plane"}
+    d.update(over)
+    return d
+
 
 def test_fl_defaults():
     f = app_state.FLState()
-    assert f.rot == 0
-    assert f.channel_names == []
-    assert f.orig_name is None
-    assert f.gates == {}
-    assert f.offset == [0, 0]
+    assert f.channels == {} and f.gates == {} and f.gate_channel is None
 
 
 def test_fl_new_state_dict_is_canonical_default_and_fresh():
@@ -67,40 +71,82 @@ def test_fl_new_state_dict_is_canonical_default_and_fresh():
                                                   "readout_flatfield": {}}
 
 
-def test_fl_offset_roundtrips_and_from_dict_sanitizes():
-    # The FL-to-BF alignment nudge survives save/load as a clean [dx, dy] int pair.
-    f = app_state.FLState(offset=[4, -6])
-    assert f.to_dict()["offset"] == [4, -6]
-    assert app_state.FLState.from_dict(f.to_dict()).offset == [4, -6]
+def test_fl_channel_offset_roundtrips_and_from_dict_sanitizes():
+    # Each color's FL-to-BF alignment nudge survives save/load as a clean [dx, dy] int pair.
+    ch = app_state.FLChannelState.from_dict(_green(offset=[4, -6]))
+    assert ch.to_dict()["offset"] == [4, -6]
+    assert app_state.FLChannelState.from_dict(ch.to_dict()).offset == [4, -6]
     # ...and a corrupt / missing / over-range offset degrades safely rather than shifting the FL to nowhere.
-    assert app_state.FLState.from_dict({}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": None}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": ["x", "y"]}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": [3]}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": [1e9, -1e9]}).offset == [100000, -100000]
-    assert app_state.FLState.from_dict({"offset": [2.9, -3.9]}).offset == [2, -3]   # truncated to int
+    for bad, want in (({}, [0, 0]), ({"offset": None}, [0, 0]), ({"offset": ["x", "y"]}, [0, 0]),
+                      ({"offset": [3]}, [0, 0]), ({"offset": [1e9, -1e9]}, [100000, -100000]),
+                      ({"offset": [2.9, -3.9]}, [2, -3])):
+        d = _green(); d.pop("offset"); d.update(bad)
+        assert app_state.FLChannelState.from_dict(d).offset == want, bad
 
 
-def test_fl_to_from_dict_roundtrip():
-    f = app_state.FLState(
-        rot=2,
-        channel_names=["DAPI", "GFP"],
-        orig_name="scan.tif",
-        gates={"GFP": {"thresholds": [12.5],
-                       "groups": [{"name": "neg", "exclude": True, "target": False},
-                                  {"name": "pos", "exclude": False, "target": True}]}},
-    )
-    back = app_state.FLState.from_dict(f.to_dict())
-    assert back.to_dict() == f.to_dict()
-    assert back.rot == 2 and back.channel_names == ["DAPI", "GFP"]
-    assert back.orig_name == "scan.tif"
+def test_fl_to_from_dict_roundtrip_keeps_every_colors_own_fields():
+    f = app_state.FLState.from_dict({
+        "channels": {
+            "0": {"cid": "0", "slot": "blue", "name": "EdU", "mode": "intensity", "rot": 1,
+                  "offset": [1, 2], "orig_name": "LaminB1_Blue.tif", "collapse": "max"},
+            "1": _green(),
+            "2": {"cid": "2", "name": "Actin", "rot": 2, "offset": [-9, 8],
+                  "orig_name": "LaminB1_Red.tif"}},
+        "gates": {"1": {"thresholds": [12.5],
+                        "groups": [{"name": "neg", "exclude": True, "target": False},
+                                   {"name": "pos", "exclude": False, "target": True}]}},
+        "gate_channel": "1"})
+    d = f.to_dict()
+    assert app_state.FLState.from_dict(d).to_dict() == d
+    assert d["channels"]["0"] == {"cid": "0", "slot": "blue", "name": "EdU", "mode": "intensity",
+                                  "rot": 1, "offset": [1, 2], "orig_name": "LaminB1_Blue.tif",
+                                  "collapse": "max"}
+    assert d["channels"]["1"] == _green()
+    assert d["channels"]["2"] == {"cid": "2", "slot": "red", "name": "Actin", "mode": "intensity",
+                                  "rot": 2, "offset": [-9, 8], "orig_name": "LaminB1_Red.tif",
+                                  "collapse": "plane"}
+    assert d["gate_channel"] == "1" and list(d["gates"]) == ["1"]
 
 
-def test_fl_from_dict_normalizes_rot_mod_4_and_tolerates_missing():
-    f = app_state.FLState.from_dict({"rot": 5})
-    assert f.rot == 1                  # 5 % 4
-    assert f.channel_names == [] and f.orig_name is None and f.gates == {}
+def test_fl_channel_from_dict_normalizes_and_tolerates_missing():
+    ch = app_state.FLChannelState.from_dict({"cid": "2", "rot": 5, "mode": "bogus", "collapse": "mean"})
+    assert (ch.slot, ch.rot, ch.mode, ch.collapse) == ("red", 1, "intensity", "plane")   # 5 % 4
+    assert ch.name == "" and ch.orig_name is None and ch.offset == [0, 0]
     assert app_state.FLState.from_dict(None).to_dict() == app_state.FLState().to_dict()
+
+
+def test_fl_channel_reads_a_v4_manifest_entrys_filename_as_its_original_name():
+    ch = app_state.FLChannelState.from_dict({"cid": "0", "slot": "blue", "filename": "EdU_Blue.tif"})
+    assert ch.orig_name == "EdU_Blue.tif"
+
+
+def test_fl_channel_refuses_an_id_that_is_not_a_color_or_a_slot_that_contradicts_it():
+    import pytest
+    for bad in ({"cid": "3"}, {"cid": None}, {}, {"cid": "0", "slot": "red"}):
+        with pytest.raises(ValueError):
+            app_state.FLChannelState.from_dict(bad)
+    with pytest.raises(ValueError):                         # stored under Green, claims Red
+        app_state.FLState.from_dict({"channels": {"1": {"cid": "2"}}})
+
+
+def test_fl_gate_channel_names_a_gated_color_or_nothing():
+    gate = {"thresholds": [3.0], "groups": []}
+    assert app_state.FLState.from_dict({"gates": {"2": gate}, "gate_channel": "2"}).gate_channel == "2"
+    assert app_state.FLState.from_dict({"gates": {"2": gate}, "gate_channel": "1"}).gate_channel is None
+    assert app_state.FLState.from_dict({"gates": {}, "gate_channel": "2"}).gate_channel is None
+    stale = app_state.FLState(gates={"2": gate}, gate_channel="0")   # constructed, then serialized
+    assert stale.to_dict()["gate_channel"] is None
+
+
+def test_fl_state_ignores_the_runtime_only_members_of_a_channel_record():
+    # A runtime channel record carries the plane, its scratch path, per-color display levels, the
+    # capture-scoped illumination model and a failed-compute message; none of it may reach the saved form.
+    rec = dict(_green(), plane=object(), path="C:/scratch/tmp1.tif", base_levels=(10.0, 250.0),
+               capture_field={"model": object()}, file_missing=False,
+               readout_error="Green readout failed: no cells")
+    assert app_state.FLChannelState.from_dict(rec).to_dict() == _green()
+    d = app_state.FLState.from_dict({"channels": {"1": rec}}).to_dict()
+    assert d["channels"]["1"] == _green()                  # no plane / path / levels / model / error
 
 
 def test_sanitize_gates_coerces_nested_shape_and_types():

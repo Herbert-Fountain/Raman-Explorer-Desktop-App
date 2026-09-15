@@ -130,40 +130,121 @@ def _clean_offset(v) -> list:
     return [max(-lim, min(lim, dx)), max(-lim, min(lim, dy))]
 
 
+#: How a fluorescence channel's per-cell readouts are measured (only "intensity" is computed today).
+_FL_MODES = ("intensity", "object")
+#: How a color's file became ONE plane: "plane" = that color's own RGB plane (every new load since
+#: schema v4), "max" = the per-pixel max over planes that a schema-v3 session was measured on.
+_FL_COLLAPSE_RULES = ("plane", "max")
+
+
 @dataclass
-class FLState:
-    """Persisted fluorescence concern. Models the four fields of ``_state['fl']`` that round-trip
-    through a session; the runtime-only members (``stack`` ndarray, ``channels`` Qt-widget refs,
-    ``combine_export``) stay plain ``_state['fl']`` keys — see the E11 slice-2 sub-plan."""
+class FLChannelState:
+    """The persisted half of ONE fluorescence color (spec 2026-09-14 §4.2).
+
+    ``cid`` is the color's FIXED id — Blue ``"0"``, Green ``"1"``, Red ``"2"`` — and ``slot`` is always
+    derived from it, so a record can never claim one color's id and another color's plane. The runtime
+    record ``_state["fl"]["channels"][cid]`` carries more (the plane array, its path, contrast levels,
+    the capture-scoped illumination model, a failed-compute ``readout_error``); none of that is
+    persisted, so none of it is modelled here. ``collapse`` is part of the method: a v3 session's
+    readouts were measured on the per-pixel max of its planes, and re-deriving that color with the plane
+    rule would no longer reproduce them."""
+    cid: str
+    slot: str
+    name: str = ""
+    mode: str = "intensity"
     rot: int = 0
-    channel_names: list = field(default_factory=list)
-    orig_name: str | None = None
-    gates: dict = field(default_factory=dict)
-    # Operator FL-to-BF alignment shift [dx, dy] in full-res pixels (the FL and BF are separate
-    # acquisitions/stitches of one field, so a few-pixel channel offset is normal). Applied to the FL
-    # overlay AND to per-cell readout sampling, so [0, 0] is a no-op.
+    # FL-to-BF alignment shift [dx, dy] in full-res pixels for THIS color: applied to its overlay and to
+    # its per-cell readout sampling (readouts sample at x - dx), so [0, 0] is a no-op.
     offset: list = field(default_factory=lambda: [0, 0])
+    orig_name: str | None = None
+    collapse: str = "plane"
 
     def to_dict(self) -> dict:
         return {
+            "cid": str(self.cid),
+            "slot": str(self.slot),
+            "name": str(self.name or ""),
+            "mode": (self.mode if self.mode in _FL_MODES else "intensity"),
             "rot": int(self.rot) % 4,
-            "channel_names": [str(n) for n in self.channel_names],
-            "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
-            "gates": sanitize_gates(self.gates),
             "offset": _clean_offset(self.offset),
+            "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
+            "collapse": (self.collapse if self.collapse in _FL_COLLAPSE_RULES else "plane"),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "FLChannelState":
+        """Build from a persisted dict, a runtime channel record, or a v4 manifest entry (which names the
+        original file ``filename``). Unknown ``mode``/``collapse`` fall back to the defaults and a bad
+        rotation/offset to the identity; an id that is not a color, or a ``slot`` that contradicts the
+        id, raises ``ValueError`` — guessing a color there would put one stain's data on another."""
+        from raman.imaging.fl_slots import SLOT_BY_CID
+        d = d or {}
+        cid = str(d.get("cid"))
+        slot = SLOT_BY_CID.get(cid)
+        if slot is None:
+            raise ValueError(f"{d.get('cid')!r} is not a fluorescence color id "
+                             f"(expected one of {sorted(SLOT_BY_CID)})")
+        if d.get("slot") not in (None, slot.key):
+            raise ValueError(f"fluorescence color {cid!r} is the {slot.key} row, not {d.get('slot')!r}")
+        _orig = d.get("orig_name") if "orig_name" in d else d.get("filename")
+        try:
+            _rot = int(d.get("rot") or 0) % 4
+        except (TypeError, ValueError):
+            _rot = 0
+        _mode, _collapse = d.get("mode"), d.get("collapse")
+        return cls(
+            cid=cid, slot=slot.key, name=str(d.get("name") or ""),
+            mode=(_mode if _mode in _FL_MODES else "intensity"),
+            rot=_rot, offset=_clean_offset(d.get("offset")),
+            orig_name=(str(_orig) if _orig is not None else None),
+            collapse=(_collapse if _collapse in _FL_COLLAPSE_RULES else "plane"),
+        )
+
+
+@dataclass
+class FLState:
+    """Persisted fluorescence concern (session schema v4): one :class:`FLChannelState` per color the
+    session holds — loaded, or metadata-only when its file could not be read — plus the cid-keyed gates
+    and ``gate_channel``, the ONE color whose gate WITEC targeting uses (spec 2026-09-14 decision 3).
+
+    ``gate_channel`` names a color that HAS a gate or is None, on the way in and on the way out: a
+    pointer to a gate that does not exist must never be able to select cells for the laser.
+
+    The runtime ``_state["fl"]`` dict (``new_state_dict``) also carries ``readout_flatfield`` — per-color
+    provenance recorded when readouts are computed — which the session save writes into each color's
+    manifest entry rather than through this class."""
+    channels: dict = field(default_factory=dict)        # cid -> FLChannelState
+    gates: dict = field(default_factory=dict)
+    gate_channel: str | None = None
+
+    def to_dict(self) -> dict:
+        gates = sanitize_gates(self.gates)
+        chans = {}
+        for ch in (self.channels or {}).values():
+            st = ch if isinstance(ch, FLChannelState) else FLChannelState.from_dict(ch)
+            chans[st.cid] = st.to_dict()
+        gc = self.gate_channel
+        return {
+            "channels": {c: chans[c] for c in sorted(chans)},
+            "gates": gates,
+            "gate_channel": (str(gc) if gc is not None and str(gc) in gates else None),
         }
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "FLState":
         d = d or {}
-        _orig = d.get("orig_name")
-        return cls(
-            rot=int(d.get("rot") or 0) % 4,
-            channel_names=[str(n) for n in (d.get("channel_names") or [])],
-            orig_name=(str(_orig) if _orig is not None else None),
-            gates=sanitize_gates(d.get("gates")),
-            offset=_clean_offset(d.get("offset")),
-        )
+        raw = d.get("channels") or {}
+        pairs = raw.items() if isinstance(raw, dict) else ((None, item) for item in raw)
+        chans = {}
+        for key, item in pairs:
+            st = FLChannelState.from_dict(item)
+            if key is not None and str(key) != st.cid:
+                raise ValueError(f"fluorescence channel stored under {key!r} claims color {st.cid!r}")
+            chans[st.cid] = st
+        gates = sanitize_gates(d.get("gates"))
+        gc = d.get("gate_channel")
+        return cls(channels=chans, gates=gates,
+                   gate_channel=(str(gc) if gc is not None and str(gc) in gates else None))
 
     @staticmethod
     def new_state_dict() -> dict:
