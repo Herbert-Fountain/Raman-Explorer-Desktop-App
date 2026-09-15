@@ -8,10 +8,11 @@ for a well cut from a slide, reusing the low-level writer ``session_io.write_ses
 Two things make it a CROP well's bundle rather than a file well's, and both match what
 ``view_repair`` expects when it later cuts the well back out:
 
-* **It embeds the whole capture's bright field and fluorescence FILES**, not the crop — a crop well
-  re-embeds the capture it was cut from, and the manifest records the CROP's shape so the loader knows
-  what window to take. The crop's origin and the shared capture id live in the experiment index (the
-  well's ``source``), set by :func:`raman.session.capture_split.assign_regions`, not in the manifest.
+* **It embeds the whole capture's bright field and EACH fluorescence colour's FILE**, not the crop — a
+  crop well re-embeds the capture it was cut from, one member per colour (``fluorescence_<colour><ext>``,
+  session schema 4), and the manifest records the CROP's shape so the loader knows what window to take.
+  The crop's origin and the shared capture id live in the experiment index (the well's ``source``), set
+  by :func:`raman.session.capture_split.assign_regions`, not in the manifest.
 * **It records the slide's landmarks and fitted pixel size**, so ``view_repair._calibration_ran``
   accepts the well's scale honestly — this is the first path that gives a slide-cut well a real
   calibration, and the guard exists because a bare ``pixel_size_um`` cannot be trusted without the
@@ -22,10 +23,11 @@ from __future__ import annotations
 import csv as _csv
 import io as _io
 import json as _json
+import os as _os
 
 import numpy as np
 
-_SCHEMA_VERSION = 4          # moves together with session_io._KNOWN_SCHEMA_VERSION + targeting_common
+_SCHEMA_VERSION = 4
 
 
 def _cells_csv(cells) -> str:
@@ -49,12 +51,81 @@ def _cells_csv(cells) -> str:
     return buf.getvalue()
 
 
-def build_well_bundle_manifest(*, bf_filename, fl_filename, crop_hw, landmarks, um_per_px,
-                               seg_params=None, readout_flatfield=None, fl_shape=None) -> dict:
-    """The manifest for a slide-cut well's bundle. ``crop_hw`` is the well's own ``(h, w)`` — recorded
-    as ``bright_field.shape`` so the loader cuts the right window out of the embedded capture; the
-    landmarks and ``pixel_size_um`` are the slide's, so the calibration is the honest one."""
+def slide_fl_channels(fl) -> list:
+    """The slide's fluorescence colours as a well bundle records them: one descriptor per PRESENT colour,
+    in slot order (Blue, Green, Red).
+
+    Each descriptor is ``{cid, slot, path, filename, name, mode, rot, offset, collapse, shape}``.
+    ``path`` is the file to embed, or ``None`` when the colour has none to embed: a colour restored
+    without its file (metadata only), or whose file is no longer on disk, still carries its name and
+    provenance, because its readouts ride on the cells either way, but there are no bytes to copy.
+    ``filename`` is the operator's ORIGINAL file name, not a scratch extract's.
+    """
+    from raman.imaging import fl_slots as _fls
+    out = []
+    for cid in _fls.present_cids(fl or {}):
+        rec = _fls.channel(fl, cid) or {}
+        plane = rec.get("plane")
+        path = rec.get("path")
+        embed = str(path) if plane is not None and path and _os.path.isfile(str(path)) else None
+        offset = list(rec.get("offset") or [0, 0])[:2]
+        out.append({
+            "cid": cid,
+            "slot": _fls.SLOT_BY_CID[cid].key,
+            "path": embed,
+            "filename": rec.get("orig_name") or (_os.path.basename(str(path)) if path else None),
+            "name": str(rec.get("name") or ""),
+            "mode": str(rec.get("mode") or "intensity"),
+            "rot": int(rec.get("rot") or 0) % 4,
+            "offset": [int(offset[0]), int(offset[1])],
+            "collapse": str(rec.get("collapse") or "plane"),
+            "shape": ([int(n) for n in np.asarray(plane).shape[:2]] if plane is not None else None),
+        })
+    return out
+
+
+def crop_fl_state(fl, roi) -> dict:
+    """One coverslip's fluorescence: every loaded colour's plane cut to ``roi`` (``(x, y, w, h)`` in
+    parent pixels), every present colour's stain name, and the per-colour flat-field provenance, in the
+    shape :func:`raman.session.well_view.write_view_record` reads.
+
+    Each crop is a VIEW into the resident slide plane, never a copy; the record writer decimates each
+    colour on its own, so writing N coverslips never holds a second full-resolution copy of any colour.
+    """
+    from raman.imaging import fl_slots as _fls
+    from raman.session.well_source import apply_roi
+    from raman.session.well_view import fl_state_from_planes
+    fl = fl or {}
+    planes = {cid: apply_roi(_fls.plane(fl, cid), roi) for cid in _fls.loaded_cids(fl)}
+    names = {cid: str((_fls.channel(fl, cid) or {}).get("name") or "")
+             for cid in _fls.present_cids(fl)}
+    return fl_state_from_planes(planes, names=names, readout_flatfield=fl.get("readout_flatfield"))
+
+
+def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, seg_params=None,
+                               fl_channels=(), readout_flatfield=None) -> dict:
+    """The manifest for a slide-cut well's bundle (session schema 4). ``crop_hw`` is the well's own
+    ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right window out of the
+    embedded capture; the landmarks and ``pixel_size_um`` are the slide's, so the calibration is the
+    honest one.
+
+    ``fl_channels`` are :func:`slide_fl_channels` descriptors, each already given its member name as
+    ``stored_as`` (``None`` for a colour with no file). One ``fluorescence_channels`` entry is written
+    per colour with that colour's OWN flat-field provenance out of ``readout_flatfield``
+    (``{cid: prov}``) and its stain name, so a reopened coverslip keeps every colour's readouts, names
+    and provenance whether or not its file decodes. No legacy ``fluorescence`` block is written.
+    ``sha256`` is filled per colour by ``write_session_zip``.
+    """
     h, w = int(crop_hw[0]), int(crop_hw[1])
+    prov = readout_flatfield or {}
+    entries = [{
+        "cid": ch["cid"], "slot": ch["slot"], "filename": ch.get("filename"),
+        "stored_as": ch.get("stored_as"), "sha256": None, "rot": int(ch.get("rot") or 0),
+        "offset": list(ch.get("offset") or [0, 0]), "name": ch.get("name") or "",
+        "mode": ch.get("mode") or "intensity", "collapse": ch.get("collapse") or "plane",
+        "shape": ch.get("shape"),
+        "readout_flatfield": (dict(prov.get(ch["cid"])) if prov.get(ch["cid"]) else None),
+    } for ch in fl_channels]
     return {
         "schema_version": _SCHEMA_VERSION,
         "app": "raman_cell_explorer.targeting_setup",
@@ -70,40 +141,45 @@ def build_well_bundle_manifest(*, bf_filename, fl_filename, crop_hw, landmarks, 
         "acq_objective": "", "acq_integration_s": 0.0, "acq_accumulations": 1,
         "focal_tile_um": 0, "output_csv": "", "avg_cell_diam_px": None,
         "seg_params": seg_params, "roi_source": "polygon", "scan": None,
-        "fluorescence": ({"filename": fl_filename, "stored_as": "fluorescence.tif", "sha256": None,
-                          "rot": 0, "channel_names": [],
-                          "shape": (list(fl_shape) if fl_shape is not None else None),
-                          "readout_flatfield": readout_flatfield or None}
-                         if fl_filename else None),
-        "display": {"bf_visible": True, "fl_visible": True, "fl_color": "blue", "fl_opacity": 70,
-                    "bc": {"bf": [0, 0], "fl": [0, 0]}, "flatfield": False,
+        "fluorescence_channels": entries,
+        "fl_gate_channel": None,
+        "display": {"bf_visible": True, "fl_opacity": 70,
+                    "fl_channels": {e["cid"]: {"visible": True, "bc": [0, 0]} for e in entries},
+                    "bc": {"bf": [0, 0]}, "flatfield": False,
                     "flatfield_method": "local", "view_flip_h": False, "view_flip_v": False,
                     "view_rot": 0, "subtract_background": False},
         "revision": 0, "sensor_placement": None,
     }
 
 
-def write_well_bundle(zip_path, *, bf_path, fl_path, crop_hw, labels, cells, landmarks,
-                      um_per_px, seg_params=None, readout_flatfield=None, fl_shape=None) -> str:
+def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, um_per_px,
+                      seg_params=None, fl_channels=(), readout_flatfield=None) -> str:
     """Write one coverslip's full session bundle to ``zip_path`` and return the path.
 
-    ``bf_path`` / ``fl_path`` are the CAPTURE's files (the whole slide) — the bundle embeds them, as a
-    crop well's bundle does. ``labels`` is the segmentation mask cropped to this well (region-local,
+    ``bf_path`` is the CAPTURE's bright field (the whole slide), and each ``fl_channels`` descriptor
+    (:func:`slide_fl_channels`) names one colour's CAPTURE file — the bundle embeds them whole, as a
+    crop well's bundle does, each colour as its own member ``fluorescence_<colour><ext>`` keeping the
+    file's own extension. ``labels`` is the segmentation mask cropped to this well (region-local,
     carrying the well's cell ids). ``cells`` are the well's cells translated into its own frame.
+    ``readout_flatfield`` is the slide's per-colour provenance ``{cid: prov}``.
     """
-    import os as _os
     from raman.session.session_io import write_session_zip
-    bf_fn = _os.path.basename(str(bf_path))
-    fl_fn = _os.path.basename(str(fl_path)) if fl_path else None
+    channels = []
+    for ch in fl_channels or ():
+        entry = dict(ch)
+        path = entry.get("path")
+        ext = (_os.path.splitext(str(path))[1] or ".tif") if path else ""
+        entry["stored_as"] = f"fluorescence_{entry.get('slot')}{ext}" if path else None
+        channels.append(entry)
     manifest = build_well_bundle_manifest(
-        bf_filename=bf_fn, fl_filename=fl_fn, crop_hw=crop_hw, landmarks=landmarks,
-        um_per_px=um_per_px, seg_params=seg_params, readout_flatfield=readout_flatfield,
-        fl_shape=fl_shape)
+        bf_filename=_os.path.basename(str(bf_path)), crop_hw=crop_hw, landmarks=landmarks,
+        um_per_px=um_per_px, seg_params=seg_params, fl_channels=channels,
+        readout_flatfield=readout_flatfield)
     data = {
         "zip_path": str(zip_path), "manifest": manifest,
         "bf_path": str(bf_path), "bf_stored": "bright_field.tif",
-        "fl_path": (str(fl_path) if fl_path else None),
-        "fl_stored": ("fluorescence.tif" if fl_path else None),
+        "fl_members": [{"cid": ch["cid"], "path": str(ch["path"]), "stored_as": ch["stored_as"]}
+                       for ch in channels if ch.get("stored_as")],
         "labels": (np.ascontiguousarray(labels) if labels is not None else None),
         "mosaic_cells_csv": _cells_csv(cells),
     }
