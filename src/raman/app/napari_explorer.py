@@ -1604,15 +1604,19 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     def save_slide_wells():
         """From the loaded slide's ONE segmentation, write each coverslip's per-well comparison record.
 
-        Synchronous, and deliberately so: it crops the parent bright field/fluorescence per region,
-        distributes the cells into each coverslip's own frame, carries the slide's landmarks + scale
-        onto each well (the materialize reset would otherwise wipe them), and writes ``views/<well>.npz``
-        for each. The per-cell readouts were measured once on the slide and ride ON the cells, so each
-        well inherits the same values and the same flat-field provenance. Returns the per-well counts,
-        or ``None`` if a prerequisite is missing.
+        Synchronous, and deliberately so: it crops the parent bright field and EVERY loaded fluorescence
+        colour per region, distributes the cells into each coverslip's own frame, carries the slide's
+        landmarks + scale onto each well (the materialize reset would otherwise wipe them), and writes
+        ``views/<well>.npz`` plus the well's bundle for each. The per-cell readouts were measured once on
+        the slide and ride ON the cells, so each well inherits the same values and each colour's own
+        flat-field provenance. The capture is registered with each colour's file (``fl_channels``) and,
+        for builds that do not know colours, the first colour's file as ``fl``. Returns the per-well
+        counts, or ``None`` if a prerequisite is missing.
         """
         from raman.app import dialogs
+        from raman.imaging import fl_slots as _fls
         from raman.session import capture_split as _cs
+        from raman.session import slide_bundle as _sb
         from raman.session import well_view as _wv
         from raman.session.well_source import apply_roi as _apply_roi
         exp = _get_experiment()
@@ -1630,6 +1634,20 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             dialogs.warn(parent, "Add a box over each coverslip first (Slide Regions, then “Add a "
                                  "coverslip box”), and choose each one's well.")
             return None
+        fl = (st or {}).get("fl") or {}
+        # A rotated colour cannot be cut into coverslips. The boxes are in the bright field's frame, but
+        # the capture record and every coverslip bundle keep the colour's file AS SAVED, and a crop is
+        # never rotated (the fresh loader and the repair both refuse it). Cutting it anyway would file
+        # the wrong pixels under each well on every later reopen, so it is refused out loud.
+        rotated = [_fls.SLOT_BY_CID[c].label for c in _fls.loaded_cids(fl)
+                   if int((_fls.channel(fl, c) or {}).get("rot") or 0) % 4]
+        if rotated:
+            names = " and ".join(rotated)
+            dialogs.warn(parent, f"The {names} fluorescence is rotated. Coverslip wells are cut from "
+                                 "each colour's file as it was saved, so a rotated colour would be cut "
+                                 "in the wrong place. Export that colour in the bright field's "
+                                 "orientation and add it again before saving the coverslip wells.")
+            return None
         # Deliberately NOT gated on segmentation. Defining which coverslip is which well is SETUP —
         # an operator marks the slide out before deciding anything about cells, and refusing until
         # Cellpose has run (~40 minutes on a whole-slide export) blocks the one step they came to do.
@@ -1642,19 +1660,19 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # This is where the experiment first has to exist, and where assign_regions gets to refuse an
         # overlap or an already-acquired well. Re-committing an unchanged split is harmless: it
         # registers a fresh capture id and re-stamps the same sources.
+        fl_channels = _sb.slide_fl_channels(fl)
+        fl_files = {ch["cid"]: ch["path"] for ch in fl_channels if ch["path"]}
         try:
             _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
-                               fl=((st or {}).get("fl") or {}).get("path"), regions=regions)
+                               fl=next(iter(fl_files.values()), None),
+                               fl_channels=fl_files or None, regions=regions)
         except ValueError as exc:                  # overlap, or a well that already holds spectra
             dialogs.warn(parent, f"Those coverslip boxes could not be assigned: {exc}")
             return None
         cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
-        cap_rec = (exp.captures or {}).get(cap) or {}
-        cap_bf, cap_fl = cap_rec.get("bf"), cap_rec.get("fl")
+        cap_bf = ((exp.captures or {}).get(cap) or {}).get("bf")
         bf = st.get("bf_img")
-        fl_stack = (st.get("fl") or {}).get("stack")
-        fl_shape = list(fl_stack.shape) if fl_stack is not None else None
-        readout_ff = (st.get("fl") or {}).get("readout_flatfield") or {}
+        readout_ff = fl.get("readout_flatfield") or {}
         # The whole-slide segmentation mask, cropped per well below so each bundle carries its own
         # cells' labels (needed to match returned Raman results). Built from the cells if not resident.
         parent_labels = st.get("labels")
@@ -1671,8 +1689,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         def materialize(well):
             x, y, ww, hh = (int(v) for v in regions[well])
             work["bf_img"] = _apply_roi(bf, (x, y, ww, hh)) if bf is not None else None
-            crop = _apply_roi(fl_stack[0], (x, y, ww, hh))[None, ...] if fl_stack is not None else None
-            work["fl"] = {"stack": crop, "readout_flatfield": dict(readout_ff)}
+            work["fl"] = _sb.crop_fl_state(fl, (x, y, ww, hh))     # every colour, each a view
             work["labels"] = (_apply_roi(parent_labels, (x, y, ww, hh))
                               if parent_labels is not None else None)
             work["landmarks"] = []
@@ -1684,17 +1701,17 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                                   capture_id=cap, origin=work["_origin"])
             exp.ensure_well(well).view_path = _store.view_path_for(exp, well)
             # (2) the FULL, standalone session bundle: the coverslip's own openable well, with its
-            # segmentation, its cells, and the slide's landmarks so its calibration is honest.
+            # segmentation, its cells, every colour's capture file and the slide's landmarks so its
+            # calibration is honest.
             if cap_bf and work.get("bf_img") is not None:
-                from raman.session.slide_bundle import write_well_bundle as _wwb
                 bpath = _store.bundle_path_for(exp, well)
                 try:
-                    _wwb(bpath, bf_path=cap_bf, fl_path=cap_fl,
-                         crop_hw=work["bf_img"].shape[:2], labels=work.get("labels"),
-                         cells=work.get("mosaic_cells") or [], landmarks=work.get("landmarks") or [],
-                         um_per_px=work.get("um_per_px"), seg_params=work.get("seg_params"),
-                         readout_flatfield=(work.get("fl") or {}).get("readout_flatfield"),
-                         fl_shape=fl_shape)
+                    _sb.write_well_bundle(
+                        bpath, bf_path=cap_bf, crop_hw=work["bf_img"].shape[:2],
+                        labels=work.get("labels"), cells=work.get("mosaic_cells") or [],
+                        landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
+                        seg_params=work.get("seg_params"), fl_channels=fl_channels,
+                        readout_flatfield=readout_ff)
                     _h = exp.ensure_well(well)
                     _h.bundle_path = bpath
                     _h.has_spectra = False           # segmented + imaged, but no Raman collected yet

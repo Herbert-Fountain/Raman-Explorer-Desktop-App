@@ -283,6 +283,98 @@ def test_save_slide_wells_refuses_without_an_experiment_folder(monkeypatch):
     assert ctrl.save_slide_wells() is None and warned
 
 
+_SLIDE_HW = (60, 90)
+_SLIDE_REGIONS = {"A1": (0, 0, 40, 30), "A2": (45, 5, 40, 30)}
+
+
+def _slide_controller(tmp_path, monkeypatch):
+    """A real experiment controller over a real AppState and a real experiment folder, with the warning
+    dialog recorded. Returns ``(ctrl, state, warned)``."""
+    _qapp()
+    import types as _t
+    import raman.app.dialogs as _dlg
+    from raman.core.app_state import AppState
+    warned = []
+    monkeypatch.setattr(_dlg, "warn", lambda *a, **k: warned.append(a))
+    state = AppState()
+    deps, _ = _experiment_controller_deps()
+    deps["targeting_window"] = _t.SimpleNamespace(_state=state, _targeting_shared={})
+    ctrl = ne._make_experiment_controller(**deps)
+    ctrl.new_experiment(str(tmp_path / "E.rexp"), name="E")
+    return ctrl, state, warned
+
+
+def _slide_with_colours(tmp_path, state):
+    """A loaded slide: a bright field and all three colours, each colour's plane holding a distinct value
+    inside each coverslip box (Blue 100/200, Green 1100/2200, Red 11/22 as uint8), each colour with its
+    own per-colour RGB file on disk."""
+    import tifffile
+    from raman.imaging import fl_slots
+    bf = tmp_path / "slide_BF.tif"
+    tifffile.imwrite(str(bf), np.zeros(_SLIDE_HW, np.uint16))
+    state["bf_img"] = np.zeros(_SLIDE_HW, np.float32)
+    state["bf_path"] = str(bf)
+    fl = {"channels": {}, "gates": {}, "gate_channel": None,
+          "readout_flatfield": {"0": {"applied": True, "method": "poly", "scope": "image"}}}
+    base = {"0": (100, np.uint16), "1": (1100, np.uint16), "2": (11, np.uint8)}
+    for slot in fl_slots.SLOTS:
+        level, dtype = base[slot.cid]
+        plane = np.zeros(_SLIDE_HW, dtype)
+        for j, (x, y, w, h) in enumerate(_SLIDE_REGIONS.values()):
+            plane[y:y + h, x:x + w] = level * (j + 1)
+        rgb = np.zeros(_SLIDE_HW + (3,), dtype)
+        rgb[..., slot.rgb_index] = plane
+        path = tmp_path / f"slide_{slot.label}.tif"
+        tifffile.imwrite(str(path), rgb, photometric="rgb")
+        fl_slots.ensure_channel(fl, slot.cid).update(plane=plane, path=str(path),
+                                                     name=f"Stain {slot.label}")
+    state["fl"] = fl
+    state["slide_regions"] = dict(_SLIDE_REGIONS)
+    state["mosaic_cells"] = [{"id": 1, "x": 10.0, "y": 10.0, "area_px": 5,
+                              "fl": {"0": 3.0, "2": 4.0}, "fl_raw": {"0": 3.5, "2": 4.5}}]
+    return fl
+
+
+def test_save_slide_wells_cuts_every_colour_and_records_each_colours_file(tmp_path, monkeypatch):
+    """Distinct values per colour AND per coverslip, so a colour cut from the wrong box, a colour left
+    out, or a colour filed under another colour lands on a different number."""
+    import json
+    import zipfile
+    from raman.session.well_view import read_view_record
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    fl = _slide_with_colours(tmp_path, state)
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    (cap,) = ctrl.get_experiment().captures.values()
+    files = {c: fl["channels"][c]["path"] for c in ("0", "1", "2")}
+    assert cap["fl_channels"] == files
+    assert cap["fl"] == files["0"], "the legacy path is the first colour's file"
+    for j, well in enumerate(_SLIDE_REGIONS):
+        rec = read_view_record(str(tmp_path / "E.rexp" / "views" / f"{well}.npz"))
+        assert list(rec["fl_image_cids"]) == ["0", "1", "2"], well
+        for k, level in enumerate((100, 1100, 11)):
+            plane = rec["fl_image"][k]
+            assert float(plane.min()) == float(plane.max()) == float(level * (j + 1)), (well, k)
+        with zipfile.ZipFile(str(tmp_path / "E.rexp" / "wells" / f"{well}.zip")) as zf:
+            man = json.loads(zf.read("manifest.json"))
+            members = set(zf.namelist())
+        assert {"fluorescence_blue.tif", "fluorescence_green.tif", "fluorescence_red.tif"} <= members
+        by_cid = {e["cid"]: e for e in man["fluorescence_channels"]}
+        assert by_cid["0"]["readout_flatfield"] == {"applied": True, "method": "poly", "scope": "image"}
+        assert by_cid["1"]["readout_flatfield"] is None
+        assert by_cid["2"]["name"] == "Stain Red"
+
+
+def test_save_slide_wells_refuses_a_rotated_colour_and_commits_nothing(tmp_path, monkeypatch):
+    """Coverslip wells are cut out of each colour's file as saved, and a crop is never rotated, so a
+    rotated colour's coverslips would be cut from the wrong pixels on every reopen. Refused out loud."""
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    fl = _slide_with_colours(tmp_path, state)
+    fl["channels"]["1"]["rot"] = 1
+    assert ctrl.save_slide_wells() is None
+    assert warned and "Green" in str(warned[-1]), warned
+    assert ctrl.get_experiment().captures == {}
+
+
 def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
     """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
     cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""
