@@ -19,10 +19,95 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-284 entries across 2 months, newest first — the same order as the notebook itself.
+363 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-07 — 277 entries
+### 2026-09 — 6 entries
 
+- 2026-09-07 — [Defining the wells is setup, not a reward for segmenting first](#2026-09-07--defining-the-wells-is-setup-not-a-reward-for-segmenting-first)
+- 2026-09-07 — [Drawing the coverslip boxes on the image itself, which is what was asked for all along](#2026-09-07--drawing-the-coverslip-boxes-on-the-image-itself-which-is-what-was-asked-for-all-along)
+- 2026-09-07 — [The harness masked the bug it was built to find, and the fix was two-thirds done](#2026-09-07--the-harness-masked-the-bug-it-was-built-to-find-and-the-fix-was-two-thirds-done)
+- 2026-09-07 — [A user-flow harness, and the one-word bug it found in ninety seconds](#2026-09-07--a-user-flow-harness-and-the-one-word-bug-it-found-in-ninety-seconds)
+- 2026-09-07 — ["Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread](#2026-09-07--draw-slide-regions-silently-did-nothing-on-a-real-whole-slide-image-a-36-gb-preview-on-the-ui-thread)
+- 2026-09-07 — [The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable](#2026-09-07--the-multi-coverslip-slide-regions-panel-was-rendering-below-the-fold-and-the-draw-dialogs-defaults-were-unusable)
+
+### 2026-08 — 19 entries
+
+- 2026-08-06 — [Manual fluorescence-to-brightfield alignment nudge (per-well X/Y offset)](#2026-08-06--manual-fluorescence-to-brightfield-alignment-nudge-per-well-xy-offset)
+- 2026-08-06 — [Auto-resample a same-field fluorescence exported at a different resolution, instead of rejecting it](#2026-08-06--auto-resample-a-same-field-fluorescence-exported-at-a-different-resolution-instead-of-rejecting-it)
+- 2026-08-06 — [A stranded "segmentation running" lock could block well switching for the whole session; the guard now self-heals](#2026-08-06--a-stranded-segmentation-running-lock-could-block-well-switching-for-the-whole-session-the-guard-now-self-heals)
+- 2026-08-06 — [Switching the segmentation model resets its knobs to that model's defaults](#2026-08-06--switching-the-segmentation-model-resets-its-knobs-to-that-models-defaults)
+- 2026-08-06 — [cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts](#2026-08-06--cyto3-as-a-selectable-segmentation-model-via-a-cellpose-3-sidecar-after-a-head-to-head-on-spindly-fibroblasts)
+- 2026-08-05 — [Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres](#2026-08-05--faster-segmentation-estimate-the-cell-diameter-once-and-sizing-cells-in-micrometres)
+- 2026-08-05 — [Objective picker sets the pixel size (Keyence), plus the scale bar to verify it](#2026-08-05--objective-picker-sets-the-pixel-size-keyence-plus-the-scale-bar-to-verify-it)
+- 2026-08-05 — [Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size](#2026-08-05--real-µmpixel-read-from-image-metadata-pixels-become-micrometres-and-segmentation-gets-the-right-cell-size)
+- 2026-08-05 — [Making the multi-coverslip Slide Regions workflow discoverable](#2026-08-05--making-the-multi-coverslip-slide-regions-workflow-discoverable)
+- 2026-08-05 — [A Remove button for the loaded bright-field and fluorescence tiffs](#2026-08-05--a-remove-button-for-the-loaded-bright-field-and-fluorescence-tiffs)
+- 2026-08-05 — [A never-imaged well showed the previous well's landmarks and acquisition round](#2026-08-05--a-never-imaged-well-showed-the-previous-wells-landmarks-and-acquisition-round)
+- 2026-08-05 — [Field Reconstruction results redraw on reopen instead of forcing a recompute](#2026-08-05--field-reconstruction-results-redraw-on-reopen-instead-of-forcing-a-recompute)
+- 2026-08-05 — [The single-cell map's band picker: drag a window on the cell's spectrum](#2026-08-05--the-single-cell-maps-band-picker-drag-a-window-on-the-cells-spectrum)
+- 2026-08-03 — [The cell overlay shrank into the top-left on well reopen: a stale brightfield transform](#2026-08-03--the-cell-overlay-shrank-into-the-top-left-on-well-reopen-a-stale-brightfield-transform)
+- 2026-08-03 — [Click a cell to map it: a picker canvas for the single-cell chemical map](#2026-08-03--click-a-cell-to-map-it-a-picker-canvas-for-the-single-cell-chemical-map)
+- 2026-08-03 — [A single-cell chemical map: krige any Raman shift over one cell](#2026-08-03--a-single-cell-chemical-map-krige-any-raman-shift-over-one-cell)
+- 2026-08-03 — [Field Reconstruction compute moved to a subprocess so it stops freezing the GUI](#2026-08-03--field-reconstruction-compute-moved-to-a-subprocess-so-it-stops-freezing-the-gui)
+- 2026-08-03 — [Field Reconstruction result saves through the normal Save flow, not a private button](#2026-08-03--field-reconstruction-result-saves-through-the-normal-save-flow-not-a-private-button)
+- 2026-08-03 — [An import button for the Optimal Sensor Placement experiment](#2026-08-03--an-import-button-for-the-optimal-sensor-placement-experiment)
+
+### 2026-07 — 331 entries
+
+- 2026-07-30 — [Placing a blank ran a full-image distance transform every click (a ~4 s freeze)](#2026-07-30--placing-a-blank-ran-a-full-image-distance-transform-every-click-a-4-s-freeze)
+- 2026-07-30 — [A previous well's cell mask survived a new bright-field load and rendered mis-scaled](#2026-07-30--a-previous-wells-cell-mask-survived-a-new-bright-field-load-and-rendered-mis-scaled)
+- 2026-07-30 — [Choosing the segmentation channel: bright field, fluorescence, or both](#2026-07-30--choosing-the-segmentation-channel-bright-field-fluorescence-or-both)
+- 2026-07-30 — [Panning a zoomed-in mosaic reloaded the full-res crop on every move](#2026-07-30--panning-a-zoomed-in-mosaic-reloaded-the-full-res-crop-on-every-move)
+- 2026-07-30 — [The zoomed-out overview was strided, so it aliased away thin structure](#2026-07-30--the-zoomed-out-overview-was-strided-so-it-aliased-away-thin-structure)
+- 2026-07-30 — [Segmenting each coverslip on its own, and measuring whether it helps](#2026-07-30--segmenting-each-coverslip-on-its-own-and-measuring-whether-it-helps)
+- 2026-07-30 — [A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation](#2026-07-30--a-wide-image-was-downsampled-for-display-when-it-didnt-need-to-be-and-clahe-for-faint-cell-segmentation)
+- 2026-07-30 — [Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)](#2026-07-30--each-coverslip-becomes-a-standalone-openable-calibrated-well-the-full-per-well-bundle)
+- 2026-07-30 — [Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide](#2026-07-30--retiring-the-old-add-multi-well-capture-route-now-that-targeting-setup-carves-the-slide)
+- 2026-07-30 — [Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer](#2026-07-30--fluorescence-stayed-pixelated-on-zoom-it-had-no-full-resolution-detail-layer)
+- 2026-07-30 — [One slide, N coverslips: routing the returned Raman back to the coverslip it came from](#2026-07-30--one-slide-n-coverslips-routing-the-returned-raman-back-to-the-coverslip-it-came-from)
+- 2026-07-30 — [One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation](#2026-07-30--one-slide-n-coverslips-the-save-slide-wells-action-and-three-real-per-well-records-from-one-segmentation)
+- 2026-07-30 — [One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired](#2026-07-30--one-slide-n-coverslips-validated-on-the-operators-real-3-coverslip-slide-and-the-well-tagged-export-wired)
+- 2026-07-30 — [One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes](#2026-07-30--one-slide-n-coverslips-distributing-one-segmentation-to-the-wells-and-the-calibration-the-reset-wipes)
+- 2026-07-30 — [One slide, N coverslips: drawing the coverslip regions inside Targeting Setup](#2026-07-30--one-slide-n-coverslips-drawing-the-coverslip-regions-inside-targeting-setup)
+- 2026-07-30 — [One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples](#2026-07-30--one-slide-n-coverslips-a-per-point-well-tag-so-one-exported-point-list-routes-back-to-n-samples)
+- 2026-07-30 — [One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells](#2026-07-30--one-slide-n-coverslips-the-region-membership-model-that-splits-a-single-segmentation-back-to-its-wells)
+- 2026-07-29 — [A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved](#2026-07-29--a-scale-bar-drawn-from-a-hidden-widgets-default-a-worker-that-died-at-shutdown-and-a-gate-that-never-said-it-had-saved)
+- 2026-07-29 — [Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims](#2026-07-29--cross-well-results-phases-2-and-3-trends-against-any-plate-variable-and-a-figure-board-that-exports-what-it-claims)
+- 2026-07-29 — [Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course](#2026-07-29--choosing-wells-for-comparison-a-gate-that-survives-being-saved-counts-a-reader-can-check-and-an-experiment-time-course)
+- 2026-07-28 — [The two new toolbar icons removed, and where their verbs went](#2026-07-28--the-two-new-toolbar-icons-removed-and-where-their-verbs-went)
+- 2026-07-28 — [Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support](#2026-07-28--round-three-every-fluorescence-thumbnail-on-disk-was-malformed-and-two-claims-the-interface-was-making-that-it-could-not-support)
+- 2026-07-28 — [Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window](#2026-07-28--named-well-groups-removed-a-middle-tier-nobody-used-taken-out-of-the-data-model-as-well-as-the-window)
+- 2026-07-27 — [Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained](#2026-07-27--experiment-window-second-pass-a-comparison-tab-a-legend-that-reads-against-the-plate-and-the-grey-strip-explained)
+- 2026-07-27 — [Painting well parameters, and a pass over the Experiment window's wording](#2026-07-27--painting-well-parameters-and-a-pass-over-the-experiment-windows-wording)
+- 2026-07-27 — [Scrolling a dropdown crashed the application: the wheel guard fed itself](#2026-07-27--scrolling-a-dropdown-crashed-the-application-the-wheel-guard-fed-itself)
+- 2026-07-27 — [A mode that rebuilds its widget was leaking one panel per visit](#2026-07-27--a-mode-that-rebuilds-its-widget-was-leaking-one-panel-per-visit)
+- 2026-07-27 — [Cross-well results, phase 1: one threshold, every well, and the caveat attached to it](#2026-07-27--cross-well-results-phase-1-one-threshold-every-well-and-the-caveat-attached-to-it)
+- 2026-07-27 — [Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced](#2026-07-27--cross-well-results-phase-0-repairing-the-records-and-the-first-cross-well-numbers-this-project-has-produced)
+- 2026-07-27 — [Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away](#2026-07-27--per-cell-fluorescence-is-a-per-channel-dict-and-the-cross-well-record-was-throwing-it-away)
+- 2026-07-27 — [Find Fewer Cells: the sensitivity ladder becomes reversible](#2026-07-27--find-fewer-cells-the-sensitivity-ladder-becomes-reversible)
+- 2026-07-27 — [The Experiment window: a narrow tall form inside a wide short window](#2026-07-27--the-experiment-window-a-narrow-tall-form-inside-a-wide-short-window)
+- 2026-07-27 — ["Find More Cells" found fewer: the settings were never saved with the cells they produced](#2026-07-27--find-more-cells-found-fewer-the-settings-were-never-saved-with-the-cells-they-produced)
+- 2026-07-27 — [The sensitivity ladder reaches Cellpose's floor, and the first real-data measurement of what that costs](#2026-07-27--the-sensitivity-ladder-reaches-cellposes-floor-and-the-first-real-data-measurement-of-what-that-costs)
+- 2026-07-27 — [Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis](#2026-07-27--segmentation-moved-onto-the-apps-own-worker-and-two-counterexamples-to-yesterdays-diagnosis)
+- 2026-07-27 — [The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction](#2026-07-27--the-segmentation-crash-named-at-last-a-pooled-thread-a-stale-pybind11-pointer-and-a-retraction)
+- 2026-07-27 — [Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values](#2026-07-27--experiment-parameter-fields-sa-b-gal-in-the-vocabulary-and-a-truncation-that-misread-values)
+- 2026-07-27 — [The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it](#2026-07-27--the-segmentation-crash-recurred-what-the-breadcrumb-showed-and-closing-the-blind-spot-that-hid-it)
+- 2026-07-27 — [A crash on the second "Find More Cells": three measured GPU-memory faults](#2026-07-27--a-crash-on-the-second-find-more-cells-three-measured-gpu-memory-faults)
+- 2026-07-26 — ["Find More Cells": one ordered question instead of two unexplained numbers](#2026-07-26--find-more-cells-one-ordered-question-instead-of-two-unexplained-numbers)
+- 2026-07-26 — [Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest](#2026-07-26--segmentation-tuning-the-app-was-using-one-of-cellposes-knobs-and-a-sweep-to-choose-the-rest)
+- 2026-07-26 — [The same display-vs-state fault again, one layer up: the image itself](#2026-07-26--the-same-display-vs-state-fault-again-one-layer-up-the-image-itself)
+- 2026-07-26 — [Clearing the state is not clearing the canvas: one well's cells drawn on another's image](#2026-07-26--clearing-the-state-is-not-clearing-the-canvas-one-wells-cells-drawn-on-anothers-image)
+- 2026-07-26 — [The tabs follow the selected well, and an empty well is openable](#2026-07-26--the-tabs-follow-the-selected-well-and-an-empty-well-is-openable)
+- 2026-07-26 — ["Is this an experiment or a session?" — making saving legible](#2026-07-26--is-this-an-experiment-or-a-session--making-saving-legible)
+- 2026-07-26 — [The window title names the experiment, and a launch no longer claims unsaved changes](#2026-07-26--the-window-title-names-the-experiment-and-a-launch-no-longer-claims-unsaved-changes)
+- 2026-07-26 — [A shipped crash in New Experiment, and why the verification missed it](#2026-07-26--a-shipped-crash-in-new-experiment-and-why-the-verification-missed-it)
+- 2026-07-26 — [Shared multi-well captures, capture-scoped illumination correction, and an honest cross-well comparison](#2026-07-26--shared-multi-well-captures-capture-scoped-illumination-correction-and-an-honest-cross-well-comparison)
+- 2026-07-26 — [Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures](#2026-07-26--multi-well-experiments-per-well-images-an-experiment-folder-and-the-flat-field-rule-for-shared-captures)
+- 2026-07-23 — [Named well-groups: a middle cascade tier for treatment/control sets, with a group editor](#2026-07-23--named-well-groups-a-middle-cascade-tier-for-treatmentcontrol-sets-with-a-group-editor)
+- 2026-07-23 — [Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them](#2026-07-23--bulk-edit-across-a-plate-selection-ctrlshift-click-several-wells-and-set-a-field-on-all-of-them)
+- 2026-07-23 — [The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence](#2026-07-23--the-experiment-tab-becomes-a-real-parameter-entry-instrument-a-typed-cascade-editor-with-persistence)
+- 2026-07-23 — [Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened](#2026-07-23--adversarial-review-of-the-machine-learning-window-real-bugs-fixed-dead-surfaces-wired-honesty-tightened)
+- 2026-07-23 — [The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact](#2026-07-23--the-machine-learning-window-gets-a-design-system-a-calm-light-theme-instrument-honesty-intact)
 - 2026-07-22 — [The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range](#2026-07-22--the-two-band-scatter-looked-collapsed-but-the-data-was-fine-a-stale-scatter-view-range)
 - 2026-07-22 — ["Include Blanks": the background spectra become visible instead of silently subtracted](#2026-07-22--include-blanks-the-background-spectra-become-visible-instead-of-silently-subtracted)
 - 2026-07-22 — [The Machine Learning tab enters the app as its own top-level window (UI + plumbing, real compute deferred)](#2026-07-22--the-machine-learning-tab-enters-the-app-as-its-own-top-level-window-ui--plumbing-real-compute-deferred)
@@ -312,6 +397,4716 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-07 — Defining the wells is setup, not a reward for segmenting first
+
+### Motivation
+
+With the boxes finally being drawn on the image, the operator got one box, assigned it a well, pressed
+**Save Slide Wells** — and was told to segment the slide first. Their reply named three problems: *"I
+should not have to segment the slide first to be able to do this, also what about multiple boxes this
+is just one, make the UI/UX more intuitive."*
+
+All three are fair, and the first is the one that matters. Marking out which coverslip is which well
+is **setup**. It is what an operator does before deciding anything about cells. Gating it behind a
+Cellpose run that takes roughly forty minutes on a 259-megapixel slide blocks the only step they had
+come to do, and does so for no technical reason: the refusal was a policy check, not a requirement.
+
+### What was implemented
+
+**Save Slide Wells no longer requires segmentation.** With no cells it writes each coverslip as a
+well carrying its crop, its image and the slide's landmarks, and says so — *"Saved 3 coverslip(s) as
+wells: A2, A4, A6. No cells yet — segment the slide, then press Save Slide Wells again to distribute
+them."* Pressing it again after segmenting re-materialises the same wells and fills the cells in. The
+report distinguishes the two, rather than announcing "0 cells" as though something had failed.
+
+**The count is asked for up front.** A button that added one box left the operator with one box and no
+cue that pressing again would give another — which is exactly what they reported. The panel now asks
+*"Coverslips on this slide: [3]"* and **Place Boxes** puts one box on each, laid out in equal bands
+across the width so every box already sits roughly on a coverslip: on the real slide they land at
+x = 928, 9936 and 18970 across 27,100 px. "Add One More Box" remains for odd cases, and pressing Place
+Boxes again tops up to the requested number rather than discarding positions already chosen.
+
+### Methodological note
+
+Nothing here changes what is stored or measured — the regions are the same rectangles in the same
+parent-pixel frame, and `commit_capture` still owns the refusals that protect the data (an overlap
+between coverslips, or a well that already holds spectra). What changed is *when* the operator is
+allowed to reach that point. The one substantive consequence is that a well can now exist with an
+image and a crop but no cells, which is an honest description of a slide that has been marked out but
+not yet segmented, and is what the well status already encodes.
+
+### Verification
+
+4283 tests pass. The user-flow harness runs 27 steps green against the operator's own 1.58 GB
+Axioscan export, including two new ones that pin the complaints directly: *"ONE press places a box per
+coverslip"* and *"Save Slide Wells works BEFORE segmenting"* (11 s, no warning, three wells created).
+The flow also gained a `--shot` option that saves a screenshot of the window once the boxes are
+placed, so the result can be looked at rather than only asserted; the capture on the real slide shows
+three coloured boxes, one per coverslip.
+
+## 2026-09-07 — Drawing the coverslip boxes on the image itself, which is what was asked for all along
+
+### Motivation
+
+Three rounds of fixes had gone out and the operator was still not able to do the thing they wanted.
+Their words, twice: *"I still can not click and drag a box or circle around the region of interest"*,
+and then *"still no square or circle icon I can click and drag from the side panel to then place and
+resize on the image to define the sample/well."*
+
+Each round I had fixed a real defect — a panel rendering below the fold, a 3.6 GB preview allocation,
+a dialog parented to a `Path` — and each time reported the workflow as working. What I had not done
+was read the request. The operator was not describing a broken pop-up; they were describing an
+interaction that did not exist. They wanted to mark the coverslips **on the picture in front of
+them**, and every fix I shipped was a repair to a modal dialog that opened somewhere else.
+
+### What was implemented
+
+The pop-up is gone. The Slide Regions panel now has **Add a Coverslip Box**: each press puts a
+coloured rectangle on the main image, dragged by its middle to move and by a corner handle to resize,
+with normal zoom and pan still working. Each box gets a row beneath the button carrying a colour
+swatch that matches it and a dropdown for that coverslip's well. The boxes are the source of truth —
+moving one rewrites the split immediately — and a new box copies the size of the last, because
+coverslips on one slide are the same piece of glass.
+
+The rework **removed** machinery rather than adding it. The canvas already maps the bright field onto
+its full-resolution coordinate box (`_bf_item.setRect(0, 0, W_full, H_full)` — the display may be
+downsampled but the coordinates are not), so a box's position *is* the parent-pixel region. That
+deletes the downsampled preview, the `display_to_parent` conversion, the clamp that corrected its
+outward rounding, the rubber-band drag handler, and the whole 1.58 GB re-read whose cost the previous
+entry describes at length. Two rounds of careful repair had been spent on a preview that only existed
+because the drawing happened somewhere other than where the operator was looking.
+
+### Methodological decisions
+
+**Drawing no longer requires an open experiment.** It used to commit to the experiment at draw time,
+so an operator in an untitled session — which is how they hit it — got a refusal instead of a box.
+The boxes now live in session state and `save_slide_wells` calls `commit_capture` itself, so the
+experiment is needed only where the wells are actually written. That is also the correct place for
+the refusals `assign_regions` owns: an overlap, or a well that already holds spectra. Nothing is
+committed earlier, so nothing has to be rolled back.
+
+**A new bright field clears the boxes, unconditionally.** They are stored in the parent pixels of the
+image they were drawn on, so carrying them onto a different slide would crop the wrong areas and hand
+cells to the wrong wells — silently, since every coordinate would still be in range. `_apply_bf_loaded`
+clears both the boxes and `slide_regions`; a session restore re-adds only what it saved, because
+`_restore_slide_regions` runs after it. This is the same hazard as the stale-`mosaic_cells` and
+`um_per_px` carry-overs recorded elsewhere in this notebook, and it is handled the same way.
+
+### Verification
+
+4283 tests pass. The user-flow harness — which drives the real application by clicking widgets by
+their visible label — runs 26 steps green against the operator's own 1.58 GB Axioscan export, and the
+step that matters most reports `canvas extent=(27100, 9569) vs file (27100, 9569); inside=True`, with
+boxes at `(287, 287, 5741, 5741)`, `(6316, 287, …)` and `(12344, 287, …)`: three coverslips across the
+real width, in true full-resolution slide pixels, no preview anywhere in the path. Save Slide Wells
+then writes the three well bundles in 12 s.
+
+The flow gained steps for the behaviours that are new and only observable in the running app: that a
+click puts a box on the image with no dialog in the way, that the boxes are in full-resolution
+coordinates rather than preview coordinates, that they do not overlap, that they share a size, that
+choosing a well records the split, and that *moving* a box updates it. The last one is the guard
+against the obvious regression, which would be to snapshot the boxes once instead of reading them.
+
+`MAX_SUBSCRIPTS` rose 435 → 438: the mixin now reads and writes `slide_regions` where it previously
+delegated to a dialog, and `_apply_bf_loaded` clears it.
+
+## 2026-09-07 — The harness masked the bug it was built to find, and the fix was two-thirds done
+
+### Motivation
+
+The previous entry reported the multi-coverslip workflow fixed and verified by a new user-flow
+harness. A three-lens adversarial review of that work found the central claim was wrong: the bug was
+still live in two places, and the harness could not see it.
+
+### What was wrong
+
+**The `Path`-as-dialog-parent fault survived in the controller.** The six call sites in the Slide
+Regions mixin were corrected; `napari_explorer.py` still had two, in `commit_slide_regions` and
+`save_slide_wells`. The mechanism is worse than first understood. `dialogs.main_parent` probes
+`owner._viewer.window._qt_window`, then `owner.root`, then `owner._central`, and accepts the first
+result that `is not None`. **`pathlib.Path` has a `.root` attribute** — `'\\'` on Windows, `''` when
+relative — so a Path owner returned a *string*, and `QMessageBox(str)` raises `TypeError`. Measured:
+`main_parent(Path('C:/x')) -> '\\'`.
+
+The consequence was the same symptom the operator had reported twice. `_on_save_slide_wells` had no
+exception handler at all, so pressing **Save Slide Wells** before segmenting raised into the Qt slot
+and the button did nothing, with no message — on code that had just been declared fixed.
+
+**The harness could not see it.** Its `DialogRecorder` replaced `dialogs.warn`/`info`/`error`
+outright, so `main_parent` was never called and the real message box never constructed. The flow
+recorded the message text and reported PASS. A test double that replaces *more* than the thing under
+test manufactures precisely the blind spot the harness existed to close — the same shape of error as
+the injected `split` seam described in the entry below, one layer up.
+
+### What was implemented
+
+The fix is at three levels, because fixing only the call sites would leave the trap armed for the
+next one. `main_parent` now returns a value only when `isinstance(got, QWidget)`; both controller
+sites pass the owner rather than a Path; and `save()` is wrapped so that button can never again be
+the one that does nothing. The existing unit test asserted `main_parent(root="ROOT") == "ROOT"` — it
+had pinned the defect in place with strings — and now uses real widgets, alongside a guard that
+`main_parent(Path(...)) is None`, mutation-proven red against the old `is not None` check. The
+recorder now resolves the owner and builds the real box (never `exec`s it), and records anything that
+raises; replayed against the old code it reports the TypeError, so this class of fault is visible to
+the harness from now on.
+
+Three further defects from the same review. A box clamped to zero area passed `validate()` — and
+`_rectangles_overlap` calls a zero-area rectangle *overlapping*, so it would have been blamed on the
+wrong thing — and was refused only by `apply_roi` at Save Slide Wells, after segmentation; it is now
+refused in the dialog with its own reason. `ModalDriver` restored the **inherited** `QDialog.exec`
+into the subclass's `__dict__`, where it can no longer bind, so the region dialog could never be
+opened twice in one process; it now restores the class's own attribute or deletes it. And the wait
+cursor was set around a call that runs the modal *inside itself*, leaving an hourglass over the whole
+drawing session on a drag-to-draw interface; it now covers only the preview read.
+
+### Methodological decision
+
+`slide_regions` is now persisted — added to `SAVABLE_KEYS`, written to the session manifest, and
+restored by `_restore_slide_regions`. Raman acquisition spans sittings, so a split that evaporates on
+reopen is not a usable workflow: the coverslip boxes were lost and per-coverslip segmentation
+re-locked itself.
+
+The restore is **unconditional**, and that is the load-bearing part. `_state` is one `AppState` reused
+for the whole run and mutated in place, so `if rec: self._state[k] = rec` does not mean "restore" — it
+means "keep whatever the previously-open session left here". For this key that would silently split
+one slide by *another slide's* geometry, assigning cells to the wrong wells with no error anywhere.
+A session carrying no regions therefore clears them, and that behaviour has its own test, red under a
+conditional-restore mutation. JSON returns lists where tuples went in, so the shape is normalised to a
+4-tuple of floats at the restore boundary and nowhere else.
+
+### Verification
+
+4283 tests pass. The flow runs 26 steps green against the operator's own 1.58 GB Axioscan export: the
+dialog opens in 2.3 s, three drawn regions commit as `A2 [813, 574, 7679, 8144]`, `A4 [8875, 383, …]`
+and `A6 [16937, 383, …]`, Save Slide Wells honestly refuses with no cells, and with stand-in cells it
+writes the three well bundles in 13 s (resident memory 1.73 → 2.54 GB while cutting three
+~7679 × 8144 crops from a 259-megapixel image). Two new flow steps assert that the guard messages can
+actually be *shown*, not merely that their text was produced — the distinction that hid the bug.
+
+`MAX_SUBSCRIPTS` rose 432 → 435: one for the harness standing in for segmentation, two for persisting
+the split. `test_no_conditional_state_restore` still fails on the pre-existing `um_per_px` carry-over
+in `_apply_bf_loaded`, which is tracked separately; the new restore is not flagged by it.
+
+## 2026-09-07 — A user-flow harness, and the one-word bug it found in ninety seconds
+
+### Motivation
+
+Two rounds of fixes had gone out and the operator was still stuck: *"I still can not click and drag a
+box around the region of interest. I still am stuck placing red dots that don't lead anywhere."* They
+asked, correctly, for a harness that drives the application the way a user does, as a validation step.
+
+That request is the substance of this entry. Everything shipped for this feature had been verified
+*behind* the button: the coordinate maths, the region model, the panel construction, the dialog's own
+methods, the commit path with an injected dialog. Around 4,270 tests passed. Not one of them pressed
+the button. The whole workflow was unreachable and every test agreed it was fine.
+
+### What was wrong
+
+`src/raman/app/gui_flows.py` boots the real application through the same `_CAPTURE_READY` seam
+`gui_capture` uses, then finds widgets **by their visible label** — because that is what an operator
+does; they do not call `_on_draw_slide_regions`, they look for a button that says "Draw Slide Regions"
+and press it. It intercepts modal dialogs rather than showing them, so "the click popped a warning
+and did nothing" becomes an assertable outcome instead of silence, and it drives the region dialog's
+blocking `exec()` with a scripted interaction.
+
+Its first run found the bug immediately:
+
+```
+_default_slide_split(...):
+    dlg = _CaptureSplitDialog(..., parent=getattr(targeting_window, "_root", None), ...)
+TypeError: 'QDialog.__init__' called with wrong argument types: QDialog.__init__(WindowsPath)
+```
+
+`TargetingWindow._root` is the **project-root `Path`** the window was constructed with, not a Qt
+widget. `QDialog(Path)` raises, so the region dialog could never be constructed — in any session, on
+any image, since the feature was written. The caller caught only `ValueError`, so the exception
+escaped the slot and the click did nothing at all. That is precisely the symptom reported twice.
+
+The same mistake was in all six `dialogs.warn(self._root, …)` calls in the mixin. Those did not crash,
+because `dialogs.main_parent` politely falls through to `None` for an object with no `_viewer`,
+`root` or `_central` — but the resulting message boxes were **unparented**, and an unparented modal
+on Windows can appear behind the main window. So even the explanatory warnings may never have been
+seen. Every other call site in `targeting/` passes `self`; only this module passed `self._root`.
+
+### Methodological note
+
+The two earlier fixes were not wasted — the panel really was rendering below the fold, and the
+preview really would have demanded ~3.6 GB on the operator's 259-megapixel slide — but neither was
+*the* blocker, and I could not have known that from unit tests, because the failing call was in the
+one seam every test had stubbed out. The injected-`split` parameter that makes `plan_slide_regions`
+testable without Qt is exactly what hid a Qt-construction bug. A seam that exists to keep a test
+honest also defines a region the tests can never see; something has to drive the real thing.
+
+### Verification
+
+The harness reports pass/fail per operator-visible step and exits non-zero on any failure, so it is
+usable as a gate. It now runs 14 steps green: an experiment can be created, Targeting Setup opens,
+the button is *visible*, pressing it with no slide loaded *explains itself*, a slide loads, pressing
+it *opens the dialog*, dragging on the image creates a box, the next boxes copy that size, the split
+validates, three wells are assigned, the regions reach the application state, and both "Segment each
+coverslip separately" and "Save Slide Wells" unlock.
+
+The harness also found a second defect no unit test had: the free-position search took candidates
+from a lattice anchored at the image corner, so a first box dragged slightly inside the margin offset
+every later slot by that amount — the next candidate landed two pixels inside the first box, was
+rejected, and the search skipped the perfectly good gap beside it, shrinking the third coverslip box
+to half size on a slide with room for three. Candidates now come from the edges of the boxes already
+placed. That is a regression test at the operator's real 479 × 1355 geometry, mutation-proven by
+restoring the lattice (third box 191.9 px wide instead of 383.9).
+
+**Measured on the real slide, whole loop.** Once the external drive was reconnected the flow was run
+against the operator's own 1.58 GB Axioscan export with `--slide` and `--save-wells`, which adds the
+step that re-reads the bright field to cut each coverslip out. Twenty-four steps green: the slide
+loads in 18 s cold / 3 s warm, the region dialog opens in **2.3 s** (against a path that previously
+asked for ~3.6 GB and never opened at all), the three drawn regions commit as
+`A2 [813, 574, 7679, 8144]`, `A4 [8875, 383, …]`, `A6 [16937, 383, …]` — three coverslips across the
+27,100 px width, all the same size — and Save Slide Wells writes `A2.zip`, `A4.zip` and `A6.zip` in
+**13 s**, with resident memory going 1.72 → 2.53 GB while three ~7679 × 8144 crops are cut out of a
+259-megapixel image.
+
+One honest caveat about that last step. Save Slide Wells distributes *segmented cells* to the
+coverslips, and running Cellpose on a 259-megapixel slide takes roughly forty minutes, so the flow
+places fifteen stand-in cells inside the drawn regions rather than segmenting. That exercises the
+real split, crop and per-well write against the real image; it says nothing about segmentation
+quality. The flow separately asserts the honest refusal an operator gets with no cells at all
+("Segment the slide first"), and it attributes well creation to *drawing the regions*, which is where
+`commit_capture` actually registers them — reading that result off the Save step would have kept
+passing even if Save were broken.
+
+## 2026-09-07 — "Draw Slide Regions" silently did nothing on a real whole-slide image: a 3.6 GB preview on the UI thread
+
+### Motivation
+
+With the panel finally reachable (entry below), the operator restarted the application, clicked
+**Draw Slide Regions** on their three-coverslip slide — and no dialog appeared. No error, no message,
+nothing in the log. Reaching for something that did work, they placed four calibration landmarks at
+the corners of the first coverslip, which is the wrong tool and cannot define a region. They then
+described what they actually wanted: drag a box over a coverslip, resize it, and add identically
+sized boxes on the other two.
+
+### What was wrong
+
+The bright field is an Axioscan export: **9569 × 27100 × 3, uint16, a 1.58 GB file** — 259
+megapixels. `load_capture_preview` read it whole through `skimage.io.imread` (1.56 GB) and then
+called `img.mean(axis=-1)` to collapse the colour planes, which allocates a **float64 copy of the
+full frame, a further 2.07 GB**, before anything was strided down for display. That is a ~3.6 GB
+spike, requested from an application already holding the same bright field and its fluorescence, and
+it happened synchronously on the UI thread inside the button's own slot. The click either thrashed or
+failed to allocate; either way the operator saw nothing at all, because `_on_draw_slide_regions`
+caught only `ValueError`, so anything else left the slot with no dialog, no warning, and no log line.
+
+This had been flagged in review as a theoretical risk at the *re-exported* resolution. It was not
+theoretical — it was the operator's actual working file.
+
+### What was implemented
+
+**The preview is now read strided, not whole.** The tiff is tiled and uncompressed, so the shape can
+be read from metadata without decoding a pixel, and the pixels the stride actually touches can be
+pulled through `tifffile`'s zarr view, which fetches tile by tile. Channel collapse now happens
+*after* striding, on a 479 × 1355 array, so the float64 intermediate is kilobytes rather than
+gigabytes. Anything not readable that way — a non-tiff, an untiled file — falls back to the old full
+read, which is still cheaper than before because the collapse moved. Measured on the operator's own
+file: **0.9 s and 75 MB peak**, against a previous path that asked for roughly 3.6 GB.
+
+`load_capture_preview` now returns `(preview, scale, parent_shape)`; the true full-resolution extent
+cannot be recovered from the preview because striding rounds up, and the region clamp needs it.
+
+**Failures now explain themselves.** The draw slot shows a wait cursor and a status line while the
+slide is read, and catches `MemoryError` and any other exception with an operator-facing message
+instead of returning silently.
+
+**Dragging on the image creates a box**, which is what the operator reached for first and what the
+old hint text had always (wrongly) described. A custom pyqtgraph ViewBox turns a left-drag into a new
+region with a live dashed rubber band, ignoring drags too small to be deliberate; a checkbox hands
+left-drag back to panning when it is unticked. **A new box copies the size of the last one**, read
+from the live ROI so that resizing the first box before adding the second carries the resize over —
+coverslips on one slide are the same glass, so they should be framed identically.
+
+### Methodological decision
+
+The automatic placement of a copied box searches for a genuinely free position rather than computing
+one from a grid. The first attempt at this used a fixed lattice and was wrong in a way that only the
+real geometry exposed: a box framing one coverslip is 431 px tall in a 479 px preview, so only two
+fit across and none fit on a second row; the third box wrapped, could not fit, clamped back to the
+top and landed **on top of the first**. The search tries the copied size first and shrinks only if
+the image truly has no room, and it naturally lays boxes out across the width — which is how
+coverslips sit on a slide. Where nothing useful fits, the dialog refuses with a reason rather than
+committing an overlap. Region geometry is unchanged by any of this: the same rectangles, in the same
+parent frame, reach `assign_regions`.
+
+### Verification
+
+The strided read was measured on the operator's real 1.58 GB file before and after (1.0 s / 66 MB for
+the raw read; 0.9 s / 75 MB through the full loader), and the loader's output was checked to be a
+2-D float32 preview with the correct parent shape. The whole path was then run end to end — preview,
+dialog, drag, two copied boxes, well assignment, `plan_slide_regions`, index write and reload — first
+against the real slide and a **copy** of the operator's real experiment folder, and afterwards, once
+the external drive was disconnected, against a synthetic slide chosen to reproduce the identical
+479 × 1355 preview geometry. It commits A2/A4/A6 against one shared capture and survives a reload.
+
+That end-to-end run is what caught the wrapping defect described above; the earlier unit fixtures all
+used geometry where three boxes fit in one row, so none of them exercised the wrap. The real geometry
+is now a regression test in its own right. Each new guard was mutation-proven by reverting one method
+at runtime — drag disabled, size inheritance removed, strided read forced back to a full read — and
+all three went red for their own reason, with an unmutated control staying green. One mutation
+exposed a wrong expectation in a test of mine, which asserted a shrink in a case where no box of any
+useful size can fit; it now asserts what should actually happen, which is that the operator is told.
+
+## 2026-09-07 — The multi-coverslip Slide Regions panel was rendering below the fold, and the draw dialog's defaults were unusable
+
+### Motivation
+
+The operator loaded a stitched bright field holding three coverslips and reported, plainly, that they
+needed to draw a box round each coverslip and assign it to a well. That feature had been built,
+tested, and merged five weeks earlier, and on 2026-08-05 had even received a commit specifically
+aimed at making it discoverable. It was nonetheless unreachable in practice. A screenshot of the
+running application showed the right-hand column going straight from "Fit Accuracy & Laser Spot" to
+"Focal Z-Banding", with no Slide Regions panel between them.
+
+This is worth recording because the failure was invisible to every test we had. The panel's callbacks
+were unit-tested, its coordinate arithmetic was unit-tested, and the pure region model had forty
+tests with fourteen mutation-proven guards. Not one of them asserted that an operator could *see* the
+panel. A widget that renders below the fold is indistinguishable, from the bench, from a feature that
+was never built.
+
+### What was wrong
+
+Two independent faults, the first blocking and the second waiting immediately behind it.
+
+**The panel was placed after the layout's terminating stretch.** The Targeting Setup right-hand
+column is a `QVBoxLayout` inside a scroll area, and `_build_focal_z_banding` ends it with
+`addStretch(1)`. Every other panel in that column therefore inserts *before* that stretch, either by
+`insertWidget(count() - 1, …)` or by anchoring to a named sibling widget.
+`_build_slide_regions_section` used a plain `addWidget`, so it landed *after* the stretch — last of
+nine items, below Optimal Sensor Placement, at the bottom of a long scroll. A headless dump of the
+real column confirmed the order before the fix (`Slide Regions` at index 8, stretch at index 7) and
+after it (`Slide Regions` at index 3, directly below Fit Accuracy, stretch last at index 8).
+
+This is a repeat. The Append Acquisition group in the same column had exactly this bug, was fixed by
+anchoring, and left behind a regression test whose comment reads *"It used to addWidget() itself onto
+the END of the panel while its own docstring claimed it sat here."* The Slide Regions docstring made
+the same claim and had the same defect. Recognising the pattern is what turned this from a hunt into
+a five-minute diagnosis.
+
+**The draw dialog's default boxes overlapped each other by half their width.** Boxes are created only
+by an "Add Region" button, and each new box was offset from the previous by half a side. Three
+clicks — the exact gesture for three coverslips — produced three mutually overlapping boxes. Overlap
+is illegal, because a cell in a shared area would be counted into two wells, but that rule was
+enforced only in `assign_regions`, *after* the dialog had closed. The commit was refused, the dialog
+was gone, and because the dialog is rebuilt empty each time, every box the operator had drawn was
+lost. The straightforward path through the feature led to an unsignposted failure that discarded the
+work. Compounding it, the dialog's own hint read "Drag a rectangle over each well", but dragging on
+the image only pans the view; the button that actually creates a box was never named.
+
+### What was implemented
+
+The panel now anchors to the fit-accuracy group, as its docstring always claimed. The same
+`indexOf(getattr(...))` idiom in the Append Acquisition builder was corrected alongside it, because
+passing `None` to `QLayout::indexOf` is not the no-op it appears to be: a spacer's `widget()` is
+`nullptr`, so under PyQt5 `indexOf(None)` *matches the trailing stretch* and returns its index, while
+PySide6 returns −1. The fallback branch would therefore have re-created the original bug on one of
+the two bindings. Both call sites now test for `None` before calling `indexOf`, and the fallback
+searches for the spacer explicitly rather than assuming `count() - 1`.
+
+In the dialog: default boxes are tiled by a full side plus a gap and wrap at the image edge, so the
+naive three-click layout is committable as drawn; overlap is now refused *inside* the dialog, while
+the boxes still exist, using `capture_split._rectangles_overlap` so there remains one definition of
+the rule; the hint names the button; each box gets its own Okabe-Ito colour echoed on its row, since
+previously every box was the same orange and rows could only be matched to boxes by creation order;
+and rows are renumbered on removal, which previously produced two rows both labelled "Region 3".
+
+Two smaller corrections came out of the review. `_chk_seg_by_region` ("Segment each coverslip
+separately") carried a comment claiming it was "enabled only once regions exist" — there was no such
+code, so ticking it without regions let Segment Cells abort with nothing but a line in the status
+box. It is now genuinely gated, and the comment no longer lies. And the left-hand column, where the
+slide is actually loaded, now carries one grey line pointing at the panel in the right-hand column;
+moving a panel the operator was not looking at only fixes the worst case of not finding it.
+
+### Methodological decisions
+
+**A region is now clamped to the true parent extent, and this changes stored coordinates.**
+`display_to_parent` deliberately floors the origin and ceils the far edge so that a cell on a
+coverslip boundary is never lost. At the image border that outward rounding can exceed the image: on
+this slide (6111×2049 parent, ×5 preview) a box flush to the far corner produced a window ending at
+6115×2050. `assign_regions` does not bounds-check, so it committed happily, and the refusal surfaced
+from `well_source.apply_roi` at "Save Slide Wells" — *after* the whole slide had been segmented, as
+an unhandled exception. Regions are now clamped to the real full-resolution extent, which required
+`load_capture_preview` to return it: the parent size cannot be recovered from the preview, because
+striding rounds up (6111 at step 5 previews as 1223, and 1223 × 5 = 6115, four pixels that do not
+exist). The outward rounding is preserved everywhere it is safe and given back only at the border.
+No previously stored region is altered; this only prevents an out-of-bounds one being written.
+
+**The overlap rule was not re-implemented.** The dialog imports the same `_rectangles_overlap`
+predicate that `assign_regions` refuses on, so the two cannot drift. Touching edges remain legal —
+zero shared area, adjacent coverslips — which the strict `<` preserves and a test pins.
+
+**No re-blessing of the GUI golden.** `src/gui_golden/targeting_setup.tree.txt` contains no Slide
+Regions panel at all: it was last blessed on 2026-07-18 and the panel landed on 2026-07-30, so that
+golden has been stale for two features. Those tests are opt-in (`RAMAN_GUI_GOLDEN=1`) and do not run
+in the fast suite. Re-blessing now would silently accept every unreviewed drift since July as well as
+this fix, so it is left stale and flagged rather than rubber-stamped.
+
+### Verification
+
+The placement guard was written first and shown to fail on the real bug before the fix, printing the
+stranded order (`[…, 'Collection Coverage', None, 'Slide Regions']`, where `None` is the stretch).
+The four dialog guards were mutation-proven individually: each fixed method was reverted at runtime
+and the corresponding test re-run, and all four went red for their own reason — the old placement
+formula produced `(10,10,123,123)` against `(71,10,124,123)`, overlap validation passed an
+overlapping split, the unclamped region reached `(5615,1550,500,500)` against a 6111×2049 parent, and
+un-renumbered rows lost their labels. A control (touching boxes stay legal) stayed green throughout.
+One of these mutations exposed a flaw in the test itself, which raised `IndexError` rather than
+asserting cleanly when labels were absent; that was fixed.
+
+Beyond the unit level: 474 tests across the targeting, capture-split and dialog suites pass; the five
+applicable static guards pass; and the full application was booted headless twice via `gui_capture`,
+with the rendered screenshots confirming both the panel in its new position and the new pointer in
+the left column. A static guard now pins the build order the anchor depends on, and another pins the
+existence of the trailing stretch that the placement fixture models, so neither can silently
+evaporate.
+
+Separately, `test_no_conditional_state_restore` is failing on this branch for an unrelated,
+pre-existing reason: `_apply_bf_loaded` restores `um_per_px` conditionally, so a new bright field
+without scale metadata silently inherits the previous image's pixel size — which drives the
+segmentation diameter and the scale bar. That is the same bug class as the stale-`mosaic_cells` fix
+in 8ff47b6, regressed with a new key by the µm/pixel work of 2026-08-05. It is filed separately
+rather than folded into this change.
+
+## 2026-08-06 — Manual fluorescence-to-brightfield alignment nudge (per-well X/Y offset)
+
+### Motivation
+
+The fluorescence and bright-field images are acquired separately (different instruments, separate
+stitches), so the two do not always register perfectly — on Well A5, for example, the fluorescence
+sat a few pixels above the cells. Because the per-cell fluorescence readout is sampled by placing
+each cell's segmentation outline (defined on the bright field) onto the fluorescence image, a residual
+misregistration means every cell's intensity is read a few pixels off — a systematic error in the
+number that feeds the fluorescence gate and, ultimately, the virtual-staining ML target. There was no
+way to correct it: the operator could rotate the fluorescence 90° but not shift it. Automatic
+brightfield↔fluorescence registration is unreliable across this modality gap, so the fix is a manual
+nudge the operator sets by eye against the live overlay.
+
+### What was implemented
+
+A per-well fluorescence alignment offset `(dx, dy)`, in full-resolution pixels, editable from two
+"Horizontal / Vertical alignment offset (pixels)" spin boxes plus a "Reset Fluorescence Alignment"
+button in the Fluorescence panel (under the existing Rotate control). Changing either value slides the
+fluorescence overlay — both the zoomed-out overview and the sharpen-on-zoom detail crop — live over the
+bright field, so the operator drags it into register visually. The offset is stored on the FL state,
+persists in the session manifest, and is restored on load.
+
+- **State + persistence:** added `offset` to the typed `FLState` (`app_state.py`) with a
+  `_clean_offset` sanitiser (missing/corrupt/over-range → `[0, 0]`, clamped to ±100 000 px, truncated
+  to int); threaded through `to_dict`/`from_dict`/`new_state_dict`, the save manifest
+  (`targeting_session.py`), the session-load bundle (`session_io.py`), and `_restore_fl`.
+- **Display:** `_fl_offset()` helper reads the stored offset; `_show_fl_image` maps the overview onto
+  the full-res box shifted by it, and `_composite_fl_detail` translates the detail crop's draw rect by
+  it. `_nudge_fl` (spin-box handler) writes the offset, marks the session dirty, and re-renders;
+  `_reset_fl_alignment` zeroes it.
+- **Readout:** `_restore_fl` resets the offset UNCONDITIONALLY from the bundle (like the rotation),
+  because the interactive FL-load path reads the *resident* offset — otherwise a well carrying no
+  fluorescence, or a pre-feature session, would land the next fluorescence pre-nudged by the previous
+  well's alignment.
+
+### Methodological decisions (these touch the quantitative data)
+
+- **Sign convention, fixed once and pinned by a test.** The fluorescence is *displayed* shifted by
+  `(dx, dy)`, so the fluorescence value under a cell at bright-field pixel `(x, y)` is the fluorescence
+  pixel `(x − dx, y − dy)`. The readout therefore samples each outline shifted by `−offset`
+  (`compute_cell_readouts(..., offset)` in `fl_channels.py`). This guarantees the number reported for a
+  cell is taken at exactly the place the operator aligned on screen — display and measurement can never
+  silently disagree.
+- **The flat-field correction stays keyed to the UNSHIFTED cell position.** Only the raw
+  fluorescence *sampling* is shifted; the illumination-model lookup that corrects each cell still uses
+  the cell's true (bright-field) location, because the illumination gradient is a property of where the
+  cell physically sits in the field, not of the fluorescence nudge.
+- **Readouts are not silently recomputed on a nudge.** Nudging only moves the overlay; the operator
+  re-runs "Compute per-cell readouts" when satisfied, at which point sampling uses the current offset.
+  This keeps a stream of exploratory nudges from repeatedly rasterising every cell, and makes the
+  moment the quantitative values change explicit and operator-controlled (the spin-box tooltips say so).
+- **Default is identity and it is per-well.** A fresh or un-nudged well has offset `[0, 0]` (a no-op),
+  and removing the fluorescence clears it, so the feature never perturbs a well the operator has not
+  deliberately aligned.
+
+### Verification
+
+- **Unit (pure):** `test_compute_cell_readouts_offset_shifts_the_sampling` pins the sign — a cell over
+  a dark region reads 0, and a `−15 px` offset moves the sampling wholly onto a bright block so it reads
+  100; `test_compute_readouts_dual_threads_the_offset` confirms the offset reaches the raw readout.
+  `FLState` offset round-trips and the sanitiser degrades safely (`test_app_state.py`).
+- **Save/restore:** `test_session_carryover.py` gains two tests — a well carrying no fluorescence
+  resets a resident offset to `[0, 0]` (the carry-over hazard), and a saved offset is restored when an
+  image is carried.
+- **Guards:** the dirty-flag guard now covers `_nudge_fl`; the mypy cross-mixin surface, the subscript
+  ceiling (kept flat by binding a local in `_restore_fl`), and UI title-case all pass. Full sweep of the
+  touched modules: 1213 passing.
+- **Functional, on a real booted window (native offscreen harness, Well A5 session):** driving the
+  vertical spin box to 400 px moved the *rendered* fluorescence overview item's origin from `(0, 0)` to
+  `(0, 400)` and the state to `[0, 400]`; the reset button returned both to zero. Before/after
+  screenshots confirm the blue SA-β-gal fluorescence visibly shifts down relative to the bright field
+  and the green cell markers.
+
+## 2026-08-06 — Auto-resample a same-field fluorescence exported at a different resolution, instead of rejecting it
+
+### Motivation
+
+The Keyence "Full Scale" export produces the bright field at full resolution but the matching
+fluorescence at **1/3 the resolution** and as RGB (the single EdU stain in the blue channel; green is an
+empty scan-line artifact). The app requires FL and BF to be the same size (every per-cell readout is
+sampled at the cell's bright-field pixels, so a mismatched pair reads the wrong pixels), so it rejected
+these pairs outright — "they must be the same field of view" — even though they ARE the same field, just
+at a different export resolution. The operator was matching them by hand, per pair, which does not scale
+(each stitched export is also a few pixels different, so an FL only fits its own BF).
+
+### What was implemented
+
+On FL load, if the FL is a same-field copy at a different resolution, it is upscaled to the bright
+field's exact size instead of being rejected. Two pure helpers in `raman.imaging.fl_channels`:
+
+- `same_field_scale(bf_hw, fl_shape)` — returns the linear scale factor if the FL's two spatial dims
+  scale to the BF's by the **same factor** (an ASPECT-RATIO test, tolerance 0.5%), else None. This
+  accepts a 1/3 (or any clean-ratio) copy and **rejects a rotated or differently-shaped FL** (which
+  should use the rotate control), and caps the factor so a thumbnail is not treated as a same-res copy.
+- `resample_fl_to_bf(arr, bf_hw)` — returns the FL resampled to the BF's exact (H, W) (per-channel cubic,
+  channel layout preserved) when it is such a copy, else None (already-fits / unrelated → left for the
+  exact-size validation to accept or reject).
+
+Wired into `_read_fl_arrays` (the load path shared by interactive load, session restore, and well-swap /
+Experiment-well open) BEFORE channel resolution — which cannot even identify the channel axis while the
+dims disagree. The Experiment-setup gate and the `view_repair` fallback were updated to match. A resample
+is announced in the log in ORANGE.
+
+### Methodological decisions (touches quantitative data)
+
+- **The gate is aspect ratio, not exact size, and this deliberately WEAKENS one safety.** At 1/3
+  resolution every export of the same well has the same shape, so geometry alone cannot tell the correct
+  FL from a different-field FL of the same experiment — the old exact-size gate only ever caught such a
+  wrong pair by a lucky few-pixel size difference, which does not survive resampling. The load therefore
+  logs a prominent warning ("VERIFY this is the correct FL … a matching field-of-view SHAPE is not proof
+  it is the same field"). A genuinely different-SHAPED or rotated FL is still hard-rejected. This trade
+  was made deliberately and at the operator's request.
+- **The FL is upscaled, so it is real signal at its acquired (1/3) resolution, not new detail.** Per-cell
+  FL readouts are still sampled at the bright-field coordinates; the upscale only reconciles the grids.
+- **Existing exact-size pairs are unaffected** — `resample_fl_to_bf` returns None when the FL already
+  fits, so that path is byte-identical to before.
+
+### Verification
+
+Unit tests, the aspect gate mutation-checked: `same_field_scale` accepts a real 1/3 pair and a
+non-integer ratio, rejects a rotated field, a different field, and a thumbnail; `resample_fl_to_bf`
+upscales 2-D and both RGB layouts and returns None for exact/mismatched. End-to-end on the operator's
+real 27687×27529 BF + 9235×9179×3 FL: `_read_fl_arrays` auto-resampled it to (1, 27687, 27529) in ~5 s
+and flagged the resample. Full fl_channels + targeting + session + well-swap + experiment-panel suites and
+the static guards are green.
+
+## 2026-08-06 — A stranded "segmentation running" lock could block well switching for the whole session; the guard now self-heals
+
+### Motivation
+
+The operator was refused every well switch with "A segmentation is still running on the current well",
+but nothing was running — GPU at 0%, no cyto3 sidecar process, no worker alive. The `_seg_running` UI
+lock had been stranded `True`.
+
+Root cause: `_seg_running` is a CACHE of "a segmentation worker is in flight", set when the run starts
+and cleared by the run's terminal callback (`_teardown`). But `qt_worker.run_task` does not guarantee
+that callback fires — it suppresses it for a cancelled task, and drops the `finished` emit if the Qt
+signal carrier dies mid-emit. Either loss leaves the flag `True` with no worker, and because the
+well-swap guard consults that flag, it then blocks every swap for the rest of the session with no
+recovery short of restarting the app. The dispatch site already knew the cancel half of this hazard (it
+deliberately never cancels the task); the dropped-emit half was undefended.
+
+### What was implemented
+
+The flag is now reconciled against the worker THREAD, which is the ground truth. Added `Task.is_alive()`
+to `qt_worker` (true only while the worker thread runs). `_segmentation_in_flight()` now returns `True`
+only if the flag is set AND the task is still alive; if the flag is set but the task is gone, the
+terminal callback was lost, so it clears the flag and reports not-in-flight. Because the guard is what
+every well swap (and the Segment / Find-More / Find-Fewer buttons) consult, a single lost callback can no
+longer wedge the session — the next attempt self-heals.
+
+### Methodological decisions (touches quantitative data)
+
+- None directly, but it removes a failure mode that could strand an operator unable to move between
+  wells mid-experiment, which is a data-collection-continuity concern. The for-well result stamp
+  (2026-07-27) is unchanged: a result still lands only on the well it was computed for.
+
+### Verification
+
+Unit tests, the reconciliation mutation-checked: `Task.is_alive()` tracks a real worker thread through
+start→finish; `_segmentation_in_flight` stays `True` for a live task, and self-heals (clears the flag)
+when the task is dead or absent, while never claiming a run from a leftover live handle when the flag is
+clear. Diagnosed against the live machine (GPU 0%, no worker process) to confirm the lock was stale
+rather than a real run. Full targeting suite + qt_worker suite + static guards green.
+
+## 2026-08-06 — Switching the segmentation model resets its knobs to that model's defaults
+
+### Motivation
+
+With the model selector added (entry below), switching to cyto3 left the sensitivity + diameter knobs at
+whatever the previous cellpose-SAM session used — e.g. the operator's saved flow 0.8 / cellprob −3.0, the
+cranked settings that over-fragment. Those numbers do not mean the same thing across the two models
+(cellpose-SAM and cyto3 read flow/cellprob differently, and cyto3 is diameter-sensitive while
+cellpose-SAM is scale-invariant), so a model should start from its own recommended settings.
+
+### What was implemented
+
+A per-model defaults table `segment_mosaic.MODEL_DEFAULTS` (with `model_defaults(name)`, falling back to
+cellpose-SAM's for an unknown name). Selecting a model now applies its defaults to the Shape-tolerance
+(flow), Detection-threshold (cellprob) and Cell-diameter widgets, and logs what it set. Setting the
+widgets fires their existing signals, so the sensitivity-rung label and the µm↔px diameter sync follow
+for free.
+
+### Methodological decisions (touches quantitative data)
+
+- Both models' defaults are **Cellpose's own canonical values — flow 0.4, cellprob 0.0, diameter auto**.
+  That is cellpose-SAM's shipped default, and (measured, 2026-08-06 head-to-head below) the setting at
+  which cyto3 captured whole spindly fibroblasts best. The values coincide today but are stored per model
+  so either can be retuned from evidence without disturbing the other.
+- `diameter_px = 0` (auto) is the load-bearing one for cyto3: it is diameter-sensitive, and auto-estimation
+  is what let it find whole cells rather than fragments or misses.
+- Consequence for reproducibility: switching models **replaces** the current knob values. A run's actual
+  settings remain recorded in `seg_params` (which also carries the model), so what produced a given cell
+  set is still recoverable.
+
+### Verification
+
+Unit tests, the reset mutation-checked: `model_defaults` is per-model with a safe fallback; switching to
+cyto3 (and to cellpose-SAM) from cranked 0.8 / −3.0 / 80 px resets to 0.4 / 0.0 / auto. Full targeting
+suite + static guards green; the offscreen app-boot tour builds with the selector wired.
+
+## 2026-08-06 — cyto3 as a selectable segmentation model (via a cellpose-3 sidecar), after a head-to-head on spindly fibroblasts
+
+### Motivation
+
+The operator asked whether a Cellpose model trained on neurons would segment their spindly pHDF
+fibroblasts better than the current model. Testing this surfaced two facts that reframed the question.
+
+First, **the app is not running cyto3 at all — it runs cellpose-SAM.** The installed cellpose is 4.1.1
+(cellpose-SAM); `make_cellpose_runner` picks its API by `hasattr(models, "Cellpose")`, which is false in
+v4, so it takes the v4 branch and loads `cpsam`. cellpose 4 also *ignores* `model_type` (it warns "not
+used in v4.0.1+") and its ViT weights cannot load the older CNN zoo weights, so cyto3 / neurips / livecell
+cannot be loaded in the app's interpreter at all. The "cyto3" in the code comments is a dead branch on
+this machine.
+
+Second, a **head-to-head on Well B2** ("Test of Export Quality Experiment", the operator's fibroblast
+well) settled the neuron question and pointed at cyto3 instead. On four cell-dense 2048² crops, at each
+model's own operating point (no ground-truth labels — proxy morphometrics only, so this is exploratory):
+
+| model (settings) | cells | median area px² | elongation | coverage | notes |
+|---|---:|---:|---:|---:|---|
+| cellpose-SAM @ the app's saved flow 0.8 / cellprob −3.0 | 501 | 673 | 3.6 | 0.26 | over-segmented: long cells shattered into transverse fragments |
+| cellpose-SAM @ defaults (0.4 / 0) | 36 | 10590 | 2.1 | 0.10 | under-segments: convex blobs (solidity 0.93), misses thin cells |
+| **cyto3 @ auto-diameter, defaults** | 52 | 8864 | 3.4 | **0.23** | traces whole spindly cells; coverage ≈ the true field; low solidity 0.69 |
+| livecell_cp3 (SH-SY5Y in training) @ correct diameter | 21 | 7669 | 2.9 | 0.04 | misses ~85% of the field |
+| LC4 ("neurite" LIVECell model) @ correct diameter | 14 | 4488 | 7.9 | 0.02 | misses ~98% of the field |
+
+The "neuron" models (livecell_cp3, LC4) are LIVECell **phase-contrast** models containing **no
+fibroblasts**; on brightfield pHDFs they miss almost everything — the same phase-contrast→brightfield
+domain gap that sank the earlier BF nucleus-segmentation attempt. There is, per a web search of the
+Cellpose zoo / bioimage.io / Zenodo / HuggingFace, **no Cellpose model trained on neurons**; the only
+neuron-specific weights (LIVECell SH-SY5Y) are Detectron2, not Cellpose. cyto3 — the general cellpose-3
+CNN — given its own auto-estimated diameter, was the clear winner for capturing whole elongated cells.
+
+### What was implemented
+
+cyto3 is now a **selectable segmentation model** in Targeting Setup (a "Model:" dropdown in the Segment
+Cells group: "Cellpose-SAM (in-app)" — the default — or "cyto3 (better for spindly cells)"). Because
+cyto3 cannot run in the app's cellpose-4 interpreter, it runs in a **cellpose-3 sidecar process**:
+
+- `tools/setup_cellpose3_env.py` creates a `.cellpose3-venv` beside the repo with
+  `python -m venv --system-site-packages` (so it REUSES the app interpreter's already-present,
+  GPU-capable torch — no multi-GB re-download) and `pip install cellpose==3.1.1.2 --no-deps`. The venv's
+  own cellpose 3 shadows the reused site-packages' cellpose 4. Measured: builds in seconds, cyto3 runs on
+  the RTX 5090 in the sidecar.
+- `raman/imaging/cellpose3_env.py` discovers the sidecar (`$RAMAN_CELLPOSE3_PYTHON` override, else the
+  default `.cellpose3-venv`) and probes it. The probe's key guard: it accepts the interpreter only if
+  `models.Cellpose` exists (the v3 marker), so the sidecar can never be pointed at the app's own
+  cellpose-4 env by mistake.
+- `raman/imaging/cellpose3_worker.py` is the bridge. The CHILD, run by the sidecar, calls the EXISTING
+  `segment_mosaic.run_segmentation_job` / `run_segmentation_by_regions` — which under cellpose 3
+  automatically load cyto3 — and streams `@@PLAN/@@PROGRESS/@@REGION` lines while writing the cell list
+  to a pickle. The PARENT (`run_cellpose3_segmentation`, signature-compatible with the in-process job so
+  the app's worker closure can call either) spawns the child, marshals its progress back to the same
+  callbacks, and returns the same cell list. When cyto3 is selected but the sidecar is absent, the app
+  shows the one-line setup command instead of running. The model is recorded in `seg_params` for
+  provenance.
+
+### Methodological decisions (touches quantitative data)
+
+- **Which model is running is now explicit and recorded.** Previously the app silently ran cellpose-SAM
+  while the code read as though it ran cyto3; the two segment the same field very differently. The model
+  is now an operator choice and is written into the saved `seg_params`.
+- **Diameter is the dominant confound and is handled per model.** CNN models (cyto3) are diameter-
+  sensitive and must be given — or must auto-estimate — the cell scale (~75–120 px here); cellpose-SAM is
+  scale-invariant. The comparison above gave each model its own operating point (cyto3 auto-diameter,
+  cellpose-SAM defaults) rather than a shared diameter number, which would have handicapped one.
+- **Import isolation is load-bearing for correctness, and self-checked every run.** The child is given
+  `PYTHONPATH=<src only>`, never the parent's full `sys.path`; leaking the parent's site-packages would
+  re-import cellpose 4 and silently run cpsam under the "cyto3" label — a silent, wrong provenance record.
+  Two guards defend this: the sidecar is *built* only after `probe()` confirms `models.Cellpose` exists
+  (the v3 marker), and — because that setup-time check cannot catch a later drift — the child asserts the
+  same v3 identity **at the start of every job** (`_assert_cellpose3`), failing loudly through the normal
+  error path rather than quietly segmenting with the wrong model.
+- **This is a segmentation-method change, not a re-analysis.** No existing cells were altered; cyto3 is
+  opt-in. Any well segmented with cyto3 should be recorded as such in methods.
+
+### Verification
+
+New unit tests, each load-bearing guard mutation-checked to fail on its bug: the parent bridge against a
+FAKE worker script (happy path + streamed progress, by-region events, cancel→terminate→CANCELLED,
+child-error and non-zero-exit propagation — no real cellpose needed) and the env discovery/probe
+(override, default location, and the v3 guard REJECTING the app's own cellpose-4 interpreter). End-to-end
+against the real sidecar on a Well B2 crop: the bridge returned 65 cells identical to the in-process
+cyto3 run, in the app's cell shape, with progress streamed. Full targeting suite (640) and the static
+guards (surface mypy, codebase metrics, UI title-case) pass; the offscreen six-mode app-boot tour is
+green with the new "Model:" selector present. The setup tool was run for real and reports cellpose 3.1.1.2
+on GPU.
+
+## 2026-08-05 — Faster segmentation (estimate the cell diameter once) and sizing cells in micrometres
+
+### Motivation
+
+Two complaints about cell segmentation from the bench. First, it "takes a really long time." Second — the
+flip side of the pixel-size work above — a scientist knows their cells are roughly *15 µm* across, not how
+many *pixels* that is at whatever objective was used, yet the only diameter control was in pixels.
+
+The slowness has a specific cause. With the diameter left on **auto** (the default), Cellpose runs its
+style-based **size-estimation model on every tile** of the mosaic. A large brightfield is segmented in
+dozens of tiles, so that estimate is paid dozens of times over — and it is the same field of cells each
+time, so the estimate barely varies. That is wasted work.
+
+### What was implemented
+
+**(A) Estimate the auto diameter once, then reuse it.** cyto3's `eval()` returns the diameter it
+estimated as the last element of its result tuple. The block runner now captures that value from the
+**first tile that actually contains cells** and passes it explicitly to every subsequent tile, so the size
+model runs once instead of per-tile. The capture logic is a small pure function, `_capture_auto_diameter`,
+with three guards: it never touches an operator-set (fixed) diameter; it ignores tiles with **no cells**
+(an empty corner tile returns Cellpose's *fallback default*, ~30 px, which is not a measurement and must
+not be pinned onto the whole mosaic); and it ignores implausible values (outside 5–1000 px). A segmenter
+that returns no diameter at all — cellpose-SAM's 3-tuple — simply stays per-tile, unchanged.
+
+**(B) A "Cell size (µm)" field beside the pixel one.** The operator can now type the cell diameter in
+micrometres. It is kept in lock-step with the existing pixel spinner through the pixel size (from the
+objective / metadata): editing either updates the other, and — importantly — **changing the objective
+keeps the physical size fixed and recomputes the pixels**, so a diameter chosen as "15 µm" stays 15 µm
+across objectives rather than silently meaning a different physical size. `0` remains "auto" in both.
+
+### Methodological decisions (touches quantitative data)
+
+- **(A) is a speed change, not a detection change.** The reused diameter is Cellpose's *own* estimate,
+  taken from real cells and applied unchanged; it is not a new heuristic. The one nuance: leading empty
+  tiles still auto-estimate until the first cell-bearing tile fixes the value, so a handful of early tiles
+  may differ — but those are background corners, and pinning the estimate to a *cell-bearing* tile is
+  exactly what protects against locking in Cellpose's empty-field default. What Cellpose detects on a given
+  tile is otherwise identical to before.
+- **The pixel spinner remains the value segmentation receives.** The µm field only drives it; the runner
+  reads pixels exactly as before, so (B) changes the operator's *units*, not the segmentation contract.
+- **µm is the physical anchor.** Deriving pixels from a stored physical size (rather than the reverse)
+  means the recorded cell size means the same thing regardless of which objective was mounted — the same
+  discipline as reading µm/px from the objective in the entries above.
+
+### Verification
+
+New unit tests, each with its guard mutation-checked to fail on the bug it guards. For (A): the pure
+`_capture_auto_diameter` across all its branches (cell tile → capture, fixed diameter → untouched, empty
+tile → stay auto, implausible → rejected, no-diameter tuple → stay auto), plus an integration test over a
+cyto3-shaped recording model proving the estimate is taken **once** on the first tile and reused on the
+rest, and never overwrites an explicit diameter. For (B): both directions of the µm⇄px conversion, that
+`0` maps to `0` (auto preserved) both ways, that a pixel-size change holds the physical size and
+recomputes pixels, and — the subtle one — that the px→µm feedback write does **not** clobber the µm the
+operator typed when rounding makes the round trip inexact (this is what the `blockSignals` guard prevents;
+removing it turns 15.0 µm into 14.9). The `open()` builder was refactored to keep it under the
+function-length ceiling (the objective controls moved into their own `_build_imaging_scale_section`, matching
+the other `_build_*_section` builders); the µm state write raised the string-subscript ceiling by two on
+purpose. Full targeting + segmentation suites (342 tests) and the offscreen six-mode app-boot tour are
+green, with the new µm field and the extracted objective controls present in the captured widget tree.
+
+## 2026-08-05 — Objective picker sets the pixel size (Keyence), plus the scale bar to verify it
+
+### Motivation
+
+Refining the previous entry: the operator's images are acquired on the **Keyence** (the BioTek Cytation
+files were a different/older set), they now export everything at **full scale** (so no save-time
+downsampling), and — the natural workflow — the operator specifies the **objective used**, from which the
+pixel size follows. They will use the scale bar to check the conversion is right, so it had to be wired
+correctly.
+
+### What was implemented
+
+An imaging-objective control in the bright-field load section: an objective dropdown (the six entries on
+the Keyence sheet), a camera-binning spinner, and a zoom spinner. Changing any of them sets µm/px from the
+sheet's own formula — S₁₁ = 7.54884 / magnification, then × binning / zoom (`keyence_um_per_px`) — and
+pushes it into the pixel-size widget and `state['um_per_px']`, with the green "Scale: 0.3774 µm/px (20×,
+Keyence objective)" readout. The pixel-size widget's `valueChanged` was already connected to the scale
+bar, so the bar updates live. The BioTek metadata auto-read from the previous entry remains and still
+overrides on load for any file that carries its own embedded scale.
+
+The scale bar itself needed no change and was verified correct: `_refresh_scale_bar` draws a bar of
+`length_µm / pixel_size` pixels, it has a Length control (set a known length, e.g. 100 µm), it refreshes
+whenever the pixel size changes, and it has **no landmark gate** — it renders directly from the pixel
+size. So the operator's verification loop works: pick the objective → set the bar to a known length →
+overlay it on a feature of known size to confirm the µm/px.
+
+### Methodological decisions (touches quantitative data)
+
+- The pixel size is now an explicit, operator-specified optical scale (objective + binning + zoom via the
+  instrument's own sheet), not the shipped 0.363 default. It drives the scale bar, the segmentation cell
+  diameter (`15 µm / pixel_size`), cell area in µm², and µm gating.
+- Full-scale export means the downsample factor is 1; the objective + binning + zoom fully determine the
+  scale. (For a file that instead carries embedded scale, that measured value overrides — both should
+  agree, a cross-check.)
+- A WITec landmark fit still overrides when present; for wells without landmarks the objective-derived
+  value now stands in place of the default.
+
+### Verification
+
+Unit tests: picking 20× gives 0.37744 µm/px (7.54884/20), 3×3 binning scales it to 1.132, and no
+selection is a no-op; plus the earlier metadata-scale tests. The scale bar's pixel-size→refresh wiring is
+pre-existing and unchanged. The mypy surface, static guards, and the offscreen app-boot tour are green.
+
+## 2026-08-05 — Real µm/pixel read from image metadata: pixels become micrometres, and segmentation gets the right cell size
+
+### Motivation
+
+The app's pixel size was a shipped default (0.363 µm/px), not a measurement. It fed the segmentation
+cell diameter — `_default_cell_diam_px = 15 µm / pixel_size`, so 15/0.363 ≈ 41 px, which is roughly 3×
+too large for the ~14 px cells in these images and is exactly the "diameter 30 was too big" symptom seen
+earlier — and it blocked honest scale bars and cell areas in µm². The operator found the acquisition
+scaling information, which prompted looking at what the image files actually carry.
+
+### What was implemented
+
+Inspecting the real files corrected a standing assumption: these are **BioTek Cytation 7** images, not
+Keyence (the TIFFs embed a `<BTIImageMetaData>` Gen5 XML with Olympus objectives and the acquisition
+path "Cytation 7 Montage Images"; the operator's photographed objective sheet is a Keyence sheet, a
+different instrument). The Cytation metadata gives the scale directly, so no objective/binning/zoom
+bookkeeping is needed.
+
+New pure module `raman/imaging/image_scale.py`: it reads µm/pixel from the file's own metadata as
+`ImageWidthMicrons / (actual pixel width)`. Because the physical field span and the pixel count are read
+from the SAME image, the result is self-consistent and **downsample-proof** — verified on the operator's
+files: a 20× tile is 695 µm / 1992 px = 0.349 µm/px, and the same field stitched and exported at half
+resolution reads 13302 µm / 19063 px = 0.698 µm/px, recovered automatically. A Keyence objective table
+(S₁₁ = 7.54884 / magnification, × binning / zoom × downsample) is kept as a manual fallback for images
+with no embedded scale. Wired into the bright-field load: `_read_bf_arrays` reads the scale from the
+file; `_apply_bf_loaded` sets the (hidden) pixel-size widget and `state["um_per_px"]`, and shows a green
+"Scale: 0.698 µm/px (20×)" readout under the file name.
+
+### Methodological decisions (this touches quantitative data)
+
+- **µm/pixel is now a measurement, not a default.** It is read from each file's own metadata. This sets
+  the segmentation cell diameter to the correct pixel scale (the direct fix for the oversized auto-
+  diameter), turns cell area into µm² (`analysis_ingest` switches the label and units when `um_per_px`
+  is set), and enables the micrometre gating constraints and a legitimate scale bar.
+- **Downsample-proof by construction:** dividing the physical span by the same image's pixel count means
+  a montage exported below full resolution still reads its true scale — no separate downsample factor to
+  track or get wrong.
+- **Precedence:** a subsequent WITec landmark fit still overrides the value (both are real measurements
+  and should agree — a useful cross-check); for wells with no landmarks, the metadata scale now stands
+  in place of the 0.363 default. Restored sessions carry no re-derivable "scale" (they load stored bytes,
+  not a path), so their saved pixel size is left untouched.
+- **Instrument correction:** the images are BioTek Cytation 7; the earlier "Keyence" framing (and its
+  4.5× save-downsample note) was about a different instrument. The Keyence table remains available for
+  genuinely Keyence-sourced images.
+
+### Verification
+
+Pure tests use the operator's actual Cytation numbers (0.349 tile, 0.698 stitched, the downsample-proof
+half-pixel case, and the Keyence table), and the parser was run against the real files on disk (0.3489
+and 0.6978 µm/px, objective 20×). Wiring tests confirm a BF whose metadata carries a scale sets both the
+pixel-size widget and `state["um_per_px"]` and reveals the readout, while a file with no embedded scale
+leaves the pixel size untouched and the readout hidden. The mypy surface, the static guards, and the
+offscreen app-boot tour are green.
+
+## 2026-08-05 — Making the multi-coverslip Slide Regions workflow discoverable
+
+### Motivation
+
+An operator with one stitched bright field holding several coverslips wanted to segment each coverslip
+independently and assign each to a plate well, and could not find how: pressing "Draw Slide Regions"
+appeared to do nothing, so they fell into placing four red corner dots (which are the stage-calibration
+landmark tool, not a region tool) and concluded there was no way to close a region or assign it to a
+well. In fact the entire multi-coverslip pipeline is already built and validated — a region dialog
+(drag one rectangle per coverslip, "Add Region" for more, a per-region well dropdown), a
+"Segment each coverslip separately" toggle that segments each region so Cellpose never sees the whole
+slide, one export split back to the wells with a per-point well tag, standalone per-well bundles, and —
+critically for the science — a fluorescence flat-field fitted once on the parent slide (never per crop)
+so intensities stay comparable across coverslips. The problem was purely discoverability: "Draw Slide
+Regions" opens its dialog only inside an open experiment, and the operator was in an untitled session,
+so the button warned and opened nothing.
+
+### What was implemented
+
+A persistent guidance paragraph at the top of the Slide Regions panel that states the prerequisite (an
+open experiment), the three steps (draw regions in the dialog and assign wells → tick "Segment each
+coverslip separately" and run → Save Slide Wells), the fair-fluorescence guarantee (illumination is
+corrected once on the whole slide, never per crop), and a note that the red corner dots are the
+separate calibration tool. The "Save Slide Wells" button now starts disabled and enables only once
+regions are drawn, and the button tooltips describe what each opens.
+
+### Methodological decisions
+
+No change to any data path or computation — the multi-coverslip pipeline, its parent-frame flat-field,
+and its capture-scoped provenance are unchanged and were already correct (see the 2026-07-26 and
+2026-07-30 design specs and the flat-field entries of 2026-07-26). This entry records only that the
+existing, scientifically-load-bearing workflow was made findable, so an operator does not accidentally
+process coverslips through the wrong tool.
+
+### Verification
+
+The capture-split, region-dialog, and controller-helper tests pass (52 + 134), and the app boots with
+the revised panel (offscreen gui_capture tour, Targeting Setup captured). Title-Case and the static
+guards are green.
+
+## 2026-08-05 — A Remove button for the loaded bright-field and fluorescence tiffs
+
+### Motivation
+
+The operator loaded the wrong tiffs into a well (a fluorescence stain into the bright-field slot and a
+bright field into the fluorescence slot) and had no way to clear a loaded image so the correct one could
+go in — the only recourse was loading another file over it, and for fluorescence the load adds a channel
+rather than replacing, so a wrong FL could not be cleared at all.
+
+### What was implemented
+
+A "Remove" button sits next to each loaded filename. **Remove fluorescence** unloads the FL image, its
+per-channel rows and any readouts, and returns the FL controls to their off state, while keeping the
+bright field and cells (the FL is optional and same-field-of-view, so this is a local clear). **Remove
+bright field** resets the whole well to its pristine "no image" state — clearing the cells, labels,
+nuclei, fluorescence, landmarks and acquisition rounds — because a wrong bright field invalidates
+everything derived from it; it is the in-place counterpart of opening a never-imaged well, and it reuses
+the well-swap driver's canonical overlay-refresher list (via a deferred import, to avoid the
+app↔targeting import cycle) so its repaint can never drift from what a swap repaints. Both buttons mark
+the session dirty and are no-ops when nothing is loaded.
+
+### Methodological decisions
+
+No data or measurement changes — these are operator actions to unload a mistakenly-loaded image. The
+bright-field remove is a deliberate clean slate rather than a targeted BF-only clear, because the
+segmentation, landmark pixel coordinates and any acquisition round are all defined against a specific
+bright field; keeping them under a different (or absent) image is exactly the stale-overlay hazard the
+codebase has fixed repeatedly, so removing the image removes its derivatives.
+
+### Verification
+
+Unit tests for both handlers: remove-fluorescence clears the FL state and keeps the bright field;
+remove-bright-field, run against a real `AppState`, clears the bright field, cells, landmarks and rounds
+and marks dirty; both no-op when nothing is loaded. The app boots with the new buttons (offscreen
+gui_capture tour; the captured Targeting Setup screenshot shows the two Remove buttons rendering next to
+their filenames). The full targeting-window and well-swap suites pass (296 tests); the mypy targeting
+surface and the static guards are green.
+
+## 2026-08-05 — A never-imaged well showed the previous well's landmarks and acquisition round
+
+### Motivation
+
+The operator opened well B2 — a well configured with parameters but never imaged (it has no targeting
+bundle and is not even in the experiment's `wells` list; only A1–A6 are) — and saw the previously-open
+well's data on the Targeting canvas: 27 landmark rows and an acquisition round reading "Session 0 — 4
+cells, 503 spectra", the exact figures of well A2's dense-grid acquisition. An empty well displaying
+another well's landmarks and round is both confusing and a data-integrity hazard.
+
+### What was implemented
+
+The diagnosis (read-only, from the saved experiment) established that B2 is genuinely empty and that
+opening it *does* run the correct reset: the well-swap materializes B2 through the fresh-well path, which
+resets the per-well state and repaints the canvas overlays — that is why the bright field correctly shows
+"no file loaded" and the cell outlines clear. The gap was narrow: two of the things that carry per-well
+data are not canvas overlays but **Qt widgets** — the Landmarks table (the L1…L27 rows) and the
+Acquisition Rounds list — and those are rebuilt only on the *bundle-load* path, never on the fresh/empty
+path. So they kept the previous well's rows. The fix adds both refreshers (`_rebuild_landmark_table`,
+`_refresh_round_ui`) to the swap's overlay-refresher set; each re-reads its own state, so running them
+after the reset (which sets `landmarks` and `acquisition_sessions` back to empty) empties the widgets.
+
+The same guard test that enforces refresher coverage also surfaced a latent, unrelated defect from the
+single-cell chemical-map work: its background worker group ("cell-field-map") was not among the groups a
+well-swap cancels, so a map still rendering when the operator switched wells could apply onto a different
+well. It is now cancelled on a swap alongside the reconstruction worker.
+
+### Methodological decisions
+
+No data changed — B2 was correctly empty, and A2's landmarks and round were only being *displayed* on
+the wrong well; nothing was written across wells. The fix is confined to what the swap repaints. The
+worker-quiesce addition is a correctness fix (a swap must not let one well's compute land on another),
+consistent with how every other Results/Targeting compute group is already cancelled on a swap.
+
+### Verification
+
+The existing swap tests assert that opening an empty well repaints *exactly* the overlay-refresher set
+and that every named refresher is a real method — so the two additions are automatically required and
+checked. A focused new test names the two widgets and the B2 scenario explicitly. The worker-quiesce
+coverage test (which scans the codebase for `run_task` groups and demands each be cancelled or
+documented-safe) now passes with "cell-field-map" classified — it was failing before the fix. All 66
+well-swap + carryover tests pass; static guards are green.
+
+## 2026-08-05 — Field Reconstruction results redraw on reopen instead of forcing a recompute
+
+### Motivation
+
+The operator noticed they had to recompute the accuracy-vs-N field reconstruction every time they
+reopened the well — and read this as the results not being saved. Investigation showed the results *were*
+being saved (the A2 well bundle's `display.field_reconstruction_result` holds the full six-row table, the
+plateau, and the parameters) and *were* being restored into the session state on load. The gap was
+narrower and entirely on the display side: the tab only ever *wrote* that key on compute and never *read*
+it back when it was built, so a reopened tab started blank and the only thing that populated it was a
+fresh Compute.
+
+### What was implemented
+
+A restore-on-build path in the Field Reconstruction tab. When the widget is constructed, if the session
+state carries a saved `field_reconstruction_result`, the tab redraws itself from it: the deliverable
+table, the plateau headline, the precision and placement-advantage lines, the CSV export (re-enabled),
+and the single-cell chemical-map cell picker — all without recomputing. The saved payload was enriched to
+make the redraw faithful and complete: it now also carries `used_cell_ids` (so the map picker comes back),
+the CSV text, and the exact rendered summary lines (so the restored view matches what the live compute
+showed rather than being re-derived from the raw statistics). Sessions saved before these fields existed
+still restore the table and plateau, and the CSV is rebuilt from the table; only their single-cell map
+picker needs one recompute to repopulate.
+
+### Methodological decisions
+
+No computed value changes — the persisted numbers were always correct and complete; this only makes them
+visible again on reopen. The single-cell maps themselves are still recomputed on demand when a cell is
+clicked (that is a fast per-cell kriging over available inputs), but the expensive across-cell
+accuracy-vs-N result — the actual deliverable — no longer has to be regenerated to be seen.
+
+### Verification
+
+Test-driven. A round-trip test computes in one panel, then builds a fresh panel against the same
+already-computed session state and asserts the table, the single-cell map picker (four cells), and the
+CSV export all come back with no Compute click, and that the status line reports the restore. A second
+test feeds a pre-fix payload (table + plateau only) and asserts the table restores while the picker
+stays disabled pending a recompute — the graceful-degradation path. Static guards (metrics, Title-Case,
+dangling-globals) are green.
+
+## 2026-08-05 — The single-cell map's band picker: drag a window on the cell's spectrum
+
+### Motivation
+
+The single-cell chemical map chose which Raman shift to map by typing a number and a half-window. The
+operator wanted the band selection to work like the spectra viewer everywhere else in the app — pick the
+band by dragging a shaded window over an actual spectrum — so you can *see* whether the band you're about
+to map sits on real signal or on noise.
+
+### What was implemented
+
+The typed "Raman shifts" field is replaced by an embedded spectrum plot carrying a draggable band window
+(a pyqtgraph `LinearRegionItem`), exactly as the Explore spectra viewer does it. The plot shows the
+selected cell's mean spectrum (the pooled mean across all reconstruction cells before a cell is picked),
+so the window is dragged against the signal it will integrate. The window is synced bidirectionally with
+Band center and Band half-window spin boxes — drag the window or type the numbers, and each follows the
+other. Dragging the window (or editing a spin box) re-renders the map for that band. Selection is now a
+single band → a single map panel; the multi-band typed entry (which produced up to four panels) is
+retired at the operator's request. Because the window is bounded to the measured wavenumber axis, an
+out-of-coverage selection is now impossible by construction rather than caught and reported after the
+fact.
+
+### Methodological decisions
+
+The mapped quantity is unchanged — still the mean intensity in [center ± half-window] on the preprocessed
+spectra — so this is a selection-interface change, not a change to any computed value. The reason it is
+worth recording is that showing the cell's mean spectrum behind the band window makes the signal-vs-noise
+judgement visible at the moment of choosing, which is exactly what governs whether a cell's map comes back
+as a smooth gradient or as puncta: the per-cell Gaussian-process length-scale is fit by marginal
+likelihood, and when the chosen band carries no spatial autocorrelation (e.g. a near-noise-floor band like
+phenylalanine ~1004, SNR ≈ 0.57 in our data) the fit collapses to a short length-scale and the kriged
+field degenerates to isolated bumps at each sampled grid point — the sampling hex grid made visible. Same
+math for every cell; the appearance is the fitted length-scale reporting how much real spatial structure
+the band has.
+
+### Verification
+
+Panel tests cover the new interaction: the band window and the centre/half-window spin boxes stay in sync
+in both directions; the spectrum loads the pooled mean after a compute and the selected cell's own mean on
+selection; and dragging the window re-renders the map at the dragged band. The pure kriging module is
+untouched (its tests still pass). Static guards (metrics, Title-Case, dangling-globals) and the
+Results-window build test are green.
+
+## 2026-08-03 — The cell overlay shrank into the top-left on well reopen: a stale brightfield transform
+
+### Motivation
+
+The operator reported that reopening well A1 rendered its segmentation overlay — the cell outlines, the
+coverslip region polygon, and the target squares — shrunk into the top-left corner, while the
+band-result circles sat correctly across the full frame. A shrunk mask over a full-frame image is a
+classic coordinate-frame mismatch, and it needed a real diagnosis, not a guess.
+
+### What was implemented
+
+I first ruled out the data. Read-only inspection of the saved A1 bundle showed it is internally
+consistent: the stored brightfield is 3468×3612, the label mask is (3468, 3612) with 4100 cells, and
+the cell outlines span the full frame (x 0–3514, y 0–3452). `stitch` is null, so the overview-factor
+coordinate divisor is 1 and the overlay coordinates are drawn raw and correct. So the shrink is a
+render-time regression, not corrupted data.
+
+The cause is a stale coordinate transform on a shared image item. The brightfield is drawn by a single
+`pyqtgraph.ImageItem` (`_bf_item`) that is reused across well switches, and `setRect` is its only
+coordinate transform — `setImage` never resets it (verified against the installed pyqtgraph 0.14).
+`_apply_bf_loaded` called `setRect` **only when the display downsample `ds > 1`**. The wells in this
+experiment differ in size: A2 is 83 Mpx (over the 24 Mpx overview threshold → `ds=2` → `setRect` onto a
+~9035-wide box), while A1 is 12.5 Mpx (`ds=1` → `setRect` skipped). Opening A2 and then reopening A1
+therefore left A2's ≈2.5× scale transform on the shared item, so A1's correctly-sized brightfield
+rendered stretched ~2.5× and its raw-coordinate vector overlays collapsed into the top-left. The ratio
+9035/3612 ≈ 2.5 matches the observed ~40% footprint. The band-result overlay was spared only because it
+re-issues its own `setRect(0,0,W,H)` on every refresh.
+
+The fix makes `setRect` unconditional in `_apply_bf_loaded`: for `ds==1` the overview is native-size, so
+`setRect(0,0,W,H)` is the identity mapping — which is both correct and, crucially, clears any transform
+left by a previously-opened larger well.
+
+### Methodological decisions
+
+No stored quantity changes — the saved cells, labels, and brightfield were always correct and in one
+frame; this is purely a display-transform fix. It matters because a mis-scaled overlay misrepresents
+where cells and targets are, which could mislead targeting and interpretation, so it is worth recording
+even though no measurement is affected. This is the mirror image of the earlier fix (commit 8ff47b6,
+"clear the previous well's cell mask on a new bright-field load"): that one handled stale *cell data*
+over a new brightfield; this one handles a stale *brightfield transform* over correct cells, on the
+well-swap/reopen path the earlier fix did not cover.
+
+### Verification
+
+Test-driven, with a mutation-style proof: a new headless unit test loads a `ds==1` brightfield and
+asserts `_bf_item.setRect` is called with that well's own full-res box. It fails on the old code
+(`setRect` skipped for `ds==1`) and passes after removing the `ds > 1` guard; the existing `ds>1` test
+still passes, so the fix adds the missing case without changing the covered one. The diagnosis itself
+was evidence-based: read-only decoding of the saved A1 and A2 bundles established the true image sizes
+(A1 3468×3612, A2 9216×9035, ratio ≈2.5) and the pyqtgraph transform semantics (setImage never resets
+the item transform) that make the carryover possible.
+
+## 2026-08-03 — Click a cell to map it: a picker canvas for the single-cell chemical map
+
+### Motivation
+
+The single-cell chemical map (previous entry) selected its cell from a dropdown, because the Results
+tab is built with only the data bridges and has no handle on the main image canvas. The operator's
+response was direct: they want to *click the cell on the image*, the way they think about their sample.
+
+### What was implemented
+
+An embedded brightfield picker canvas at the top of the Single-Cell Chemical Map section. It shows a
+downsampled brightfield overview mapped onto the full-resolution coordinate box, with a green marker on
+each cell that was used in the reconstruction (the mappable cells). Clicking a marker — or the cell body
+anywhere on the image — selects that cell and renders its map. An orange ring marks the current
+selection. The dropdown is kept as a textual read-out and keyboard-accessible path; a click simply
+drives it, so there is one source of truth for "the selected cell". Two click routes feed one selection
+function: the scatter markers' `sigClicked`, and a scene click that maps the cursor to a cell via the
+label image (`pick_used_cell`), with a `pointsAt` guard so a marker click is not handled twice.
+
+### Methodological decisions
+
+No change to any quantitative output — this is UI only. The one thing that had to be exactly right is
+the coordinate frame: the picker displays a *downsampled* overview but sets the image rectangle to the
+full-resolution `(0, 0, W, H)`, so `mapSceneToView` returns full-resolution pixels that index the label
+image directly (`labels[y, x]`) and align with the mosaic centroids — there is no downsample-factor
+offset. A click resolves to the label under the cursor when that is a used cell, else the nearest used
+cell's centroid (a forgiving target for the handful of dense-grid cells).
+
+### Verification
+
+The pick logic is a pure function `pick_used_cell` with unit tests (exact label hit; background →
+nearest used; a non-used cell under the cursor → nearest used; empty used-set → None; snap-distance
+limit). A panel integration test emits a marker click and asserts the selection drives the dropdown and
+renders that cell's map — and this test caught a real bug before it shipped: pyqtgraph 0.14 emits
+`sigClicked` with three arguments (scatter, points, event), so the two-argument handler would have
+crashed on the first real click. The `pointsAt` double-fire guard and the three-argument signal shape
+were both confirmed against the installed pyqtgraph rather than assumed. A focused adversarial review of
+the picker delta (coordinate frame, signal arity, double-fire, populate/blockSignals, and every
+null/empty edge) found no defects. Static guards (metrics, Title-Case, dangling-globals) are green.
+
+## 2026-08-03 — A single-cell chemical map: krige any Raman shift over one cell
+
+### Motivation
+
+The Optimal Sensor Placement acquisition already samples each cell densely on a hex grid, and the
+Field Reconstruction tab turns that into an accuracy-vs-N curve. The operator asked for the other thing
+that dense per-cell grid makes possible: a picture — the same kind of figure the label-free literature
+shows, where a fixed cell is rendered as a spatial map of a chemical quantity (DNA, RNA, protein). The
+twist requested here is that the quantity should be **any wavenumber the operator types**, not a preset
+biomolecule band — a free-exploration tool over the spectrum, per cell.
+
+### What was implemented
+
+A new **Single-Cell Chemical Map** section at the bottom of the Results → Field Reconstruction tab.
+After a reconstruction runs, its cell picker is populated with exactly the cells that were *used* in
+the analysis (`ReconResult.used_cell_ids` — those with enough located grid points). The operator picks
+a cell, types one or more Raman shifts (comma-separated, up to four panels, mirroring the
+DNA/RNA/protein triptych), sets a band half-window, chooses a colormap, and presses **Show Map**. For
+each shift the app reads every grid point's band intensity, krige-interpolates that scalar over the
+cell's pixel area, and draws a heatmap with a colorbar — optionally next to a brightfield crop of the
+same cell. The compute runs on the app's worker so the click stays responsive.
+
+The interpolation lives in a new pure module `raman/analysis/cell_field_map.py` (numpy + the existing,
+tested kriging primitives in `field_reconstruction.py`; no Qt), so it is unit-testable independent of
+the GUI. The panel (`field_reconstruction_panel.py`) is the thin Qt shell.
+
+The cell is selected from a **dropdown**, not a click on the image: the Results tab is built with only
+the data bridges and has no handle on the brightfield canvas, so a canvas click could not reach this
+widget (and would not be headless-testable). A click-to-pick interaction would mean embedding a small
+brightfield+labels canvas in the tab — deferred as a possible follow-up.
+
+### Methodological decisions (these touch how the data are shown)
+
+- **It maps a single wavenumber's intensity, not a biomolecule.** The value at each grid point is the
+  mean of the preprocessed spectrum over `[center ± half-window]` (the same `band_intensity` used
+  elsewhere). It is a raw single-shift intensity and can carry substrate/glass and label bands; the
+  panel says so explicitly and never labels a panel with a biomolecule name.
+- **The GP is fit on the cell itself (free length-scale), not leave-one-cell-out.** This is deliberately
+  the opposite discipline from the reconstruction *scoring*: there, LOCO estimates how well a sparse
+  budget would generalise; here we are drawing the best interpolation of *this* cell's own measured
+  points — a faithful picture of the acquired data, not a generalisation claim.
+- **One coordinate frame, no physical scaling.** `labels == cell_id` is the interior mask; each grid
+  point's `(x, y)` from the persisted `sample_points` is `(column, row)` in that same full-resolution
+  brightfield-mosaic pixel frame; the brightfield crop is `bf_img[y0:y1, x0:x1]`. No micrometre or
+  stage conversion is applied, and **no scale bar is drawn** — these wells have no landmark
+  calibration, so a physical scale would be a fabricated number (consistent with the standing rule that
+  scale bars require paired landmarks).
+- **Display levels** use a robust 1st–99th-percentile stretch of the interior values (matching the
+  Results heatmap), so a single hot pixel cannot wash the map out.
+- **Out-of-coverage shifts are refused, not silently substituted.** `band_intensity` falls back to the
+  nearest bin when a window has no in-range wavenumbers — harmless for its original fixed-band caller,
+  but for an arbitrary typed shift it would map the crop-edge bin under the requested label. So a shift
+  whose whole window falls outside the measured axis is dropped and reported ("3300 cm⁻¹ outside the
+  measured range [370–3100] — skipped"); only in-coverage shifts are drawn. (Found by the review below.)
+- **Outside-cell pixels are transparent, not floor-filled.** The heatmap is rendered as an RGBA image
+  with alpha 0 outside the interior mask, so masked pixels draw *nothing* rather than the lowest colour
+  on the scale — which for a non-convex (spindly) cell would otherwise read as genuine low-signal
+  cytoplasm. (Also a review finding.)
+- **Display-only rastering:** for a large interior the kriging query grid is decimated to keep the
+  click responsive and the ImageItem is stretched over the true bounding box; a kriged field is smooth,
+  so the decimation is visually negligible and never enters any stored number.
+
+### Verification
+
+Test-driven. `cell_field_map` has eight unit tests on a synthetic multi-cell grid (masked-and-varying
+map; sub-index join dropping unlocated points; single-point degeneracy; unknown cell → None; the
+panel/dedup cap; out-of-coverage refusal and edge-straddling retention). The panel has wiring tests
+(picker populates from the used cells after a compute; Show Map renders; the section stays disabled
+when no cell is mappable; the wavenumber parser; the RGBA render leaves outside-cell pixels transparent
+and the interior opaque; an out-of-coverage shift is reported). The panel test builds *and* renders the
+real widget through pyqtgraph, which exercises construction end-to-end.
+
+A three-lens adversarial review (developer correctness · scientific validity · pyqtgraph rendering,
+each finding then independently refuted) ran on the diff. The developer lens found nothing — the
+coordinate frames are sound. Three confirmed findings drove fixes that are now in the code and covered
+by tests: the out-of-coverage substitution, the misleading floor-fill of masked pixels, and a "gray"
+colormap option that raised and silently fell back to magma (resolved by preferring the matplotlib
+colormap source). One finding — that cell-edge pixels are extrapolated beyond the sampled interior —
+was refuted as an inherent, already-disclosed property; the intro text now notes the edge
+extrapolation explicitly. The dependent pyqtgraph 0.14 behaviours (byte-mode colormap mapping,
+`source="matplotlib"` resolution, a standalone `ColorBarItem`, RGBA alpha) were confirmed against the
+installed environment rather than assumed. Static guards (codebase metrics, Title-Case labels,
+dangling-globals) and the sibling Results-window build test are green.
+
+## 2026-08-03 — Field Reconstruction compute moved to a subprocess so it stops freezing the GUI
+
+### Motivation
+
+The operator reported that while the Optimal Sensor Placement (Field Reconstruction) calculation was
+running, switching to Target Setup and zooming in and out barely worked — the app "had a hard time
+handling it." The compute already ran on a background thread, so this was not a missing-thread bug.
+
+### What was implemented
+
+The accuracy-vs-N analysis is many small scikit-learn Gaussian-process fits, which are CPU-bound
+*Python*: the fits' hyper-parameter optimiser holds the interpreter's global lock (the GIL) between its
+numpy calls. On a background thread that still starves the GUI thread, because the GIL is a single
+process-wide lock and adding cores does not help. The compute now runs in a separate CHILD PROCESS,
+which has its own GIL and core, so the parent's GUI stays responsive. A new
+`field_reconstruction_worker` module provides both the child entry (`python -m …field_reconstruction_
+worker <in.pkl> <out.pkl>`) and a parent-side `compute_reconstruction` helper: it pickles the inputs,
+launches the child, and blocks in `subprocess.run` — which releases the GIL — while the child computes,
+then unpickles the result. The Results panel's compute callback calls that helper instead of running the
+fit on the worker thread. The child imports only the analysis core, never the app, Qt or napari, and it
+is a plain `python -m` process rather than a multiprocessing spawn, so it does not re-import the app's
+entry point (which on Windows/Python 3.14 would drag the whole GUI into every child). If a child cannot
+be launched the helper falls back to computing in-process, so the worst case is the old behaviour, never
+a broken feature; the test convention (`RAMAN_SYNC_COMPUTE`) also keeps the compute in-process so the
+suite does not spawn a child per test.
+
+### Methodological decisions
+
+The result is unchanged — the child runs the same pure `reconstruct_from_session`, and a test asserts
+its output is identical to the in-process compute. The only functional difference is where the CPU work
+happens. The pickling cost (inputs, ~160 KB on the test fixture; the result, ~75 KB) plus the child's
+~1–2 s import is a one-time overhead per compute, paid to keep the GUI free for the tens of seconds the
+fits take.
+
+### Verification
+
+Three worker tests: a real child process is spawned and its result matches the in-process one (which
+also proves the child imports cleanly with no Qt); the test flag keeps it in-process; and a child that
+cannot launch falls back rather than failing — the last two mutation-tested by stripping the gate and
+fallback. Inputs and result were confirmed picklable and the round trip exact. The field-reconstruction,
+worker and panel suites pass, with lint and the metrics/dangling-globals guards. The GUI-freeing itself
+is architectural: `subprocess.run` parks the worker thread with the GIL released, so the main thread
+renders unobstructed while the child computes on its own interpreter.
+
+## 2026-08-03 — Field Reconstruction result saves through the normal Save flow, not a private button
+
+### Motivation
+
+The Field Reconstruction (Optimal Sensor Placement, Phase 2) tab had its own "Save Result → Session"
+button. Pressing it reported "✓ saved to session," yet the window title still read "Unsaved changes" —
+because the button only copied the result into the in-memory session state, not to disk. The operator
+found this contradictory and wanted the result to travel through the ordinary Save flow: compute it,
+and the main Save icon writes it out like every other edit.
+
+### What was implemented
+
+The result is now stored in the session state the moment it is computed — `_summarize_and_save` writes
+the JSON payload into `field_reconstruction_result` directly. That key is already a savable key, so the
+assignment marks the session dirty (title → "Unsaved changes") and the existing session save writes it
+to disk and the load restores it — the same path every other savable edit takes. The separate "Save
+Result → Session" button, its handler and its wiring were removed; the panel now appends a short note
+that the result was stored and points the operator at the Save icon. The CSV export button is
+unchanged.
+
+### Methodological decisions
+
+Nothing about the reconstruction itself changed — only when and how its result reaches the session. The
+result is written on every compute rather than on an explicit button press, which is what makes the
+dirty flag and the main Save icon do the right thing; the trade is that an exploratory recompute also
+marks the session dirty, which is the correct signal (there is now an unsaved result) rather than a
+surprise.
+
+### Verification
+
+The panel's headless wiring test was updated: it asserts the "Save Result → Session" button is gone and
+that a compute alone writes the JSON-native payload under the persisted key (no button press), with the
+panel pointing at the Save icon; the pre-existing persistence key, dirty-on-savable-key behaviour and
+session round-trip are unchanged. The field-reconstruction analysis and panel suites pass (44 tests),
+plus the metrics and dangling-globals guards. (The window title tracking "Unsaved changes" → "Saved" is
+the standard savable-key dirty mechanism, which the earlier version already exercised — the button set
+the same key — so moving the write to compute-time keeps that behaviour and just removes the
+contradiction.)
+
+## 2026-08-03 — An import button for the Optimal Sensor Placement experiment
+
+### Motivation
+
+The Optimal Sensor Placement panel could export the dense per-cell grid but had no button to bring the
+acquired Raman back, so the operator had no obvious way to close the loop and reach the accuracy-vs-N
+(Field Reconstruction) analysis from where the experiment lives.
+
+### What was implemented
+
+An **"Import Sensor-Placement Results"** button in the Optimal Sensor Placement panel, directly below
+its export. The return trip was already supported end to end — the one band-result loader
+(`_load_band_result`) threads the sensor-placement sidecar, each grid point's true planned position,
+into the merged result, and the Results → Field Reconstruction tab reads exactly those positions — but
+that loader was only reachable from the Focal Z-Banding section, so the sensor experiment had no import
+affordance of its own. The new button reuses that same loader deliberately (one import path, one place
+the sidecar is attached), and on success points the operator at the Field Reconstruction tab. It refuses
+when no grid is loaded in the session, because importing without the sidecar would silently fall back to
+a recomputed layout and the accuracy-vs-N result would be scored against the wrong positions rather than
+the measured ones.
+
+### Methodological decisions
+
+No new import logic and no second merge path: the button is a panel-local entry point to the existing,
+sidecar-aware loader, so the true measured grid positions reach the analysis by the same route whichever
+button is used. The refuse-without-a-grid guard is deliberate — a degraded reconstruction that looks
+fine is worse than a clear message to export or reopen the grid first.
+
+### Verification
+
+A unit test drives the handler on a mock window: it refuses (never calls the loader) with no
+sensor-placement grid, and with a grid it opens the loader and, only on a non-error load, logs the
+pointer to the Field Reconstruction tab; both the guard and the pointer were mutation-tested. The mypy
+surface, self-attribute and metrics guards pass, and the app was booted offscreen — the button
+constructs with the right label, its `clicked` signal is wired to the handler, the handler reaches the
+loader in-app, and the no-grid guard blocks. 302 targeting/guard tests pass.
+
+## 2026-07-30 — Placing a blank ran a full-image distance transform every click (a ~4 s freeze)
+
+### Motivation
+
+The operator reported that hand-placing a blank point nearly froze the application every single time, on
+the full-resolution mosaic.
+
+### What was implemented
+
+When a blank is placed, `_warn_if_blank_too_close` measures how far the point sits from the nearest cell
+and warns if it is inside the configured clearance. It obtained that distance from
+`targeting.blank_clearance_px`, which computes a **full-image Euclidean distance transform** of the
+label mask. That is the right algorithm for the auto-picker, which measures many blanks at once and
+amortises the single transform — but it was being run for a **single point on every click**. Measured on
+the operator's full-resolution A2 (9035×9216, 83 Mpx): one transform is ~4 s and allocates ~666 MB, so
+every blank placement stalled the UI for several seconds. A new `targeting.blank_clearance_px_local`
+searches only a window of `search_r` pixels around the point (O(search_r²)): it returns the exact
+distance when a cell is within that radius — so the warning and the micrometre value it prints are
+unchanged there — and `search_r` as a floor when the nearest cell is further, which is all the threshold
+warning needs. The per-click path now calls it with a radius set to the clearance threshold; the same
+100×100-pixel search that used to cost ~4 s now costs ~0.01 ms. The auto-picker keeps the full transform
+(correct and efficient for a batch). The label-mask rasterisation is already cached (rebuilt only when
+`labels` is `None`), so it is a one-time cost after each segmentation, not a per-click one.
+
+### Methodological decisions
+
+No scientific quantity changes: this is the same clearance measurement, computed locally instead of
+globally. The only behavioural difference is that a blank whose nearest cell is beyond the search radius
+now reports "at least `search_r`" rather than an exact large distance — which is immaterial, because the
+warning only fires below the threshold and the radius is the threshold. Worth recording that the
+landmark-fit RMS the operator also saw balloon (298 µm, one landmark at 1427 µm) is a **separate,
+data-side** matter — a mis-entered landmark coordinate dragging the affine fit, which the app already
+flags ("recheck a landmark/coord"); placing blanks does not recompute the fit (verified: no
+`_refresh_fit_accuracy` on that path), so the two were coincident, not causal.
+
+### Verification
+
+A unit test pins `blank_clearance_px_local` against the full transform: identical distance when a cell is
+within the search radius, a floor beyond it, and the same 0.0 for an out-of-image point. A wiring test
+asserts the per-click warn calls the local search and never the full transform, and it was
+mutation-tested (reverting the one-line swap turns it red). The per-click cost was measured directly —
+the full transform ~4 s / 666 MB versus the local window ~0.01 ms. The targeting suite and static guards
+pass (281 tests).
+
+## 2026-07-30 — A previous well's cell mask survived a new bright-field load and rendered mis-scaled
+
+### Motivation
+
+The operator reported that after loading a new well's bright field, the segmented-cell overlay (green
+dots, yellow outlines, the gate hull) appeared crammed into the top-left corner of the image, with the
+readout still claiming a cell count from before. It looked like a gross under-detection, but it was not
+a segmentation-quality problem: it was the *previous* well's cell mask being kept and re-drawn on the
+new image.
+
+### What was implemented
+
+The bug was in `_apply_bf_loaded`. Loading a bright field is a new image — a new field of view — so
+the previous well's segmentation (its cells, their id-keyed label mask, and the settings that produced
+them) is stale. The session-open path already handles this: `_apply_bf_loaded` runs first, then
+`_restore_cells` / `_restore_labels` / `_restore_seg_params` overwrite everything from the saved
+bundle. But the bare "Add Tiff File" load has nothing running after it, and `_apply_bf_loaded` — while
+it cleared nuclei, coverage, gate polygons and the FL overlay — did **not** clear the cells. Worse, it
+explicitly *kept* them and only stripped each cell's fluorescence readout. So the old cells stayed
+resident, and because they carry pixel coordinates from the old image, they were drawn at that old
+coordinate range on the new one; when the new image was larger, the whole mask collapsed into the
+top-left corner. `_apply_bf_loaded` now clears the segmentation to its defaults (`mosaic_cells` to a
+fresh empty list, `labels` and `seg_params` to `None`), invalidates the sample-point cache, wipes the
+overlay via `_show_mosaic_cells`, and refreshes the readout indicator — exactly the pattern the
+function already used for the stale nucleus mask. The fluorescence-load path is deliberately left
+alone: loading a new FL is the *same* field of view with a new stain, so its cells are still valid.
+
+### Methodological decisions
+
+This is a display/state-hygiene fix; it changes no measurement. The one behavioural change worth
+calling out is that a bright-field load now *discards* the current segmentation rather than preserving
+it — which is correct, because the cells belong to the image that produced them. Anyone who reloads the
+same field and wants the cells back either re-runs segmentation or opens the saved session (which
+restores them). The clear is safe on the session-open path because the restores run after it.
+
+### Verification
+
+The existing `_apply_bf_loaded` tests that asserted the old "keep the cells, strip their FL" behaviour
+were updated to assert the correct one — the cells are cleared to a real empty list, and the label mask
+and settings go with them. A new test pins the full clear and that the overlay is redrawn (not merely
+the store), and it was mutation-tested: restoring the old keep-the-cells behaviour turns it red. The
+targeting suite and the static guards pass (644 tests; MAX_SUBSCRIPTS raised 429→430 for the two new
+`_state[...]` clears, with the reason recorded). Most importantly, the app was booted offscreen and the
+scenario reproduced: a fake segmentation was rendered on a 400×400 bright field (2 dots, 12 outline
+points on the real pyqtgraph items), then a differently-sized 800×600 bright field was loaded — after
+which the store is empty and the **rendered** overlay items are wiped to zero points, with the readout
+label reset. That last check matters because pyqtgraph keeps its last `setData`, so a cleared store can
+still be drawn; here the canvas itself is confirmed clean.
+
+## 2026-07-30 — Choosing the segmentation channel: bright field, fluorescence, or both
+
+### Motivation
+
+On a confluent, low-contrast fibroblast monolayer, bright-field segmentation catches only a fraction of
+the cells even at full resolution and with the best model — measured on an A2 crop, Cellpose-SAM found
+76 cells in bright field. The cells are far better resolved in the fluorescence channel. A sweep on the
+same crop made the gap concrete: 76 cells on bright field, **977 on fluorescence alone**, and 723 on a
+combined two-channel input. So the operator asked to be able to segment on each.
+
+### What was implemented
+
+A **"Segment on"** selector in the Segment Cells panel with three choices — Bright field (the default,
+unchanged behaviour), Fluorescence, and Bright field + Fluorescence. The choice decides what Cellpose
+sees:
+
+- The segmentation engine now accepts a channel axis. ``segment_mosaic.make_array_reader`` passes a
+  ``(H, W, C)`` block through unchanged, and the Cellpose runner tells the model where the channels are
+  (``channel_axis`` for Cellpose-SAM; the ``[1, 2]`` cyto/second-channel convention for the older v3
+  API). A plain 2-D image is still called exactly as before, so bright-field segmentation is
+  byte-identical to what it was.
+- ``_on_segment_mosaic`` builds a single source array for the chosen channel — the bright field, the
+  active fluorescence channel, or the two stacked as a 2-channel image — and everything downstream (the
+  whole-slide path, the per-coverslip path, CLAHE) segments that source. Fluorescence and combined need
+  the fluorescence loaded and in the same pixel frame as the bright field (they are, being stitched
+  together); a size mismatch or a missing fluorescence image is refused with a message rather than
+  guessed at. CLAHE is applied to the bright-field channel only, since fluorescence is already high
+  contrast.
+
+### Methodological decisions
+
+This changes only which image is fed to the detector, never a measurement: the raw bright field and
+fluorescence still drive the display and every readout. It is worth being explicit that the three
+inputs answer different questions and are not interchangeable — bright field counts all cells but under-
+segments a dense field; fluorescence resolves far more cells here but, for the SA-β-Gal stain in use,
+only marks senescent ones, so a fluorescence count is senescence-biased, not a total cell count;
+combined lets the model use bright-field morphology together with the fluorescence signal. The right
+choice depends on what is being asked, which is why the control is exposed rather than decided.
+
+### Verification
+
+Unit tests, written test-first: ``make_array_reader`` accepts a channel axis and rejects genuinely
+non-image shapes; the runner passes ``channel_axis`` for a ``(H, W, C)`` input and omits it for a 2-D
+one (so existing bright-field behaviour is unchanged). The full targeting and segmentation suites pass
+(682 tests) with no new lint. A real Cellpose run confirmed the two-channel source flows through the
+whole block engine — seams, dedup and outlines — returning normal cells (240 on a 1600 px combined
+crop). The app was booted offscreen with synthetic bright field = 100 and fluorescence = 200: selecting
+Bright field feeds a 2-D source of 100, Fluorescence a 2-D source of 200, and Bright field +
+Fluorescence a ``(H, W, 2)`` source with channel 0 = 100 and channel 1 = 200 — i.e. each option feeds
+exactly the intended image.
+
+## 2026-07-30 — Panning a zoomed-in mosaic reloaded the full-res crop on every move
+
+### Motivation
+
+On the large reconstructed mosaic, the operator noticed that when zoomed in, dragging to a new area
+showed "a quick loading of the new area" — a brief blur that sharpened a moment after the drag stopped.
+
+### What was implemented
+
+The zoom-in detail layer (`targeting_display._lod_update_single`) had been cropping the viewport plus a
+40% margin (capped at 6000 px) of full-resolution pixels. A drag longer than that margin slid the view
+off the loaded crop onto the coarse overview, and — because the re-crop is debounced to fire ~80 ms
+after motion stops — the fresh full-res crop only appeared once the drag ended, which is the blur→sharp
+"loading" that was seen. The crop is now a large region (8192 px, or the whole image if smaller)
+**centered on the viewport** rather than hugging it, via a new pure helper `_centered_prefetch_box`. An
+ordinary click-drag then stays inside the already-loaded full-res pixels: on the real image the loaded
+region gives roughly 3300 px of pan headroom in any direction before a reload is needed, versus about
+600 px before, so normal panning no longer crosses onto the overview at all.
+
+### Methodological decisions
+
+Display only — the crop is a view of the untouched full-resolution array; nothing measured or stored
+changes. The prefetch size (8192) is bounded so the one-time upload and the GPU texture stay within
+every modern GPU's limit; the debounce timer is unchanged (the larger crop, not a faster reload, is
+what removes the visible loading). The centered box is clamped inside the image and always covers the
+viewport, so the detail can never be smaller than what is on screen.
+
+### Verification
+
+A unit test pins the helper: the box is centered on and covers the viewport, is clamped at both
+corners so it never runs off the image, and collapses to the whole image when the image is smaller than
+the cap; it is mutation-tested (a viewport-hugging variant and an un-clamped variant each turn it red).
+The targeting window and display suites pass (275 tests) and the static guards pass. Booted offscreen
+on the real 253 Mpx image: zooming in loads an 8192×8192 centered crop, a 2000 px pan leaves the loaded
+box unchanged (no reload), and only a 5000 px jump re-centers it.
+
+## 2026-07-30 — The zoomed-out overview was strided, so it aliased away thin structure
+
+### Motivation
+
+Working with a genuinely large mosaic — a 27520×9216 (253 Mpx) brightfield reconstructed from raw
+Keyence tiles — the operator reported that the image "loses its resolution and structure when zoomed
+out but gains it when zoomed in," and that the zoom felt glitchy. This is the display's level-of-detail
+system showing its seam: a big image is shown zoomed-out through a small downsampled overview, and only
+when the view is small enough does a full-resolution detail layer composite the native pixels on top.
+
+### What was implemented
+
+The overview downsample in `targeting_display._make_overview` was a pure stride — `arr[::ds, ::ds]` —
+which for this image (ds = 6) keeps one pixel in thirty-six and discards the rest with no averaging.
+That aliases: a one-pixel structure (a fibroblast process, a fine edge) that happens to fall between
+the sampled rows vanishes entirely when zoomed out, then reappears when the detail layer swaps in — the
+exact "structure disappears when zoomed out" the operator saw. It is now an **area-average**: each
+ds×ds block is meaned, so thin structures survive the reduction as a dimmer version instead of being
+dropped. The change is a one-time pass at load and blits the same small overview every frame, so there
+is no per-frame cost; a colour axis is handled, and the sub-ds-pixel remainder at the far edge is
+dropped (the overview is stretched across the full-resolution coordinate box by `setRect`, a <0.02%
+scale that is invisible).
+
+### Methodological decisions
+
+This is display only — the full-resolution array is untouched and still drives every measurement and
+the analysis. The overview exists purely so pan/zoom blits a small fixed image rather than
+re-downsampling hundreds of megapixels each frame; area-averaging changes only how that display proxy
+is built, not any stored or measured value.
+
+### Verification
+
+A test paints bright lines on every odd row of a 6000×6000 image and asserts the overview still carries
+them: strided sampling takes only even rows and returns an all-zero overview (the lines aliased away),
+while area-averaging preserves them — the test is red on the old code and green on the new. The full
+targeting window and display suites pass (274 tests). The app was booted offscreen on the real 253 Mpx
+image: it loads, the overview downsamples (ds = 6) as an area-averaged (1536×4586) proxy, and zooming
+in still activates the full-resolution detail layer. Rendered grabs confirm the zoomed-out slide is now
+a clean reduced image rather than an aliased one. (The tile-patchwork the operator also saw was a
+separate matter — per-tile vignette and a brightfield lamp drift in the reconstruction, corrected by
+flat-fielding the tiles before stitching; that work is in the reconstruction pipeline, not the app.)
+
+## 2026-07-30 — Segmenting each coverslip on its own, and measuring whether it helps
+
+### Motivation
+
+On the three-coverslip slide, a whole-slide Cellpose pass under-segmented, and the operator's
+hypothesis was that the cause was the tiling: the whole-slide run chooses its block seams from the GPU
+memory budget, so a seam can fall anywhere — across a coverslip, or across the dark gap between two of
+them — and each block is percentile-normalised by whatever brightness happens to lie inside it. The
+operator asked to try the opposite: draw the coverslip boundaries first and hand Cellpose one
+coverslip's area at a time, so it never sees the whole slide and its seams and normalisation are bounded
+by a single coverslip. This entry adds that as a switchable mode and, just as importantly, measures
+whether it actually changes the result on the real slide.
+
+### What was implemented
+
+A **"Segment each coverslip separately"** checkbox in the Segment Cells panel. When it is on and the
+slide's coverslip regions have been drawn, segmentation runs once per coverslip: each region is cropped
+out of the loaded bright field, optionally contrast-enhanced on its own (see decisions), segmented by
+the ordinary block engine within that crop, and its cells are translated back into the slide frame and
+renumbered into one id sequence. The per-coverslip cell counts are logged as each coverslip finishes,
+so the operator can compare section by section.
+
+The mechanism is two new pieces plus wiring:
+
+- `capture_split.combine_region_segmentations(regions, region_cells)` — the exact inverse of the
+  existing `split_cells_by_region`. Each coverslip's region-local cells are shifted back by the region
+  origin (reusing the same `_translated_cell` primitive, run with the origin negated, so a split →
+  combine round trip is identity by construction) and the whole list is renumbered into one id
+  sequence, so downstream code sees a normal whole-slide segmentation.
+- `segment_mosaic.run_segmentation_by_regions(image, regions, …, enhance=…, on_region=…)` — the driver
+  that crops each coverslip, runs the ordinary `run_segmentation_job` on that crop alone, and combines
+  the results. Cancellation is checked between coverslips as well as inside each, and returns the
+  CANCELLED sentinel rather than a half-built list that would masquerade as a finished, sparse
+  segmentation.
+- `_on_segment_mosaic` chooses the per-coverslip driver when the box is checked and regions exist
+  (refusing, rather than silently doing the wrong thing, if the box is checked but no regions are
+  drawn; and falling back to the whole-slide path for a restored mosaic session that has no loaded
+  array to crop).
+
+### Methodological decisions
+
+- **The mode changes only what Cellpose sees, never the stored data.** As with the whole-slide path and
+  with CLAHE, the crop and any contrast enhancement feed the segmenter only; the display and every
+  fluorescence/Raman readout continue to use the raw image. Segmentation is a detector of where the
+  cells are, not a measurement, so per-coverslip cropping cannot bias a downstream quantity — it can
+  only change which cells are found.
+- **Per-coverslip contrast enhancement is per crop, not the whole image.** With CLAHE on, the
+  whole-slide path equalises the entire slide once (its adaptive tiles span the dark gaps between
+  coverslips); the per-coverslip path equalises each coverslip's crop independently, so the local
+  contrast is stretched within one coverslip's area. This is part of what the mode is meant to test.
+- **It is offered as a comparison, not imposed.** Off by default; the whole-slide pass remains the
+  norm. The point is to let the operator run the experiment and see the numbers, not to assert an
+  answer.
+
+### Verification
+
+Unit tests, all written test-first and each guard mutation-tested (the mutant was shown to turn the test
+red, then reverted): `combine_region_segmentations` translates each coverslip's cells by the correct
+origin and renumbers into one id sequence without mutating its inputs; `run_segmentation_by_regions`
+(with the per-coverslip segmentation stubbed) hands each pass only its own crop, enhances each crop
+before segmenting, reports per-coverslip counts, and propagates cancellation both between and within
+coverslips. The app was booted offscreen on the operator's real slide: the checkbox constructs, and the
+Segment Cells button dispatches to the per-coverslip engine when the box is checked with regions drawn
+(passing the full slide array, the drawn regions, and the CLAHE transform), to the whole-slide engine
+when it is unchecked, and to neither — with a message to draw regions first — when it is checked but no
+regions exist. A source-parse guard that had pinned the crash breadcrumb to `on_start` by text position
+was rewritten to check the same property on the AST, so it survives the breadcrumb being bound to a
+shared local; it was mutation-tested to confirm it still catches the breadcrumb being smuggled in as
+`on_plan`.
+
+The experiment itself, with **real Cellpose** on the real A2/A4/A6 slide at identical settings
+(diameter 13, flow 0.7, cellprob −1.0, CLAHE 0.03):
+
+| Coverslip | Whole-slide | Per-coverslip |
+| --------- | ----------: | ------------: |
+| A2        |         488 |           485 |
+| A4        |        1038 |          1084 |
+| A6        |         440 |           431 |
+| **Total** |    **1969** |      **2000** |
+
+The two are within ~1.6 % overall and a few percent per section, and per-coverslip is slower (119 s vs
+99 s, one model reload per coverslip). This confirms the earlier finding that the tiling was **not** the
+cause of the poor whole-slide segmentation: Cellpose already normalises per block, and the 128 px halo
+around each block means a seam does not cut a cell in two. The under-segmentation the operator saw was
+driven by cell diameter (the auto/30 px default is too large for the ~14 px cells here) and low
+bright-field contrast — both addressed by the diameter control and CLAHE. The per-coverslip mode is now
+available for the operator to confirm this for themselves, and remains useful if a future slide has
+coverslips different enough in brightness that a single whole-slide normalisation genuinely hurts.
+
+## 2026-07-30 — A wide image was downsampled for display when it didn't need to be; and CLAHE for faint-cell segmentation
+
+### Motivation
+
+Two problems the operator hit on the three-coverslip slide, both about seeing and finding the cells.
+First, the image looked pixelated in Targeting Setup at a zoom where a single-coverslip image would
+have been sharp. Second, Cellpose found only a small fraction of the cells the fluorescence clearly
+shows — the bright field carries these spindly fibroblasts at very low contrast.
+
+### What was found and implemented
+
+**Display resolution.** The display shows a downsampled overview of a big image and composites full-res
+detail on zoom, but the overview's downsample factor was chosen from the LONGEST EDGE (halve anything
+over 5000 px). The operator's single-coverslip images were ~3468 px (under the threshold → shown at
+full resolution), while this three-coverslip image is 6111 px wide (over it → shown at half). Both are
+only ~12.5 Mpx — the same per-frame blit cost — so the wide image was being downsampled for no benefit.
+`_make_overview` now decides by TOTAL pixel count (24 Mpx): a 12.5 Mpx image is shown at full
+resolution regardless of its aspect ratio, and only genuinely large mosaics are strided down. Verified
+on the real image (now `ds = 1`, and a rendered moderate-zoom grab is crisp) and on a 784 Mpx mosaic
+(still downsampled, so pan/zoom performance is preserved).
+
+**Faint-cell segmentation.** Measured on the real slide, Cellpose found 43 cells on a coverslip where
+the fluorescence shows thousands — the bright-field cells span only ~28% of the intensity range. A new
+CLAHE (Contrast-Limited Adaptive Histogram Equalisation) option in the Segment Cells panel locally
+equalises bright-field contrast before Cellpose runs, recovering the faint cells (measured: 43 → ~1100
+on that coverslip). `raman/imaging/contrast.py` holds the pure enhancement; the panel exposes a toggle
+(off by default) and a strength control.
+
+### Methodological decisions
+
+- **The overview downsample is a display concern only, and the full-resolution array always drove
+  analysis.** This change only affects what is drawn; it does not touch any measured value. The
+  pixel-count rule is the correct one because the cost the overview exists to bound — the per-frame
+  blit — scales with pixels, not with the longest edge.
+- **CLAHE is segmentation preprocessing ONLY, and this is deliberate.** The enhanced image is handed to
+  Cellpose alone; the display and every per-cell readout still use the raw bright field, so no measured
+  intensity is altered by a contrast operation. For a single loaded image the whole array is enhanced
+  once (no tile seams); for a composited mosaic each block is enhanced as it is read, where the
+  segmentation halo keeps the per-block seams harmless at cell scale. It defaults OFF, so nothing about
+  an existing well's segmentation changes until the operator asks for it.
+
+### Verification
+
+`contrast.clahe_enhance` is test-first (shape/dtype preserved, a low-contrast histogram is spread, a
+faint feature's contrast is amplified, a flat field does not divide by zero). The display fix is unit-
+checked (12.5 Mpx → full resolution, 784 Mpx → downsampled) and confirmed by booting the real
+application, loading the real bright field, and rendering a moderate-zoom grab that is sharp. All six
+static guards pass, including the mypy self-surface check for the two new segmentation widgets.
+
+## 2026-07-30 — Each coverslip becomes a standalone, openable, calibrated well (the full per-well bundle)
+
+### Motivation
+
+"Save Slide Wells" wrote each coverslip a lightweight comparison record — enough for the Experiment
+window to compare them side by side, but not a well the operator can open on its own, see its cells in,
+and load its Raman results into. For that, each coverslip needs the same session bundle a normal
+single-well save writes. The operator asked for this so a coverslip behaves as a fully independent
+well.
+
+### What was implemented
+
+`raman/session/slide_bundle.py` writes one coverslip's full session `.zip` from the slide, reusing the
+low-level `session_io.write_session_zip`. "Save Slide Wells" now writes both a comparison record and
+this bundle for each coverslip, and marks the well imaged. Each well's bundle: embeds the capture's
+bright-field and fluorescence FILES (a crop well re-embeds the whole capture); records the coverslip's
+OWN shape as `bright_field.shape` so the loader cuts the right window out; carries the segmentation
+mask cropped to the coverslip (its cells' labels, needed to match returned Raman results); the
+coverslip's cells translated into its own frame; and the slide's landmarks and fitted pixel size.
+
+### Methodological decisions
+
+- **The bundle records the slide's landmarks, so a slide-cut well's calibration is honest for the
+  first time.** `view_repair._calibration_ran` accepts a pixel size only when at least two landmarks
+  carry both a pixel and a stage coordinate — the guard exists because `pixel_size_um = 0.363` in
+  older manifests is a hidden widget's shipped default, and a scale bar drawn from it once had to be
+  withdrawn. This is the first path that gives a slide-cut well the landmarks that produced its scale,
+  and a test pins the other half: a bundle written with NO landmarks reports no calibration, so the
+  guard still refuses a bare number.
+- **The crop info stays in the experiment index, not the manifest.** The coverslip's origin and its
+  shared capture id live in the well's `source` (set by `assign_regions`), exactly where
+  `view_repair._bundle_well_frame` reads them to cut the well back out; the bundle only records the
+  crop's shape. This matches how every existing crop well's bundle is structured (verified by
+  inspecting a real one), so a slide-cut well loads by the same path as any other.
+
+### Verification
+
+Test-first for the bundle writer (reopenable with the crop shape and the well's cells; calibrated only
+with landmarks; per-cell fluorescence carried into the table). The whole save path was then run against
+the operator's real slide, mirroring the live logic exactly: one 637-cell segmentation written as
+three full bundles; reopening A2's bundle shows all its members, the crop-sized label mask carrying
+exactly A2's cell ids, its 48 cells in the coverslip's own frame, and a calibration the guard accepts
+at the fitted pixel size. The application boots cleanly with the wiring, and all six static guards
+pass. The real calibration value still waits on the operator's WITEC stage coordinates for the
+landmark fit; the mechanism that carries them through is in place and verified.
+
+## 2026-07-30 — Retiring the old Add-Multi-Well-Capture route now that Targeting Setup carves the slide
+
+### Motivation
+
+The Experiment window carried an "Add Multi-Well Capture" button — the earlier way to load one
+multi-sample image and split it into wells. Now that Targeting Setup does this properly with "Draw
+Slide Regions" (on the slide the operator has already loaded, beside the landmarks), a second, worse
+route is one more thing to explain and one more place a rule can drift. The operator asked for it to be
+removed.
+
+### What was implemented
+
+Removed the button, its handler (`_on_add_capture`), and its two default helpers
+(`_default_pick_capture`, `_default_split_capture`) from the Experiment panel, along with the
+`pick_capture` / `split_capture` constructor injections. Everything the route depended on that is still
+in use was kept: the region dialog (`_CaptureSplitDialog`) and preview loader, which the new
+Targeting-side path reuses; the bright-field/fluorescence field-of-view guard (`_image_pair_error` /
+`_probe_shape`) and the per-well image picker, which the single-well "Set up well" path also uses; and
+the Qt-free commit rule itself (`capture_split.commit_capture` — register plus assign, all-or-nothing
+with rollback), which the new controller callback calls.
+
+### Methodological decisions
+
+- **No guard was dropped, because the checks the old route enforced were moved, not deleted.** The
+  register/assign transaction and its rollback are in `commit_capture`; the "only non-acquired wells
+  are offered" rule is in `capture_split.plan_slide_regions`; the experiment-folder requirement is in
+  the controller's `commit_slide_regions`. The tests that pinned the old route were removed only after
+  confirming each of those behaviours is pinned where it now lives.
+
+### Verification
+
+The panel's 154 headless tests pass, including the layout tests that build the real panel; the panel's
+construction call sites pass no removed argument; and all six static guards pass (no dangling globals,
+no unresolved self-attributes, the metrics ratchet unbroken).
+
+## 2026-07-30 — Fluorescence stayed pixelated on zoom: it had no full-resolution detail layer
+
+### Motivation
+
+Loading the three-coverslip slide and zooming in, the operator saw the fluorescence overlay as blocky
+squares while the bright field stayed sharp. This is a viewing defect, not a data one — but the
+operator needs to see the fluorescence clearly to place targets and gate cells, and a blurry overlay
+also undermines confidence that the data is full-resolution.
+
+### What was found
+
+For speed on large mosaics, each image is shown as a downsampled **overview** mapped onto the full-res
+coordinate box (`_make_overview`, halving anything wider than 5000 px — so this 6111 px slide displays
+at ½ resolution). The bright field has a companion **detail** layer (`_bf_detail`) that composites
+native pixels for the visible region on zoom-in (`_lod_update_single`), so it sharpens. The
+fluorescence had **no such layer** — `_fl_detail` did not exist anywhere — so the FL was always drawn
+from its ½-resolution overview and never sharpened, which is the pixelation. Confirmed by tracing the
+load→display path and by measuring the overview factor (2×) for this image. Purely a display path: the
+full-resolution FL stack drives every readout and gate unchanged.
+
+### What was implemented
+
+A full-resolution FL detail overlay mirroring the bright field's: a new `_fl_detail` image item (z=3,
+above the FL overview) that `_lod_update_single` composites with the native-pixel crop of the visible
+region, at the FL overview's colour, opacity and levels. Because the fluorescence is semi-transparent,
+the FL overview is **hidden while the detail covers the viewport**, so the two overlays never stack
+into an over-saturated patch (the bright field can leave its overview visible under the opaque detail,
+but the FL cannot). The detail follows every FL appearance change — colour, opacity, brightness /
+contrast, toggle — and is dropped, restoring the overview, on zoom-out, on a new bright-field or
+fluorescence load, and on a well reset.
+
+### Verification
+
+Booted the real application headless, loaded the operator's real BF + FL, and drove the viewport:
+zoomed out, the FL detail is cleared and the overview shows; zoomed into an 800 px window, the FL
+detail is composited at native resolution (its crop is full-size, not the ½ overview) and the overview
+is hidden; zoomed back out, the detail clears and the overview returns. A saved screenshot of the
+zoomed-in view shows crisp per-cell fluorescence with visible nuclei and processes, where the overview
+was blocky. All six static guards pass, including the mypy self-surface check for the new item and
+methods, and the slide-regions / export features still boot cleanly.
+
+## 2026-07-30 — One slide, N coverslips: routing the returned Raman back to the coverslip it came from
+
+### Motivation
+
+The slide exports one WITec point list for all three coverslips, so the results come back as one file
+whose point names carry a `'{well}__'` tag. Loading that file must send each coverslip's spectra to
+its own well, not pool all three into whichever well happened to be open — and it must do so without
+letting one coverslip's cell ids collide with another's (they are per-coverslip segmentation labels).
+This is the last link of the round trip.
+
+### What was implemented
+
+The one band-result importer (`_load_band_result`) now, immediately after reading the file, keeps only
+the **active well's** points when the file is well-tagged: it partitions the returned points by their
+well token (`partition_result_by_well`) and, if any tag is present, narrows the load to the active
+coverslip's well-stripped subset. Everything downstream — the measured-id coverage, the band-completion
+note, and the merged per-cell spectra — then sees only this coverslip's points. An untagged, ordinary
+single-well file is passed through exactly as before. If the active well has no points in the file, the
+operator is told rather than left with a silently empty load.
+
+### Methodological decisions
+
+- **Routing happens at the read boundary, before anything counts cells.** Filtering the points to the
+  active well the moment the file is read means the coverage tally, the completion tracking and the
+  spectral merge all operate on one coverslip's data; doing it only at the merge would have left the
+  coverage counting all three coverslips' points against one well. Because the filter reuses the same
+  tested partition the export round-trip was validated with, one coverslip's cell id 17 can never be
+  merged with another's.
+
+### Verification
+
+The partition this uses was already validated end to end on the operator's real slide: the 637-point
+tagged export splits back to A2=48, A4=528, A6=61 with zero mis-routes. The importer change passes the
+mypy self-surface guard and all six static guards, and the application boots cleanly with it in place;
+its full behaviour against a real returned file is a measurement to make once Raman is collected.
+
+## 2026-07-30 — One slide, N coverslips: the Save Slide Wells action, and three real per-well records from one segmentation
+
+### Motivation
+
+With the whole slide segmented once and the regions drawn, the operator needs each coverslip to become
+a well the Experiment window can compare. This is the "distribute to wells" step: one segmentation
+becomes N per-well records, each holding its coverslip's cells, its scale, and the shared capture id
+that says the three were imaged in one exposure. This entry wires the operator-facing action and
+records that the write was proven against the real slide.
+
+### What was implemented
+
+A **Save Slide Wells** button in the Slide Regions panel, and the controller callback behind it
+(`save_slide_wells`, on the shared targeting bus). It is **synchronous by design** — it never drives
+the live window through a swap. For each coverslip it crops the parent bright field and fluorescence to
+that region, distributes the cells into the coverslip's own frame (`write_slide_wells`), carries the
+slide's landmarks and scale onto the well (the materialize reset would otherwise wipe them), and writes
+`views/<well>.npz`, then rewrites the experiment index. The per-cell readouts, measured once on the
+slide, ride on the cells and are distributed with them, so each well inherits the same values and the
+same flat-field provenance.
+
+### Methodological decisions
+
+- **The per-well write is synchronous, not a swap loop.** Cutting a well out of the shared capture
+  through the live materialize path resets the well-scoped state (landmarks, cells) to pristine and
+  would drive the operator's view through three wells; writing the comparison records directly from a
+  throwaway working state avoids both, and needs no waiting on the asynchronous session save. The full
+  openable bundle per well is a later step; the comparison record is what the Experiment window reads.
+- **One measurement, distributed — not recomputed per well.** The readouts are computed once on the
+  whole slide and carried on the cells, so the three wells are guaranteed to hold the same numbers the
+  operator saw on the slide, rather than three re-measurements that could drift.
+
+### Verification
+
+Run against the operator's real three-coverslip slide (headless, copies only): one 637-cell
+segmentation was distributed and written as three real per-well records — A2=48, A4=528, A6=61 cells,
+each in its own frame — **all three sharing one capture id**, each carrying the fitted 0.420 µm/px
+scale and a per-coverslip (`image`) flat-field scope, with correctly cropped bright-field thumbnails.
+The controller callback refuses (and says so) without an experiment folder, the button and callback are
+present in the booted application with no error logged, and all six static guards pass.
+
+## 2026-07-30 — One slide, N coverslips: validated on the operator's real 3-coverslip slide, and the well-tagged export wired
+
+### Motivation
+
+The operator acquired the first real multi-coverslip slide — one stitched bright field and one
+fluorescence image, 6111×2049, holding three coverslips (bound for wells A2, A4, A6, all SA-β-Gal). It
+is the data the feature was designed against, and the point of running it through the pipeline now is
+to get the operator to the step that unblocks them: exporting one WITec point list they can acquire
+Raman against. This entry records that end-to-end run against the real data, and the last wire the
+export needed.
+
+### What was implemented and verified
+
+The three coverslips were located from the image automatically (two dark inter-coverslip gaps at
+x=2010 and x=4013), boxed, and assigned A2/A4/A6 left to right. The whole slide was then segmented
+ONCE through the real segmentation job (637 cells, 28 s on GPU) and run through the built pipeline. On
+the real data:
+
+- the three wells share one `capture_id` and each carries a `crop` source;
+- the 637 cells split A2=48, A4=528, A6=61 with **none lost** (637 in, 637 accounted), and the cells
+  that fall in the gaps between coverslips are kept and counted (0 here);
+- each cell's centroid AND outline translate correctly from the parent frame into its coverslip's own
+  frame;
+- a cell on a region boundary lands in exactly one well, and the same one on a re-run;
+- **one exported point list of 637 points round-trips**: every point's name carries its coverslip
+  (`A2__c…`), parses back to the right well with zero mismatches, and the returned-results router
+  (`merge_band_results_by_well`) sends each spectrum back to the coverslip it left from;
+- the calibration guard accepts a pixel size for a slide with landmarks and refuses one without.
+
+The one missing wire — **stamping each cell with its coverslip before the export names it** — was
+added: `capture_split.stamp_wells` tags copies of the cells by centroid, and the single export planner
+(`_plan_targets`) applies it whenever slide regions are set, so every export entry point produces one
+well-tagged list. A cell in a gap exports untagged. With no slide regions (an ordinary single well),
+nothing changes.
+
+### Methodological decisions
+
+- **The whole-slide illumination correction is not forced on a multi-coverslip slide, and the raw
+  readout is always kept.** Measured on the real slide, the middle-vs-outer coverslip fluorescence
+  differs field-wide (the right coverslip's whole field, background included, is about twice the
+  others'), and fitting one smooth illumination model across the whole slide moves that between-well
+  ratio substantially (1.12 → 0.65 on these cells), because a single smooth model over three
+  coverslips separated by gaps is not describing one continuous field — the same reason the focus
+  surface across coverslips is flagged as a step, not a smooth surface. Since `compute_readouts_dual`
+  always preserves the uncorrected reading alongside any corrected one, the between-well comparison
+  remains available on the raw values regardless; the software does not commit the operator to the
+  whole-slide correction. Whether that field-wide difference is biological or an imaging artifact is
+  the operator's to judge from the sample, not this code's — the software's job is to keep both
+  readings and record which scope was used.
+- **The export is one list for the whole slide, tagged in the point name.** WITec imports three
+  headerless columns, so the well cannot be a fourth column; it rides in the name as the already-built
+  `'{well}__'` token, which round-trips through the returned results.
+
+### Verification
+
+The end-to-end run above was executed headless against copies of the operator's real BF/FL (the
+originals were never modified; the working tree stayed clean). `stamp_wells` is test-first with its
+guard mutation-tested to red; the export planner change is covered by the existing plan/round-trip
+tests and the real-slide run, and the application still boots cleanly with the panel and the export
+path built. All six static guards pass.
+
+## 2026-07-30 — One slide, N coverslips: distributing one segmentation to the wells, and the calibration the reset wipes
+
+### Motivation
+
+The operator's decision is that Cellpose runs ONCE over the whole slide, and the cells are assigned to
+a coverslip afterwards — so the same detector found the cells in all three coverslips, and a
+percent-positive comparison between them is not confounded by a segmentation difference. That leaves a
+distribution problem: one parent-frame segmentation has to become N wells, each holding its own cells,
+its own calibration, and a fluorescence correction that is comparable across the slide. This entry
+builds the pure orchestration for that distribution, and records a trap found on the way.
+
+### What was implemented
+
+`capture_split.write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
+materialize, compute_readouts, save_well)` — for each region well, in sorted (deterministic) order, it
+materializes the well's crop, overlays the well's cells translated into its own frame, re-injects the
+slide's landmarks / scale / segmentation settings, computes the capture-scoped readouts, and saves.
+Returns per-well counts and the count of cells between coverslips. Every application action
+(`materialize`, `compute_readouts`, `save_well`) is injected, so the orchestration is Qt-free and
+test-driven with recording fakes; the real wiring supplies the crop-materialize swap, the readout
+computation and the bundle+record save.
+
+### Methodological decisions
+
+- **The materialize reset wipes the calibration, and it has to be re-injected — this is the trap.**
+  Measured directly: cutting a well out of the shared capture runs `app_state.reset_well_state`, which
+  restores every well-scoped key — including `landmarks` and `mosaic_cells` — to its pristine default
+  (`[]`). So the naïve "swap to each well, drop in its cells, save" loop would write every slide-cut
+  well with NO landmarks, and `view_repair._calibration_ran` (which requires at least two landmarks
+  carrying both a pixel and a stage coordinate) would then report that a well with a perfectly good
+  slide-wide fit has no calibration at all — the honest pixel size would be lost and a scale bar would
+  again be drawn from the hidden widget's shipped default. `write_slide_wells` therefore re-injects the
+  slide landmarks, the fitted `um_per_px`, and the shared `seg_params` onto each well AFTER the
+  materialize, and a regression test makes the fake materialize clear the landmarks exactly as the real
+  reset does, then asserts each saved well carries the fit back.
+- **Cells are stored region-local, which is the frame the readout expects.** Each cell is translated
+  into its coverslip's own frame (`split_cells_by_region`, translating the centroid and the outline),
+  which is exactly the frame a crop well is segmented in. The capture-scoped illumination model is
+  indexed in parent pixels and maps a region-local cell back through the well origin, so the readout
+  lands on the right illumination — and stays comparable across the slide because it is the one model
+  fitted over the whole capture, never re-fitted per crop.
+- **Every coverslip is written, including one that caught no cells, and cells between coverslips are
+  reported.** A well with zero cells is still a well of the slide; the count of unassigned (between the
+  coverslips) is returned so the interface can show it before anything is written, rather than letting
+  the numbers silently fail to add up.
+
+### Verification
+
+Test-first; the orchestration's guards — the landmark re-injection, the region-frame translation, the
+scale carry, and writing every region — were each mutation-tested to red and restored. Because every
+application action is injected, the pure logic is fully covered without the live window; the real
+"Save Slide Wells" action that supplies the crop-materialize swap, the readout computation and the
+bundle save is app wiring, and its end-to-end behaviour (three regions on one real stitched image
+producing three wells that share a capture id, read `flatfield_scope = capture`, and report a pixel
+size the calibration guard accepts) is a measurement to make on the operator's real slide.
+
+## 2026-07-30 — One slide, N coverslips: drawing the coverslip regions inside Targeting Setup
+
+### Motivation
+
+The operator loads one stitched bright field that holds several coverslips and wants to draw a box
+around each, say which well it is, and then have the whole slide behave as a single field. Until now
+the only way to define those regions was the "Add Multi-Well Capture" button in the Experiment window,
+which does not match how the samples actually arrive — the operator is already in Targeting Setup with
+the slide loaded and the landmarks going down across all the coverslips. This entry adds the
+region-drawing to Targeting Setup, beside the landmark fit, and warns when a coverslip has no landmark
+inside it.
+
+### What was implemented
+
+- A **Slide Regions** panel in Targeting Setup (`SlideRegionsMixin`, a new subsystem mixin): a "Draw
+  Slide Regions" button, a summary of the drawn regions and their sizes, and a landmark-coverage
+  warning, placed directly under the fit-accuracy readout so the two calibration cues sit together.
+- The button opens the same region dialog the old route used (`_CaptureSplitDialog`), on the slide
+  already loaded in Targeting Setup, and commits the result through a **new controller callback**
+  (`commit_slide_regions`) published on the shared targeting bus. The window never holds the
+  Experiment; the callback is the one seam through which it reaches it.
+- A Qt-free orchestrator, `capture_split.plan_slide_regions(exp, bf=, fl=, split=)`, with the region
+  dialog injected — it offers only non-acquired wells, draws, and commits as one transaction.
+
+### Methodological decisions
+
+- **The region dialog and the commit rule are reused, not rewritten.** Drawing goes through the
+  existing `_CaptureSplitDialog` (which already converts display-frame rectangles to full parent pixels
+  with `display_to_parent`), and the commit goes through `commit_capture`, which registers the capture
+  and assigns the regions as one all-or-nothing transaction with rollback. So the two invariants that
+  keep a multi-well capture honest — regions stored in the parent's full-resolution frame, and every
+  well carrying the capture id — are inherited, not re-derived. The field-of-view match between bright
+  field and fluorescence, which the old route checked explicitly, is here satisfied upstream: the
+  operator has already loaded both into Targeting Setup, and the fluorescence loader refuses a stack
+  that is not in the bright field's frame.
+- **A real experiment folder is required, and the one-pass rule is enforced where the operator
+  chooses.** The crop sources have to be persisted into the wells, which the legacy one-well bootstrap
+  cannot do, so the callback refuses (and says so) without a folder. Only non-acquired wells are
+  offered in the dialog, so a well that already holds measurements cannot be re-pointed at a raw region
+  — the same refusal `assign_regions` enforces at the data layer, brought forward to the choice.
+- **The landmark-coverage warning is advisory, by design.** One affine fit spans the whole slide, so a
+  coverslip with no fiducial near it is not an error — it is extrapolated onto rather than measured,
+  and worth flagging but not blocking. The warning is recomputed whenever the fit refreshes (every
+  landmark placement runs through `_refresh_fit_accuracy`), so it tracks the landmarks as they go down.
+
+### Verification
+
+Test-first for the pure orchestrator (`plan_slide_regions`: commits and returns the regions, offers
+only non-acquired wells, returns None on cancel, propagates an overlap refusal) and the controller
+callback (registered on the shared bus; refuses without an experiment folder and opens no dialog),
+each guard mutation-tested to red and restored. Because the fast suite never builds
+`TargetingWindow.open()` and Qt swallows exceptions raised in slots, the panel was then verified by
+**booting the real application headless** (through the `_CAPTURE_READY` seam, native platform, window
+flagged do-not-show): switching to Targeting Setup built the panel with no error logged, the button and
+labels exist with the right text, the callback is on the bus, and the live coverage refresh correctly
+named the coverslip with no landmark inside it while leaving the covered one unwarned. All six static
+guards pass, including the mypy self-surface check for the new mixin; `MAX_SUBSCRIPTS` was raised by
+one, on purpose, for the single new `slide_regions` state write. The one-parent-segmentation split that
+consumes these regions, and the retirement of the old Add-Multi-Well-Capture route, are the phases that
+follow.
+
+## 2026-07-30 — One slide, N coverslips: a per-point well tag so one exported point list routes back to N samples
+
+### Motivation
+
+A multi-coverslip slide exports **one** WITec point list for all its coverslips and gets **one** result
+file back. The returned spectra therefore have to be routed to the coverslip each came from, and there
+is nothing to route on: a cell's id is a Cellpose segmentation label, unique only within one
+coverslip's segmentation, so id 17 on coverslip A2 and id 17 on coverslip A4 are the same number. The
+WITec importer also accepts exactly three headerless columns (name, stage-x, stage-y), so a well tag
+cannot be a fourth column — it has to ride inside the point name, which is the only per-point field
+that survives the round trip to the instrument and back.
+
+### What was implemented
+
+The well tag is a leading `'{plate_id}__'` token on the point name — `A2__c17_p0`, and with a gate
+group `A2__HighFL_c17_p0`. Four pure additions carry it, test-first in
+`raman/session/pointlist_results.py` and `raman/targeting/targeting_export.py`:
+
+- **`well_tagged_name(well, base)`** — builds `'{well}__{base}'`, or returns `base` unchanged when
+  `well` is `None`, so a single-well export's names are byte-for-byte what they always were.
+- **`strip_well(name)`** and an extended **`parse_point_name`** — peel the leading well token back off,
+  exposing it as `ParsedName.well` and leaving the rest to the existing cell/blank/group parser.
+- **`partition_result_by_well(names_spec)`** — the read-back mirror: splits a returned result's
+  `{name: spectrum}` into `{well: {base_name: spectrum}}`, so each coverslip's subset (now free of the
+  cross-coverslip id collision) runs through the **unchanged** per-well merge.
+- The export planner `_stage_targets_for_cells` now wraps a cell's point name with its well when the
+  cell carries a `'well'` key, and leaves it untagged otherwise.
+
+### Methodological decisions
+
+- **The delimiter is a DOUBLE underscore, and that is what makes it unambiguous.** The gate-group
+  prefix is sanitised at export with runs of non-alphanumeric characters collapsed to a single `'_'`
+  (`targeting_export._safe`), so a `'__'` can never occur inside a group. A double underscore right
+  after a plate id is therefore, by construction, a well tag and nothing else — a group that happens
+  to be shaped like `A2` is followed by a single underscore and is left alone. A regression test pins
+  exactly this: `A2_c1_p0` parses as group `A2`, well `None`, while `A2__c1_p0` parses as well `A2`.
+  All characters are ASCII letters, digits and underscores, so the tagged name also survives WITec
+  Control 6's import unchanged.
+- **Routing happens BEFORE the merge, not inside it.** The returned points are partitioned by well and
+  each coverslip's subset is handed to the existing `merge_band_results` under its well-stripped base
+  name. This keeps the delicate merge internals — first-wins dedup, cross-round collision refusal,
+  blank re-keying, per-cell round provenance — completely untouched, and means the id collision is
+  resolved by separation rather than by threading a well through every one of those rules. The
+  load-bearing regression test gives cell id 1 to both A2 and A4 and asserts each spectrum lands under
+  its own well.
+- **Backward compatibility is a property, not a hope.** Every existing single-well name has no `'__'`
+  and no `'well'` key, so `well_tagged_name` returns it unchanged, `parse_point_name` reports `well =
+  None`, and the export planner writes the same string it always did. The full existing pointlist and
+  export test suites (101 tests) pass unchanged.
+
+### Verification
+
+Test-first: each function's tests were watched fail (a missing symbol, or a missing `.well`) before
+implementation, then pass. Every guard was mutation-tested — the double-underscore delimiter, the
+partition's routing key and its base-name key, the builder's delimiter and its untagged pass-through,
+and the parser attaching the recovered well — and each reddened the one test that guards it, then was
+restored. The read-back partition is committed as a proven primitive ahead of its ingest wiring, which
+lands with the one-parent-segmentation split that stamps each cell's `'well'`; the write side is
+already wired into the export planner. Additive and Qt-free; the application is unchanged at runtime.
+
+## 2026-07-30 — One slide, N coverslips: the region-membership model that splits a single segmentation back to its wells
+
+### Motivation
+
+The operator's real acquisition does not match how the application has been modelling multi-well
+captures. They mount several coverslips (the first real case is three, all SA-β-Gal, bound for wells
+A2, A4 and A6) on **one microscope slide** and acquire **one** stitched bright-field and fluorescence
+image spanning all of them. They then want to draw a box around each coverslip, say which well each
+box is, and have the whole slide behave as a single field: one landmark fit spread across all three
+coverslips, one segmentation pass, one exported point list. The design for this is recorded in
+`docs/superpowers/specs/2026-07-30-multi-coverslip-slide-design.md`; this entry covers the first,
+pure, Qt-free layer of that build — the model that decides which coverslip a cell belongs to and cuts
+the single parent-frame segmentation back into per-well pieces.
+
+Doing everything in the parent frame and splitting on the way out is not a convenience. One affine
+fit over the full slide is better conditioned than three narrow ones; one segmentation pass means the
+same detector found the cells in all three coverslips, so a percent-positive comparison between them
+is not confounded by a segmentation difference; and one exposure is what licenses comparing their
+fluorescence at all. The regions are bookkeeping applied at the end, not three parallel pipelines.
+
+### What was implemented
+
+Six pure additions to `raman/session/capture_split.py`, each test-first in
+`test_capture_split.py` (the module gained 22 tests, 40 in total):
+
+- **`region_of_point(regions, x, y)`** — the well whose rectangle contains a point in the parent's
+  full-resolution frame, or `None`. Rectangle containment is inclusive of every edge, mirroring the
+  outward rounding `display_to_parent` already does, so a centroid that lands exactly on a boundary
+  stays inside its well rather than falling out of both neighbours.
+- **`assign_cells_to_regions(cells, regions)`** — groups a whole segmentation's cells by centroid into
+  `{"by_well": {well_id: [...]}, "unassigned": [...]}`. Every region is named even when it caught no
+  cells (so the interface can report "A6: 0"), and cells belonging to no region are **kept** under
+  `unassigned`, never dropped.
+- **`split_cells_by_region(cells, regions)`** — the same split, but with each assigned cell **copied**
+  and its coordinates translated from the parent frame into its region's own frame.
+- **`landmark_coverage(regions, landmarks)`** — names any coverslip with no placed landmark inside it.
+- **`commit_capture(exp, bf=, fl=, regions=)`** — registers a slide capture and assigns its regions as
+  one transaction, rolling the capture back if the assignment is refused.
+- An **overlap guard** in the existing `assign_regions`: two rectangles that share positive area are
+  refused, all-or-nothing, while rectangles that only touch along an edge (zero area) stay allowed.
+
+### Methodological decisions
+
+- **Membership is by the cell centroid, and ties are resolved deterministically.** A cell is assigned
+  to the coverslip whose rectangle contains its centroid. Two coverslips may be drawn touching along a
+  shared edge (zero-area intersection, which the overlap guard allows); a centroid landing exactly on
+  that shared edge is inside both, so the tie is broken by **sorted well id**. This matters for the
+  data: without a deterministic rule a boundary cell could change wells between two runs, and its
+  spectrum would silently move between samples. A regression test builds the region dict in the
+  opposite order to the sorted order and asserts the boundary cell still lands in the lower-id well.
+- **Cells between coverslips are kept and reported, never discarded.** The gap between two coverslips
+  is real estate that can hold debris, and a cell there is a fact about the slide. Silently dropping
+  it would make the per-region counts stop adding up with no way to notice, so the unassigned cells
+  are returned under their own key for the interface to surface.
+- **Coordinates are translated into each region's own frame using the region origin** — the same
+  origin (`roi[0]`, `roi[1]`) that `view_repair._bundle_well_frame` uses to cut the well back out of
+  the capture later. The centroid **and** the per-cell outline polygon are both translated, because
+  both are coordinates that would otherwise draw over the wrong pixels when the well is reopened as a
+  crop; area, readouts, id and exclusion pass through untouched. The translation is done on a copy so
+  the shared parent-frame cells (which the whole-slide export still reads) are never moved.
+- **Non-finite and missing centroids do not crash the split.** A cell with a NaN centroid matches no
+  rectangle (every comparison against NaN is false) and a cell with no centroid at all is caught on
+  the float cast; either way the cell is kept as unassigned rather than aborting the whole split.
+
+### Verification
+
+Test-first throughout: each function's tests were watched fail (a clean `ImportError` for the missing
+symbol) before the implementation was written, then watched pass. Every guard was then
+**mutation-tested** — reverting one statement at a time (the strict `<` in the overlap check, the
+`sorted()` in the tie-break, the inclusive `<=` on the far edge, the unassigned-append, the region
+pre-seeding, the coordinate translation and its origin axis, the transaction rollback) and confirming
+the one test that guards it turns red, then restoring. All fourteen guards reddened; the tests are not
+vacuous. `capture_split`'s 40 tests pass, as do the static guards `test_codebase_metrics`,
+`test_no_dangling_globals`, `test_self_attrs_exist`, `test_ui_titlecase` and
+`test_no_conditional_state_restore`. This layer is additive and Qt-free, so the application is
+unchanged at runtime; the Targeting Setup interface, the one-parent-segmentation split, the
+well-tagged export and the retirement of the old Add-Multi-Well-Capture route are the phases that
+follow.
+
+## 2026-07-29 — A scale bar drawn from a hidden widget's default, a worker that died at shutdown, and a gate that never said it had saved
+
+**Motivation.** Three things, one of which is a data-integrity error I introduced the previous day and
+the operator caught by looking at a figure.
+
+### A 50 µm scale bar with no calibration behind it
+
+The operator's plate exported a figure in which well A5 carried a 50 µm scale bar while A1 and A3
+refused one, and they said plainly that none of these samples have WITec stage calibration data. They
+were right, and the bar should not have been there.
+
+The number came from `pixel_size_um = 0.363`, present in every well bundle's manifest. It is not a
+measurement. `targeting_window` says so in a comment above the widget that produces it: the pixel size
+control is **hidden**, the spatial scale is taken from the WITec landmark fit (`abs(cal.transform.a)`)
+which overrides the widget when the pipeline runs, and the widget is kept only so session save and
+restore keep working. Its default is 0.363. So on a well that was never registered against the stage,
+`pixel_size_um` is the shipped default sitting untouched in the file.
+
+The manifests confirm it directly: all four landmarks read
+`{"label": "L1", "pixel": None, "stage": None, "z": None}`. No pixel coordinates, no stage
+coordinates, so no fit ever ran.
+
+**How it got onto a figure is my error, and it is worth stating exactly.** On 2026-07-28 an
+intermediate build had overwritten `um_per_px` with NaN in three of the operator's records, and I
+added a recovery that read `pixel_size_um` from the bundle manifest as a second source. The entry I
+wrote at the time said "the value was never actually gone". That was wrong. The value was never
+*there*: what the manifest holds is a default, and the recovery laundered it into a measurement. Only
+A5 still carried it by the time the figure was drawn, which is why one panel had a bar and two did
+not, and that inconsistency is what made it visible.
+
+**The fix is to demand evidence that a fit happened, not to read the number.**
+`_calibration_ran(manifest)` requires at least two landmarks carrying BOTH a pixel and a stage
+coordinate, which is the minimum that can relate the two frames, and `_manifest_um_per_px` returns
+`None` without it. The two fixtures in the tests hold the SAME 0.363, differing only in whether the
+landmarks are paired, so nothing but the calibration evidence can distinguish them. A5's fabricated
+0.363 was cleared; all three records now honestly report no scale and no surface draws a bar.
+
+The export inherits the same rule, because it imports the same function. Verified end to end against
+the real bundles: every panel refuses, and each says why. Three sentences in the figure board that
+promised the export "may still carry" a bar the preview could not were removed; they were written
+against the old belief and would have read as a bug once both surfaces started agreeing.
+
+**The general lesson, which is not the one I recorded yesterday.** Yesterday's note said a repair must
+be able to RECOVER a value and not merely avoid losing one. True, but insufficient: a recovery is only
+as good as the provenance of its second source. A default persisted into a file looks exactly like a
+measurement once it is written down, and the only way to tell them apart is to find the evidence that
+a measurement was actually taken.
+
+### A worker that died at interpreter shutdown
+
+Booting the real app produced `RuntimeError: Signal source has been deleted` from
+`qt_worker._emit_terminal` on a worker thread at shutdown. A `QObject` wrapper can outlive the C++
+object it wraps, and emitting through the corpse raises where there is nothing to catch it. Nothing
+the operator does is affected, since by then no receiver is left, but shutdown noise is where a real
+error goes unread.
+
+The carrier's liveness is now checked before emitting, through shiboken on PySide6 or sip on PyQt5,
+with a `RuntimeError` backstop for the race between the check and the emit. Wrapping `emit` cannot
+mask a broken RECEIVER, and that is measured rather than assumed: Qt absorbs a slot's exception itself
+and `emit` returns normally, which a test pins so a future Qt that propagated would fail loudly rather
+than quietly widening the guard.
+
+Honest note on the mutation testing: removing the liveness check alone leaves the tests green, because
+the backstop catches the same case. The PAIR is guarded, the check individually is not. It is kept
+because a check is cheaper than an exception on every shutdown, and because the log line distinguishes
+"carrier already gone" from "died mid-emit", which are different stories about the same process.
+
+### A gate that never said it had saved
+
+The operator changed a threshold from 1000 to 5000, saw no unsaved marker, and went looking for a save
+button. The change HAD been written the moment they made it, so the title bar was right, but nothing
+in the window said the gate was on record, and silence after an edit reads as an edit that did not
+land.
+
+The Threshold group now confirms it, naming the value and the readout so what is stored can be read
+off the screen rather than inferred. The readout is named by asking the combo that offers it rather
+than from a second mapping, since one gate spelled two ways is the drift that had this window and
+Compare Wells disagreeing about capitalisation a day earlier.
+
+Two things it deliberately does NOT say. With no listener attached there is no experiment behind the
+panel and nothing is recorded, so it stays silent. And the claim is made only AFTER the write returns:
+mutation showed that moving it one line earlier left every other test green while a failed write still
+reported "Saved with the experiment", which is the one message that could cost a result the operator
+believed was recorded. That case now has its own test.
+
+## 2026-07-29 — Cross-well results, phases 2 and 3: trends against any plate variable, and a figure board that exports what it claims
+
+**Motivation.** The last two phases of the cross-well design. Phase 1 answered "how many cells are
+positive in each well"; these answer "does that number move with the thing I varied" and "can I put
+the pictures in a paper".
+
+**Trends.** Percent positive plotted against any typed field the plate already carries. The x-axis is
+a FIELD, chosen from the same table the parameter editor is built from, which is what the metadata
+entry has been paying for. A bar per condition with the member wells drawn as points on it: with three
+wells per condition the wells ARE the data and the bar is only a summary.
+
+The time course did not exist when this was designed, and it belongs here: day number and a well's own
+harvest day are now axes alongside the metadata fields, and a harvested well plots at ITS harvest day
+rather than the plate's last.
+
+**The statistics, which is where a trends plot goes wrong.** Two decisions are recorded in the model
+rather than left to the drawing code:
+
+*Pooled is not averaged.* A percentage is a ratio of counts, so adding the cells up and dividing once
+is a different number from averaging the wells' own percentages. Measured on a deliberately unequal
+pair, a 10000-cell well at 1.00% and a 200-cell well at 50.00%: pooled gives 1.96%, mean-of-wells
+gives 25.5%. Both are legitimate and they answer different questions, so both are returned under names
+that cannot be mistaken for each other (`pct_positive_pooled`, `pct_positive_mean_of_wells`). Silently
+picking one and calling it "percent positive" would have been the easy thing and would have been wrong
+half the time.
+
+*A spread from one well is not a spread.* The summary carries `n_wells` and an explicit
+`spread_is_defensible` flag; at n=1 the standard deviation is `None` and the flag is False, at n=3 the
+deviation is real and the flag is True. The panel refuses to draw an error bar the model will not
+defend. An error bar is a claim about variability, and inventing one from a single well would put a
+claim on a figure that no measurement supports.
+
+**The figure board.** A grid the operator arranges, per-panel labels from well metadata, one shared
+display range across every panel, a gate overlay so the picture and the number agree, and export at a
+chosen DPI with the per-cell table beside it.
+
+**A scale bar is a measurement, so it is refused rather than guessed.** `um_per_px` is missing or NaN
+on older records, and each failure now says which: no recorded pixel size, a size that is not a
+number, a size that is not a positive length. Drawing a default bar would put a fabricated distance on
+a figure, which is worse than having no bar at all. Verified: `None`, `NaN`, `0.0` and a negative all
+refuse with their own reason, and 0.363 µm per pixel gives 137.7 px for 50 µm.
+
+There is a subtlety worth recording. The board draws from the view record and the export reads the
+well bundle, and those two do not always agree about scale: a record repaired before the pixel size
+was recoverable can hold NaN while the bundle manifest still stores 0.363. So the preview can honestly
+refuse a bar while the exported figure can honestly carry one, and the panel says so rather than
+letting the difference look like a bug.
+
+**The export re-reads full resolution, and streams.** The board's thumbnails are capped at 768 px on
+the long edge, which is right for the screen and wrong for a figure, so export goes back to the well
+bundle through a separate loader. Verified by measurement rather than by reading the word "generator":
+six 3000 px wells rendered into 600 px panels at 300 DPI held exactly ONE panel resident at a time.
+And a source too small for the requested panel is reported as `enlarged` rather than quietly upscaled,
+checked at the boundary: a 599 px source into a 600 px panel is named, a 600 px source is not. An
+upscaled thumbnail printed at 300 DPI is precisely the failure the design document warned about, and
+now it cannot happen without being listed.
+
+**Verification, and how it was reached.** The orchestrating workflow FAILED at its last step, after
+the models, the panels and the wiring were written but before its own adversarial pass, boot and
+review could run. The work was therefore verified directly instead: the 279 tests the four new modules
+carry pass in under five seconds; the real application boots against a copy of the operator's plate
+with all six tabs present and every one opening cleanly; the two highest-risk claims, the statistics
+and the export, were each measured rather than read; the six static guards are green; and the full
+suite was run over the whole change set.
+
+**One thing left open.** A background task can still emit into a receiver deleted during interpreter
+shutdown (`RuntimeError: Signal source has been deleted`, from `qt_worker._emit_terminal`). It happens
+after the work is finished, so nothing the operator does is affected, but shutdown noise is exactly
+where a real error goes unread. Recorded rather than fixed here because it belongs to the task
+primitive and not to these two panels.
+
+## 2026-07-29 — Choosing wells for comparison, a gate that survives being saved, counts a reader can check, and an experiment time course
+
+**Motivation.** A batch of operator feedback on the Experiment window, most of it about the two
+results tabs. One item read as a preference and turned out to be a bug report, one asked for a number
+we were not showing, one asked for something to be saved that never was, and one was a new feature.
+
+**"I do not like how the user has to Ctrl-click, and this feature does not currently work reliably."**
+It did not work reliably, and the reason is worth recording because the fix belonged underneath the
+gesture rather than in it. Qt delivers the second of two fast clicks as a `MouseButtonDblClick`
+*instead of* a press, and the plate's double-click handler ignored modifiers: measured, Ctrl-click A1,
+Ctrl-click A2, Ctrl-double-click A2 collapsed the selection from `['A1','A2']` to `['A2']` **and
+opened the well in Targeting Setup**. The gesture an operator would naturally use to un-pick a well
+destroyed the set and changed mode. Shift-click had a second fault: it ranged from the primary, which
+every Shift-click moves, and unioned into the existing set, so a range could grow but never shrink.
+
+Comparison now has its own explicit picker: a "Choose Wells" toggle that adds a well on each press and
+removes it on a second press, and a "Compare Chosen Wells" button that is disabled until at least one
+well is chosen and is the only thing that builds a comparison. One well is allowed, since looking at a
+single well is a reasonable thing to want. The chosen set is kept **separate from the editing
+selection**, so picking wells to compare does not silently re-scope the parameter editor. Both
+underlying selection faults were fixed rather than routed around, because bulk parameter editing still
+uses Ctrl-click and inherited them.
+
+**A caution the records cannot give.** A dismissible note at the top of the tab says fluorescence may
+not be comparable if gain, exposure time or laser power changed between imaging. It is deliberately
+NOT the same thing as the comparability banner below it, and the distinction is the point: the banner
+is *computed* from what the records store, so it can say two wells were cut from one capture. Gain,
+exposure and laser power are stored **nowhere**, so no verdict can be computed about them and the only
+honest form is a caution shown before anything is read. Dismissal lasts for the panel instance and is
+never written to disk: a warning about whether numbers mean anything should not be silenceable
+forever by one click, and nagging it back on every well picked is how a warning gets ignored.
+
+**The numbers the operator actually reads.** "Median fluorescence" is replaced, per well, by the
+positive count, the total, the percent positive and the percent negative, and when no threshold has
+been set the totals stand alone and the panel says so rather than printing a percentage of nothing.
+Both tabs go through the one `well_gate.gate_wells` implementation; the comparison does no arithmetic
+of its own. Following the operator's flow cytometry software, every percentage now names its
+denominator (their NovoExpress statistics table uses "% Parent" for exactly this reason), counts carry
+thousands separators, percentages two decimals, and numeric columns are right aligned.
+
+Two surfaces printing one number is where they drift, and both ways it could happen were found and
+closed. The median was formatted `,.0f` in the table and `,.1f` in the comparison, so one well read as
+"1,844" on one tab and "1,843.8" on the other, which a reader cannot distinguish from a disagreement.
+And the two tabs spelled the readout differently, so one gate looked like two.
+
+**A gate is a scientific claim, so it is now recorded.** The threshold was read off a spin box at
+compute time and persisted nowhere: reopening an experiment silently reset it, and a percent-positive
+figure written into a notebook could not be reproduced. The threshold, the quantity it was set on and
+the well set it was narrowed to are now stored with the experiment. Storing the quantity is not
+bookkeeping: a threshold on corrected fluorescence and the same number on raw fluorescence are
+different claims, and the value alone does not say which was made.
+
+Three faults surfaced while making that true, each a variety of the same mistake:
+
+*The record was written but never read.* The well list went to the file and nothing put it back, and
+the only surface that could have shown it showed the plate's current selection instead.
+
+*Looking at the tab rewrote the record.* An ordinary visit announced the gate back to the experiment.
+A record that changes when it is looked at is not a record; writing now happens only when the operator
+applies a gate.
+
+*A default and a choice were the same state.* `gate_settings()` returns a complete dict, filling in
+shipped defaults for an experiment nobody has gated, so "never set" and "set, to the default" were
+indistinguishable. Downstream, the Compare Wells tab read the gate off the *painted result*, which
+only exists once the Gate tab has been shown, so opening an experiment that HAD a recorded gate and
+going straight to the comparison printed "No gate threshold is set" over wells the operator had
+already gated. The panel now asks `gate_is_set()` first and reports a restored gate before it has
+computed anything, while a shipped default still reports nothing at all.
+
+**The experiment time course.** New, and the largest piece. Days are numbered and each is anchored to
+a calendar date the operator types, with an optional clock time. Dates are month first: the operator
+confirmed the convention and their own example proves it, since "12-29-24" cannot be read any other
+way. That is now a stated convention rather than a heuristic, which matters because "7-4-26" typed
+day-first is genuinely indistinguishable from month-first and no parser can recover the difference.
+Storage is ISO; the operator's format is an input convention and never reaches the file.
+
+A day carries events, each with a kind and a scope of either the whole plate or a named set of wells.
+Harvest is modelled explicitly rather than as one kind among many, because it is the one that changes
+what a later analysis may conclude: a well pulled on Day 5 is a Day 5 sample even though the plate
+runs to Day 9, so its age must come from its own harvest day and not from the plate's last. A
+plate-scope event applies to a well only up to and including its harvest day; an event that names the
+well always applies.
+
+**Two decisions inside that worth stating.** A missing time is *modelled*, not coerced: a day with no
+time is not the same as a day at midnight, no key is written when it is absent, and nothing prints a
+"12:00 AM" nobody typed. And a bare "9:00" is REFUSED, because morning and afternoon are unknowable
+from it and guessing puts a harvest twelve hours out; "13:27" is accepted, being unambiguous.
+
+**`elapsed_days` must not return a negative age.** Dates running backwards against day numbers is a
+reachable state that this application deliberately reports rather than refuses, since an operator
+entering Day 7 before Day 6 passes through it legitimately. But the age was being computed anyway and
+printed as a flat claim: measured on a real boot, "A1 is on Day 2. Not harvested. The plate runs to
+Day 2. -908 days from Day 0." The warning above it named the day ORDER and nothing qualified the age.
+That function is documented as the number an analysis with no interface attached would use, so a
+negative specimen age could have reached a caller with nobody to warn. It now returns `None`, and the
+date-order warning is unaffected.
+
+**Verification.** Full suite green. Every guard in this entry was mutation-tested, including the two
+controls that matter most: a forward-dated course must still report its age (a guard returning `None`
+always would pass the negative test and break the feature), and an ungated experiment must still
+report no threshold (a fix of "always report the widgets" would pass the restored-gate test and put
+counts on screen that nobody set). The plate geometry items were measured rather than eyeballed: paint
+button top edge to plate diagram top edge 0 px, legend gap 37 px down to 8 px, Plate Name font now
+identical to the neighbouring combo.
+
+**A painting bug worth naming, because it is the third time.** `takeAt(0)` followed by `deleteLater()`
+without `setParent(None)` leaves the widget a child of its container, still visible, still painting at
+its last geometry. In the legend that put an orphaned swatch at the far left of every screenshot.
+`deleteLater()` is deferred; until the event loop runs it, the widget is very much alive and drawing.
+
+**Writing style.** The operator asked that explanatory sentences not use dashes and stay short. Every
+user-visible string in the Experiment panel, the gate panel, the comparison view and the timeline was
+swept, and each of those modules now carries a scan over its own authored literals with a
+falsifiability test in front of it, since "no offenders" proves nothing until the checker has been
+shown to reject the sentences the project really shipped.
+
+## 2026-07-28 — The two new toolbar icons removed, and where their verbs went
+
+**Motivation.** The operator did not like the two icons added to the menubar corner earlier the same
+day, and asked for the File entry to read "Save As" rather than "Save Experiment As". Both are
+straightforward; the interesting part is what happens to the capabilities the icons carried.
+
+**Why the icons existed at all.** The File-menu rewrite a few hours earlier reduced the menu to two
+entries that both act on the experiment FOLDER, which silently deleted the only route to two session
+verbs: opening a loose `.zip` bundle (`targeting_session_ops["load"]` has no other caller) and saving
+a session under a NEW name (the toolbar floppy hard-codes `save_as=False`, so a named session could
+only ever be overwritten — no forking a lab data record before editing it). The buttons were the
+replacement.
+
+**What was kept, and the cost of keeping it that way.** The icons are gone; the verbs are not.
+Ctrl+Shift+S saves a session under a new name, Ctrl+Shift+O opens a bundle. Not Ctrl+O, deliberately:
+that is napari's own "Open File(s)", hidden but not deleted, and two actions claiming one sequence
+resolve to an ambiguous shortcut that fires NEITHER. A shortcut with no visible affordance is not
+discoverable, and that is recorded here as a real cost rather than glossed — but an app that can write
+a file it cannot read back is a trap, so the read stays reachable even with nothing drawn for it. The
+two hand-drawn icon painters were deleted rather than left in place, since a dead painter is what a
+later edit re-wires on the assumption it is still in use.
+
+The corner went back to a single bare button. An older note in this function suspected that a
+QWidget+layout wrapper was what made the icon vanish once; with one button there is no wrapper and
+nothing to collapse, and the ink measurement that has guarded the claim since is kept.
+
+**Two bugs in the new tests, both mine, both worth the line.** The handler tests asserted `[] == [1]`
+against working code: the fixture passed sinks as `lambda: (target or []).append(1)`, and an EMPTY
+list is FALSY, so `target or []` bound a fresh list and every append landed in the discarded one. And
+the ink test called `QWidget.render(painter)`, which PySide6 rejects without a target offset — the
+resulting `TypeError` left a `QPainter` un-`end()`ed on a `QImage`, and Qt aborted the whole process at
+teardown. That abort presented as a segfault with no traceback and no failure list, which is worth
+knowing: pytest died before it could print WHY, so the crash looked like a problem with the change
+rather than with the test that failed three tests earlier.
+
+**Verification.** Full suite green; the app and session packages 903 passed; six static guards. Three
+mutations each reddened their own test: putting a second button back into the corner, dropping the
+open-session shortcut, and letting open claim Ctrl+O. The reachability tests FIRE the shortcuts rather
+than asserting they exist, because with no button the shortcut IS the route and its mere presence
+proves nothing.
+
+## 2026-07-28 — Round three: every fluorescence thumbnail on disk was malformed, and two claims the interface was making that it could not support
+
+**Motivation.** A third batch of operator feedback on the Experiment window. Most of it was layout and
+wording, but one item — "it only displays the bright field and not the fluorescence, and really I want
+to compare by fluorescence side by side" — turned out not to be a missing feature at all. It was a
+data-corruption bug that had been writing broken records since the comparison view was built.
+
+**The fluorescence thumbnails were never downsampled.** `well_view._downsample` assumed a 2-D image.
+The fluorescence thumbnail is written from a `(channels, height, width)` stack, so the function
+decimated the CHANNEL and HEIGHT axes and left WIDTH whole, deriving its step from `max(C, H)` instead
+of `max(H, W)`. The operator's A1 record held `bf=(694, 723)` beside `fl_image=(1, 694, 3612)` — a
+five-to-one stretch. The comparison panel drew the caption and no picture, so the damage presented as
+missing data rather than as a broken array, which is how it survived: nobody looks for a bug behind a
+feature that appears simply not to be finished.
+
+`_downsample` now takes an explicit `spatial=(y_axis, x_axis)` and never infers it from `ndim`. The
+intensity semantics are untouched — decimation, not interpolation, no rescale, clip or normalise; the
+rebuilt A1 thumbnail is bit-identical to an independent max-projection-then-stride and still tops out
+at 65535.
+
+**The record's shape contract, stated once and now enforced at both halves.** `fl_image` is ALWAYS 3-D
+`(C, h, w)`, channels first, even for a single channel, and its trailing two axes equal `bf`'s exactly;
+the key is ABSENT when the well has no fluorescence or when the stack was not in the bright field's
+frame. Never present-but-2-D, never present-but-mis-framed, so no consumer has to guess which axis is
+which. The leading channel axis was chosen over reducing to 2-D because this is a multi-stain platform:
+dropping channels would lose data from a scientific record and projecting them would change the
+intensities.
+
+The `bf` half of that same contract was documented and NOT enforced, which is a distinction that turns
+out to matter. A 3-D bright field went to disk 3-D, nothing flagged it — the malformed-image check
+returns "no" the moment there is no `fl_image` to compare against, and `bf` is the one thumbnail every
+record has — and the display then failed silently all the way to the screen: `_pixmap` reads
+`h, w = buf.shape[:2]` and hands Qt a grayscale image of `h*w` bytes from a buffer holding `h*w*3`, so
+the first third of the interleaved RGB is drawn AS the bright field, with no error at any layer. This
+is not hypothetical; it is what the old repair path produced from the operator's channels-last original
+tiff. The writer now reduces a colour bright field to luminance (it is a backdrop, not a measurement),
+the repair detects a non-2-D `bf` independently of the fluorescence check, and `_pixmap` refuses
+anything but 2-D and says so rather than drawing it.
+
+**Two claims the interface could not support.** Both were caught by adversarial review rather than by
+the suite, and both are the same class of fault: a sentence whose truth condition is narrower than the
+condition it is printed under.
+
+*The shared display range overclaimed in the default configuration.* Comparing wells by fluorescence
+requires ONE display range across every panel — per-panel auto-scaling makes identical wells look
+different and different wells look identical, which would defeat the comparison entirely. Having built
+that, the caption said "a brighter panel is a brighter well". It was gated on `comparable` alone, while
+the banner directly above it is gated on `comparable and not caveat`. Flat-field correction ships OFF,
+so the common case is `comparable=True` WITH the caveat that the between-well illumination difference
+has not been removed — the banner turns amber and says exactly that, and two widgets below it the
+caption asserted the opposite. Measured end to end from the real writer: overclaim present, qualifier
+absent. All three surfaces now call one `_verdict_ok()` so a fourth cannot reopen the gap, and the
+ratio line — which had the identical fault, and whose docstring was cited as the precedent for the
+caption being fine — was fixed with it.
+
+*The repair instruction was advice that could not work.* The panel told the operator to re-open the
+experiment to rebuild the record, but opening the experiment is precisely what runs the repair — so the
+only situation in which that sentence is visible is the one in which following it does nothing. It now
+names what actually rewrites a record. Relatedly, the message asserted one specific diagnosis ("the
+stored image is not the shape of this well's bright field") while being returned for five conditions,
+three of which leave the shape perfectly correct. It no longer diagnoses what it cannot know.
+
+**A repair that refused its own founding case.** Guarding the rebuild with "never leave a record
+poorer" made it abort whenever a record carried an image the bundle could not reproduce — which
+stranded exactly the records holding the original all-NaN per-cell fluorescence bug, the defect this
+module was written for. Repairing the per-cell table is now independent of rebuilding the picture. Two
+further faults in the same path: the bundle's `fluorescence.tif` is the operator's ORIGINAL tiff
+(channels-last, uncollapsed, with a second thumbnail series), which the repair fed straight to the
+record writer, so a repaired record would have differed from a live-saved one in geometry AND in
+values; and the manifest's recorded rotation was ignored entirely. The repair now replays the real
+loader. Both matter quantitatively, because the per-cell readouts inside the same bundle were measured
+on the collapsed, rotated image.
+
+**The rest of the batch.** The per-well table sizes to its contents with the panel scrolling around it
+(105 px showing about two rows at 24 wells, now 1143 px), and the summary and Export footer stay pinned
+outside the scroll area so they are not pushed a thousand pixels down. The threshold line is given an
+explicit z above the bars, having been added to the plot before them and painted over ever since.
+"Excluded" became "Omitted" and "% positive" became "% of Measured", both with tooltips — the operator
+flagged "Excluded" as the wrong word, and the fault is precise: in a gating table it reads as "failed
+the gate", which is a different population from "the operator removed it in Targeting Setup". The
+percentage now names its denominator, which is the convention their flow cytometry software uses
+("% Parent"). Comparison is a tab and only a tab; the modal is deleted rather than merely unreferenced,
+because a dialog nobody constructs is a live re-entry point for the UX just removed. Following the
+selection was doing 2N full record reads synchronously per click — about 830 ms of frozen interface at
+24 wells — and now reads once, off the UI thread, debounced.
+
+**The File menu, and a check that should have come first.** The operator asked for exactly two entries.
+Implementing that literally would have removed the only route that creates an experiment and the only
+route that opens a saved session — a fact available from two greps, which were run only after the work
+had been queued. Recorded because the ordering is the lesson: the concern was written up before it was
+checked, when checking was cheaper than writing. Presented with it, the operator chose to repoint
+"Save As" to write the experiment folder and move session-opening to the toolbar beside the floppy.
+The entry is labelled "Save Experiment As" rather than "Save As" because the toolbar now also carries
+"Save the session under a new name", and two Save-As affordances producing very different artifacts —
+one of them an all-or-nothing copy of up to 24 well bundles — must not be told apart only by which
+surface they sit on. The app also now opens on the Experiment page.
+
+**Verification.** Full suite green. Every guard in this entry was mutation-tested: the writer storing a
+3-D bright field again, the repair losing its independent `bf` detection, and `_pixmap` drawing a 3-D
+buffer each turn their own test red, with a control proving the ordinary path is untouched. That
+discipline earned its keep — the round's first pass shipped four tests that could not fail, including
+one that stayed green when the "Omitted" column was rewired to show cells that FAILED THE GATE (the
+precise misreading the rename exists to prevent) and one that stayed green when every well was handed
+the FIRST well's images. A static guard that scans user-visible strings for "File ▸ …" entries and
+checks they exist caught eight operator-facing messages still naming the old label, which is a better
+outcome than the rename passing quietly.
+
+**An intermediate build wrote NaN over the operator's real records, and what that taught.** Partway
+through this work the repair ran against the live experiment rather than a copy, using a version of
+`rebuild_view_record` that recomputed `um_per_px` from the bundle instead of carrying it forward. It
+recomputed it as `NaN`, and wrote that to A1, A3 and A5. The later fix — carry the field forward from
+the record being overwritten — then preserved the `NaN` perfectly faithfully, which is the failure mode
+worth recording: **a repair built only to avoid LOSING a value cannot recover one that is already
+lost.** Three records were one code change away from carrying no scale at all, permanently, in a
+directory that is gitignored and therefore has no history to restore from.
+
+The value was never actually gone. A bundle manifest records the same number as `pixel_size_um`, and
+`raman.analysis.calibration.session_probe` already maps `"um_per_px": manifest.get("pixel_size_um")`.
+The reason nobody reached for it is written down in the function's own docstring, which asserted that
+`um_per_px` "is read off the live AppState at save time, not stored in the bundle, so recomputing it
+here yields NaN" — a confident, checkable, false statement, and the direct cause of the fallback being
+absent. `_existing_provenance` now declines a non-finite value rather than treating it as provenance,
+and `_manifest_um_per_px` supplies the bundle's copy behind it. The three records were rebuilt: a
+field-by-field diff shows exactly one field changed in each, `um_per_px` from `NaN` to `0.363`, with
+every thumbnail, every per-cell column and every provenance field byte-identical.
+
+Two process notes, both cheaper to learn here than later. Agents doing destructive verification must be
+pointed at a copy and *checked* against that, not merely told; and a diagnosis of the form "the source
+does not have it" deserves the same scepticism as any other measurement, because a docstring is an
+assertion about the code and not evidence about the data.
+
+**Consequence for existing data.** Every record on disk predates the shape fix, so the first plate open
+after this lands rebuilds all of them — about half a second per well. It is idempotent; a second pass
+reports nothing.
+
+## 2026-07-28 — Named well-groups removed: a middle tier nobody used, taken out of the data model as well as the window
+
+**Motivation.** Reviewing the Experiment window, the operator asked what the "Editing scope" selector
+and the "Make Group" button were for and whether they were redundant. They were. Rather than hide the
+controls and leave the concept in the file format, the tier was removed properly — a saved structure
+that no interface can create is worse than no structure, because it persists in files, is read back on
+every open, and the next person to touch the cascade has to reason about a case that can no longer
+arise.
+
+**What groups were.** The parameter cascade had three tiers: a plate default, then a *named group* of
+wells, then the individual well, with the most specific value winning. A group was a saved set — "the
+treated column", "the controls" — that could carry its own metadata and cascade it to its members.
+The idea was reasonable and the implementation worked; it simply never earned its keep, because two
+things built since do the same job more directly. Painting copies one well's parameters across its
+neighbours by dragging, which is how a plate actually gets laid out. Selecting several wells and
+typing once writes all of them. Neither requires naming a set first, and naming was the part the
+operator never did.
+
+**What was removed.** The `groups` field on `Experiment` and its four methods (`add_group`,
+`set_group_field`, `remove_group`, `groups_of_well`); the middle clause of `resolve_field`, which is
+now two-tier; the group branch of `well_status_of`; the `groups` entry in `to_dict` and in the written
+index. In the window: the "Make Group" button and its handler, the group branch of the per-field
+provenance badge, and the scope selector's per-group entries — it now offers exactly two, "This Well"
+and "All Wells". The "Cascade: a plate default → …" explanatory sentence went with the tier it
+described.
+
+**Reading an experiment saved before today.** This is the part that needed care rather than deletion.
+An `experiment.json` written by an earlier build still carries a `groups` key, and a plate whose
+parameters were configured *at group scope* has real values living there. Silently ignoring the key
+would drop those values with no trace — the wells would open with parameters missing and nothing
+would say why. Both the loader and `apply_experiment_meta` therefore read the key, and log a warning
+naming each group that carries metadata, so a plate that loses values says so at the point of loading.
+The key is not rewritten: the tier is gone, so re-emitting it would be inventing structure. Groups
+that exist but carry no metadata — the common case, a named selection with nothing configured on it —
+are dropped without comment, since there is nothing to lose.
+
+For this project's own data the question is empirical, and the answer is nothing: the working plate
+opens with all twenty-four wells intact, every parameter resolving from the well tier
+(`A1` cell type `pHDF`, source `well`), and no warning raised. Groups were never used on it.
+
+**A defect this exposed.** Removing the tier left a dangling reference in the scope-change handler —
+`setVisible(plate or group)`, where `group` no longer existed. It raised `NameError` at the top of the
+handler, which aborted the scope switch *before* the editor refreshed, so the window kept showing the
+previous scope's values while the model had already changed. Worth recording because of what did and
+did not catch it: the repository's dangling-globals guard is a symtable check for module-level names
+and cannot see a dead *local*, and the exception surfaced only as a wrong displayed value in a test
+that was checking something else entirely. A stale local in a Qt slot is quiet in a way a stale global
+is not, because Qt swallows the traceback and the operator sees a control that simply does not
+respond.
+
+**Verification.** Full suite green. The four tests that exercised group behaviour were replaced rather
+than deleted, by tests for the contract that succeeded them: the scope selector offers exactly two
+scopes and no more, `Make Group` and its handler are absent, a multi-well selection still writes every
+selected well, and an All-Wells edit still reaches a well that carries no override. The last two are
+the capabilities that made groups redundant, so they are now pinned — if either regressed, the
+argument for removing the tier would no longer hold. On the disk side, the loader's warning is tested
+against an index carrying a group with metadata and against one carrying an empty group, since only
+the first should say anything.
+
+**A warning test that could not fail, and how it was caught.** Those two loader tests were written
+with pytest's `caplog` first, and both passed. They were worthless. This application configures its
+own logging and sets `propagate = False` on the `raman` logger, so `caplog` — which attaches to the
+true root — captured nothing at all: `caplog.text` was the empty string. The positive test failed
+loudly, which is how the problem surfaced, but the negative one ("an empty group stays quiet") passed
+for the worst possible reason, since *nothing* is trivially quiet. Mutating the loader to warn on
+every group left it green.
+
+Both are now rewritten onto a handler attached to the logger itself, and both were re-checked by
+mutation in each direction: warning unconditionally reddens the empty-group test, and disabling the
+warning reddens the values-reported one. The sibling module's tests already carried this helper with a
+docstring describing the same trap, which is the actual lesson — the failure mode was known, written
+down, and repeated anyway, because `caplog` is the obvious first reach. A log assertion in this
+codebase is unfalsifiable unless it captures at `raman.<module>`, and a passing "it stays silent"
+test proves nothing until a mutation has made it speak.
+
+## 2026-07-27 — Experiment window, second pass: a comparison tab, a legend that reads against the plate, and the grey strip explained
+
+**Motivation.** A second round of operator feedback after using the reworked window. Most of it was
+wording and placement; two items were substantive, and one turned out to be a small regression the
+first pass had hidden.
+
+**Comparing wells became a tab.** It was a modal dialog, which is the wrong shape for something the
+operator returns to while working rather than dismisses. The comparison content was split out of the
+dialog into a plain `WellCompareView`, and the dialog kept as a thin window around it for any caller
+that still wants one. The tab rebuilds on being shown, for the plate's current selection, and says so
+when fewer than two wells are selected. Its tests moved onto the view, which is what both surfaces
+now show.
+
+**The concentration legend.** Three faults, all of which made it harder to read against the plate it
+keys:
+
+*It showed only the extremes.* A min/max ramp key left every level between them unnamed — a plate
+carrying 0, 250 and 500 nM showed 0 and 500, so the middle dose had a colour and no label. Every
+distinct value now gets its own entry; there are only ever as many as were typed.
+
+*It was ordered by magnitude.* Ascending order put 0 at the top while the plate showed 500 in its
+top-left corner, so the eye had to invert one to match the other. Entries are now ordered by where
+each value first appears on the plate, in reading order.
+
+*It did not name the drug.* "500 nM" does not say of what, and the answer was already on every well.
+The agent now heads the legend — but only when the plate agrees on exactly one, because a plate
+carrying two agents has no single heading and choosing one would caption half the wells wrongly.
+
+**A units decision reversed, and worth recording.** An earlier round spelled units out ("500
+nanomolar"). The operator asked for the abbreviation back, and they are right: "nM" is how it is
+written, read and published, and expanding it made the legend longer without making it clearer. The
+expansion table now covers only genuinely opaque abbreviations and is deliberately not general —
+mapping units to words by table is exactly where a thousand-fold mislabel comes from, since
+micromolar is µM and not mM. Fixing this exposed a real bug in the same code: the fallback returned
+an EMPTY string for any unit missing from the table, so removing "nM" from it silently dropped the
+unit from the legend entirely rather than falling back to the unit as typed.
+
+**The grey strip beside every input.** Reported as awkward and unnecessary, and it was neither
+decorative nor intentional: each form row is a plain widget inside a white group box, so wherever the
+editor did not cover it, the row painted the panel's own grey. It read as a second, disabled field.
+Three changes together: the rows size to their content instead of stretching to the group box, every
+editor shares one width so the right-hand edges line up down a column, and the row is explicitly
+transparent. The provenance badge is now HIDDEN rather than merely blanked when it has nothing to say
+— an empty label still occupies its slot and paints that same background.
+
+**Two buttons removed, and one regression they were hiding.** "Open in Targeting" and "Add Well
+Images" both went: selecting a well and switching to the Targeting Setup tab does the same thing, and
+a second route to one place is one more thing to explain. But the Open button and the plate's
+double-click had DIFFERENT rules — the button allowed any well of an open experiment, on the grounds
+that opening an empty well is how it gets its images, while double-click refused a well that held
+nothing. Removing the button would have quietly deleted the looser rule with it and left an empty
+well unreachable from the plate. The two are now one rule, on the surviving route.
+
+**Smaller items.** The plate name is prefaced "Plate Name:"; the paint and erase tools moved to a
+vertical column beside the plate they act on rather than a row above it; the title bar capitalises
+"Well"; and the "Cascade: a plate default → …" sentence is gone.
+
+**Verification.** Full suite green. Five new tests for the concentration legend — every distinct
+value present, the abbreviation not the word, plate reading order, the drug heading, and no heading
+when the plate carries more than one agent. Roughly twenty existing tests were moved off the removed
+buttons and onto the handlers they drove, which is where the guards actually live; the assertions that
+were purely about button state went, and the ones that encoded a rule stayed. Screenshotted at the
+operator's own window size after each change, which is the only way the strip could be chased at all —
+it took four passes to find, because each fix removed one contributor and left the next visible.
+
+
+## 2026-07-27 — Painting well parameters, and a pass over the Experiment window's wording
+
+**Motivation.** A batch of operator feedback on the Experiment window, one substantial feature and a
+long list of wording and layout corrections. The feature: setting up a plate meant retyping the same
+dozen parameters into well after well, when what the operator actually wanted was to say "these wells
+are like that one".
+
+**Painting.** A brush and an eraser sit above the plate. With the brush armed, pressing a well picks
+up its parameters and dragging across neighbours copies them; with the eraser, dragging clears them.
+Each well is visited once per stroke, so dragging back and forth cannot apply an edit twice.
+
+Three rules, and the reasoning matters more than the mechanism:
+
+*The brush never overwrites.* A well that already has parameters is skipped. The operator asked for
+this and it is right: a slipped drag across a configured row would otherwise be silently destructive,
+and there is no undo. Clearing a well is what the eraser is for — doing it requires deliberately
+picking up the other tool.
+
+*The eraser clears parameters, not data.* "Reset to an empty well" means the metadata. It leaves the
+well's images and any measurements alone, because deleting a bundle from a drag gesture would be
+unrecoverable and is not what was asked for.
+
+*Neither tool touches a well holding acquired Raman.* This one was not requested and is a judgement
+call, so it is recorded as such. A measured well's parameters DESCRIBE its spectra — the cell type,
+the dose, the fixation that a later analysis will attribute those measurements to. Overwriting them
+from a neighbouring well, or blanking them, would leave real data carrying the wrong description or
+none. The application already refuses to re-point an acquired well's images for exactly this reason,
+so the tools follow the same rule and say which wells they left alone.
+
+A stroke that appears to do nothing always explains itself: the wells it declined to touch are named.
+A brush that silently skips is indistinguishable from a broken one.
+
+**The icons are drawn, not shipped.** A brush and an eraser in a few lines of QPainter, because the
+repository tracks source rather than binaries and a two-colour glyph at one size does not need an
+asset file.
+
+**The wording and layout pass.** The plate's name became an editable field — it was a read-only
+label, so renaming a plate meant creating a new experiment. Removed: the "Acquired 0 of 24 · 3
+imaged" counter, the "Selected: A1 · imaged — …" echo, and the resting "Saving to <folder> — every
+entry is written as you make it". Each was removed for the same reason, worth stating once: they were
+permanent furniture that restated what the interface already showed. The plate rings the selected
+well and its parameters are on screen beside it; the plate's colours already say what has been
+acquired; and a message that is true from the moment an experiment opens and never changes is not
+information. What survives is the case that ISN'T visible elsewhere — a multi-well selection, where
+an edit is about to apply to wells the operator is not looking at, and the no-experiment warning,
+where entries really are going nowhere durable.
+
+The legend is centred, "Acquired" became "Raman Acquired" (on a plate carrying brightfield and
+fluorescence too, "acquired" alone does not say acquired *what*), and it now hides states no well is
+in — on a plate with three imaged wells and nothing measured, "Configured" and "Raman Acquired" were
+keys to colours that appear nowhere. The numeric colour legend gained spelled-out units: it read
+"1.5 / 24 / 500" with no indication of what was being compared. Concentration is the awkward case,
+because its unit is a separate per-well field — it is quoted only when every well that has a value
+agrees, since a plate mixing nanomolar and micromolar has no single legend unit and inventing one
+would mislabel half the wells.
+
+Field labels are Title Case, "Stain / dye" is "Stain", the concentration unit moved onto the same line
+as the concentration it qualifies (they are one quantity, not two properties), the input columns are
+narrower, and no button carries an ellipsis.
+
+**Two judgement calls worth recording.**
+
+The per-field provenance badge read "well" on every row of a per-well sheet — the same word repeated
+down the form, annotating nothing. It is now blank there, with the provenance kept in the tooltip, and
+the visible badge reserved for *plate* and *group*: the cases where editing overrides something
+SHARED. Writing that up exposed a gap — the inherited-from-plate badge, now the badge's whole reason
+to exist, had no test at all. It has one.
+
+"Set Up Well" was queried as possibly redundant. It is not: it is the attach-images-without-leaving-
+the-plate path, which was itself an earlier operator requirement ("import one well at a time, stay on
+the plate"). The real problem was that the name did not say what it did, so it is now "Add Well
+Images" and the capability stays.
+
+**Verification.** Full suite green. Fifteen new tests for painting — the copy, the source being picked
+up rather than overwritten, the skip and its report, the eraser clearing what the brush will not, the
+images surviving an erase, both tools refusing a measured well, the tools being mutually exclusive,
+and a well being visited once per stroke. Four deliberate mutations each turned a test red: a brush
+that overwrites, no protection for a measured well, an eraser that also deletes images, and a source
+well reported as skipped — the last of which passed at first and needed its own assertion. Five
+existing tests were moved to the new contract rather than deleted, each carrying why the old
+behaviour went. Screenshotted at the operator's own window size throughout, which is the only way the
+layout items could be checked at all.
+
+
+## 2026-07-27 — Scrolling a dropdown crashed the application: the wheel guard fed itself
+
+**Motivation.** Reported: opening the "Color Wells By" dropdown and scrolling it took the whole
+application down. A hard crash on an ordinary interaction, and the second one this project has had
+where the process simply vanished.
+
+**The log answered it immediately, which is the point of the log.** `crash.log` held one frame
+repeated to stack exhaustion:
+
+    File ".../wheel_guard.py", line 49 in eventFilter
+    File ".../wheel_guard.py", line 49 in eventFilter
+    ... (hundreds more)
+
+Line 49 is the redirect: `QApplication.sendEvent(area.viewport(), event)`.
+
+**The cycle, recovered rather than guessed.** Reproducing it in isolation killed the process too, so
+the trace was recovered by installing a counting filter that BROKE the cycle at a fixed depth and
+recorded which object the guard saw at each level:
+
+    QComboBox -> viewport -> QScrollBar -> viewport -> QScrollBar -> ...
+
+The guard exists to stop a stray wheel changing a spin box, slider or combo, and it redirects the
+wheel to the enclosing scroll area so panels still scroll under the cursor. Qt forwards a wheel
+arriving at a scroll area's viewport to that area's own **`QScrollBar`** — and `QScrollBar` subclasses
+`QAbstractSlider`, so the guard matched it as a value widget to protect and redirected it *back* to
+the same viewport. A loop closed by inheritance.
+
+**Two changes.** `QScrollBar` is excluded from the guarded types, which breaks the loop where it
+starts and is correct independently: a scroll bar is not a recorded value, it *is* the scrolling
+control, and swallowing its wheel broke the very scrolling the guard tries to preserve. Excluding it
+had to be done without exempting `QAbstractSlider`, since real brightness and contrast sliders must
+stay guarded — that was the original 2026-07-17 complaint.
+
+Second, a re-entrancy flag: the guard now refuses to start a redirect while one is in flight. The
+first change fixes the known cycle; this one closes the class, so no widget pairing discovered later
+can make the guard feed itself. The flag is cleared in a `finally`, because a stuck one would silently
+disable panel scrolling for the rest of the session.
+
+**A note on how this is tested, because the obvious test is worse than no test.** The first version
+reproduced the loop by sending a real wheel event and asserting the guard was not re-entered. Against
+the buggy code it did not fail — it **took the test runner down**, because every level of the cycle
+holds a C++ `sendEvent` frame and the native stack overflows long before any Python-side depth limit
+can break it. A crashed runner reports nothing and takes the rest of the suite with it.
+
+So the tests pin the two properties that make the loop impossible — a scroll bar is not a guarded
+widget, and the guard declines to redirect re-entrantly — rather than staging the crash. An earlier
+draft also had the opposite failure: a fixture whose scroll area did not overflow had no scroll bar
+for the wheel to bounce off, so the recursion test passed against the bug. Both directions were worth
+recording: a guard that crashes instead of failing, and a guard that cannot fail at all.
+
+**Verification.** Full suite green, 3281 passed. Seven new tests. The original reproducer, which
+previously killed the process on the first event, now completes both cases cleanly, and the cycle
+trace terminates at three events (`QComboBox -> viewport -> QScrollBar`) where it had been unbounded.
+
+
+## 2026-07-27 — A mode that rebuilds its widget was leaking one panel per visit
+
+**Motivation.** Noticed while driving the new Gate tab through the screenshot harness: the tab index
+said one thing and the pixels showed another, because there were **two** `_ExperimentPanel` instances
+parented to the window and the probe had been driving the one nothing painted. Filed as a suspicion;
+measuring it turned it into a defect worth fixing immediately.
+
+**What was actually happening.** Six visits to the Experiment tab left **seven** live panels, one per
+visit, none freed — unbounded in the length of a session. Each holds a plate widget and, since this
+morning, a gate panel that caches per-well arrays, so the cost per leaked copy is no longer trivial.
+
+And they were not inert. A hidden panel was handed a field edit and **accepted it, firing
+`on_dirty`** — so a stale copy could write experiment metadata that nothing on screen reflects. No
+route to that has been observed in normal use (a hidden panel's widgets cannot be clicked), but the
+capability existing at all is a data-integrity exposure rather than a memory one, which is why it was
+worth doing before the next feature.
+
+**Why the swapper was the wrong place to fix it.** `CentralWidgetSwapper._stash` parks every
+swapped-out central widget under a permanently hidden holder, and that is deliberate twice over: it
+keeps the widget from becoming a parentless top-level (the ghosted-pixels bug the holder exists for),
+and the persistent modes — Targeting Setup, Explore — reuse ONE widget each, so destroying theirs
+would take the whole session's state with it. A blanket "delete the outgoing widget" would have
+converted a leak into a crash.
+
+Only a mode that builds a *fresh* widget on every entry has anything disposable, and it knows it. So
+disposal belongs there. Two modes qualify: Experiment, and Machine Learning, which rebuilds for the
+same reason (to re-read the session's runs) and leaked identically. Both now route their swap through
+one helper.
+
+**Order is load-bearing.** The new widget is shown first, so the outgoing one is no longer the central
+widget when its destruction is requested. `deleteLater` rather than an immediate delete, and
+deliberately no reparenting: the widget is already hidden under the holder, and making it briefly
+parentless to "clean up" would recreate the exact independent-top-level problem the holder prevents.
+
+**What mutation testing caught this time.** Five deliberate mutations, four turning the right test red
+immediately. The fifth — reordering the implementation to destroy *before* showing — was caught only
+incidentally by an unrelated test, because the ordering guard watched the `destroyed` signal, and a
+deferred delete arrives after both calls whichever order they were made in. That guard could not tell
+the two implementations apart. Rewritten to record when `deleteLater` is *called* rather than when the
+destruction lands, it now fails on that mutation directly.
+
+A second trap in the same file, worth recording because it would silently invalidate any future test
+of this kind: `QApplication.processEvents()` does **not** deliver `DeferredDelete` events. Every
+assertion here failed against a correct implementation until the settle helper added
+`sendPostedEvents(None, DeferredDelete)`.
+
+**Verification.** Full suite green. Nine new tests: the previous widget is destroyed, the new one is
+shown before the old one's destruction is requested, repeated swaps leave exactly one alive, re-showing
+the SAME widget does not destroy it (the persistent-mode case, which would be a crash), children go
+with their parent, disposal survives a widget already destroyed elsewhere, both rebuilding modes are
+wired to it, and the persistent modes are not. Then the original probe, unchanged apart from actually
+delivering deferred deletes: **flat at one live panel across six visits**, where it had climbed to
+seven, with no hidden-but-alive panel left to accept an edit.
+
+
+## 2026-07-27 — Cross-well results, phase 1: one threshold, every well, and the caveat attached to it
+
+**Motivation.** Phase 1 of the cross-well design — the surface for the operator's second requirement:
+one fluorescence threshold applied across wells at once, with the number and percent of cells in each
+category per well. The arithmetic was built and tested in phase 0; this is where it becomes usable.
+
+**Where it went, and why not where the design first said.** The design proposed making the existing
+`Results` mode experiment-scoped. Reading it first showed that would have been wrong: `Results` is a
+well-scoped Raman analysis window — clustering, heatmaps, the open well's spectra — and a cross-well
+fluorescence gate has nothing to do with it. Two unrelated analyses under one name would confuse both.
+
+The gate went into the **Experiment** mode instead, as a second tab beside *Parameters*. That is
+already the experiment-scoped surface, and the plate sits immediately to its left, which is the well
+selector the operator is already using with ctrl/shift-click. "These wells, this threshold" then needs
+no second way to choose wells.
+
+**What it shows.** A threshold spin box and a *Measured on* selector (corrected or raw — they are
+different numbers, and which one a threshold was set on is part of the method); a pooled histogram
+with a draggable threshold line; a per-well table of cells, excluded, measured, no-reading, positive,
+percent positive and median; a running summary; and an export.
+
+**The three things it refuses to do**, each because the alternative misleads:
+
+*It never hides the comparability verdict.* The banner is part of the panel, not a dialog — a caveat
+that can be dismissed is a caveat that will be — and it is written into the exported CSV, because a
+file outlives the window it came from.
+
+*It never shows a percentage without its denominator.* Measured and no-reading are columns beside
+every percent, and a well with no readings at all shows an em dash rather than 0%. In the export that
+cell is left blank, so it cannot be averaged or plotted by accident.
+
+*It never picks the threshold.* The histogram exists so the number is chosen against the distribution
+it is cutting, but nothing suggests a value: the right cut depends on the stain, the exposure and the
+batch.
+
+**A defect the first screenshot showed.** The histogram binned over the full range, and fluorescence
+is heavily right-skewed — a handful of bright particles stretched the axis past 30000 while every cell
+a threshold would actually separate sat below 3000, squeezed into the left fifth of the plot. The
+control was useless for the decision it exists to support. It now bins over the 99th percentile with
+the tail **clipped into the last bin rather than dropped**, so the counts still add up and the excess
+is visible as a spike at the right edge; the view still follows the threshold if it is set out in the
+tail. Only visible by looking at it — the numbers were correct the whole time.
+
+**Two testing notes worth keeping.**
+
+`isVisible()` is useless in a headless widget test: a widget whose parent chain was never shown reports
+`False` no matter what was set on it, so asserting `isVisible() is True` on the banner would have
+passed whether the banner was shown or hidden — a guard that cannot fail. `isVisibleTo(parent)` asks
+the question actually intended.
+
+And while driving the panel through the harness, the tab index said one thing while the pixels showed
+another. The cause was **two `_ExperimentPanel` instances parented to the window at once**: the mode
+switch builds a fresh one and the previous stays attached, so the probe had been driving an orphan
+whose state nothing painted. Filed separately — no misbehaviour has been seen in normal use, but a
+stale panel still holding an `on_dirty` callback would be a data-integrity problem rather than a
+memory one.
+
+**The result on the operator's own three wells**, at a threshold of 2000 on corrected fluorescence:
+A1 (500 nM) 45.0% of 3813, A3 (250 nM) 25.3% of 2378, A5 (0 nM control) 8.8% of 9603, over 15794 cells
+with a reading. The banner reads amber: these wells were imaged separately, so the comparison is
+exploratory. As recorded in the previous entry, the ordering holding at every threshold is **not**
+reassurance about that — a gain difference is multiplicative and would preserve it at any cut.
+
+**Verification.** Full suite green, 3265 passed. Fourteen new tests on the panel: a row per well, one
+threshold recounting every well, the dash and the denominator, the banner shown for both tiers and
+hidden when there is nothing to qualify, the quantity switch actually changing the number gated on,
+the empty-experiment message, the export carrying the threshold and the verdict, exported rows
+matching the table, a blank rather than a zero for an unmeasured well, and the two histogram-range
+guards. Then the real application: the tab opened on the operator's repaired experiment, showing the
+table above.
+
+
+## 2026-07-27 — Cross-well results, phase 0: repairing the records, and the first cross-well numbers this project has produced
+
+**Motivation.** Phase 0 of the cross-well design: make the per-well numbers exist, say what they are,
+and be visible. Smaller than first scoped, because the readouts turned out to exist all along — what
+was broken was the record that carried them (previous entry).
+
+**Repairing the records without reopening every well.** Records regenerate when a well is saved, so
+the nominal fix for the per-channel bug was "open and save all 24 wells" — an hour of clicking through
+~50 MB bundles to correct a writer's mistake. Everything a record needs is already in the bundle, so
+`view_repair` reads it directly: the per-cell CSV, the two images, and the manifest's flat-field
+provenance.
+
+Deliberately *not* routed through `session_io.read_session`, which wants reader callbacks, scratch
+directory management and the whole restore path to produce far more state than a record summarises.
+The repair builds a state-shaped dict and hands it to the existing `write_view_record`, so the
+flat-field scope is derived by the same rule a save uses rather than by a second implementation that
+would drift.
+
+Two decisions inside it. A well with **no cells** is not broken — nothing was segmented, so there is
+nothing to measure and rebuilding it is work with no change. And a record whose **bundle is missing**
+is reported rather than raised on: a record can outlive its bundle, and the other wells are still
+worth fixing.
+
+The staleness check reads **only the `fl` column** out of the archive. A record is ~4.5 MB, nearly all
+of it thumbnails, and the check runs over every well each time an experiment is opened; decompressing
+110 MB of images to look at one column would cost more than the repair. Measured: 0.7 ms per record,
+**17 ms for a full 24-well plate**, which is why it can run on every open and simply do nothing once a
+plate is healthy.
+
+**Result on the operator's own experiment** (on a copy): three records rebuilt in 1.3 s, and for the
+first time the comparison reports fluorescence — A1 median 1844, A3 1151, A5 604.
+
+**One threshold across wells, with a denominator that says what it is.** `well_gate.gate_wells`
+applies a single threshold to N records and returns per-well counts. The arithmetic is a comparison;
+the care is in what the number is allowed to imply.
+
+* A cell can have **no reading** — no outline, or a position outside the fluorescence frame. Those
+  cells are real and they are not negative, they are unmeasured. Percent positive is computed over
+  cells that *have* a reading, and the count that do not is reported beside it, along with the well's
+  full cell count so the well is still recoverable from the row.
+* A well with **no readings at all** reports `None`, not 0.0. Zero percent positive is a measurement;
+  "nothing was measured" is not, and a well never given a fluorescence image would otherwise plot as a
+  real zero beside wells that were.
+* The threshold is a **strict** lower bound. "Above 5000" is the operator's own wording, and a silent
+  `>=` would move every borderline cell.
+* Excluded cells are dropped, matching every other statistic in the application.
+* The comparability verdict travels **with** the counts rather than beside them, so a comparison
+  between separately-imaged wells cannot be detached from the fact that they were.
+
+**The first cross-well result, and what it is not.** Applying the gate to the three repaired wells:
+
+| threshold | A1 (500 nM Dox) | A3 (250 nM Dox) | A5 (0 nM, control) |
+| ---: | ---: | ---: | ---: |
+| 1000 | 82.9% | 57.0% | 29.3% |
+| 2000 | 45.0% | 25.3% | 8.8% |
+| 3000 | 22.9% | 12.2% | 3.4% |
+
+Monotonic with dose at every threshold tried, on 15794 included cells with readings.
+
+**This is not evidence of a dose response yet, and the robustness is not the reassurance it appears to
+be.** The verdict on these wells is `comparable: False` — they were imaged separately, so exposure and
+gain are unverified. A gain difference between acquisitions is *multiplicative*, so it shifts each
+well's whole distribution and would preserve the ordering at every possible cutoff. Threshold
+robustness therefore says nothing about that confound; it only rules out the ordering being an
+artefact of where the cut was placed. Establishing the trend needs the wells imaged in one capture, or
+an explicit cross-calibration. Recorded here because this is exactly the number that is tempting to
+over-read.
+
+**Making readiness visible.** The plate map gains a *Fluorescence measured* colour-by variable, with
+four states kept distinct on purpose: measured, cells-but-no-readings, no-cells, and no-record.
+"No readings yet" and "nothing segmented" are different to-do items and would send the operator to
+different tools, so they are not painted the same colour. It is a colour-by variable rather than a
+fifth rung on the status ladder because the two questions are independent: an acquired well may have
+no readouts, and a well may carry readouts long before it is measured on the Raman.
+
+**Verification.** Full suite green. Twenty-eight new tests across the three pieces — thirteen for the
+repair (what needs it, what does not, what cannot be repaired, and that a healthy record is left
+byte-identical rather than rewritten), twelve for the gate (the denominator cases above, the strict
+bound, the recorded quantity, and an unknown quantity refused rather than silently defaulted), and
+three for the plate states. Then the real experiment on a copy: three records repaired, A1/A3/A5
+reading `measured`, unsaved wells reading `no record`.
+
+
+## 2026-07-27 — Per-cell fluorescence is a per-channel dict, and the cross-well record was throwing it away
+
+**Motivation.** While planning the cross-well results feature I inspected the per-well view records
+and reported that no fluorescence had been measured in any well. The operator contradicted it
+immediately: they could see fluorescence in Explore, and asked whether I was looking in the wrong
+place or whether something was not being stored correctly. They were right on both counts, and the
+discrepancy between the two views was the finding.
+
+**What is actually stored.** Every cell in the A5 bundle carries a fluorescence readout, but not as a
+number:
+
+    fl = {"0": 6368.21}      fl_raw = {"0": 6368.21}
+
+It is a dict keyed by **channel index**, because the platform images more than one stain — the whole
+point of the multichannel FL work. Explore reads it that way (`fl.get(chan)`), which is why the values
+were visible there.
+
+**The bug.** `well_view._obs_arrays` built its arrays with `_as_float(c.get("fl"))`. `float()` on a
+dict raises, `_as_float` swallows that and returns NaN, so **every view record ever written stored NaN
+for every cell's fluorescence**. Downstream, `well_summary` reported `fl_median: None` and `fl_n: 0`
+for every well — which means the side-by-side comparison built for exactly this purpose has been blind
+to fluorescence since it was written. Nothing failed; the numbers were simply absent, and absent looks
+identical to "not measured yet". That is what made my first reading of it wrong.
+
+**The fix, and one decision inside it.** Readouts are now read per channel: `fl_channels` records the
+channel keys, `fl_all` is the full `(n_cells, n_channels)` matrix, and `fl`/`fl_raw` stay as the first
+channel so every existing consumer keeps working. Keeping all channels rather than only the one in use
+matters here specifically — the stated goal is predicting MANY stains from Raman, so a record that
+kept one channel would need rewriting the first time a second stain is imaged.
+
+A cell missing a channel stays **NaN, not 0.0**. A reading that was never taken is unknown, and a gate
+asked "is this cell above 5000?" would count a zero as a confident negative. Legacy sessions that
+stored a bare float still read correctly.
+
+**Verified on the operator's own data**, not a fixture: rebuilding A5's record from its real bundle
+gives 9603 included cells with fluorescence and a median of 604, where the comparison previously
+reported none. As a side observation, a threshold of 5000 marks 0.6% of that well positive — A5 is the
+negative control, so the working threshold will be far below the example figure, which is the argument
+for making it an adjustable control rather than a constant.
+
+**Two things this did NOT fix, both still true.** A5's manifest records
+`readout_flatfield = {'0': {'applied': False, 'scope': None}}` — no illumination correction was
+applied, so the values are raw. And `capture_id` is empty on every well, since they were imported as
+separate images. Both matter for comparing wells and both must be visible in the interface rather than
+assumed; neither is a defect in the readouts themselves.
+
+**Records already on disk still hold NaN.** They are regenerated when a well is saved, so each well
+needs opening and saving once to repair its record.
+
+**Verification.** Full suite green, 3218 passed. Six new tests: the real dict shape reads back, every
+channel is kept, a missing channel is NaN rather than zero, a legacy scalar still reads, a cell with no
+readout at all is NaN, and a full write/read/summarise round trip reports the fluorescence instead of
+`None`.
+
+**Worth recording as method, not just as a fix.** I inferred "not measured" from "no values in the
+record", and the operator's contradiction was the only reason the real cause surfaced. The lesson
+generalises, and matches an earlier one in this notebook: a value that is *absent* downstream is not
+evidence that it was never *produced* upstream — the two states look identical, and only reading both
+ends distinguishes them.
+
+
+## 2026-07-27 — Find Fewer Cells: the sensitivity ladder becomes reversible
+
+**Motivation.** Requested from the "extreme" rung — flow 1.00 / detection −5.00, 16564 cells on well
+A5 — which is precisely the rung whose measured cost is one object in five under 100 px. Going up the
+ladder had been one press since the button was built; coming back down meant working out which two
+Cellpose numbers to retype. That asymmetry is the problem: overshooting is *easy*, because the rungs
+do not cost the same, and the step past the measured cliff roughly quintuples the small-object
+fraction in a single press.
+
+**What was added.** `prev_sensitivity_step` mirrors `next_sensitivity_step`, and a *Find Fewer Cells*
+button sits beneath *Find More Cells* and walks the same ladder backwards, one rung a press,
+re-segmenting each time. It stops at rung 0, which IS Cellpose's own default: below that there is
+nothing to offer, because a setting less sensitive than the tool ships with is not "fewer cells", it
+is a different question — the diameter, or an excluded region — and the disabled button says so.
+
+**Two decisions worth recording.**
+
+*It steps back from what produced the cells, not from the widgets.* The same baseline the forward walk
+uses. After a well is reopened the knobs read whatever was restored, and stepping down from the widget
+values rather than from the settings behind the cells on screen would jump the operator several rungs
+in one press.
+
+*It is deliberately exempt from the never-find-fewer refusal.* The previous entry added a guarantee
+that a pass which could only find fewer cells than are already on screen is refused — the fix for a
+button labelled "more" delivering less. Finding fewer cells is this button's entire purpose, so
+applying that guard here would have disabled the undo. The refusal is scoped to the forward walk, and
+a test pins that scoping, because the two features are one edit away from silently cancelling each
+other.
+
+**Verification.** Full suite green. Eleven new tests across the two layers: the ladder walks back one
+rung at a time, there is nothing below Cellpose's defaults, a hand-tuned setting lands on the closest
+rung *below* it, up-then-down composes back to the same rung, and the button is not blocked by the
+never-find-fewer guarantee.
+
+Then the real application, from the operator's reported state. Up one rung and back again returned the
+**same** count — 11770 → 16564 → 11770 — which is the property that matters, since two buttons that
+disagreed about position would leave the ladder unusable. Walking all the way down gave
+11770 → 9941 → 6848 → 6059 → 5338, landing exactly on Cellpose's defaults with the button disabled and
+an explanatory tooltip. Every one of those counts matches the measured sweep in the earlier entry to
+the digit, which is the useful cross-check: the ladder is reversible in the sense that a rung means the
+same thing whichever direction it is reached from.
+
+
+## 2026-07-27 — The Experiment window: a narrow tall form inside a wide short window
+
+**Motivation.** The operator described the Experiment window's spacing as awkward. Measuring it rather
+than eyeballing it made the cause specific: on their 2000×1250 window the parameter panel was
+**1532 px wide**, the sections inside it were **457 px wide**, and the content was **1108 px tall and
+scrolling**. Roughly 70% of the panel was empty while they scrolled past the bottom of a window that
+had room to spare. The form was a narrow tall column inside a wide short space, and the left column
+carried a ~375 px void between the plate and the buttons that act on it.
+
+**Three changes, in order of how much they mattered.**
+
+*The form flows into columns.* Sections are now laid out in as many columns as the width allows,
+computed from the actual width rather than a breakpoint guess — one column on a laptop, exactly as
+before, three at the operator's width. All six sections became visible at once with no scrolling at
+all.
+
+*The columns are independent, not a grid.* The first attempt used a `QGridLayout`, which gives every
+cell in a row the height of the tallest section in that row — so a short section beside a tall one
+grew a void underneath it, which is the same awkward spacing one level up. Each column now stacks its
+own sections tightly and ends in its own stretch, and sections are placed into whichever column is
+currently shortest so the columns finish level.
+
+*The buttons moved up under the plate.* All four act on the SELECTED well, so they belong with the
+plate, the legend and the selection line that say which well that is. Pinning them to the window's
+bottom edge put a void through the middle of one group of related controls and left the primary
+action in the far corner.
+
+**A fourth change, about signal rather than space.** Every field carried a coloured provenance badge,
+and on a per-well sheet every one of them reads "well" — fifteen identical pills competing with the
+values they annotate. The information is worth keeping, but not at that volume: "well" now renders as
+quiet grey text, and the coloured pill is reserved for *plate* and *group*, which are the cases that
+actually warn you that editing here overrides something shared. Same information, proportionate
+emphasis.
+
+**Two defects the tests caught, both mine.**
+
+The reflow was initially **one-way**. Once two columns exist the layout imposes its own minimum width
+on the widget — measured at 1454 px — and `minimumSizeHint` is only a hint, so it loses. The widget
+could not then be squeezed narrow enough to trigger the reflow back, and a narrowed window would have
+got a horizontal scrollbar instead of a single column. Fixed with `SetNoConstraint` on the layout, so
+the squeeze can happen and the squeeze is what drives the reflow.
+
+The column-width divisor was **unclamped**. A widget that has not been laid out yet reports
+`sizeHint().width() == -1`, and that divisor gives every section its own column, each far too narrow
+to read a labelled field in. A floor of 340 px fixes it — and writing the guard forced a correction to
+my own comment, which had claimed the bug produced "a hundred columns": the section count already caps
+that on its own, so what the floor really buys is columns wide enough to read.
+
+**Mutation testing, again earning its place.** Four deliberate mutations; two turned a test red
+immediately, two did not. "Pack every section into column 0" passed because the balance test grouped
+sections by x-position, so a single group gave a spread of zero — it could not fail on the very thing
+it was written for. The unclamped divisor passed because the test asserted against the section count,
+which is capped anyway, rather than against the bound the floor implies. Both rewritten; all four
+mutations now turn exactly one test red.
+
+**What is NOT claimed.** This is a layout change: no stored value, no field, and no behaviour of the
+cascade changed. Whether three columns reads better than one at a given window size is a judgement,
+not a measurement — what was measured is the 70% empty panel, the 1108 px of scrolling content, and
+the 375 px gap, all of which are gone.
+
+**Verification.** Full suite green, seven new tests: a narrow window keeps one column; a wide one uses
+more; widening and narrowing returns to the same layout without orphaning a section; every section
+survives a reflow; the columns stay balanced; a section never exceeds the readable width; and a
+layout-less section cannot produce cramped columns. Screenshotted before and after at the operator's
+own window size, which is how both the truncation in the earlier entry and the grid-row voids here
+were caught — neither is visible to an assertion on state.
+
+
+## 2026-07-27 — "Find More Cells" found fewer: the settings were never saved with the cells they produced
+
+**Motivation.** The operator reopened well A5 at roughly 9000 cells, pressed *Find More Cells*, and
+watched the count drop to roughly 6000. Their own diagnosis was right, and is the whole of the bug:
+the software did not take into account the parameters of the previous run, and those parameters need
+to be saved with the well.
+
+**The mechanism, measured rather than inferred.** Four facts, each checked directly:
+
+1. The saved bundle for A5 holds **9941 cells** and **no `flow_threshold` or `cellprob_threshold`
+   anywhere in its manifest**. The only segmentation field persisted was `avg_cell_diam_px`, itself
+   `None`.
+2. Those 9941 cells were produced at flow 0.8 / cellprob −3.0 (matching the previous entry's sweep,
+   where that setting yields exactly 9941 on this image).
+3. Reopening the well leaves the knobs at **Cellpose's defaults, 0.4 / 0.0**, because there is nothing
+   to restore them from. Probed in the running application: cells on screen 9941, knobs 0.4 / 0.0,
+   and no state key holding the parameters at all.
+4. *Find More Cells* stepped from the **widgets**, so from the defaults, giving rung 1 — flow 0.5 /
+   cellprob −1.0. Re-segmenting there was measured at **6059 cells**, which replaced the 9941. The
+   operator's "~6000" to the digit.
+
+So a button labelled "find more" ran a *less* sensitive pass than the one that produced the data
+already on screen, and overwrote a better result with a worse one.
+
+**This is a scientific-integrity problem before it is a usability one.** The displayed knobs are what
+an operator reads back when writing up their method. A well reopened showing "shape tolerance 0.40,
+detection 0.00" over cells that were actually produced at 0.80 / −3.00 misreports the analysis, and
+nothing in the interface contradicted it. The settings are part of the method and now travel with the
+data: `seg_params` is written whenever a segmentation completes, saved into the well manifest, and
+restored into both the application state and the widgets on load.
+
+**Two layers, deliberately, as with the cross-well stamp.**
+
+*Restoring the parameters* is the predictable behaviour, and fixes the reported symptom outright.
+
+*Refusing to step backwards* is the guarantee. `_segmentation_baseline` measures "more sensitive"
+against whichever is more sensitive — the record or the current widgets — so an operator who
+hand-raised the knobs is never dragged back down, and a well with no record falls back to the widgets
+rather than to a guess. On top of that, a pass that could only find fewer cells than are already on screen is
+refused with an explanation rather than run.
+
+**Methodological note on the second layer.** Given how the baseline is computed, the ladder cannot
+normally hand back a weaker rung, so that refusal is a backstop rather than a live path. That is worth
+stating plainly, because an untestable backstop is indistinguishable from dead code: it is therefore
+tested by handing the handler a deliberately weaker rung and asserting the run is refused.
+
+**What mutation testing caught, and it was most of the value.** The first pass of tests looked
+thorough and was not. Deleting the record call, deleting the restore call, and deleting the refusal
+branch each left every test green, because each test exercised a helper *directly* rather than the
+path a real run takes. A helper that works and is never called is indistinguishable from one that does
+not exist. One test was worse than useless: it searched every session method for the string
+`seg_params` and so passed even with the manifest entry deleted, because the *restore* method also
+mentions it — a guard that could not fail. All four were rewritten to pin the call sites, and all five
+mutations now turn exactly one test red.
+
+**A bug this fix introduced, caught by the codebase's own guard.** The first version of the restore
+assigned `seg_params` only when the payload carried one. `_state` is a single object mutated in place
+on every well open, so that means "keep whatever the PREVIOUSLY-OPEN well left here" — a well with no
+record would have silently inherited another well's settings and written them into its own manifest on
+the next save. It is the same carryover class that once put one well's labels, cells and nucleus mask
+under another well's image, and `test_no_conditional_state_restore` exists precisely so the next
+instance cannot be added silently. It failed on the full suite and was right to. The assignment is now
+unconditional, and the knobs fall back to Cellpose's defaults rather than to the last well's.
+
+**A note for existing data.** Every well saved before this change carries no record, including all
+three of the operator's. Nothing can recover what produced those cells, so the application says so on
+open rather than guessing: it reports that the settings are unknown and that the detector will start
+from its defaults, and recommends re-running Segment Cells at the intended setting before using Find
+More Cells.
+
+**Verification.** Full suite green. Seventeen new tests (9 → 26 in that file). Then the operator's own scenario end to end in
+the real application, against a COPY of their experiment: segment at 0.8 / −3.0 → 9941 cells; save →
+`wells/A5.zip` rewritten with `seg_params {flow 0.8, cellprob −3.0, diameter 0.0, n_cells 9941}` in
+its manifest; reopen the well → knobs read 0.8 / −3.0 rather than the defaults; press *Find More
+Cells* → **9941 → 11770**, up rather than down.
+
+An earlier attempt at that same verification reported success while the bundle on disk had never been
+rewritten — `save_experiment` only refreshes the experiment index, and the well bundle is written by
+the session save. The first run's "reopen" was reading state that had never left memory. Worth
+recording because the run *looked* like a passing round trip and was not one; only the file's
+modification time gave it away.
+
+
+## 2026-07-27 — The sensitivity ladder reaches Cellpose's floor, and the first real-data measurement of what that costs
+
+**Motivation.** The operator reached flow 0.80 / detection −3.00 on well A5, at 9941 cells, and found
+*Find More Cells* greyed out with no explanation. The ladder had been built to stop there. Two things
+were wrong with that: the stop was well short of what Cellpose actually supports, and a disabled
+control that does not say why is indistinguishable from a broken one.
+
+**How far the knob really goes.** Cellpose's own tooltip documents `cellprob_threshold` as usable over
+`(-6, 6)`. The ladder stopped at −3, so half the usable range was never offered. Reading the source
+also corrected the direction of the other knob: `flow_threshold` is a maximum allowed flow error and
+cells *below* it are kept, so **higher is more permissive** — and `flow_threshold=0` disables the
+quality-control step altogether (`dynamics.py`: the QC runs only `if flow_threshold > 0`).
+
+**The measurement, on the operator's own image rather than a synthetic stand-in.** One full
+segmentation per rung on the real A5 brightfield (3526×3553, 20×, pHDFs). The first row reproduces the
+operator's reported state exactly, which is what makes the rest of the table trustworthy:
+
+| flow | cellprob | cells | median area (px) | <100 px | <50 px |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.4 | 0.0 | 5338 | 236 | 3.4% | 0.3% |
+| 0.8 | −3.0 | 9941 | 355 | 2.4% | 0.6% |
+| 0.9 | −4.0 | 11770 | 356 | 4.7% | 1.6% |
+| 1.0 | −5.0 | 16564 | 277 | 22.5% | 12.8% |
+| 1.0 | −6.0 | 18558 | 239 | 30.7% | 21.9% |
+| 0.0 (QC off) | −6.0 | 18792 | 235 | 31.4% | 22.6% |
+
+**Methodological decision — the ladder is not uniform, and the labels say so.** Object area is used as
+a debris proxy: a real pHDF at this magnification is hundreds to thousands of pixels, so a sub-100 px
+object is almost certainly not a cell. On that reading, −3 → −4 is nearly free: +18% cells while the
+small-object fraction moves 2.4% → 4.7%. **−4 → −5 is a cliff**: +41% cells, but the sub-100 px
+fraction quintuples to 22.5% and the sub-50 px fraction goes from 1.6% to 12.8%. Most of what arrives
+there is not cells. The operator is still allowed to go there — on a sparse well the trade may be
+worth it — but the rung labels now carry the measured number so the cliff is met before pressing
+rather than discovered afterwards in the outlines.
+
+**What was NOT adopted.** Disabling the flow QC entirely (`flow_threshold=0`) is technically the most
+permissive setting available, and it was measured: 18792 against 18558, a gain of 234 cells, or 1.3%.
+It was rejected. It would display as `0.00` in a box where every other value means *more* tolerant as
+it rises, and it would invert the comparison that `next_sensitivity_step` uses to decide what "more
+sensitive" means. Not worth the confusion for 1.3%.
+
+**Where the ladder ends, and why that is a fact rather than a preference.** The last rung is
+flow 1.0 / cellprob −6.0. The detection threshold is genuinely spent there — and, usefully, the
+spinbox already clamps at −6, so the ladder's end and the widget's bound now coincide. A test pins
+that coincidence: a rung below the widget minimum would be silently clamped on the way in, leaving the
+label claiming one setting while the widget held another and the button offering a rung that pressing
+could never reach.
+
+Because it is a real end, the button still disables — a control that runs a 45-second segmentation to
+change nothing is worse than one that stops. But it now explains itself in three places: the
+sensitivity label gains "this is the maximum", the button carries a tooltip, and pressing logs the
+same text. All three name the one lever that is genuinely unspent: **the cell diameter**. An
+auto-estimate that is too large is the usual reason small cells are never proposed at any threshold,
+and that is a different axis rather than more of the same one.
+
+**What this does NOT establish.** There is no ground truth for this well, so a higher count is not
+evidence of a better segmentation — the area distribution is a proxy for debris, not a measurement of
+it, and no one has checked the added objects against the image. The table says what each rung *does*,
+not which rung is *right*; that judgement needs the outlines and the operator's eye. Nothing about
+defaults changed: a fresh well still starts at Cellpose's own settings.
+
+**Verification.** Full suite green. Five new tests — the ladder reaches −6, every rung is strictly
+more sensitive than the last on both knobs, pressing advances from every rung until the floor, the
+rungs past the measured cliff carry a debris warning in their label, and the exhausted hint names the
+remaining lever. Three deliberate mutations each turned exactly one red: truncating the ladder back to
+−3 (the reported bug), stripping the debris warning, and inserting a rung that trades one knob for the
+other. Two pre-existing tests had their *examples* updated where the ladder had moved under them, with
+their assertions left intact. Then the real application, from the operator's exact reported state:
+button enabled again, three presses giving 9941 → 11770 → 16564 → 18558, matching the sweep, and a
+labelled, explained stop at the floor.
+
+
+## 2026-07-27 — Segmentation moved onto the app's own worker, and two counterexamples to yesterday's diagnosis
+
+**Motivation.** Segmentation was the last background job in the application still dispatched through
+napari's `thread_worker`; everything else goes through `qt_worker.run_task`. That divergence had
+consequences beyond tidiness, and a review of the proposed change surfaced two defects in the
+*existing* code and three that a literal port would have introduced.
+
+**First, a correction to the previous entry.** That entry attributed the crash to a pooled OS thread
+carrying a stale pybind11 thread-state pointer, and shipped a one-line fix. The mechanism is still
+the best-supported one, but the log contains two measured counterexamples that were not accounted
+for. Sessions pid=52692 (`02:05:07`, `02:05:58`) and pid=2848 (`02:18:21`, `02:18:59`) each ran the
+same two-press sequence back-to-back — gaps far inside Qt's 30-second thread expiry, so both presses
+certainly shared one pooled thread — and **neither crashed**. Thread reuse is therefore not
+sufficient. Worse, the crashing session logged its first run at `03:34:06` and the next application
+start at `03:45:04`, leaving an eleven-minute window in which the second press could have fallen; if
+the operator paused more than thirty seconds to read the new cell count, the pooled thread had
+already expired and the second press got a fresh thread anyway — in which case reuse was not even
+present. **The inter-run gap is the variable the three observations differ on, and nobody had
+recorded it.** What can still be said: the shipped expiry setting makes every run take a fresh
+thread, so it is now a discriminating experiment in its own right — a recurrence exonerates thread
+reuse outright.
+
+**What the port is actually justified by**, independent of any crash theory:
+
+*The well-swap driver could not reach it.* `WellSwapDriver` quiesces long-running compute by
+cancelling worker groups. A `thread_worker` is not a `qt_worker` task and has no group, so a running
+segmentation was structurally unreachable — which is precisely why the `for_well` stamp on the result
+had to be invented. The stamp stays, but the run is now a real, cancellable task.
+
+*A second implementation had silently drifted.* The synchronous fallback taken when `thread_worker`
+is unavailable had diverged from the async path: it never called `_set_segmentation_running`, never
+called `release_cellpose_model()` on error, and never wrote the crash breadcrumb. It is deleted. One
+dispatch now serves both cases, because `run_task` already has a synchronous mode.
+
+**The shape of the change.** The entire off-thread body — model load, VRAM probe, block sizing,
+autotune, the block loop — moved into `run_segmentation_job` in `segment_mosaic.py`, deliberately
+free of Qt, of the GUI and of this application's logging: it takes plain callbacks and returns a
+value. That is what makes the order of operations testable without a window or a GPU, which is how
+the crash-diagnosis guarantee is now pinned rather than asserted.
+
+**Three ways a literal port breaks silently, all found by review before implementation.**
+
+*Cancelling the task strands the interface.* `run_task._deliver_terminal` wraps `on_done`, `on_error`
+and the busy indicator in `if not cancelled:`. A cancelled task therefore delivers **no callback at
+all** — so the obvious implementation, `Task.cancel()`, would leave `_seg_running` True forever, and
+with it the swap guard would refuse **every** well swap for the rest of the session. The invariant
+adopted instead: nothing in the segmentation path ever cancels the task. Cancellation travels on an
+`Event` owned by the run, the job returns a `CANCELLED` sentinel, and `on_done` always fires and is
+the single teardown site — exactly the role napari's `finished` signal used to play. The task is also
+deliberately **un-grouped**, because group supersession cancels the previous task and is the same bug
+by another route.
+
+*Releasing the lock before applying the result re-opens the window it exists to close.* The two
+halves used to arrive as separate signals: `returned` applied the cells with both buttons still
+disabled, and only then `finished` released the lock. Collapsed into one callback, the naive order
+re-enables the buttons before `_apply_segmentation_result` runs. It is now `try: finish / finally:
+teardown` — result first, lock last, and released even if applying the result raises.
+
+*`QProgressDialog.close()` emits `canceled()`.* Verified empirically: one emission per `close()`,
+every time. Teardown therefore disconnects the signal before closing, or every **successful** run
+would report itself as cancelled and re-enter the cancel path.
+
+**A guarantee the port removed, put back.** napari wires `aboutToQuit` to superqt's `await_workers`,
+which quits every worker and then blocks on `QThreadPool.waitForDone(-1)`. Closing the window
+mid-segmentation therefore stopped the run *and* held the exit until the thread was gone.
+`run_task` starts a daemon thread that nothing joins, so without intervention the interpreter would
+begin finalising while a Cellpose/CUDA call was still executing on it — its own class of fatal error.
+`await_live_tasks()` now asks every in-flight task to stop and waits for it, bounded: a worker stuck
+inside a native call cannot be interrupted, and a scientist closing the window must never need Task
+Manager.
+
+**Methodological decision — cancellation is observed between blocks.** A segmentation block is a
+single Cellpose call holding a GPU allocation, and there is no safe way to interrupt it part-way, so
+Cancel means "stop at the next block boundary" and the dialog says so. The interface stays locked
+until the worker actually returns: unlocking while Cellpose still owns the GPU is the double-start
+that takes the process down. Measured on the real well: cancel to unlocked took 18 seconds, which is
+one block.
+
+**A quantitative point.** `CANCELLED` is a sentinel, not an empty list. Conflating "stopped early"
+with "found nothing" would silently overwrite a good cell list with an empty one — the operator would
+lose a completed segmentation by pressing Cancel on the next one. Verified on the real well: cells
+before 5228, cancel mid-run, cells after 5228.
+
+**Verification.** Full suite green. Eleven new tests, each mutation-proved — teardown order, the
+never-cancel invariant, the un-grouped dispatch, the breadcrumb's position relative to the model load,
+cancellation at a block boundary and before the model loads, the joinable thread handle, and the
+bounded shutdown join. Four deliberate mutations (teardown before result, `task.cancelled`
+reintroduced, breadcrumb moved after the model load, cancel check deleted) each turned exactly one
+test red. Then the real application on the operator's own well: two consecutive *Find More Cells*
+presses gave 5228 → 6059 → 6848 cells, **identical to the pre-port numbers**, and a cancel mid-run
+unlocked the interface, preserved the existing cells and left the next well swap working.
+
+
+## 2026-07-27 — The segmentation crash, named at last: a pooled thread, a stale pybind11 pointer, and a retraction
+
+**Motivation.** The crash recurred a third time, on the same action — a second *Find More Cells* on
+well A5. This time the descriptor-2 capture added a few hours earlier (previous entry) was in place,
+and it recorded what every previous occurrence had hidden.
+
+**What the log finally said.**
+
+    Fatal Python error: _PyThreadState_Attach: non-NULL old thread state
+
+    Current thread 0x0000e14c [Thread (pooled)] (most recent call first):
+      File "cellpose/core.py", line 49 in _use_gpu_torch
+      File "raman/imaging/segment_mosaic.py", line 446 in make_cellpose_runner
+      File "raman/targeting/targeting_segmentation.py", line 509 in _job
+      File "superqt/utils/_qthreading.py", line 441 in work
+
+Not a CUDA fault and not memory: a **CPython runtime fatal error**, on a **pooled** worker thread.
+
+**A retraction, because it changes what an earlier conclusion was worth.** The previous entry argued
+that the crash before this one was "the session's only note, therefore the process's FIRST Cellpose
+run, so neither the model leak nor a shared model can apply." That inference was **invalid**, and the
+traceback above is what exposes it. `crash_log_note` was emitted from `_on_yield`, on the main thread,
+which runs only after the worker's sentinel yield — and the sentinel comes *after* `make_cellpose_runner`.
+A crash inside `make_cellpose_runner` on a second press therefore writes **no second note**. One note
+is not evidence that only one run occurred; it is exactly what a second-press crash looks like. The
+independent observation in that entry — 21.7 GB of VRAM free — still stands on its own and still rules
+out exhaustion for the run that *was* logged. The claim about which run crashed does not.
+
+**The mechanism, measured rather than reasoned.** Two facts, each established by direct measurement
+on this machine:
+
+*Pooled threads are reused totally, not occasionally.* Six consecutive `thread_worker` runs all
+executed on **one** OS thread (native id 61988), while CPython created a **new** foreign
+`_DummyThread` object for each of them. So a Python thread state is built and torn down six times on
+an OS thread that never exits and whose thread-local slots are never cleared. The same loop through
+this project's own `qt_worker.run_task` gives six distinct OS threads and real `Thread` objects,
+because it uses a fresh `threading.Thread` that exits when done.
+
+*There is a specific consumer of a stale pointer on that thread.* torch 2.11 bundles pybind11's
+non-simple GIL path. `gil_scoped_acquire` reads a cached `PyThreadState*` out of a per-OS-thread Win32
+TLS slot **which has no destructor**, and when that pointer differs from the currently attached state
+it calls `PyEval_AcquireThread` on it — which *is* `_PyThreadState_Attach`, the exact function that
+aborted. Its guard short-circuits only when the two pointers are equal; a stale-but-different pointer
+walks straight into the abort. A stale pointer can only exist if the OS thread survived an earlier
+run. That is a complete causal chain from a design choice to the observed fatal error.
+
+**The change is one line.** `QThreadPool.globalInstance().setExpiryTimeout(0)` retires an idle pooled
+thread immediately. Measured: six runs, six distinct OS threads, against one thread for all six at
+Qt's 30-second default.
+
+**Methodological decision — why not the larger fix.** The obvious repair is to move segmentation onto
+`qt_worker.run_task` like every other background job in the application. It was deliberately NOT done.
+That port changes thread reuse, Python-versus-foreign thread creation, and the progress/cancel
+plumbing all at once, and three separate reproduction attempts have already shown this failure to be
+timing-sensitive — so "it stopped crashing" afterwards would have been weak evidence about which
+change mattered. A review of the port also found three ways a literal translation breaks silently:
+`run_task` would treat the worker's generator object as the result and never run it; a cancelled task
+delivers no callback at all, so the segment buttons would stay disabled forever; and `worker.quit()`
+interrupts at the next yield where `Task.cancel()` only sets a flag the compute must poll. The
+one-line setting isolates thread reuse as a single variable and leaves the generator, the yields and
+the cancel semantics untouched. The port remains available if this proves insufficient.
+
+**Closing the blind spot that caused the retraction.** A breadcrumb is now written as the first
+statement on the worker thread, before anything that can take the process down, and it records two
+facts that were missing: the **run number** within the process, and the **OS thread id**. The run
+number is what distinguishes a second press from a first — the ambiguity that produced the wrong
+inference above. The thread id is a standing check on the fix itself: if a future crash log ever shows
+two runs sharing one thread id, the pool hardening has regressed.
+
+**What is NOT established.** The crash has still never been reproduced on demand — three faithful
+replays of the operator's own image, including two consecutive presses through the real application,
+all completed cleanly. So the fix cannot be demonstrated by making a reproducible failure stop. What
+*is* demonstrated is that the mechanism's precondition is gone: runs no longer share an OS thread.
+Two alternatives survive and are worth naming — a sticky CUDA context from the previous run, which a
+fresh thread would not reset, and any fault that does not depend on thread identity at all. The
+`gpu_free_bytes` / `autotune_block` / per-block `eval` calls remain torch entry points on the worker,
+and cellpose's redundant CUDA re-probe was deliberately left in place rather than cached, so that a
+recurrence lands in the same recognisable frame instead of a new one.
+
+**Verification.** Full suite green. Five new tests: the pool hardening sets the expiry and never
+raises without Qt; the breadcrumb precedes the model load, carries an advancing run number and the
+thread id, and survives a failing write. Then the real application, two consecutive *Find More Cells*
+presses on the real well: 5228 to 6059 to 6848 cells, unchanged from before, and the log now reads
+`run #1 ... thread=40644` followed by `run #2 ... thread=62392` — different threads, which is the
+whole point, and the first time that fact has ever been visible.
+
+
+## 2026-07-27 — Experiment parameter fields: SA-B-Gal in the vocabulary, and a truncation that misread values
+
+**Motivation.** Two operator requests against the Experiment window: the stain in current use was not
+in the stain list, and the parameter fields were far wider than anything typed into them, so the form
+band spanned the monitor and a passage number of `6` occupied roughly seven hundred pixels.
+
+**The stain vocabulary.** `SA-B-Gal` joins the `stain` list. Spelling matters here in a way that is
+easy to get wrong: it is recorded in ASCII, **not** `SA-β-Gal`. The three wells of the current plate
+already carry the exact string `SA-B-Gal`, typed by hand into what is an editable combo box, and
+`stain` is the platform's primary label variable — it must group, and it is offered as a
+colour-wells-by key. A Greek beta in the option list would have left those three wells matching
+nothing in their own dropdown and split one stain into two categories in every downstream grouping.
+Checked after the change: every stain value already on disk is now a listed option.
+
+**A width fix that exposed a real defect.** Capping the editors was meant to be cosmetic. It was not:
+with the stretch removed, an editable `QComboBox` falls back to a size hint narrower than its own
+current text, and an overflowing `QLineEdit` scrolls to the END of the string. The screenshot after
+the first attempt showed `pHDF` rendered as `-lDF` and `Complete DMEM` as `:te DMEM`.
+
+That is worse than a field that is merely too wide. A truncation that eats the *start* of a value does
+not look like a truncation — it looks like a different value, in a panel whose entire purpose is
+recording the experimental conditions a result will later be attributed to. Two changes: the editors
+now carry a minimum width as well as a maximum, and `_set_widget_value` returns the cursor to
+position 0 after writing, so a value too long for its field shows its beginning rather than a
+misleading tail.
+
+**Methodological note.** No stored value changed, and no field was made un-enterable — the widths are
+a (minimum, maximum) band, so a narrow window still shrinks them and a long value still scrolls rather
+than being clipped away.
+
+**Verification.** Screenshotted the real Experiment window at the operator's own window size with
+their real plate loaded, before and after, which is how the truncation was caught at all — it is
+invisible to the test suite, because the value in the widget was always correct and only its
+rendering was wrong. App tests 295 passed; the static guards (metrics, dangling globals, self-attrs,
+UI title case) pass.
+
+
+## 2026-07-27 — The segmentation crash recurred: what the breadcrumb showed, and closing the blind spot that hid it
+
+**Motivation.** The GPU-memory work earlier the same day (previous entry) was written up honestly as
+three measured faults that would each make such a crash more likely, with causation explicitly
+unproven. The operator then hit the crash again. This entry is what the new breadcrumb revealed, why
+the earlier diagnosis does not explain it, and the two changes that follow.
+
+**What the breadcrumb said.** The line written immediately before the heavy work survived the kill:
+
+    ===== session start 2026-07-27T01:42:40 pid=47808 =====
+    [01:45:02] segmenting: block=3072px gpu=True free_vram=21.7GB diameter=auto
+               flow=0.5 cellprob=-1.0 image=3526x3553
+
+Two things in it rule out the earlier explanation. **21.7 GB of VRAM was free** on a 12.5-megapixel
+image, so this was not memory exhaustion. And it was the **only** `segmenting:` note in that session,
+meaning it was the process's first Cellpose run — so neither the model leak nor a shared model
+between runs could apply. The memory faults fixed earlier were real and measured, but they were not
+what killed it here. `image=3526x3553` identifies the well exactly: A5, whose brightfield is
+3553x3526.
+
+**The crash could not be reproduced, in three attempts of increasing fidelity.** Because the well
+bundles store the brightfield they were built from, the operator's actual image was available rather
+than a stand-in. Replayed standalone at the logged parameters: 6059 cells, clean exit. Replayed
+inside the real application — real napari canvas, real OpenGL context, the same `thread_worker`, the
+same button — 5228 to 6059 cells, clean. Replayed as the operator described it, two consecutive
+presses stepping the sensitivity ladder: 5228 to 6059 to 6848 cells, VRAM flat at 0.58 GiB, clean.
+The failure is therefore data- or timing-dependent, not a deterministic property of that
+configuration.
+
+**The diagnostic itself had a hole, which is why there was nothing to read.** Rather than keep
+guessing at a cause, the crash logger was tested by deliberately crashing it four ways. The result
+corrects an assumption that had gone unexamined:
+
+| How the process dies | Recorded in `crash.log`? |
+| --- | --- |
+| Access violation | Yes — Windows fatal exception, C stack, Python traceback |
+| `os.abort()` (Python's own C runtime) | Yes — "Fatal Python error: Aborted" |
+| A foreign DLL's `abort()` / `TerminateProcess` / driver reset | **No. Nothing at all.** |
+| A native library's error text on the way down | **No. Invisible to every mechanism present.** |
+
+`faulthandler` covers more than it was given credit for. What it cannot see is a process ended from
+outside Python's C runtime — and that bottom pair is exactly the observed signature: a session start,
+a breadcrumb, silence. An asynchronous CUDA fault fits it precisely, because an illegal memory access
+inside a kernel surfaces at an unrelated later synchronisation point, on a thread Python may not own.
+
+The fourth row is the one that was costing information. CUDA prints its diagnosis to **file
+descriptor 2 directly**; reassigning `sys.stderr` cannot see it, because the C library never consults
+that object. So descriptor 2 now points at `crash.log`, with `sys.stderr` rebound to the saved
+descriptor so console output is unaffected. Confirmed by triggering a real device-side assert: the
+message `IndexKernel.cu:111 ... "index out of bounds" failed` now lands in the log, where previously
+nothing appeared at all.
+
+**Methodological decision — the file, not a pipe.** The obvious implementation tees descriptor 2
+through a pipe drained by a background thread, which preserves console output. It was rejected: the
+write worth capturing happens microseconds before the process dies, and a daemon thread is not
+guaranteed to be scheduled again, so that design would reliably lose the single most important line.
+Writing to the file is synchronous on the crashing thread and cannot deadlock the way a full pipe
+buffer can. A test pins this by writing and then calling `os._exit`, with no opportunity to flush or
+schedule anything.
+
+**A named, documented crash mechanism sitting in the segmentation path.** Cellpose reconstructs masks
+by building a `torch.sparse_coo_tensor` from flow-following point coordinates, and torch emits a
+warning on *every* run saying it does so with invariant checks disabled, and that memory errors and
+SEGFAULTs occur when an invariant is violated. On GPU a bad index is an illegal memory access inside
+a kernel — the asynchronous, tracebackless death described above. This is a hypothesis consistent
+with all the evidence, not a demonstrated cause; it has not been shown to be what fired.
+
+The checks are now enabled before any Cellpose work, which converts that native death into a
+catchable Python error naming the offending tensor. **This does not change any segmentation result.**
+Measured on the operator's real A5 brightfield at the crashed parameters: 34.6 s to 35.8 s, a 3.5%
+overhead, for an identical 6059 cells. Given that the alternative outcome is losing the application
+and the run, the trade is not close.
+
+**What is NOT established.** The crash still has not been reproduced, and no direct evidence names
+its cause. The sparse-tensor path is the leading candidate because it is a documented native-crash
+mechanism in the exact code that runs, it is data-dependent (which explains three clean replays), and
+it becomes more likely as the detection threshold drops (more foreground points admitted) — but that
+is a coherent story, not a measurement. Enabling the checks is defensible independently: running with
+them off is running the documented SEGFAULT path for no measured benefit. If the crash recurs, the
+descriptor-2 capture should record what CUDA said, which is the piece that has been missing every
+time so far.
+
+**Verification.** Full suite green. Five new tests: four for native capture (a raw descriptor-2 write
+reaches the log; the final write before `os._exit` survives, proving capture is synchronous; an
+800 KB burst neither deadlocks nor truncates; Python-level stderr still reaches the console exactly
+once) and one pinning that segmentation never runs with the invariant checks off. Both changes were
+then exercised through the real application: two consecutive *Find More Cells* presses produced
+5228 to 6059 to 6848 cells, identical to the run before the changes, and `crash.log` grew 319 bytes
+across the whole session — the redirect does not flood it, because application logging goes to
+stdout.
+
+
+## 2026-07-27 — A crash on the second "Find More Cells": three measured GPU-memory faults
+
+**Motivation.** Pressing *Find More Cells* on an already-segmented well worked; the count rose but not
+enough, so a second press started and the application died. `crash.log` recorded a session start with
+no session end **and no traceback** — which is itself the first piece of evidence: a Python exception
+would have been captured, so this was a hard process kill, i.e. native code (CUDA / the driver), not
+application logic.
+
+**Three contributors, each measured on the operator's own 24 GiB card rather than reasoned about.**
+
+*The model was rebuilt every run and never released.* `make_cellpose_runner` constructed a fresh
+`CellposeModel` per segmentation, and the previous one stayed alive in the previous run's worker
+closure. Three runs consumed **4.25 GiB** where one consumes 3.25 — about **0.5 GiB leaked per run**.
+
+*A more sensitive run needs more memory.* A lower detection threshold puts more pixels above it, and
+mask reconstruction allocates per foreground pixel. On a 1536×1536 block: **2.29 GiB at Cellpose's
+defaults (639 masks) against 2.87 GiB at the top rung (814 masks)**, a 25% increase.
+
+*The block-size estimator was optimistic.* It planned blocks assuming **700 bytes per block pixel**.
+The measurements above are **971 bytes/px at the defaults and 1216 at the top rung** — a 39%
+underestimate at rest and 74% at the setting the new button reaches in three presses. The 0.5 safety
+fraction just about covered the default case; at the top rung the margin nearly vanished. And
+`torch.max_memory_allocated` *undercounts*, since it excludes allocator fragmentation and anything
+allocated outside torch.
+
+None of the three is individually fatal on a 24 GiB card. They stack precisely on the second press: a
+leaked model has taken VRAM, the new threshold demands 25% more, and the block was sized by a constant
+that was already 39% low.
+
+**What changed.** One Cellpose model is now constructed and reused across runs — which is also faster,
+since construction takes seconds — with `release_cellpose_model()` to drop it, called automatically
+when a run errors so a GPU left in a bad state does not poison the next attempt. `BYTES_PER_BLOCK_PX`
+is set from the measurement (1000, rounded up from 971) and `bytes_per_block_px()` scales it with the
+detection threshold, so a more sensitive run plans a smaller block: at 8 GiB free, 2048 px at the
+default and 1536 px at the top rung. Verified after the change: three runs now consume a flat 3.25 GiB.
+
+**A defect the button made easy to hit.** The segmentation progress dialog is deliberately non-modal so
+a run can be cancelled — which also leaves every other control live, including both buttons that start
+a segmentation. Starting a second Cellpose run over a gigapixel mosaic while the first still holds its
+allocation is not a recoverable Python error. Before, that took two deliberate clicks on *Segment
+Cells*; the new button put it one click away. Both buttons are now disabled while a run is in flight,
+and both handlers refuse independently of the buttons.
+
+**Making the next one diagnosable.** This crash left nothing to work from. `crash_log_note()` writes a
+flushed one-line breadcrumb to `crash.log` — the handle is line-buffered, so it survives a hard kill —
+and each segmentation now records the block size, GPU flag, free VRAM, diameter, both thresholds and
+the image dimensions immediately before the heavy work starts. Confirmed present on disk after a real
+application run.
+
+**What is NOT established.** The crash could not be reproduced — there was no traceback, and the
+proximate cause may have been a CUDA abort, an allocator failure, or a Windows driver timeout on a
+long kernel. These are three measured faults that would each make such a crash more likely at exactly
+the moment it happened; that they were *the* cause is unproven. If it recurs, the breadcrumb will say
+what was being attempted.
+
+**Verification.** The full suite passes. Fourteen new tests cover the memory model (monotonic in
+sensitivity, never below the measured floor, block shrinks as sensitivity rises, unchanged on CPU),
+model reuse and release, and the crash-log breadcrumb. The leak fix and the block-size change were both
+re-measured on the real GPU afterwards. One pre-existing test pinned the old block size for a given
+VRAM (4096 px) and now pins 3584 — the old number *was* the optimism.
+
+
+## 2026-07-26 — "Find More Cells": one ordered question instead of two unexplained numbers
+
+**Motivation.** The previous entry exposed Cellpose's two recall knobs in the Segment Cells panel. They
+are correctly named and completely unusable at a bench: "Shape tolerance (flow) 0.40" and "Detection
+threshold 0.00" say nothing about which direction helps, by how much, or what the trade is. An operator
+who can see that cells are missing still has no idea what to do about it.
+
+**What was built.** A single button, *Find More Cells*, sitting directly under *Segment Cells* — the
+order matters, since it is a follow-up to a result you have just looked at. One press moves the
+detector one defined rung more sensitive **and re-runs the segmentation**, because a button that only
+set two numbers would not have found anything. A line underneath names the current rung in plain
+language ("Sensitivity: much more sensitive"), and the log reports the count being beaten, so "more" has
+a baseline the operator can check against.
+
+**Methodological decisions.** The ladder collapses two knobs onto one ordered axis: each rung raises
+`flow_threshold` and lowers `cellprob_threshold` together, both in the direction Cellpose finds more.
+That deliberately conflates two different questions — which is the right trade for a button whose whole
+purpose is that the operator should not need to know which knob their missing cells need. Anyone who
+wants to know *which* one mattered has `scripts/tune_segmentation.py`, which varies them independently
+and shows the overlays.
+
+Three properties are load-bearing and each has a test. Rung 0 is *exactly* Cellpose's defaults, so the
+button changes nothing until pressed. **The ladder ends** — past the top rung, lowering the threshold
+mostly admits debris, and a button that kept promising more cells would be lying; at the top it
+disables, says so, and does not spend a full re-segmentation on an empty press. And it never walks
+*backwards*: from hand-tuned settings the next press must be more sensitive on both knobs, so an
+operator who has already gone further than the ladder is left alone rather than quietly reverted.
+
+The honest caveat rides along with the button rather than being left implicit: its tooltip and the top
+rung's own label both say that more cells eventually means more debris, and that the result should be
+checked rather than a bigger number assumed better. That is the same point the sweep report makes, in
+the one place someone who never runs the sweep will actually read it.
+
+**Verification.** The full suite passes. Nine ladder tests (monotonic, bounded, inside Cellpose's
+ranges, plain-language labels, no backwards step) plus nine behavioural tests against the real mixin
+methods. Confirmed in the **running application**: three presses walk 0.4/0.0 → 0.5/−1 → 0.6/−2 →
+0.8/−3, each triggering exactly one segmentation, the button disabling at the top with further presses
+costing nothing, and a hand-edited value reporting "custom (set by hand)" rather than claiming a rung
+the settings have drifted from — that label is what an operator reads back when writing up what they
+did.
+
+
+## 2026-07-26 — Segmentation tuning: the app was using one of Cellpose's knobs, and a sweep to choose the rest
+
+**Motivation.** Cellpose visibly misses cells on the pHDF wells — spindly fibroblasts on an uneven
+bright field. The question was why, and what can be tuned.
+
+**What the app was actually doing.** Cellpose 4.1.1 (cellpose-SAM), invoked as
+``model.eval(img, diameter=d)`` and nothing else. Its ``eval`` exposes ``flow_threshold``,
+``cellprob_threshold``, ``normalize``, ``min_size``, ``niter``, ``augment`` and ``rescale``; the app
+passed **none** of them, and the one knob it did expose was on auto. So there was a great deal of
+headroom and no way to reach it.
+
+Four candidates, in the order they are worth suspecting for these images:
+
+1. **``cellprob_threshold``** (Cellpose default 0.0) — the recall lever. Lowering it admits
+   lower-confidence masks, which is the direct answer to "faint cells are being missed".
+2. **``flow_threshold``** (default 0.4) — rejects masks whose flow field does not reconstruct cleanly,
+   which disproportionately penalises ELONGATED, irregular cells. That is precisely a pHDF.
+3. **Per-block normalisation.** Segmentation runs in blocks and Cellpose percentile-normalises each
+   input it is handed, so every block is normalised independently and the effective threshold drifts
+   across a mosaic with uneven illumination. This predicts *patchy* misses rather than uniform ones —
+   a hypothesis worth testing rather than a diagnosis.
+4. **The block margin**, ``max(128, diameter)`` — at auto-diameter that is 128 px, and a fibroblast
+   longer than the margin straddling a seam is at risk.
+
+**Methodological decision — measure before choosing, and do not judge by count alone.** There is no
+ground truth here, so a higher cell count cannot by itself mean a better setting: lowering a threshold
+finds more objects and some of those are debris. ``scripts/tune_segmentation.py`` therefore runs a grid
+of settings over one crop of a real bright field and reports, per setting, the count **plus** the area
+and elongation distributions **plus** a rendered overlay. Elongation is the statistic that separates
+the two explanations: recovering a spindly fibroblast raises the fraction of objects with a >3:1 axis
+ratio, whereas admitting noise raises the fraction of small round ones. The overlay is what actually
+decides it; the numbers only say where to look.
+
+On a synthetic control (140 elongated cells, a third of them deliberately faint) the sweep behaves as
+intended: baseline finds 106, ``cellprob -2 + flow 0.8`` finds 128 (+20.8%) with the elongated fraction
+holding at 95.3% and the small fraction at 1.6% — i.e. the recovered objects are still cell-shaped.
+**That number is from a synthetic image and says nothing about any real well**; it is evidence the
+instrument works, not a recommendation.
+
+**What changed in the app.** ``make_cellpose_runner`` accepts ``flow_threshold``,
+``cellprob_threshold``, ``normalize`` and ``min_size``. A knob left at ``None`` is not forwarded, so the
+untuned call stays byte-identical — and the check is ``is not None`` rather than truthiness, because
+``0.0`` is both Cellpose's default and a legitimate explicit choice, which is exactly how a knob gets
+silently dropped. The Segment Cells panel gained "Shape tolerance (flow)" and "Detection threshold",
+defaulting to Cellpose's own 0.4 and 0.0 so nothing changes until they are deliberately moved. They are
+passed explicitly rather than omitted, so a session records what it actually used — which is what makes
+a segmentation reproducible after the settings have been changed.
+
+**Verification.** The full suite passes. Six new tests pin the forwarding contract, including that an
+explicit ``0.0`` for either threshold is forwarded rather than treated as unset, and that a diameter of
+0 still means auto. The sweep script was run end to end on a synthetic image before being handed over.
+The knobs were confirmed to reach the runner in the **running** application, with the panel defaults
+verified equal to Cellpose's own. The dangling-globals guard earned its keep again, catching a
+``QDoubleSpinBox`` used in a method whose import list did not include it — a silent ``NameError`` on a
+path no unit test constructs.
+
+
+## 2026-07-26 — The same display-vs-state fault again, one layer up: the image itself
+
+**Motivation.** Opening a saved experiment, clicking A1 and going to Targeting Setup showed A1
+correctly. Clicking A3 — which has no images at all — and going back showed **A1's bright field, A1's
+fluorescence filename, and "Readout Computed: 4100 Cells"**, with the title bar correctly reading
+"well A3". Reported the day after the overlay fix below, and it is the same fault one layer up.
+
+**What the previous fix missed.** The overlay repaint covered the scatter items found by grepping for
+the `_show_ / _refresh_ / _redraw_ / _rerender_` naming pattern. The **image items** do not follow that
+pattern and were not in the list, and neither were the two filename labels or the readout indicator.
+So the cell dots cleared and the picture underneath them did not. A probe against the running app:
+
+    AFTER-A3  bf_item_img=True  fl_item_img=True  fl_label='A1_FL.tif'  state_bf=False
+
+Finding the first instance by naming convention was the mistake. The convention described how the
+*overlays* happened to be named, not what the class of fault was — anything holding a copy of well
+state is exposed, whatever it is called.
+
+**What changed.** `targeting_display._clear_well_display` blanks the bright-field item, the
+fluorescence item, the zoom-detail item (which holds full-resolution pixels cropped from `bf_img` and
+survives independently of the overview) and the bright-field filename label, back to exactly what a
+fresh launch shows. It lives in the display module because that is where display knowledge belongs —
+the swap driver should not be reaching into image items. The two status labels are deliberately *not*
+set there: `_refresh_fl_status` and `_refresh_readouts_indicator` already derive theirs from state, so
+calling them after a reset is itself the clear. All three names joined `OVERLAY_REFRESHERS`, which the
+anti-drift test already pins against `TargetingWindow`.
+
+**On finding the rest.** Rather than reason about what else might hold a copy, the app was probed
+empirically: enumerate every `QLabel` / `QLineEdit` / image-bearing attribute on the targeting window,
+snapshot before and after opening an empty well, and report everything that did not change. Thirteen
+came back; all thirteen were static help text, instrument settings that *should* persist (numerical
+aperture), correct empty-state defaults ("(no scan loaded)"), or one false positive where `AppState`
+itself matched the image test. That is a much better answer than "I think I got them all", and it took
+one run.
+
+**Verification.** The full suite passes. The real-application check now asserts the images and both
+filename labels alongside the overlay counts, and is mutation-tested: suppressing the image clear fails
+with "the previous well's brightfield is still displayed", reproducing the report exactly.
+
+
+## 2026-07-26 — Clearing the state is not clearing the canvas: one well's cells drawn on another's image
+
+**Motivation.** Switching from a segmented well A1 to A3 and loading A3's bright field left A1's green
+cell dots and orange blank markers drawn on top of A3's image. Reported from the running application,
+with a screenshot showing several thousand of another well's cells over an unsegmented field.
+
+**Why the existing guard did not catch it.** The cross-well contamination reset works — a probe against
+the running app confirms `mosaic_cells` is `[]` and `blank_px` empty immediately after the swap. The
+scatter items are the problem: pyqtgraph keeps whatever was last pushed into it, and nothing asked the
+overlays to repaint from the now-empty state. So the measurement was `state cells: 0 | DRAWN: 12`.
+
+This is the more dangerous orientation of the fault. **The data was right and only the picture was
+wrong**, which means nothing downstream disagrees with anything else — no export is wrong, no
+statistic is off, no assertion anywhere fails. The operator is the only detector. And a picture showing
+thousands of cells on a well that has none is exactly the sort of thing that gets believed.
+
+The guard written for the original contamination bug asserted `mosaic_cells == []` and passed
+throughout. It checked the data and never looked at what was drawn from it — a distinction that had not
+mattered before, because every previous path into a well ran the `_restore_*` pipeline, which repaints
+as a side effect of restoring. The fresh-well and empty-well paths are the first that clear state
+without going through it.
+
+**What changed.** `WellSwapDriver.OVERLAY_REFRESHERS` names the eight display methods fed by per-well
+state — cells, blanks, exclude/include polygons, nuclei, landmark corners, coverage, focal bands — and
+`_clear_well_overlays` calls each after any reset, on both the empty-well and the images-only paths.
+Each is re-read from state rather than blanked directly, so calling them *is* the clear: `_show_mosaic_cells`
+already empties every scatter when there are no cells. They are called defensively — a display that
+cannot repaint must not abort a well swap, since a stale overlay is a visible problem the operator will
+report while an aborted swap is a broken application. Repaint happens **before** the new image is
+applied, so it cannot wipe anything the load itself draws.
+
+**Verification.** The full suite passes. Five new unit guards assert the refreshers are *called* on both
+fresh paths, in the right order, that a raising refresher does not abort the swap, and — anti-drift —
+that every name still exists on `TargetingWindow`, since a renamed display method would silently stop
+clearing its overlay with no visible failure until an operator saw one well's cells on another's image.
+The real-application check asserts the **canvas**: it draws 12 cells and 6 blanks into well A1, opens an
+untouched well, and requires both counts to be zero. Mutation-tested by removing the repaint — it fails
+with "the previous well's overlays are still drawn on the new well: cells/blanks (12, 6)", reproducing
+the report exactly.
+
+**The lesson, stated for next time.** A guard over GUI state must assert what is *rendered*, not only
+what is stored, wherever the two are held separately. Here they were, and the test that existed could
+never have failed.
+
+
+## 2026-07-26 — The tabs follow the selected well, and an empty well is openable
+
+**Motivation.** After entering A1's parameters, selecting A3 on the plate and clicking Targeting Setup
+showed **A1's** images. The operator was looking at one well while believing they were working in
+another — and anything loaded next would have been filed under the wrong well. The accompanying
+question was the practical one: *how is one supposed to input the bright field and fluorescence for
+each well, then?*
+
+**The cause was a deliberate design decision that did not survive contact with the bench.** The plate
+architecture separates *selecting* wells (choosing what to edit metadata for, possibly several at once)
+from *opening* one (binding it to Targeting Setup / Explore / Results). That separation is defensible
+on paper and wrong in practice: nothing about clicking a well and then clicking a tab suggests the two
+are unrelated, and the failure is silent — the wrong well's data simply appears.
+
+A second, compounding fault: `swap_active` **refused** a well holding neither a bundle nor images. So
+the well the operator had just configured — metadata entered, no images yet — was precisely the well
+that could not be opened. There was no route from "I selected A3" to "A3 now has its images", which is
+what made the first fault a dead end rather than a detour.
+
+**What changed.**
+
+*Opening an empty well is now how it gets its contents.* `swap_active` accepts any well of the
+experiment; the driver decides what materialising means for each case — load the bundle, build from the
+images, or (new) reset to a **clean workspace belonging to that well**. The reset is the same
+contamination guard the images path uses, which matters here more than anywhere: without it the
+previous well's cells and label mask would sit under whatever bright field is loaded next, and a
+stranded label map attributes one well's cells to another.
+
+*`ModeRouter` grew a pre-switch hook.* It is the one place that sees every mode change, so it is where
+a hook belongs; it stays generic and knows nothing about wells. A hook returning `False` vetoes the
+switch — used when a swap is aborted by its own guards, because landing on a tab showing a different
+well than the one selected is exactly what this exists to prevent. A hook that *raises* is logged and
+ignored rather than allowed to veto: a broken hook must not strand the operator on the current tab.
+
+*The Experiment panel reports its selection.* The plate widget is rebuilt on every mode switch, so the
+selection cannot live inside it; the controller holds it and the pre-switch hook reads it. Switching to
+Targeting Setup, Explore or Results now activates the selected well first — and does nothing at all
+when the selection already is the active well, so an ordinary tab click never re-materialises a well.
+
+*Any well of an open experiment is openable*, empty included; with no experiment open, none are,
+because there is nowhere to put anything.
+
+**The resulting workflow**, which is the answer to the question asked: select a well, go to Targeting
+Setup, load its bright field and fluorescence, save — the save is already aimed at that well's slot. Or
+stay on the plate and use "Set Up Well…", which attaches the images without leaving it. Both routes now
+end in the same place.
+
+**A note on the harness.** The first run of the extended verification **hung** rather than failed: the
+swap's unsaved-changes prompt is modal and cannot be answered headlessly. `gui_capture` patches
+`dialogs.confirm` for exactly this reason and the verification script now does the same. This is the
+second time in two days that a wrong-dialog assumption produced a hang instead of a failure — an
+unanswerable modal is much harder to diagnose than an assertion, because nothing names the test that
+stopped.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` is at 28 checks against the
+running application, three of them new and written directly from the report: selecting A3 and switching
+tabs shows `A3_BF.tif` (not A1's); an empty well opens to a clean workspace with the previous well's
+cells, labels and image gone and the save already aimed at `wells/D3.zip`; and switching tabs without
+changing the selection re-opens nothing.
+
+
+## 2026-07-26 — "Is this an experiment or a session?" — making saving legible
+
+**Motivation.** Three related reports from the running application, all versions of one question. A
+screenful of plate parameters was entered with no indication it had been saved. The window title named
+a session while the panel named an experiment. And loading a bright field in Targeting Setup while an
+experiment was open, then pressing Save, prompted for a **session filename** — leaving the operator to
+ask, reasonably, which of the two things they were working in.
+
+**What was actually true.** The parameters were already saved. A probe against the running app
+confirmed that a single field commit leaves `{'metadata': {'cell_type': 'pHDF'}}` in `experiment.json`
+immediately — the index is rewritten on every edit. Nothing anywhere said so, and `File ▸ Save As`
+(a session action) refuses without a bright field, so the one control the operator reached for reported
+failure while the data was already on disk. Silent success is indistinguishable from silent failure,
+and here it was actively contradicted by the only feedback available.
+
+**The model, stated.** Inside an experiment it is both, hierarchically: the **experiment** is the
+document (a folder), and each **well's** work is a session bundle within it. The operator should
+therefore never be asked to name a session file while an experiment is open — they should be asked
+which *well* they just imaged, which is a question about their bench work rather than about the file
+layout. That is the change.
+
+**What changed.**
+
+*Saving is now stated, not implied.* The Experiment panel carries a save line under the title that says
+where entries go **before** any typing ("Saving to Plate A.rexp — every entry is written as you make
+it"), and after each edit reports the actual outcome of the write. Success and failure differ in
+wording *and* colour: a failed write must never read as a success, and colour alone is not a message.
+The outcome comes from the write itself rather than from an assumption that it worked.
+
+*The window title names the experiment.* `Raman Cell Explorer — Plate A Experiment — Saved`, and with a
+well open `— well A3 — Unsaved changes`. With a well open the indicator describes that well's session;
+with no well open it describes the experiment's own last write. The well's bundle filename is
+deliberately not shown — inside an experiment `wells/A3.zip` is an implementation detail.
+
+*A save inside an experiment goes to a well.* `claim_session_for_well` intercepts the save while an
+experiment is open: if the pending path already points inside the experiment folder it saves silently,
+and otherwise it asks which well, then aims the save at that well's slot. The well is **pre-selected**
+from the bright-field filename (`A1_BF.tif` → A1) as a suggestion the operator confirms — never an
+automatic assignment, because filing one well's data under another to save a click is not a trade worth
+making. Overwriting a well that already holds measurements asks first. Declining falls back to the
+ordinary Save-As prompt rather than erroring, and with no experiment open the single-session workflow is
+byte-for-byte unchanged.
+
+*`File ▸ Save Experiment`* confirms the index is written, so "did that save?" has an answer that does
+not depend on trusting an invisible mechanism.
+
+**A note on the earlier tuple bug.** The `(text, ok)` defect recorded in the previous entry left a real
+folder on disk named `('Plate A', True).rexp` — a declined experiment, materialised under a Python
+literal. Worth recording because it shows the blast radius of that class of bug: it did not merely
+crash, it wrote. The new `dialogs.choose_item` returns the same `(item, ok)` shape and its docstring
+states plainly that callers must unpack it.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` is at 25 checks against the
+running application, six of them new — the panel states its save target before any edit; an edit
+reports saved *and* is confirmed present in `experiment.json`; `Save Experiment` confirms rather than
+erroring; Herb's exact scenario aims the save at `wells/A5.zip` after suggesting A5 from the filename;
+an already-aimed save does not prompt again; and with no experiment open the fallback is the ordinary
+Save As, including when the aiming hook itself raises.
+
+
+## 2026-07-26 — The window title names the experiment, and a launch no longer claims unsaved changes
+
+**Motivation.** Creating an experiment called "Plate A Experiment" left the title bar reading
+`Raman Cell Explorer — Untitled session — Unsaved changes`. It named nothing the operator had just
+done, and asserted unsaved work that did not exist.
+
+**Two separate faults.** The first is a gap in the multi-well work: the title only ever described the
+*session*, and the session is a well **inside** an experiment. With the experiment now being the
+document, the title had nothing to say about it. The second is older — the app has always launched
+claiming unsaved changes. Panel construction seeds a default with
+`_state.setdefault("fl", FLState.new_state_dict())`, and `"fl"` is in `SAVABLE_KEYS`; unlike a routed
+key, a missing `_extra` key really is inserted, so the shared state's dirty hook fires during
+construction. This was **verified as pre-existing** by running a boot probe against `d63dd4a`, the last
+commit before any of the multi-well code — it reported `_dirty = True` there too. Worth stating
+plainly rather than assuming: the two faults arrived from different directions and only looked like one
+bug because they appear in the same string.
+
+**What changed.** The title now reads, with an experiment open::
+
+    Raman Cell Explorer — Plate A Experiment
+    Raman Cell Explorer — Plate A Experiment — well A3 — Unsaved changes
+
+Three decisions inside that. The saved/unsaved indicator appears **only once a well is open**, because
+that flag describes the well's session; an experiment on its own has nothing pending, since its index
+is rewritten on every edit, so claiming "Unsaved changes" there would describe work that does not
+exist. The well's bundle filename is deliberately **not** shown — inside an experiment `wells/A3.zip`
+is an implementation detail and the operator is looking for the plate they named. And the
+single-session form is untouched when no experiment is open, so the older workflow reads exactly as
+before.
+
+The experiment name and open well are published into the shared state under `experiment_name` and
+`active_well_id`, both deliberately absent from `SAVABLE_KEYS`: they describe what is on screen rather
+than what is in the file, so writing them cannot mark the session dirty, and they survive the per-well
+state reset on a swap, which clears only savable and well-derived keys.
+
+`_settle_launch_state` clears the construction-time flag, guarded so that it only ever fires for a
+launch with **nothing open** — if a session is already named, its flag was set by the load/save path
+and is not ours to clear. It is called *before* the `_CAPTURE_READY` branch rather than after, so the
+headless harness settles identically and can verify it; placed after, the check would have passed in
+the real app and been invisible to the script meant to prove it.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` is now at 19 checks against the
+running application, three of them new: the launch title is exactly `Raman Cell Explorer` with the
+dirty flag clear, the title names an open experiment without claiming unsaved work, and it names the
+open well (`Raman Cell Explorer — Dox verify — well A3 — Saved`) without leaking the bundle filename.
+The launch state is captured from the booted app before anything is created, so the assertion is about
+the real launch rather than a reconstruction of it.
+
+
+## 2026-07-26 — A shipped crash in New Experiment, and why the verification missed it
+
+**Motivation.** Creating an empty experiment from the File menu crashed immediately with
+`QLabel.__init__ called with wrong argument types: QLabel.__init__(tuple)`. Reported from the running
+application, on the very first action a new user would take.
+
+**What went wrong.** `dialogs.text_input` returns `(text, ok)` — a **tuple** — as its own docstring
+says. The New Experiment handler treated it as a string:
+
+    name = dialogs.text_input(owner, "New experiment", "Name for this experiment:")
+    if not name:
+        return
+
+That is two defects in one line. A Cancel returns `("", False)`, and a non-empty tuple is **truthy**,
+so the guard never fired and an experiment was created that the operator had explicitly declined. The
+tuple was then written into `Experiment.name`, and the panel's `QLabel(exp.name or "Experiment")`
+raised, taking the whole tab down. The folder name was derived from the tuple's repr as well, so a
+declined experiment would have appeared on disk under a Python literal.
+
+**Why the verification did not catch it.** `scripts/verify_multiwell.py` called
+`controller.new_experiment(...)` directly and never went through the menu handler, so the entire
+dialog-handling path — where the bug lived — was untested by the one check that runs the real
+application. A test that stops one layer below the user's actual entry point does not cover the entry
+point. The script now drives `_wire_experiment_file_actions` itself with only the file dialog patched,
+and asserts both that the name arrives as a `str` and that the panel title renders from it.
+
+**What changed.** New Experiment now asks **one** save-file question instead of a name prompt followed
+by a directory prompt: the typed filename *is* the folder, its stem *is* the experiment's name, and
+the `.rexp` suffix is added if omitted. That removes the tuple path entirely rather than patching
+around it. Two independent guards were added behind it, because a name reaches a `QLabel` and Qt
+raises on anything that is not a string: `create_experiment` coerces with `str(name or "")`, and the
+panel titles with `str(exp.name)`. Either alone would have prevented the crash; both are cheap.
+
+**Also — experiments now default to the session-bundle folder.** New and Open both start in
+`data/targeting/sessions`, resolved from the targeting window's `_sessions_dir()` through a new
+`default_location()` on the experiment controller, so experiments sit beside the session files the
+operator already looks for. The location remains fully changeable in the dialog.
+
+**A second lesson, about the test suite.** Updating the handler left three older tests patching the
+*old* dialogs; the new code then reached a **real** `QFileDialog`, which opened a modal that can never
+be answered under the offscreen platform and hung the run indefinitely. It surfaced only as a timeout
+with no failing test named. A test that patches the wrong dialog does not fail — it blocks. Worth
+remembering when a suite stops rather than fails.
+
+**Verification.** The full suite passes. `scripts/verify_multiwell.py` now runs 16 checks against the
+running application, including the menu handler end to end and the default location resolving to the
+real sessions directory.
+
+
+## 2026-07-26 — Shared multi-well captures, capture-scoped illumination correction, and an honest cross-well comparison
+
+**Motivation.** With per-well images working, the two requirements deferred from the multi-well design
+were built: a single image deliberately covering **N wells at once** (so their fluorescence is
+comparable by construction — one lamp, one gain, one instant), and a side-by-side comparison of wells.
+The second is worthless without the first being handled correctly, which is what most of this entry is
+about.
+
+**What.** A **capture** is now a first-class object on the experiment: one image, registered with its
+own identity, from which wells are cut as rectangular regions. `session/capture_split.py` holds the
+rules (Qt-free); `app/capture_split_dialog.py` is where the operator draws a region per well over a
+downsampled preview. Regions are stored in the parent's full-resolution frame, are freely sized, and
+are assigned all-or-nothing. `session/well_compare.py` pools the per-well view records and
+`app/well_compare_dialog.py` displays them.
+
+**Methodological correction — the direction of the flat-field error.** The previous entry recorded
+that flat-fielding each cropped well separately would *erase* a real between-well difference,
+flattening it toward unity. **That was wrong in direction**, and the measurement corrected it. On a
+synthetic capture whose illumination rises 1x to 3x across the field, holding two wells of *equal*
+true intensity: uncorrected they read 1.910x apart; per-crop correction leaves them **1.910x** apart —
+identical to three decimal places; a model fitted over the whole capture brings them to 1.102x against
+a truth of 1.000. Per-crop correction flattens the gradient *within* each well and normalises each to
+its own illumination level, so the difference *between* wells is left exactly as it was. The mechanism
+is therefore a **failure to remove** a spurious difference, not the erasure of a real one — and by the
+same mechanism a real difference stays masked when the gradient opposes it. The conclusion (fit once
+over the capture) is unchanged, but the reasoning that produced it was loose, and the numbers rather
+than the argument settled it. The same measurement was then reproduced through the real readers and
+swap driver: truth 1.000, raw 1.833, per-crop 1.833, capture-fitted 1.206.
+
+**Methodological decision — the correction now carries its scope.** `compute_readouts_dual` accepts an
+illumination model fitted elsewhere plus the well's parent-frame origin, and records
+`provenance["scope"]` as `'capture'` or `'image'`. `correct_readouts` gained that origin, which is
+what bridges a crop's well coordinates to a capture-indexed model; omitting it looks every cell up at
+the wrong place in the illumination field, which is worse than not correcting at all. The model is
+fitted over the whole capture *before* cropping, and a rotated crop is refused outright, because the
+per-well regions are recorded in the capture's own frame and rotating first would take the wrong
+pixels. The fitted field is runtime-only and re-derived on every materialize, so a stale model can
+never outlive the capture it came from.
+
+**Methodological decision — the comparison states its own validity.** Placing two wells side by side
+implies they are comparable whether or not they are, so the verdict is computed from the data and
+shown first: wells sharing a capture are comparable; wells from different captures, or imaged
+separately, are not, because exposure and gain are unverified — the exact caveat carried by the
+existing A1-vs-A3 result, now derived rather than remembered. A third case is the one that would
+otherwise be missed: wells that *do* share a capture but whose correction was fitted per crop are
+flagged with a caveat, since by the measurement above their between-well difference was never removed.
+A ratio shown for non-comparable wells is labelled *descriptive only*. This is why the view record now
+carries `flatfield_scope` alongside the capture id.
+
+**Verification.** The full suite passes. Beyond unit coverage — the coordinate scaling, the
+all-or-nothing assignment, the refusal of an unnamed or duplicated region, the three comparability
+verdicts, the exclusion of excluded cells from a well summary — `scripts/verify_multiwell.py` drives
+the **running application** through all three phases: 14 checks, all passing, including splitting a
+real capture into two wells, opening one and confirming it carries the capture-scoped field over the
+right parent frame, the flat-field measurement above through the real pipeline, and both
+comparability verdicts.
+
+
+## 2026-07-26 — Multi-well experiments: per-well images, an experiment folder, and the flat-field rule for shared captures
+
+**Motivation.** The Experiment tab presented a 24-well plate the application could never fill. The
+container was bootstrapped from whatever session happened to be open, with the well id hardcoded to
+`A1`, and the plate map was serialised *inside that session's* `.zip` — so an experiment literally
+lived inside one of its own wells and could not reference siblings. With bright-field and fluorescence
+images in hand for wells A1, A3 and A5, there was nowhere to put two of them, and "Open in Targeting"
+was permanently disabled for every well but one. Two further requirements were folded into the design
+rather than deferred: wells must eventually be comparable side by side, and a future acquisition will
+image **N wells in a single exposure** so their fluorescence is comparable by construction.
+
+**What.** An experiment is now a self-contained, movable folder — `experiment.json` alongside
+`wells/<id>.zip` and `views/<id>.npz` (`session/experiment_store.py`). Each well bundle remains
+today's exact session format, so save, load and the active-well swap reuse the single-session path
+verbatim and saving one well never rewrites the other 23. A well's images are described by a tagged
+*source*: `{"kind": "file"}` for independent per-well tiffs, or `{"kind": "crop", "capture", "roi"}`
+for a region of a shared multi-well capture (`session/well_source.py`). The status ladder gained an
+**`imaged`** rung — a well holds images for the whole interval between setup and measurement, during
+which it is neither merely configured nor acquired — and status is now derived from *content* rather
+than from the mere existence of a bundle. A "Set Up Well…" action attaches a bright field and an
+optional fluorescence image to the selected well; `File ▸ New Experiment` / `Open Experiment` create
+and open the folder.
+
+**Methodological decision — flat-field correction must be fitted on the parent capture, not on each
+crop.** This is the finding that shaped the storage model, and it affects quantitative data.
+`imaging/fl_channels.estimate_flatfield` fits an illumination model from *whatever image it is
+handed*, and `flatfield_divisor` normalises that model by `model["mean"]` — the mean of the fitted
+field over that same image. Consequently, if wells are cropped out of a shared capture and each crop
+is flat-fielded independently, **each well's background is normalised to its own illumination level, so the BETWEEN-well
+difference is left exactly where it was.** Measured on a synthetic capture whose illumination rises
+1x to 3x across the field, holding two wells of *equal* true intensity: uncorrected they read 1.910x
+apart, per-crop correction leaves them 1.910x apart — identical to three decimal places, i.e. no
+better than applying no correction at all — and a model fitted over the whole capture brings them to
+1.102x against a truth of 1.000. Per-crop correction removes the gradient *within* each well and
+nothing between them, so a spurious difference survives and a real one can stay masked, while
+`provenance.applied` reports success either way.
+
+The
+rule adopted is therefore: for crop-sourced wells the illumination model is fitted **once on the
+parent capture** and each cell's divisor is looked up at **parent-frame coordinates** (cell centroid
+plus the well's region origin). This is also the argument for storing crops as `(capture, roi)` rather
+than exporting split tiff files: writing independent files discards the region origin and the parent
+link, making the correct lookup unreconstructable, whereas the stored pair makes comparability
+*structural* — a well cannot forget which exposure it came from. The direction of this error was initially recorded WRONG in this
+notebook — as per-crop correction *erasing* a real difference — and the measurement above corrected
+it: the mechanism is a failure to remove, not an erasure. The numbers, not the reasoning, settled it.
+
+**Methodological decision — the cross-well contamination reset.** Opening a well that has images but
+no saved bundle runs the bare bright-field/fluorescence loaders, which, unlike a session load, have no
+`_restore_*` pipeline behind them to overwrite what the previous well left in the shared `AppState`.
+The repository already carries this scar (see `test_session_carryover.py`): one well's nucleus mask,
+hand-drawn nuclei and `{cell_id: status}` map once stayed resident under another well's image. A
+stranded label map **attributes one well's cells to another**, and an excluded cell is dropped from
+every downstream statistic at the ingest choke-point, so this is a data-integrity control rather than
+housekeeping. `core/app_state.reset_well_state` clears every carrier explicitly, and its surface is
+*derived* from the routing table — every routed key except the in-flight flags, unioned with
+`SAVABLE_KEYS` — so a key added later is covered automatically. The surface is deliberately wider than
+`SAVABLE_KEYS`: `um_per_px` is re-derived and therefore not savable, but carrying one well's
+microns-per-pixel into another would misplace every coordinate in it.
+
+**Methodological decision — the index stores facts, not derived display state.** Painting a 24-well
+plate must not open 24 bundles, so the expensive question "does this well hold Raman?" is cached in
+the index beside a `(mtime, size)` stamp of the bundle it was determined from; a bundle changed
+outside the application drops the cache to *undetermined* rather than trusting it. `has_spectra` is
+tri-state on purpose — `None` ("not yet determined", what a legacy import records) is a different
+claim from `False` ("determined to hold none"), and an unreadable bundle must not be reported to the
+operator as an unmeasured well. The index deliberately stores that fact rather than a derived status
+string, which could disagree with the facts stored beside it.
+
+**Verification.** The full suite passes: 2 995 tests, 41 skipped, none failing (100 new). Every new guard was mutation-tested — the discipline of proving a
+test goes red on the bug it guards, reverting one statement at a time. Removing the state reset
+reproduces the historical failure verbatim ("well A1's label mask survived into A3"); narrowing the
+reset surface to `SAVABLE_KEYS` loses the calibration; mis-naming the in-flight slice wipes the
+`_saving` flag mid-save; a blanket `None` reset breaks the mutable list defaults that the manual
+cell-draw path appends to; opening the crop branch ships the flat-field trap; bypassing the
+field-of-view check records a mismatched image pair; and reverting the open gate to bundle-only makes
+an images-only well unreachable again. Coverage spans the index round-trip and folder move, the stamp
+invalidation, source resolution for both kinds, the region-outside-image refusal, the header-only
+image probe, the channel-layout match predicate (including the transposed-image rejection), the panel
+wiring, and the view-record signature changing when a cell is excluded or the segmentation changes.
+The build was also verified **against the running application**, not only through unit tests.
+`scripts/verify_multiwell.py` boots the real app the way `gui_capture` does — popping
+`QT_QPA_PLATFORM` so Qt uses the native platform and a real GPU, stubbing `napari.run` so construction
+does not enter the blocking loop, and taking over at `_CAPTURE_READY` — then drives the production
+Experiment widget with real tiffs written to a temporary folder. All nine checks pass: the experiment
+folder is created and adopted, three wells are attached and paint as `imaged`, the index on disk
+records their sources, a mis-sized fluorescence image is refused, opening an images-only well runs the
+real bright-field and fluorescence loaders and leaves no trace of the previous well's labels, cells,
+nucleus map or calibration, the ordinary Save is aimed at that well's slot in the folder, returning to
+the plate writes the comparison record, and the tab renders. (An earlier claim in this session that the
+application could not be launched was wrong: it was made after forcing `QT_QPA_PLATFORM=offscreen` and
+then `QT_OPENGL=software`, and it was those settings rather than the app that failed.) The static
+structural guards — dangling globals, self-attribute existence, closure conversion, function-length
+ceiling, title case — all pass as well.
+
+
+## 2026-07-23 — Named well-groups: a middle cascade tier for treatment/control sets, with a group editor
+
+**Motivation.** Bulk edit wrote independent per-well overrides, but a real plate has reusable *groups* —
+"Dox 200 nM" = B1–B3, a control column, a cell-type block — that share a condition and must be re-editable
+as a unit and travel as a design variable. Per plate spec §4.1 / §7.5, named well-groups add a middle
+cascade tier.
+
+**What.** The container (`session/experiment.py`) gained `groups = {name: {wells, metadata}}` and the
+cascade now resolves **well override → named group → plate default** (most-specific wins); among multiple
+groups holding a well, the **last-defined** group that sets the field wins. `add_group` / `set_group_field`
+/ `remove_group` / `groups_of_well` manage them, `well_status_of` counts group membership as "configured",
+and the groups round-trip through the session (`experiment_meta`). The panel (`app/experiment_panel.py`)
+surfaces this through the existing edit-scope selector: a **"Make Group…"** action turns the current
+Ctrl/Shift-click multi-selection into a named group and switches the editor to it; the scope selector gains
+a "Group: <name>" entry per group; editing at group scope writes the shared field (cascading to members);
+a **purple** source badge marks a group-inherited value (distinct from teal "well" and amber "plate"); and
+a member well reads as "configured" on the plate map even before it is directly touched.
+
+**Methodological decision.** The multi-group precedence — last-defined wins — is a deliberate,
+*documented* call (a well in "Controls" and "Huh7" resolves the field from whichever group was defined
+later); it is easy to revise to a different rule (e.g. explicit group priority) if the experimental design
+calls for it. The full cascade is plate default < named group < per-well override.
+
+**Verification.** Container tests cover the group cascade, well-beats-group-beats-plate, last-defined
+precedence, removal, id validation/de-dupe, status via membership, and the serialization round-trip; panel
+tests drive make-group-from-selection, a group-scope edit cascading to all members, the well-scope badge
+showing group inheritance, and a member reading as configured. Rendered offscreen in group-edit mode (the
+"Dox 200 nM" group, amber mode banner, purple "set" badge). App + session + metrics + title-case suites
+green (449).
+
+## 2026-07-23 — Bulk edit across a plate selection: Ctrl/Shift-click several wells and set a field on all of them
+
+**Motivation.** The parameter editor could configure one well (or a plate-wide default), but a real plate
+assigns the same treatment / media / seeding to a *set* of wells — a treatment group, a control column.
+Per the plate spec §7.5, the plate now supports multi-selection and bulk edit.
+
+**What.** `_PlateWidget` gained an **additive** multi-selection: a plain click selects one well (resetting
+the set), Ctrl-click toggles a well in or out of the set, and Shift-click extends the row-major range from
+the current primary to the clicked well; every selected well draws a ring, with the primary (last-touched)
+well's ring the thickest. The panel's field write-back now applies to **every selected well** in per-well
+scope (the plate-default scope is unchanged); the editor heading reads "Parameters — N wells" and the
+breadcrumb lists the selection and warns "an edit applies to all". The single-well API (`selected`,
+`select()`) is deliberately unchanged — `selected_wells` is the new set surface — so all the existing
+selection behaviour and tests are preserved.
+
+**Methodological note.** This is the enabler for named well-groups (§4.1), a middle cascade level
+(plate → group → well), which remains deferred: bulk edit writes independent per-well overrides today, not
+a shared group object, so re-editing the group later means re-selecting its wells. The named-group object
+(reusable membership + its own cascade tier) is the next increment.
+
+**Verification.** New tests drive the real click-selection code path — Ctrl toggle, plain-click reset,
+Shift range, a bulk edit landing on all three selected wells, and the heading/breadcrumb reflecting the
+count. The experiment-panel + container suites stay green; rendered offscreen with four wells ringed and a
+"4 wells selected" breadcrumb.
+
+## 2026-07-23 — The Experiment tab becomes a real parameter-entry instrument: a typed cascade editor with persistence
+
+**Motivation.** The Experiment tab shipped as a read-only plate viewer — a 24-well plate and a cascade
+*inspector* that could display a well's metadata but offered no way to enter it. A plate experiment's whole
+value is its design (cell types, seeding, media, treatments, fixation, stain) and the group variables that
+structure later analysis, and none of it could be recorded in the app. This rebuild makes the tab a
+functional parameter-entry instrument.
+
+**What was implemented.** The panel (`src/raman/app/experiment_panel.py`) is now a full-width two-pane
+instrument. LEFT: the 24-well plate (bigger, click-select / double-click-open), a **"Color wells by"**
+selector that paints the plate by status or any recorded categorical variable (a plate-map heatmap), a
+legend, a selection breadcrumb, and the Open-in-Targeting action. RIGHT: a scrollable, typed **parameter
+editor** — every field in the design's catalog (§4.2) grouped into sections, each entered through the right
+input type (categorical combo / number+unit / integer), with an **"Editing scope"** selector (This well vs
+Plate default) that is the CSS-like cascade control, and a per-field **source badge** (well / plate /
+unset) showing where each effective value comes from. The container (`src/raman/session/experiment.py`)
+gained the entry primitives `ensure_well` / `resolve_field` / `set_field` (the plate-default→per-well
+cascade, most-specific-wins, empty clears) and JSON serialization (`experiment_meta_dict` /
+`apply_experiment_meta`). Entered metadata now **persists** through a session save/load: a new unrouted
+savable key `experiment_meta` follows the proven `ml_runs` recipe (`SAVABLE_KEYS` + the save manifest + the
+restore loop), and the Experiment controller factory serializes on every edit (a whole-value write that
+fires the AppState dirty hook) and re-hydrates the container on load — all wired inside the factory via
+`targeting_window._state`, so `main()` (at the CI line ceiling) did not grow.
+
+**Methodological decisions.** The plate→well **cascade is the mechanism for group variables**: a plate
+default plus per-well overrides is exactly how a scientist encodes "cell type is constant across the plate,
+treatment varies within it" — the confound structure the replicate-aware statistics will later stand on. A
+data-scientist persona review drove two field-catalog choices: **stain is categorical, not free text** (it
+is the platform's primary label variable, so "Fixable Blue" vs "fixable blue" must collapse and it must be
+selectable in color-by), and a scalar **Confluency at acquisition** covariate was added. A UI/UX + developer
++ data-scientist review then caught two defects that were fixed before commit. First, a genuine
+**cascade-visibility trap**: switching to "Plate default" scope changed nothing visible and, worse, editing
+a field that a well overrides wrote the plate default while the well override silently kept taking effect —
+the scientist would see their typed value but a different value would apply. The editor is now scope-aware:
+plate scope loads and reconciles against the plate defaults directly, the heading changes to "Plate
+defaults — all 24 wells", and an unmistakable amber banner announces the mode; after every edit the widget,
+badge, and stored value are reconciled so they always agree. Second, a **data-loss hazard** of the known
+`_lm_num` class: a non-empty but unparseable numeric (a European decimal comma, "1,5") silently *cleared*
+the field; now a decimal comma is accepted and any still-unparseable entry keeps the prior value rather than
+deleting it. Categorical combos also commit on a menu pick / edit-finished rather than on every keystroke,
+so partial values never reach the container and the dirty hook fires once per real edit.
+
+**Scope note (what persists, what is deferred).** Entered metadata — the experiment name, the plate
+defaults, and per-well overrides — round-trips through the active session bundle. The larger
+Project/multi-plate persistence (one experiment spanning many wells' bundles), the timeline event log (§5),
+named-group creation as a third cascade level (§4.1), multi-well bulk edit (needs plate multi-select),
+add-plate with batch identity (§7), the confounding/balance screen (§11), quantitative color-by gradients,
+and canonical concentration-magnitude normalization for trend tests (§10.1) remain deliberately deferred,
+with their data seams laid.
+
+**Verification.** New unit tests cover the container cascade + serialization round-trip, the panel's typed
+write-back at both scopes, the plate-scope no-shadow guarantee, the source-badge states, color-by
+repainting, the decimal-comma / invalid-numeric keep-not-clear behaviour, and the persistence round-trip
+end-to-end (hydration on build + a whole-value write firing the dirty hook on a **real** AppState, tested
+through the controller factory). The app + session + codebase-metrics suites pass (431 tests; `main()`
+unchanged). The panel was rendered offscreen on the native platform in both well and plate scope and
+reviewed by screenshot.
+
+## 2026-07-23 — Adversarial review of the Machine Learning window: real bugs fixed, dead surfaces wired, honesty tightened
+
+**Motivation.** With the ML window redesigned, a 25-agent adversarial review (a developer lens, a
+data-scientist lens, and a wiring-gap lens, each finding then verified by an independent skeptic) went over
+its wiring and code. It returned twenty-one verified findings — several real bugs, one honesty defect I had
+just introduced, and a set of inert placeholders that were genuinely wireable to real data today.
+
+**What was fixed (bugs).** (1) *Save / Export stayed disabled after a mode switch or session reload.* The
+panel is rebuilt on every switch and reloads its runs from the session, but the two registry buttons were
+only ever enabled inside a live train event, so a reopened session showed a populated leaderboard with the
+actions greyed out. Their enabled state is now derived from the run list (`_sync_registry_buttons`), called
+wherever the runs change. (2) *`_on_load_model` crashed on a valid-JSON but wrong-shaped file* (a top-level
+list, or a non-mapping `run`): the structural extraction sat outside the try/except. It now validates the
+shape inside the guard and reports a clear error, matching the export handler's never-crash contract, and
+also refreshes the registry so a loaded already-registered model appears. (3) *Swap-safety gap:* the
+`ml-train` worker group — whose completion writes the savable `ml_runs` — was never quiesced by the
+active-well swap driver, so a swap mid-train could persist one well's run into another well's session. It
+is now cancelled on a swap (the run's compute already checks `task.cancelled` and returns `None`), closing
+the cross-well contamination path; the swap-driver coverage test that caught this is green again.
+
+**What was wired (dead surfaces → real data).** The generic target picker was a dead placeholder; it now
+lists the dataset's real per-cell columns read through the injected Explore source — the FL readouts (the
+actual labels, e.g. Live/Dead), the open `sample_meta` columns, and cell area. The "Cells:" line now shows
+the active well's real cell count. And leave-one-batch-out availability is driven by the real per-cell
+`batch_id` count (LOBO is a valid split only with ≥ 2 batches), instead of static text. Each read is
+attribute-guarded, so before a session is loaded the surfaces stay at their placeholders; because the mode
+is rebuilt on every switch, they refresh with the current dataset without a persistent listener (which
+would leak across the rebuilt panels). The run's configuration (modalities / split / auto-HPO) is now kept
+with its persisted record and export.
+
+**Methodological decisions.** Two fixes are about scientific credibility, not code. First, the Results
+banner had come to assert "*metrics use leave-one-batch-out (LOBO)*" — a **false claim**: this dataset is
+one batch, so LOBO is not performed. (I introduced this in the redesign's terminology pass; the review's
+data-scientist lens caught it.) It now frames LOBO as a future unlock, consistent with the within-batch
+caveat. Second, the synthetic learning curve plateaued at ρ ≈ 0.40 — the project's real headline number —
+inviting a preview shape to be mistaken for, or to leak, the actual result; its values were changed to a
+shape that deliberately does not coincide with any real metric. Both keep the standing rule that nothing
+synthetic or aspirational is ever presented as a measured result. No quantitative pathway changed; the
+compute is still the seeded, pure, clearly-`preview` stub.
+
+**Verification.** `test_ml_panel.py` grew to 23 tests — seven new regression/honesty guards (registry
+button state after reload, `_on_load_model` on wrong-shaped JSON, the confusion matrix showing em-dashes
+not synthetic counts on a preview, the banner not asserting LOBO, the run config being recorded, and the
+`ml_runs` dirty-hook firing on a **real** `AppState` rather than a dict stand-in) plus three wiring guards
+(target picker + cell count from a dataset, LOBO unlocking at two batches, placeholders with no dataset).
+The two highest-value guards were mutation-checked — each goes red on the exact bug it guards and green when
+restored. The `well_swap` worker-quiesce coverage test and the full session + app suites pass (414 tests).
+
+## 2026-07-23 — The Machine Learning window gets a design system: a calm light-theme instrument, honesty intact
+
+**Motivation.** The Machine Learning window shipped (2026-07-22) as a reviewable layout skeleton with a
+wired-but-synthetic compute stub. Reviewed as a whole it read as raw Qt rather than a scientific
+instrument: no typographic hierarchy (titles, labels, body, and captions all within ~1–2 px of the same
+size), five pyqtgraph plots on pure-black grounds detonating against the otherwise hardcoded-light app, a
+tall dense Configure form, "preview × 4" metric cards that read as broken/empty, and large dead space on
+the sparse tabs. To ground the redesign in more than one taste, four UI/UX-expert personas each critiqued
+the window from offscreen screenshots and a fifth synthesised their findings into a prioritised, concrete
+redesign plan; a sixth persona then verified the implemented result against the original problems.
+
+**What was implemented (presentation only, in `src/raman/analysis/ml_panel.py`).** A single design system
+scoped to the panel root: one teal accent (`#2C6E8F`) tying the primary action, the selected tab, and the
+plot pens; a four-step type scale and white "card" group boxes via a stylesheet set on the panel root
+(scoped so it cannot collide with napari or the sibling analysis panels); a header block with the mission
+sentence demoted to a subtitle and the provisional build-status split out into a status pill;
+underline-accent tabs; a light pyqtgraph theme applied **per widget** (not the global `pg.setConfigOption`,
+which would recolour every other panel's plots too) so the plots belong to the page; graded left-accent
+honesty bars that rank the mandated warnings by role (amber = permanent methodological caveat, red = build
+status, blue = interpretive guidance); the primary "Train and evaluate" action lifted into a persistent
+footer so it is always visible; the seven target shortcuts rebuilt as an aligned badge grid so the
+availability matrix scans down a column; the four metric cards staged as a MODEL group beside a
+cooler-toned CONTROL · NULL FLOOR group so "model beats null" reads pre-attentively; a two-column
+diagnostics grid (which roughly halved the Results scroll height, 3101 → ~2100 px); ROC/loss legends; a
+compact confusion matrix; capped-width deliberate empty states on the Leaderboard/Registry and Virtual
+staining tabs; and a ghosted, visibly-disabled placeholder for the eventual predicted-multiplex output.
+
+**Methodological decisions (why this is more than cosmetics).** The window's scientific value rests on its
+honesty scaffolding, so every load-bearing element was **re-weighted, never removed**: the within-batch
+banner, the red "synthetic — NOT your data" strip and its visibility gating, the data-availability badges,
+and — critically — the two control cards (morphology-only and label-permutation) staying in the same row
+and at the same size as the model scores. Four choices specifically protect against a reviewer mistaking
+the stub for a result: (1) the synthetic result plots are drawn **dashed and muted**, not solid and
+saturated — a deliberate "this is provisional" cue, with the primary series reserved to switch to a solid
+accent only when real compute lands; (2) the metric value slot renders the `preview` token as a small pill
+rather than a large numeral, preserving the "never present a fabricated number" discipline; (3) the
+confusion matrix — a table of hard integers, which reads as a real result far more than a dashed curve
+does — shows **em-dashes** during a preview rather than the stub's synthetic counts, so the token
+discipline is consistent across every scalar surface (a second-pass review caught that the earlier version
+printed the synthetic counts here, an inconsistency with the disciplined metric cards); and (4) the
+Live/Dead chip on Virtual staining is amber ("within-batch"), not green, because green reads as
+"validated" and would contradict the very caveat the amber banners establish. Cross-validation terminology
+was normalised to **leave-one-batch-out (LOBO) / out-of-batch** throughout (dropping "block"/"out-of-block")
+to match this notebook and the eventual compute layer, so batch/block never read as two concepts. No
+quantitative pathway changed — the compute is still the seeded, pure, clearly-`preview` stub; the
+config-in / result-dict-out seam it plugs into is untouched.
+
+**Verification.** The 13 tests in `src/raman/analysis/test_ml_panel.py` stay green — they pin the four
+sub-tabs, the always-present within-batch honesty text, the data-availability-badged shortcuts, the
+preview-token discipline (a run writes the literal `preview` token, never a number), every result plot
+drawing at least one item, and the leaderboard/registry session round-trip. The codebase-metrics gate is
+green. The window was rendered offscreen on the native Qt platform (real fonts) across six iterations, each
+reviewed by screenshot; that loop caught and fixed defects the unit tests could not see — tab-label text
+clipping (Qt sizes a tab from the widget font but drew a larger stylesheet font, so the label overflowed
+and clipped; fixed by setting the tab-bar font in code), an oversized confusion matrix, a cramped
+leaderboard table with a residual scrollbar, and the confusion-matrix honesty inconsistency above. No
+committed GUI widget-tree golden covers this mode, so nothing was re-blessed.
 
 ## 2026-07-22 — The Two-Band Scatter looked collapsed, but the data was fine: a stale scatter view range
 

@@ -18,6 +18,34 @@ else:
     _Base = object
 
 
+#: How many segmentation runs this PROCESS has started. The crash that mattered only ever happened on
+#: a second press, and the log could not tell a second run from a first — so the count is recorded.
+_SEG_RUN_COUNT = 0
+
+
+def _seg_run_note(knobs, diam, W, H):
+    """Write the "a segmentation is starting" breadcrumb, from the worker thread, before any heavy
+    work. Records the run number and the OS thread, because both were the missing facts.
+
+    The OS thread id is here because a POOLED thread reused across runs is what carried the stale
+    pybind11 thread-state pointer behind "Fatal Python error: _PyThreadState_Attach". If a future
+    crash log ever shows two runs sharing one thread id, the pool hardening has regressed.
+
+    Never raises: a breadcrumb must not be the thing that breaks a run.
+    """
+    global _SEG_RUN_COUNT
+    try:
+        import threading
+        from raman.core.crash_logging import crash_log_note
+        _SEG_RUN_COUNT += 1
+        crash_log_note(
+            f"segmentation run #{_SEG_RUN_COUNT} starting: thread={threading.get_native_id()} "
+            f"diameter={diam or 'auto'} flow={knobs.get('flow_threshold')} "
+            f"cellprob={knobs.get('cellprob_threshold')} image={W}x{H}")
+    except Exception:
+        _logger.debug("could not write the segmentation start breadcrumb", exc_info=True)
+
+
 class SegmentationMixin(_Base):
     def _ensure_blank_labels(self):
         """Return the label mask, reconstructing it from the cell outlines (and
@@ -46,7 +74,7 @@ class SegmentationMixin(_Base):
                 labels = None
         return labels
 
-    def _apply_segmentation_result(self, cells):
+    def _apply_segmentation_result(self, cells, for_well=None):
         """Install a fresh segmentation result into state, invalidating everything keyed to the OLD
         cell numbering.
 
@@ -57,8 +85,29 @@ class SegmentationMixin(_Base):
         ``segment_mosaic_iter`` renumbers every cell ``i + 1``, so cell id 7 after a re-segmentation
         is a DIFFERENT physical cell from id 7 before it. Anything keyed on the old ids is therefore
         not merely stale but actively WRONG, and must be dropped here rather than left for a
-        consumer to trip over."""
+        consumer to trip over.
+
+        ``for_well`` is the well the run was STARTED for. If the active well has changed since — the
+        operator switched wells while the segmentation was still running — the result is discarded.
+        Measured 2026-07-27: without this, 77 of well A1's cells were written into A3, silently, and
+        A3 would then be saved with them, exported for targeting and measured. Nothing downstream
+        disagrees, because every consumer sees one consistent and wrong well.
+
+        The segmentation runs on napari's ``thread_worker`` rather than through ``qt_worker`` with a
+        ``group=``, so the swap's worker quiesce never reached it. This stamp holds regardless of how
+        the well changed, including routes added later.
+        """
+        active = self._state.get("active_well_id")
+        if for_well and active and for_well != active:
+            self._log(f"Discarded a segmentation computed for well {for_well} — well {active} is "
+                      f"open now. Re-run it on {active} if you still want it.", color="orange")
+            _logger.warning("dropped stale segmentation: computed for %s, active is %s",
+                            for_well, active)
+            return
         self._state["mosaic_cells"] = cells
+        # Record the settings alongside the cells they produced. Without this the next session cannot
+        # tell what made them, and "find more cells" steps from Cellpose's defaults instead.
+        self._record_segmentation_params(len(cells))
         self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
         # The label MASK is keyed on cell id too, and is the one that bites hardest: consumers do
         # `labels[y, x] -> cid` (the Results BF click handler) and `labels == cid` (the BF overlays),
@@ -96,11 +145,252 @@ class SegmentationMixin(_Base):
     def _pick_cell(self, x, y):
         return _tgeo.pick_cell(self._state.get("mosaic_cells") or [], x, y)
 
+    def _segmentation_knobs(self):
+        """The tuning knobs for this run, read from the panel on the GUI thread.
+
+        Returned as explicit values rather than omitted-when-default: the run then records exactly
+        what it used, which is what makes a segmentation reproducible after the settings are changed.
+        The panel's defaults ARE Cellpose's, so an untouched panel segments exactly as before.
+        """
+        def _val(name, fallback):
+            w = getattr(self, name, None)
+            try:
+                return float(w.value())
+            except Exception:
+                return fallback
+
+        return {"flow_threshold": _val("_seg_flow_thr", 0.4),
+                "cellprob_threshold": _val("_seg_prob_thr", 0.0)}
+
+    def _on_find_more_cells(self):
+        """Step the detector one rung more sensitive and segment again.
+
+        One press = one defined step + a re-run, because the button says "find more cells" and setting
+        two numbers without re-running would not have found anything. Every guard on the ordinary
+        Segment Cells path still applies — the committed-rounds hard lock and the re-segmentation
+        confirm both live in :meth:`_on_segment_mosaic`, which this calls rather than reimplements.
+        """
+        from raman.imaging.segment_mosaic import next_sensitivity_step
+        if self._segmentation_in_flight():
+            self._log("A segmentation is already running — wait for it to finish before asking for "
+                      "more cells.", color="orange")
+            return
+        # Step from what produced the cells ON SCREEN, not from whatever the widgets happen to show.
+        # MEASURED 2026-07-27: a saved well held 9941 cells made at flow 0.8 / cellprob -3.0, the
+        # manifest stored neither number, so reopening it left the knobs at Cellpose's defaults. This
+        # button then stepped to rung 1 (0.5 / -1.0) — LESS sensitive than what made those cells —
+        # re-segmented, and replaced 9941 with 6059. "Find more" delivered fewer.
+        knobs = self._segmentation_baseline()
+        before = len(self._state.get("mosaic_cells") or [])
+        nxt = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
+        if nxt is None:
+            from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
+            self._log(LADDER_EXHAUSTED_HINT, color="orange")
+            self._refresh_sensitivity_label()
+            return
+        _idx, step = nxt
+        # The guarantee, independent of where the baseline came from: a pass that could only find
+        # fewer cells than are already on screen must not run at all. This holds even for a legacy
+        # session that carries no record, and even if restoring the parameters ever regresses.
+        if before and (step["cellprob_threshold"] > knobs["cellprob_threshold"]
+                       or step["flow_threshold"] < knobs["flow_threshold"]):
+            self._log(f"Refusing to re-segment: the {before} cells on screen were found at a MORE "
+                      f"sensitive setting (shape tolerance {knobs['flow_threshold']}, detection "
+                      f"{knobs['cellprob_threshold']}) than this would use. Running it would find "
+                      f"fewer cells, not more.", color="orange")
+            return
+        self._seg_flow_thr.setValue(float(step["flow_threshold"]))
+        self._seg_prob_thr.setValue(float(step["cellprob_threshold"]))
+        self._refresh_sensitivity_label()
+        self._log(f"Segmenting again, {step['label']}"
+                  + (f" (was {before} cells)." if before else "."), color="gray")
+        self._on_segment_mosaic()
+
+    def _on_find_fewer_cells(self):
+        """Step the detector one rung LESS sensitive and segment again — the mirror of the button
+        above.
+
+        Overshooting is easy, because the ladder's rungs do not cost the same: past the measured
+        cliff a single press roughly quintuples the fraction of sub-100 px objects. Undoing it should
+        cost one press too, not a trip back to two numbers the operator would have to look up.
+
+        Deliberately NOT subject to the never-find-fewer refusal in :meth:`_on_find_more_cells`.
+        Finding fewer cells is this button's entire purpose; the refusal exists to stop a button
+        labelled "more" from delivering less, and applying it here would disable the undo.
+        """
+        from raman.imaging.segment_mosaic import prev_sensitivity_step
+        if self._segmentation_in_flight():
+            self._log("A segmentation is already running — wait for it to finish before stepping "
+                      "back.", color="orange")
+            return
+        # Same baseline as the forward walk: step down from what produced the cells on screen, not
+        # from whatever the widgets happen to show after a well was reopened.
+        knobs = self._segmentation_baseline()
+        prev = prev_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
+        if prev is None:
+            self._log("Already at Cellpose's own default sensitivity — there is no less sensitive "
+                      "rung below it. If too much is still being detected, exclude regions or set "
+                      "the cell diameter by hand.", color="orange")
+            self._refresh_sensitivity_label()
+            return
+        _idx, step = prev
+        before = len(self._state.get("mosaic_cells") or [])
+        self._seg_flow_thr.setValue(float(step["flow_threshold"]))
+        self._seg_prob_thr.setValue(float(step["cellprob_threshold"]))
+        self._refresh_sensitivity_label()
+        self._log(f"Segmenting again, one rung back — {step['label']}"
+                  + (f" (was {before} cells)." if before else "."), color="gray")
+        self._on_segment_mosaic()
+
+    def _segmentation_baseline(self):
+        """The settings to measure "more sensitive" AGAINST: those that produced the cells currently
+        on screen, falling back to the widgets.
+
+        The widgets are not authoritative. They are reset to Cellpose's defaults whenever a well is
+        opened, while the cells drawn over the image may have come from a far more sensitive run in an
+        earlier session — so trusting them makes "find more cells" walk backwards and destroy the
+        better result. ``seg_params`` is written when a segmentation completes and restored from the
+        manifest, so it survives the round trip that the widgets do not.
+
+        Falls back to the widgets when there is no record (a fresh well, or a session saved before
+        these were persisted) and when there are no cells to protect — in both cases there is nothing
+        the record could tell us that the widgets do not.
+        """
+        knobs = self._segmentation_knobs()
+        rec = self._state.get("seg_params") or {}
+        if not (self._state.get("mosaic_cells") or []):
+            return knobs
+        try:
+            flow = float(rec["flow_threshold"])
+            prob = float(rec["cellprob_threshold"])
+        except (KeyError, TypeError, ValueError):
+            return knobs
+        # Whichever is MORE sensitive wins: an operator who hand-raised the knobs above the recorded
+        # run means it, and the record must not drag them back down.
+        return {"flow_threshold": max(flow, knobs["flow_threshold"]),
+                "cellprob_threshold": min(prob, knobs["cellprob_threshold"])}
+
+    def _record_segmentation_params(self, n_cells):
+        """Remember what produced this cell set, so a later session can step forward from it."""
+        knobs = self._segmentation_knobs()
+        _combo = getattr(self, "_seg_model_combo", None)
+        _model = _combo.currentData() if _combo is not None else "cpsam"
+        self._state["seg_params"] = {
+            "flow_threshold": float(knobs["flow_threshold"]),
+            "cellprob_threshold": float(knobs["cellprob_threshold"]),
+            "diameter_px": float(self._seg_mosaic_diam.value()),
+            "model": _model if isinstance(_model, str) else "cpsam",  # cpsam | cyto3 — segmentation provenance
+            "n_cells": int(n_cells),
+        }
+
+    def _refresh_sensitivity_label(self):
+        """Say which rung is in use, or 'custom' once the knobs no longer match one.
+
+        Showing a rung the settings have drifted from would be worse than showing nothing — it is the
+        label an operator would read back when writing up what they did.
+        """
+        from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+        lbl = getattr(self, "_lbl_sensitivity", None)
+        if lbl is None:
+            return
+        knobs = self._segmentation_knobs()
+        match = next((s for s in SENSITIVITY_STEPS
+                      if s["flow_threshold"] == knobs["flow_threshold"]
+                      and s["cellprob_threshold"] == knobs["cellprob_threshold"]), None)
+        if match is None:
+            lbl.setText("Sensitivity: custom (set by hand)")
+        else:
+            lbl.setText(f"Sensitivity: {match['label']}")
+        at_top = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"]) is None
+        btn = getattr(self, "_btn_find_more_cells", None)
+        if btn is not None:
+            # A greyed-out button with no explanation is the state the operator hit and could not
+            # interpret. It stays disabled — pressing it genuinely could not do anything, and a button
+            # that runs a 45-second segmentation to change nothing is worse — but it now SAYS why, on
+            # itself and in its tooltip, and names the lever that is left.
+            from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
+            btn.setEnabled(not at_top)
+            btn.setToolTip(LADDER_EXHAUSTED_HINT if at_top else
+                           "Step the detector one rung more sensitive and segment again.")
+            back = getattr(self, "_btn_find_fewer_cells", None)
+            if back is not None:
+                from raman.imaging.segment_mosaic import prev_sensitivity_step
+                at_bottom = prev_sensitivity_step(knobs["flow_threshold"],
+                                                  knobs["cellprob_threshold"]) is None
+                back.setEnabled(not at_bottom)
+                back.setToolTip("Already at Cellpose's own default — there is nothing less "
+                                "sensitive to step back to." if at_bottom else
+                                "Step the detector one rung LESS sensitive and segment again.")
+            if at_top:
+                # Visible without hovering: a disabled control the operator cannot interpret is what
+                # sent them to ask why the button had stopped working.
+                lbl.setText(lbl.text() + " — this is the maximum; see the button's tooltip")
+
     def _default_cell_diam_px(self):
         # Fallback until cellpose has measured real cells (e.g. Load-CSV
         # path before any Run): assume a ~15 µm cell.
         px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.5
         return 15.0 / px
+
+    # --- Cell-diameter: physical (µm) ⇄ pixels ---------------------------------------------------
+    # The operator sizes cells in µm (what they know); segmentation needs pixels. µm is the anchor and
+    # the pixel spinbox — the value Cellpose actually receives — is derived from it through the pixel
+    # size. Every setter blocks the OTHER widget's signal so the two updates never ping-pong. 0 in
+    # either means "auto" (let Cellpose estimate), and 0 maps to 0 so auto is preserved both ways.
+    def _seg_pixel_size_um(self):
+        """Current µm/px, or 0 if the pixel-size widget is not up yet."""
+        spin = getattr(self, "_pxsz_spin", None)
+        return spin.value() if spin is not None else 0.0
+
+    def _sync_px_diam_from_um(self):
+        """Physical cell size → pixel diameter (the value segmentation reads)."""
+        px = self._seg_pixel_size_um()
+        um = self._seg_mosaic_diam_um.value()
+        dpx = int(round(um / px)) if (um > 0 and px > 0) else 0
+        self._seg_mosaic_diam.blockSignals(True)
+        self._seg_mosaic_diam.setValue(dpx)
+        self._seg_mosaic_diam.blockSignals(False)
+
+    def _sync_um_diam_from_px(self):
+        """The reverse — keep the µm readout consistent when the operator edits pixels directly."""
+        px = self._seg_pixel_size_um()
+        dpx = self._seg_mosaic_diam.value()
+        um = float(dpx) * px if (dpx > 0 and px > 0) else 0.0
+        self._seg_mosaic_diam_um.blockSignals(True)
+        self._seg_mosaic_diam_um.setValue(um)
+        self._seg_mosaic_diam_um.blockSignals(False)
+
+    def _on_seg_diam_um_changed(self, *_a):
+        self._sync_px_diam_from_um()
+
+    def _on_seg_diam_px_changed(self, *_a):
+        self._sync_um_diam_from_px()
+
+    def _on_pixel_size_changed_for_diam(self, *_a):
+        """A new pixel size (objective picked / metadata read) keeps the PHYSICAL cell size fixed and
+        re-derives the pixel diameter, so a diameter chosen in µm stays correct across objectives."""
+        um = getattr(self, "_seg_mosaic_diam_um", None)
+        if um is not None and um.value() > 0:
+            self._sync_px_diam_from_um()
+
+    def _on_seg_model_changed(self, *_a):
+        """Switching the segmentation model resets the sensitivity + diameter knobs to THAT model's
+        recommended defaults. cellpose-SAM and cyto3 interpret flow/cellprob differently and cyto3 is
+        diameter-sensitive, so leaving values tuned for one model when switching to the other is how a
+        cyto3 run inherits cellpose-SAM's cranked settings (the 0.8 / -3.0 that over-fragment). Setting
+        the widgets fires their own signals, so the sensitivity label and the µm↔px diameter sync follow
+        for free."""
+        from raman.imaging.segment_mosaic import model_defaults
+        combo = getattr(self, "_seg_model_combo", None)
+        model = combo.currentData() if combo is not None else "cpsam"
+        d = model_defaults(model)
+        self._seg_flow_thr.setValue(float(d["flow_threshold"]))
+        self._seg_prob_thr.setValue(float(d["cellprob_threshold"]))
+        self._seg_mosaic_diam.setValue(int(d["diameter_px"]))     # 0 = auto; also drives the µm field
+        name = "cyto3" if model == "cyto3" else "Cellpose-SAM"
+        diam_txt = "auto diameter" if not d["diameter_px"] else f"{int(d['diameter_px'])} px diameter"
+        self._log(f"{name} selected — reset to its defaults: shape tolerance "
+                  f"{d['flow_threshold']:.2f}, detection {d['cellprob_threshold']:.2f}, {diam_txt}.")
 
     def _refresh_readouts_indicator(self):
         cells = self._state.get("mosaic_cells") or []
@@ -259,6 +549,47 @@ class SegmentationMixin(_Base):
                   "acquiring; nucleus editing is still available.", color="red")
         return True
 
+    def _segmentation_in_flight(self) -> bool:
+        """True while a segmentation worker is running.
+
+        The progress dialog is deliberately non-modal so the run can be cancelled, which also leaves
+        both segmentation buttons clickable. Starting a second Cellpose run over a gigapixel mosaic
+        while the first still holds its GPU allocation is not a recoverable Python error — it takes
+        the process down with no traceback.
+
+        The ``_seg_running`` flag is a CACHE of that fact, cleared by the run's terminal callback
+        (``_teardown``). But that callback is not guaranteed to fire: ``run_task`` suppresses it for a
+        cancelled task, and drops it if the signal carrier dies mid-emit — either of which strands the
+        flag ``True`` and then blocks EVERY well swap for the rest of the session (measured 2026-08-06:
+        the operator hit exactly this, with the GPU idle and no worker alive). So reconcile the cache
+        against the worker THREAD, which is the ground truth: if the flag is set but the task is no
+        longer alive, the callback was lost — self-heal and report not-in-flight.
+        """
+        if getattr(self, "_seg_running", False) is not True:
+            return False
+        task = getattr(self, "_seg_task", None)
+        if task is not None and task.is_alive():
+            return True
+        _logger.warning("clearing a stale segmentation lock: the flag was set but no worker is alive "
+                        "(a lost terminal callback); it was blocking well swaps")
+        self._set_segmentation_running(False)
+        return False
+
+    def _set_segmentation_running(self, running: bool):
+        """Mark the run and reflect it on every button that can start one."""
+        self._seg_running = bool(running)
+        for name in ("_btn_segment_mosaic", "_btn_find_more_cells", "_btn_find_fewer_cells"):
+            btn = getattr(self, name, None)
+            if btn is not None:
+                btn.setEnabled(not running)
+        if not running:
+            # Restore whatever the committed-rounds lock and the ladder position say. The cell-edit
+            # lock is refreshed alongside it because the two move together under the one-pass rule —
+            # an invariant the suite pins (test_cell_edit_lock).
+            self._refresh_segment_lock()
+            self._refresh_cell_edit_lock()
+            self._refresh_sensitivity_label()
+
     def _on_segment_mosaic(self):
         # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
         # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
@@ -274,6 +605,10 @@ class SegmentationMixin(_Base):
         # already-acquired Raman and cells (spectra are keyed to this run's label
         # ids). If Raman has been collected, require an explicit confirmation —
         # this is not a recoverable operation for the measured data.
+        if self._segmentation_in_flight():
+            self._log("A segmentation is already running — wait for it to finish, or cancel it.",
+                      color="orange")
+            return
         import numpy as _np
         _has_raman = (self._state.get("band_results") is not None
                       or bool(self._state.get("measured_ids")))
@@ -299,9 +634,9 @@ class SegmentationMixin(_Base):
                  f"cells are renumbered. (The exclusions_log.csv history is "
                  f"preserved.)", color="red")
         self._mark_dirty()                            # (re)segmentation changes the saved cell set
-        from qtpy.QtWidgets import QApplication as _QApp3
         from qtpy.QtCore import Qt as _Qt3
         from raman.app import dialogs as _dialogs
+        from raman.core import qt_worker as _qt_worker
         import time as _t
         # Source of the image to segment: either a restored stitched mosaic
         # (composite blocks from its tiles via the plan) or — the normal case
@@ -318,17 +653,111 @@ class SegmentationMixin(_Base):
             self._log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
                  f"{exc}", color="red")
             return
+        # Which channel(s) Cellpose sees: bright field, fluorescence, or both stacked as a 2-channel
+        # image. FL resolves the confluent low-contrast cells that BF alone misses; combined lets the
+        # model use BF morphology AND FL signal. FL/combined need the fluorescence loaded and the same
+        # pixel frame as BF (they are, being acquired/stitched together).
+        _mode = self._seg_input_combo.currentData()          # "bf" | "fl" | "both"
+        _fl2d = None
+        if _mode in ("fl", "both"):
+            _flstack = (self._state.get("fl") or {}).get("stack")
+            if _flstack is not None and len(_flstack):
+                _fl2d = _np.asarray(_flstack[0])
+            if _fl2d is None:
+                self._log("Segment on fluorescence needs a fluorescence image loaded first.", color="red")
+                return
+            if _bf is not None and tuple(_fl2d.shape[:2]) != (int(_bf.shape[0]), int(_bf.shape[1])):
+                self._log(f"Bright field {tuple(_bf.shape[:2])} and fluorescence {tuple(_fl2d.shape[:2])} "
+                          f"are different sizes; they must match to segment on fluorescence.", color="red")
+                return
+        _mode_label = {"bf": "bright field", "fl": "fluorescence",
+                       "both": "bright field + fluorescence"}[_mode]
+        # Per-coverslip mode: hand Cellpose one drawn coverslip crop at a time instead of the whole
+        # slide, so block seams and per-block contrast normalisation never cross the gaps between
+        # coverslips. Needs the loaded slide ARRAY (not a composited mosaic) and the regions drawn.
+        _regions = self._state.get("slide_regions") or None
+        _by_region = bool(self._chk_seg_by_region.isChecked())
+        # CLAHE contrast enhancement, applied to the BRIGHT-FIELD channel only (FL is already high
+        # contrast) — SEGMENTATION ONLY; the raw images still drive the display and every readout.
+        _enhance = None
+        _enhance_spec = None                       # picklable form of _enhance for the cyto3 sidecar
+        if self._chk_seg_clahe.isChecked() and _mode in ("bf", "both"):
+            from raman.imaging.contrast import clahe_enhance as _clahe
+            _clip = float(self._seg_clahe_clip.value())
+            _enhance_spec = {"clahe_clip": _clip, "mode": _mode}
+            self._log(f"Enhancing bright-field contrast (CLAHE, strength {_clip:.3f}) for segmentation.")
+            if _mode == "both":
+                def _enhance(_a, _c=_clip):        # a is (H,W,2): enhance BF (ch0), keep FL (ch1)
+                    return _np.stack([_clahe(_a[..., 0], clip_limit=_c).astype(_np.float32),
+                                      _a[..., 1].astype(_np.float32)], axis=-1)
+            else:
+                def _enhance(_a, _c=_clip):
+                    return _clahe(_a, clip_limit=_c)
+        _src = None                                # the in-memory source array (2-D, or (H,W,2) combined)
         if st and st.get("plan"):
-            # Restored stitched-mosaic session: composite blocks from tiles.
+            # Restored stitched-mosaic session: composite blocks from tiles (bright field only).
+            if _mode != "bf":
+                self._log("Segment on fluorescence/combined needs the loaded images; this restored "
+                          "mosaic has only bright field — segmenting bright field.", color="orange")
+                _mode = "bf"; _mode_label = "bright field"
+            if _by_region:
+                self._log("Per-coverslip segmentation needs the loaded slide image — segmenting the "
+                          "whole mosaic instead.", color="orange")
+                _by_region = False
             plan = st["plan"]
             bfk = st.get("bf_channel") or plan["ref"]
             W, H = plan["W"], plan["H"]
             read_block = _seg.make_tile_reader(plan, bfk)
+            if _enhance is not None:               # enhance each composited block (halo hides the seams)
+                _base_rb = read_block
+
+                def read_block(x0, y0, x1, y1, _b=_base_rb, _e=_enhance):
+                    return _e(_b(x0, y0, x1, y1))
         else:
-            # Single pre-stitched BF image: read blocks from the loaded array.
-            H, W = int(_bf.shape[0]), int(_bf.shape[1])
-            read_block = _seg.make_array_reader(_bf)
+            # Single loaded image(s): build the source array for the chosen channel(s).
+            if _by_region and not _regions:
+                self._log("Place a box over each coverslip first (Slide Regions), then re-run to "
+                          "segment each coverslip separately.", color="red")
+                return
+            _bfc = _np.asarray(_bf).astype(_np.float32) if _bf is not None else None
+            if _mode == "bf":
+                _src = _bfc
+            elif _mode == "fl":
+                _src = _np.asarray(_fl2d).astype(_np.float32)
+            else:
+                _src = _np.stack([_bfc, _np.asarray(_fl2d).astype(_np.float32)], axis=-1)
+            H, W = int(_src.shape[0]), int(_src.shape[1])
+            # Per-coverslip enhances each crop on its own (via _enhance); the whole-image path bakes
+            # the enhancement in once here so the block engine reads it straight.
+            if _by_region:
+                read_block = None
+            elif _enhance is not None:
+                read_block = _seg.make_array_reader(_enhance(_src))
+            else:
+                read_block = _seg.make_array_reader(_src)
+        self._log(f"Segmenting on {_mode_label}.")
         diam = float(self._seg_mosaic_diam.value())
+        # Which model: cellpose-SAM in-process, or cyto3 in the cellpose-3 sidecar. Resolve + gate on the
+        # GUI thread so a missing sidecar (or a model that needs the in-memory image) is reported before
+        # any worker starts, not swallowed inside one.
+        _model = self._seg_model_combo.currentData()
+        _cp3_py = None
+        if _model == "cyto3":
+            from raman.imaging import cellpose3_env as _cp3env
+            _cp3_py = _cp3env.cellpose3_python()
+            if not _cp3_py:
+                self._log(_cp3env.SETUP_HINT, color="red")
+                return
+            if _src is None:                       # the restored-mosaic path reads tiles, not an array
+                self._log("cyto3 needs a loaded bright-field image — it can't segment a restored "
+                          "mosaic. Load the bright field, or choose Cellpose-SAM.", color="red")
+                return
+            self._log("Segmenting with cyto3 (cellpose-3 sidecar).")
+        # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
+        seg_knobs = self._segmentation_knobs()
+        # The well this run belongs to. Captured NOW so a result that arrives after a well swap can be
+        # recognised as belonging elsewhere and discarded rather than applied to whatever is open.
+        seg_for_well = self._state.get("active_well_id")
         # The Cellpose model load, GPU/VRAM probe, block-size auto-tune and
         # segmentation ALL run inside the worker below, so the UI never
         # blocks — even the model load (a few seconds) is off the GUI thread.
@@ -336,9 +765,21 @@ class SegmentationMixin(_Base):
         # sentinel yield. Block size is chosen dynamically and verified by a
         # measured probe that backs off on GPU out-of-memory.
         margin = max(128, int(round(diam))) if diam else 128
-        self._log("Segmenting cells — loading Cellpose model…")
+        if _by_region:
+            self._log(f"Segmenting each of {len(_regions)} coverslip(s) on its own — Cellpose sees one "
+                      f"coverslip at a time, never the whole slide.")
+        # Name the model in the loading message: cyto3 loads in the sidecar (subprocess start + cellpose 3
+        # + the model, a few seconds longer than the in-app model), so "Loading Cellpose model" alone
+        # reads as a hang. Only cyto3 differs from the shipped model, so it is the one worth naming. The
+        # dialog title-cases its label, so keep it short and plain; the log carries the sidecar detail.
+        if _model == "cyto3":
+            _dlg_msg = "Loading cyto3 model…"
+            self._log("Segmenting cells — loading cyto3 (cellpose-3 sidecar)…")
+        else:
+            _dlg_msg = "Loading Cellpose-SAM model…"
+            self._log("Segmenting cells — loading Cellpose-SAM model…")
         dlg = _dialogs.make_progress(
-            self, "Loading Cellpose model…", title="Segmenting cells",
+            self, _dlg_msg, title="Segmenting cells",
             cancel_label="Cancel", minimum=0, maximum=0)
         dlg.setValue(0)
         t0 = _t.time()
@@ -363,117 +804,154 @@ class SegmentationMixin(_Base):
             dlg.setValue(done)
 
         def _finish_ok(cells):
-            self._apply_segmentation_result(cells)
+            self._apply_segmentation_result(cells, for_well=seg_for_well)
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
 
-        # Run on a background thread (napari thread_worker) so the window
-        # stays responsive and can be brought to the front while a long
-        # segmentation runs. Progress/result are delivered to the main
-        # thread via Qt signals. Falls back to a synchronous run if
-        # thread_worker is unavailable.
-        try:
-            from napari.qt.threading import thread_worker as _tw
-        except Exception:
-            _tw = None
+        # Dispatched through qt_worker.run_task, like every other background job in this application.
+        # It was the last handler on napari's thread_worker, which runs its workers as QRunnables on
+        # the shared QThreadPool — a pooled OS thread that outlives the job. run_task uses a fresh
+        # threading.Thread that exits when it is done. That also gives the well-swap driver something
+        # it can actually quiesce; the thread_worker was structurally unreachable from it, which is
+        # why the for_well stamp on the result exists.
+        dlg.setWindowModality(_Qt3.WindowModality.NonModal)
+        # Cancellation is signalled with an Event owned by THIS run, never with Task.cancel():
+        # run_task suppresses every callback for a cancelled Task, so cancelling it would strand
+        # _seg_running=True and, with it, block every well swap for the rest of the session.
+        # Because the Task is never cancelled, on_done always fires and is the single teardown site —
+        # the role napari's `finished` signal played before.
+        import threading as _threading
+        cancel_ev = _threading.Event()
+        self._seg_cancel = cancel_ev
 
-        if _tw is not None:
-            dlg.setWindowModality(_Qt3.WindowModality.NonModal)
-            _segstate = {"cancelled": False, "done": False}
+        def _on_plan(blk, gpu, vram):
+            """The chosen plan, on the GUI thread. Replaces the old sentinel yield."""
+            self._log(f"  auto block size = {blk}px (GPU={gpu}"
+                      + (f", free VRAM {vram/1e9:.1f} GB" if vram else "") + ")")
+            dlg.setLabelText(f"Segmenting cells (block {blk}px)")
 
-            @_tw
-            def _job():
-                run_seg, gpu = _seg.make_cellpose_runner(diam)   # off-thread
-                free_vram = _seg.gpu_free_bytes()
-                start = _seg.choose_block_size(W, H, gpu, free_vram)
-                block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
-                                            start, margin=margin)
-                # sentinel: chosen block size + gpu flag + free VRAM
-                yield (-1, block, int(bool(gpu)), float(free_vram or 0))
-                gen = _seg.segment_mosaic_iter(read_block, W, H, run_seg,
-                                               block=block, margin=margin,
-                                               outlines=True)
-                cells = yield from gen
-                return cells
+        def _plan_note(blk, gpu, vram):
+            """...and to disk, because a hard GPU crash takes the in-app log with it. Written from the
+            WORKER thread on purpose: task.report is marshalled by a queued Qt connection that only
+            lands when the GUI thread next spins, so it cannot outrun a native abort. crash_log_note
+            is a synchronous line-buffered write."""
+            try:
+                from raman.core.crash_logging import crash_log_note
+                crash_log_note(
+                    f"segmenting: block={blk}px gpu={gpu} free_vram={vram/1e9:.1f}GB "
+                    f"diameter={diam or 'auto'} "
+                    f"flow={seg_knobs.get('flow_threshold')} "
+                    f"cellprob={seg_knobs.get('cellprob_threshold')} "
+                    f"image={W}x{H}")
+            except Exception:
+                _logger.debug("crash-log breadcrumb failed", exc_info=True)
 
-            worker = _job()
+        def _work(task):
+            # FIRST thing on the worker thread, before anything that can take the process down.
+            on_start = lambda: _seg_run_note(seg_knobs, diam, W, H)
+            on_plan = lambda blk, gpu, vram: (_plan_note(blk, gpu, vram),
+                                              task.report(("plan", blk, gpu, vram)))[0]
+            progress = lambda done, total: task.report(("block", done, total))
+            # NOT `or task.cancelled`: the Task is never cancelled by design, so that term is dead in
+            # the happy path and a trap if anything ever cancels it — the job would stop while run_task
+            # suppressed the callback that unlocks the UI.
+            is_cancelled = cancel_ev.is_set
+            on_region = lambda w, i, n, c: task.report(("region", w, i, n, c))
+            if _model == "cyto3":
+                # cyto3 can't run in this interpreter (cellpose 4) — hand the whole job to the cellpose-3
+                # sidecar process. The raw _src + the enhance SPEC cross the boundary (the closure can't);
+                # the child rebuilds the enhancement and runs the SAME segment_mosaic engine under cyto3.
+                from raman.imaging import cellpose3_worker as _cp3w
+                res = _cp3w.run_cellpose3_segmentation(
+                    _cp3_py, _src, W, H, by_region=_by_region, regions=_regions,
+                    diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance_spec,
+                    on_start=on_start, on_plan=on_plan, progress=progress,
+                    on_region=(on_region if _by_region else None), is_cancelled=is_cancelled)
+                return _seg.CANCELLED if res is _cp3w.CANCELLED else res
+            if _by_region:
+                return _seg.run_segmentation_by_regions(
+                    _src, _regions, diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance,
+                    on_start=on_start, on_plan=on_plan, progress=progress,
+                    on_region=on_region, is_cancelled=is_cancelled)
+            return _seg.run_segmentation_job(
+                read_block, W, H, diameter=diam, knobs=seg_knobs, margin=margin,
+                on_start=on_start, on_plan=on_plan, progress=progress, is_cancelled=is_cancelled)
 
-            def _on_return(cells):
-                _segstate["done"] = True
-                _finish_ok(cells)
+        def _on_progress(msg):
+            kind = msg[0]
+            if kind == "plan":
+                _on_plan(msg[1], msg[2], msg[3])
+            elif kind == "region":
+                _, well_id, index, count, n_cells = msg
+                self._log(f"  Coverslip {well_id} ({index}/{count}): {n_cells} cell(s).")
+                dlg.setLabelText(f"Segmenting coverslip {well_id} ({index}/{count})…")
+            else:
+                _upd(int(msg[1]), int(msg[2]))
 
-            def _on_error(exc):
-                _segstate["done"] = True
+        def _teardown():
+            """Release the UI lock and dispose of the dialog. Runs LAST, and exactly once."""
+            self._seg_cancel = None
+            self._set_segmentation_running(False)
+            try:
+                # QProgressDialog.close() EMITS canceled() — verified, once per close. Without this
+                # disconnect every successful run would log a cancellation and re-enter the cancel
+                # path. reset() before close() is the same teardown the nucleus dialog uses.
+                dlg.canceled.disconnect()
+            except Exception:
+                pass
+            try:
+                dlg.reset()
+                dlg.close()
+                dlg.deleteLater()
+            except Exception:
+                _logger.debug("closing the segmentation dialog", exc_info=True)
+
+        def _on_done(res):
+            # Result FIRST, lock released LAST: re-enabling the buttons before the cells are applied
+            # would re-open the double-start window this lock exists to close. `finally` so the lock
+            # is released even if applying the result raises.
+            try:
+                if res is _seg.CANCELLED:
+                    self._log("Segmentation cancelled.", color="red")
+                    return
+                _finish_ok(res)
+            finally:
+                _teardown()
+
+        def _on_error(exc):
+            try:
                 import traceback; traceback.print_exc()
                 self._log(f"ERROR during segmentation: {exc}", color="red")
+                # A failed run can leave the GPU model in a bad state; drop it so the next run
+                # rebuilds rather than inheriting it.
+                from raman.imaging.segment_mosaic import release_cellpose_model
+                release_cellpose_model()
+            finally:
+                _teardown()
 
-            def _on_finished():
-                dlg.close()
-                if _segstate["cancelled"] and not _segstate["done"]:
-                    self._log("Segmentation cancelled.", color="red")
+        def _on_cancel():
+            """Ask the run to stop at the next block boundary. Deliberately does NOT unlock the UI:
+            Cellpose still owns the GPU until the current block returns, and starting a second run
+            while the first holds its allocation is the double-start that takes the process down."""
+            if not cancel_ev.is_set():
+                cancel_ev.set()
+                self._log("Cancelling — finishing the current block first…", color="gray")
 
-            def _on_cancel():
-                _segstate["cancelled"] = True
-                worker.quit()
-
-            def _on_yield(dt):
-                if int(dt[0]) < 0:            # sentinel: block, gpu, vram
-                    _blk = int(dt[1])
-                    _gpu = bool(dt[2]) if len(dt) > 2 else False
-                    _vr = float(dt[3]) if len(dt) > 3 else 0.0
-                    vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
-                    self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
-                    dlg.setLabelText(f"Segmenting cells (block {_blk}px)")
-                    return
-                _upd(int(dt[0]), int(dt[1]))
-
-            worker.yielded.connect(_on_yield)
-            worker.returned.connect(_on_return)
-            worker.errored.connect(_on_error)
-            worker.finished.connect(_on_finished)
-            dlg.canceled.connect(_on_cancel)
-            dlg.show()
-            worker.start()
-            return
-
-        # ---- synchronous fallback (no thread_worker available) ----
-        dlg.setWindowModality(_Qt3.WindowModality.WindowModal)
-        _QApp3.processEvents()
-        try:
-            run_seg, gpu = _seg.make_cellpose_runner(diam)
-        except Exception as exc:
-            dlg.close(); import traceback; traceback.print_exc()
-            self._log(f"ERROR loading Cellpose: {exc}", color="red")
-            return
-        _free_vram = _seg.gpu_free_bytes()
-        _blk = _seg.autotune_block(
-            read_block, run_seg, W, H, gpu,
-            _seg.choose_block_size(W, H, gpu, _free_vram), margin=margin)
-        self._log(f"  auto block size = {_blk}px (GPU={gpu})")
-
-        class _Cancel(Exception):
-            pass
-
-        def _p(done, total):
-            _upd(done, total)
-            _QApp3.processEvents()
-            if dlg.wasCanceled():
-                raise _Cancel()
-
-        try:
-            cells = _seg.segment_mosaic(read_block, W, H, run_seg,
-                                        block=_blk, margin=margin, progress=_p,
-                                        outlines=True)
-        except _Cancel:
-            dlg.close(); self._log("Segmentation cancelled.", color="red")
-            return
-        except Exception as exc:
-            dlg.close(); import traceback; traceback.print_exc()
-            self._log(f"ERROR during segmentation: {exc}", color="red")
-            return
-        dlg.close()
-        _finish_ok(cells)
+        dlg.canceled.connect(_on_cancel)
+        dlg.show()
+        self._set_segmentation_running(True)
+        # Un-grouped on purpose: group supersession calls cancel() on the previous task, and a
+        # cancelled Task delivers no callbacks at all. The in-flight guard already prevents a second
+        # run, so there is nothing for a group to supersede.
+        self._seg_task = _qt_worker.run_task(
+            _work, on_done=_on_done, on_error=_on_error, on_progress=_on_progress,
+            name="cell-segmentation",
+            # Closing the window mid-run asks the job to stop at the next block boundary, and exit
+            # then WAITS for it — the guarantee napari's thread_worker used to provide via
+            # aboutToQuit -> waitForDone. Finalising the interpreter under a live CUDA call is its
+            # own class of fatal error.
+            on_quit=cancel_ev.set)
 
     def _on_flatfield_method_changed(self, *_):
         """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it
@@ -550,9 +1028,16 @@ class SegmentationMixin(_Base):
                 img = stack[idx]
                 # Keep BOTH the raw and the (optionally) flat-field-corrected readout, and
                 # record the modification — the raw is never discarded (data traceability).
+                # A well cropped from a shared multi-well capture carries the model fitted over that
+                # whole capture. Passing it makes the wells comparable; refitting per crop would
+                # leave the between-well illumination difference entirely uncorrected.
                 raw, active, prov = _flc.compute_readouts_dual(
-                    cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method)
-                if prov["applied"]:
+                    cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method,
+                    field=self._state.get("fl_capture_field"), offset=self._fl_offset())
+                if prov["applied"] and prov.get("scope") == "capture":
+                    self._log(f"Channel '{name}': flat-field corrected using the model fitted over "
+                              f"the whole capture (comparable across its wells).", color="gray")
+                elif prov["applied"]:
                     self._log(f"Channel '{name}': flat-field corrected (per image).",
                               color="gray")
                 elif flatfield_on:

@@ -143,6 +143,10 @@ class RegistrationMixin(_Base):
         complete landmarks (pixel + stage)."""
         import numpy as _np
         from raman.core import landmarks as _lmk
+        try:                                  # multi-coverslip: the per-coverslip coverage warning
+            self._refresh_slide_regions_summary()   # tracks the landmarks this fit is built from
+        except Exception:
+            _logger.debug("slide regions summary refresh skipped", exc_info=True)
         lms = self._state["landmarks"]
         comp = _lmk.complete_landmarks(lms)
         bf = self._state.get("bf_img")

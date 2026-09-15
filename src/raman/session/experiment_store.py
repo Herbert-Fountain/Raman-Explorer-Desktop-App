@@ -1,0 +1,328 @@
+"""experiment_store.py — the experiment FOLDER on disk. Pure: no Qt, no session_io, no arrays.
+
+An experiment is a self-contained, movable folder (multi-well design §4)::
+
+    Dox dose-response #3.rexp/
+    ├── experiment.json      the index — small, fast to read, the DISPLAY authority
+    ├── wells/A1.zip         a normal session bundle, today's exact format
+    └── views/A1.npz         the cross-well comparison record
+
+This module is the piece whose absence pinned the app to a single well: with the plate map serialised
+*inside* one session's ``.zip``, an experiment could not reference sibling wells, so only the loaded
+session could ever be a well. The index is that missing container.
+
+**Why a folder of bundles and not one archive.** Each well bundle is written and read by the existing
+single-session path unchanged, so save/load/swap reuse it verbatim; saving one well never rewrites the
+other 23 (they run ~1.6 GB each); and a well stays independently openable and shareable.
+
+**Movability.** Everything internal (``bundle``, ``view``) is stored RELATIVE with forward slashes and
+resolved against the folder on load, so the folder can be renamed, copied or moved between machines.
+Image ``source`` paths are the deliberate exception — they point outside the folder, so they stay
+absolute (a well whose tiff has moved is reported, never silently blank).
+
+**The cached fact.** Painting a 24-well plate must not open 24 zips, so the expensive question — does
+this well's bundle actually hold spectra? — is cached in the index next to a ``stamp`` of the bundle's
+``(mtime, size)``. If the bundle changed underneath, the cache is dropped to *undetermined* rather
+than trusted: the index is the display authority, and a stale cache would paint a lying plate.
+
+Note that the index stores ``has_spectra`` (a FACT) rather than a derived ``status`` string. Storing
+the derived value beside the facts it is derived from invites the two to disagree; ``well_status()``
+computes it on demand from the handle instead.
+"""
+from __future__ import annotations
+
+import json
+import os
+
+from raman.core.app_logging import get_logger as _get_logger
+from raman.session.experiment import (
+    Experiment,
+    WellHandle,
+    new_experiment,
+    normalize_gate,
+    plate_well_ids,
+    well_status,
+)
+from raman.session.timeline import timeline_from_dict, timeline_to_dict
+
+_logger = _get_logger("experiment_store")
+
+#: The index filename inside an experiment folder.
+INDEX_NAME = "experiment.json"
+#: Sub-folders the store owns.
+WELLS_DIR = "wells"
+VIEWS_DIR = "views"
+#: The index schema. A NEWER schema is refused rather than guessed at — a partially-understood index
+#: could mis-attribute a bundle to the wrong well, which silently mixes two samples' cells.
+SCHEMA_VERSION = 1
+
+
+# ---- canonical locations -------------------------------------------------------------------------
+
+def index_path(folder: str) -> str:
+    return os.path.join(str(folder), INDEX_NAME)
+
+
+def bundle_path_for(exp: "Experiment", well_id: str) -> str:
+    """Where well ``well_id``'s session bundle belongs inside its experiment folder."""
+    return os.path.join(_require_folder(exp), WELLS_DIR, f"{well_id}.zip")
+
+
+def view_path_for(exp: "Experiment", well_id: str) -> str:
+    """Where well ``well_id``'s cross-well comparison record belongs."""
+    return os.path.join(_require_folder(exp), VIEWS_DIR, f"{well_id}.npz")
+
+
+def _require_folder(exp: "Experiment") -> str:
+    if not exp.folder:
+        raise ValueError("this experiment has no folder — create or load it through experiment_store")
+    return str(exp.folder)
+
+
+# ---- create ---------------------------------------------------------------------------------------
+
+def create_experiment(folder: str, name: str = "", experiment_id: str | None = None) -> "Experiment":
+    """Lay out a NEW experiment folder and write its initial index.
+
+    Refuses to overwrite an existing experiment: the index is the only record of which bundle belongs
+    to which well, so clobbering it would orphan every well in the folder.
+    """
+    folder = str(folder)
+    if os.path.exists(index_path(folder)):
+        raise FileExistsError(f"{folder!r} already contains an experiment ({INDEX_NAME})")
+    os.makedirs(os.path.join(folder, WELLS_DIR), exist_ok=True)
+    os.makedirs(os.path.join(folder, VIEWS_DIR), exist_ok=True)
+    # Coerced: the panel puts this straight into a QLabel, which raises on a non-string. A caller
+    # handing in a prompt's (text, ok) tuple must not be able to crash the window it opens.
+    exp = new_experiment(name=str(name or ""), experiment_id=experiment_id)
+    exp.folder = folder
+    write_index(exp)
+    return exp
+
+
+# ---- write ----------------------------------------------------------------------------------------
+
+def _relativize(folder: str, path: str | None) -> str | None:
+    """An internal path as a folder-relative, forward-slashed string; ``None`` passes through. A path
+    that escapes the folder is kept ABSOLUTE rather than turned into a ``../..`` chain, which would
+    break the moment the folder moved — the thing relative paths exist to survive."""
+    if not path:
+        return None
+    try:
+        rel = os.path.relpath(str(path), folder)
+    except ValueError:                      # different drive on Windows — no relative form exists
+        return str(path)
+    if rel.startswith(os.pardir):
+        return str(path)
+    return rel.replace(os.sep, "/")
+
+
+def _well_entry(folder: str, h: "WellHandle") -> dict:
+    entry = {
+        "metadata": dict(h.metadata or {}),
+        "source": dict(h.source or {}),
+        "bundle": _relativize(folder, h.bundle_path),
+        "view": _relativize(folder, h.view_path),
+        "has_spectra": h.has_spectra,
+        "stamp": _stamp(h.bundle_path),
+    }
+    return {k: v for k, v in entry.items() if v not in (None, {}, )}
+
+
+def index_dict(exp: "Experiment") -> dict:
+    """The JSON-friendly index for ``exp``. Split out from :func:`write_index` so the exact serialised
+    shape is testable without touching the filesystem."""
+    folder = _require_folder(exp)
+    out = {
+        "schema": SCHEMA_VERSION,
+        "experiment_id": exp.experiment_id,
+        "name": exp.name,
+        "plate_meta": dict(exp.plate_meta or {}),
+        # The time course: numbered days, their real dates, and the events on them. Written even when
+        # empty, so an experiment that genuinely has none says so rather than leaving a reader to
+        # wonder whether the key was lost. Dates go out ISO — see raman.session.timeline.
+        "timeline": timeline_to_dict(exp.timeline),
+        "captures": {c: dict(v or {}) for c, v in (exp.captures or {}).items()},
+        "wells": {wid: _well_entry(folder, h) for wid, h in exp.wells.items()},
+    }
+    # The plate-wide fluorescence gate, written only once one has been APPLIED. An index is rewritten
+    # on every switch into Experiment mode, so a gate written unconditionally would put the shipped
+    # default into the file of every experiment whose Gate and Counts tab was never opened — and a
+    # reader could not tell that from a threshold the operator chose. Absence is honest and is the
+    # state every experiment starts in; presence means somebody set it (Experiment.gate_is_set).
+    if exp.gate_is_set():
+        out["gate"] = exp.gate_settings()
+    return out
+
+
+def write_index(exp: "Experiment") -> str:
+    """Write ``exp``'s index into its folder and return the path.
+
+    Written to a temporary file and then replaced atomically: the index is the only record of which
+    bundle belongs to which well, so a half-written one would orphan the whole experiment. On Windows
+    ``os.replace`` is atomic for an existing destination, which is the case that matters (a rewrite).
+    """
+    folder = _require_folder(exp)
+    os.makedirs(os.path.join(folder, WELLS_DIR), exist_ok=True)
+    os.makedirs(os.path.join(folder, VIEWS_DIR), exist_ok=True)
+    dest = index_path(folder)
+    tmp = dest + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(index_dict(exp), fh, indent=2, sort_keys=False)
+    os.replace(tmp, dest)
+    return dest
+
+
+# ---- the cached-fact stamp -------------------------------------------------------------------------
+
+def _stamp(path: str | None) -> dict | None:
+    """``{'mtime', 'size'}`` for a bundle, or ``None`` when there is no readable file. Cheap (one
+    ``stat``) — this is what keeps plate painting from opening 24 zips."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return {"mtime": int(st.st_mtime), "size": int(st.st_size)}
+
+
+#: Manifest keys whose presence means the bundle holds Raman. ``measured_ids`` is the direct record of
+#: which cells were measured; ``bands_collected`` covers a partially-merged acquisition; ``band_results``
+#: is the analysis payload itself.
+_SPECTRA_KEYS = ("measured_ids", "bands_collected", "band_results")
+
+
+def bundle_has_spectra(bundle_path: str):
+    """Does this session bundle actually hold Raman? ``True`` / ``False`` / ``None`` (undetermined).
+
+    Reads only ``manifest.json`` — a small member — so probing a well does not decompress its mosaic.
+
+    ``None`` is returned for a missing or unreadable bundle and is NOT the same claim as ``False``:
+    ``False`` asserts "this well holds no Raman", which the store cannot know from a file it could not
+    open. Keeping them distinct is what stops an unreadable bundle from being reported to the operator
+    as an unmeasured well.
+    """
+    import json as _json
+    import zipfile
+    try:
+        with zipfile.ZipFile(bundle_path) as z:
+            manifest = _json.loads(z.read("manifest.json"))
+    except Exception:
+        _logger.debug("could not probe %r for spectra", bundle_path, exc_info=True)
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    return any(manifest.get(k) for k in _SPECTRA_KEYS)
+
+
+def sync_wells(exp: "Experiment") -> "Experiment":
+    """Adopt any well bundle that has appeared in the folder, and refresh the cached spectra fact.
+
+    Saving a well writes ``wells/<id>.zip`` through the ordinary session save; this is where the index
+    notices, rather than hooking into the save path. A bundle is re-probed only when it is new or its
+    ``(mtime, size)`` changed — probing opens the file, and a 24-well plate must not re-open every
+    bundle on every index write.
+    """
+    folder = _require_folder(exp)
+    for well_id in plate_well_ids():
+        canonical = os.path.join(folder, WELLS_DIR, f"{well_id}.zip")
+        if not os.path.isfile(canonical):
+            continue
+        h = exp.ensure_well(well_id)
+        if not h.bundle_path:
+            h.bundle_path = canonical
+        now = _stamp(h.bundle_path)
+        if h.has_spectra is None or now != h.bundle_stamp:
+            # Module-level lookup (not a captured local) so the probe stays patchable in tests.
+            h.has_spectra = globals()["bundle_has_spectra"](h.bundle_path)
+            h.bundle_stamp = now
+        h.status = well_status(h)
+    return exp
+
+
+def _cached_has_spectra(entry: dict, bundle_abs: str | None):
+    """The cached ``has_spectra`` **only if** the bundle still matches the stamp it was recorded
+    against; otherwise ``None`` (undetermined), so the caller recomputes rather than displaying a
+    stale answer. A missing bundle is also undetermined — not False, which would assert something the
+    store cannot know."""
+    cached = entry.get("has_spectra")
+    if cached is None or not bundle_abs:
+        return None
+    now = _stamp(bundle_abs)
+    if now is None:                                   # bundle gone/unreadable
+        return None
+    return cached if now == entry.get("stamp") else None
+
+
+# ---- load -------------------------------------------------------------------------------------------
+
+def load_experiment(folder: str) -> "Experiment":
+    """Read an experiment folder into a live :class:`Experiment`.
+
+    Internal references are resolved back to absolute paths against ``folder`` (so a moved folder just
+    works); the cached spectra fact is stamp-validated per well.
+    """
+    folder = str(folder)
+    path = index_path(folder)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"no {INDEX_NAME} in {folder!r} — not an experiment folder")
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+
+    schema = int(raw.get("schema") or 0)
+    if schema > SCHEMA_VERSION:
+        raise ValueError(
+            f"{path!r} has schema {schema}, newer than this build understands ({SCHEMA_VERSION}) — "
+            f"refusing to guess at it")
+
+    exp = Experiment(experiment_id=str(raw.get("experiment_id") or ""),
+                     name=str(raw.get("name") or ""))
+    exp.folder = folder
+    exp.plate_meta = dict(raw.get("plate_meta") or {})
+    # Assigned on BOTH branches, and it falls back per field: an index with no "gate" at all (written
+    # before the gate was persisted, or by an operator who never opened the tab) opens with no gate,
+    # which reads as the default and is not written back out; an index that HAS one gets it back
+    # exactly, a threshold of 0.0 included. Guarding the whole assignment with `if raw.get("gate"):`
+    # would be the carryover bug in a new place — see normalize_gate.
+    _stored_gate = raw.get("gate")
+    exp.gate = None if _stored_gate is None else normalize_gate(_stored_gate)
+    # The time course, restored unconditionally. An index written before this key existed has no
+    # "timeline" and opens with an empty one — that is the backward-compatibility floor, and it must
+    # not be a special case that a truthiness guard could skip.
+    exp.timeline = timeline_from_dict(raw.get("timeline"))
+    # Named well-groups were removed 2026-07-27; an index written before that still carries the key.
+    # A group with VALUES is reported, because those values used to cascade to its member wells and
+    # now do not — a silent drop would change resolved metadata with nothing to point at.
+    _stale = {n: g for n, g in (raw.get("groups") or {}).items() if (g or {}).get("metadata")}
+    if _stale:
+        _logger.warning(
+            "%s carries %d named well-group(s) with values (%s). Groups were removed; those values "
+            "no longer apply to their member wells — re-enter them on the wells, or as a plate "
+            "default.", folder, len(_stale), ", ".join(sorted(_stale)))
+    exp.captures = {c: dict(v or {}) for c, v in (raw.get("captures") or {}).items()}
+
+    valid = set(plate_well_ids())
+    for wid, entry in (raw.get("wells") or {}).items():
+        if wid not in valid:
+            raise ValueError(f"{path!r} names {wid!r}, which is not a 24-well plate id (A1..D6)")
+        entry = entry or {}
+        bundle_abs = _absolutize(folder, entry.get("bundle"))
+        h = WellHandle(
+            well_id=wid,
+            bundle_path=bundle_abs,
+            metadata=dict(entry.get("metadata") or {}),
+            source=dict(entry.get("source") or {}),
+            has_spectra=_cached_has_spectra(entry, bundle_abs),
+            view_path=_absolutize(folder, entry.get("view")),
+            bundle_stamp=entry.get("stamp"),
+        )
+        exp.wells[wid] = h
+    return exp
+
+
+def _absolutize(folder: str, rel: str | None) -> str | None:
+    if not rel:
+        return None
+    rel = str(rel)
+    return rel if os.path.isabs(rel) else os.path.normpath(os.path.join(folder, rel))

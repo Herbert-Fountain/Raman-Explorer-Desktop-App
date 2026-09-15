@@ -33,9 +33,10 @@ from raman.targeting.targeting_gating import GatingMixin
 from raman.targeting.targeting_display import DisplayMixin
 from raman.targeting.targeting_session import SessionMixin
 from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+from raman.targeting.targeting_slide_regions import SlideRegionsMixin
 
 
-class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, GatingMixin, DisplayMixin, SessionMixin, SensorPlacementMixin):
+class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, GatingMixin, DisplayMixin, SessionMixin, SensorPlacementMixin, SlideRegionsMixin):
     """Builds the Targeting Setup central widget. Singleton via the injected ``targeting_setup_windows``
     registry: the first ``open()`` builds + registers ``(central, plot)``; later calls return the same
     ``central`` (matching the original closure's guard)."""
@@ -271,6 +272,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _fl_item.setZValue(2)
         _fl_item.setVisible(False)
         plot.addItem(_fl_item)
+        # Full-resolution FL detail overlay — mirrors _bf_detail for the bright field. The base
+        # _fl_item shows the downsampled overview; on zoom-in _lod_update_single composites native FL
+        # pixels for the visible region onto this so the fluorescence sharpens like the BF does. Above
+        # the FL overview (z=2) so it replaces it where drawn; the overview is hidden while it covers
+        # the viewport so the two semi-transparent overlays do not stack. Display only — the full-res
+        # FL stack still drives the readouts/gating.
+        _fl_detail = _pg_setup.ImageItem(axisOrder='row-major')
+        self._fl_detail = _fl_detail   # read by the _lod_update / FL-display methods
+        _fl_detail.setZValue(3)
+        _fl_detail.setVisible(False)
+        plot.addItem(_fl_detail)
         self._build_coverage_and_status_fill_items(_pg_setup, plot)
         self._build_plot_overlay_items(_pg_setup, plot)
         self._build_scalebar_and_laser_overlays(_pg_setup, plot)
@@ -341,7 +353,29 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._lbl_bf_filename = lbl_bf_filename   # Phase-B: read by _apply_bf_loaded / _restore_bf methods
         lbl_bf_filename.setWordWrap(True)
         lbl_bf_filename.setStyleSheet("color: gray;")
-        grp1_layout.addWidget(lbl_bf_filename)
+        _bf_name_row = QHBoxLayout()
+        _bf_name_row.setContentsMargins(0, 0, 0, 0)
+        _bf_name_row.addWidget(lbl_bf_filename, 1)
+        btn_remove_bf = QPushButton("Remove")
+        btn_remove_bf.setObjectName("btn_remove_bf")
+        btn_remove_bf.setToolTip("Unload the bright field so you can load a different tiff. This clears "
+                                 "everything derived from it (cells, fluorescence, landmarks) — a wrong "
+                                 "bright field invalidates all of it.")
+        self._btn_remove_bf = btn_remove_bf
+        btn_remove_bf.clicked.connect(self._remove_bf)
+        _bf_name_row.addWidget(btn_remove_bf, 0)
+        grp1_layout.addLayout(_bf_name_row)
+
+        # The operator loads the slide HERE, in the left column, but the multi-coverslip entry point
+        # is a panel in the RIGHT column — and nothing on this side said so, which is how an operator
+        # with a three-coverslip slide failed to find the feature at all. One always-visible line.
+        _lbl_multi = QLabel("Several coverslips on this slide? Say how many and press “Place Boxes” "
+                            "in the Slide Regions panel, on the right under Fit Accuracy.")
+        _lbl_multi.setWordWrap(True)
+        _lbl_multi.setStyleSheet("color: gray; font-size: 11px;")
+        grp1_layout.addWidget(_lbl_multi)
+
+        self._build_imaging_scale_section(grp1_layout)
 
         left_layout.addWidget(grp1)
 
@@ -392,6 +426,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Fit accuracy FIRST: the rounds group anchors its position to that group's widget, so it has
         # to exist before we can insert above it.
         self._build_fit_accuracy_section(cfg, cov_layout)
+        self._build_slide_regions_section(cov_layout)   # multi-coverslip: draw+assign, coverage warning
         self._build_acquisition_rounds_section(cov_layout)
 
         pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn = \
@@ -1121,6 +1156,60 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         left_layout.addWidget(grp4)
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
 
+    def _build_imaging_scale_section(self, grp1_layout):
+        """Section-1 pixel-size controls: the metadata-derived µm/px readout, plus the Keyence objective
+        / binning / zoom picker that sets the pixel size when the image carries no embedded scale.
+        Extracted VERBATIM from open() (which builds the rest of Section 1) so open() stays a thin
+        orchestrator of _build_*_section builders. Stores the widgets on self for _on_imaging_scale_changed
+        / _apply_bf_loaded / _remove_bf."""
+        from qtpy.QtWidgets import (QLabel, QComboBox as _QCombo_obj, QSpinBox as _QSpin_obj,
+                                    QDoubleSpinBox as _QDSpin_obj, QFormLayout as _QForm_obj)
+        lbl_bf_scale = QLabel("")                 # real µm/px read from the image metadata, set on BF load
+        self._lbl_bf_scale = lbl_bf_scale
+        lbl_bf_scale.setWordWrap(True)
+        lbl_bf_scale.setStyleSheet("color: #0a7a3a; font-size: 11px;")
+        lbl_bf_scale.setToolTip("Pixels → micrometres, read from the image's own metadata (BioTek / "
+                                "Cytation). Sets the cell diameter for segmentation and cell area in µm².")
+        lbl_bf_scale.setVisible(False)
+        grp1_layout.addWidget(lbl_bf_scale)
+
+        # Objective → pixel size (Keyence): the operator picks the objective used, and µm/px follows from
+        # the sheet (S₁₁ = 7.54884/magnification × binning / zoom). This feeds the pixel-size widget →
+        # the scale bar, the segmentation cell diameter, and cell area in µm². When a file instead carries
+        # its own embedded scale (e.g. BioTek), that is read on load and overrides this.
+        _obj_form = _QForm_obj()
+        obj_combo = _QCombo_obj()
+        obj_combo.setObjectName("imaging_objective_combo")
+        for _olbl, _omag in (("4× (0.13)", 4.0), ("10× (0.3)", 10.0), ("20× (0.45)", 20.0),
+                             ("40× (0.6)", 40.0), ("20× (0.75, Apo)", 20.0), ("40× (0.95, Apo)", 40.0)):
+            obj_combo.addItem(_olbl, _omag)
+        obj_combo.setCurrentIndex(2)                 # 20× (0.45) — a common default
+        obj_combo.wheelEvent = lambda e: e.ignore()
+        obj_combo.setToolTip("The objective used to acquire this image (Keyence). Sets the pixel size "
+                             "(µm/px), which drives the scale bar, the segmentation cell diameter, and "
+                             "cell area in µm².")
+        self._imaging_obj_combo = obj_combo
+        bin_spin = _QSpin_obj()
+        bin_spin.setObjectName("imaging_binning_spin")
+        bin_spin.setRange(1, 8); bin_spin.setValue(1); bin_spin.setSuffix(" ×")
+        bin_spin.wheelEvent = lambda e: e.ignore()
+        bin_spin.setToolTip("Camera binning at acquisition (1 = none). µm/px scales with binning.")
+        self._imaging_bin_spin = bin_spin
+        zoom_spin = _QDSpin_obj()
+        zoom_spin.setObjectName("imaging_zoom_spin")
+        zoom_spin.setRange(0.1, 20.0); zoom_spin.setDecimals(2); zoom_spin.setSingleStep(0.1)
+        zoom_spin.setValue(1.0)
+        zoom_spin.wheelEvent = lambda e: e.ignore()
+        zoom_spin.setToolTip("Acquisition zoom slider (1 = none). µm/px = S₁₁ × binning / zoom.")
+        self._imaging_zoom_spin = zoom_spin
+        _obj_form.addRow("Imaging objective:", obj_combo)
+        _obj_form.addRow("Camera binning:", bin_spin)
+        _obj_form.addRow("Zoom:", zoom_spin)
+        grp1_layout.addLayout(_obj_form)
+        obj_combo.currentIndexChanged.connect(self._on_imaging_scale_changed)
+        bin_spin.valueChanged.connect(self._on_imaging_scale_changed)
+        zoom_spin.valueChanged.connect(self._on_imaging_scale_changed)
+
     def _build_acquisition_rounds_section(self, cov_layout):
         """Build the 'Acquisition rounds' group: the per-round "Show" table + "Append Acquisition".
 
@@ -1188,7 +1277,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ANCHORED to grp3's own widget rather than a literal index: this used to be addWidget(), which
         # silently appended it to the END of the panel while the docstring claimed it sat here. An index
         # would drift again the next time a group is inserted; indexOf cannot.
-        _anchor = cov_layout.indexOf(getattr(self, "_grp_fit_accuracy", None))
+        # Test for None BEFORE calling indexOf: a spacer's widget() is nullptr, so on PyQt5 indexOf(None)
+        # MATCHES the trailing stretch and returns its index (PySide6 returns -1) — the fallback would
+        # then drop this group at the panel bottom, exactly the bug the anchor was added to prevent.
+        _grp3 = getattr(self, "_grp_fit_accuracy", None)
+        _anchor = cov_layout.indexOf(_grp3) if _grp3 is not None else -1
         if _anchor >= 0:
             cov_layout.insertWidget(_anchor, grp_round)
         else:                                         # fit-accuracy not built (stub/test) -> after grp2
@@ -1205,10 +1298,46 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         the method-top import). Stores the diameter/preview widgets on self for _on_segment_mosaic /
         _update_sample_preview."""
         from qtpy.QtWidgets import (QGroupBox, QVBoxLayout, QWidget, QLabel,
-                                    QPushButton, QHBoxLayout, QSpinBox, QCheckBox)
+                                    QPushButton, QHBoxLayout, QSpinBox, QCheckBox,
+                                    QDoubleSpinBox, QComboBox)
         # ---- Full-mosaic segmentation (independent of calibration) -----------
         grp_seg = QGroupBox("Segment Cells")
         grp_seg_layout = QVBoxLayout(grp_seg)
+        # Which Cellpose model. The app ships cellpose-SAM (in-process); cyto3 — measured to segment
+        # spindly fibroblasts as whole cells rather than fragments — is a cellpose-3 model that cannot
+        # run in the app's interpreter, so it runs in a sidecar process (see cellpose3_env). Default
+        # cellpose-SAM, so nothing changes until asked; cyto3 shows a setup hint if the sidecar is absent.
+        _seg_model_row = QWidget()
+        _seg_model_h = QHBoxLayout(_seg_model_row)
+        _seg_model_h.setContentsMargins(0, 0, 0, 0)
+        _seg_model_h.addWidget(QLabel("Model:"))
+        seg_model_combo = QComboBox()
+        self._seg_model_combo = seg_model_combo
+        seg_model_combo.addItem("Cellpose-SAM (in-app)", "cpsam")
+        seg_model_combo.addItem("cyto3 (better for spindly cells)", "cyto3")
+        seg_model_combo.setToolTip(
+            "Cellpose-SAM runs in the app. cyto3 segments elongated cells as whole bodies (not "
+            "fragments) but needs a one-time setup: run  python tools/setup_cellpose3_env.py")
+        _seg_model_h.addWidget(seg_model_combo, 1)
+        grp_seg_layout.addWidget(_seg_model_row)
+        # Which channel(s) Cellpose segments on. Bright field alone misses the confluent, low-contrast
+        # cells that fluorescence resolves; combined lets the model use both. Default bright field, so
+        # nothing changes until asked.
+        _seg_input_row = QWidget()
+        _seg_input_h = QHBoxLayout(_seg_input_row)
+        _seg_input_h.setContentsMargins(0, 0, 0, 0)
+        _seg_input_h.addWidget(QLabel("Segment on:"))
+        seg_input_combo = QComboBox()
+        self._seg_input_combo = seg_input_combo
+        seg_input_combo.addItem("Bright field", "bf")
+        seg_input_combo.addItem("Fluorescence", "fl")
+        seg_input_combo.addItem("Bright field + Fluorescence", "both")
+        seg_input_combo.setToolTip(
+            "Which image Cellpose segments. Bright field is the default. Fluorescence usually finds "
+            "many more cells in a dense, low-contrast field (but only where the stain marks them). "
+            "Bright field + Fluorescence hands the model both as one 2-channel image.")
+        _seg_input_h.addWidget(seg_input_combo, 1)
+        grp_seg_layout.addWidget(_seg_input_row)
         _seg_diam_row = QWidget()
         _seg_diam_h = QHBoxLayout(_seg_diam_row)
         _seg_diam_h.setContentsMargins(0, 0, 0, 0)
@@ -1217,8 +1346,122 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._seg_mosaic_diam = seg_mosaic_diam   # Phase-B: read by _on_segment_mosaic method
         seg_mosaic_diam.setRange(0, 400); seg_mosaic_diam.setValue(0)  # 0 = auto
         seg_mosaic_diam.setKeyboardTracking(False)
+        seg_mosaic_diam.setToolTip(
+            "Cellpose's expected cell diameter in PIXELS. 0 = let Cellpose estimate it. This is what the "
+            "segmenter actually receives; the µm field below just fills it in using the pixel size.")
         _seg_diam_h.addWidget(seg_mosaic_diam)
         grp_seg_layout.addWidget(_seg_diam_row)
+
+        # The same diameter in PHYSICAL units. A scientist knows their cells are ~15 µm long, not how many
+        # pixels that is at this objective — so let them size in µm and derive the pixel diameter from the
+        # pixel size (objective / metadata). The two stay in lock-step: editing either updates the other,
+        # and a change of objective (new µm/px) keeps the physical size fixed and recomputes the pixels, so
+        # a diameter chosen in µm survives switching objectives. The pixel spinner above remains the value
+        # segmentation reads; this only drives it. 0 = auto in both.
+        _seg_diam_um_row = QWidget()
+        _seg_diam_um_h = QHBoxLayout(_seg_diam_um_row)
+        _seg_diam_um_h.setContentsMargins(0, 0, 0, 0)
+        _seg_diam_um_h.addWidget(QLabel("Cell size (µm, 0=auto):"))
+        seg_mosaic_diam_um = QDoubleSpinBox()
+        self._seg_mosaic_diam_um = seg_mosaic_diam_um   # Phase-B: synced with _seg_mosaic_diam via px size
+        seg_mosaic_diam_um.setRange(0.0, 500.0); seg_mosaic_diam_um.setDecimals(1)
+        seg_mosaic_diam_um.setSingleStep(1.0); seg_mosaic_diam_um.setValue(0.0)  # 0 = auto
+        seg_mosaic_diam_um.setKeyboardTracking(False)
+        seg_mosaic_diam_um.setToolTip(
+            "Your cells' typical diameter in micrometres. With the pixel size set (from the objective or "
+            "the image metadata), this fills the pixel diameter above. 0 = let Cellpose estimate.")
+        _seg_diam_um_h.addWidget(seg_mosaic_diam_um)
+        grp_seg_layout.addWidget(_seg_diam_um_row)
+        seg_mosaic_diam.valueChanged.connect(self._on_seg_diam_px_changed)
+        seg_mosaic_diam_um.valueChanged.connect(self._on_seg_diam_um_changed)
+        # A new pixel size (objective picked / metadata read) re-derives the pixel diameter from the µm
+        # anchor. _pxsz_spin is built by _build_pipeline_params_section, which open() runs before this.
+        if getattr(self, "_pxsz_spin", None) is not None:
+            self._pxsz_spin.valueChanged.connect(self._on_pixel_size_changed_for_diam)
+
+        # Cellpose's two recall levers, previously not reachable at all — the app passed only the
+        # diameter. Both DEFAULT TO CELLPOSE'S OWN defaults, so segmentation is unchanged until
+        # deliberately tuned; they are passed explicitly rather than omitted so a session records what
+        # was actually used. scripts/tune_segmentation.py measures their effect on a real image.
+        _seg_flow_row = QWidget()
+        _seg_flow_h = QHBoxLayout(_seg_flow_row)
+        _seg_flow_h.setContentsMargins(0, 0, 0, 0)
+        _seg_flow_h.addWidget(QLabel("Shape tolerance (flow):"))
+        seg_flow_thr = QDoubleSpinBox()
+        self._seg_flow_thr = seg_flow_thr
+        seg_flow_thr.setRange(0.0, 3.0); seg_flow_thr.setSingleStep(0.1); seg_flow_thr.setDecimals(2)
+        seg_flow_thr.setValue(0.4)                 # Cellpose default
+        seg_flow_thr.setKeyboardTracking(False)
+        seg_flow_thr.setToolTip(
+            "How irregular a shape Cellpose will accept as a cell. Cellpose default 0.4. RAISE it "
+            "(0.6-0.8) to keep long, thin, awkwardly-shaped cells that are otherwise rejected — "
+            "relevant for spindly fibroblasts. Lower it to be stricter.")
+        _seg_flow_h.addWidget(seg_flow_thr)
+        grp_seg_layout.addWidget(_seg_flow_row)
+
+        _seg_prob_row = QWidget()
+        _seg_prob_h = QHBoxLayout(_seg_prob_row)
+        _seg_prob_h.setContentsMargins(0, 0, 0, 0)
+        _seg_prob_h.addWidget(QLabel("Detection threshold:"))
+        seg_prob_thr = QDoubleSpinBox()
+        self._seg_prob_thr = seg_prob_thr
+        seg_prob_thr.setRange(-6.0, 6.0); seg_prob_thr.setSingleStep(0.5); seg_prob_thr.setDecimals(2)
+        seg_prob_thr.setValue(0.0)                 # Cellpose default
+        seg_prob_thr.setKeyboardTracking(False)
+        seg_prob_thr.setToolTip(
+            "How confident Cellpose must be before calling something a cell. Cellpose default 0.0. "
+            "LOWER it (-1, -2) to recover faint cells that are being missed; raise it to reject "
+            "debris. Check the result: a lower value finds more objects, and not all of them are cells.")
+        _seg_prob_h.addWidget(seg_prob_thr)
+        grp_seg_layout.addWidget(_seg_prob_row)
+
+        # CLAHE bright-field contrast enhancement, for SEGMENTATION ONLY. Some acquisitions carry the
+        # cells at very low contrast (faint spindly fibroblasts on a bright, flat field) and Cellpose
+        # misses most of them; equalising local contrast before it runs recovers them (measured on a
+        # real slide: 43 -> ~1100 cells). Off by default, so nothing changes until asked. The display
+        # and every measurement always use the RAW image — this copy only feeds the segmenter.
+        _seg_clahe_row = QWidget()
+        _seg_clahe_h = QHBoxLayout(_seg_clahe_row)
+        _seg_clahe_h.setContentsMargins(0, 0, 0, 0)
+        chk_seg_clahe = QCheckBox("Enhance Contrast (CLAHE)")
+        self._chk_seg_clahe = chk_seg_clahe
+        chk_seg_clahe.setToolTip(
+            "Locally boost bright-field contrast before segmenting, so faint cells are found. "
+            "SEGMENTATION ONLY — the display and every measurement still use the raw image, so no "
+            "intensity is changed. Turn it on when the cells are faint and Cellpose is missing most.")
+        _seg_clahe_h.addWidget(chk_seg_clahe)
+        _seg_clahe_h.addWidget(QLabel("Strength:"))
+        seg_clahe_clip = QDoubleSpinBox()
+        self._seg_clahe_clip = seg_clahe_clip
+        seg_clahe_clip.setRange(0.005, 0.2)
+        seg_clahe_clip.setSingleStep(0.01)
+        seg_clahe_clip.setDecimals(3)
+        seg_clahe_clip.setValue(0.03)
+        seg_clahe_clip.setKeyboardTracking(False)
+        seg_clahe_clip.setToolTip(
+            "How hard to push the contrast. Higher lifts fainter cells but also amplifies noise; "
+            "0.03 is a good starting point.")
+        _seg_clahe_h.addWidget(seg_clahe_clip)
+        grp_seg_layout.addWidget(_seg_clahe_row)
+
+        # Per-coverslip segmentation. When the slide's coverslip regions are drawn, hand Cellpose one
+        # coverslip's crop at a time instead of the whole slide, so its block seams and its
+        # per-block contrast normalisation are bounded by a single coverslip rather than crossing the
+        # dark gaps between them. Off by default (the whole-slide pass is the norm). Enabled only once
+        # regions exist — kept in sync by _refresh_slide_regions_summary, with the initial state set
+        # here because this section is built AFTER the Slide Regions panel — and _on_segment_mosaic
+        # checks again before it runs. (This comment used to claim the gating existed when it did not:
+        # ticking it with no regions let Segment Cells abort with only a line in the status box.)
+        chk_seg_by_region = QCheckBox("Segment each coverslip separately")
+        self._chk_seg_by_region = chk_seg_by_region
+        chk_seg_by_region.setToolTip(
+            "Segment each drawn coverslip region on its own — Cellpose only ever sees one coverslip's "
+            "area, and tiles within it, never the whole slide at once. Draw the coverslip regions "
+            "first. The per-coverslip cell counts are reported so you can compare it against the "
+            "whole-slide result.")
+        grp_seg_layout.addWidget(chk_seg_by_region)
+        self._sync_seg_by_region_enabled()
+
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
@@ -1226,6 +1469,44 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "(tiled, with a progress bar). Does NOT need the stage calibration — "
             "do that after, then export targets.")
         grp_seg_layout.addWidget(btn_segment_mosaic)
+
+        # The plain-language front door to the two knobs above. "Shape tolerance" and "Detection
+        # threshold" are Cellpose's names for real quantities, but nothing about them tells an operator
+        # which way to move them or how far — so this walks a defined ladder instead, one rung a press.
+        btn_find_more = QPushButton("Find More Cells")
+        self._btn_find_more_cells = btn_find_more
+        btn_find_more.setToolTip(
+            "Make the detector more sensitive and segment again. Press repeatedly to keep going. "
+            "Each press finds more cells — and eventually more debris, so check the result rather "
+            "than assuming a bigger number is better.")
+        btn_find_more.clicked.connect(self._on_find_more_cells)
+        grp_seg_layout.addWidget(btn_find_more)
+
+        # The undo. The rungs do not cost the same — past the measured cliff one press roughly
+        # quintuples the fraction of sub-100 px objects — so overshooting is easy, and coming back
+        # should cost one press rather than looking up two numbers.
+        btn_find_fewer = QPushButton("Find Fewer Cells")
+        self._btn_find_fewer_cells = btn_find_fewer
+        btn_find_fewer.setToolTip(
+            "Step the detector one rung LESS sensitive and segment again — the exact reverse of "
+            "Find More Cells. Stops at Cellpose's own default.")
+        btn_find_fewer.clicked.connect(self._on_find_fewer_cells)
+        grp_seg_layout.addWidget(btn_find_fewer)
+
+        lbl_sensitivity = QLabel("Sensitivity: Cellpose default")
+        self._lbl_sensitivity = lbl_sensitivity
+        lbl_sensitivity.setWordWrap(True)
+        lbl_sensitivity.setStyleSheet("color: gray; font-size: 11px;")
+        grp_seg_layout.addWidget(lbl_sensitivity)
+        # Hand-editing either knob makes the ladder position meaningless, so the label stops claiming
+        # one rather than showing a rung the settings no longer match.
+        seg_flow_thr.valueChanged.connect(lambda *_a: self._refresh_sensitivity_label())
+        seg_prob_thr.valueChanged.connect(lambda *_a: self._refresh_sensitivity_label())
+        # Switching the model resets these knobs to that model's defaults. Connected HERE, after the flow/
+        # cellprob/diameter widgets exist, so the handler can touch them — and after the combo was
+        # populated above, so building the combo does not fire a spurious reset.
+        self._seg_model_combo.currentIndexChanged.connect(self._on_seg_model_changed)
+
         chk_show_outlines = QCheckBox("Show cell outlines")
         chk_show_outlines.setChecked(True)
         chk_show_outlines.setToolTip(
@@ -1908,6 +2189,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
         _fl_item.setLookupTable(self._fl_lut("blue"))
         _fl_item.setOpacity(0.70)
+        self._fl_detail.setLookupTable(self._fl_lut("blue"))
+        self._fl_detail.setOpacity(0.70)
 
 
     def _build_fl_channels_panel(self, _state, grp1, left_layout):
@@ -1915,8 +2198,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         VERBATIM from open() (Track B / B1.2); the shared locals _state/grp1/left_layout are threaded as
         SAME-NAMED params (body byte-identical) and open()'s main()-capture Qt/app_state locals are imported
         in-method."""
-        from qtpy.QtWidgets import (QCheckBox, QComboBox, QGroupBox, QHBoxLayout,
-                                    QLabel, QPushButton, QVBoxLayout, QWidget)
+        from qtpy.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
+                                    QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
         from raman.core import app_state as _app_state
         # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
         from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
@@ -1935,11 +2218,50 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
         btn_rotate_fl.setEnabled(False)
         grp_fl_layout.addWidget(btn_rotate_fl)
+        # Fine FL-to-BF alignment nudge (full-resolution pixels): the fluorescence and bright field are
+        # acquired separately and do not always register perfectly, so the operator can slide the FL
+        # overlay into place. The overlay moves live; per-cell readouts are sampled at this offset the
+        # next time they are computed.
+        _fl_align_form = QFormLayout()
+        _fl_align_form.setContentsMargins(0, 0, 0, 0)
+        spn_fl_dx = QSpinBox()
+        spn_fl_dx.setRange(-100000, 100000)
+        spn_fl_dx.setSingleStep(1)
+        spn_fl_dx.setEnabled(False)
+        spn_fl_dx.setToolTip("Shift the fluorescence overlay horizontally, in full-resolution pixels, to "
+                             "line it up with the bright field. Positive moves it right. Recompute per-cell "
+                             "readouts after aligning.")
+        self._spn_fl_dx = spn_fl_dx
+        spn_fl_dy = QSpinBox()
+        spn_fl_dy.setRange(-100000, 100000)
+        spn_fl_dy.setSingleStep(1)
+        spn_fl_dy.setEnabled(False)
+        spn_fl_dy.setToolTip("Shift the fluorescence overlay vertically, in full-resolution pixels, to "
+                             "line it up with the bright field. Positive moves it down. Recompute per-cell "
+                             "readouts after aligning.")
+        self._spn_fl_dy = spn_fl_dy
+        _fl_align_form.addRow("Horizontal alignment offset (pixels)", spn_fl_dx)
+        _fl_align_form.addRow("Vertical alignment offset (pixels)", spn_fl_dy)
+        grp_fl_layout.addLayout(_fl_align_form)
+        btn_reset_fl_align = QPushButton("Reset Fluorescence Alignment")
+        btn_reset_fl_align.setEnabled(False)
+        self._btn_reset_fl_align = btn_reset_fl_align
+        grp_fl_layout.addWidget(btn_reset_fl_align)
         lbl_fl_status = QLabel("(no Fluorescence loaded)")
         self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
         lbl_fl_status.setStyleSheet("color: gray;")
         lbl_fl_status.setWordWrap(True)
-        grp_fl_layout.addWidget(lbl_fl_status)
+        _fl_name_row = QHBoxLayout()
+        _fl_name_row.setContentsMargins(0, 0, 0, 0)
+        _fl_name_row.addWidget(lbl_fl_status, 1)
+        btn_remove_fl = QPushButton("Remove")
+        btn_remove_fl.setObjectName("btn_remove_fl")
+        btn_remove_fl.setToolTip("Unload the fluorescence image (and its channels + readouts) so you can "
+                                 "load a different one. Keeps the bright field and cells.")
+        self._btn_remove_fl = btn_remove_fl
+        btn_remove_fl.clicked.connect(self._remove_fl)
+        _fl_name_row.addWidget(btn_remove_fl, 0)
+        grp_fl_layout.addLayout(_fl_name_row)
         # one row per channel: [name field] [mode combo]; rebuilt on load
         _fl_rows_holder = QWidget()
         _fl_rows_layout = QVBoxLayout(_fl_rows_holder)
@@ -1994,6 +2316,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         btn_load_fl.clicked.connect(self._on_load_fl)
         btn_rotate_fl.clicked.connect(self._on_rotate_fl)
+        spn_fl_dx.valueChanged.connect(lambda _v: self._nudge_fl())
+        spn_fl_dy.valueChanged.connect(lambda _v: self._nudge_fl())
+        btn_reset_fl_align.clicked.connect(self._reset_fl_alignment)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once
         # cells + an FL stack are actually loaded — otherwise it's a no-op.

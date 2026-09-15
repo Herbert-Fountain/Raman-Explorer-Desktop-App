@@ -122,3 +122,60 @@ def test_router_enter_exception_propagates_and_does_not_record(_app):
     with pytest.raises(RuntimeError):
         r.switch("Boom")
     assert r.current is None                                # current only set after a clean enter
+
+
+
+# ---- pre-switch hooks: a mode change can be redirected or vetoed --------------------------------
+#
+# Selecting a well on the plate and clicking another tab must land on THAT well. The router is the one
+# place that sees every mode change, so it grew a hook — kept generic (it knows nothing about wells).
+
+class TestPreSwitchHooks:
+    def _router(self):
+        from raman.app import app_shell as ash
+        from unittest.mock import MagicMock
+        return ash.ModeRouter(swapper=MagicMock(), styler=MagicMock())
+
+    def test_a_hook_runs_before_the_mode_is_entered(self):
+        order = []
+        r = self._router()
+        r.register("Targeting Setup", lambda: order.append("enter"))
+        r.add_pre_switch(lambda name: order.append(f"pre:{name}") or True)
+        r.switch("Targeting Setup")
+        assert order == ["pre:Targeting Setup", "enter"]
+
+    def test_a_hook_returning_false_vetoes_the_switch(self):
+        """A veto is how an aborted well swap avoids landing the operator on a tab showing a different
+        well's data than the one they selected."""
+        entered = []
+        r = self._router()
+        r.register("Targeting Setup", lambda: entered.append(1))
+        r.add_pre_switch(lambda _name: False)
+        r.switch("Targeting Setup")
+        assert entered == [] and r.current is None
+
+    def test_a_hook_that_raises_does_not_block_the_switch(self):
+        """A broken hook must not strand the operator on the current tab."""
+        entered = []
+        r = self._router()
+        r.register("Explore", lambda: entered.append(1))
+        r.add_pre_switch(lambda _name: (_ for _ in ()).throw(RuntimeError("boom")))
+        r.switch("Explore")
+        assert entered == [1]
+
+    def test_hooks_run_in_registration_order_and_stop_at_the_first_veto(self):
+        seen = []
+        r = self._router()
+        r.register("Results", lambda: seen.append("enter"))
+        r.add_pre_switch(lambda n: seen.append("a") or True)
+        r.add_pre_switch(lambda n: (seen.append("b"), False)[1])
+        r.add_pre_switch(lambda n: seen.append("c") or True)
+        r.switch("Results")
+        assert seen == ["a", "b"] and "enter" not in seen
+
+    def test_a_router_with_no_hooks_behaves_exactly_as_before(self):
+        entered = []
+        r = self._router()
+        r.register("Help", lambda: entered.append(1))
+        r.switch("Help")
+        assert entered == [1] and r.current == "Help"

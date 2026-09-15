@@ -207,7 +207,45 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 426       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+MAX_SUBSCRIPTS = 438       # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
+                           # the mixin reads/writes `_state["slide_regions"]` where it previously
+                           # handed the whole job to a modal dialog, and `_apply_bf_loaded` clears it
+                           # (image-specific: parent-pixel boxes must never carry to another slide).
+                           # 433→435 on 2026-09-07: persisting the multi-coverslip split. The manifest
+                           # write and the UNCONDITIONAL `_restore_slide_regions` each touch
+                           # `_state["slide_regions"]`; the restore must be unconditional (see
+                           # test_no_conditional_state_restore) or reopening a session inherits the
+                           # PREVIOUS slide's coverslip boxes. `slide_regions` is not a routed key, so
+                           # there is no typed accessor to migrate to.
+                           # 432→433 on 2026-09-07: gui_flows, the operator-perspective harness, writes
+                           # `_state["mosaic_cells"]` once to stand in for a Cellpose run so the flow can
+                           # exercise the REAL crop + per-well write on a real whole-slide image without a
+                           # ~40-minute segmentation. `mosaic_cells` is a ROUTED key whose subscript form is
+                           # the established idiom for it (app_state.py notes ~50 such accesses), so there is
+                           # no typed accessor to migrate to. Harness-only; no production path added one.
+                           # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
+                           # is written into session state as `um_per_px`, from the TWO paths that can set it
+                           # — the Keyence objective picker (_on_imaging_scale_changed) and the on-load
+                           # metadata read (_apply_bf_loaded) — so the scale bar, segmentation cell diameter,
+                           # and cell-area-in-µm² all read one stored scale. Every state key here is reached
+                           # by string; two new write sites. Raised on purpose per this guard's own contract.
+                           # 429→430 on 2026-07-30: _apply_bf_loaded now clears the previous well's
+                           # stale segmentation (mosaic_cells + labels/seg_params) on a bare BF load, so
+                           # old cells can't render mis-scaled on a differently-sized new image.
+                           # 428→429 on 2026-07-30: `slide_regions` — the drawn coverslip rectangles for a
+                           # multi-coverslip slide — is written once in SlideRegionsMixin._on_draw_slide_regions
+                           # so the segmentation split and the landmark-coverage warning can read the regions
+                           # the operator drew. Every state key here is reached by string; one new write site.
+                           # Raised on purpose per this guard's own contract.
+                           # 426→428 on 2026-07-27: `seg_params` — the Cellpose settings that produced
+                           # mosaic_cells — became a savable key, with the two write sites a savable key
+                           # needs: one where a finished run records them, one where a load restores them.
+                           # Not refactor bloat: without it a reopened well showed Cellpose's defaults over
+                           # cells made at flow 0.8/cellprob -3.0, so "Find More Cells" stepped BACKWARDS
+                           # and replaced 9941 cells with 6059. Every state key in this codebase is reached
+                           # by string, so a new savable field cannot be added without them. Raised on
+                           # purpose per this guard's own contract.
+                           # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
                            # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
                            # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure;
                            # 420→421 on 2026-07-11: the sticky-exclusion data-integrity FIX (task_68617e91) adds

@@ -118,15 +118,208 @@ def test_capture_and_restore_delegate_to_the_explore_window():
     assert ew.restored == [{"snap": "back"}]
 
 
-def test_load_does_load_session_path_then_a_forced_sync_rebuild():
-    """BLOCKER-FIX A at the adapter seam: load() must _load_session_path THEN rebuild SYNCHRONOUSLY,
-    in that order, so the destination art is fully built on return."""
+def test_materialize_of_a_bundled_well_does_load_session_path_then_a_forced_sync_rebuild():
+    """BLOCKER-FIX A at the adapter seam: materializing a well that HAS a bundle must
+    _load_session_path THEN rebuild SYNCHRONOUSLY, in that order, so the destination art is fully
+    built on return. Unchanged by the images-only branch — this is the historical path."""
     log = []
     tw = _FakeTW(log=log)
     ew = _FakeEW(log=log)
     d = WellSwapDriver(tw, ew, confirm=lambda *a, **k: True)
-    d.load("/dest.zip")
-    assert log == [("load_path", "/dest.zip"), ("autobuild", True)], "load must be load_path → sync rebuild"
+    d.materialize(WellHandle("B1", bundle_path="/dest.zip"))
+    assert log == [("load_path", "/dest.zip"), ("autobuild", True)], \
+        "materialize must be load_path → sync rebuild"
+
+
+def test_materialize_prefers_the_bundle_when_a_well_has_both_a_bundle_and_a_source():
+    """Once a well has been saved, its bundle is authoritative — it carries the segmentation, edits and
+    exclusions the source images know nothing about. Re-deriving from the images would silently
+    discard all of that."""
+    log = []
+    d = WellSwapDriver(_FakeTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("B1", bundle_path="/dest.zip",
+                             source={"kind": "file", "bf": "/img/B1.tif"}))
+    assert log == [("load_path", "/dest.zip"), ("autobuild", True)]
+
+
+# --------------------------------------------------------------------------------------------------
+# The fresh-well branch: a well that has images but has never been saved (multi-well design §8).
+#
+# This is the one path in the swap that can silently corrupt data. Unlike a session load, the bare
+# BF/FL loaders have no _restore_* pipeline running behind them to overwrite what the previous well
+# left in the shared AppState — test_session_carryover.py records the same bug class already hit once,
+# where well A's nucleus mask and {cell_id: status} map stayed resident under well B's image. A
+# stranded label map attributes one well's cells to another.
+# --------------------------------------------------------------------------------------------------
+
+class _FreshTW:
+    """A TargetingWindow stand-in over a REAL AppState (a dict stand-in cannot exercise the routed
+    fields, which is exactly where the carriers live)."""
+
+    def __init__(self, log=None):
+        from raman.core import app_state as _as
+        self._state = _as.AppState()
+        self._log_list = [] if log is None else log
+
+    def _read_bf_arrays(self, path, roi=None):
+        self._log_list.append(("read_bf", path, roi))
+        return {"path": path, "img": np.zeros((8, 8), dtype=np.float32)}
+
+    def _apply_bf_loaded(self, res):
+        self._log_list.append(("apply_bf", res["path"]))
+        self._state["bf_img"] = res["img"]
+        self._state["bf_path"] = res["path"]
+
+    def _read_fl_arrays(self, path, bf_hw, rot, roi=None, parent_hw=None):
+        self._log_list.append(("read_fl", path, tuple(bf_hw), rot, roi, parent_hw))
+        return {"path": path, "stack": np.zeros((8, 8), dtype=np.float32),
+                "capture_field": getattr(self, "fl_capture_field", None)}
+
+    def _apply_fl_loaded(self, res, **kw):
+        self._log_list.append(("apply_fl", res["path"]))
+
+    def _show_loading(self, msg):
+        self._log_list.append(("show_loading", msg))
+
+    def _hide_loading(self):
+        self._log_list.append(("hide_loading",))
+
+    def __getattr__(self, name):
+        """Record any overlay refresher the driver calls. Defined via __getattr__ so the fake tracks
+        the real OVERLAY_REFRESHERS list without restating it — a name added there is covered here
+        automatically."""
+        if name in WellSwapDriver.OVERLAY_REFRESHERS:
+            return lambda: self._log_list.append(("overlay", name))
+        raise AttributeError(name)
+
+
+def _images_only(well_id="A3", fl=None):
+    src = {"kind": "file", "bf": f"/img/{well_id}_BF.tif"}
+    if fl:
+        src["fl"] = fl
+    return WellHandle(well_id, source=src)
+
+
+def test_materialize_of_an_images_only_well_reads_and_applies_the_brightfield():
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert ("read_bf", "/img/A3_BF.tif", None) in log   # roi=None: the well owns its file
+    assert ("apply_bf", "/img/A3_BF.tif") in log
+    assert log[-1] == ("autobuild", True), "the art must be built before materialize returns"
+    assert tw._state["bf_path"] == "/img/A3_BF.tif"
+
+
+def test_materialize_loads_fluorescence_only_when_the_source_has_it():
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert not any(c[0] == "read_fl" for c in log), "no FL in the source → no FL read"
+
+    log2 = []
+    d2 = WellSwapDriver(_FreshTW(log=log2), _FakeEW(log=log2), confirm=lambda *a, **k: True)
+    d2.materialize(_images_only("A5", fl="/img/A5_FL.tif"))
+    fl_calls = [c for c in log2 if c[0] == "read_fl"]
+    assert len(fl_calls) == 1 and fl_calls[0][1] == "/img/A5_FL.tif"
+    assert fl_calls[0][2] == (8, 8), "FL is read against the just-loaded BF's shape"
+
+
+def test_materialize_of_a_fresh_well_leaves_no_trace_of_the_previous_well(_app):
+    """THE contamination guard. Well A1 is segmented, has nuclei, exclusions and spectra; opening
+    images-only A3 must leave none of it behind. A surviving label map or {cell_id: status} would
+    attribute A1's cells to A3, and an excluded cell drops its Raman from every downstream statistic
+    at the ingest choke-point."""
+    log = []
+    tw = _FreshTW(log=log)
+    s = tw._state
+    s["labels"] = "A1-labels"
+    s["mosaic_cells"] = [{"id": 1}, {"id": 2}]
+    s["nucleus_mask"] = "A1-nuclei"
+    s["nucleus_manual_mask"] = "A1-hand-drawn"
+    s["nucleus_cell_status"] = {1: "has", 2: "none"}
+    s["region_polys"] = [[[0, 0], [5, 5]]]
+    s["landmarks"] = [{"label": "TL", "pixel": [1, 2]}]
+    s["band_results"] = "A1-spectra"
+    s["measured_ids"] = [1, 2]
+    s["um_per_px"] = 0.31
+    s["fl"] = {"stack": "A1-fl", "rot": 90}
+
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+
+    assert s.get("labels") is None, "well A1's label mask survived into A3"
+    assert s.get("mosaic_cells") == [], "well A1's cells survived into A3"
+    assert s.get("nucleus_mask") is None and s.get("nucleus_manual_mask") is None
+    assert s.get("nucleus_cell_status") is None, "A1's per-cell nucleus status survived into A3"
+    assert not s.get("region_polys") and not s.get("landmarks")
+    assert s.get("band_results") is None, "well A1's spectra survived into A3"
+    assert s.get("measured_ids") is None
+    assert s.get("um_per_px") is None, "A1's calibration would misplace every A3 coordinate"
+    assert not (s.get("fl") or {}).get("stack"), "well A1's fluorescence survived into A3"
+    # ...and the new well's own image IS there.
+    assert s["bf_path"] == "/img/A3_BF.tif"
+
+
+def test_materialize_of_a_fresh_well_does_not_mark_the_session_dirty():
+    """Materializing is not editing. Marking dirty here would make the very next well swap prompt
+    about unsaved changes the operator never made — and train them to click through that prompt."""
+    tw = _FreshTW()
+    marked = []
+    tw._state._dirty_cb = marked.append
+    d = WellSwapDriver(tw, _FakeEW(), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert marked == []
+
+
+def test_materialize_of_a_crop_reads_the_parent_region_and_carries_the_origin():
+    """A crop well reads its region out of the shared capture and records where in that capture it
+    sat. The origin is not bookkeeping: it is what lets each cell be looked up at the right place in
+    the capture-wide illumination field."""
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif"}}
+    d._parent_hw = lambda _src: (400, 1600)          # avoid probing a file that does not exist
+    h = WellHandle("A3", source={"kind": "crop", "capture": "cap_001", "roi": [1100, 0, 400, 400]})
+    d.materialize(h)
+
+    bf_calls = [c for c in log if c[0] == "read_bf"]
+    assert bf_calls and bf_calls[0][1] == "/img/plate_BF.tif", "must read the CAPTURE, not the well"
+    assert tw._state["well_origin"] == (1100, 0), tw._state.get("well_origin")
+
+
+def test_materialize_of_a_crop_stores_the_capture_scoped_field_for_the_readouts():
+    """The per-cell readouts consume this. Without it they would refit per crop, which leaves the
+    between-well difference exactly as uncorrected."""
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif"}}
+    d._parent_hw = lambda _src: (400, 1600)
+    tw.fl_capture_field = {"model": {"ok": True}, "shape": (400, 1600), "origin": (1100, 0)}
+    d.materialize(WellHandle("A3", source={"kind": "crop", "capture": "cap_001",
+                                           "roi": [1100, 0, 400, 400]}))
+    field = tw._state.get("fl_capture_field")
+    assert field and field["origin"] == (1100, 0), field
+    fl_calls = [c for c in log if c[0] == "read_fl"]
+    # resolve_source normalises the region to a validated tuple.
+    assert fl_calls and fl_calls[0][4] == (1100, 0, 400, 400), "the roi must reach the FL reader"
+
+
+def test_materialize_of_an_empty_well_clears_the_workspace_for_it():
+    """An empty well is not an error — it is a well waiting for images. Materializing it means giving
+    it a CLEAN workspace, so a brightfield loaded next belongs to it and not to whatever was open."""
+    log = []
+    tw = _FreshTW(log=log)
+    tw._state["labels"] = "PREVIOUS-WELL-LABELS"
+    tw._state["mosaic_cells"] = [{"id": 7}]
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("A3"))
+    assert tw._state.get("labels") is None, "the previous well's labels survived into an empty well"
+    assert tw._state.get("mosaic_cells") == []
+    assert not any(c[0] == "read_bf" for c in log), "there is no image to read"
+    assert log[-1] == ("autobuild", True), "the art must still be rebuilt for the empty well"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -240,9 +433,9 @@ class _SwapTW:
         pass
 
 
-def test_load_builds_dest_art_before_restore_which_survives_async_apply(_app):
-    """BLOCKER-FIX A, exercised ASYNC (the sync path can't catch it). Drive the real adapter load where
-    _load_session_path kicks an async band-build whose _apply WIPES groups. After driver.load() returns,
+def test_materialize_builds_dest_art_before_restore_which_survives_async_apply(_app):
+    """BLOCKER-FIX A, exercised ASYNC (the sync path can't catch it). Drive the real adapter where
+    _load_session_path kicks an async band-build whose _apply WIPES groups. After materialize() returns,
     the dest art must already be built (forced-sync rebuild), and a restore done next must SURVIVE the
     trailing async _apply. Removing _force_sync_rebuild makes this RED (built_from stays stale AND the
     async _apply wipes the restored groups)."""
@@ -262,8 +455,8 @@ def test_load_builds_dest_art_before_restore_which_survives_async_apply(_app):
 
     prev = qt_worker.set_synchronous(False)     # force ASYNC so the trailing _apply is a real hazard
     try:
-        d.load("/b.zip")                        # _load_session_path (async kick) + forced sync rebuild
-        # Post-condition of load(): the destination well's art is fully built on return.
+        d.materialize(WellHandle("B1", bundle_path="/b.zip"))   # async kick + forced sync rebuild
+        # Post-condition of materialize(): the destination well's art is fully built on return.
         from raman.analysis.build_recipe import recipe_from_explore_state
         assert ew._art.get("built_from") == recipe_from_explore_state(
             ew._targeting_bridge.state, ew._cfg).signature()
@@ -321,16 +514,49 @@ def test_offscreen_swap_round_trip_no_bleed_and_restores_groups(_app):
 # --------------------------------------------------------------------------------------------------
 
 _CALL_RE = re.compile(r"(?:run_task|run_in_thread)\s*\(")
-_NAME_RE = re.compile(r"""name\s*=\s*["']([\w\-]+)["']""")
-_GROUP_RE = re.compile(r"""group\s*=\s*["']([\w\-]+)["']""")
+#: ``name=`` / ``group=`` in either form the codebase writes them: a string literal, or a bare
+#: identifier naming a module-level constant. Group 1 is the literal, group 2 the identifier.
+_NAME_RE = re.compile(r"""name\s*=\s*(?:["']([\w\-]+)["']|([A-Za-z_]\w*))""")
+_GROUP_RE = re.compile(r"""group\s*=\s*(?:["']([\w\-]+)["']|([A-Za-z_]\w*))""")
+#: A module-level ``_SOME_CONST = "literal"`` — what a ``group=_SOME_CONST`` resolves against.
+_CONST_RE = re.compile(r"""^(_?[A-Za-z]\w*)\s*=\s*["']([\w\-]+)["']\s*(?:#.*)?$""", re.M)
 # qt_worker.py DEFINES run_task/run_in_thread (and re-calls run_task internally) — it is the framework,
 # not a call-site that writes provenance; exclude it from the scan.
 _SKIP = {"qt_worker.py"}
 
 
+def _resolved(match, consts):
+    """The value a ``name=``/``group=`` match denotes, or ``None`` when the argument is absent.
+
+    An identifier the file does not define as a module-level string constant comes back as
+    ``"<unresolved:IDENT>"`` rather than ``None``. That distinction is the whole point: ``None`` means
+    "this worker declares no group", which the coverage tests read as *un-grouped and therefore fine
+    to classify by name*, while an unresolvable identifier means the scanner does not KNOW — and a
+    scanner that quietly answers "no group" to a question it cannot answer turns a coverage guard into
+    a rubber stamp. The sentinel is not in any classification set, so it fails the guard loudly.
+    """
+    if match is None:
+        return None
+    literal, ident = match.group(1), match.group(2)
+    if literal is not None:
+        return literal
+    if ident in ("None", "_group", "group"):
+        return None                              # explicitly no group / a pass-through parameter
+    return consts.get(ident, f"<unresolved:{ident}>")
+
+
 def _scan_worker_callsites():
     """Static scan of every run_task / run_in_thread call-site under src/raman (tests excluded), pairing
-    each with its ``name=`` and ``group=`` literals. Returns a list of (relpath, name, group)."""
+    each with its ``name=`` and ``group=``. Returns a list of (relpath, name, group).
+
+    Resolves a constant reference (``group=_COMPARE_GROUP``) against the module-level constants of the
+    same file, not just a bare literal. A literal-only scanner mis-read exactly that call-site on
+    2026-07-28: it reported the well-comparison worker as *un-grouped*, so the group-coverage test
+    never saw it and the un-grouped test demanded a classification for a worker that has a group. The
+    silent half is worse — a call-site with a constant group and no ``name=`` resolves to
+    ``(None, None)``, which both coverage tests filter out, so a brand-new worker could be added
+    without either guard noticing it exists.
+    """
     from raman.session import experiment as _exp
     root = pathlib.Path(_exp.__file__).resolve().parents[1]     # .../src/raman
     sites = []
@@ -338,20 +564,51 @@ def _scan_worker_callsites():
         if py.name in _SKIP or py.name.startswith("test_"):
             continue
         text = py.read_text(encoding="utf-8")
+        consts = {m.group(1): m.group(2) for m in _CONST_RE.finditer(text)}
         starts = [m.start() for m in _CALL_RE.finditer(text)]
         for i, start in enumerate(starts):
             end = starts[i + 1] if i + 1 < len(starts) else len(text)
             window = text[start:min(end, start + 400)]
-            nm = _NAME_RE.search(window)
-            gp = _GROUP_RE.search(window)
-            sites.append((str(py.relative_to(root)), nm.group(1) if nm else None,
-                          gp.group(1) if gp else None))
+            sites.append((str(py.relative_to(root)),
+                          _resolved(_NAME_RE.search(window), consts),
+                          _resolved(_GROUP_RE.search(window), consts)))
     return sites
 
 
-# Grouped workers the swap treats as documented-safe WITHOUT quiescing (none today; kept so a future
-# grouped worker can be classified here instead of quiesced, forcing an explicit decision).
-_SAFE_GROUPS: set[str] = set()
+# Grouped workers the swap treats as documented-safe WITHOUT quiescing, each with its rationale.
+_SAFE_GROUPS: set[str] = {
+    # The Compare Wells tab's record read. Scoped to the plate SELECTION, not to the active well: it
+    # reads per-well view records off disk and writes only into that tab, never into savable _state
+    # or _art, so a swap cannot make its result land on the wrong well. It is deliberately NOT
+    # quiesced — qt_worker suppresses every callback of a cancelled task, so cancelling this one on a
+    # swap would leave the tab showing its "Reading the records…" line for ever. Supersession within
+    # the group (a newer selection) plus the panel's own generation token handle staleness.
+    "well-comparison",
+    # The Trends tab's record read. Same class as the one above and for the same reasons: it reads
+    # every well's per-cell table off disk and writes only into that tab's plot, never into savable
+    # _state or _art, so a swap cannot land its result on the wrong well. It is EXPERIMENT scoped
+    # rather than well scoped — it deliberately covers every well that carries fluorescence — so the
+    # active well moving underneath it does not make its answer wrong. Supersession within the group
+    # plus the panel's own generation token handle staleness.
+    "trends-records",
+    # The Figure Board's record read. Same class again: it reads the chosen wells' view records off
+    # disk and writes only into that tab's grid of pictures, never into savable _state or _art, so a
+    # swap cannot land its result on the wrong well. The set it reads is the set the operator TICKED
+    # on the board, which is independent of the active well, so the active well moving underneath it
+    # does not make its answer wrong. Not quiesced for the reason the two above are not: qt_worker
+    # suppresses every callback of a cancelled task, so cancelling this one on a swap would leave the
+    # board showing its "Reading …" line for ever. Supersession within the group plus the panel's own
+    # generation token handle staleness.
+    "figure-board-read",
+    # The Figure Board's full resolution export. Writes a PNG and a CSV to a path the operator chose
+    # and touches no _state and no _art at all. Deliberately NOT quiesced, and here the reason is
+    # stronger than for a read: a 24 panel export is minutes of decoding the operator asked for by
+    # name, and cancelling it because they clicked another well would abandon that work with a
+    # half-painted file on disk under the name they picked and no callback left to tell them. It
+    # reads the well BUNDLES through its own injected loader rather than the active well's state, so
+    # a swap changes nothing about what it produces.
+    "figure-board-export",
+}
 
 # Un-grouped run_task workers, each classified swap-safe. A worker that writes SAVABLE _state/_art must
 # have a rationale here; adding a new un-grouped worker without classifying it fails this test.
@@ -369,6 +626,23 @@ _UNGROUPED_CLASSIFICATION = {
     "perp-gif-export": "renders a GIF to a user-chosen file on disk; writes no _state",
     "perp-gif-save":   "writes savable _state['tsne_gif_store']; a user save-to-session action, sequential "
                        "with a swap",
+    "experiment-save-as":
+                       "the File ▸ Save As folder copy. Touches no _state and no _art at all — it "
+                       "reads files off disk and writes files to a NEW folder — and it cannot overlap "
+                       "a swap in the first place: it runs under an application-modal progress "
+                       "dialog, so the plate cannot be clicked while it is in flight. Un-grouped ON "
+                       "PURPOSE for the cell-segmentation reason: group supersession suppresses the "
+                       "superseded task's callbacks, and this one's caller waits in a nested event "
+                       "loop for exactly those callbacks, so a second Save As would hang the window.",
+    "cell-segmentation":
+                       "writes savable _state['mosaic_cells'], and is un-grouped ON PURPOSE: group "
+                       "supersession cancels the previous task, and qt_worker suppresses EVERY "
+                       "callback for a cancelled task — which would strand _seg_running=True and "
+                       "block all further swaps. Swap-safe by two independent mechanisms instead: "
+                       "_open_well REFUSES to swap while a segmentation is in flight, and the result "
+                       "carries a for_well stamp that discards it if the active well changed anyway "
+                       "(measured: 77 of A1's cells once landed in A3). Cancellation travels by the "
+                       "run's own Event, so the terminal callback always fires and always unlocks.",
 }
 
 
@@ -380,6 +654,51 @@ def test_scan_finds_the_known_worker_callsites():
     groups = {g for (_, _, g) in sites if g}
     assert "band-build" in groups and "ask" in groups          # grouped compute workers resolved
     assert "session-save" in names and "bf-load" in names      # un-grouped workers resolved
+
+
+def test_the_scanner_resolves_a_group_named_by_a_constant():
+    """A ``group=_SOME_CONSTANT`` must resolve to the string it stands for.
+
+    Found 2026-07-28: the comparison worker was written ``group=_COMPARE_GROUP, name="well-comparison"``
+    and a literal-only scanner reported it as UN-grouped, which failed the un-grouped coverage test on
+    a worker that has a group. The silent half is the dangerous one — the same call-site with no
+    ``name=`` resolves to ``(None, None)`` and both coverage tests filter it out, so a new worker could
+    be added with neither guard ever seeing it.
+
+    DISTINCT probe values throughout, so a resolver that returned the identifier, the wrong constant,
+    or the name in place of the group cannot pass.
+    """
+    consts = {"_ALPHA_GROUP": "alpha-group", "_BETA_NAME": "beta-name"}
+    assert _resolved(_GROUP_RE.search('group=_ALPHA_GROUP,'), consts) == "alpha-group"
+    assert _resolved(_NAME_RE.search('name=_BETA_NAME,'), consts) == "beta-name"
+    assert _resolved(_GROUP_RE.search('group="literal-group",'), consts) == "literal-group"
+    assert _resolved(_GROUP_RE.search("no group here"), consts) is None
+    assert _resolved(_GROUP_RE.search("group=None,"), consts) is None
+    # ...and an identifier it cannot resolve is reported as UNKNOWN, never as "no group": the
+    # coverage sets contain no such entry, so the guard fails loudly instead of passing vacuously.
+    unknown = _resolved(_GROUP_RE.search("group=_WHO_KNOWS,"), consts)
+    assert unknown == "<unresolved:_WHO_KNOWS>", unknown
+    assert unknown not in set(WellSwapDriver.QUIESCED_GROUPS) | _SAFE_GROUPS
+
+
+def test_a_constant_named_group_is_scanned_out_of_a_real_file(tmp_path, monkeypatch):
+    """End to end through :func:`_scan_worker_callsites`, on a file it actually reads off disk — the
+    helper test above pins the resolver, this pins that the scanner USES it.
+
+    Rooted at a temporary tree rather than the real package so the assertion is about the scanner and
+    not about whatever the codebase happens to contain today.
+    """
+    pkg = tmp_path / "raman"
+    (pkg / "session").mkdir(parents=True)
+    (pkg / "session" / "experiment.py").write_text("", encoding="utf-8")
+    (pkg / "fake_panel.py").write_text(
+        '_PROBE_GROUP = "probe-group"\n'
+        'def go():\n'
+        '    run_task(work, group=_PROBE_GROUP, name="probe-worker")\n', encoding="utf-8")
+    import raman.session.experiment as _exp
+    monkeypatch.setattr(_exp, "__file__", str(pkg / "session" / "experiment.py"))
+    sites = [s for s in _scan_worker_callsites() if "fake_panel" in s[0]]
+    assert sites == [("fake_panel.py", "probe-worker", "probe-group")], sites
 
 
 def test_every_worker_group_is_quiesced_by_the_swap_driver():
@@ -405,3 +724,80 @@ def test_every_ungrouped_worker_is_classified_swap_safe():
         "— classify each as quiesced or documented-safe in _UNGROUPED_CLASSIFICATION")
     stale = set(_UNGROUPED_CLASSIFICATION) - seen_ungrouped
     assert not stale, f"stale un-grouped worker classification(s) (no call-site found): {sorted(stale)}"
+
+
+# --------------------------------------------------------------------------------------------------
+# Clearing the state is not enough — the CANVAS holds its own copy
+# --------------------------------------------------------------------------------------------------
+#
+# The scatter items keep whatever was last pushed into them. So a well opened after a segmented one
+# showed the PREVIOUS well's cell dots and blank markers on top of the new bright field: the state was
+# right and the picture was wrong. That is the more dangerous way round — nothing downstream disagrees,
+# so nothing catches it, and the operator is the only detector.
+#
+# The original contamination guard asserted on mosaic_cells == [] and passed throughout. It checked the
+# data and never looked at what was drawn from it.
+
+def _overlays_called(log):
+    return {c[1] for c in log if c and c[0] == "overlay"}
+
+
+def test_opening_an_empty_well_repaints_every_overlay():
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("A3"))
+    assert _overlays_called(log) == set(WellSwapDriver.OVERLAY_REFRESHERS)
+
+
+def test_opening_an_images_only_well_repaints_every_overlay():
+    """The bright-field loader does not repaint these either, so the images path has the same hazard."""
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    assert _overlays_called(log) == set(WellSwapDriver.OVERLAY_REFRESHERS)
+
+
+def test_the_cells_overlay_is_repainted_before_the_new_image_is_applied():
+    """Clear first, then draw: repainting after the load would wipe anything the load itself drew."""
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3"))
+    names = [c[1] if c[0] == "overlay" else c[0] for c in log]
+    assert names.index("_show_mosaic_cells") < names.index("apply_bf")
+
+
+def test_a_refresher_that_raises_does_not_abort_the_swap():
+    """A stale overlay is a visible problem the operator reports; an aborted swap is a broken app."""
+    log = []
+    tw = _FreshTW(log=log)
+    tw._show_mosaic_cells = lambda: (_ for _ in ()).throw(RuntimeError("paint failed"))
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("A3"))                     # must not raise
+    assert log[-1] == ("autobuild", True), "the swap must still complete"
+
+
+def test_empty_well_swap_also_clears_the_landmark_table_and_rounds_list():
+    """A never-imaged well must clear the LANDMARK TABLE (L1..L27) and the ACQUISITION ROUNDS list too —
+    these are per-well Qt widgets (not canvas overlays) refreshed only on the bundle-load path, so
+    without them a fresh well (e.g. B2) showed the previously-open well's landmarks + round. Operator-
+    reported: opening never-imaged B2 displayed A2's 27 landmarks and its "Session 0 — 4 cells, 503
+    spectra" round."""
+    for name in ("_rebuild_landmark_table", "_refresh_round_ui"):
+        assert name in WellSwapDriver.OVERLAY_REFRESHERS, \
+            f"{name} must be refreshed on an empty-well swap, or its widget keeps the previous well's data"
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("B2"))                     # a never-imaged well → _reset_only
+    called = _overlays_called(log)
+    assert {"_rebuild_landmark_table", "_refresh_round_ui"} <= called, \
+        "the empty-well reset must refresh the landmark table and the rounds list"
+
+
+def test_every_named_refresher_exists_on_the_real_targeting_window():
+    """Anti-drift: a renamed display method would silently stop clearing its overlay, and the failure
+    is invisible until an operator sees one well's cells on another well's image."""
+    from raman.targeting.targeting_window import TargetingWindow
+    missing = [n for n in WellSwapDriver.OVERLAY_REFRESHERS if not hasattr(TargetingWindow, n)]
+    assert not missing, f"OVERLAY_REFRESHERS names no longer on TargetingWindow: {missing}"

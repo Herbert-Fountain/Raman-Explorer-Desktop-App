@@ -1,0 +1,187 @@
+"""One threshold, many wells, and a denominator that says what it is.
+
+The operator's requirement: "if I say above 5000 FL is SA-B-Gal positive then I will be able to see
+the number/percent of cells per well that fall into each category". The arithmetic is trivial; what
+is not trivial is being honest about which cells were counted.
+"""
+import numpy as np
+import pytest
+
+from raman.session.well_gate import gate_wells
+
+
+def _rec(well_id, fl, excluded=None, capture_id=""):
+    fl = np.asarray(fl, dtype=float)
+    return {"well_id": well_id, "capture_id": capture_id,
+            "fl": fl, "fl_raw": fl,
+            "excluded": np.asarray(excluded if excluded is not None
+                                   else np.zeros(fl.size), dtype=np.int8)}
+
+
+def test_counts_positive_and_negative_per_well():
+    out = gate_wells([_rec("A1", [10.0, 20.0, 30.0, 40.0])], threshold=25.0)
+    w = out["wells"][0]
+    assert (w["n_positive"], w["n_negative"], w["n_measured"]) == (2, 2, 4)
+    assert w["pct_positive"] == pytest.approx(50.0)
+
+
+def test_the_two_percentages_are_a_pair_over_the_same_denominator():
+    """The operator reads percent positive and percent negative side by side, so they have to be a
+    pair: same denominator, adding to 100 of the cells that carry a reading.
+
+    The fixture makes every count a DIFFERENT number so no denominator can stand in for another:
+    7 cells, 2 removed by hand, 1 with no reading, 4 measured, 1 above the gate and 3 below it. With
+    n_measured as the denominator the answers are 25 and 75. Over n_cells they would be 14.29 and
+    42.86 (which do not even add up); over cells-minus-omitted, 20 and 60.
+    """
+    out = gate_wells([_rec("A1", [1.0, 2.0, 3.0, 90.0, np.nan, 500.0, 500.0],
+                           excluded=[0, 0, 0, 0, 0, 1, 1])], threshold=50.0)
+    w = out["wells"][0]
+    assert (w["n_cells"], w["n_excluded"], w["n_measured"], w["n_unmeasured"]) == (7, 2, 4, 1)
+    assert (w["n_positive"], w["n_negative"]) == (1, 3)
+    assert w["pct_positive"] == pytest.approx(25.0)
+    assert w["pct_negative"] == pytest.approx(75.0)
+    assert w["pct_positive"] + w["pct_negative"] == pytest.approx(100.0)
+
+
+@pytest.mark.parametrize("values, excluded, threshold", [
+    ([10.0, 20.0, 30.0], None, 15.0),                                   # no NaN, nothing removed
+    ([10.0, np.nan, 30.0, np.nan, 50.0], None, 20.0),                   # thirds: 33.33 / 66.67
+    ([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], [1, 0, 0, 0, 0, 0, 0], 6.5),  # one positive of six
+    ([1.0, 2.0], None, 0.0),                                            # everything positive
+    ([1.0, 2.0], None, 99.0),                                           # nothing positive
+    ([1.0, np.nan, 3.0], [0, 0, 1], 2.0),                               # removed AND unmeasured
+])
+def test_the_percentages_sum_to_one_hundred_and_the_counts_partition_the_measured(
+        values, excluded, threshold):
+    """Stated as an invariant over several shapes, including the ones where it is easiest to break:
+    a NaN in the middle, an omitted cell, an all-positive well and an all-negative one.
+
+    The count assertion is exact and the percentage assertion is approximate on purpose. 100*1/3 and
+    100*2/3 are not representable, so their sum is 100.00000000000001; demanding exact equality would
+    force the code to derive one percentage from the other, which is a worse thing to read than a
+    1e-14 residue.
+    """
+    out = gate_wells([_rec("A1", values, excluded=excluded)], threshold=threshold)
+    w = out["wells"][0]
+    assert w["n_positive"] + w["n_negative"] == w["n_measured"]
+    assert w["pct_positive"] + w["pct_negative"] == pytest.approx(100.0)
+    # ...and the two populations that are in NEITHER category are still on the row, so the reader can
+    # see that the 100% is 100% of something smaller than the well.
+    assert w["n_excluded"] + w["n_measured"] + w["n_unmeasured"] == w["n_cells"]
+
+
+def test_cells_with_no_reading_are_in_neither_category():
+    """The failure this guards is silent: counting an unmeasured cell as negative still yields two
+    percentages that add to 100, so only the COUNTS can catch it. Four cells, two of them unreadable,
+    and the one measured cell below the gate — n_negative must be 1, not 3."""
+    out = gate_wells([_rec("A1", [10.0, np.nan, np.nan, 90.0])], threshold=50.0)
+    w = out["wells"][0]
+    assert (w["n_measured"], w["n_unmeasured"]) == (2, 2)
+    assert (w["n_positive"], w["n_negative"]) == (1, 1), (
+        "an unmeasured cell was counted as positive or negative")
+    assert w["pct_negative"] == pytest.approx(50.0), "the denominator swallowed the unmeasured cells"
+
+
+def test_omitted_cells_are_in_neither_category():
+    """Same shape, other exclusion. A cell the operator removed in Targeting Setup is not a cell that
+    failed the gate, and n_negative is the only place that distinction can go wrong quietly."""
+    out = gate_wells([_rec("A1", [10.0, 10.0, 10.0, 90.0], excluded=[1, 1, 0, 0])], threshold=50.0)
+    w = out["wells"][0]
+    assert (w["n_excluded"], w["n_measured"]) == (2, 2)
+    assert (w["n_positive"], w["n_negative"]) == (1, 1), "an omitted cell was counted as negative"
+
+
+def test_a_well_with_no_readings_reports_no_percentage_for_either_category():
+    """pct_positive already refused to report 0.0 here. pct_negative must refuse the same way, or a
+    well that was never imaged plots as 100% negative, which is a far more inviting mistake."""
+    w = gate_wells([_rec("A1", [np.nan, np.nan])], threshold=50.0)["wells"][0]
+    assert w["pct_positive"] is None
+    assert w["pct_negative"] is None, "an unimaged well reports itself as 100% negative"
+    assert (w["n_positive"], w["n_negative"]) == (0, 0)
+
+
+def test_the_threshold_is_strictly_greater_than():
+    """A cell exactly ON the threshold is not above it. Stated because 'above 5000' is the operator's
+    own wording and a silent >= would move every borderline cell."""
+    out = gate_wells([_rec("A1", [4999.0, 5000.0, 5001.0])], threshold=5000.0)
+    assert out["wells"][0]["n_positive"] == 1
+
+
+def test_excluded_cells_are_dropped():
+    """Excluding a cell drops its data from every other statistic in the app; a gate that kept them
+    would disagree with every number beside it."""
+    out = gate_wells([_rec("A1", [10.0, 100.0, 100.0], excluded=[0, 1, 1])], threshold=50.0)
+    w = out["wells"][0]
+    assert w["n_measured"] == 1 and w["n_positive"] == 0
+    assert w["n_excluded"] == 2
+
+
+def test_cells_with_no_reading_are_reported_not_silently_dropped():
+    """THE denominator. A well where a third of the cells have no fluorescence value must not report
+    a percentage of the other two thirds as though it were the whole well."""
+    out = gate_wells([_rec("A1", [10.0, np.nan, 100.0, np.nan])], threshold=50.0)
+    w = out["wells"][0]
+    assert w["n_measured"] == 2, "cells with no reading were counted in the denominator"
+    assert w["n_unmeasured"] == 2, "cells with no reading vanished from the report"
+    assert w["pct_positive"] == pytest.approx(50.0)
+    assert w["n_cells"] == 4, "the well's real cell count is no longer recoverable"
+
+
+def test_a_well_with_no_readings_at_all_reports_none_not_zero_percent():
+    """0% positive is a measurement. 'Nothing was measured' is not, and the two must not look alike —
+    a well that was never given an FL image would otherwise plot as a real zero."""
+    out = gate_wells([_rec("A1", [np.nan, np.nan])], threshold=50.0)
+    w = out["wells"][0]
+    assert w["pct_positive"] is None
+    assert w["n_measured"] == 0
+    assert "A1" in out["wells_without_readings"]
+
+
+def test_wells_without_readings_are_named_so_they_can_be_chased():
+    out = gate_wells([_rec("A1", [1.0, 2.0]), _rec("A2", [np.nan]), _rec("A3", [np.nan])],
+                     threshold=0.5)
+    assert out["wells_without_readings"] == ["A2", "A3"]
+
+
+def test_the_same_threshold_is_applied_to_every_well():
+    """The whole point: consistency across wells, not a per-well choice."""
+    out = gate_wells([_rec("A1", [10.0, 90.0]), _rec("A2", [10.0, 10.0])], threshold=50.0)
+    assert [w["n_positive"] for w in out["wells"]] == [1, 0]
+    assert out["threshold"] == 50.0
+
+
+def test_the_comparability_verdict_travels_with_the_counts():
+    """A number and its caveat must not be separable — the caveat is what stops a Tier B comparison
+    being read as a Tier A one."""
+    out = gate_wells([_rec("A1", [1.0]), _rec("A2", [2.0])], threshold=0.5)
+    assert out["comparability"]["comparable"] is False
+    assert "imaged separately" in out["comparability"]["reason"]
+
+    shared = [_rec("A1", [1.0], capture_id="cap"), _rec("A2", [2.0], capture_id="cap")]
+    assert gate_wells(shared, threshold=0.5)["comparability"]["comparable"] is True
+
+
+def test_the_quantity_used_is_recorded():
+    """Raw and corrected are different numbers; a threshold means nothing without saying which."""
+    out = gate_wells([_rec("A1", [1.0, 9.0])], threshold=5.0, quantity="fl_raw")
+    assert out["quantity"] == "fl_raw"
+    assert out["wells"][0]["n_positive"] == 1
+
+
+def test_an_unknown_quantity_is_refused_rather_than_silently_defaulted():
+    """Falling back to 'fl' would answer a question nobody asked, with a number that looks right."""
+    with pytest.raises(ValueError):
+        gate_wells([_rec("A1", [1.0])], threshold=1.0, quantity="brightness")
+
+
+def test_the_pooled_values_come_back_for_a_histogram():
+    """The threshold is chosen against the distribution, not typed blind, so the caller needs the
+    values it is about to cut."""
+    out = gate_wells([_rec("A1", [1.0, 2.0]), _rec("A2", [3.0, np.nan])], threshold=1.5)
+    assert sorted(out["pooled"]) == [1.0, 2.0, 3.0], "NaN leaked into the pooled distribution"
+
+
+def test_no_wells_is_an_empty_result_not_a_crash():
+    out = gate_wells([], threshold=1.0)
+    assert out["wells"] == [] and out["pooled"].size == 0

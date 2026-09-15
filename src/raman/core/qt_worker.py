@@ -164,6 +164,29 @@ def _call_fn(fn, task):
     return fn(task) if wants else fn()
 
 
+def _shiboken_is_valid(obj):
+    """``True``/``False`` from shiboken (PySide6), or ``None`` when it cannot answer."""
+    try:
+        import shiboken6
+    except Exception:
+        return None
+    try:
+        return bool(shiboken6.isValid(obj))
+    except Exception:
+        return None
+
+
+def _sip_is_alive(obj):
+    """``True``/``False`` from sip (PyQt5), or ``None`` when it cannot answer."""
+    for modname in ("sip", "PyQt5.sip"):
+        try:
+            sip = __import__(modname, fromlist=["isdeleted"])
+            return not bool(sip.isdeleted(obj))
+        except Exception:
+            continue
+    return None
+
+
 class Task:
     """Handle for one background job. Created by ``run_task``; callbacks are delivered on the main
     thread. ``fn`` reads ``task.cancelled`` and calls ``task.report(value)`` (both thread-safe)."""
@@ -171,6 +194,12 @@ class Task:
     def __init__(self, *, name=None, group=None, owner=None, sync=False):
         self.name = name
         self.group = group
+        #: The worker thread, kept so shutdown can actually WAIT for it. A daemon thread nobody joins
+        #: is fine for pure Python, but this one may be inside a CUDA call when the window closes.
+        self._thread = None
+        #: Optional "please stop" hook, called at shutdown before joining. Cooperative: the work
+        #: itself decides where it is safe to stop.
+        self._on_quit = None
         # `owner` is accepted for API stability but currently carries no behavior: keep-alive uses the
         # module live-set, not owner scoping. (An earlier owner.destroyed->cancel wiring was reverted —
         # it leaked a connection + the result-closure's captured arrays per run on a long-lived panel,
@@ -184,6 +213,18 @@ class Task:
         self._on_progress = None
         self._busy = None
         self._sig = None if sync else _TaskSignals()
+
+    # -- liveness --
+    def is_alive(self) -> bool:
+        """True only while the worker thread is actually running.
+
+        False for a task that has finished, was never started, or ran synchronously. A caller that
+        cached "a job is running" (e.g. a UI lock) can reconcile against this to detect a DESYNC: the
+        terminal callback that would clear the cache is suppressed when the task is cancelled (see
+        ``_deliver_terminal``) or when the signal carrier dies mid-emit (see ``_emit``), so a cache that
+        trusts the callback alone can strand ``True`` forever. The thread is the ground truth."""
+        t = self._thread
+        return t is not None and t.is_alive()
 
     # -- cooperative cancellation --
     @property
@@ -200,7 +241,7 @@ class Task:
         if self._sync:
             self._deliver_progress(value)
         else:
-            self._sig.progress.emit(value)
+            self._emit("progress", value)
 
     # -- main-thread delivery --
     def _deliver_progress(self, value):
@@ -212,11 +253,53 @@ class Task:
             except Exception:
                 _logger.debug("task on_progress callback raised", exc_info=True)
 
+    def _carrier_is_alive(self) -> bool:
+        """Is the signal carrier's C++ object still there to emit through?
+
+        A ``QObject`` wrapper can outlive the C++ object it wraps, and emitting through the corpse
+        raises ``RuntimeError: Signal source has been deleted``. That happens on the WORKER thread,
+        where there is nothing to catch it, so the thread dies with a traceback.
+        """
+        sig = self._sig
+        if sig is None:
+            return False
+        for probe in (_shiboken_is_valid, _sip_is_alive):
+            answer = probe(sig)
+            if answer is not None:
+                return answer
+        return True                    # neither binding could say; let the emit try and guard it
+
+    def _emit(self, signal_name, payload):
+        """Emit one of the carrier's signals, tolerating a carrier that has been destroyed.
+
+        Measured 2026-07-29 on a real app boot: at interpreter shutdown a finished worker reached here
+        and PySide6 raised out of ``emit``, killing the thread on its way out. By then the receiver is
+        gone, so there is nobody the result could be delivered to and DROPPING it is the honest
+        outcome. What is not acceptable is a traceback at shutdown, because that is where a real error
+        stops being read.
+
+        Catching ``RuntimeError`` around ``emit`` cannot mask a broken RECEIVER: Qt absorbs a slot's
+        exception itself and ``emit`` returns normally, which
+        ``test_a_broken_slot_cannot_be_masked_by_this_guard`` pins so a future Qt that changed that
+        would fail loudly rather than quietly widening this guard.
+        """
+        # getattr, not self.name: this runs while the process is coming apart, and a log line that
+        # raises on a half-built object would recreate the very failure it is reporting.
+        who = getattr(self, "name", None) or "task"
+        if not self._carrier_is_alive():
+            _logger.debug("%s: the signal carrier is gone, dropping %s", who, signal_name)
+            return
+        try:
+            getattr(self._sig, signal_name).emit(payload)
+        except RuntimeError:           # destroyed between the check above and the emit
+            _logger.debug("%s: the signal carrier died mid-emit, dropping %s",
+                          who, signal_name, exc_info=True)
+
     def _emit_terminal(self, kind, value):
         if self._sync:
             self._deliver_terminal((kind, value))
         else:
-            self._sig.finished.emit((kind, value))
+            self._emit("finished", (kind, value))
 
     def _deliver_terminal(self, packed):
         kind, value = packed
@@ -256,7 +339,7 @@ class Task:
 
 
 def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
-             owner=None, name=None, group=None, busy=None):
+             owner=None, name=None, group=None, busy=None, on_quit=None):
     """Run ``fn`` on a daemon thread (or inline in synchronous mode); deliver its result to ``on_done``,
     a raised ``Exception`` to ``on_error`` (or ``on_done`` if no ``on_error``), and ``task.report(v)``
     progress to ``on_progress`` — all on the MAIN thread. ``group`` auto-cancels the prior in-flight task
@@ -267,6 +350,7 @@ def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
     task._on_done = on_done
     task._on_error = on_error
     task._on_progress = on_progress
+    task._on_quit = on_quit
     task._busy = _coerce_busy(busy)
 
     # Group supersession: cancel the prior in-flight task in this group, then claim the slot.
@@ -305,7 +389,8 @@ def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
     if sync:
         _work()                       # inline: callbacks already fired before we return
     else:
-        threading.Thread(target=_work, daemon=True, name=name).start()
+        task._thread = threading.Thread(target=_work, daemon=True, name=name)
+        task._thread.start()
     return task
 
 
@@ -314,3 +399,92 @@ def run_in_thread(fn, on_done, *, name=None):
     ``Exception`` it raised — to ``on_done`` on the main thread. Returns the ``Task`` (kept alive by the
     module registry, so storing it is no longer required, though harmless)."""
     return run_task(fn, on_done=on_done, name=name)
+
+
+def await_live_tasks(timeout_s: float = 20.0) -> int:
+    """Ask every in-flight task to stop, then WAIT for its thread to actually exit. Call at shutdown.
+
+    Returns the number of tasks still running when the deadline expired (0 is the clean case).
+
+    This exists because moving segmentation off napari's ``thread_worker`` removed a guarantee that
+    has to be put back. napari wires ``app.aboutToQuit`` to superqt's ``await_workers``, which quits
+    every worker and then blocks on ``QThreadPool.waitForDone(-1)`` — so closing the window
+    mid-segmentation stopped the run and held the exit until the thread was gone. ``run_task`` starts
+    a DAEMON thread that nothing joins; without this, the interpreter would begin finalising while a
+    Cellpose/CUDA call was still executing on it, which is its own class of fatal error.
+
+    Bounded on purpose. A worker stuck inside a native call cannot be interrupted at all, and an
+    unbounded wait would mean a scientist closing the window needs Task Manager. Past the deadline we
+    report and let the process go — a daemon thread does not hold the interpreter open.
+    """
+    import time as _time
+    tasks = [t for t in list(_LIVE) if getattr(t, "_thread", None) is not None]
+    for t in tasks:
+        hook = getattr(t, "_on_quit", None)
+        if hook is None:
+            continue
+        try:
+            hook()
+        except Exception:
+            _logger.debug("on_quit hook raised for task %r", t.name, exc_info=True)
+    deadline = _time.perf_counter() + max(0.0, float(timeout_s))
+    for t in tasks:
+        remaining = deadline - _time.perf_counter()
+        if remaining <= 0:
+            break
+        try:
+            t._thread.join(timeout=remaining)
+        except Exception:
+            _logger.debug("joining task %r", t.name, exc_info=True)
+    still = [t for t in tasks if t._thread.is_alive()]
+    if still:
+        _logger.warning("%d background task(s) still running at exit: %s",
+                        len(still), ", ".join(str(t.name) for t in still))
+    return len(still)
+
+
+def _global_threadpool():
+    """The Qt global thread pool. Split out so a test can make it fail."""
+    from qtpy.QtCore import QThreadPool
+    return QThreadPool.globalInstance()
+
+
+def harden_global_threadpool():
+    """Stop Qt's global thread pool from handing a job a thread that outlived a previous job.
+
+    Nothing in this package uses ``QThreadPool`` — ``run_task`` above deliberately uses a fresh
+    ``threading.Thread`` that exits when it is done. But napari/superqt run their workers as
+    ``QRunnable`` on ``QThreadPool.globalInstance()``, and the segmentation dispatch still goes
+    through that path.
+
+    MEASURED 2026-07-27: with Qt's default 30 s expiry, six consecutive ``thread_worker`` runs all
+    executed on ONE OS thread (native id 61988), while CPython created a NEW foreign ``_DummyThread``
+    for each of them. So a Python thread state was built and torn down six times on an OS thread that
+    never exits and whose thread-local slots are never cleared.
+
+    That is the substrate for the crash the operator hit repeatedly on a second "Find More Cells":
+
+        Fatal Python error: _PyThreadState_Attach: non-NULL old thread state
+
+    torch 2.11 bundles pybind11's NON-simple GIL path. ``gil_scoped_acquire`` reads a cached
+    ``PyThreadState*`` from a per-OS-thread Win32 TLS slot that has no destructor, and when that
+    pointer differs from the currently attached state it calls ``PyEval_AcquireThread`` on it — which
+    is ``_PyThreadState_Attach``, the exact function that aborts. Its guard short-circuits only when
+    the two pointers are EQUAL; a stale-but-different pointer walks straight into the abort. A stale
+    pointer can only exist if the OS thread survived an earlier run.
+
+    Setting the expiry to 0 retires an idle pooled thread immediately: measured 6 distinct OS threads
+    over 6 runs. It is one setting, and it leaves the generator, the progress yields and the cancel
+    semantics of the existing worker completely untouched — which is why it is preferred over
+    restructuring that worker, a change that would move several variables at once.
+
+    Cost: a thread creation (tens of microseconds) per background job, against jobs that run for
+    tens of seconds. Never raises — a failure here must not stop the application from starting.
+    """
+    try:
+        _global_threadpool().setExpiryTimeout(0)
+        _logger.debug("global QThreadPool expiry set to 0 (no thread outlives a job)")
+        return True
+    except Exception:
+        _logger.debug("could not harden the global QThreadPool", exc_info=True)
+        return False

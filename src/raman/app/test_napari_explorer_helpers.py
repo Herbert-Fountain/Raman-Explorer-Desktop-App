@@ -11,8 +11,27 @@ continues.
 import types
 
 import numpy as np
+import pytest
 
 from raman.app import napari_explorer as ne
+
+
+@pytest.fixture(autouse=True)
+def _no_modal_dialogs(monkeypatch):
+    """Turn any un-stubbed modal dialog into a LOUD failure instead of a hang.
+
+    ``dialogs.error`` / ``info`` / ``confirm`` all funnel into ``dialogs._message_box``, which calls
+    ``QMessageBox.exec_()`` — a modal loop with nothing offscreen to close it. A test that reaches one
+    by accident does not fail, it HANGS, and a hung test is indistinguishable from a slow one: that is
+    how a mutation run stalls silently instead of going red (it happened while writing these). Tests
+    that WANT a dialog stub the public function above this seam, so this fixture never sees them.
+    """
+    from raman.app import dialogs
+
+    def _boom(owner, kind, text, *a, **k):
+        raise AssertionError(f"an un-stubbed modal {kind} dialog was opened: {text!r}")
+
+    monkeypatch.setattr(dialogs, "_message_box", _boom)
 
 
 class TestSilhouetteIndicatorHtml:
@@ -223,6 +242,92 @@ def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatc
     assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
 
 
+def test_commit_slide_regions_is_registered_into_the_targeting_shared_bus():
+    """The Targeting window never holds the Experiment; it reaches the multi-coverslip commit through
+    the shared bus, so the controller must publish the callback there."""
+    _qapp()
+    import types as _t
+    deps, _ = _experiment_controller_deps()
+    shared = {}
+    deps["targeting_window"] = _t.SimpleNamespace(_targeting_shared=shared, _root=None)
+    ctrl = ne._make_experiment_controller(**deps)
+    assert shared.get("commit_slide_regions") is ctrl.commit_slide_regions
+
+
+def test_commit_slide_regions_refuses_without_an_experiment_folder(monkeypatch):
+    """The crop sources are saved into the experiment's wells, so a real experiment folder is
+    required — the legacy one-well bootstrap has nowhere to persist them. The operator is told, and
+    nothing is committed."""
+    _qapp()
+    import raman.app.dialogs as _dlg
+    warned = []
+    monkeypatch.setattr(_dlg, "warn", lambda *a, **k: warned.append(a))
+    deps, _ = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)     # _get_experiment() has no folder
+    drew = {"called": False}
+    result = ctrl.commit_slide_regions("/img/slide.tif",
+                                       split=lambda bf, wells: drew.__setitem__("called", True))
+    assert result is None and warned, "no folder -> warn, commit nothing"
+    assert drew["called"] is False, "the region dialog is never even opened without a folder"
+
+
+def test_save_slide_wells_refuses_without_an_experiment_folder(monkeypatch):
+    """Populating the coverslip wells writes into the experiment folder; without one there is nowhere
+    to write, so it warns and does nothing."""
+    _qapp()
+    import raman.app.dialogs as _dlg
+    warned = []
+    monkeypatch.setattr(_dlg, "warn", lambda *a, **k: warned.append(a))
+    deps, _ = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)
+    assert ctrl.save_slide_wells() is None and warned
+
+
+def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
+    """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
+    cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""
+    _qapp()
+    import types
+    from raman.core.app_state import AppState
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+    st = AppState()
+    st["experiment_meta"] = {"name": "Dox #3", "plate_meta": {"cell_type": "Huh7"},
+                             "wells": {"B1": {"treatment": "Dox 200nM"}}}
+    deps, _ = _experiment_controller_deps()
+    deps["targeting_window"] = types.SimpleNamespace(_state=st)
+    ctrl = ne._make_experiment_controller(**deps)
+    exp = ctrl.get_experiment()
+    assert exp.name == "Dox #3"
+    assert exp.resolve_field("A2", "cell_type") == ("Huh7", "plate")     # plate default cascades
+    assert exp.resolve_field("B1", "treatment") == ("Dox 200nM", "well")  # per-well override restored
+
+
+def test_make_experiment_controller_edit_persists_experiment_meta(monkeypatch):
+    """The save side: editing a field in the Experiment tab writes the container's metadata into the
+    SAVABLE ``experiment_meta`` state key AND fires the AppState dirty hook (session marked dirty)."""
+    _qapp()
+    import types
+    from raman.core.app_state import AppState
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+    st = AppState()
+    fired = []
+    st._dirty_cb = fired.append
+    deps, _ = _experiment_controller_deps()
+    deps["targeting_window"] = types.SimpleNamespace(_state=st)
+    ctrl = ne._make_experiment_controller(**deps)
+    root = ctrl.build_widget()
+    panel = root._experiment_panel
+    panel._plate.select("A1")
+    wdg, _kind = panel._field_inputs["cell_type"]
+    wdg.setCurrentText("Huh7")
+    panel._on_field_edit("cell_type")
+    meta = st.get("experiment_meta") or {}
+    assert meta.get("wells", {}).get("A1", {}).get("cell_type") == "Huh7"
+    assert "experiment_meta" in fired                                    # the write marked the session dirty
+
+
 def test_experiment_mode_is_wired_first_into_the_menubar():
     """Static guard on the Phase-2 wiring (main() can't be exercised without booting): the Experiment
     ModeSpec is FIRST — so the menubar reads File · Experiment · Targeting Setup · Explore · Results —
@@ -236,3 +341,1507 @@ def test_experiment_mode_is_wired_first_into_the_menubar():
     assert i_exp < i_tgt, "Experiment must be the FIRST ModeSpec (left of Targeting Setup)"
     assert '_mode_router.register("Experiment", _experiment_controller.switch, kind="central")' in src
     assert '("Experiment", _mode_handle.actions["Experiment"], "&Experiment")' in src
+
+
+class TestExperimentFolderName:
+    """``_experiment_folder_name`` — the operator names an experiment and that name becomes a
+    DIRECTORY, so it is sanitised rather than handed to the filesystem verbatim."""
+
+    def test_a_plain_name_just_gains_the_suffix(self):
+        assert ne._experiment_folder_name("Dox dose response") == "Dox dose response.rexp"
+
+    def test_path_separators_and_reserved_characters_are_replaced(self):
+        # "Dox 200nM / 24h" would otherwise create a nested directory, silently putting the
+        # experiment somewhere the operator did not choose.
+        out = ne._experiment_folder_name('Dox 200nM / 24h: run "2"?')
+        assert "/" not in out and ":" not in out and '"' not in out and "?" not in out
+        assert out.endswith(".rexp")
+
+    def test_a_backslash_is_replaced_too(self):
+        assert "\\" not in ne._experiment_folder_name(r"plate\one")
+
+    def test_trailing_dots_and_spaces_are_stripped(self):
+        # Windows cannot create a directory whose name ends in a dot or space.
+        assert ne._experiment_folder_name("plate . ") == "plate.rexp"
+
+    def test_an_empty_name_still_yields_a_usable_folder(self):
+        assert ne._experiment_folder_name("   ") == "Experiment.rexp"
+
+
+class _FakeAction:
+    """A stand-in QAction. A real one is HASHABLE and goes into the prune set, so this must be too —
+    a SimpleNamespace here would fail on set insertion for a reason the production code never has."""
+
+    def __init__(self, text, handler=None):
+        self.text = text
+        self.handler = handler
+        self.visible = True
+
+    def setVisible(self, on):
+        self.visible = bool(on)
+
+
+class _FakeMenu:
+    """Records addAction calls and exposes the resulting fake actions."""
+
+    def __init__(self):
+        self.added = []
+        self.stylesheet = ""
+        self._about_to_show = []
+
+    def addAction(self, text, handler=None):
+        act = _FakeAction(text, handler)
+        self.added.append(act)
+        return act
+
+    def actions(self):
+        return list(self.added)
+
+    def setStyleSheet(self, qss):
+        self.stylesheet = qss
+
+    @property
+    def aboutToShow(self):
+        menu = self
+
+        class _Sig:
+            def connect(self, fn):
+                menu._about_to_show.append(fn)
+        return _Sig()
+
+    def show_menu(self):
+        for fn in self._about_to_show:
+            fn()
+
+
+class TestBuildFileMenu:
+    """``_build_file_menu`` — the frame styling plus the prune that hides napari's own File actions
+    (hidden, not removed, so napari's internals and shortcuts stay intact).
+
+    It adds NO entries of its own from 2026-07-28: the File menu is two entries, both acting on the
+    experiment folder, and both are added later by ``_wire_experiment_file_actions`` once the
+    controller they need exists.
+    """
+
+    def test_it_adds_no_entries_of_its_own(self, monkeypatch):
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu)
+        assert [a.text for a in menu.added] == []
+        assert acts == set()
+
+    def test_pruning_hides_napari_own_entries_but_keeps_ours(self, monkeypatch):
+        """The prune re-reads the set on every show, so the entries registered LATER survive it —
+        which is the only reason a two-phase menu build works at all."""
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu)
+        ours = menu.addAction("Save As")
+        acts.add(ours)                                  # as _wire_experiment_file_actions does
+        intruder = menu.addAction("Save Screenshot")    # as if napari repopulated the menu
+        menu.show_menu()
+        assert intruder.visible is False
+        assert ours.visible is True
+
+    def test_no_file_menu_is_a_safe_no_op(self):
+        assert ne._build_file_menu(None) == set()
+
+    def test_main_builds_the_menu_before_the_controller_exists(self):
+        """Ordering guard: the styling/prune half runs early, the entries half runs after the
+        experiment controller is built. Reversing them would leave the prune installed over entries it
+        had never been told about, hiding the whole menu on the first show."""
+        import inspect
+        src = inspect.getsource(ne.main)
+        assert "_session_acts = _build_file_menu(_file_menu)" in src
+        assert (src.index("_build_file_menu(_file_menu)")
+                < src.index("_wire_experiment_file_actions(_file_menu, _menubar, _session_acts,"))
+
+
+class TestWireExperimentFileActions:
+    """``_wire_experiment_file_actions`` — the whole File menu: ▸ Save As, ▸ Open Experiment. Wired
+    AFTER ``_build_file_menu``, because both entries need a controller that cannot exist that early."""
+
+    def _controller(self):
+        calls = []
+        return types.SimpleNamespace(
+            calls=calls,
+            get_experiment=lambda: types.SimpleNamespace(name="Dox #3"),
+            save_experiment_as=lambda folder, name="": calls.append(("save_as", folder, name)),
+            open_experiment=lambda folder: calls.append(("open", folder)))
+
+    def test_adds_both_actions_and_registers_them_with_the_prune_set(self, monkeypatch):
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu)
+        ne._wire_experiment_file_actions(menu, None, acts, self._controller())
+        assert [a.text for a in menu.added] == ["Save As", "Open Experiment"]
+        # Registering into the prune set is what stops them being hidden on the next show — the set is
+        # re-read by the closure, so a late addition survives.
+        menu.show_menu()
+        assert all(a.visible for a in menu.added)
+
+    def test_the_menubar_fallback_adds_both_actions(self):
+        bar = _FakeMenu()
+        ne._wire_experiment_file_actions(None, bar, None, self._controller())
+        assert [a.text for a in bar.added] == ["Save As", "Open Experiment"]
+
+    def test_save_as_reaches_the_controller_with_the_folder_the_operator_named(self, monkeypatch):
+        """Asserts the entry SAVES, not that a label exists: the controller records the call. Driven
+        through the menu action rather than the returned closure, because the wiring between the two
+        is exactly what a name check cannot see."""
+        from raman.app import dialogs
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/Dox #3.rexp")
+        ctl = self._controller()
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu)
+        ne._wire_experiment_file_actions(menu, None, acts, ctl)
+        by_text = {a.text: a for a in menu.added}
+        assert "Save As" in by_text, f"no way to save an experiment: {list(by_text)}"
+        by_text["Save As"].handler()
+        (kind, folder, name), = ctl.calls
+        assert kind == "save_as" and name == "Dox #3"
+        assert folder.replace("\\", "/").endswith("/plates/Dox #3.rexp")
+        # ...and it is NOT the same action as Open Experiment — distinct handlers, distinct effects.
+        assert by_text["Save As"].handler is not by_text["Open Experiment"].handler
+
+    def test_the_suffix_is_appended_when_the_operator_leaves_it_off(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/Dox #3")
+        ctl = self._controller()
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        save_as()
+        (_kind, folder, name), = ctl.calls
+        assert folder.endswith(ne.EXPERIMENT_SUFFIX) and name == "Dox #3"
+
+    def test_the_prompt_is_seeded_with_the_open_experiments_name(self, monkeypatch):
+        """A Save As that offered "Experiment.rexp" every time would quietly invite the operator to
+        overwrite a neighbouring folder. The seed is a sanitised FOLDER name, not the raw one."""
+        from raman.app import dialogs
+        seen = {}
+
+        def _save(owner, title, *, start_dir="", name="", filt=""):
+            seen["name"] = name
+            return ""
+        monkeypatch.setattr(dialogs, "get_save_file", _save)
+        ctl = self._controller()
+        ctl.get_experiment = lambda: types.SimpleNamespace(name='Dox 200nM / 24h')
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        save_as()
+        assert seen["name"] == f"Dox 200nM _ 24h{ne.EXPERIMENT_SUFFIX}"
+
+    def test_save_as_does_nothing_if_the_prompt_is_dismissed(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "")
+        ctl = self._controller()
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        save_as()
+        assert ctl.calls == []
+
+    def test_an_existing_experiment_is_reported_not_overwritten(self, monkeypatch):
+        from raman.app import dialogs
+        shown = []
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/Dox #3.rexp")
+        monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
+        ctl = types.SimpleNamespace(
+            save_experiment_as=lambda *a, **k: (_ for _ in ()).throw(FileExistsError()),
+            open_experiment=lambda *a, **k: None)
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        save_as()                                # must not raise out to the menu
+        assert shown and "already contains an experiment" in shown[0]
+
+    def test_a_write_that_reports_failure_is_shown_not_swallowed(self, monkeypatch):
+        """``save_experiment_as`` reports a failed index write as ``{"saved": False}`` rather than
+        raising, so a handler that only catches exceptions would let a failed save look like a
+        success."""
+        from raman.app import dialogs
+        shown = []
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/Dox #3.rexp")
+        monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
+        ctl = types.SimpleNamespace(
+            save_experiment_as=lambda *a, **k: {"saved": False, "note": "Disk is full."},
+            open_experiment=lambda *a, **k: None)
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        save_as()
+        assert shown == ["Disk is full."]
+
+    def test_a_successful_save_shows_nothing(self, monkeypatch):
+        from raman.app import dialogs
+        shown = []
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/Dox #3.rexp")
+        monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
+        ctl = types.SimpleNamespace(
+            save_experiment_as=lambda *a, **k: {"saved": True, "note": "Saved to Dox #3.rexp."},
+            open_experiment=lambda *a, **k: None)
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        save_as()
+        assert shown == []
+
+    def test_opening_a_folder_that_is_not_an_experiment_is_reported(self, monkeypatch):
+        from raman.app import dialogs
+        shown = []
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/somewhere")
+        monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
+        ctl = types.SimpleNamespace(
+            save_experiment_as=lambda *a, **k: None,
+            open_experiment=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+        _save_as, open_exp = ne._wire_experiment_file_actions(None, None, None, ctl)
+        open_exp()
+        assert shown and "experiment.json" in shown[0]
+
+
+def _menu_routes_named_in_source():
+    """Every ``File ▸ <Entry>`` an app string tells the operator to use, as ``{entry: [where]}``.
+
+    A static scan of the shipped ``raman.app`` sources (tests excluded), because these sentences are
+    scattered across widgets that no single test builds and the ones that go stale do so silently:
+    they are still perfectly grammatical, they just name a route that was removed.
+    """
+    import pathlib
+    import re
+    found = {}
+    root = pathlib.Path(ne.__file__).resolve().parent
+    # "File ▸ Save As to store…" / "(File ▸ Save As)" — take the words up to the first token that
+    # cannot be part of a menu entry (lower-case word, punctuation, end of string).
+    pattern = re.compile(r"File\s*▸\s*((?:[A-Z][A-Za-z]*)(?:\s+[A-Z][A-Za-z]*)*)")
+    for py in sorted(root.glob("*.py")):
+        if py.name.startswith("test_"):
+            continue
+        for i, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
+            for m in pattern.finditer(line):
+                found.setdefault(m.group(1).strip(), []).append(f"{py.name}:{i}")
+    return found
+
+
+def test_no_app_string_sends_the_operator_to_a_file_menu_entry_that_is_gone():
+    """Three strings in ``experiment_panel`` still said "File ▸ New Experiment" after that entry was
+    absorbed into Save As — an instruction that cannot be followed, on the page the app now LAUNCHES
+    onto. The counterpart sentence in ``napari_explorer`` had been fixed, so the same "held in the
+    session only" message read two different ways depending on which widget drew it.
+
+    Scanned rather than asserted string-by-string: the failure mode is a route being renamed in one
+    place and left behind in another, which only a scan of all of them can see.
+    """
+    named = _menu_routes_named_in_source()
+    assert named, "the scanner found no 'File ▸ …' strings at all — it is broken, not clean"
+    unreachable = {entry: where for entry, where in named.items()
+                   if entry not in ne.FILE_MENU_ENTRIES}
+    assert not unreachable, (
+        f"app strings name File-menu entries that do not exist: {unreachable}; "
+        f"the menu is {list(ne.FILE_MENU_ENTRIES)}")
+
+
+class TestFileMenuContents:
+    """The WHOLE File menu, assembled the way ``main()`` assembles it: ``_build_file_menu`` first, then
+    ``_wire_experiment_file_actions`` once the experiment controller exists.
+
+    **Exactly two entries, decided by the operator on 2026-07-28**, both acting on the EXPERIMENT
+    FOLDER. Session ``.zip`` save/open moved to the menubar's corner buttons — see
+    ``TestSessionToolbarButtons``, which proves those two routes still exist, because a two-entry menu
+    is only a good menu if nothing became unreachable.
+
+    This class is the guard that a third entry cannot creep back in from either helper. What the two
+    entries DO is asserted by effect in ``TestWireExperimentFileActions`` and, on real disk, in
+    ``TestSaveAsRoundTrip``: a menu that lists a save entry but saves nothing is the same dead end with a
+    label on it.
+    """
+
+    @staticmethod
+    def _build(monkeypatch, controller=None):
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu)
+        ne._wire_experiment_file_actions(
+            menu, None, acts,
+            controller or types.SimpleNamespace(save_experiment_as=lambda *a, **k: None,
+                                                open_experiment=lambda *a, **k: None))
+        return menu
+
+    _EXPECTED = ["Save As", "Open Experiment"]
+
+    def test_the_file_menu_is_exactly_these_two_entries(self, monkeypatch):
+        menu = self._build(monkeypatch)
+        assert [a.text for a in menu.added] == self._EXPECTED
+
+    def test_the_declared_order_is_what_gets_added(self):
+        """The constant and the menu must not be able to drift apart — the constant is what the
+        boot-level test in ``test_targeting_docks.py`` reads."""
+        assert list(ne.FILE_MENU_ENTRIES) == self._EXPECTED
+
+    def test_it_stays_exact_after_napari_repopulates_and_the_menu_is_shown(self, monkeypatch):
+        """The prune runs on every ``aboutToShow``; what the operator SEES is the visible subset, so
+        assert on that rather than on the raw action list."""
+        menu = self._build(monkeypatch)
+        menu.addAction("Save Screenshot")                # as if napari repopulated the menu
+        menu.show_menu()
+        assert [a.text for a in menu.added if a.visible] == self._EXPECTED
+
+    def test_every_entry_carries_its_own_handler(self, monkeypatch):
+        """DISTINCT probes, so an equal-value coincidence cannot hide a crossed wiring: each entry is
+        fired and must reach its OWN controller method."""
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/P.rexp")
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates/P.rexp")
+        fired = []
+        ctl = types.SimpleNamespace(
+            save_experiment_as=lambda *a, **k: fired.append("save_as"),
+            open_experiment=lambda *a, **k: fired.append("open"))
+        menu = self._build(monkeypatch, controller=ctl)
+        by_text = {a.text: a for a in menu.added}
+        assert sorted(by_text) == sorted(self._EXPECTED), sorted(by_text)
+        by_text["Save As"].handler()
+        by_text["Open Experiment"].handler()
+        assert fired == ["save_as", "open"]
+        assert len({id(by_text[t].handler) for t in self._EXPECTED}) == 2, (
+            "two File-menu entries share one handler")
+
+    def test_the_removed_entries_stay_removed(self, monkeypatch):
+        """"Save Experiment" was redundant (the index is rewritten on every Experiment-tab edit) and
+        "New Experiment" was absorbed by Save As, which creates when nothing is open."""
+        menu = self._build(monkeypatch)
+        texts = [a.text for a in menu.added]
+        for gone in ("Save Experiment", "New Experiment", "Open Session", "Save Session"):
+            assert gone not in texts, texts
+
+
+class TestNewExperimentLocation:
+    """Save As asks ONCE, in the folder where session bundles already live.
+
+    The first cut asked for a name with ``dialogs.text_input`` and then a directory. That shipped two
+    bugs in one line: ``text_input`` returns ``(text, ok)`` — a TUPLE — so a Cancel returned
+    ``("", False)``, which is truthy and sailed past the falsiness check; and the tuple travelled into
+    ``Experiment.name``, where the panel's ``QLabel(name)`` raised. One save-file prompt has neither
+    failure mode and puts the experiment in the right place by default.
+    """
+
+    def _ctl(self, calls):
+        return types.SimpleNamespace(
+            default_location=lambda: "/data/targeting/sessions",
+            save_experiment_as=lambda folder, name="": calls.append(("save_as", folder, name)),
+            open_experiment=lambda folder: calls.append(("open", folder)))
+
+    def test_it_starts_in_the_sessions_folder(self, monkeypatch):
+        from raman.app import dialogs
+        seen = {}
+
+        def _save(owner, title, *, start_dir="", name="", filt=""):
+            seen.update(start_dir=start_dir, name=name)
+            return "/data/targeting/sessions/Dox #3.rexp"
+
+        monkeypatch.setattr(dialogs, "get_save_file", _save)
+        calls = []
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        save_as()
+        assert seen["start_dir"] == "/data/targeting/sessions"
+        assert calls and calls[0][1].endswith("Dox #3.rexp")
+
+    def test_the_name_is_a_string_taken_from_the_folder_stem(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file",
+                            lambda *a, **k: "/data/targeting/sessions/Dox #3.rexp")
+        calls = []
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        save_as()
+        _kind, _folder, name = calls[0]
+        assert isinstance(name, str), f"name reached the container as {type(name).__name__}"
+        assert name == "Dox #3", "the suffix is not part of the experiment's name"
+
+    def test_the_suffix_is_added_when_the_operator_omits_it(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file",
+                            lambda *a, **k: "/data/targeting/sessions/Plate 7")
+        calls = []
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        save_as()
+        assert calls[0][1].endswith(".rexp") and calls[0][2] == "Plate 7"
+
+    def test_cancelling_creates_nothing(self, monkeypatch):
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "")
+        calls = []
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        save_as()
+        assert calls == []
+
+    def test_open_experiment_also_starts_in_the_sessions_folder(self, monkeypatch):
+        from raman.app import dialogs
+        seen = {}
+
+        def _dir(owner, title, *, start_dir=""):
+            seen["start_dir"] = start_dir
+            return "/data/targeting/sessions/Plate 7.rexp"
+
+        monkeypatch.setattr(dialogs, "get_directory", _dir)
+        calls = []
+        _save_as, open_exp = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
+        open_exp()
+        assert seen["start_dir"] == "/data/targeting/sessions"
+        assert calls == [("open", "/data/targeting/sessions/Plate 7.rexp")]
+
+    def test_a_controller_without_a_location_still_works(self, monkeypatch):
+        """The targeting window may not be built yet; an empty start dir is the Qt default, not a
+        crash."""
+        from raman.app import dialogs
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/x/E.rexp")
+        calls = []
+        ctl = types.SimpleNamespace(
+            save_experiment_as=lambda folder, name="": calls.append(("save_as", folder, name)),
+            open_experiment=lambda folder: None)
+        save_as, _open = ne._wire_experiment_file_actions(None, None, None, ctl)
+        save_as()
+        assert calls and calls[0][2] == "E"
+
+
+class TestExperimentNameIsAlwaysDisplayable:
+    """Belt and braces on the crash itself: whatever a caller hands in, the container must hold a
+    STRING, because the panel puts it straight into a QLabel and Qt raises on anything else."""
+
+    def test_a_non_string_name_is_coerced_by_the_store(self, tmp_path):
+        from raman.session.experiment_store import create_experiment
+        exp = create_experiment(str(tmp_path / "e.rexp"), name=("Dox #3", True))
+        assert isinstance(exp.name, str)
+
+    def test_the_panel_titles_a_non_string_name_without_raising(self, tmp_path):
+        from qtpy.QtWidgets import QApplication
+        from raman.app import experiment_panel as ep
+        from raman.session.experiment import new_experiment
+        QApplication.instance() or QApplication([])
+        exp = new_experiment(name="ok")
+        exp.name = ("a", "tuple")                      # as the prompt bug produced
+        panel = ep._ExperimentPanel(get_experiment=lambda: exp, on_open_well=lambda _w: None,
+                                    cluster_palette=[(1, 2, 3)])
+        assert isinstance(panel._title_lbl.text(), str)
+
+
+class TestLandOnStartupMode:
+    """``_land_on_startup_mode`` — the app's first screen.
+
+    Changed 2026-07-28 (operator request) from Targeting Setup to the Experiment plate. The ORDER is
+    load-bearing: the Targeting Setup panel is built (not shown) BEFORE the switch, because its
+    ``open()`` is what creates and publishes the shared ``AppState`` that the Experiment page reads
+    for its held plate parameters and that the window title is refreshed from.
+    """
+
+    @staticmethod
+    def _router(switched, fail_on=()):
+        def switch(name):
+            if name in fail_on:
+                raise RuntimeError(f"{name} is broken")
+            switched.append(name)
+        return types.SimpleNamespace(switch=switch)
+
+    def test_it_lands_on_the_experiment_page(self):
+        switched = []
+        got = ne._land_on_startup_mode(self._router(switched), lambda: None)
+        assert switched == ["Experiment"]
+        assert got == "Experiment"
+
+    def test_targeting_setup_is_built_before_the_switch(self):
+        """Distinct markers in ONE ordered log, so this pins the sequence and not merely that both
+        happened — landing on Experiment with no shared state silently drops typed parameters."""
+        events = []
+        router = types.SimpleNamespace(switch=lambda name: events.append(f"switch:{name}"))
+        ne._land_on_startup_mode(router, lambda: events.append("build:targeting"))
+        assert events == ["build:targeting", "switch:Experiment"]
+
+    def test_it_never_lands_on_targeting_setup_when_the_plate_works(self):
+        switched = []
+        ne._land_on_startup_mode(self._router(switched), lambda: None)
+        assert "Targeting Setup" not in switched
+
+    def test_a_broken_plate_falls_back_to_targeting_setup(self):
+        """A first screen that cannot be entered must not leave napari's bare canvas showing."""
+        switched = []
+        got = ne._land_on_startup_mode(self._router(switched, fail_on=("Experiment",)), lambda: None)
+        assert switched == ["Targeting Setup"]
+        assert got == "Targeting Setup"
+
+    def test_a_failed_build_still_reaches_a_mode(self):
+        switched = []
+        def boom():
+            raise RuntimeError("panel build failed")
+        got = ne._land_on_startup_mode(self._router(switched), boom)
+        # the build raised before the Experiment switch, so the fallback is what runs
+        assert switched == ["Targeting Setup"] and got == "Targeting Setup"
+
+    def test_both_failing_returns_none_rather_than_raising(self):
+        """Startup continues to the window-reveal either way; a mode that cannot be entered is a
+        logged warning, not a launch that dies."""
+        switched = []
+        router = self._router(switched, fail_on=("Experiment", "Targeting Setup"))
+        assert ne._land_on_startup_mode(router, lambda: None) is None
+
+    def test_main_uses_the_helper_and_hands_it_the_targeting_builder(self):
+        import inspect
+        src = inspect.getsource(ne.main)
+        assert "_land_on_startup_mode(_mode_router, _open_targeting_setup_window)" in src
+        assert '_mode_router.switch("Targeting Setup")' not in src.split("_land_on_startup_mode")[-1]
+
+    def test_the_experiment_mode_is_fully_wired_before_startup_lands_on_it(self):
+        """Ordering guard on ``main()`` itself.
+
+        The experiment controller is built LATE — later than the rest of the File menu — because it
+        needs both the Targeting Setup and Explore window objects. Landing on "Experiment" before
+        ``register`` would raise ``KeyError`` from the router (and, before ``add_pre_switch``, would
+        land without the selected-well hook). ``inspect.getsource`` gives the statements in order, so
+        the constraint is checkable without booting napari (which needs a GL context).
+        """
+        import inspect
+        src = inspect.getsource(ne.main)
+        landing = src.index("_land_on_startup_mode(_mode_router")
+        for earlier in ('_experiment_controller = _make_experiment_controller(',
+                        '_mode_router.register("Experiment", _experiment_controller.switch',
+                        '_mode_router.add_pre_switch(_experiment_controller.follow_selection)'):
+            assert earlier in src, earlier
+            assert src.index(earlier) < landing, (
+                f"{earlier!r} must run BEFORE the startup landing — the app would open on a mode "
+                "that is not registered yet")
+
+    def test_the_plate_builds_with_no_experiment_open(self, monkeypatch):
+        """The fresh-launch case, end to end through the controller.
+
+        Startup now SHOWS this page, so "no experiment open" is the first thing the operator sees on a
+        clean install. With no session path and no folder the controller derives a brand-new in-memory
+        ``Experiment`` (zero wells) — and the page must still draw the full 24-well grid rather than
+        raising or rendering blank.
+
+        ``session_io._current_session_path`` is cleared explicitly because it is a MODULE global: any
+        earlier test in the same interpreter that read a session leaves it set, and the controller then
+        derives a one-well "Imported experiment" from it. Without this the test passes alone and fails
+        in a full-suite run — and, worse, it would be asserting the wrong case.
+        """
+        from qtpy.QtWidgets import QWidget
+        from raman.session import session_io as _sio
+        from raman.session.experiment import plate_well_ids
+        monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+        _qapp()
+        deps, _calls = _experiment_controller_deps()
+        ctrl = ne._make_experiment_controller(**deps)
+        exp = ctrl.get_experiment()
+        assert exp is not None and not exp.wells, "a fresh launch has no acquired wells"
+        assert isinstance(ctrl.build_widget(), QWidget)
+        # every plate position is drawn, not just the (zero) wells the container holds
+        assert len(plate_well_ids()) == 24
+
+    def test_the_launch_dirty_state_is_settled_after_the_landing(self):
+        """``_settle_launch_state`` reads ``TargetingWindow._state``, which only exists once the panel
+        has been built — which is what the landing does. If it ever runs first, a fresh launch claims
+        "Unsaved changes" before the operator has touched anything."""
+        import inspect
+        src = inspect.getsource(ne.main)
+        assert (src.index("_land_on_startup_mode(_mode_router")
+                < src.index("_targeting_window_obj._settle_launch_state()"))
+
+    def test_a_router_veto_takes_the_fallback_rather_than_passing_for_success(self):
+        """A pre-switch hook returning ``False`` aborts the switch WITHOUT raising
+        (``app_shell.ModeRouter.switch``), so "the call returned" does not mean "the mode was
+        entered". Driven through a REAL ``ModeRouter`` — the veto is its behaviour, and a stand-in
+        that merely returned early would be testing the stand-in.
+
+        No hook vetoes at startup today, which is exactly why this needs a test: the helper's contract
+        is that it always lands somewhere, and nothing else would notice when that stopped being true.
+        """
+        from raman.app import app_shell as _ash
+        entered = []
+        router = _ash.ModeRouter(swapper=None, styler=None)
+        router.register("Experiment", lambda: entered.append("Experiment"))
+        router.register("Targeting Setup", lambda: entered.append("Targeting Setup"))
+        router.add_pre_switch(lambda name: name != "Experiment")     # veto the plate, allow the rest
+        got = ne._land_on_startup_mode(router, lambda: None)
+        assert entered == ["Targeting Setup"], entered
+        assert got == "Targeting Setup", (
+            "a vetoed switch was reported as a successful landing — the operator would be looking at "
+            "napari's bare canvas")
+        assert router.current == "Targeting Setup"
+
+    def test_a_real_router_with_no_veto_still_lands_on_the_plate(self):
+        """The control for the veto test above: same real router, no hook, and the plate must win.
+        Without this, a ``_switched_to`` that ALWAYS reported a veto would pass the test above."""
+        from raman.app import app_shell as _ash
+        entered = []
+        router = _ash.ModeRouter(swapper=None, styler=None)
+        router.register("Experiment", lambda: entered.append("Experiment"))
+        router.register("Targeting Setup", lambda: entered.append("Targeting Setup"))
+        assert ne._land_on_startup_mode(router, lambda: None) == "Experiment"
+        assert entered == ["Experiment"]
+
+    def test_both_modes_vetoed_returns_none(self):
+        from raman.app import app_shell as _ash
+        router = _ash.ModeRouter(swapper=None, styler=None)
+        router.register("Experiment", lambda: None)
+        router.register("Targeting Setup", lambda: None)
+        router.add_pre_switch(lambda _name: False)
+        assert ne._land_on_startup_mode(router, lambda: None) is None
+
+
+class TestSwitchedTo:
+    """``_switched_to`` — did the router actually ENTER the mode, or merely return?"""
+
+    def test_a_router_that_cannot_be_interrogated_is_taken_at_its_word(self):
+        """A stand-in with no ``current`` attribute cannot report a veto, and inventing a failure
+        there would break every caller that hands in a simple fake."""
+        seen = []
+        assert ne._switched_to(types.SimpleNamespace(switch=seen.append), "Explore") is True
+        assert seen == ["Explore"]
+
+    def test_none_before_the_first_switch_is_read_as_not_entered(self):
+        """The case a naive ``getattr(..., name)`` default gets wrong: a REAL router reports
+        ``current is None`` until its first successful switch, which is precisely the state a vetoed
+        FIRST switch leaves behind."""
+        router = types.SimpleNamespace(switch=lambda _n: None, current=None)
+        assert ne._switched_to(router, "Explore") is False
+
+    def test_landing_on_a_different_mode_is_not_this_mode(self):
+        router = types.SimpleNamespace(switch=lambda _n: None, current="Results")
+        assert ne._switched_to(router, "Explore") is False
+        router.current = "Explore"
+        assert ne._switched_to(router, "Explore") is True
+
+
+def _read_index(folder):
+    import json
+    import os
+    with open(os.path.join(str(folder), "experiment.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _cold_start_controller(monkeypatch):
+    """A real experiment controller with NOTHING open — the cold-start case Save As has to work from.
+
+    ``session_io._current_session_path`` is a MODULE global: any earlier test in this interpreter that
+    read a session leaves it set, and the controller would then derive a one-well "Imported
+    experiment" from it. Clearing it is what makes this the fresh-launch case and not a coincidence of
+    test ordering.
+    """
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+    _qapp()
+    deps, calls = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)
+    assert ctrl.experiment_folder() is None, "the cold-start fixture must start with nothing open"
+    return ctrl, calls
+
+
+class TestSaveAsRoundTrip:
+    """File ▸ Save As, against REAL disk, through the REAL controller and the REAL menu action.
+
+    Save As is the app's only route to an experiment folder from 2026-07-28 — "New Experiment" was
+    removed and absorbed into it — so the case that has to work is a cold start: no session, no
+    experiment, operator picks a name, and a valid ``.rexp`` folder exists afterwards that Open
+    Experiment can read back. Everything here is driven through the menu action, because the wiring
+    between the label and the writer is the part a unit test on the writer alone cannot see.
+    """
+
+    @staticmethod
+    def _menu(monkeypatch, ctrl, shown=None):
+        """The File menu as ``main()`` assembles it, with the notice dialogs redirected into
+        ``shown``. Redirected rather than left alone: ``dialogs.error`` opens a real modal, so an
+        unexpected failure inside Save As would hang this test instead of failing it — and a test that
+        passes an empty ``shown`` is also asserting that the save raised no complaint."""
+        from raman.app import dialogs
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        sink = [] if shown is None else shown
+        monkeypatch.setattr(dialogs, "error", lambda _o, msg: sink.append(msg))
+        monkeypatch.setattr(dialogs, "info", lambda _o, msg: sink.append(msg))
+        menu = _FakeMenu()
+        acts = ne._build_file_menu(menu)
+        ne._wire_experiment_file_actions(menu, None, acts, ctrl)
+        return {a.text: a for a in menu.added}
+
+    def test_a_cold_start_save_as_creates_a_valid_experiment_folder(self, monkeypatch, tmp_path):
+        import os
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        dest = str(tmp_path / "Cold Start.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
+        shown = []
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
+        assert shown == [], shown
+        assert os.path.isfile(os.path.join(dest, "experiment.json")), os.listdir(tmp_path)
+        assert os.path.isdir(os.path.join(dest, "wells"))
+        assert os.path.isdir(os.path.join(dest, "views"))
+        assert _read_index(dest)["name"] == "Cold Start"
+        # ...and the controller is now working IN it, not merely next to it.
+        assert os.path.abspath(str(ctrl.experiment_folder())) == os.path.abspath(dest)
+
+    def test_open_experiment_reads_back_what_save_as_wrote(self, monkeypatch, tmp_path):
+        """The round trip the operator actually performs. A SECOND controller stands in for a relaunch,
+        so nothing in memory can make the read-back look like it worked."""
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        dest = str(tmp_path / "Round Trip.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+
+        reopened, _c = _cold_start_controller(monkeypatch)
+        assert reopened.get_experiment().name != "Round Trip", "the control: nothing is open yet"
+        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: dest)
+        self._menu(monkeypatch, reopened)["Open Experiment"].handler()
+        assert reopened.get_experiment().name == "Round Trip"
+        assert reopened.experiment_folder() is not None
+
+    def test_parameters_typed_before_the_save_survive_it(self, monkeypatch, tmp_path):
+        """The Experiment page tells the operator their entries are "held in the session only — File
+        Save As to store these parameters on disk". That sentence is only true if Save As carries them:
+        ``create_experiment`` mints a BRAND-NEW empty container, so adopting it verbatim would discard
+        every entry at the exact moment the operator asked for them to be written.
+
+        Probed with DISTINCT values at both cascade levels, so a plate default cannot stand in for a
+        per-well override or vice versa.
+        """
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        held = ctrl.get_experiment()
+        held.set_field("", "cell_type", "Huh7", scope="plate")
+        held.set_field("B4", "dose_uM", "200", scope="well")
+        dest = str(tmp_path / "Held.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+
+        raw = _read_index(dest)
+        assert raw["plate_meta"]["cell_type"] == "Huh7", raw
+        assert raw["wells"]["B4"]["metadata"]["dose_uM"] == "200", raw["wells"]
+        # the typed FOLDER name wins over the placeholder the bootstrap carried
+        assert raw["name"] == "Held" and ctrl.get_experiment().name == "Held"
+
+    def test_a_loaded_session_stays_visible_as_a_well_after_the_save(self, monkeypatch, tmp_path):
+        """A session loaded before any experiment exists appears on the plate as well A1 — the legacy
+        bootstrap. Save As must not blank it: ``create_experiment`` hands back an empty container, so
+        the well reference is carried across.
+
+        By REFERENCE, not by copy: that bundle is an existing session ``.zip`` living somewhere else
+        (Herb's run ~1.6 GB), and duplicating it into the new folder behind the operator's back is not
+        what "save the experiment" asked for. The index keeps out-of-folder paths absolute, so the
+        reference still resolves after a reload.
+        """
+        import os
+        from raman.app import dialogs
+        from raman.session import experiment_store as _store
+        from raman.session import session_io as _sio
+        loose = tmp_path / "Old Session.zip"
+        loose.write_bytes(b"PK\x03\x04 a bundle that already lives somewhere else")
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        monkeypatch.setattr(_sio, "_current_session_path", str(loose), raising=False)
+        assert "A1" in ctrl.get_experiment().wells, "the control: the bootstrap reads it as well A1"
+
+        dest = str(tmp_path / "From Session.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
+        shown = []
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
+        assert shown == [], shown
+
+        reloaded = _store.load_experiment(dest)
+        assert "A1" in reloaded.wells, _read_index(dest)
+        assert (os.path.abspath(str(reloaded.wells["A1"].bundle_path))
+                == os.path.abspath(str(loose))), reloaded.wells["A1"].bundle_path
+        assert not os.path.exists(os.path.join(dest, "wells", "A1.zip")), (
+            "the session bundle was silently duplicated into the experiment")
+
+    def test_save_as_with_an_experiment_open_copies_its_well_bundles(self, monkeypatch, tmp_path):
+        """Save As on an OPEN experiment writes it somewhere new. Re-pointing (a fresh index at the new
+        location, bundles left behind) would produce a folder that looks complete and holds no data, so
+        the whole tree is copied — this is the guard on that choice."""
+        import os
+        from raman.app import dialogs
+        from raman.session import experiment_store as _store
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        first = str(tmp_path / "First.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+        # a well bundle, as an ordinary save would leave behind
+        exp = ctrl.get_experiment()
+        bundle = _store.bundle_path_for(exp, "C2")
+        with open(bundle, "wb") as fh:
+            fh.write(b"PK\x03\x04 not a real zip, but a real file")
+        exp.ensure_well("C2").bundle_path = bundle
+
+        second = str(tmp_path / "Second.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: second)
+        shown = []
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
+        assert shown == [], shown
+
+        copied = os.path.join(second, "wells", "C2.zip")
+        assert os.path.isdir(os.path.join(second, "wells")), sorted(os.listdir(second))
+        assert os.path.isfile(copied), os.listdir(os.path.join(second, "wells"))
+        with open(copied, "rb") as fh:
+            assert fh.read() == b"PK\x03\x04 not a real zip, but a real file"
+        assert os.path.isfile(bundle), "the original must survive a Save As"
+        assert _read_index(second)["name"] == "Second"
+        assert os.path.abspath(str(ctrl.experiment_folder())) == os.path.abspath(second)
+
+    def test_saving_onto_a_folder_that_already_holds_an_experiment_is_refused(self, monkeypatch,
+                                                                              tmp_path):
+        import os
+        from raman.app import dialogs
+        from raman.session import experiment_store as _store
+        shown = []
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        first = str(tmp_path / "First.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+        other = str(tmp_path / "Other.rexp")
+        _store.create_experiment(other, name="Other")
+
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: other)
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
+        assert shown and "already contains an experiment" in shown[0]
+        assert _read_index(other)["name"] == "Other", "the other experiment's index was overwritten"
+        assert os.path.abspath(str(ctrl.experiment_folder())) == os.path.abspath(first)
+
+    def test_saving_onto_the_open_folder_is_a_plain_save(self, monkeypatch, tmp_path):
+        """The degenerate case: the operator picks the folder that is already open. Copying a tree onto
+        itself would at best duplicate and at worst raise, so it flushes the index instead."""
+        import os
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        dest = str(tmp_path / "Same.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+        ctrl.get_experiment().set_field("A2", "cell_type", "pHDF", scope="well")
+
+        status = ctrl.save_experiment_as(dest, name="Same")
+        assert status.get("saved") is True, status
+        assert _read_index(dest)["wells"]["A2"]["metadata"]["cell_type"] == "pHDF"
+        assert not os.path.isdir(os.path.join(dest, "Same.rexp")), "it copied itself into itself"
+
+    def test_saving_inside_the_open_folder_is_refused(self, monkeypatch, tmp_path):
+        import pytest
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        outer = str(tmp_path / "Outer.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: outer)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+        with pytest.raises(ValueError, match="inside itself"):
+            ctrl.save_experiment_as(str(tmp_path / "Outer.rexp" / "Inner.rexp"), name="Inner")
+
+    def test_a_failed_index_flush_aborts_the_copy(self, monkeypatch, tmp_path):
+        """``save_experiment`` reports a failed write as ``{"saved": False}`` rather than raising.
+        Copying anyway would put an out-of-date plate map beside up-to-date bundles — a silently wrong
+        experiment, which is worse than a refused save."""
+        import os
+        from raman.app import dialogs
+        from raman.session import experiment_store as _store
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        first = str(tmp_path / "First.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+
+        def _boom(_exp):
+            raise OSError("disk is full")
+        monkeypatch.setattr(_store, "write_index", _boom)
+        second = str(tmp_path / "Second.rexp")
+        status = ctrl.save_experiment_as(second, name="Second")
+        assert status.get("saved") is False, status
+        assert not os.path.exists(second), "a failed flush still copied the folder"
+
+
+class TestSaveAsIsAllOrNothing:
+    """The Save As folder copy: staged beside the destination, published in one move, discarded whole
+    on any failure.
+
+    The predecessor was a bare ``shutil.copytree(src, dest, dirs_exist_ok=True)`` writing straight
+    into the destination. Reproduced 2026-07-28: a mid-copy ``OSError`` left ``dest`` holding a
+    complete ``experiment.json`` beside ONE of three well bundles, the controller stayed on the
+    source, and the retry was refused with "already contains an experiment. Open it instead" —
+    following which opens an index whose bundle refs name files that were never copied. A real plate
+    is 24 × ~1.6 GB, so a full disk or a dropped share during a multi-minute copy is an ordinary
+    Tuesday, not an exotic case.
+    """
+
+    @staticmethod
+    def _source(tmp_path, wells=("A1", "A2", "A3")):
+        """A real experiment folder with real bundle FILES, each with distinct bytes so a wrong or
+        truncated copy is visible in the content rather than only in the file count."""
+        import os
+        from raman.session import experiment_store as _store
+        src = str(tmp_path / "Source.rexp")
+        exp = _store.create_experiment(src, name="Source")
+        for wid in wells:
+            exp.ensure_well(wid)
+            with open(os.path.join(src, "wells", f"{wid}.zip"), "wb") as fh:
+                fh.write(b"PK\x03\x04 bundle for " + wid.encode())
+        _store.write_index(exp)
+        return src
+
+    @staticmethod
+    def _fails_on_nth(monkeypatch, n, exc=None):
+        """Make the ``n``-th file copy raise. Returns a dict whose ``armed`` key can be cleared so a
+        retry succeeds — which is the second half of the defect: not merely "it broke", but "it broke
+        and could never be retried into that folder"."""
+        real = ne._copy_one_file
+        state = {"armed": True, "n": 0}
+
+        def _maybe_boom(s, d, **kw):
+            state["n"] += 1
+            if state["armed"] and state["n"] == n:
+                raise (exc or OSError("the disk filled up"))
+            return real(s, d, **kw)
+
+        monkeypatch.setattr(ne, "_copy_one_file", _maybe_boom)
+        return state
+
+    def test_a_copy_that_dies_part_way_leaves_no_destination_at_all(self, monkeypatch, tmp_path):
+        import os
+        src = self._source(tmp_path)
+        dest = str(tmp_path / "Copy.rexp")
+        self._fails_on_nth(monkeypatch, 2)
+        with pytest.raises(OSError):
+            ne._copy_experiment_tree(src, dest)
+        assert not os.path.exists(dest), sorted(os.listdir(dest))
+        assert not os.path.exists(dest + ne._PARTIAL_SUFFIX), "the staging folder was left behind"
+        assert sorted(os.listdir(tmp_path)) == ["Source.rexp"], sorted(os.listdir(tmp_path))
+
+    def test_the_same_folder_can_be_retried_after_a_failed_copy(self, monkeypatch, tmp_path):
+        """The half that made the first defect permanent. ``dest`` must still be a legal Save As
+        destination, and the retry must land the WHOLE experiment — every bundle, byte for byte."""
+        import os
+        src = self._source(tmp_path)
+        dest = str(tmp_path / "Copy.rexp")
+        state = self._fails_on_nth(monkeypatch, 2)
+        with pytest.raises(OSError):
+            ne._copy_experiment_tree(src, dest)
+
+        state["armed"] = False
+        assert ne._copy_experiment_tree(src, dest) == dest
+        assert os.path.isfile(os.path.join(dest, "experiment.json"))
+        for wid in ("A1", "A2", "A3"):
+            with open(os.path.join(dest, "wells", f"{wid}.zip"), "rb") as fh:
+                assert fh.read() == b"PK\x03\x04 bundle for " + wid.encode()
+
+    def test_a_failed_copy_leaves_the_controller_and_the_source_alone(self, monkeypatch, tmp_path):
+        """Through the REAL controller, not the helper: a Save As that fails must not adopt the
+        half-copy, and the source must survive intact."""
+        import os
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        first = str(tmp_path / "First.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
+        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
+        with open(os.path.join(first, "wells", "C2.zip"), "wb") as fh:
+            fh.write(b"PK\x03\x04 real bytes")
+
+        self._fails_on_nth(monkeypatch, 1)
+        second = str(tmp_path / "Second.rexp")
+        with pytest.raises(OSError):
+            ctrl.save_experiment_as(second, name="Second")
+        assert not os.path.exists(second)
+        assert os.path.abspath(str(ctrl.experiment_folder())) == os.path.abspath(first)
+        assert os.path.isfile(os.path.join(first, "wells", "C2.zip")), "the source lost a bundle"
+
+    def test_a_failed_save_as_can_be_retried_into_the_same_folder(self, monkeypatch, tmp_path):
+        """The reported symptom, end to end through the controller. The old copy left a complete
+        ``experiment.json`` beside a missing bundle, so the retry hit the ``FileExistsError`` refusal
+        — "already contains an experiment. Open it instead, or choose a different name." — and
+        following that advice opens an index whose bundle refs name files that were never copied.
+
+        Fails on the SECOND file so the index is already written when the copy dies: that is what
+        makes the folder read as an experiment on the retry.
+        """
+        import os
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        first = str(tmp_path / "First.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
+        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
+        with open(os.path.join(first, "wells", "C2.zip"), "wb") as fh:
+            fh.write(b"PK\x03\x04 real bytes")
+
+        state = self._fails_on_nth(monkeypatch, 2)
+        second = str(tmp_path / "Second.rexp")
+        with pytest.raises(OSError):
+            ctrl.save_experiment_as(second, name="Second")
+
+        state["armed"] = False
+        status = ctrl.save_experiment_as(second, name="Second")      # must not be refused
+        assert status.get("saved") is True, status
+        with open(os.path.join(second, "wells", "C2.zip"), "rb") as fh:
+            assert fh.read() == b"PK\x03\x04 real bytes"
+
+    @staticmethod
+    def _instrumented_merge(monkeypatch, dest, snapshots, fail_on=None):
+        """Watch the publish-side merge file by file. After every file that lands in ``dest``, record
+        ``(the index is there, which bundles are there)``; optionally raise on the named file.
+
+        Instrumented rather than asserted-after-the-fact because the claim is about an ORDER, and the
+        finished folder looks identical whichever order produced it. Only the merge is intercepted —
+        the staging copy runs untouched.
+        """
+        import os
+        import shutil
+        real_copytree = shutil.copytree
+
+        def _snapshot():
+            wells = os.path.join(dest, "wells")
+            snapshots.append((os.path.isfile(os.path.join(dest, "experiment.json")),
+                              sorted(os.listdir(wells)) if os.path.isdir(wells) else []))
+
+        def _copy(a, b):
+            if fail_on is not None and os.path.basename(str(a)) == fail_on:
+                raise OSError("the share dropped")
+            out = shutil.copy2(a, b)
+            _snapshot()
+            return out
+
+        def _maybe_watch(s, d, *a, **kw):
+            # copytree recurses through the MODULE attribute, positionally, already carrying the
+            # instrumented copy_function — forward those calls verbatim.
+            if a:
+                return real_copytree(s, d, *a, **kw)
+            if not os.path.basename(str(s)).endswith(ne._PARTIAL_SUFFIX):
+                return real_copytree(s, d, **kw)
+            return real_copytree(s, d, copy_function=_copy, **kw)
+
+        monkeypatch.setattr(shutil, "copytree", _maybe_watch)
+
+    def test_a_merge_into_an_existing_folder_writes_the_index_last(self, monkeypatch, tmp_path):
+        """``dest`` can already exist while holding no ``experiment.json`` — an empty folder the
+        operator made in the save dialog. That branch cannot be a single rename, so the ORDER carries
+        the guarantee instead: every bundle first, the index last. Until the index lands, the folder
+        does not read as an experiment, so a failure at any point leaves something the operator can
+        retry into rather than something that claims to be complete.
+        """
+        import os
+        src = self._source(tmp_path)
+        dest = str(tmp_path / "Existing.rexp")
+        os.makedirs(dest)
+        snapshots = []
+        self._instrumented_merge(monkeypatch, dest, snapshots)
+
+        ne._copy_experiment_tree(src, dest)
+        assert snapshots, "the merge branch was never taken — the test proves nothing"
+        assert not any(index_there for index_there, _wells in snapshots), (
+            f"the index landed while bundles were still missing: {snapshots}")
+        assert os.path.isfile(os.path.join(dest, "experiment.json")), "the index never landed"
+        assert sorted(os.listdir(os.path.join(dest, "wells"))) == ["A1.zip", "A2.zip", "A3.zip"]
+
+    def test_a_merge_that_dies_leaves_no_index_and_no_leftovers(self, monkeypatch, tmp_path):
+        """The consequence of that order, and the tidy-up around it: a failed merge leaves the
+        operator's folder without an index (so a retry is allowed) and nothing parked beside it."""
+        import os
+        src = self._source(tmp_path)
+        dest = str(tmp_path / "Existing.rexp")
+        os.makedirs(dest)
+        self._instrumented_merge(monkeypatch, dest, [], fail_on="A2.zip")
+
+        with pytest.raises(OSError):
+            ne._copy_experiment_tree(src, dest)
+        assert os.path.isdir(dest), "the operator's own pre-existing folder was deleted"
+        assert not os.path.isfile(os.path.join(dest, "experiment.json")), (
+            "a folder missing a bundle still reads as a complete experiment")
+        leftovers = [n for n in os.listdir(tmp_path) if ne._PARTIAL_SUFFIX in n]
+        assert leftovers == [], leftovers
+
+    def test_the_copy_carries_the_empty_well_and_view_folders(self, tmp_path):
+        """A freshly created experiment has empty ``wells/`` and ``views/``. A copy that dropped them
+        would hand ``load_experiment`` a folder it has to repair."""
+        import os
+        src = self._source(tmp_path, wells=())
+        dest = str(tmp_path / "Copy.rexp")
+        ne._copy_experiment_tree(src, dest)
+        assert os.path.isdir(os.path.join(dest, "wells"))
+        assert os.path.isdir(os.path.join(dest, "views"))
+
+    def test_a_cancelled_copy_writes_nothing_and_says_so(self, tmp_path):
+        """Cancellation is cooperative: the worker checks ``task.cancelled`` between chunks. Nothing
+        in ``dest`` was ever touched, so there is nothing to undo — only staging to discard."""
+        import os
+        src = self._source(tmp_path)
+        dest = str(tmp_path / "Copy.rexp")
+        cancelled = types.SimpleNamespace(cancelled=True)
+        with pytest.raises(ne._CopyCancelled):
+            ne._copy_experiment_tree(src, dest, task=cancelled)
+        assert not os.path.exists(dest) and not os.path.exists(dest + ne._PARTIAL_SUFFIX)
+
+    def test_the_copy_reports_progress_as_a_rising_fraction(self, tmp_path):
+        """The progress dialog needs a fraction, not a spinner — otherwise a 40 GB plate copy is
+        indistinguishable from a hang, which is what invites the force-quit."""
+        src = self._source(tmp_path)
+        seen = []
+        ne._copy_experiment_tree(src, str(tmp_path / "Copy.rexp"), on_progress=seen.append)
+        assert seen, "the copy reported no progress at all"
+        assert seen == sorted(seen), seen
+        assert 0.0 < seen[-1] <= 1.0 and abs(seen[-1] - 1.0) < 1e-9, seen
+
+
+class TestSaveAsRunsOffTheUiThread:
+    """The copy is scheduled through ``qt_worker.run_task``, not run inline in the QAction handler.
+
+    On the module's own figures — up to 24 wells at ~1.6 GB — an inline copy freezes the window for
+    minutes with no repaint, which reads as a crash and invites the force-quit that produces the
+    half-written destination the class above exists to prevent.
+    """
+
+    def test_the_folder_copy_is_scheduled_through_run_task(self, monkeypatch, tmp_path):
+        """Asserted on the SCHEDULER, not on a thread id: ``run_task`` is the project's single
+        background-work primitive, and in tests it runs inline (``RAMAN_SYNC_COMPUTE=1``), so "did it
+        go through the primitive" is the checkable claim. The recorded worker NAME must be the one
+        classified swap-safe in ``test_well_swap._UNGROUPED_CLASSIFICATION``, so the two cannot drift.
+        """
+        import os
+        from raman.core import qt_worker
+        src = TestSaveAsIsAllOrNothing._source(tmp_path)
+        dest = str(tmp_path / "Copy.rexp")
+        scheduled = []
+        real = qt_worker.run_task
+
+        def _record(fn, **kw):
+            scheduled.append(kw.get("name"))
+            return real(fn, **kw)
+
+        monkeypatch.setattr(qt_worker, "run_task", _record)
+        assert ne._copy_experiment_tree_off_thread(src, dest) is True
+        assert scheduled == ["experiment-save-as"], scheduled
+        assert os.path.isfile(os.path.join(dest, "experiment.json"))
+
+    def test_the_controller_save_as_goes_through_the_scheduler_too(self, monkeypatch, tmp_path):
+        """The binding that matters: it is ``save_experiment_as`` — the function the QAction calls —
+        that must schedule, not merely a helper nothing reaches. Probed through the real controller
+        with a real folder-to-folder copy."""
+        import os
+        from raman.app import dialogs
+        from raman.core import qt_worker
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        first = str(tmp_path / "First.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
+        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
+
+        scheduled = []
+        real = qt_worker.run_task
+        monkeypatch.setattr(qt_worker, "run_task",
+                            lambda fn, **kw: (scheduled.append(kw.get("name")), real(fn, **kw))[1])
+        second = str(tmp_path / "Second.rexp")
+        assert ctrl.save_experiment_as(second, name="Second").get("saved") is True
+        assert scheduled == ["experiment-save-as"], scheduled
+        assert os.path.isfile(os.path.join(second, "experiment.json"))
+
+    def test_a_copy_failure_comes_back_out_of_the_scheduler(self, monkeypatch, tmp_path):
+        """``run_task`` hands a raised exception to ``on_error`` instead of propagating it, so the
+        wrapper has to re-raise or a failed Save As would report success."""
+        src = TestSaveAsIsAllOrNothing._source(tmp_path)
+        TestSaveAsIsAllOrNothing._fails_on_nth(monkeypatch, 1)
+        with pytest.raises(OSError):
+            ne._copy_experiment_tree_off_thread(src, str(tmp_path / "Copy.rexp"))
+
+    #: Driven in a SUBPROCESS, with a timeout. Under the test conftest ``run_task`` is synchronous
+    #: (``RAMAN_SYNC_COMPUTE=1``), so the dialog and the nested event loop below are never entered by
+    #: any other test in this file — the one piece of this change whose failure mode is a HANG rather
+    #: than a wrong answer is therefore the one piece nothing exercises. A hung test in-process is
+    #: indistinguishable from a slow one; a subprocess with a timeout fails.
+    _ASYNC_DRIVER = '''
+import os, sys, time
+sys.path.insert(0, {src!r})
+os.environ["RAMAN_SYNC_COMPUTE"] = "0"
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from qtpy.QtCore import QTimer
+from qtpy.QtWidgets import QApplication, QProgressDialog
+app = QApplication.instance() or QApplication([])
+from raman.app import napari_explorer as ne
+from raman.core import qt_worker
+qt_worker.set_synchronous(False)
+
+slow = {slow!r}
+real_copy_one = ne._copy_one_file
+def _slow_copy(s, d, **kw):
+    time.sleep(0.4)
+    return real_copy_one(s, d, **kw)
+if slow:
+    ne._copy_one_file = _slow_copy
+
+if {pump!r}:
+    # Reproduce what a modal QProgressDialog does on a real platform: setValue() pumps the event
+    # queue. Held long enough for the worker to finish first, so its terminal callback is delivered
+    # BEFORE exec() would be reached — the race the `if not outcome` guard exists for. Only the first
+    # call waits; the later progress updates must not each cost a second.
+    from qtpy.QtWidgets import QProgressDialog as _QPD
+    _real_set_value, _first = _QPD.setValue, [True]
+    def _pumping(self, v):
+        if _first[0]:
+            _first[0] = False
+            time.sleep(0.6)
+            app.processEvents()
+        return _real_set_value(self, v)
+    _QPD.setValue = _pumping
+
+if {cancel!r}:
+    from qtpy.QtWidgets import QPushButton
+    def _press_cancel(tries=40):
+        for w in app.topLevelWidgets():
+            if isinstance(w, QProgressDialog):
+                btn = w.findChild(QPushButton)
+                print("FOUND_DIALOG", btn is not None)
+                # CLICK the button: QProgressDialog.cancel() is the SLOT the click is wired to and
+                # does not itself emit canceled(), so calling it proves nothing about the wiring.
+                btn.click()
+                return
+        if tries:
+            QTimer.singleShot(50, lambda: _press_cancel(tries - 1))
+        else:
+            print("FOUND_DIALOG never")
+    QTimer.singleShot(250, _press_cancel)
+
+t0 = time.time()
+ok = ne._copy_experiment_tree_off_thread({src_dir!r}, {dest!r})
+print("RESULT", ok, round(time.time() - t0, 2))
+print("DEST_EXISTS", os.path.isdir({dest!r}))
+print("LEFTOVERS", [n for n in os.listdir({parent!r}) if ".part" in n])
+'''
+
+    @staticmethod
+    def _drive_async(tmp_path, *, cancel, slow, pump=False, timeout=180):
+        """Run the asynchronous copy in a child process and return its stdout."""
+        import os
+        import subprocess
+        import sys
+        src_dir = TestSaveAsIsAllOrNothing._source(tmp_path, wells=("A1", "A2", "A3", "A4", "A5"))
+        dest = str(tmp_path / "Copy.rexp")
+        src_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(ne.__file__))))
+        script = TestSaveAsRunsOffTheUiThread._ASYNC_DRIVER.format(
+            src=src_root, src_dir=src_dir, dest=dest, parent=str(tmp_path),
+            cancel=cancel, slow=slow, pump=pump)
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                              timeout=timeout)
+        assert done.returncode == 0, done.stderr[-3000:]
+        return done.stdout
+
+    def test_the_asynchronous_copy_finishes_and_leaves_the_nested_loop(self, tmp_path):
+        """The hang guard. A modal ``QProgressDialog.setValue`` pumps the event queue itself, so the
+        task's terminal callback can be delivered BEFORE ``exec()`` is reached — and ``quit()`` before
+        ``exec()`` is a no-op, which would leave the app stuck on a dialog nothing can close."""
+        out = self._drive_async(tmp_path, cancel=False, slow=False)
+        assert "RESULT True" in out, out
+        assert "DEST_EXISTS True" in out, out
+        assert "LEFTOVERS []" in out, out
+
+    def test_a_copy_that_finishes_before_the_dialog_is_shown_does_not_hang(self, tmp_path):
+        """The specific race, made deterministic. On a real platform a MODAL ``QProgressDialog``
+        pumps the event queue inside ``setValue``, so a short copy's terminal callback can be
+        delivered before ``exec()`` is reached — and ``QEventLoop.quit()`` before ``exec()`` is a
+        no-op, leaving the application frozen on a dialog nothing can close. The child reproduces the
+        pump; if the guard before ``exec()`` is removed, this stops returning at all, which is why it
+        runs out of process on a short timeout instead of in this one."""
+        out = self._drive_async(tmp_path, cancel=False, slow=False, pump=True, timeout=30)
+        assert "RESULT True" in out, out
+        assert "DEST_EXISTS True" in out, out
+
+    def test_cancelling_the_progress_dialog_returns_without_writing_anything(self, tmp_path):
+        """Cancel must be a live button, not decoration: pressing it has to end the wait AND leave the
+        destination absent, with the staging folder cleaned up by the worker as it unwinds."""
+        out = self._drive_async(tmp_path, cancel=True, slow=True)
+        assert "RESULT False" in out, out
+        assert "DEST_EXISTS False" in out, out
+
+    def test_the_helper_is_qt_free_so_it_can_run_on_a_worker(self):
+        """The body handed to the thread must touch no Qt: the dialog, the loop and the adoption all
+        stay on the main thread in :func:`_copy_experiment_tree_off_thread`. Checked by source, since
+        the failure is an import or an attribute reached at run time on a real 40 GB copy."""
+        import inspect
+        body = "".join(inspect.getsource(fn) for fn in
+                       (ne._copy_experiment_tree, ne._copy_one_file, ne._tree_contents,
+                        ne._publish_copied_tree, ne._discard_tree))
+        for banned in ("qtpy", "QProgressDialog", "QEventLoop", "dialogs."):
+            assert banned not in body, f"the worker body references {banned}"
+
+
+
+class TestSessionToolbar:
+    """``_install_save_button`` — ONE corner button, and the session verbs that have no icon.
+
+    A Save-As and an Open button were added here on 2026-07-28, when the File-menu rewrite left
+    session ``.zip`` saving-under-a-new-name and opening with no route at all. The operator removed
+    both icons the same day. The VERBS are kept on shortcuts, because the reason they were added has
+    not gone away — so these tests pin BOTH halves: the icons are gone AND the capability is not.
+    """
+
+    @staticmethod
+    def _window():
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import QMainWindow
+        _qapp()
+        win = QMainWindow()
+        win.resize(900, 400)
+        bar = win.menuBar()
+        bar.addMenu("&File")
+        win.setAttribute(Qt.WA_DontShowOnScreen, True)
+        return win, bar
+
+    def _install(self, saves=None, opens=None, save_as=None):
+        # `sink is not None`, NOT `sink or []` — an EMPTY list is falsy, so `sink or []` binds a fresh
+        # list and every append lands in the discarded one. That made all three handler tests assert
+        # [] == [1] against working code.
+        def _sink(target):
+            return None if target is None else (lambda: target.append(1))
+        win, bar = self._window()
+        ne._install_save_button(bar, win, _sink(saves if saves is not None else []),
+                                _sink(opens), _sink(save_as))
+        return win, bar
+
+    # ---- the icons are gone ------------------------------------------------------------------
+    def test_only_the_save_icon_is_drawn(self):
+        """The operator removed the other two. A corner widget holding three buttons would put them
+        back, so this asserts on what is actually PARENTED into the menubar corner, not on a flag."""
+        from qtpy.QtWidgets import QToolButton
+        _win, bar = self._install(saves=[], opens=[], save_as=[])
+        corner = bar.cornerWidget(__import__("qtpy.QtCore", fromlist=["Qt"]).Qt.Corner.TopLeftCorner)
+        assert isinstance(corner, QToolButton), type(corner)
+        assert corner is bar._save_button
+        assert len(corner.findChildren(QToolButton)) == 0, "the corner still nests more buttons"
+
+    def test_the_removed_buttons_report_absent(self):
+        _win, bar = self._install(saves=[], opens=[], save_as=[])
+        assert bar._save_as_button is None and bar._open_session_button is None
+
+    def test_the_icons_nobody_draws_are_deleted_too(self):
+        """Dead painters left behind get re-wired by a later edit that assumes they are in use."""
+        for gone in ("_bw_open_icon", "_bw_save_as_icon"):
+            assert not hasattr(ne, gone), f"{gone} survived"
+
+    def test_the_save_icon_still_paints_inside_the_menubar(self):
+        """The one surviving button must still be visible — removing its two neighbours changed the
+        corner from a laid-out wrapper back to a bare widget, which is exactly where an icon vanishes.
+
+        Counts INK inside the button's rect rather than trusting isVisible(), which is true for a
+        widget laid out to zero width."""
+        from qtpy.QtGui import QImage
+        _win, bar = self._install(saves=[])
+        bar.resize(900, bar.sizeHint().height())
+        btn = bar._save_button
+        img = QImage(bar.size(), QImage.Format_ARGB32)
+        img.fill(0xFFFFFFFF)
+        bar.render(img)          # render(QPaintDevice); render(painter) needs a target offset too
+        r = btn.geometry()
+        assert r.width() > 4 and r.height() > 4, r
+        ink = sum(1 for y in range(r.top(), min(r.bottom() + 1, img.height()))
+                  for x in range(r.left(), min(r.right() + 1, img.width()))
+                  if img.pixelColor(x, y).lightness() < 200)
+        assert ink > 50, f"the save icon did not paint ({ink} px)"
+
+    # ---- the capability is NOT gone ----------------------------------------------------------
+    def test_opening_a_session_is_still_reachable_without_an_icon(self):
+        """``targeting_session_ops['load']`` is the only route into a loose .zip, and the File menu is
+        two experiment-folder entries. With no button, the shortcut IS the route — firing it is the
+        only way to prove the route exists at all."""
+        opened = []
+        _win, bar = self._install(saves=[], opens=opened)
+        sc = bar._open_session_shortcut
+        assert sc is not None, "no route left to open a session bundle"
+        sc.activated.emit()
+        assert opened == [1]
+
+    def test_saving_under_a_new_name_is_still_reachable_without_an_icon(self):
+        """The floppy hard-codes save_as=False, so without this a named session can only be
+        OVERWRITTEN — no forking a lab data record before editing it."""
+        forked = []
+        _win, bar = self._install(saves=[], save_as=forked)
+        assert bar._save_as_shortcut is not None
+        bar._save_as_shortcut.activated.emit()
+        assert forked == [1]
+
+    def test_the_three_verbs_reach_three_different_handlers(self):
+        """Distinct sinks, so a crossed wiring cannot pass on equal values (house rule 4)."""
+        saved, opened, forked = [], [], []
+        _win, bar = self._install(saves=saved, opens=opened, save_as=forked)
+        bar._save_button.click()
+        assert (saved, opened, forked) == ([1], [], [])
+        bar._open_session_shortcut.activated.emit()
+        assert (saved, opened, forked) == ([1], [1], [])
+        bar._save_as_shortcut.activated.emit()
+        assert (saved, opened, forked) == ([1], [1], [1])
+
+    def test_open_does_not_claim_ctrl_o(self):
+        """napari's own hidden "Open File(s)" owns Ctrl+O; two actions on one sequence resolve to an
+        ambiguous shortcut that fires NEITHER."""
+        _win, bar = self._install(saves=[], opens=[])
+        assert bar._open_session_shortcut.key().toString().lower() == "ctrl+shift+o"
+
+    def test_omitting_a_handler_leaves_no_dangling_shortcut(self):
+        _win, bar = self._install(saves=[])
+        assert bar._save_as_shortcut is None
+        assert bar._open_session_shortcut is None
+        assert bar._save_button is not None
+
+
+class TestTheSaveButtonSavesWhatIsInFront:
+    """``_make_session_toolbar_ops`` — what the menubar floppy actually saves.
+
+    OPERATOR REPORT 2026-07-29: they opened an experiment, changed the gate threshold from 1000 to
+    5000, saw no unsaved marker, pressed the floppy to be safe, and were asked "Which well of 'Plate A
+    Experiment' did you just image?".
+
+    Two separate faults met there. The threshold HAD saved (the experiment index is written on the
+    edit), so the title was honest, but nothing said so. And the floppy is the SESSION save: it called
+    ``open_targeting_setup_window()`` FIRST, which builds the panel and its state, then aimed the save
+    at a well, which asks that question. So pressing save on the Experiment page CONSTRUCTED a
+    targeting session out of nothing and then asked the operator to file it against a well they had
+    not imaged.
+
+    The rule these tests pin: the floppy saves a session only when a session HOLDS something. With no
+    bright field loaded there is nothing a .zip could contain, and the question is about a workflow
+    the operator is not in.
+    """
+
+    @staticmethod
+    def _ops(*, bf_loaded, experiment_open=True):
+        calls = {"opened": 0, "aimed": 0, "session_saved": 0, "experiment_saved": 0}
+        shared = {"state": {"bf_img": object()}} if bf_loaded else {"state": {}}
+
+        def _open():
+            calls["opened"] += 1
+
+        def _aim():
+            calls["aimed"] += 1
+            return True
+
+        session_ops = {"save": lambda save_as=False: calls.__setitem__(
+            "session_saved", calls["session_saved"] + 1)}
+
+        class _Ctl:
+            def experiment_folder(self):
+                return "/somewhere.rexp" if experiment_open else None
+
+            def save_experiment(self):
+                calls["experiment_saved"] += 1
+                return {"saved": True, "note": "written"}
+
+        save, save_as = ne._make_session_toolbar_ops(
+            _open, session_ops, {"fn": _aim}, targeting_shared=shared, controller=_Ctl())
+        return save, save_as, calls
+
+    def test_with_no_images_loaded_the_floppy_does_not_ask_which_well_was_imaged(self):
+        """THE REPORTED BUG. Nothing may aim the save at a well when nothing was imaged."""
+        save, _save_as, calls = self._ops(bf_loaded=False)
+        save()
+        assert calls["aimed"] == 0, "it asked which well was imaged with no image loaded"
+
+    def test_with_no_images_loaded_the_floppy_does_not_build_a_targeting_session(self):
+        """Constructing the panel is what MAKES a session out of nothing, so it must not happen."""
+        save, _save_as, calls = self._ops(bf_loaded=False)
+        save()
+        assert calls["opened"] == 0, "it built a targeting session nobody asked for"
+        assert calls["session_saved"] == 0, "it wrote a session .zip holding no images"
+
+    def test_with_no_images_loaded_it_saves_the_experiment_instead(self):
+        """The operator pressed save meaning "save what I am looking at". On the Experiment page with
+        nothing loaded, that is the experiment."""
+        save, _save_as, calls = self._ops(bf_loaded=False)
+        save()
+        assert calls["experiment_saved"] == 1
+
+    def test_with_images_loaded_the_session_save_is_unchanged(self):
+        """THE CONTROL. The whole point of the floppy is still the session; a guard that saved the
+        experiment always would pass every test above and delete the feature."""
+        save, _save_as, calls = self._ops(bf_loaded=True)
+        save()
+        assert calls["opened"] == 1 and calls["aimed"] == 1 and calls["session_saved"] == 1
+        assert calls["experiment_saved"] == 0, "it saved the experiment instead of the session"
+
+    def test_with_no_images_and_no_experiment_nothing_is_invented(self):
+        save, _save_as, calls = self._ops(bf_loaded=False, experiment_open=False)
+        save()
+        assert calls == {"opened": 0, "aimed": 0, "session_saved": 0, "experiment_saved": 0}
+
+    def test_save_as_still_prompts_for_a_session_regardless(self):
+        """Save As is an explicit "write a session .zip somewhere", so it is not rerouted."""
+        _save, save_as, calls = self._ops(bf_loaded=True)
+        save_as()
+        assert calls["session_saved"] == 1

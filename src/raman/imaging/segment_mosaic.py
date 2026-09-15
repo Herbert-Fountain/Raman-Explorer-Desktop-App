@@ -286,12 +286,15 @@ def make_array_reader(arr):
     compositing it from tiles. Mirrors make_tile_reader so the SAME
     segment_mosaic engine runs on a single image with no stitch plan.
 
-    `arr` must be a 2-D image (H, W); reduce RGB to one channel before calling.
+    ``arr`` is a 2-D image ``(H, W)`` or a channel image ``(H, W, C)``. The channel axis is preserved
+    in each block, so a combined multi-channel segmentation (e.g. bright field + fluorescence stacked)
+    runs through the same engine — the block is passed straight to the runner, which tells Cellpose
+    where the channels are.
     """
     a = np.asarray(arr)
-    if a.ndim != 2:
+    if a.ndim not in (2, 3):
         raise ValueError(
-            f"make_array_reader expects a 2-D image, got shape {a.shape}")
+            f"make_array_reader expects a 2-D or (H, W, C) image, got shape {a.shape}")
 
     def read_block(x0, y0, x1, y1):
         return np.ascontiguousarray(a[int(y0):int(y1), int(x0):int(x1)])
@@ -299,28 +302,426 @@ def make_array_reader(arr):
     return read_block
 
 
-def make_cellpose_runner(diameter: float = 0.0):
+#: The "Find More Cells" ladder. Cellpose finds more when ``flow_threshold`` RISES (accept more
+#: irregular shapes) and ``cellprob_threshold`` FALLS (accept less confident ones), so each rung moves
+#: both in the sensitive direction. Rung 0 is exactly Cellpose's defaults — pressing the button once
+#: must be the first thing that changes a result.
+#:
+#: One ordered axis, deliberately. The two knobs answer different questions, but an operator at a bench
+#: has no way to know which one their missing cells need; a single "more than that" walks a defined
+#: path instead. Anyone who wants to know WHICH knob mattered has scripts/tune_segmentation.py, which
+#: varies them independently and shows the overlays.
+#:
+#: It ends. Past the last rung, lowering the threshold mostly admits debris, and a button that kept
+#: promising more cells would be lying. The values stay inside Cellpose's documented tuning range.
+#: MEASURED 2026-07-27 on the operator's real A5 brightfield (3526x3553, 20x, pHDFs), one full
+#: segmentation per rung. `small` is the fraction of accepted objects under 100 px — a stand-in for
+#: debris, since a real pHDF at this magnification is hundreds to thousands of px:
+#:
+#:     flow  cellprob   cells   median area   <100px   <50px
+#:     0.4     0.0       5338       236        3.4%     0.3%
+#:     0.8    -3.0       9941       355        2.4%     0.6%
+#:     0.9    -4.0      11770       356        4.7%     1.6%
+#:     1.0    -5.0      16564       277       22.5%    12.8%
+#:     1.0    -6.0      18558       239       30.7%    21.9%
+#:
+#: The ladder is NOT uniform and the labels say so. -3 -> -4 is nearly free (+18% cells, debris
+#: barely moves). -4 -> -5 is a cliff: +41% cells but the sub-100px fraction quintuples, so most of
+#: what arrives there is not cells. The operator is still allowed to go there — on a sparse well the
+#: trade may be worth it — but they should not discover the cliff by accident.
+#:
+#: -6.0 is the floor: Cellpose's own tooltip documents cellprob_threshold's usable range as (-6, 6).
+#: A `flow_threshold` of 0 would disable the flow QC entirely, which is technically more permissive
+#: still, but it was measured at +234 cells over flow 1.0 (18792 vs 18558) and it would display as
+#: "0.00" in a box where every other value means MORE tolerant as it rises. Not worth the confusion
+#: for 1.3%.
+SENSITIVITY_STEPS = (
+    {"flow_threshold": 0.4, "cellprob_threshold": 0.0,
+     "label": "Cellpose default"},
+    {"flow_threshold": 0.5, "cellprob_threshold": -1.0,
+     "label": "more sensitive"},
+    {"flow_threshold": 0.6, "cellprob_threshold": -2.0,
+     "label": "much more sensitive"},
+    {"flow_threshold": 0.8, "cellprob_threshold": -3.0,
+     "label": "very sensitive — expect some debris"},
+    {"flow_threshold": 0.9, "cellprob_threshold": -4.0,
+     "label": "highly sensitive — measured +18% cells, little extra debris"},
+    {"flow_threshold": 1.0, "cellprob_threshold": -5.0,
+     "label": "extreme — measured 1 object in 5 under 100 px; check the outlines"},
+    {"flow_threshold": 1.0, "cellprob_threshold": -6.0,
+     "label": "maximum — Cellpose's floor; nearly 1 object in 3 under 100 px"},
+)
+
+def prev_sensitivity_step(flow_threshold, cellprob_threshold):
+    """The nearest rung strictly LESS sensitive than the given settings, as ``(index, step)``.
+
+    The mirror of :func:`next_sensitivity_step`, and the reason it exists: pressing one rung too far
+    is easy — the cost of a rung is not uniform, and the step past the measured cliff roughly
+    quintuples the small-object fraction — but undoing it meant working out which two numbers to
+    retype. A step down is a step, not a reset.
+
+    ``None`` at rung 0, which IS Cellpose's own default. Below that there is nothing to offer: a
+    setting less sensitive than the tool ships with is not "fewer cells", it is a different question
+    (the diameter, or the image).
+
+    Symmetrically with the forward walk, a rung qualifies only if it is at most as sensitive on BOTH
+    knobs and strictly less on one, and the ladder is scanned from the top so a hand-tuned setting
+    lands on the closest rung BELOW it rather than at the bottom.
+    """
+    for idx in range(len(SENSITIVITY_STEPS) - 1, -1, -1):
+        step = SENSITIVITY_STEPS[idx]
+        at_most = (step["flow_threshold"] <= float(flow_threshold)
+                   and step["cellprob_threshold"] >= float(cellprob_threshold))
+        strictly = (step["flow_threshold"] < float(flow_threshold)
+                    or step["cellprob_threshold"] > float(cellprob_threshold))
+        if at_most and strictly:
+            return idx, step
+    return None
+
+
+#: What is left once the ladder is exhausted. The detection threshold is genuinely spent at -6, so
+#: telling the operator to keep pressing would be a lie; the honest next lever is a different axis.
+LADDER_EXHAUSTED_HINT = (
+    "Detection threshold is at Cellpose's floor (-6) — lowering it further is not possible. "
+    "If cells are still missing, set the cell diameter by hand: an auto-estimate that is too "
+    "large is the usual reason small cells are never proposed at any threshold."
+)
+
+
+#: Recommended starting settings PER MODEL, applied when the operator switches models so the knobs are
+#: not left at values tuned for a different model. Both currently sit at Cellpose's own canonical
+#: defaults (flow 0.4, cellprob 0.0, diameter auto): measured on this project's spindly fibroblasts,
+#: cyto3 at these defaults with an AUTO diameter captured whole elongated cells best (see the
+#: 2026-08-06 notebook head-to-head), and they are also cellpose-SAM's shipped defaults. The values
+#: coincide today but are kept per-model so either can be retuned from evidence without touching the
+#: other. ``diameter_px`` 0 means auto — the important one for cyto3, which is diameter-sensitive.
+MODEL_DEFAULTS = {
+    "cpsam": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
+    "cyto3": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
+}
+
+
+def model_defaults(model):
+    """The recommended (flow, cellprob, diameter) starting knobs for ``model``, falling back to
+    cellpose-SAM's if the name is unknown (a forward-compatible default, never a KeyError)."""
+    return MODEL_DEFAULTS.get(model, MODEL_DEFAULTS["cpsam"])
+
+
+def next_sensitivity_step(flow_threshold, cellprob_threshold):
+    """The next rung strictly more sensitive than the given settings, as ``(index, step)``.
+
+    ``None`` once nothing on the ladder would find more — either the top rung is in use, or the
+    operator has hand-tuned past it. Returning ``None`` rather than restarting matters: walking them
+    BACKWARDS to a less sensitive setting than the one they chose would be the opposite of what the
+    button says.
+
+    A rung qualifies only if it is at least as sensitive on BOTH knobs and strictly more on one, so a
+    hand-tuned setting resumes at a genuine improvement rather than trading one knob for the other.
+    """
+    for idx, step in enumerate(SENSITIVITY_STEPS):
+        at_least = (step["flow_threshold"] >= float(flow_threshold)
+                    and step["cellprob_threshold"] <= float(cellprob_threshold))
+        strictly = (step["flow_threshold"] > float(flow_threshold)
+                    or step["cellprob_threshold"] < float(cellprob_threshold))
+        if at_least and strictly:
+            return idx, step
+    return None
+
+
+#: Peak GPU bytes per block PIXEL at Cellpose's default thresholds. MEASURED 2026-07-27 on a 24 GiB
+#: card: a 1536x1536 block peaked at 2.29 GiB torch-allocated = 971 bytes/px. The previous estimate was
+#: 700, a 39% underestimate — so the block chosen from free VRAM was bigger than the card could hold,
+#: and the shortfall grew with sensitivity. Rounded up, because torch's peak counter excludes allocator
+#: fragmentation and any non-torch allocation.
+BYTES_PER_BLOCK_PX = 1000.0
+
+#: How much more is needed at the most sensitive rung. MEASURED on the same block: 1216 bytes/px at
+#: cellprob -3 against 971 at the default, a ratio of 1.25 — a lower threshold puts more pixels above
+#: it, and mask reconstruction allocates per foreground pixel.
+_SENSITIVITY_MEMORY_FACTOR = 1.30
+#: The threshold at which that full factor applies; between 0 and here it scales linearly.
+_SENSITIVITY_MEMORY_FLOOR = -3.0
+
+
+def bytes_per_block_px(cellprob_threshold=0.0) -> float:
+    """Peak GPU bytes per block pixel to plan for at this detection threshold.
+
+    Never returns less than :data:`BYTES_PER_BLOCK_PX`: above 0 there are fewer masks, but the weights
+    and workspace still dominate, and planning a BIGGER block there would re-introduce the same crash
+    from the other side.
+    """
+    t = float(cellprob_threshold or 0.0)
+    if t >= 0.0:
+        return BYTES_PER_BLOCK_PX
+    frac = min(1.0, abs(t) / abs(_SENSITIVITY_MEMORY_FLOOR))
+    return BYTES_PER_BLOCK_PX * (1.0 + (_SENSITIVITY_MEMORY_FACTOR - 1.0) * frac)
+
+
+#: The ONE Cellpose model, kept across runs. Rebuilding per segmentation leaked it: the previous
+#: model stayed alive in the previous run's closure, and three runs consumed 4.25 GiB where one
+#: consumes 3.25. Construction is also seconds long, so reuse is faster as well as safer. Keyed on the
+#: only thing that changes what gets BUILT — the thresholds are per-``eval`` arguments, not model
+#: properties.
+_MODEL_CACHE = {}
+
+
+def release_cellpose_model():
+    """Drop the cached model and free its GPU memory.
+
+    Exists so a GPU left in a bad state is recoverable without restarting the application, and so
+    tests can start from a known-empty cache.
+    """
+    _MODEL_CACHE.clear()
+    _empty_cuda()
+
+
+class _Cancelled:
+    """Sentinel type for :data:`CANCELLED`. A class rather than a bare ``object()`` so that if it ever
+    leaks into a cell list through a bug, the traceback says ``CANCELLED`` instead of
+    ``<object object at 0x...>``."""
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return "CANCELLED"
+
+
+#: Returned by :func:`run_segmentation_job` when the operator cancelled. Distinct from ``[]``, which
+#: is the legitimate "this well has no cells" answer and must still be applied.
+CANCELLED = _Cancelled()
+
+
+def run_segmentation_job(read_block, W, H, *, diameter, knobs, margin,
+                         on_start=None, on_plan=None, progress=None, is_cancelled=None):
+    """Run one whole segmentation — model load, VRAM probe, block sizing, autotune, every block.
+
+    Deliberately free of Qt, of the GUI, and of this application's logging: it takes plain callbacks
+    and returns a value. That is what lets the caller dispatch it through ``qt_worker.run_task`` like
+    every other background job in the app, and lets these steps be tested without a window or a GPU.
+
+    ``on_start()``   — called FIRST, before anything that can take the process down. The 2026-07-27
+                       fatal thread-state error struck inside ``make_cellpose_runner``; a breadcrumb
+                       written after that point records nothing about the run that died, which is how
+                       one crash came to be misread as a different run entirely.
+    ``on_plan(block, gpu, free_vram)`` — the chosen plan, replacing the old sentinel yield.
+    ``progress(done, total)``          — after each block.
+    ``is_cancelled()``                 — polled before the model load and at every block boundary.
+
+    Cancellation is cooperative and observed BETWEEN blocks: a segmentation block is a single Cellpose
+    call holding a GPU allocation, and there is no safe way to interrupt it part-way. Returns
+    :data:`CANCELLED` rather than ``[]`` so the caller can tell "stopped early" from "found nothing" —
+    conflating them would silently overwrite a good cell list with an empty one.
+    """
+    def _stop():
+        try:
+            return bool(is_cancelled()) if is_cancelled is not None else False
+        except Exception:
+            _logger.debug("cancellation check failed; continuing", exc_info=True)
+            return False
+
+    if on_start is not None:
+        on_start()
+    if _stop():
+        return CANCELLED                       # the model load alone is seconds long
+    run_seg, gpu = make_cellpose_runner(diameter, **knobs)
+    free_vram = gpu_free_bytes()
+    # The block has to be planned for THIS run's threshold: a more sensitive run needs more memory per
+    # pixel, so the same block that fit at the default may not fit here.
+    start = choose_block_size(W, H, gpu, free_vram,
+                              cellprob_threshold=knobs.get("cellprob_threshold", 0.0))
+    block = autotune_block(read_block, run_seg, W, H, gpu, start, margin=margin)
+    if on_plan is not None:
+        on_plan(block, bool(gpu), float(free_vram or 0))
+    if _stop():
+        return CANCELLED
+    gen = segment_mosaic_iter(read_block, W, H, run_seg, block=block, margin=margin, outlines=True)
+    while True:
+        try:
+            done, total = next(gen)
+        except StopIteration as done_exc:
+            return done_exc.value
+        if progress is not None:
+            progress(int(done), int(total))
+        if _stop():
+            gen.close()                        # let the generator run its own cleanup
+            return CANCELLED
+
+
+def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
+                                enhance=None, on_start=None, on_plan=None, progress=None,
+                                on_region=None, is_cancelled=None):
+    """Segment each coverslip on its OWN — Cellpose is handed one region's crop at a time and never
+    sees the whole slide.
+
+    The default :func:`run_segmentation_job` tiles the whole image into memory-sized blocks whose seams
+    fall wherever the VRAM budget puts them, straddling coverslips and the dark gaps between them, and
+    percentile-normalises each block by whatever brightness happens to be inside it. This driver
+    instead cuts the slide into the operator-drawn coverslip regions FIRST, so every block seam and
+    every normalisation is bounded by a single coverslip — the thing the operator asked to try when a
+    whole-slide pass under-segmented.
+
+    ``image``    — the 2-D slide bright field (parent frame).
+    ``regions``  — ``{well_id: (x, y, w, h)}`` from the drawn slide regions; visited in sorted well
+                   order for a deterministic combined id sequence.
+    ``enhance``  — optional per-crop transform (e.g. CLAHE) applied to each coverslip's crop BEFORE it
+                   is segmented, so each coverslip's contrast is stretched within its own area.
+    ``on_region(well_id, index, count, n_cells)`` — after each coverslip, its own cell count, so the
+                   operator can compare per-section performance.
+
+    ``on_start``/``on_plan``/``progress``/``is_cancelled`` mirror :func:`run_segmentation_job`.
+    ``on_start`` fires once, before any GPU work; ``on_plan`` reports the first coverslip's block plan;
+    ``progress`` restarts per coverslip (its label names which one). Cancellation is checked between
+    coverslips as well as inside each, and returns :data:`CANCELLED` — never a half-built list that
+    would look like a finished, sparse segmentation.
+
+    Returns the combined slide-frame cell list (each coverslip's cells translated back by its region
+    origin and the ids renumbered into one sequence), ready to install exactly like a whole-slide run.
+    """
+    from raman.session.capture_split import combine_region_segmentations
+    from raman.session.well_source import apply_roi
+
+    def _stop():
+        try:
+            return bool(is_cancelled()) if is_cancelled is not None else False
+        except Exception:
+            _logger.debug("cancellation check failed; continuing", exc_info=True)
+            return False
+
+    if on_start is not None:
+        on_start()
+    items = sorted(regions.items())
+    region_cells: dict = {}
+    for index, (well_id, roi) in enumerate(items, start=1):
+        if _stop():
+            return CANCELLED
+        crop = apply_roi(image, roi)
+        if enhance is not None:
+            crop = enhance(crop)
+        ch, cw = int(crop.shape[0]), int(crop.shape[1])
+        cells = run_segmentation_job(
+            make_array_reader(crop), cw, ch, diameter=diameter, knobs=knobs, margin=margin,
+            on_start=None,                              # the run breadcrumb was already emitted once
+            on_plan=(on_plan if index == 1 else None),
+            progress=progress, is_cancelled=is_cancelled)
+        if cells is CANCELLED:
+            return CANCELLED
+        region_cells[well_id] = cells
+        if on_region is not None:
+            on_region(well_id, index, len(items), len(cells))
+    return combine_region_segmentations(regions, region_cells)
+
+
+def _enable_sparse_invariant_checks():
+    """Turn on torch's sparse-tensor invariant checking before any Cellpose work.
+
+    Cellpose reconstructs masks by building a ``torch.sparse_coo_tensor`` from the flow-following
+    point coordinates (``dynamics.py``), and torch warns on EVERY run that it does so with invariant
+    checks implicitly disabled — "Memory errors (e.g. SEGFAULT) will occur when operating on a sparse
+    tensor which violates the invariants". On GPU, an out-of-range index is an illegal memory access
+    inside a kernel: asynchronous, surfacing at some unrelated later synchronisation, killing the
+    process with no Python traceback and no faulthandler dump.
+
+    That is precisely the crash reported 2026-07-27, which left a breadcrumb and nothing else. With
+    checks on, the same condition raises a catchable ``RuntimeError`` naming the bad tensor, so the
+    run fails with a message instead of taking the application down.
+
+    MEASURED cost on the operator's real A5 brightfield (3526x3553, block 3072, flow 0.5,
+    cellprob -1.0): 34.6s -> 35.8s, a 3.5% overhead, for an identical 6059 cells. Idempotent, and a
+    torch too old to have the API is simply left alone.
+    """
+    try:
+        import torch
+        if not torch.sparse.check_sparse_tensor_invariants.is_enabled():
+            torch.sparse.check_sparse_tensor_invariants.enable()
+    except Exception:
+        _logger.debug("could not enable sparse invariant checks", exc_info=True)
+
+
+def _capture_auto_diameter(out, prev):
+    """For the one-time auto-diameter (A): the diameter to use for the NEXT tile.
+
+    When segmenting with ``diameter=None`` (auto), cyto3 runs its size model on every tile and returns
+    the diameter it estimated as the last element of ``out``. Reusing that estimate for the remaining
+    tiles skips the size model on all but the first, a pure speed win with no change to what Cellpose
+    would have chosen. ``prev`` is the current diameter (``None`` while still auto, or the value already
+    fixed). Returns ``prev`` UNCHANGED unless a plausible estimate can be read from a tile that actually
+    FOUND cells — an empty corner tile would otherwise fix Cellpose's fallback default onto the whole
+    mosaic. A segmenter that returns no diameter (e.g. cellpose-SAM's 3-tuple) simply stays per-tile."""
+    if prev is not None:                          # already fixed (operator-set, or already estimated)
+        return prev
+    if not isinstance(out, (tuple, list)) or len(out) < 4:
+        return prev
+    try:
+        masks = out[0]
+        if masks is None or int(np.asarray(masks).max()) <= 0:
+            return prev                           # no cells in this tile → do not trust its estimate
+        est = float(np.ravel(out[3])[0])
+    except Exception:
+        return prev
+    return est if 5.0 <= est <= 1000.0 else prev
+
+
+def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
+                         cellprob_threshold=None, normalize=None, min_size=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).
-    Mirrors the app's v3/v4 API handling (cyto3 vs cellpose-SAM)."""
+    Mirrors the app's v3/v4 API handling (cyto3 vs cellpose-SAM).
+
+    The optional knobs are the ones that decide whether a faint or awkwardly-shaped cell survives —
+    exactly the question when segmentation misses cells:
+
+    * ``cellprob_threshold`` — the recall lever. Lower (e.g. ``-1``, ``-2``) admits lower-confidence
+      masks; raise it to reject debris. Cellpose's default is ``0.0``.
+    * ``flow_threshold`` — rejects masks whose flow field does not reconstruct cleanly, which
+      disproportionately penalises ELONGATED, irregular cells (spindly fibroblasts). Default ``0.4``;
+      raising it keeps more of them.
+    * ``normalize`` — Cellpose percentile-normalises each input by default. Segmentation here runs
+      per BLOCK, so each block is normalised independently and the effective threshold varies across
+      a mosaic with uneven illumination. Pass ``False`` after normalising the whole mosaic once.
+    * ``min_size`` — the smallest mask area kept.
+
+    A knob left at ``None`` is NOT forwarded, so Cellpose's own default applies and the untuned call
+    stays byte-identical to what it was before these existed. ``None`` rather than a falsy check
+    matters: ``0.0`` is a legitimate explicit value for both thresholds.
+    """
     from cellpose import models as _cpm
+    _enable_sparse_invariant_checks()
     try:
         from cellpose.core import use_gpu as _ug
         gpu = bool(_ug())
     except Exception:
         gpu = False
-    if hasattr(_cpm, "Cellpose"):           # v3
-        model = _cpm.Cellpose(gpu=gpu, model_type="cyto3")
-        api = "v3"
-    else:                                   # v4 (cellpose-SAM)
-        model = _cpm.CellposeModel(gpu=gpu)
-        api = "v4"
+    api = "v3" if hasattr(_cpm, "Cellpose") else "v4"
+    cached = _MODEL_CACHE.get((api, gpu))
+    if cached is None:
+        cached = (_cpm.Cellpose(gpu=gpu, model_type="cyto3") if api == "v3"
+                  else _cpm.CellposeModel(gpu=gpu))
+        _MODEL_CACHE.clear()                # only ever ONE model resident
+        _MODEL_CACHE[(api, gpu)] = cached
+    model = cached
+
+    # Only explicitly-set knobs travel; see the docstring on why this is `is not None`.
+    _tuned = {k: v for k, v in (("flow_threshold", flow_threshold),
+                                ("cellprob_threshold", cellprob_threshold),
+                                ("normalize", normalize),
+                                ("min_size", min_size)) if v is not None}
+
+    _auto = {"d": (diameter or None)}             # None while auto; the reused estimate once captured
 
     def run_seg(img):
-        d = diameter or None
+        d = _auto["d"]                            # 0 is the app's "auto" sentinel → None (estimate)
+        multichannel = np.asarray(img).ndim == 3  # (H,W,C): a combined BF+FL input
         if api == "v3":
-            out = model.eval(img, diameter=d, channels=[0, 0])
+            # cyto3's 2-channel convention is [cytoplasm, nucleus]; 1-indexed so [1, 2] segments
+            # channel 0 (BF) using channel 1 (FL) as the second cue. A plain 2-D image is [0, 0].
+            out = model.eval(img, diameter=d, channels=([1, 2] if multichannel else [0, 0]), **_tuned)
         else:
-            out = model.eval(img, diameter=d)
+            # Cellpose-SAM is channel-generic; it just needs to be told which axis holds the channels,
+            # or it reads a (H,W,C) image as a Z stack.
+            extra = {"channel_axis": 2} if multichannel else {}
+            out = model.eval(img, diameter=d, **extra, **_tuned)
+        # (A) Estimate the auto diameter ONCE: reuse the value cyto3 estimated on the first cell-bearing
+        # tile for the rest, so the size model does not re-run on every block.
+        _auto["d"] = _capture_auto_diameter(out, d)
         return out[0] if isinstance(out, (tuple, list)) else out
 
     return run_seg, gpu
@@ -339,7 +740,7 @@ def gpu_free_bytes():
 
 
 def choose_block_size(W, H, gpu, free_bytes=None, margin=128,
-                      min_block=1024, max_block=6144):
+                      min_block=1024, max_block=6144, cellprob_threshold=0.0):
     """Pick a starting segmentation block size that adapts to the GPU and image.
 
     On GPU it scales with free VRAM (so a big card uses big blocks → fewer
@@ -349,8 +750,11 @@ def choose_block_size(W, H, gpu, free_bytes=None, margin=128,
     import math
     img_max = max(int(W), int(H))
     if gpu and free_bytes:
-        # Rough Cellpose peak ≈ K bytes per block pixel; 0.5 safety fraction.
-        K = 700.0
+        # Cellpose peak ≈ K bytes per block pixel, MEASURED rather than guessed, and raised as the
+        # detection threshold drops because more foreground means more mask reconstruction. The 0.5
+        # safety fraction stays: the measurement is a torch-allocated peak and excludes allocator
+        # fragmentation and anything allocated outside torch.
+        K = bytes_per_block_px(cellprob_threshold)
         side = int(math.sqrt(max(1.0, free_bytes * 0.5 / K)))
     else:
         side = 3072

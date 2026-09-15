@@ -267,6 +267,34 @@ def blank_clearance_px(points_xy, labels):
     return out
 
 
+def blank_clearance_px_local(x, y, labels, search_r):
+    """Distance in PIXELS from ``(x, y)`` to the nearest cell pixel, searched only within a
+    ``search_r``-pixel window — O(search_r²), NOT O(H·W) like :func:`blank_clearance_px`.
+
+    The per-click blank-clearance WARN only needs to know whether a hand-placed blank sits within the
+    (small) clearance threshold of a cell. Running a full-image ``distance_transform_edt`` for a SINGLE
+    point costs seconds and hundreds of megabytes on a gigapixel mosaic — measured ~4 s and ~666 MB on
+    the operator's full-resolution A2 — which is what nearly froze the app on EVERY blank placement.
+    This returns the EXACT distance when a cell lies within ``search_r`` (so the warn, and the µm it
+    reports, are identical there), and ``search_r`` as a floor ("at least this far") when the nearest
+    cell is beyond it — which still answers the threshold question, because the warn only fires below
+    it. A point outside the image returns 0.0, matching :func:`blank_clearance_px`.
+    """
+    labels = np.asarray(labels)
+    h, w = int(labels.shape[0]), int(labels.shape[1])
+    xi, yi = int(round(float(x))), int(round(float(y)))
+    if not (0 <= yi < h and 0 <= xi < w):
+        return 0.0
+    r = int(search_r)
+    y0, x0 = max(0, yi - r), max(0, xi - r)
+    win = np.asarray(labels[y0:min(h, yi + r + 1), x0:min(w, xi + r + 1)]) > 0
+    if not win.any():
+        return float(r)                       # no cell within r px -> clearance is at least r
+    ys, xs = np.nonzero(win)
+    d2 = (ys - (yi - y0)) ** 2 + (xs - (xi - x0)) ** 2
+    return float(np.sqrt(float(d2.min())))
+
+
 def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None,
                       min_clearance_px=None):
     """Pick up to `blank_count` blank/background pixel positions, spread EVENLY

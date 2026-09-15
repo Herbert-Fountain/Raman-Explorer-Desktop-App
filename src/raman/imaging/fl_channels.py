@@ -12,6 +12,105 @@ def load_fl_stack(path):
     return np.asarray(tifffile.imread(str(path)))
 
 
+def fl_fits_bf(bf_hw, fl_shape) -> bool:
+    """Does an FL image of shape ``fl_shape`` belong to a BF of shape ``bf_hw``?
+
+    Asked when images are attached to a well, BEFORE anything is recorded, so a mismatched pair is
+    refused where the mistake was made. Deliberately mirrors :func:`as_channel_stack`'s layout rule
+    rather than restating it loosely — an FL fits if it is exactly ``bf_hw``, or if removing exactly
+    one axis leaves ``bf_hw`` **in order** (either channel layout).
+
+    Order matters: an 800x600 FL against a 600x800 BF has the same pixel count in the wrong
+    orientation, and accepting it would overlay the image transposed, sampling every per-cell readout
+    from the wrong place.
+    """
+    try:
+        h, w = int(bf_hw[0]), int(bf_hw[1])
+        shape = tuple(int(n) for n in fl_shape)
+    except (TypeError, ValueError, IndexError):
+        return False
+    if len(shape) == 2:
+        return shape == (h, w)
+    if len(shape) != 3:
+        return False
+    # Drop each axis in turn; the remaining pair must be (H, W) in that order.
+    return any(shape[:ax] + shape[ax + 1:] == (h, w) for ax in range(3))
+
+
+def _fl_spatial_dims(fl_shape):
+    """The two spatial dims (fh, fw) of an FL array shape, dropping a channel axis (size <= 4). Returns
+    None if it is not a 2-D image or a 3-D image with exactly one channel-sized axis."""
+    shape = tuple(int(n) for n in fl_shape)
+    if len(shape) == 2:
+        return shape
+    if len(shape) == 3:
+        spatial = [n for n in shape if n > 4]
+        if len(spatial) == 2:
+            return (spatial[0], spatial[1])
+    return None
+
+
+def same_field_scale(bf_hw, fl_shape, *, tol=0.005, max_factor=8.0):
+    """If an FL is the SAME FIELD OF VIEW as the BF at a uniform DIFFERENT resolution, return the linear
+    scale factor from FL to BF (BF/FL, > 1 when the FL is lower-res); otherwise return None.
+
+    The test is on the ASPECT RATIO, not exact size: two exports of one field come out a few pixels
+    different and often at 1/k resolution (a Keyence "Full Scale" FL is 1/3 of the BF), so exact size
+    never matches, yet the two spatial dims still scale to the BF's by the SAME factor. Both scale
+    factors must agree within ``tol`` — a rotated or differently-shaped field disagrees and is left to
+    be rejected — and the factor must be within ``[1/max_factor, max_factor]`` (a thumbnail is not a
+    same-resolution copy).
+
+    IMPORTANT LIMIT: this confirms the same SHAPE of view, NOT the same field. It cannot tell one field
+    from another of proportional dimensions (every export of the same well is ~1/3, same aspect), so a
+    caller that resamples on this basis MUST warn the operator to confirm the pair. That weakening is the
+    deliberate trade for handling 1/3-resolution exports automatically instead of rejecting them — the
+    old exact-size gate only ever caught a wrong same-experiment pair by a lucky few-pixel difference.
+    """
+    sp = _fl_spatial_dims(fl_shape)
+    if sp is None:
+        return None
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    fh, fw = sp
+    if min(h, w, fh, fw) <= 0:
+        return None
+    sh, sw = h / fh, w / fw
+    if abs(sh - sw) / min(sh, sw) > tol:              # different aspect ratio -> different/rotated field
+        return None
+    factor = (sh + sw) / 2.0
+    if not (1.0 / max_factor <= factor <= max_factor):
+        return None
+    return factor
+
+
+def resample_fl_to_bf(arr, bf_hw):
+    """Return ``arr`` resampled to the BF's EXACT (H, W) IF it is a same-field, different-resolution copy
+    (per :func:`same_field_scale`) that does not already fit; otherwise None — the caller keeps ``arr``
+    and lets the exact-size validation accept or reject it. Channel layout is preserved; a per-channel
+    cubic resize (the FL is typically upscaled from a reduced export) keeps peak memory to one plane over
+    the full-size buffer rather than letting the interpolator hold every channel at once.
+
+    See the LIMIT in :func:`same_field_scale`: same shape is not proof of same field, so a caller MUST
+    warn when this returns a resampled array."""
+    import numpy as np
+    arr = np.asarray(arr)
+    if fl_fits_bf(bf_hw, arr.shape):
+        return None                                   # already the right size — nothing to do
+    if same_field_scale(bf_hw, arr.shape) is None:
+        return None                                   # not a same-field copy — let it be rejected
+    import cv2
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    if arr.ndim == 2:
+        return cv2.resize(np.ascontiguousarray(arr), (w, h), interpolation=cv2.INTER_CUBIC)
+    ch = next(i for i, n in enumerate(arr.shape) if int(n) <= 4)   # the channel axis (RGB/RGBA)
+    moved = np.moveaxis(arr, ch, -1)                  # (fh, fw, C)
+    out = np.empty((h, w, moved.shape[2]), dtype=arr.dtype)
+    for c in range(moved.shape[2]):                   # per-channel to bound peak memory on ~gigapixel FL
+        out[..., c] = cv2.resize(np.ascontiguousarray(moved[..., c]), (w, h),
+                                 interpolation=cv2.INTER_CUBIC)
+    return np.moveaxis(out, -1, ch)
+
+
 def as_channel_stack(arr, bf_hw):
     """Normalize `arr` to channels-first (N, H, W). The channel axis is the one
     whose size is not in the BF spatial dims; the other two are (H, W). A 2-D
@@ -115,13 +214,22 @@ def cell_mean_intensity(outline, image):
     return float(vals.mean()) if vals.size else float("nan")
 
 
-def compute_cell_readouts(cells, image):
-    """Return {cell_id: mean_intensity} for every cell that has an 'outline'."""
+def compute_cell_readouts(cells, image, offset=(0, 0)):
+    """Return {cell_id: mean_intensity} for every cell that has an 'outline'.
+
+    ``offset`` (dx, dy) is the operator's FL-to-BF alignment shift, in pixels: the FL image is displayed
+    shifted by (dx, dy) relative to the bright field, so the FL value under a cell at bright-field pixel
+    (x, y) is the FL pixel (x - dx, y - dy). Sampling therefore reads the outline shifted by -offset, so
+    the readout is taken at the SAME place the operator aligned on screen. (0, 0) is a no-op."""
+    import numpy as _np
+    dx, dy = float(offset[0]), float(offset[1])
+    shift = _np.asarray([dx, dy], dtype=float)
     out = {}
     for c in cells:
         poly = c.get("outline")
         if poly:
-            out[c.get("id")] = cell_mean_intensity(poly, image)
+            p = _np.asarray(poly, dtype=float)
+            out[c.get("id")] = cell_mean_intensity(p - shift if (dx or dy) else p, image)
     return out
 
 
@@ -496,11 +604,19 @@ def flatfield_divisor(model, x, y, shape, floor=0.2):
     return d if d > floor else floor
 
 
-def correct_readouts(readouts, cells, model, shape, floor=0.2):
+def correct_readouts(readouts, cells, model, shape, floor=0.2, origin=(0, 0)):
     """Apply a flat-field ``model`` to per-cell mean readouts ({id: mean}). Each
     cell is divided by the normalized illumination field at its centroid — the
     field is ~constant across one cell, so a per-cell scalar equals the mean of
     the per-pixel correction, with no full-image array to materialize.
+
+    ``origin`` is the ``(x, y)`` offset of the cells' frame inside the frame the
+    MODEL was fitted in, and ``shape`` is that model frame's shape. For an ordinary
+    per-image correction both are the image's own, so the defaults apply. For a well
+    cropped out of a shared multi-well capture, the cells carry WELL coordinates
+    while the capture-scoped model is indexed in PARENT coordinates — the origin is
+    what bridges them. Omitting it looks up every cell at the wrong place in the
+    illumination field, which is worse than not correcting at all.
 
     The correction is purely MULTIPLICATIVE (divide only, no additive-offset
     subtraction). A camera/dark offset cannot be separated from the multiplicative
@@ -512,18 +628,19 @@ def correct_readouts(readouts, cells, model, shape, floor=0.2):
     if not model or not model.get("ok"):
         return dict(readouts)
     by_id = {c.get("id"): c for c in cells}
+    ox, oy = float(origin[0]), float(origin[1])
     out = {}
     for cid, v in readouts.items():
         c = by_id.get(cid) or {}
         x = c.get("x"); y = c.get("y")
         if v is None or v != v or x is None or y is None:
             out[cid] = v; continue
-        out[cid] = float(v) / flatfield_divisor(model, x, y, shape, floor)
+        out[cid] = float(v) / flatfield_divisor(model, x + ox, y + oy, shape, floor)
     return out
 
 
 def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
-                          method="local", floor=0.2):
+                          method="local", floor=0.2, field=None, offset=(0, 0)):
     """Per-cell FL readout that keeps BOTH the raw and the (optionally) corrected value.
 
     Returns ``(raw, active, provenance)``:
@@ -532,18 +649,39 @@ def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
       * ``active`` — ``raw``, or the flat-field-corrected readout when ``flatfield_on`` and an
         illumination model actually fits (``estimate_flatfield(...).ok``); this is the value the
         app currently uses for gating/display.
-      * ``provenance`` — ``{"applied": bool, "method": str | None}`` recording whether the
-        correction was applied and with which method.
+      * ``provenance`` — ``{"applied": bool, "method": str | None, "scope": str | None}`` recording
+        whether the correction was applied, with which method, and over which FRAME it was fitted.
 
     This is the data-integrity contract: the raw readout is preserved alongside the corrected one,
     and the modification is recorded, so no raw data is thrown away. When ``flatfield_on`` is False
-    (or no illumination model fits) ``active`` is exactly ``raw`` and ``applied`` is False."""
-    raw = compute_cell_readouts(cells, image)
-    provenance = {"applied": False, "method": None}
+    (or no illumination model fits) ``active`` is exactly ``raw`` and ``applied`` is False.
+
+    ``field`` selects the correction's SCOPE, which matters whenever wells are compared:
+
+    * ``None`` (default) — fit on ``image`` itself; ``scope='image'``. Correct for a well that is its
+      own acquisition.
+    * ``{"model", "shape", "origin"}`` — a model already fitted on the shared multi-well **capture**
+      this well was cropped from, plus the well's parent-frame offset; ``scope='capture'``. The
+      per-image fit is SKIPPED, because refitting on the crop is exactly the mistake: it flattens the
+      gradient within each well and normalises each to its own illumination level, leaving the
+      between-well difference untouched — measurably identical to applying no correction at all (see
+      ``test_per_crop_flatfield_leaves_the_between_well_difference_uncorrected``). Wells imaged in one
+      exposure are only comparable if ONE model spans them."""
+    raw = compute_cell_readouts(cells, image, offset=offset)
+    provenance = {"applied": False, "method": None, "scope": None}
     active = dict(raw)
-    if flatfield_on:
-        model = estimate_flatfield(image, cell_mask=cell_mask, method=method)
+    if not flatfield_on:
+        return raw, active, provenance
+    if field:
+        model = field.get("model") or {}
         if model.get("ok"):
-            active = correct_readouts(raw, cells, model, image.shape[:2], floor=floor)
-            provenance = {"applied": True, "method": str(method)}
+            active = correct_readouts(raw, cells, model, field.get("shape") or image.shape[:2],
+                                      floor=floor, origin=field.get("origin") or (0, 0))
+            provenance = {"applied": True, "method": str(model.get("method") or method),
+                          "scope": "capture"}
+        return raw, active, provenance
+    model = estimate_flatfield(image, cell_mask=cell_mask, method=method)
+    if model.get("ok"):
+        active = correct_readouts(raw, cells, model, image.shape[:2], floor=floor)
+        provenance = {"applied": True, "method": str(method), "scope": "image"}
     return raw, active, provenance

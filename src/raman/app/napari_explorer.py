@@ -235,6 +235,8 @@ _t_mark("top-level imports complete (numpy + local modules + heavy deps)")
 from raman.core.crash_logging import (install_crash_logging as _install_crash_logging,
                            wrap_excepthook as _wrap_excepthook,
                            write_session_end as _write_session_end)
+from raman.core.qt_worker import (harden_global_threadpool as _harden_global_threadpool,
+                           await_live_tasks as _await_live_tasks)
 
 # `_logger` is bound near the top of this module, above `_t_mark`'s first call site.
 
@@ -663,29 +665,64 @@ def _bw_save_icon():
     return QIcon(pm)
 
 
-def _install_save_button(menubar, qt_window, on_save):
-    """Add the save button to the LEFT of the File menu (menubar top-left corner) + a Ctrl+S shortcut.
-    The QToolButton is set DIRECTLY as the corner widget (napari's menubar renders that; a QWidget+layout
-    wrapper did NOT, and the icon vanished). A stylesheet margin nudges it in from the window edge, and a
-    roomy icon size makes it easy to hit."""
+def _install_save_button(menubar, qt_window, on_save, on_open_session=None, on_save_as=None):
+    """Put the session Save button at the menubar's top-left corner, to the LEFT of the File menu, and
+    bind the session shortcuts. Returns ``(save_button, None)``.
+
+    **One button, two more verbs, no more icons.** A Save-As and an Open button were added here on
+    2026-07-28 when the File-menu rewrite left session ``.zip`` saving and opening with no route at
+    all; the operator removed both icons the same day. The VERBS are kept, on shortcuts, because the
+    reason they were added has not gone away: the File menu is two entries and both act on the
+    experiment FOLDER, the toolbar floppy hard-codes ``save_as=False`` (so without Save As a named
+    session can only ever be overwritten — no fork-before-I-edit on a lab data record), and
+    ``targeting_session_ops["load"]`` is the only route into a loose bundle. An app that can write a
+    file it cannot read back is a trap, so the read stays reachable even with nothing drawn for it.
+
+    Ctrl+Shift+S saves under a new name; Ctrl+Shift+O opens a bundle. Ctrl+O is deliberately NOT used:
+    it is napari's own "Open File(s)", hidden but not deleted, and two actions claiming one sequence
+    resolve to an ambiguous shortcut that fires NEITHER.
+
+    A shortcut with no visible affordance is not discoverable, and that is a real cost recorded here
+    rather than hidden — it is the operator's call, and the verbs are one line from being visible
+    again if they want them somewhere else.
+    """
     from qtpy.QtCore import Qt, QSize
     from qtpy.QtGui import QKeySequence
     from qtpy.QtWidgets import QToolButton, QShortcut
+
+    # Back to ONE bare button, no wrapper: QMenuBar takes one corner widget, and with a single button
+    # there is nothing for a container to add — and nothing for it to collapse to zero width, which an
+    # older note here suspected of hiding the icon.
     btn = QToolButton(menubar)
     btn.setIcon(_bw_save_icon())
     btn.setIconSize(QSize(24, 24))
     btn.setToolTip("Save session (Ctrl+S)")
     btn.setAutoRaise(True)
     btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    # Left/right breathing room so the icon sits IN from the window edge, not flush against it.
-    btn.setStyleSheet("QToolButton { margin-left: 12px; margin-right: 6px; padding: 2px; }")
+    btn.setStyleSheet("QToolButton { padding: 2px; margin-left: 12px; margin-right: 6px; }")
     btn.clicked.connect(lambda: on_save())
     menubar.setCornerWidget(btn, Qt.Corner.TopLeftCorner)
-    menubar._save_button = btn     # keep refs so they aren't garbage-collected
+    # Keep refs so nothing is garbage-collected out from under the menubar. The two button attributes
+    # stay, as None: callers and tests read them to assert the icons are ABSENT.
+    menubar._save_button = btn
+    menubar._save_as_button = None
+    menubar._open_session_button = None
+    menubar._session_corner_widget = None
     _sc = QShortcut(QKeySequence.StandardKey.Save, qt_window)
     _sc.activated.connect(lambda: on_save())
     menubar._save_shortcut = _sc
-    return btn
+    menubar._save_as_shortcut = None
+    if on_save_as is not None:
+        _sc_as = QShortcut(QKeySequence("Ctrl+Shift+S"), qt_window)
+        _sc_as.activated.connect(lambda: on_save_as())
+        menubar._save_as_shortcut = _sc_as
+    menubar._open_session_shortcut = None
+    if on_open_session is not None:
+        # NOT Ctrl+O — napari owns that, and an ambiguous sequence fires neither action.
+        _sc_open = QShortcut(QKeySequence("Ctrl+Shift+O"), qt_window)
+        _sc_open.activated.connect(lambda: on_open_session())
+        menubar._open_session_shortcut = _sc_open
+    return btn, None
 
 
 def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targeting_shared, cfg,
@@ -758,6 +795,285 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
         results_tab_state=_results_tab_state)
 
 
+def _show_and_dispose(show_central_override, slot, widget):
+    """Swap ``widget`` in as the central widget, then destroy the one this mode built last time.
+
+    Only for modes that build a FRESH widget on every entry — Experiment and Machine Learning. The
+    persistent modes (Targeting Setup, Explore) reuse one widget each and must never come through
+    here: destroying theirs would take the whole session's state with it.
+
+    MEASURED 2026-07-27: six visits to the Experiment tab left seven live ``_ExperimentPanel``
+    instances parented to the window, one per visit and none freed, each holding a plate widget and a
+    gate panel that caches per-well arrays. A hidden one accepted a field edit and fired ``on_dirty``,
+    so they were not inert — a stale panel could write metadata nobody could see.
+
+    ``CentralWidgetSwapper`` is deliberately not the place to fix this: it parks swapped-out widgets
+    under a hidden holder ON PURPOSE, precisely because the persistent modes rely on theirs surviving.
+    Only a mode that rebuilds knows it has something disposable.
+
+    Order is load-bearing. The new widget is shown FIRST, so the outgoing one is no longer the central
+    widget when it is destroyed. ``deleteLater`` rather than an immediate delete, and no reparenting:
+    the widget is already hidden under the holder, and making it briefly parentless would turn it into
+    an independent top-level — the ghosted-pixels bug the holder exists to avoid.
+    """
+    show_central_override(widget)
+    previous = slot.get("widget")
+    slot["widget"] = widget
+    if previous is None or previous is widget:
+        return
+    try:
+        previous.deleteLater()
+    except RuntimeError:
+        pass                    # already destroyed elsewhere; the swap still stands
+
+
+#: Suffix for the half-built copy a Save As assembles before it publishes. Sits BESIDE the
+#: destination, never inside it, so a folder called ``X.rexp`` is only ever created complete.
+_PARTIAL_SUFFIX = ".part"
+
+#: Bytes per read while copying a bundle. A well is ~1.6 GB, so this is ~200 chunks: often enough
+#: that a Cancel is felt within a fraction of a second, large enough that the syscalls are noise.
+_COPY_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+class _CopyCancelled(Exception):
+    """The operator cancelled a Save As copy. Not an error — nothing was written."""
+
+
+def _discard_tree(path):
+    """Delete ``path`` and everything under it, never raising.
+
+    Cleanup runs on failure paths, where raising would replace the real failure with a second one and
+    lose the first. A leftover ``.part`` folder is untidy; a swallowed cause is unfixable.
+    """
+    import shutil as _shutil
+    try:
+        _shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        _logger.debug("could not discard the partial copy at %s", path, exc_info=True)
+
+
+def _copy_one_file(src, dest, *, task=None, on_bytes=None):
+    """Copy one file in chunks, checking for cancellation between them.
+
+    Chunked rather than ``shutil.copy2`` for one reason: a well bundle is ~1.6 GB and ``copy2`` is a
+    single uninterruptible call, so a Cancel offered during it would be a button that does nothing
+    for minutes. Metadata is copied afterwards, as ``copy2`` would.
+    """
+    import shutil as _shutil
+    with open(src, "rb") as fh_in, open(dest, "wb") as fh_out:
+        while True:
+            if task is not None and task.cancelled:
+                raise _CopyCancelled()
+            chunk = fh_in.read(_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            fh_out.write(chunk)
+            if on_bytes is not None:
+                on_bytes(len(chunk))
+    _shutil.copystat(src, dest)
+
+
+def _tree_contents(src):
+    """``(relative_dirs, [(absolute_file, relative_file)], total_bytes)`` for everything under ``src``.
+
+    Directories are listed separately so an EMPTY one still comes across: a fresh experiment's
+    ``wells/`` and ``views/`` are empty, and a copy that dropped them would hand the reader a folder
+    the store then has to re-create. ``total_bytes`` is what makes the progress bar a fraction rather
+    than a spinner; a file whose size cannot be read counts as zero rather than aborting the copy.
+    """
+    import os as _os
+    dirs, files, total = [], [], 0
+    for root, _subdirs, names in _os.walk(src):
+        rel_root = _os.path.relpath(root, src)
+        if rel_root != ".":
+            dirs.append(rel_root)
+        for name in names:
+            full = _os.path.join(root, name)
+            files.append((full, _os.path.join(rel_root, name) if rel_root != "." else name))
+            try:
+                total += _os.path.getsize(full)
+            except OSError:
+                _logger.debug("could not size %s", full, exc_info=True)
+    return dirs, files, total
+
+
+def _publish_copied_tree(staged, dest):
+    """Move a fully built ``staged`` copy into place at ``dest``. Returns ``dest``.
+
+    ONE RENAME when ``dest`` does not exist, which is the ordinary case: the folder appears whole, so
+    there is no instant at which it holds an index and only some of its wells.
+
+    ``dest`` can exist while holding no ``experiment.json`` — the caller refuses one that does — and
+    then the tree is merged in with THE INDEX WRITTEN LAST. That order is the point: the index is the
+    file that makes a folder read as an experiment, so a merge that dies part-way leaves bundles and
+    no index. Such a folder is not a complete-looking experiment, and it is still a legal Save As
+    destination, so the operator can simply retry into it.
+    """
+    import os as _os
+    import shutil as _shutil
+    from raman.session import experiment_store as _store
+    if not _os.path.exists(dest):
+        _os.replace(staged, dest)
+        return dest
+    index_name = _os.path.basename(_store.index_path(dest))
+    held = staged + ".index"                    # a SIBLING of the staging folder, so it is not merged
+    staged_index = _os.path.join(staged, index_name)
+    if _os.path.exists(staged_index):
+        _os.replace(staged_index, held)
+    try:
+        _shutil.copytree(staged, dest, dirs_exist_ok=True)
+        if _os.path.exists(held):
+            _os.replace(held, _os.path.join(dest, index_name))
+    finally:
+        # A merge that raised leaves the index parked outside the staging folder, where the caller's
+        # ``_discard_tree(staged)`` cannot reach it. Put it back inside so the discard takes it —
+        # otherwise every failed Save As leaves an orphaned ``<dest>.part.index`` next to the folder.
+        if _os.path.exists(held):
+            _os.replace(held, staged_index)
+    _discard_tree(staged)
+    return dest
+
+
+def _copy_experiment_tree(src, dest, *, task=None, on_progress=None):
+    """Copy an experiment folder to ``dest``, ALL OR NOTHING. Returns ``dest``.
+
+    The predecessor was one ``shutil.copytree(src, dest, dirs_exist_ok=True)``, writing straight into
+    the destination. Reproduced 2026-07-28: an ``OSError`` part-way left ``dest`` holding a complete
+    ``experiment.json`` next to ONE of three well bundles, the app still pointed at the source, and
+    the retry was refused with "already contains an experiment. Open it instead" — advice that opens
+    an index whose bundle refs name files that were never copied. That is precisely the outcome
+    :func:`_make_experiment_controller`'s ``save_experiment_as`` says copying exists to prevent, and
+    it is not exotic: a real plate is 24 × ~1.6 GB, so a full disk, a dropped network share or a
+    force-quit during a multi-minute copy all land here.
+
+    So the copy is built in a sibling ``<dest>.part`` folder and only then published
+    (:func:`_publish_copied_tree`). ANY failure — including a cancel — discards the staging and leaves
+    ``dest`` exactly as it was, which also leaves it a legal destination for the retry.
+
+    No Qt, no shared state: this is the body handed to ``qt_worker.run_task``. ``task`` is the run
+    handle (cancellation), ``on_progress`` takes a 0-1 fraction and is called ON THE WORKER THREAD —
+    ``run_task`` marshals it to the main thread via ``task.report``.
+    """
+    import os as _os
+    staged = str(dest).rstrip("\\/") + _PARTIAL_SUFFIX
+    _discard_tree(staged)
+    dirs, files, total = _tree_contents(src)
+    copied = [0]
+
+    def _advance(n):
+        copied[0] += n
+        if on_progress is not None and total:
+            on_progress(min(1.0, copied[0] / float(total)))
+
+    try:
+        _os.makedirs(staged, exist_ok=True)
+        for rel in dirs:
+            _os.makedirs(_os.path.join(staged, rel), exist_ok=True)
+        for full, rel in files:
+            _copy_one_file(full, _os.path.join(staged, rel), task=task, on_bytes=_advance)
+        if task is not None and task.cancelled:
+            raise _CopyCancelled()
+        _publish_copied_tree(staged, dest)
+    except BaseException:
+        _discard_tree(staged)
+        raise
+    return dest
+
+
+def _copy_experiment_tree_off_thread(src, dest, *, parent=None):
+    """Run :func:`_copy_experiment_tree` on a worker, with a modal progress dialog and a Cancel.
+    ``True`` when the folder was copied, ``False`` when the operator cancelled; anything the copy
+    raised is re-raised here, on the main thread, for the caller's own error reporting.
+
+    A whole-folder copy used to run inline in the QAction handler. On the module's own figures — up to
+    24 wells at ~1.6 GB — that is many minutes of a frozen, non-repainting window, which reads as a
+    crash and invites the force-quit that produces a half-written destination. The project's rule is
+    that background work goes through ``qt_worker.run_task``; this is that rule applied.
+
+    WHY A NESTED EVENT LOOP rather than a callback. ``save_experiment_as`` must adopt the copy
+    afterwards — load the index, rename, switch mode, refresh the title — all main-thread work, and
+    its callers (the menu handler, the tests) read a status dict back. Splitting it across a callback
+    would make the return value mean different things in synchronous and asynchronous mode, which is
+    the sort of mode-dependent contract that hides bugs. An APPLICATION-MODAL dialog plus a nested
+    loop keeps one synchronous contract while the event loop really does run, so the window repaints
+    and the Cancel button is live.
+
+    In synchronous mode (``RAMAN_SYNC_COMPUTE=1``, which the test conftest sets) ``run_task`` has
+    already finished before it returns, so no dialog is ever built and no loop is ever entered.
+
+    A cancel returns as soon as it is asked for. The worker notices ``task.cancelled`` within one
+    chunk and discards its own staging; nothing in ``dest`` was ever touched, so there is nothing to
+    wait for.
+    """
+    from raman.core.qt_worker import run_task
+    outcome, ui = {}, {"dialog": None, "loop": None}
+
+    def _settle(key, value):
+        outcome.setdefault(key, value)
+        if ui["loop"] is not None:
+            ui["loop"].quit()
+
+    def _progress(frac):
+        if ui["dialog"] is not None:
+            ui["dialog"].setValue(int(max(0.0, min(1.0, float(frac))) * 1000))
+
+    # NO ``group=``, deliberately. A group auto-cancels the previous task in it AND SUPPRESSES ITS
+    # CALLBACKS — so a second Save As would leave the first one's nested loop with nothing left to
+    # quit it, hanging the window on a modal dialog. The dialog is what makes a second Save As
+    # impossible anyway; the group would only add the failure mode.
+    task = run_task(lambda handle: _copy_experiment_tree(src, dest, task=handle,
+                                                         on_progress=handle.report),
+                    on_done=lambda res: _settle("ok", res),
+                    on_error=lambda exc: _settle("error", exc),
+                    on_progress=_progress, name="experiment-save-as")
+    if not outcome:                              # still in flight => asynchronous mode
+        _wait_for_copy(task, outcome, ui, src, dest, parent)
+    if "error" in outcome:
+        raise outcome["error"]
+    return "ok" in outcome
+
+
+def _wait_for_copy(task, outcome, ui, src, dest, parent):
+    """Show the modal progress dialog and spin a nested event loop until ``task`` settles.
+
+    Split out of :func:`_copy_experiment_tree_off_thread` to keep both readable; it is never called
+    on its own. The task's callbacks were installed by the caller and write into ``outcome``; this
+    hands them the dialog and the loop through ``ui`` so they can drive and then quit them.
+
+    ``outcome`` is re-checked immediately before ``exec()``: a modal ``QProgressDialog.setValue``
+    pumps the event queue itself, which can deliver the task's terminal callback early — and
+    ``QEventLoop.quit()`` before ``exec()`` is a no-op, so entering the loop after that would hang
+    the application on a dialog with nothing left to close it.
+    """
+    import os as _os
+    from qtpy.QtCore import QEventLoop, Qt
+    from qtpy.QtWidgets import QProgressDialog
+    dlg = QProgressDialog(f"Copying {_os.path.basename(str(src))} to "
+                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000, parent)
+    dlg.setWindowTitle("Saving the experiment")
+    dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+    dlg.setMinimumDuration(0)
+    dlg.setAutoClose(False)
+    dlg.setAutoReset(False)
+    loop = QEventLoop()
+    ui["dialog"], ui["loop"] = dlg, loop
+
+    def _cancelled():
+        task.cancel()             # the worker discards its own staging; dest was never touched
+        outcome.setdefault("cancelled", True)
+        loop.quit()
+
+    dlg.canceled.connect(_cancelled)
+    try:
+        dlg.setValue(0)
+        if not outcome:
+            loop.exec() if hasattr(loop, "exec") else loop.exec_()
+    finally:
+        ui["loop"] = None
+        dlg.close()
+
+
 def _make_experiment_controller(*, cluster_palette, show_central_override, set_active_mode_style,
                                 open_targeting_setup_window, open_explore_window, router,
                                 targeting_window, explore_window):
@@ -784,41 +1100,929 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     from raman.app.well_swap import WellSwapDriver
     from raman.session import experiment as _exp_mod
 
-    _holder = {"exp": None, "path": None}          # lazily-bootstrapped Experiment, keyed by session path
+    from raman.session import experiment_store as _store
+
+    # "exp"/"path": the legacy bootstrap (the open session read as a 1-well experiment), keyed by
+    # session path. "folder": set once a real experiment FOLDER is opened or created, after which it
+    # is the container and the session-derived bootstrap is bypassed entirely.
+    _holder = {"exp": None, "path": None, "folder": None, "selected": None}
     _driver = {"obj": None}
 
+    def _state():
+        # The shared AppState (same object the session save/restore + swap driver use), or None before
+        # Targeting Setup is built. Reached via the targeting window rather than a new main() arg.
+        return getattr(targeting_window, "_state", None)
+
     def _get_experiment():
+        if _holder["folder"] is not None:
+            return _holder["exp"]                  # a real experiment folder is open — it IS the container
         from raman.session import session_io as _sio
         path = getattr(_sio, "_current_session_path", None)
         if _holder["exp"] is None or _holder["path"] != path:
-            _holder["exp"] = (_exp_mod.import_legacy_session(path, well_id="A1") if path
-                              else _exp_mod.new_experiment(name="Experiment"))
+            exp = (_exp_mod.import_legacy_session(path, well_id="A1") if path
+                   else _exp_mod.new_experiment(name="Experiment"))
+            st = _state()
+            if st is not None:                     # re-hydrate entered metadata from the loaded session
+                _exp_mod.apply_experiment_meta(exp, st.get("experiment_meta") or {})
+            _holder["exp"] = exp
             _holder["path"] = path
         return _holder["exp"]
 
+    def _publish_title_context(exp_name=None, well_id=None):
+        """Tell the window title which experiment (and well) is open.
+
+        Both keys are deliberately absent from ``SAVABLE_KEYS`` — they describe what is on screen, not
+        what is in the file — so writing them cannot mark the session dirty, and they survive the
+        per-well state reset on a swap, which only clears savable and well-derived keys."""
+        st = _state()
+        if st is None:
+            return
+        st["experiment_name"] = exp_name
+        st["active_well_id"] = well_id
+        refresh = getattr(targeting_window, "_update_window_title", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                _logger.debug("refreshing the window title failed", exc_info=True)
+
+    def _adopt(exp):
+        """Make a folder-backed experiment the active container and land on the plate."""
+        _holder["exp"] = exp
+        _holder["folder"] = exp.folder
+        _holder["path"] = None
+        # A newly adopted experiment has no open well yet, so the title names the experiment alone.
+        _publish_title_context(exp.name, None)
+        _publish_save_state(True, f"Saved to {exp.name}.")
+        router.switch("Experiment")
+        return exp
+
+    def default_location():
+        """Where session bundles are saved — experiments belong beside them, which is where the
+        operator already looks for their data. Empty if the targeting window cannot say yet."""
+        getter = getattr(targeting_window, "_sessions_dir", None)
+        if not callable(getter):
+            return ""
+        try:
+            return str(getter() or "")
+        except Exception:
+            _logger.debug("could not resolve the sessions directory", exc_info=True)
+            return ""
+
+    def new_experiment_folder(folder, name=""):
+        """Lay out a NEW experiment folder, carry across whatever is already held, then make it active.
+
+        Reached from File ▸ Save As while nothing is open — the app's only creation route.
+
+        **The carry-across is the point, not a nicety.** Until a folder exists the Experiment page is
+        fully usable: plate defaults and per-well parameters typed there live on the derived in-memory
+        experiment and in ``state["experiment_meta"]``, and the page tells the operator they are "held
+        in the session only" until they save. ``create_experiment`` mints a BRAND-NEW empty
+        ``Experiment``, so adopting it verbatim would throw those entries away at the exact moment the
+        operator asked for them to be written — the page's own message would have been a lie. So the
+        metadata snapshot is taken BEFORE the container changes and re-applied afterwards.
+
+        The typed folder name wins over the carried one: ``apply_experiment_meta`` restores the
+        snapshot's ``name``, which is the placeholder the bootstrap was given ("Experiment" /
+        "Imported experiment"), and the operator just told us what this experiment is called.
+
+        Well REFERENCES are carried too, and by reference rather than by copy: the only well a
+        bootstrap can hold is the loaded session read as ``A1``, whose bundle is an existing ``.zip``
+        somewhere else on disk. Copying it would silently duplicate ~1.6 GB; dropping it would blank a
+        well the operator can currently see. The index keeps out-of-folder paths absolute, so the
+        reference resolves, and the next save through the well prompt brings it inside the folder.
+        """
+        bootstrap = _get_experiment()
+        held = _exp_mod.experiment_meta_dict(bootstrap)
+        carried = list(bootstrap.wells.items())
+        exp = _store.create_experiment(str(folder), name=name)
+        _exp_mod.apply_experiment_meta(exp, held)
+        exp.name = str(name or exp.name)
+        for wid, handle in carried:
+            if not (handle.bundle_path or handle.source):
+                continue          # metadata-only wells already came across with the snapshot
+            kept = exp.ensure_well(wid)
+            kept.bundle_path = kept.bundle_path or handle.bundle_path
+            kept.source = kept.source or dict(handle.source or {})
+            kept.has_spectra = handle.has_spectra
+            kept.bundle_stamp = handle.bundle_stamp
+            kept.status = _exp_mod.well_status(kept)
+        _store.write_index(exp)
+        return _adopt(exp)
+
+    def save_experiment_as(folder, name=""):
+        """File ▸ Save As — write the experiment to ``folder``. Returns ``{"saved", "note"}``.
+
+        Two cases, and the one that matters is the first:
+
+        * **Nothing open** — CREATE the experiment there. This is the app's only creation route, so it
+          has to work from a cold start, and it has to keep the parameters the operator already typed
+          (see :func:`new_experiment_folder`).
+        * **An experiment IS open** — COPY the whole folder to the new one and continue in the copy.
+
+        **Why copy and not re-point.** An experiment is a folder — an index plus ``wells/<id>.zip``
+        (~1.6 GB each) and ``views/<id>.npz``. Re-pointing would write a fresh index at the new
+        location while every bundle stayed at the old one, so the new folder would look like a
+        complete experiment and hold no data: the plate would paint 24 wells from an index whose
+        bundle refs pointed outside, and moving or archiving that folder — the ordinary reason to
+        Save As — would break every well in it. Copying is slower and honest; losing bundles silently
+        is neither. The index is flushed first so the copy carries the entries made this session.
+
+        Saving onto the folder already open is a plain Save (flush the index) rather than a
+        copy-onto-itself. A destination that already holds an ``experiment.json`` is REFUSED with
+        ``FileExistsError``, the same rule ``create_experiment`` applies, so a Save As can never merge
+        into somebody else's experiment; a destination inside the source is refused for the same
+        reason a folder cannot contain itself.
+
+        The copy itself is ALL-OR-NOTHING and runs OFF the UI thread — see
+        :func:`_copy_experiment_tree` for what a part-written destination used to look like, and
+        :func:`_copy_experiment_tree_off_thread` for why a multi-minute copy must not freeze the
+        window. A cancelled copy leaves the app in the source folder and still reports ``saved`` —
+        the index flush already happened, nothing was written to the destination, and a cancel the
+        operator asked for is not an error to report.
+        """
+        import os as _os
+        dest = _os.path.abspath(str(folder))
+        if _holder["folder"] is None:
+            new_experiment_folder(dest, name=name)
+            return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
+        src = _os.path.abspath(str(_holder["folder"]))
+        status = save_experiment()                 # flush the index BEFORE anything is copied
+        if status.get("saved") is False:
+            return status                          # a failed write must not be copied over
+        if _os.path.normcase(src) == _os.path.normcase(dest):
+            return status                    # Save-As onto the open folder is just a Save
+        if _os.path.normcase(dest).startswith(_os.path.normcase(src) + _os.sep):
+            raise ValueError("an experiment cannot be saved inside itself — choose a folder outside "
+                             f"{_os.path.basename(src)}.")
+        if _os.path.exists(_store.index_path(dest)):
+            raise FileExistsError(f"{dest!r} already contains an experiment")
+        if not _copy_experiment_tree_off_thread(src, dest, parent=targeting_window):
+            # ``saved=True``, not ``None``: the index flush above DID happen, so the open experiment
+            # really is saved and the title must go on saying so. Only the copy did not happen, and
+            # the operator is the one who stopped it.
+            return _publish_save_state(True, f"Save As was cancelled — {_os.path.basename(src)} is "
+                                             f"still open, and saved.")
+        copied = _store.sync_wells(_store.load_experiment(dest))
+        copied.name = str(name or copied.name)     # the folder the operator just named IS the name
+        _store.write_index(copied)
+        _adopt(copied)
+        return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
+
+    def open_experiment_folder(folder):
+        """File ▸ Open Experiment — read the index, adopt any bundle saved into it since, then activate."""
+        _repair_view_records(folder)
+        return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
+
+    def _repair_view_records(folder):
+        """Rebuild any comparison record left holding NaN by the per-channel fluorescence bug.
+
+        Records regenerate on save, so the alternative is asking the operator to open and save all 24
+        wells to fix a writer's mistake. Checking is 0.7 ms a record — 17 ms for a full plate — so it
+        runs on every open and does nothing at all once a plate is healthy. Never fatal: a repair that
+        fails must not stop an experiment from opening.
+        """
+        try:
+            from raman.session.view_repair import repair_experiment_views
+            result = repair_experiment_views(str(folder))
+        except Exception:
+            _logger.debug("view-record repair failed", exc_info=True)
+            return
+        if result.get("repaired"):
+            _logger.info("repaired the comparison records for %s",
+                         ", ".join(result["repaired"]))
+        if result.get("unrepairable"):
+            # Two causes, and the repair logs which per well: the bundle is missing (a record can
+            # outlive it), or the bundle cannot redraw a thumbnail the record already has — in which
+            # case the record is left EXACTLY as it was rather than rewritten without its picture.
+            _logger.warning("could not repair the comparison record for %s — those wells are left as "
+                            "they were; see the per-well reason above",
+                            ", ".join(result["unrepairable"]))
+
+    def _on_meta_dirty():
+        """An Experiment-tab edit -> persist it, and REPORT what happened.
+
+        A folder-backed experiment writes its index immediately, so entries are on disk the moment they
+        are made; the legacy 1-well case folds them into the savable session key instead, where they
+        wait for a Save. Returns ``{"saved": bool, "note": str}`` so the panel can say which — a write
+        that silently failed is otherwise indistinguishable from one that silently succeeded.
+        """
+        import os as _os
+        exp = _get_experiment()
+        if _holder["folder"] is not None:
+            where = _os.path.basename(str(_holder["folder"]))
+            try:
+                _store.write_index(exp)
+            except Exception as exc:
+                _logger.exception("could not write the experiment index")
+                return _publish_save_state(False, f"Could not save to {where}: {exc}")
+            return _publish_save_state(True, f"All changes saved to {where}.")
+        st = _state()
+        if st is not None:
+            st["experiment_meta"] = _exp_mod.experiment_meta_dict(exp)
+        # Names the route that EXISTS. The File menu is two entries from 2026-07-28 — Save As and Open
+        # Experiment — and Save As with nothing open creates the folder AND carries these entries into
+        # it (see new_experiment_folder), so this sentence stays true rather than merely current.
+        return _publish_save_state(None, "Held in the session only — File ▸ Save As to store these "
+                                         "parameters on disk.")
+
+    def _publish_save_state(saved, note):
+        """Record the outcome for the window title, and hand it back for the panel."""
+        st = _state()
+        if st is not None:
+            st["experiment_saved"] = saved
+        _refresh_title()
+        return {"saved": saved, "note": note}
+
+    def _refresh_title():
+        refresh = getattr(targeting_window, "_update_window_title", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                _logger.debug("refreshing the window title failed", exc_info=True)
+
+    def save_experiment():
+        """Flush the open experiment's index and REPORT the outcome as ``{"saved", "note"}``.
+
+        Its File-menu entry was removed on 2026-07-28 (the index is rewritten on every Experiment-tab
+        edit, so the entry only ever confirmed a write that had already happened), which briefly left
+        this with no caller at all. It has one again, and a load-bearing one:
+        :func:`save_experiment_as` flushes through it before copying a folder, and refuses to copy
+        when the flush reports ``saved is False`` — a Save As that duplicated a stale index would put
+        an out-of-date plate map next to up-to-date bundles. (``scripts/verify_multiwell.py`` also
+        drives it, on a GL box.)"""
+        if _holder["folder"] is None:
+            return {"saved": None,
+                    "note": "No experiment is open. File ▸ Save As creates one."}
+        return _on_meta_dirty()
+
+    def claim_session_for_well():
+        """Aim a session save INTO the open experiment, asking which well it belongs to.
+
+        Answers the question "is this an experiment or a session?". Inside an experiment it is both:
+        the experiment is the document, and each well's work is a session bundle within it. So while an
+        experiment is open the operator is never asked to name a session file — they are asked which
+        WELL they just imaged, which is the question they can actually answer.
+
+        Returns True once ``session_path`` points inside the experiment, so the caller can save
+        silently. False means no experiment is open, or the operator declined — and then the ordinary
+        Save-As prompt is the correct fallback, not an error.
+        """
+        import os as _os
+        if _holder["folder"] is None:
+            return False
+        st = _state()
+        if st is None:
+            return False
+        exp = _holder["exp"]
+        folder = _os.path.abspath(str(_holder["folder"]))
+        current = st.get("session_path")
+        if current and _os.path.abspath(str(current)).startswith(folder):
+            return True                            # already aimed at a well in this experiment
+        well_id = _ask_which_well(exp, st)
+        if not well_id:
+            return False
+        exp.ensure_well(well_id)
+        st["session_path"] = _store.bundle_path_for(exp, well_id)
+        _publish_title_context(exp.name, well_id)
+        _logger.info("session save aimed at well %s of %s", well_id, exp.name)
+        return True
+
+    def _ask_which_well(exp, st):
+        """Ask which well the loaded images belong to. Defaults to a well id found in the bright-field
+        filename — a suggestion the operator confirms, never an automatic assignment, because getting
+        it wrong would file one well's data under another."""
+        from raman.app import dialogs
+        labels, ids = [], []
+        for wid in _exp_mod.plate_well_ids():
+            status = exp.well_status_of(wid)
+            labels.append(f"{wid}  —  {status}")
+            ids.append(wid)
+        default = 0
+        guess = _well_id_in(st.get("bf_orig_name") or st.get("bf_path") or "")
+        if guess in ids:
+            default = ids.index(guess)
+        choice, ok = dialogs.choose_item(
+            targeting_window, "Save into experiment",
+            f"Which well of “{exp.name}” did you just image?", labels, default)
+        if not ok or not choice:
+            return None
+        well_id = ids[labels.index(choice)]
+        if exp.well_status_of(well_id) == "acquired" and not dialogs.confirm(
+                targeting_window,
+                f"Well {well_id} already holds measurements. Overwrite its saved data?",
+                destructive=True):
+            return None
+        return well_id
+
+
+
     def _swap_driver():
         if _driver["obj"] is None:                 # the two windows must be BUILT before it is exercised
-            _driver["obj"] = WellSwapDriver(targeting_window, explore_window)
+            _driver["obj"] = WellSwapDriver(targeting_window, explore_window,
+                                            get_captures=lambda: _get_experiment().captures)
         return _driver["obj"]
 
-    def _on_open_well(well_id):
+    def _write_active_view():
+        """Capture the ACTIVE well's cross-well comparison record from the live state.
+
+        Written when leaving a well — returning to the plate, or opening a different one — because
+        that is exactly when the well is still resident and about to stop being. Only one well is ever
+        in memory, so a later comparison reads these small records rather than re-materializing wells.
+        Failures are logged, never raised: losing a thumbnail must not block a well swap.
+        """
+        if _holder["folder"] is None:
+            return
+        exp, st = _holder["exp"], _state()
+        well_id = exp.active_well_id
+        if not well_id or st is None:
+            return
+        handle = exp.wells.get(well_id)
+        src = (getattr(handle, "source", None) or {})
+        roi = src.get("roi") or (0, 0)
+        try:
+            from raman.session import well_view as _well_view
+            path = _well_view.write_view_record(
+                st, _store.view_path_for(exp, well_id), well_id=well_id,
+                capture_id=src.get("capture"), origin=(int(roi[0]), int(roi[1])))
+            if path and handle is not None:
+                handle.view_path = path
+        except Exception:
+            _logger.exception("could not write the view record for well %s", well_id)
+
+    def _aim_session_at_the_well(exp, well_id):
+        """Point the session save at this well's canonical slot inside the experiment folder, so the
+        ordinary Save re-saves there with no prompt (``_save_session`` re-uses ``session_path`` when
+        set). That is how a well's bundle comes to exist without a bespoke save path."""
+        st = _state()
+        if st is None or _holder["folder"] is None:
+            return
+        st["session_path"] = _store.bundle_path_for(exp, well_id)
+
+    def _segmentation_running():
+        """True while a segmentation worker is in flight on the targeting window."""
+        check = getattr(targeting_window, "_segmentation_in_flight", None)
+        try:
+            return bool(check()) if callable(check) else False
+        except Exception:
+            return False
+
+    def _open_well(well_id):
+        """Make ``well_id`` the active well. True once it is; False if a swap guard aborted.
+
+        Does NOT change mode — the caller decides. Keeping the two apart is what lets the pre-switch
+        hook activate a well without re-entering the router.
+        """
+        if _segmentation_running():
+            # Leaving a well mid-segmentation means the result is computed for one well and discarded
+            # on arrival (the stamp in _apply_segmentation_result). Refusing here is the predictable
+            # behaviour — the operator keeps the run they started rather than losing it silently.
+            _logger.info("well swap to %s refused: a segmentation is running", well_id)
+            from raman.app import dialogs
+            dialogs.warn(targeting_window,
+                         "A segmentation is still running on the current well. Wait for it to "
+                         "finish, or cancel it, before switching wells.")
+            return False
         open_targeting_setup_window()              # ensure the single-session load/save surface exists
         open_explore_window()                      # ensure the Explore transient-state/build surface exists
-        res = _exp_mod.swap_active(_get_experiment(), well_id, _swap_driver())
-        if res is None:
-            return                                 # guarded abort — leave the active well + mode unchanged
-        router.switch("Targeting Setup")
+        exp = _get_experiment()
+        exp.ensure_well(well_id)                   # an empty well is openable: that is how it gets images
+        _write_active_view()                       # snapshot the OUTGOING well while it is still resident
+        if _exp_mod.swap_active(exp, well_id, _swap_driver()) is None:
+            return False                           # guarded abort — active well unchanged
+        _aim_session_at_the_well(exp, well_id)
+        if _holder["folder"] is not None:
+            _publish_title_context(exp.name, well_id)
+        _holder["selected"] = well_id
+        return True
+
+    def _on_open_well(well_id):
+        if _open_well(well_id):
+            router.switch("Targeting Setup")
+
+    def _on_select_well(well_id):
+        """Remember which well the operator picked on the plate. The plate widget is rebuilt on every
+        mode switch, so the selection cannot live inside it."""
+        _holder["selected"] = well_id
+
+    def follow_selection(mode_name):
+        """Pre-switch hook: leaving the plate for a well-bound tab lands on the SELECTED well.
+
+        Selecting A3 and clicking Targeting Setup used to show whichever well happened to be active —
+        usually A1 — so the operator saw one well's images while believing they were working in
+        another, and had no route to build the well they had just picked. Anything loaded next would
+        have gone to the wrong well.
+
+        Returns False (vetoing the switch) only when the swap itself was aborted by its own guards —
+        an unsaved-changes decline or a save that would not settle. Landing on a tab showing a
+        different well than the one selected is exactly what this exists to prevent.
+        """
+        if mode_name not in _WELL_BOUND_MODES or _holder["folder"] is None:
+            return True
+        exp, selected = _holder["exp"], _holder["selected"]
+        if not selected or selected == exp.active_well_id:
+            return True
+        return _open_well(selected)
+
+    #: The widget this mode built last time, so the next build can destroy it.
+    _built = {}
 
     def build_widget():
         return build_experiment_widget(get_experiment=_get_experiment, on_open_well=_on_open_well,
-                                       cluster_palette=cluster_palette)
+                                       cluster_palette=cluster_palette, on_dirty=_on_meta_dirty,
+                                       on_select_well=_on_select_well)
 
     def switch():
-        show_central_override(build_widget())
+        # Returning to the plate is the operator leaving the active well: snapshot its comparison
+        # record, then adopt anything saved into the folder since we last looked (a well bundle
+        # written by the ordinary Save), so the plate reflects disk and not only what this run did.
+        if _holder["folder"] is not None:
+            _write_active_view()
+            try:
+                _store.sync_wells(_holder["exp"])
+                _store.write_index(_holder["exp"])   # persist adopted bundles + view refs
+            except Exception:
+                _logger.exception("could not re-scan the experiment folder")
+        _show_and_dispose(show_central_override, _built, build_widget())
         set_active_mode_style("Experiment")
 
+    def _default_slide_split(bf_path, wells):
+        """Open the shared region dialog on ``bf_path`` and return ``{well_id: (x,y,w,h)}`` in parent
+        pixels on accept, else ``None``. The Qt half of :func:`capture_split.plan_slide_regions`;
+        injectable so that function stays testable without a dialog."""
+        from qtpy.QtCore import Qt as _Qt
+        from qtpy.QtWidgets import QApplication as _QApp
+        from raman.app import dialogs
+        from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
+        # The busy cursor belongs ONLY around the preview read. setOverrideCursor is
+        # application-wide, so holding it across dlg.exec() below would leave an hourglass over the
+        # whole drawing session — on a drag-to-draw UI, suppressing every resize-handle cursor.
+        _QApp.setOverrideCursor(_Qt.CursorShape.WaitCursor)
+        try:
+            image, scale, parent_shape = load_capture_preview(bf_path)
+        finally:
+            _QApp.restoreOverrideCursor()
+        # dialogs.main_parent, NOT targeting_window._root: `_root` is the project-root Path the
+        # window was constructed with, and QDialog(Path) raises TypeError. That made this dialog
+        # impossible to open in the real app — the operator's click simply did nothing, because the
+        # only exception the caller caught was ValueError. main_parent resolves the napari main
+        # window, so the dialog is also centred on the app instead of floating unparented.
+        dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells,
+                                  parent=dialogs.main_parent(targeting_window),
+                                  title="Draw one box per coverslip",
+                                  parent_shape=parent_shape)
+        dlg.resize(1000, 760)
+        return dlg.assignments() if dlg.exec() else None
+
+    def commit_slide_regions(bf_path, fl_path=None, *, split=None):
+        """Draw one region per coverslip on the loaded slide and commit them to the experiment as a
+        shared capture; return ``{well_id: (x,y,w,h)}`` in parent pixels, or ``None``.
+
+        The Targeting window calls this through ``_targeting_shared`` — it never holds the Experiment
+        itself. A real experiment FOLDER is required, since the crop sources have to be persisted into
+        the wells (the legacy one-well bootstrap cannot). ``split`` is injectable for tests.
+        """
+        from raman.app import dialogs
+        from raman.session import capture_split as _cs
+        exp = _get_experiment()
+        # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
+        # Path the window was built with, and Path HAS a .root attribute (a str), which
+        # main_parent used to hand straight to QMessageBox -> TypeError into a Qt slot.
+        parent = targeting_window
+        if exp is None or getattr(exp, "folder", None) is None:
+            dialogs.warn(parent, "Create or open an experiment first (File then New or Open "
+                                 "Experiment). The coverslip regions are saved into its wells.")
+            return None
+        try:
+            return _cs.plan_slide_regions(exp, bf=bf_path, fl=fl_path,
+                                          split=split or _default_slide_split)
+        except ValueError as exc:                # overlapping regions, or an already-acquired well
+            dialogs.warn(parent, f"Those regions could not be assigned: {exc}")
+            return None
+
+    def save_slide_wells():
+        """From the loaded slide's ONE segmentation, write each coverslip's per-well comparison record.
+
+        Synchronous, and deliberately so: it crops the parent bright field/fluorescence per region,
+        distributes the cells into each coverslip's own frame, carries the slide's landmarks + scale
+        onto each well (the materialize reset would otherwise wipe them), and writes ``views/<well>.npz``
+        for each. The per-cell readouts were measured once on the slide and ride ON the cells, so each
+        well inherits the same values and the same flat-field provenance. Returns the per-well counts,
+        or ``None`` if a prerequisite is missing.
+        """
+        from raman.app import dialogs
+        from raman.session import capture_split as _cs
+        from raman.session import well_view as _wv
+        from raman.session.well_source import apply_roi as _apply_roi
+        exp = _get_experiment()
+        st = _state()
+        # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
+        # Path the window was built with, and Path HAS a .root attribute (a str), which
+        # main_parent used to hand straight to QMessageBox -> TypeError into a Qt slot.
+        parent = targeting_window
+        if exp is None or getattr(exp, "folder", None) is None:
+            dialogs.warn(parent, "Create or open an experiment first.")
+            return None
+        regions = (st or {}).get("slide_regions") or {}
+        cells = (st or {}).get("mosaic_cells") or []
+        if not regions:
+            dialogs.warn(parent, "Add a box over each coverslip first (Slide Regions, then “Add a "
+                                 "coverslip box”), and choose each one's well.")
+            return None
+        # Deliberately NOT gated on segmentation. Defining which coverslip is which well is SETUP —
+        # an operator marks the slide out before deciding anything about cells, and refusing until
+        # Cellpose has run (~40 minutes on a whole-slide export) blocks the one step they came to do.
+        # With no cells this writes each coverslip as a well with its crop, its image and the slide's
+        # landmarks; pressing it again after segmenting re-materialises the same wells and fills in
+        # the cells. The report says which of the two just happened.
+        # Register the capture and stamp each well's crop source HERE. The boxes are drawn on the
+        # main image and live in session state, so an experiment is not needed to draw them — which
+        # is the point: an operator can frame the coverslips before deciding where they are filed.
+        # This is where the experiment first has to exist, and where assign_regions gets to refuse an
+        # overlap or an already-acquired well. Re-committing an unchanged split is harmless: it
+        # registers a fresh capture id and re-stamps the same sources.
+        try:
+            _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
+                               fl=((st or {}).get("fl") or {}).get("path"), regions=regions)
+        except ValueError as exc:                  # overlap, or a well that already holds spectra
+            dialogs.warn(parent, f"Those coverslip boxes could not be assigned: {exc}")
+            return None
+        cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
+        cap_rec = (exp.captures or {}).get(cap) or {}
+        cap_bf, cap_fl = cap_rec.get("bf"), cap_rec.get("fl")
+        bf = st.get("bf_img")
+        fl_stack = (st.get("fl") or {}).get("stack")
+        fl_shape = list(fl_stack.shape) if fl_stack is not None else None
+        readout_ff = (st.get("fl") or {}).get("readout_flatfield") or {}
+        # The whole-slide segmentation mask, cropped per well below so each bundle carries its own
+        # cells' labels (needed to match returned Raman results). Built from the cells if not resident.
+        parent_labels = st.get("labels")
+        if parent_labels is None:
+            _mk_labels = getattr(targeting_window, "_ensure_blank_labels", None)
+            if callable(_mk_labels):
+                try:
+                    parent_labels = _mk_labels()
+                except Exception:
+                    _logger.debug("could not build the slide label mask for the well bundles",
+                                  exc_info=True)
+        work = {}
+
+        def materialize(well):
+            x, y, ww, hh = (int(v) for v in regions[well])
+            work["bf_img"] = _apply_roi(bf, (x, y, ww, hh)) if bf is not None else None
+            crop = _apply_roi(fl_stack[0], (x, y, ww, hh))[None, ...] if fl_stack is not None else None
+            work["fl"] = {"stack": crop, "readout_flatfield": dict(readout_ff)}
+            work["labels"] = (_apply_roi(parent_labels, (x, y, ww, hh))
+                              if parent_labels is not None else None)
+            work["landmarks"] = []
+            work["_origin"] = (x, y)
+
+        def save_well(well):
+            # (1) the lightweight comparison record the Experiment window reads.
+            _wv.write_view_record(work, _store.view_path_for(exp, well), well_id=well,
+                                  capture_id=cap, origin=work["_origin"])
+            exp.ensure_well(well).view_path = _store.view_path_for(exp, well)
+            # (2) the FULL, standalone session bundle: the coverslip's own openable well, with its
+            # segmentation, its cells, and the slide's landmarks so its calibration is honest.
+            if cap_bf and work.get("bf_img") is not None:
+                from raman.session.slide_bundle import write_well_bundle as _wwb
+                bpath = _store.bundle_path_for(exp, well)
+                try:
+                    _wwb(bpath, bf_path=cap_bf, fl_path=cap_fl,
+                         crop_hw=work["bf_img"].shape[:2], labels=work.get("labels"),
+                         cells=work.get("mosaic_cells") or [], landmarks=work.get("landmarks") or [],
+                         um_per_px=work.get("um_per_px"), seg_params=work.get("seg_params"),
+                         readout_flatfield=(work.get("fl") or {}).get("readout_flatfield"),
+                         fl_shape=fl_shape)
+                    _h = exp.ensure_well(well)
+                    _h.bundle_path = bpath
+                    _h.has_spectra = False           # segmented + imaged, but no Raman collected yet
+                    _h.status = _exp_mod.well_status(_h)
+                except Exception:
+                    _logger.exception("could not write the full bundle for slide well %s", well)
+
+        report = _cs.write_slide_wells(work, regions=regions, parent_cells=cells,
+                                       seg_params=(st.get("seg_params") or {}),
+                                       landmarks=(st.get("landmarks") or []),
+                                       um_per_px=st.get("um_per_px"), materialize=materialize,
+                                       compute_readouts=lambda: None, save_well=save_well)
+        try:
+            _store.write_index(exp)
+        except Exception:
+            _logger.exception("could not write the experiment index after saving slide wells")
+        return report
+
+    try:                                          # hand the Targeting window a way to reach the experiment
+        targeting_window._targeting_shared["commit_slide_regions"] = commit_slide_regions
+        targeting_window._targeting_shared["save_slide_wells"] = save_slide_wells
+    except (AttributeError, TypeError):           # a test double without the shared bus
+        _logger.debug("slide-regions callbacks not registered (no targeting_shared)", exc_info=True)
+
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
-                           get_experiment=_get_experiment)
+                           get_experiment=_get_experiment, new_experiment=new_experiment_folder,
+                           open_experiment=open_experiment_folder,
+                           default_location=default_location,
+                           save_experiment=save_experiment,
+                           save_experiment_as=save_experiment_as,
+                           experiment_folder=lambda: _holder["folder"],
+                           claim_session_for_well=claim_session_for_well,
+                           commit_slide_regions=commit_slide_regions,
+                           save_slide_wells=save_slide_wells,
+                           follow_selection=follow_selection)
+
+
+def _build_file_menu(file_menu):
+    """Style the File menu and hide napari's own entries. Adds nothing itself.
+
+    Every OTHER File entry is hidden — this workflow does not need napari's layer / IO / screenshot
+    actions. Entries are HIDDEN rather than removed so napari's internals and keyboard shortcuts stay
+    intact, and the prune re-runs on ``aboutToShow`` in case napari repopulates the menu.
+
+    **The File menu is EXACTLY two entries from 2026-07-28 (operator decision): "Save As" and "Open
+    Experiment", both of which act on the EXPERIMENT FOLDER.** Both are therefore added by
+    :func:`_wire_experiment_file_actions`, which runs later in ``main()`` once the experiment
+    controller exists — this function is called before that and so has nothing left to add. It still
+    runs first because the prune and the frame styling must be installed on the menu regardless, and
+    the visible-action set it returns is what the later entries register into.
+
+    **Sessions moved off this menu, they did not go away.** A session ``.zip`` is saved by the
+    toolbar's floppy button (Ctrl+S) and opened by the folder button beside it — see
+    :func:`_install_save_button`. Both routes must exist: ``targeting_session_ops["load"]`` is the
+    only way into a loose bundle (the Targeting Setup drop widget takes images only), and every
+    ``.zip`` saved before experiments existed is such a bundle. An earlier pass deleted the menu entry
+    without providing the replacement and made those files unopenable; the toolbar button is the
+    replacement.
+
+    Returns the set of actions that stay visible — empty on return, filled by the caller once the
+    experiment actions exist. The prune closure re-reads the set on every show, so those late
+    additions survive. When napari gave us no File menu there is nothing to prune and the returned set
+    is simply unused (``_wire_experiment_file_actions`` falls back to the menubar itself).
+
+    Module scope so ``main()`` stays under the CI function-length ceiling.
+    """
+    session_acts = set()
+    if file_menu is None:
+        return session_acts
+
+    # Square corners + a little wider. A stylesheet makes Qt draw the menu frame itself (square
+    # border), and min-width widens it.
+    file_menu.setStyleSheet(
+        "QMenu { border: 1px solid #9a9a9a; border-radius: 0px;"
+        " min-width: 200px; }"
+        "QMenu::item { padding: 6px 28px; }"
+    )
+
+    def _prune_file_menu():
+        for act in file_menu.actions():
+            act.setVisible(act in session_acts)
+        _square_menu_corners(file_menu)
+
+    _prune_file_menu()
+    try:
+        file_menu.aboutToShow.connect(_prune_file_menu)
+    except Exception:
+        _logger.debug("file menu prune-on-show signal connect", exc_info=True)
+    return session_acts
+
+
+#: Characters a folder name cannot contain on Windows. An experiment is named by the operator and
+#: becomes a directory, so the name is sanitised rather than handed to the filesystem verbatim.
+_UNSAFE_NAME_CHARS = '<>:"/\\|?*'
+#: Suffix marking an experiment folder. A plain suffix (not a real archive) — the folder must stay
+#: browsable so a well bundle can be copied out of it with no special tooling.
+EXPERIMENT_SUFFIX = ".rexp"
+
+
+def _aim_save_at_experiment(hook_holder) -> bool:
+    """Point the pending session save at a well of the open experiment. True once it is aimed.
+
+    False means no experiment is open, or the operator declined the well prompt — and then the ordinary
+    Save-As dialog is the right fallback, not an error. A failure here must never block a save, so it is
+    logged and treated as "not aimed": the operator still gets a working Save-As.
+
+    Module scope because ``main()`` is at the CI function-length ceiling.
+    """
+    hook = (hook_holder or {}).get("fn")
+    try:
+        return bool(hook and hook())
+    except Exception:
+        _logger.exception("aiming the save into the experiment failed")
+        return False
+
+
+def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, exp_save_hook,
+                              *, targeting_shared=None, controller=None):
+    """The two session-``.zip`` WRITE handlers behind the menubar's corner buttons: ``(save, save_as)``.
+
+    BOTH exist, and the difference between them is the point. The floppy re-saves SILENTLY to the file
+    the session already has — the operator names it once — while Save As always prompts, so a session
+    can be renamed, or forked before an edit, without overwriting the original. The 2026-07-28 File
+    menu rewrite deleted ``_menu_save_session``, which was the only caller of
+    ``targeting_session._save_session(save_as=True)``, and gave the operator no replacement: from then
+    until this was restored, a named session ``.zip`` — a lab data record — could only be overwritten.
+
+    The silent one aims the save at a WELL of the open experiment first, so inside an experiment the
+    operator is asked which well they imaged rather than asked to invent a filename. Save As
+    deliberately does NOT: aiming points the save into the experiment folder under a canonical name,
+    which is precisely what a Save As is asking not to do.
+
+    Module scope, taking main()'s three captures as parameters, because ``main()`` is at the CI
+    function-length ceiling — the same reason :func:`_aim_save_at_experiment` lives out here.
+    """
+    def _session_holds_images():
+        """Is there a session worth writing? Read WITHOUT building anything.
+
+        ``targeting_shared`` is populated when the Targeting Setup panel is built, so an empty handle
+        means the operator has not been there and a bright field cannot be loaded. Checked BEFORE
+        ``open_targeting_setup_window``, which is the whole point: that call CONSTRUCTS the panel and
+        its state, so asking afterwards would always find a session, because it had just made one.
+        """
+        state = (targeting_shared or {}).get("state") or {}
+        try:
+            return state.get("bf_img") is not None
+        except Exception:                          # a stand-in state that is not a mapping
+            _logger.debug("could not read the targeting state", exc_info=True)
+            return False
+
+    def _save():
+        """Save what the operator is looking at.
+
+        OPERATOR REPORT 2026-07-29: with an experiment open and a gate threshold just changed, this
+        button asked "Which well of <name> did you just image?". It was the SESSION save, and it built
+        a targeting session out of nothing to ask the question: ``open_targeting_setup_window`` came
+        FIRST, then the save was aimed at a well, and aiming is what prompts. The operator had imaged
+        nothing, so the question was about a workflow they were not in, and answering it would have
+        filed an empty session against a real well.
+
+        A session save now requires a session. With no bright field loaded there is nothing a ``.zip``
+        could hold, so the button saves the EXPERIMENT instead, which on that page is what "save"
+        means. With a bright field loaded nothing changes: the session is the thing in front of the
+        operator and the well prompt is the right question.
+        """
+        if not _session_holds_images():
+            save_exp = getattr(controller, "save_experiment", None)
+            folder = getattr(controller, "experiment_folder", None)
+            try:
+                if callable(save_exp) and callable(folder) and folder():
+                    return save_exp()
+            except Exception:
+                _logger.exception("could not save the experiment from the toolbar")
+            return None
+        open_targeting_setup_window()             # ensure panel + handlers exist
+        _aim_save_at_experiment(exp_save_hook)    # aim at a well first, if an experiment is open
+        op = session_ops.get("save")
+        if op:
+            op(save_as=False)                     # _save_session still prompts on the FIRST save
+        return None
+
+    def _save_as():
+        open_targeting_setup_window()
+        op = session_ops.get("save")
+        if op:
+            op(save_as=True)
+
+    return _save, _save_as
+
+
+#: Modes that render the ACTIVE well's data. Switching to one of these must land on whichever well the
+#: operator selected on the plate — otherwise they are looking at one well while believing they are in
+#: another, and anything they load goes to the wrong place.
+_WELL_BOUND_MODES = ("Targeting Setup", "Explore", "Results")
+
+
+def _well_id_in(text) -> str:
+    """The first 24-well plate id appearing in ``text`` (e.g. "A1" in "A1_BF.tif"), else "".
+
+    Used only to PRE-SELECT the well in the save prompt. It is a suggestion the operator confirms —
+    filing one well's data under another because a filename looked right is not a mistake worth
+    risking for one saved click.
+    """
+    import re as _re
+    from raman.session.experiment import plate_well_ids as _ids
+    valid = set(_ids())
+    for token in _re.findall(r"[A-Da-d][1-6]", str(text)):
+        upper = token.upper()
+        if upper in valid:
+            return upper
+    return ""
+
+
+def _experiment_folder_name(name: str) -> str:
+    """A safe folder name for an experiment called ``name``."""
+    cleaned = "".join(("_" if ch in _UNSAFE_NAME_CHARS else ch) for ch in str(name)).strip(" .")
+    return f"{cleaned or 'Experiment'}{EXPERIMENT_SUFFIX}"
+
+
+#: The File menu, in order, exactly as the operator decided it on 2026-07-28. Both entries act on the
+#: EXPERIMENT FOLDER; session ``.zip`` save/open live on the toolbar (see ``_install_save_button``).
+FILE_MENU_ENTRIES = ("Save As", "Open Experiment")
+
+
+def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None):
+    """Add the whole File menu: ▸ Save As, ▸ Open Experiment. Nothing else goes on it.
+
+    Called AFTER the experiment controller is built, because both entries need it and it cannot exist
+    when ``_build_file_menu`` runs. The actions are appended then registered with the prune set, which
+    the menu's ``aboutToShow`` handler re-reads, so they survive napari repopulating the menu.
+
+    **Two entries, decided 2026-07-28.** "Save Experiment" is gone and stays gone — every
+    Experiment-tab edit calls the controller's ``on_dirty``, which rewrites the index immediately, so
+    the entry only ever confirmed a write that had already happened. "New Experiment" is gone too, but
+    only because **Save As absorbed it**: creating an experiment is what Save As does when none is
+    open. That is not a detail — ``experiment_store.create_experiment`` is the only writer of an
+    ``experiment.json``, and this is now its only caller, so if Save As did not create, the app could
+    open an experiment folder and never make one, on the very page it launches onto.
+
+    An experiment is a FOLDER (index + per-well bundles), so Save As asks ONE save-file question — the
+    typed name IS the folder — starting in the directory where session bundles already live, which is
+    where the operator looks for their data. What happens to the folder afterwards (create, or copy
+    the open one) is :func:`_make_experiment_controller`'s ``save_experiment_as``; this layer only
+    asks the question and reports the answer.
+
+    **One prompt, deliberately.** The first cut asked for a name via ``dialogs.text_input`` and then a
+    directory, which shipped two bugs in one line: ``text_input`` returns ``(text, ok)`` — a TUPLE —
+    so a Cancel returned ``("", False)``, which is truthy and sailed straight past the falsiness
+    check, and the tuple then travelled into ``Experiment.name`` where the panel's ``QLabel(name)``
+    raised. A save-file prompt has neither failure mode.
+
+    Kept at module scope so wiring it into ``main()`` costs one line — ``main()`` is at the CI
+    function-length ceiling.
+    """
+    import os as _os
+    from raman.app import dialogs
+
+    def _start_dir():
+        """Where session bundles live, so experiments land beside them. Empty (Qt's default) when the
+        controller cannot say yet — the targeting window may not be built."""
+        getter = getattr(controller, "default_location", None)
+        try:
+            return str(getter() or "") if callable(getter) else ""
+        except Exception:
+            _logger.debug("could not resolve the default experiment location", exc_info=True)
+            return ""
+
+    def _suggested_name():
+        """The open experiment's name as a folder name, so Save As offers something recognisable.
+        Falls back to ``Experiment.rexp`` — including on a cold start, where there is nothing to
+        suggest and that is the right default."""
+        try:
+            getter = getattr(controller, "get_experiment", None)
+            exp = getter() if callable(getter) else None
+            return _experiment_folder_name(getattr(exp, "name", "") or "Experiment")
+        except Exception:
+            _logger.debug("could not resolve the current experiment name", exc_info=True)
+            return f"Experiment{EXPERIMENT_SUFFIX}"
+
+    def _save_as():
+        path = dialogs.get_save_file(
+            owner, "Save experiment as", start_dir=_start_dir(), name=_suggested_name(),
+            filt=f"Experiment folder (*{EXPERIMENT_SUFFIX})")
+        if not path:
+            return
+        folder = str(path)
+        if not folder.lower().endswith(EXPERIMENT_SUFFIX):
+            folder += EXPERIMENT_SUFFIX
+        # The folder stem IS the name — always a str, and always what the operator typed.
+        name = _os.path.basename(folder)[:-len(EXPERIMENT_SUFFIX)]
+        try:
+            status = controller.save_experiment_as(folder, name=name) or {}
+        except FileExistsError:
+            dialogs.error(owner, f"{folder} already contains an experiment. Open it instead, or "
+                                 f"choose a different name.")
+        except Exception as exc:
+            _logger.exception("could not save the experiment folder")
+            dialogs.error(owner, f"Could not save the experiment: {exc}")
+        else:
+            # A write that failed reports itself rather than raising, and must not pass for a save.
+            if status.get("saved") is False:
+                dialogs.error(owner, str(status.get("note")
+                                         or "The experiment could not be saved."))
+
+    def _open_experiment():
+        folder = dialogs.get_directory(owner, "Open experiment folder", start_dir=_start_dir())
+        if not folder:
+            return
+        try:
+            controller.open_experiment(folder)
+        except FileNotFoundError:
+            dialogs.error(owner, f"{folder} is not an experiment folder — it has no "
+                                 f"experiment.json.")
+        except Exception as exc:
+            _logger.exception("could not open the experiment folder")
+            dialogs.error(owner, f"Could not open the experiment: {exc}")
+
+    # Zipped against FILE_MENU_ENTRIES rather than keyed by label, so renaming an entry cannot leave a
+    # handler dict keyed on the old string and raise KeyError at wiring time. Order is the contract.
+    handlers = (_save_as, _open_experiment)
+    assert len(handlers) == len(FILE_MENU_ENTRIES), "a File entry has no handler"
+    target = file_menu if file_menu is not None else menubar
+    if target is not None:
+        acts = tuple(target.addAction(text, fn)
+                     for text, fn in zip(FILE_MENU_ENTRIES, handlers))
+        if file_menu is not None and session_acts is not None:
+            session_acts.update(acts)             # so the prune-on-show keeps them visible
+    return _save_as, _open_experiment
 
 
 def _make_ml_controller(*, show_central_override, set_active_mode_style, explore_source,
@@ -841,11 +2045,111 @@ def _make_ml_controller(*, show_central_override, set_active_mode_style, explore
         return build_ml_widget(None, _explore_source=explore_source, _targeting_bridge=targeting_bridge,
                                cfg=cfg, _label_css=label_css)
 
+    _built = {}                                    # the widget built last time; destroyed on rebuild
+
     def switch():
-        show_central_override(build_widget())      # rebuild → reads the current session's ml_runs
+        # rebuild → reads the current session's ml_runs; the previous one is destroyed, not stashed
+        _show_and_dispose(show_central_override, _built, build_widget())
         set_active_mode_style("Machine Learning")
 
     return SimpleNamespace(switch=switch, build_widget=build_widget)
+
+
+def _quiesce_background_work():
+    """Stop and WAIT for in-flight background tasks, after the event loop has returned.
+
+    napari used to provide this for the segmentation worker: it wires ``aboutToQuit`` to superqt's
+    ``await_workers``, which quits every worker and then blocks on ``QThreadPool.waitForDone(-1)``.
+    Segmentation no longer runs there — it goes through ``qt_worker.run_task``, whose thread is a
+    daemon that nothing joins — so without this the interpreter could begin finalising while a
+    Cellpose/CUDA call was still executing on it, which is its own class of fatal error.
+
+    Bounded inside ``await_live_tasks``; never raises, because failing to exit cleanly must not
+    become failing to exit.
+    """
+    try:
+        _await_live_tasks()
+    except Exception:
+        _logger.debug("waiting for background tasks at exit", exc_info=True)
+
+
+#: The mode the app opens on, and the one it falls back to if that mode cannot be entered.
+_STARTUP_MODE = "Experiment"
+_STARTUP_FALLBACK_MODE = "Targeting Setup"
+
+#: Returned by ``getattr(router, "current", …)`` when the router does not track a current mode at all
+#: (a stand-in in a test). Distinct from ``None``, which a REAL router reports before its first
+#: successful switch — and which is exactly what a vetoed first switch leaves behind.
+_CURRENT_UNKNOWN = object()
+
+
+def _switched_to(mode_router, name) -> bool:
+    """``mode_router.switch(name)``, reporting whether the mode was actually ENTERED.
+
+    ``ModeRouter.switch`` returns **silently** when a pre-switch hook returns ``False``: the veto is
+    the hook's whole purpose, so it is not an error and nothing is raised, and the mode's ``enter()``
+    simply never runs (``app_shell.ModeRouter.switch``). A caller that reads "did not raise" as
+    "landed" therefore reports a screen the operator never got — and at startup that means skipping
+    the fallback and leaving napari's bare canvas up while claiming success.
+
+    ``current`` is assigned only after ``enter()`` returns, so it is the veto's one observable. A
+    router that does not expose ``current`` at all cannot be interrogated, and then "did not raise" is
+    the best answer available.
+    """
+    mode_router.switch(name)
+    current = getattr(mode_router, "current", _CURRENT_UNKNOWN)
+    return current is _CURRENT_UNKNOWN or current == name
+
+
+def _land_on_startup_mode(mode_router, build_targeting_setup):
+    """Show the Experiment plate as the app's first screen. Returns the mode actually entered.
+
+    **Why the plate and not Targeting Setup** (changed 2026-07-28, operator request): the plate is the
+    front door. Targeting Setup configures ONE well, so opening on it showed a well's panel before any
+    well had been chosen — with no experiment open that well is an implicit "A1" nobody picked, and
+    anything loaded into it lands there.
+
+    **Targeting Setup is still BUILT first, and deliberately not shown.** Its ``open()`` is what
+    creates the shared ``AppState`` and publishes it (``targeting_shared["state"]``, the
+    unsaved-changes hook, the window-title refresher). The Experiment page reads that SAME state: it
+    is where typed plate parameters are held while no experiment folder is open, and where the window
+    title gets the experiment/well names from. Land on Experiment without building it and
+    ``_make_experiment_controller._state()`` returns ``None``, so parameters typed before the
+    operator's first visit to Targeting Setup are silently dropped, and ``_settle_launch_state`` has
+    no state to settle (the title then reads napari's default). Building is not showing — the swap
+    below decides what is central — and the main window is still hidden at this point in ``main()``,
+    so nothing about the two-step reaches the screen.
+
+    A fresh launch with **no experiment open** is a legitimate first screen, not an empty one: with no
+    session path and no experiment folder the controller derives a brand-new in-memory ``Experiment``
+    and the page draws the full 24-well grid with every well un-acquired (Open disabled).
+
+    Nothing else calls ``switch`` during startup — the session-restore path
+    (``_menu_load_session`` → Targeting Setup) is an operator action long after this — so landing here
+    cannot override a restore that should have gone elsewhere.
+
+    Never fatal: a startup that cannot reach the plate falls back to Targeting Setup rather than
+    leaving napari's bare canvas as the first thing the operator sees. **Two ways the plate can fail
+    to open, and both take the fallback**: the switch raises, or a pre-switch hook VETOES it — which
+    raises nothing at all (see :func:`_switched_to`). No hook vetoes at startup today, since
+    ``follow_selection`` returns True while no experiment folder is open, but the contract this helper
+    advertises is that it always lands somewhere, and "the router returned" does not establish that.
+    """
+    try:
+        build_targeting_setup()          # build only; publishes the shared state the plate reads
+        if _switched_to(mode_router, _STARTUP_MODE):
+            return _STARTUP_MODE
+        _logger.warning("[startup] the switch to %s was vetoed by a pre-switch hook; falling back "
+                        "to %s", _STARTUP_MODE, _STARTUP_FALLBACK_MODE)
+    except Exception as exc:
+        _logger.warning("[startup] could not open %s: %s", _STARTUP_MODE, exc)
+    try:
+        if _switched_to(mode_router, _STARTUP_FALLBACK_MODE):
+            return _STARTUP_FALLBACK_MODE
+        _logger.warning("[startup] the switch to %s was vetoed too", _STARTUP_FALLBACK_MODE)
+    except Exception as exc:
+        _logger.warning("[startup] could not open %s either: %s", _STARTUP_FALLBACK_MODE, exc)
+    return None
 
 
 def main():
@@ -935,6 +2239,7 @@ def main():
     # blank canvas painting while main() builds all the panels. We show the
     # fully-built window (and drop the splash) right before napari.run().
     viewer = napari.Viewer(title="Raman Cell Explorer", show=False)
+    _harden_global_threadpool()   # no pooled thread may outlive a job; see qt_worker for the crash
     _t_mark("napari.Viewer() object constructed")
     # Light theme by default — switch with viewer.theme = "dark" in console
     # if you prefer the dark UI later.
@@ -1173,13 +2478,13 @@ def main():
     except Exception as _exc:
         _logger.debug(f"[analysis] import pre-warm skipped: {_exc}")
 
-    # Targeting Setup action is wired to its switch fn further below, once the
-    # switch fn (which depends on the panel builder) is defined.
-    _set_active_mode_style("Targeting Setup")
+    # Provisional bullet on the mode we intend to land on; the startup switch re-asserts it (or the
+    # fallback's) once the switch fns — which depend on the panel builders — are defined further below.
+    _set_active_mode_style(_STARTUP_MODE)
 
-    # Save/Load Session live as entries in the File menu. The actual handlers
-    # are defined when the Targeting Setup panel is first built and registered
-    # here; these menu wrappers ensure the panel exists, then invoke them.
+    # Session save/load live on the menubar's corner buttons (the File menu is two experiment-folder
+    # entries). The actual handlers are defined when the Targeting Setup panel is first built and
+    # registered here; the wrappers below ensure the panel exists, then invoke them.
     _targeting_session_ops = {}
     # Shared handle to the Targeting Setup panel's live state dict (bf_img,
     # labels, scan_path, point_list_path, …), so the Explore panel can read the
@@ -1209,20 +2514,10 @@ def main():
         """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
         return _analysis_panel.build(ctx, parent)
 
-    def _menu_save_session():
-        _open_targeting_setup_window()       # ensure panel + handlers exist
-        op = _targeting_session_ops.get("save")
-        if op:
-            op(save_as=True)                 # "Save As": always prompt, so the user can rename the file
-
-    def _toolbar_save_session():
-        # Floppy icon / Ctrl+S: save silently to the already-named file. _save_session still prompts on
-        # the FIRST save (session_path unset) via its `not _existing` branch, so this only skips the
-        # dialog once the session has a name.
-        _open_targeting_setup_window()       # ensure panel + handlers exist
-        op = _targeting_session_ops.get("save")
-        if op:
-            op(save_as=False)
+    # Filled once the experiment controller exists (it is built after this point in main()). While an
+    # experiment is open, a save belongs to one of its WELLS — the operator is asked which well, not
+    # asked to invent a session filename.
+    _exp_save_hook = {"fn": None}
 
     def _menu_load_session():
         _mode_router.switch("Targeting Setup")   # build + show the panel, then load
@@ -1230,37 +2525,11 @@ def main():
         if op:
             op()
 
-    if _file_menu is not None:
-        # Add our session entries, then hide every OTHER File entry — this
-        # workflow doesn't need napari's layer / IO / screenshot actions. We
-        # hide (not remove) so napari's internals + keyboard shortcuts stay
-        # intact, and re-apply on aboutToShow in case napari repopulates the
-        # menu.
-        _save_act = _file_menu.addAction("Save As", _menu_save_session)
-        _open_act = _file_menu.addAction("Open Session", _menu_load_session)
-        _session_acts = {_save_act, _open_act}
-
-        # Square corners + a little wider. A stylesheet makes Qt draw the menu
-        # frame itself (square border), and min-width widens it.
-        _file_menu.setStyleSheet(
-            "QMenu { border: 1px solid #9a9a9a; border-radius: 0px;"
-            " min-width: 200px; }"
-            "QMenu::item { padding: 6px 28px; }"
-        )
-
-        def _prune_file_menu():
-            for _act in _file_menu.actions():
-                _act.setVisible(_act in _session_acts)
-            _square_menu_corners(_file_menu)
-
-        _prune_file_menu()
-        try:
-            _file_menu.aboutToShow.connect(_prune_file_menu)
-        except Exception:
-            _logger.debug("file menu prune-on-show signal connect", exc_info=True)
-    else:
-        _menubar.addAction("Save Session", _menu_save_session)
-        _menubar.addAction("Open Session", _menu_load_session)
+    # The frame styling + the prune-on-show that hides napari's own File actions. Adds no entries of
+    # its own — both of the menu's two entries act on the experiment folder and are added by
+    # _wire_experiment_file_actions once the controller exists. Returns the visible-action set they
+    # register into.
+    _session_acts = _build_file_menu(_file_menu)
 
     # ---- Targeting Setup window --------------------------------------------
     # Drag-and-drop a BF mosaic, click 4 outer grid corners, type 4 stage
@@ -1533,6 +2802,12 @@ def main():
         cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
         open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
+    # File ▸ Save As and File ▸ Open Experiment. Wired HERE (not with the rest of the File menu above)
+    # because the actions need the controller, which cannot be built until the two windows exist.
+    _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
+    _exp_save_hook["fn"] = _experiment_controller.claim_session_for_well
+    # Switching to a well-bound tab activates the well selected on the plate.
+    _mode_router.add_pre_switch(_experiment_controller.follow_selection)
     # Machine Learning mode (right of Results); switch/build live in _make_ml_controller to keep main() lean.
     _ml_controller = _make_ml_controller(
         show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style,
@@ -1572,23 +2847,41 @@ def main():
     except Exception as _exc:
         _logger.debug(f"[menu-cleanup] could not remove legacy menus: {_exc}")
 
-    # Save button (black-and-white floppy) to the LEFT of the File menu — one click saves the whole
-    # session (same as File ▸ Save Session: prompt for a name on the first save, then re-save silently).
-    try:
-        _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session)
-    except Exception as _exc:
-        _logger.debug(f"[toolbar] could not add the save button: {_exc}")
+    # The floppy (silent re-save) and the two-floppies Save As (always prompts), from a module-level
+    # factory — main() is at the CI function-length ceiling, and that factory is where the reason BOTH
+    # exist is written down. Built HERE, not up with the other session closures: it takes
+    # _open_targeting_setup_window BY VALUE, and that name is not bound until further down main()
+    # (a boot caught the UnboundLocalError the earlier placement produced).
+    _toolbar_save_session, _toolbar_save_session_as = _make_session_toolbar_ops(
+        _open_targeting_setup_window, _targeting_session_ops, _exp_save_hook,
+        targeting_shared=_targeting_shared, controller=_experiment_controller)
 
-    # Land on Targeting Setup at startup (instead of the default Setup view).
+    # The three session buttons (floppy, two-floppies, open folder) to the LEFT of the File menu.
+    # This trio is the WHOLE session .zip surface — the File menu's two entries act on the experiment
+    # folder — so save, save-under-a-new-name and open must all be here or one of them is unreachable.
     try:
-        _mode_router.switch("Targeting Setup")
+        _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session,
+                             _menu_load_session, _toolbar_save_session_as)
     except Exception as _exc:
-        _logger.warning(f"[startup] could not open Targeting Setup: {_exc}")
+        _logger.debug(f"[toolbar] could not add the session buttons: {_exc}")
+
+    # First screen: the Experiment plate (Targeting Setup is built, not shown). See
+    # _land_on_startup_mode for why the plate is the front door and why the build still happens here.
+    _land_on_startup_mode(_mode_router, _open_targeting_setup_window)
 
     # Headless GUI-capture seam: if a ready-callback was registered (gui_capture.py), hand it the live,
     # fully-wired app and return WITHOUT showing the window or entering napari.run(). The window is
     # flagged WA_DontShowOnScreen first so the capture tool can render it (and every panel) at full
     # fidelity with nothing ever appearing on screen. Normal runs skip this block entirely.
+    # Construction seeds defaults under savable keys (the "fl" glue dict is seeded with setdefault and
+    # IS savable), which fires the shared state's dirty hook — so without this the window opens
+    # claiming "Unsaved changes" before the operator has touched anything. Placed BEFORE the capture
+    # branch so the headless harness settles identically and can verify it.
+    try:
+        _targeting_window_obj._settle_launch_state()
+    except Exception:
+        _logger.debug("settling the launch dirty state failed", exc_info=True)
+
     if _CAPTURE_READY is not None:
         try:
             from qtpy.QtCore import Qt as _Qt_cap
@@ -1603,6 +2896,7 @@ def main():
             "targeting_session_ops": _targeting_session_ops,
             "targeting_shared": _targeting_shared,
             "targeting_window": _targeting_window_obj,   # capture-only: lets a scenario drive the controller
+            "experiment_controller": _experiment_controller,   # capture-only: create/open an experiment
             "explore_source": _explore_source,
             "open_targeting_setup_window": _open_targeting_setup_window,
             "open_explore_window": _open_explore_window,
@@ -1611,9 +2905,11 @@ def main():
         })
         return
 
-    # Everything is built and Targeting Setup is showing — reveal the
-    # fully-built window, then drop the splash. The window was created hidden
-    # (show=False) so the user never saw the blank canvas during startup.
+    # Everything is built and the Experiment plate is showing — reveal the
+    # fully-built window, then drop the splash. (Targeting Setup is BUILT by the
+    # startup landing but deliberately not shown; see _land_on_startup_mode.)
+    # The window was created hidden (show=False) so the user never saw the blank
+    # canvas during startup.
     _t_mark("ALL panels/docks/analysis tabs built; revealing window")
     try:
         # Open maximized (fills the screen) rather than at the 1800x1050 restore
@@ -1644,6 +2940,7 @@ def main():
     except Exception:
         _logger.debug("re-chaining crash-log excepthook wrapper", exc_info=True)
     napari.run()
+    _quiesce_background_work()
     # Clean exit: napari.run() returned normally (the user closed the window). Mark
     # it so a real crash — a "session start" with no matching "session end" — is
     # unambiguous in logs/crash.log, vs a normal close.

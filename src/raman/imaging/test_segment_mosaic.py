@@ -28,6 +28,7 @@ from raman.imaging.segment_mosaic import (
     segment_mosaic_iter,
     choose_block_size,
     cells_to_stage,
+    run_segmentation_by_regions,
 )
 
 
@@ -127,9 +128,21 @@ def test_make_array_reader_crop_and_contiguity():
     assert np.array_equal(rb(2.9, 3.9, 5.1, 7.1), arr[3:7, 2:5])
 
 
-def test_make_array_reader_rejects_non_2d():
+def test_make_array_reader_accepts_a_channel_axis():
+    """A (H,W,C) image (e.g. BF+FL stacked for a combined segmentation) reads through the SAME engine:
+    the block keeps its channel axis so the runner can hand every channel to Cellpose."""
+    arr = np.arange(4 * 5 * 2).reshape(4, 5, 2).astype(np.uint16)     # H=4, W=5, C=2
+    rb = make_array_reader(arr)
+    blk = rb(1, 1, 4, 3)                                              # x0,y0,x1,y1
+    assert blk.shape == (2, 3, 2) and blk.flags["C_CONTIGUOUS"]       # (h,w,C)
+    assert np.array_equal(blk, arr[1:3, 1:4, :])
+
+
+def test_make_array_reader_rejects_non_image():
     with pytest.raises(ValueError):
-        make_array_reader(np.zeros((3, 3, 3)))
+        make_array_reader(np.zeros(5))                               # 1-D
+    with pytest.raises(ValueError):
+        make_array_reader(np.zeros((2, 2, 2, 2)))                    # 4-D
 
 
 # --------------------------------------------------------------------------- #
@@ -258,10 +271,12 @@ def test_choose_block_size_cpu_and_clamping():
 def test_choose_block_size_gpu_scales_and_snaps_to_512():
     """On GPU the side scales with free VRAM, snaps down to a 512 multiple, and
     stays within [min_block, max_block] (and <= image)."""
-    # Ample VRAM on a large image: raw side ~4290 snaps to 4096 (a 512-multiple)
-    # and stays below max_block=6144.
+    # Ample VRAM on a large image: the side snaps to a 512-multiple and stays below max_block=6144.
+    # This was 4096 while the estimator assumed 700 bytes per block pixel; the MEASURED figure is 971
+    # at Cellpose's defaults (see BYTES_PER_BLOCK_PX), so an honest estimate plans a smaller block —
+    # about 23% fewer pixels. The old number was the optimism that let a block outgrow the card.
     assert choose_block_size(10000, 10000, gpu=True,
-                             free_bytes=24 * 1024 ** 3) == 4096
+                             free_bytes=24 * 1024 ** 3) == 3584
 
     # Tiny VRAM would compute a sub-min side -> floored to min_block.
     assert choose_block_size(10000, 10000, gpu=True,
@@ -307,3 +322,702 @@ def test_cells_to_stage_maps_coords_and_optional_area():
     # Originals untouched.
     assert "stage_x_um" not in cells[0]
     assert "area_um2" not in cells[0]
+
+# ==================================================================================================
+# Segmentation tuning knobs — the app used exactly one (diameter) of Cellpose's many
+# ==================================================================================================
+#
+# cellpose-SAM's eval() exposes flow_threshold, cellprob_threshold, normalize and min_size, and the
+# runner passed none of them. Those are the levers that decide whether a faint or elongated cell is
+# kept, which is the whole question when segmentation "misses a lot of cells".
+#
+# The contract that matters: a knob left unset must NOT be forwarded, so Cellpose's own default
+# applies and today's behaviour is bit-for-bit unchanged until someone deliberately tunes it.
+
+class _RecordingModel:
+    def __init__(self):
+        self.calls = []
+
+    def eval(self, img, **kw):
+        self.calls.append(kw)
+        import numpy as _np
+        return (_np.zeros((4, 4), dtype=_np.int32),)
+
+
+def _runner_with(monkeypatch, **kw):
+    """Build a runner over a recording stand-in for the Cellpose model."""
+    from raman.imaging import segment_mosaic as sm
+    model = _RecordingModel()
+
+    class _FakeModels:
+        CellposeModel = staticmethod(lambda **_kw: model)      # v4 shape: no `Cellpose` attribute
+
+    import sys, types
+    fake = types.ModuleType("cellpose.models")
+    fake.CellposeModel = _FakeModels.CellposeModel
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    # The model cache is PROCESS-WIDE by design (one resident model, reused across runs), so a test
+    # that does not clear it first would silently exercise a model built under another test's fake.
+    sm.release_cellpose_model()
+    run_seg, _gpu = sm.make_cellpose_runner(**kw)
+    return run_seg, model
+
+
+def test_unset_knobs_are_not_forwarded_so_cellpose_defaults_apply(monkeypatch):
+    """The no-argument call must stay byte-identical to today's, or every existing segmentation
+    silently changes the moment the knobs are added."""
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls == [{"diameter": None}]
+
+
+def test_each_knob_is_forwarded_when_set(monkeypatch):
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, diameter=30.0, flow_threshold=0.7,
+                                  cellprob_threshold=-1.5, normalize=False, min_size=40)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    kw = model.calls[0]
+    assert kw["diameter"] == 30.0
+    assert kw["flow_threshold"] == 0.7
+    assert kw["cellprob_threshold"] == -1.5
+    assert kw["normalize"] is False
+    assert kw["min_size"] == 40
+
+
+def test_run_seg_passes_channel_axis_only_for_a_multichannel_image(monkeypatch):
+    """A 2-D image keeps the plain call (byte-identical to today). A (H,W,C) image — the BF+FL combined
+    input — must tell the model where the channel axis is, or the channels are mis-read as a Z stack."""
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    run_seg(np.zeros((8, 8, 2), dtype=np.float32))
+    assert "channel_axis" not in model.calls[0], "a 2-D input keeps the plain call"
+    assert model.calls[1].get("channel_axis") == 2, "a (H,W,C) input declares the channel axis"
+
+
+def test_a_zero_cellprob_threshold_is_forwarded_not_treated_as_unset(monkeypatch):
+    """0.0 IS Cellpose's default, but it is also a legitimate explicit choice — and it is falsy, which
+    is exactly how a knob gets silently dropped."""
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, cellprob_threshold=0.0)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls[0]["cellprob_threshold"] == 0.0
+
+
+def test_a_zero_flow_threshold_is_forwarded_not_treated_as_unset(monkeypatch):
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, flow_threshold=0.0)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls[0]["flow_threshold"] == 0.0
+
+
+def test_model_defaults_are_per_model_with_a_safe_fallback():
+    """Each model carries its own starting knobs (applied on a model switch); an unknown name falls back
+    to cellpose-SAM's rather than raising, so a future model can't crash the switch handler."""
+    from raman.imaging.segment_mosaic import MODEL_DEFAULTS, model_defaults
+    for name in ("cpsam", "cyto3"):
+        d = model_defaults(name)
+        assert set(d) == {"flow_threshold", "cellprob_threshold", "diameter_px"}
+        assert 0.0 <= d["flow_threshold"] <= 1.0 and -6.0 <= d["cellprob_threshold"] <= 6.0
+    assert model_defaults("cyto3")["diameter_px"] == 0            # auto — cyto3 is diameter-sensitive
+    assert model_defaults("no-such-model") is MODEL_DEFAULTS["cpsam"]   # forward-compatible fallback
+
+
+def test_diameter_zero_still_means_auto(monkeypatch):
+    import numpy as np
+    run_seg, model = _runner_with(monkeypatch, diameter=0.0)
+    run_seg(np.zeros((8, 8), dtype=np.float32))
+    assert model.calls[0]["diameter"] is None, "0 is the app's 'auto' sentinel for diameter"
+
+
+# ==================================================================================================
+# (A) The auto diameter is estimated ONCE, not re-estimated on every tile
+# ==================================================================================================
+#
+# The operator's "segmentation takes a really long time": with diameter=auto, cyto3 runs its
+# style-based size model on EVERY block. Cellpose returns the diameter it estimated as the last element
+# of eval()'s tuple; reusing that value for the rest of the mosaic skips the size model on all but the
+# first cell-bearing tile. It does not change what Cellpose would have chosen — the estimate is taken
+# from real cells and applied unchanged — it only stops paying for the same estimate N times.
+
+def test_capture_auto_diameter_captures_a_plausible_estimate_from_a_cell_tile():
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[0, 1], [1, 0]], np.int32)                   # this tile found a cell
+    assert _capture_auto_diameter((masks, None, None, 42.0), None) == 42.0
+    assert _capture_auto_diameter((masks, None, None, np.array([50.0])), None) == 50.0  # array form
+
+
+def test_capture_auto_diameter_leaves_a_fixed_diameter_untouched():
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[1]], np.int32)
+    assert _capture_auto_diameter((masks, None, None, 42.0), 80.0) == 80.0  # operator- or already-set
+
+
+def test_capture_auto_diameter_ignores_an_empty_tile():
+    """An empty corner returns Cellpose's fallback default, not a measurement; capturing it would fix a
+    wrong size onto the whole mosaic. Stay auto until a tile actually finds cells."""
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    empty = np.zeros((4, 4), np.int32)
+    assert _capture_auto_diameter((empty, None, None, 30.0), None) is None
+
+
+def test_capture_auto_diameter_rejects_an_implausible_estimate():
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[1]], np.int32)
+    assert _capture_auto_diameter((masks, None, None, 2000.0), None) is None   # too big
+    assert _capture_auto_diameter((masks, None, None, 1.0), None) is None      # too small
+
+
+def test_capture_auto_diameter_stays_auto_when_no_diameter_is_returned():
+    """cellpose-SAM returns a 3-tuple with no diameter — nothing to reuse, so it stays per-tile auto."""
+    from raman.imaging.segment_mosaic import _capture_auto_diameter
+    masks = np.array([[1]], np.int32)
+    assert _capture_auto_diameter((masks, None, None), None) is None
+    assert _capture_auto_diameter(masks, None) is None            # not even a tuple
+
+
+class _RecordingV3Model:
+    """A cyto3-shaped stand-in: eval() returns (masks, flows, styles, diams) and records the diameter it
+    was called with, reporting a fixed estimate so the one-time reuse is observable."""
+
+    def __init__(self, estimate=37.0, cells=True):
+        self.calls = []
+        self._estimate = estimate
+        self._cells = cells
+
+    def eval(self, img, **kw):
+        self.calls.append(kw)
+        masks = np.zeros((4, 4), np.int32)
+        if self._cells:
+            masks[1:3, 1:3] = 1
+        return (masks, None, None, self._estimate)
+
+
+def _v3_runner_with(monkeypatch, model, **kw):
+    """Build a runner over a v3 (cyto3) recording model — the `Cellpose` attribute selects the v3 API."""
+    from raman.imaging import segment_mosaic as sm
+    import sys, types
+    fake = types.ModuleType("cellpose.models")
+    fake.Cellpose = lambda **_kw: model                           # presence of `Cellpose` ⇒ api == "v3"
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    sm.release_cellpose_model()
+    run_seg, _gpu = sm.make_cellpose_runner(**kw)
+    return run_seg
+
+
+def test_auto_diameter_is_estimated_once_then_reused_across_tiles(monkeypatch):
+    model = _RecordingV3Model(estimate=37.0, cells=True)
+    run_seg = _v3_runner_with(monkeypatch, model, diameter=0.0)   # 0 == auto
+    for _ in range(4):
+        run_seg(np.zeros((8, 8), np.float32))
+    diams = [c["diameter"] for c in model.calls]
+    assert diams[0] is None, "the first tile still estimates (auto)"
+    assert diams[1:] == [37.0, 37.0, 37.0], "later tiles reuse the estimate instead of re-estimating"
+
+
+def test_an_explicit_diameter_is_never_overwritten_by_the_estimate(monkeypatch):
+    model = _RecordingV3Model(estimate=37.0, cells=True)
+    run_seg = _v3_runner_with(monkeypatch, model, diameter=80.0)  # operator set it in physical units
+    for _ in range(3):
+        run_seg(np.zeros((8, 8), np.float32))
+    assert [c["diameter"] for c in model.calls] == [80.0, 80.0, 80.0]
+
+
+def test_auto_diameter_keeps_estimating_until_a_tile_finds_cells(monkeypatch):
+    """Empty leading tiles must not fix Cellpose's fallback default; auto continues until real cells."""
+    model = _RecordingV3Model(estimate=30.0, cells=False)         # no cells in any tile
+    run_seg = _v3_runner_with(monkeypatch, model, diameter=0.0)
+    for _ in range(3):
+        run_seg(np.zeros((8, 8), np.float32))
+    assert [c["diameter"] for c in model.calls] == [None, None, None]
+
+
+# ==================================================================================================
+# The sensitivity ladder behind "Find More Cells"
+# ==================================================================================================
+#
+# "Shape tolerance (flow)" and "Detection threshold" are Cellpose's names for real quantities, but a
+# scientist at the bench has no way to know which direction helps or by how much. The ladder turns the
+# two-knob space into one ordered question — "find more cells than that" — with each rung strictly
+# more sensitive than the last, so repeated presses walk a defined path instead of wandering.
+
+def test_the_first_rung_is_exactly_cellpose_defaults():
+    """Rung 0 must be a no-op, or the button changes the result before it has been pressed."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    assert SENSITIVITY_STEPS[0]["flow_threshold"] == 0.4
+    assert SENSITIVITY_STEPS[0]["cellprob_threshold"] == 0.0
+
+
+def test_every_rung_is_strictly_more_sensitive_than_the_one_before():
+    """Cellpose finds more when flow_threshold RISES and cellprob_threshold FALLS. A rung that moved
+    either the other way would quietly find fewer cells on a button labelled 'find more'."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for prev, cur in zip(SENSITIVITY_STEPS, SENSITIVITY_STEPS[1:]):
+        assert cur["flow_threshold"] >= prev["flow_threshold"]
+        assert cur["cellprob_threshold"] <= prev["cellprob_threshold"]
+        assert (cur["flow_threshold"] > prev["flow_threshold"]
+                or cur["cellprob_threshold"] < prev["cellprob_threshold"]), "a rung that changes nothing"
+
+
+def test_the_ladder_is_bounded_and_stays_inside_cellpose_ranges():
+    """It has to end. Past a point, lowering the threshold only adds debris, and a button that keeps
+    promising more cells would be lying. The ceiling here was raised from 6 rungs to 8 when the ladder
+    was extended to Cellpose's documented floor of -6 — the END is what this pins, not the length."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    assert 2 <= len(SENSITIVITY_STEPS) <= 8
+    for s in SENSITIVITY_STEPS:
+        assert 0.0 <= s["flow_threshold"] <= 1.0
+        assert -6.0 <= s["cellprob_threshold"] <= 6.0
+
+
+def test_next_step_from_the_defaults_is_the_second_rung():
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    idx, vals = next_sensitivity_step(0.4, 0.0)
+    assert idx == 1 and vals == SENSITIVITY_STEPS[1]
+
+
+def test_next_step_walks_the_ladder_one_rung_at_a_time():
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    flow, prob, seen = 0.4, 0.0, []
+    while True:
+        nxt = next_sensitivity_step(flow, prob)
+        if nxt is None:
+            break
+        idx, vals = nxt
+        seen.append(idx)
+        flow, prob = vals["flow_threshold"], vals["cellprob_threshold"]
+    assert seen == list(range(1, len(SENSITIVITY_STEPS))), seen
+
+
+def test_the_top_rung_reports_no_further_step():
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    top = SENSITIVITY_STEPS[-1]
+    assert next_sensitivity_step(top["flow_threshold"], top["cellprob_threshold"]) is None
+
+
+def test_settings_beyond_the_top_rung_also_report_no_further_step():
+    """Hand-tuned past the ladder: the button must not walk the operator BACKWARDS to a less sensitive
+    rung than the one they chose themselves.
+
+    The example used to be (1.0, -5.0), which is now rung 5 of the extended ladder rather than past
+    it. Past the floor is past -6.
+    """
+    from raman.imaging.segment_mosaic import next_sensitivity_step
+    assert next_sensitivity_step(1.0, -7.0) is None
+
+
+def test_custom_settings_resume_at_the_first_genuinely_more_sensitive_rung():
+    """Hand-tuned to somewhere mid-ladder: the next press must move FORWARD from there, not restart."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    mid = SENSITIVITY_STEPS[1]
+    idx, vals = next_sensitivity_step(mid["flow_threshold"], mid["cellprob_threshold"])
+    assert idx == 2
+    # ...and from a setting more sensitive on one knob only, the next rung must beat it on BOTH.
+    idx2, vals2 = next_sensitivity_step(0.4, -1.5)
+    assert vals2["flow_threshold"] >= 0.4 and vals2["cellprob_threshold"] <= -1.5
+
+
+def test_each_rung_has_plain_language_for_the_operator():
+    """The button exists because 'flow threshold' means nothing at a bench."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for s in SENSITIVITY_STEPS:
+        assert s.get("label") and not any(t in s["label"].lower()
+                                          for t in ("flow", "cellprob", "threshold"))
+
+
+# ==================================================================================================
+# GPU memory: the model was rebuilt per run, and the block estimate was optimistic
+# ==================================================================================================
+#
+# MEASURED on the operator's card (24 GiB), 2026-07-27, after a crash on a second "Find More Cells"
+# press. Three things stacked:
+#   * every segmentation built a NEW CellposeModel and the old one stayed resident in the worker
+#     closure — 3 runs consumed 4.25 GiB where one consumes 3.25 (~0.5 GiB leaked per run);
+#   * a 1536x1536 block peaked at 971 bytes/px at Cellpose's defaults and 1216 bytes/px at the top
+#     sensitivity rung — against a K of 700 the estimator assumed;
+#   * so the block chosen from free VRAM was too big, and got bigger relative to the truth exactly as
+#     sensitivity rose.
+
+def test_the_measured_bytes_per_pixel_is_not_the_old_optimistic_700():
+    from raman.imaging.segment_mosaic import BYTES_PER_BLOCK_PX
+    assert BYTES_PER_BLOCK_PX >= 971, (
+        "a 1536x1536 block measured 971 bytes/px at Cellpose defaults; an estimate below that plans "
+        "blocks the card cannot hold")
+
+
+def test_higher_sensitivity_reserves_more_memory_per_pixel():
+    """A lower threshold puts more pixels above it, so mask reconstruction allocates more: measured
+    971 -> 1216 bytes/px between the default and the top rung."""
+    from raman.imaging.segment_mosaic import bytes_per_block_px
+    at_default = bytes_per_block_px(0.0)
+    at_top = bytes_per_block_px(-3.0)
+    assert at_top > at_default
+    assert at_top / at_default >= 1.2, "the measured ratio was 1216/971 = 1.25"
+
+
+def test_the_memory_estimate_is_monotonic_in_sensitivity():
+    from raman.imaging.segment_mosaic import bytes_per_block_px
+    vals = [bytes_per_block_px(t) for t in (0.0, -1.0, -2.0, -3.0)]
+    assert vals == sorted(vals), "reserving LESS as sensitivity rises is backwards"
+
+
+def test_a_raised_threshold_never_reserves_less_than_the_default():
+    """Above 0 there are fewer masks, but the weights and workspace still dominate — going below the
+    measured default would re-introduce the crash from the other side."""
+    from raman.imaging.segment_mosaic import BYTES_PER_BLOCK_PX, bytes_per_block_px
+    assert bytes_per_block_px(3.0) >= BYTES_PER_BLOCK_PX
+
+
+def test_choose_block_size_shrinks_the_block_as_sensitivity_rises():
+    from raman.imaging.segment_mosaic import choose_block_size
+    free = 8 * 2 ** 30
+    default = choose_block_size(20000, 20000, True, free, cellprob_threshold=0.0)
+    sensitive = choose_block_size(20000, 20000, True, free, cellprob_threshold=-3.0)
+    assert sensitive < default, "a more sensitive run needs a smaller block, not the same one"
+
+
+def test_choose_block_size_is_unchanged_on_cpu():
+    """The CPU path has no VRAM ceiling to plan against; only the GPU branch uses the estimate."""
+    from raman.imaging.segment_mosaic import choose_block_size
+    assert (choose_block_size(20000, 20000, False, None, cellprob_threshold=0.0)
+            == choose_block_size(20000, 20000, False, None, cellprob_threshold=-3.0))
+
+
+def test_the_model_is_reused_across_runners_rather_than_rebuilt(monkeypatch):
+    """The leak: each run built a new model and the previous stayed resident in the worker closure.
+    Construction is also seconds long, so reuse is faster as well as safer."""
+    from raman.imaging import segment_mosaic as sm
+    import sys, types
+    built = []
+
+    class _M:
+        def eval(self, img, **kw):
+            import numpy as _np
+            return (_np.zeros((4, 4), dtype=_np.int32),)
+
+    fake = types.ModuleType("cellpose.models")
+    fake.CellposeModel = lambda **kw: (built.append(kw), _M())[1]
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    sm.release_cellpose_model()                      # start from a known-empty cache
+    sm.make_cellpose_runner(0.0)
+    sm.make_cellpose_runner(0.0, cellprob_threshold=-2.0)
+    sm.make_cellpose_runner(30.0, flow_threshold=0.8)
+    assert len(built) == 1, f"a model was rebuilt per run ({len(built)} built)"
+    sm.release_cellpose_model()
+
+
+def test_releasing_the_model_lets_the_next_run_rebuild_it(monkeypatch):
+    """The cache must be droppable — a GPU left in a bad state has to be recoverable without a
+    restart."""
+    from raman.imaging import segment_mosaic as sm
+    import sys, types
+    built = []
+
+    class _M:
+        def eval(self, img, **kw):
+            import numpy as _np
+            return (_np.zeros((4, 4), dtype=_np.int32),)
+
+    fake = types.ModuleType("cellpose.models")
+    fake.CellposeModel = lambda **kw: (built.append(kw), _M())[1]
+    monkeypatch.setitem(sys.modules, "cellpose.models", fake)
+    monkeypatch.setitem(sys.modules, "cellpose", types.ModuleType("cellpose"))
+    sm.release_cellpose_model()
+    sm.make_cellpose_runner(0.0)
+    sm.release_cellpose_model()
+    sm.make_cellpose_runner(0.0)
+    assert len(built) == 2
+    sm.release_cellpose_model()
+
+
+# --- sparse-invariant checks --------------------------------------------------------------------
+
+def test_segmentation_enables_torch_sparse_invariant_checks():
+    """Cellpose reconstructs masks through a torch sparse COO tensor built with invariant checks
+    DISABLED — it warns on every single run that this causes memory errors and SEGFAULTs when an
+    invariant is violated. On GPU a bad index is an illegal memory access inside a kernel: it is
+    asynchronous, it surfaces at an unrelated synchronisation point, and it ends the process with no
+    Python traceback. That is the signature of the crash reported 2026-07-27, which logged nothing at
+    all — not even faulthandler's "Fatal Python error".
+
+    Enabling the checks converts that native death into a catchable Python error. MEASURED cost on
+    the operator's real A5 brightfield: 34.6s -> 35.8s (3.5%), with identical output (6059 cells
+    either way). Cheap enough that the trade is not close.
+    """
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("cellpose")
+    from raman.imaging.segment_mosaic import make_cellpose_runner
+    was = torch.sparse.check_sparse_tensor_invariants.is_enabled()
+    try:
+        if was:
+            torch.sparse.check_sparse_tensor_invariants.disable()
+        make_cellpose_runner(0.0)
+        assert torch.sparse.check_sparse_tensor_invariants.is_enabled(), (
+            "segmentation must not run with sparse invariant checks off — that is the documented "
+            "SEGFAULT path")
+    finally:
+        if was:
+            torch.sparse.check_sparse_tensor_invariants.enable()
+
+
+# --- run_segmentation_job: the whole off-thread body, Qt-free ------------------------------------
+#
+# Extracted from the napari thread_worker generator so segmentation could move onto the project's own
+# qt_worker.run_task like every other background job. Being Qt-free, the order of operations that
+# matters for crash diagnosis is testable without a GPU, a window, or a thread.
+
+def _fake_runner(_img):
+    """Stand-in for Cellpose: label two blobs so a block yields cells."""
+    import numpy as _np
+    m = _np.zeros(_img.shape[:2], dtype=_np.int32)
+    m[2:8, 2:8] = 1
+    return m
+
+
+def _job_env(monkeypatch, n_px=64, block=32):
+    import numpy as _np
+    from raman.imaging import segment_mosaic as sm
+    monkeypatch.setattr(sm, "make_cellpose_runner", lambda d, **k: (_fake_runner, False))
+    monkeypatch.setattr(sm, "gpu_free_bytes", lambda: None)
+    monkeypatch.setattr(sm, "autotune_block", lambda *a, **k: block)
+    img = _np.zeros((n_px, n_px), dtype=_np.uint16)
+    return sm, sm.make_array_reader(img), n_px, n_px
+
+
+def test_run_segmentation_job_calls_on_start_before_loading_the_model(monkeypatch):
+    """THE crash-diagnosis guard. The 2026-07-27 fatal thread-state error struck INSIDE
+    make_cellpose_runner. A breadcrumb written after it records nothing about the run that died, which
+    is exactly how one earlier crash was misread. on_start must fire first, always."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    seen = []
+    monkeypatch.setattr(sm, "make_cellpose_runner",
+                        lambda d, **k: (seen.append("model"), (_fake_runner, False))[1])
+    sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8,
+                            on_start=lambda: seen.append("start"))
+    assert seen[0] == "start", seen
+    assert "model" in seen, seen
+
+
+def test_run_segmentation_job_reports_the_plan_before_any_block(monkeypatch):
+    """The block size / GPU / free-VRAM line replaces the old sentinel yield; it must arrive before
+    the first block, because it is what a crash mid-run is diagnosed from."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    events = []
+    sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8,
+                            on_plan=lambda blk, gpu, vram: events.append(("plan", blk)),
+                            progress=lambda d, t: events.append(("progress", d, t)))
+    assert events[0][0] == "plan", events[:3]
+    assert any(e[0] == "progress" for e in events), events
+
+
+def test_run_segmentation_job_returns_cells(monkeypatch):
+    sm, read_block, W, H = _job_env(monkeypatch)
+    cells = sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8)
+    assert cells is not sm.CANCELLED
+    assert isinstance(cells, list) and cells
+
+
+def test_run_segmentation_job_stops_at_a_block_boundary_when_cancelled(monkeypatch):
+    """Cancellation is cooperative and must be observed BETWEEN blocks, not by killing a thread mid
+    CUDA call."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    seen = []
+    out = sm.run_segmentation_job(
+        read_block, W, H, diameter=0, knobs={}, margin=8,
+        progress=lambda d, t: seen.append(d),
+        is_cancelled=lambda: len(seen) >= 1)          # cancel after the first block
+    assert out is sm.CANCELLED, out
+    assert len(seen) < 9, f"kept going after cancel: {seen}"
+
+
+def test_run_segmentation_job_can_be_cancelled_before_the_model_loads(monkeypatch):
+    """The model load is seconds long; a cancel during it must not be ignored until it finishes."""
+    sm, read_block, W, H = _job_env(monkeypatch)
+    loaded = []
+    monkeypatch.setattr(sm, "make_cellpose_runner",
+                        lambda d, **k: (loaded.append(1), (_fake_runner, False))[1])
+    out = sm.run_segmentation_job(read_block, W, H, diameter=0, knobs={}, margin=8,
+                                  is_cancelled=lambda: True)
+    assert out is sm.CANCELLED
+    assert not loaded, "loaded the model despite being cancelled first"
+
+
+def test_the_cancelled_sentinel_is_legible_if_it_ever_leaks():
+    """It can only reach a cell list through a bug, and 'CANCELLED' in a traceback beats
+    '<object object at 0x...>'."""
+    from raman.imaging.segment_mosaic import CANCELLED
+    assert "CANCEL" in repr(CANCELLED).upper()
+
+
+# --- the sensitivity ladder reaches Cellpose's floor ----------------------------------------------
+
+def test_the_ladder_runs_all_the_way_to_cellposes_documented_floor():
+    """The operator ran out of rungs at -3.0 and the button simply went grey. Cellpose's own tooltip
+    documents cellprob_threshold's usable range as (-6, 6), so -3 was leaving most of the range
+    unused. MEASURED on the real A5 well: -3 -> -6 takes 9941 cells to 18558."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    assert SENSITIVITY_STEPS[-1]["cellprob_threshold"] == -6.0, "the ladder stops short of the floor"
+
+
+def test_every_rung_is_strictly_more_sensitive_than_the_last():
+    """A rung that relaxes one knob while tightening the other is not 'more cells', and
+    next_sensitivity_step would either skip it or walk backwards."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for a, b in zip(SENSITIVITY_STEPS, SENSITIVITY_STEPS[1:]):
+        assert b["flow_threshold"] >= a["flow_threshold"], (a, b)
+        assert b["cellprob_threshold"] <= a["cellprob_threshold"], (a, b)
+        assert (b["flow_threshold"] > a["flow_threshold"]
+                or b["cellprob_threshold"] < a["cellprob_threshold"]), f"{a} and {b} are the same rung"
+
+
+def test_pressing_from_every_rung_advances_until_the_floor():
+    """The whole point of the button: from ANY rung there is a next one, until the floor. A gap here
+    is a button that stops working halfway up for no reason the operator can see."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, next_sensitivity_step
+    for i, step in enumerate(SENSITIVITY_STEPS[:-1]):
+        nxt = next_sensitivity_step(step["flow_threshold"], step["cellprob_threshold"])
+        assert nxt is not None, f"rung {i} ({step['label']}) is a dead end"
+        assert nxt[0] == i + 1, f"rung {i} skipped to {nxt[0]}"
+    last = SENSITIVITY_STEPS[-1]
+    assert next_sensitivity_step(last["flow_threshold"], last["cellprob_threshold"]) is None
+
+
+def test_the_rungs_past_the_measured_cliff_warn_about_debris():
+    """MEASURED: -4 -> -5 takes objects under 100 px from 4.7% to 22.5% of the total. Recall bought at
+    that price is a scientific choice, not a free win, and the label is where the operator learns it
+    before pressing rather than after."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+    for step in SENSITIVITY_STEPS:
+        if step["cellprob_threshold"] <= -5.0:
+            low = step["label"].lower()
+            assert any(w in low for w in ("debris", "under 100", "1 object in", "check")), (
+                f"rung {step['cellprob_threshold']} promises more cells without saying what else "
+                f"arrives: {step['label']!r}")
+
+
+def test_the_exhausted_hint_names_the_lever_that_is_left():
+    """'You are at the maximum' with no next step is a dead end. The detection threshold really is
+    spent at -6; the diameter is not."""
+    from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
+    assert "diameter" in LADDER_EXHAUSTED_HINT.lower()
+    assert "-6" in LADDER_EXHAUSTED_HINT
+
+
+# --- stepping BACK down the ladder ----------------------------------------------------------------
+
+def test_previous_step_walks_the_ladder_back_one_rung_at_a_time():
+    """The mirror of next_sensitivity_step. Going up is easy to undo only if going down is defined —
+    an operator who pressed one rung too far should not have to work out which two numbers to retype."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, prev_sensitivity_step
+    for i, step in enumerate(SENSITIVITY_STEPS):
+        if i == 0:
+            continue
+        prev = prev_sensitivity_step(step["flow_threshold"], step["cellprob_threshold"])
+        assert prev is not None, f"rung {i} ({step['label']}) cannot be undone"
+        assert prev[0] == i - 1, f"rung {i} stepped back to {prev[0]}, not {i - 1}"
+
+
+def test_there_is_nothing_below_cellposes_own_defaults():
+    """Rung 0 IS Cellpose's default. Going below it would be inventing a setting less sensitive than
+    the tool ships with, which is not what "fewer" means here."""
+    from raman.imaging.segment_mosaic import SENSITIVITY_STEPS, prev_sensitivity_step
+    base = SENSITIVITY_STEPS[0]
+    assert prev_sensitivity_step(base["flow_threshold"], base["cellprob_threshold"]) is None
+
+
+def test_stepping_back_from_hand_tuned_settings_lands_below_them():
+    """Hand-tuned between rungs: stepping back must go DOWN from where they are, never up."""
+    from raman.imaging.segment_mosaic import prev_sensitivity_step
+    got = prev_sensitivity_step(0.85, -3.5)
+    assert got is not None
+    _idx, step = got
+    assert step["flow_threshold"] <= 0.85 and step["cellprob_threshold"] >= -3.5
+    assert step["flow_threshold"] < 0.85 or step["cellprob_threshold"] > -3.5
+
+
+def test_up_then_down_returns_to_the_same_rung():
+    """The two must compose, or the buttons disagree about where the operator is."""
+    from raman.imaging.segment_mosaic import (SENSITIVITY_STEPS, next_sensitivity_step,
+                                              prev_sensitivity_step)
+    for i, step in enumerate(SENSITIVITY_STEPS[:-1]):
+        up = next_sensitivity_step(step["flow_threshold"], step["cellprob_threshold"])
+        back = prev_sensitivity_step(up[1]["flow_threshold"], up[1]["cellprob_threshold"])
+        assert back is not None and back[0] == i, f"rung {i} did not survive a round trip"
+
+
+# --------------------------------------------------------------------------- #
+# run_segmentation_by_regions -- segment each coverslip on its OWN crop, then
+# combine into one slide-frame list. The per-coverslip segmentation itself is
+# stubbed (monkeypatched run_segmentation_job); we test the orchestration:
+# crop isolation, per-crop enhancement, coordinate combine, cancel, on_region.
+# --------------------------------------------------------------------------- #
+def _tagged_image():
+    """A 100x400 image with a distinct bright value painted inside each of two coverslip regions, so a
+    stub segmenter can prove it only ever saw one region's crop."""
+    img = np.zeros((100, 400), np.uint16)
+    img[10:20, 10:20] = 111       # inside region A2 (x 0..100)
+    img[10:20, 210:220] = 222     # inside region A4 (x 200..300)
+    return img, {"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)}
+
+
+def test_run_segmentation_by_regions_isolates_each_crop_and_combines(monkeypatch):
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    saw = []
+
+    def fake_job(read_block, W, H, **kw):
+        crop = read_block(0, 0, W, H)
+        saw.append((W, H, int(crop.max())))
+        return [{"id": 1, "x": 5.0, "y": 5.0, "area_px": 10, "outline": [[5.0, 5.0]]}]
+
+    monkeypatch.setattr(sm, "run_segmentation_job", fake_job)
+    done = []
+    out = sm.run_segmentation_by_regions(
+        img, regions, diameter=0, knobs={}, margin=128,
+        on_region=lambda w, i, n, c: done.append((w, i, n, c)))
+
+    assert len(out) == 2
+    assert sorted((c["x"], c["y"]) for c in out) == [(5.0, 5.0), (205.0, 5.0)]
+    assert [c["id"] for c in out] == [1, 2]                      # renumbered across coverslips
+    assert {s[2] for s in saw} == {111, 222}                     # each pass saw ONLY its coverslip
+    assert all((s[0], s[1]) == (100, 100) for s in saw)          # and only that crop's size
+    assert done == [("A2", 1, 2, 1), ("A4", 2, 2, 1)]           # per-coverslip count reported
+
+
+def test_run_segmentation_by_regions_enhances_each_crop(monkeypatch):
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    maxes = []
+    monkeypatch.setattr(sm, "run_segmentation_job",
+                        lambda read_block, W, H, **kw: maxes.append(int(read_block(0, 0, W, H).max())) or [])
+    sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128,
+                                   enhance=lambda a: (a.astype(np.uint16) * 2))
+    assert sorted(maxes) == [222, 444]                           # each crop enhanced before segmenting
+
+
+def test_run_segmentation_by_regions_propagates_cancel(monkeypatch):
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    monkeypatch.setattr(sm, "run_segmentation_job", lambda *a, **k: sm.CANCELLED)
+    assert sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128) is sm.CANCELLED
+
+
+def test_run_segmentation_by_regions_checks_cancel_before_each_coverslip(monkeypatch):
+    """A cancel that arrives between coverslips stops the run WITHOUT segmenting the next one."""
+    from raman.imaging import segment_mosaic as sm
+    img, regions = _tagged_image()
+    calls = {"n": 0}
+
+    def fake_job(read_block, W, H, **kw):
+        calls["n"] += 1
+        return []
+
+    monkeypatch.setattr(sm, "run_segmentation_job", fake_job)
+    # cancelled from the very start -> not one coverslip is segmented
+    out = sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128,
+                                         is_cancelled=lambda: True)
+    assert out is sm.CANCELLED and calls["n"] == 0

@@ -71,6 +71,70 @@ def wrap_excepthook():
     _sys.excepthook = _hook
 
 
+#: Tests point the log at a temp directory. Never set in the application.
+_LOG_DIR_OVERRIDE = None
+
+#: The ORIGINAL stderr descriptor, kept alive after fd 2 is pointed at the crash log so Python-level
+#: output still reaches the console. Also the flag that says the redirect happened.
+_SAVED_STDERR_FD = None
+
+
+def _capture_native_stderr(fh):
+    """Point file descriptor 2 at the crash log so NATIVE writes are recorded.
+
+    MEASURED 2026-07-27, by deliberately crashing this logger four ways. ``faulthandler`` covers more
+    than it was given credit for: an access violation is captured completely (Windows fatal
+    exception, C stack, Python traceback), and so is ``os.abort()`` ("Fatal Python error: Aborted").
+    What it CANNOT see is a process ended from outside Python's C runtime — a foreign DLL calling its
+    own ``abort()``, ``TerminateProcess``, a display-driver reset. Those leave the log holding a
+    session-start line and nothing else.
+
+    That last row is the segmentation crash: it logged no traceback, no fatal-error line, nothing.
+    A CUDA fault fits it — an illegal memory access in a kernel is asynchronous, surfacing at some
+    later synchronisation point on a thread Python may not own.
+
+    Whichever of those it is, CUDA prints its diagnosis to descriptor 2 *first* — verified here by
+    triggering a real device-side assert, which wrote ``IndexKernel.cu:111 ... "index out of bounds"
+    failed`` into the log where previously nothing appeared. Rebinding ``sys.stderr`` cannot see
+    that: the C library never consults it, so the descriptor itself has to move.
+
+    Pointing fd 2 AT THE FILE rather than through a pipe with a drain thread is deliberate. The write
+    we need happens microseconds before the process dies; a drain thread is not guaranteed to be
+    scheduled again, so the pipe design would reliably lose the single most important line. Writing
+    to the file is synchronous on the crashing thread, and it cannot deadlock the way a full pipe
+    buffer can.
+
+    The console is not lost: ``sys.stderr`` is rebound to the SAVED descriptor, so Python-level
+    output (logging, tracebacks) still appears in a terminal and does not clutter the crash log.
+    Returns True if the redirect took effect.
+    """
+    global _SAVED_STDERR_FD
+    import os as _os
+    import sys as _sys
+    try:
+        target = fh.fileno()
+    except Exception:                        # a StringIO in tests: nothing to redirect
+        return False
+    try:
+        saved = _os.dup(2)
+    except Exception:
+        return False                         # no usable stderr (pythonw.exe): leave everything alone
+    try:
+        _os.dup2(target, 2)
+    except Exception:
+        _os.close(saved)
+        return False
+    _SAVED_STDERR_FD = saved
+    try:
+        # Keep Python's own stderr on the console. line_buffering so a crash-adjacent print is out
+        # before the process dies.
+        _sys.stderr = _os.fdopen(saved, "w", buffering=1, encoding="utf-8",
+                                 errors="replace", closefd=False)
+    except Exception:
+        pass                                 # the redirect still stands; only the console echo is lost
+    return True
+
+
 def install_crash_logging():
     """Install faulthandler + a logging excepthook. Safe to call once, early. Returns the
     crash.log Path (or None if crash logging was already installed)."""
@@ -80,8 +144,9 @@ def install_crash_logging():
     import faulthandler, threading as _thr, os as _os, tempfile as _tf
     import datetime as _dt
     try:
-        log_dir = Path(__file__).resolve().parents[3] / "logs"   # src/raman/core/<mod> -> repo root
-        log_dir.mkdir(exist_ok=True)
+        log_dir = (Path(_LOG_DIR_OVERRIDE) if _LOG_DIR_OVERRIDE
+                   else Path(__file__).resolve().parents[3] / "logs")  # src/raman/core/<mod> -> root
+        log_dir.mkdir(parents=True, exist_ok=True)
     except Exception:
         log_dir = Path(_tf.gettempdir())
     crash_path = log_dir / "crash.log"
@@ -91,8 +156,11 @@ def install_crash_logging():
     _fh.write(f"\n===== session start {_dt.datetime.now().isoformat()} "
               f"pid={_os.getpid()} =====\n")
     _fh.flush()
-    # Native crashes (segfault / abort / fatal) — dump a C-level traceback.
+    # Native crashes — dump a C-level traceback. Measured to catch access violations AND os.abort();
+    # blind to a kill from outside Python's C runtime, which is why the fd-2 capture below exists.
     faulthandler.enable(file=_fh, all_threads=True)
+    # Anything a native library prints on its way down (CUDA errors, the C runtime's abort message).
+    _capture_native_stderr(_fh)
     # Unhandled Python exceptions (main thread + worker threads).
     wrap_excepthook()
     try:
@@ -101,6 +169,29 @@ def install_crash_logging():
     except Exception:
         pass
     return crash_path
+
+
+def crash_log_note(text):
+    """Record one line of "what the app is about to attempt" in crash.log.
+
+    A hard native crash — a CUDA abort, a driver reset, an OOM kill — produces no Python traceback and
+    no clean session end, so the log shows a start line and nothing else. That is what happened to a
+    segmentation crash on 2026-07-27, leaving no record of the block size, free VRAM or thresholds it
+    was attempting. A note written before the risky work survives, because the handle is line-buffered
+    and flushed here.
+
+    Silent no-op when crash logging was never installed (unit tests, the headless harness), and a
+    failed write is swallowed: a breadcrumb must never be the thing that breaks a run.
+    """
+    fh = _CRASH_FH
+    if fh is None:
+        return
+    import datetime as _dt
+    try:
+        fh.write(f"[{_dt.datetime.now().isoformat(timespec='seconds')}] {text}" + chr(10))
+        fh.flush()
+    except Exception:
+        pass
 
 
 def write_session_end():

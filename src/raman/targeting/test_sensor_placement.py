@@ -248,3 +248,32 @@ def test_power_readout_excludes_cells_with_too_few_points():
     txt, ok = _fake_panel(n_usable=10, points=12)
     assert ok is False
     assert "need ≥2 scorable cells" in txt
+
+
+def test_on_import_sensor_results_blocks_without_a_grid_and_loads_with_one(monkeypatch):
+    """The Import button reuses the ONE band-result loader (which threads each grid point's true
+    position into the merge). It refuses when no grid is loaded — importing then would silently score
+    the reconstruction against a recomputed layout — and on success points the operator at the tab."""
+    from unittest.mock import MagicMock
+    from raman.app import dialogs
+    from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+    monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: "results.csv")
+
+    # 1. no sensor-placement grid -> refuses, never loads
+    ns = MagicMock(); ns._state = {}
+    SensorPlacementMixin._on_import_sensor_results(ns)
+    assert not ns._load_band_result.called, "must not import without a grid to attach positions to"
+
+    # 2. grid present -> opens the loader and hints at Field Reconstruction on success
+    ns2 = MagicMock(); ns2._state = {"sensor_placement": {"version": 1}}
+    ns2._load_band_result = MagicMock(return_value="loaded 2841 points across 24 cell(s)")
+    SensorPlacementMixin._on_import_sensor_results(ns2)
+    ns2._load_band_result.assert_called_once_with("results.csv")
+    assert any("Field Reconstruction" in str(c.args[0]) for c in ns2._log.call_args_list), (
+        "a successful import must point the operator at the analysis tab")
+
+    # 3. loader error -> no Field-Reconstruction hint
+    ns3 = MagicMock(); ns3._state = {"sensor_placement": {"version": 1}}
+    ns3._load_band_result = MagicMock(return_value="ERROR: could not read — bad file")
+    SensorPlacementMixin._on_import_sensor_results(ns3)
+    assert not any("Field Reconstruction" in str(c.args[0]) for c in ns3._log.call_args_list)

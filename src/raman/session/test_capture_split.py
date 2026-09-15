@@ -1,0 +1,523 @@
+"""Tests for capture_split — registering a shared multi-well capture and cutting wells out of it.
+
+One image over N wells is a scientific instrument, not a convenience: one lamp, one gain, one instant,
+so those wells' fluorescence is comparable by construction. Everything here exists to keep that claim
+true — the region coordinates must land in the PARENT's frame (the illumination model is indexed
+there), and every well cut from one capture must carry that capture's id.
+"""
+import pytest
+
+from raman.session.capture_split import (
+    assign_cells_to_regions,
+    assign_regions,
+    combine_region_segmentations,
+    commit_capture,
+    display_to_parent,
+    landmark_coverage,
+    plan_slide_regions,
+    region_of_point,
+    region_size_notice,
+    register_capture,
+    split_cells_by_region,
+    stamp_wells,
+    write_slide_wells,
+)
+from raman.session.experiment import new_experiment
+
+
+def _exp():
+    e = new_experiment(name="x", experiment_id="e")
+    e.folder = "/tmp/e.rexp"
+    return e
+
+
+# --- registering the capture ----------------------------------------------------------------------
+
+def test_register_capture_records_the_images_and_mints_an_id():
+    e = _exp()
+    cap_id = register_capture(e, bf="/img/plate_BF.tif", fl="/img/plate_FL.tif", um_per_px=0.62)
+    cap = e.captures[cap_id]
+    assert cap["bf"] == "/img/plate_BF.tif" and cap["fl"] == "/img/plate_FL.tif"
+    assert cap["um_per_px"] == 0.62
+
+
+def test_register_capture_ids_are_stable_and_do_not_collide():
+    e = _exp()
+    a = register_capture(e, bf="/img/one.tif")
+    b = register_capture(e, bf="/img/two.tif")
+    assert a != b and set(e.captures) == {a, b}
+
+
+def test_a_capture_needs_a_brightfield():
+    with pytest.raises(ValueError, match="bright"):
+        register_capture(_exp(), bf="")
+
+
+def test_fluorescence_is_optional():
+    e = _exp()
+    cap_id = register_capture(e, bf="/img/plate_BF.tif")
+    assert e.captures[cap_id].get("fl") is None
+
+
+# --- display coordinates -> parent coordinates ------------------------------------------------------
+
+def test_display_to_parent_scales_a_region_drawn_on_a_downsampled_view():
+    """The operator draws on a view that is downsampled for speed; the stored region must be in FULL
+    parent pixels, because that is the frame the illumination model and every crop are indexed in."""
+    assert display_to_parent((10, 20, 30, 40), scale=4.0) == (40, 80, 120, 160)
+
+
+def test_display_to_parent_is_identity_at_full_resolution():
+    assert display_to_parent((5, 6, 7, 8), scale=1.0) == (5, 6, 7, 8)
+
+
+def test_display_to_parent_rounds_outward_so_a_region_never_loses_edge_pixels():
+    """Rounding the origin down and the extent up keeps a cell that sits on the boundary inside the
+    well it was drawn into, rather than clipped out of both."""
+    x, y, w, h = display_to_parent((10.6, 20.6, 30.2, 40.2), scale=2.0)
+    assert (x, y) == (21, 41)
+    assert x + w >= round((10.6 + 30.2) * 2) and y + h >= round((20.6 + 40.2) * 2)
+
+
+def test_display_to_parent_refuses_a_scale_that_is_not_positive():
+    with pytest.raises(ValueError):
+        display_to_parent((0, 0, 1, 1), scale=0)
+
+
+# --- assigning regions to wells ---------------------------------------------------------------------
+
+def test_assign_regions_writes_a_crop_source_per_well():
+    e = _exp()
+    cap = register_capture(e, bf="/img/plate_BF.tif", fl="/img/plate_FL.tif")
+    assign_regions(e, cap, {"A1": (120, 80, 900, 900), "A3": (1380, 80, 900, 900)})
+    a1 = e.well("A1").source
+    assert a1 == {"kind": "crop", "capture": cap, "roi": [120, 80, 900, 900]}
+    assert e.well("A3").source["capture"] == cap
+    assert e.well_status_of("A1") == "imaged"
+
+
+def test_wells_cut_from_one_capture_share_its_id():
+    """That shared id IS the comparability claim — recorded, not remembered."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/plate_BF.tif")
+    assign_regions(e, cap, {"A1": (0, 0, 10, 10), "A3": (20, 0, 10, 10)})
+    assert e.well("A1").source["capture"] == e.well("A3").source["capture"] == cap
+
+
+def test_assign_regions_rejects_an_unknown_capture():
+    with pytest.raises(ValueError, match="capture"):
+        assign_regions(_exp(), "nope", {"A1": (0, 0, 5, 5)})
+
+
+def test_assign_regions_rejects_a_non_plate_well():
+    e = _exp()
+    cap = register_capture(e, bf="/img/x.tif")
+    with pytest.raises(ValueError):
+        assign_regions(e, cap, {"Z9": (0, 0, 5, 5)})
+
+
+def test_assign_regions_refuses_to_overwrite_a_well_that_holds_measurements():
+    """Re-pointing an acquired well at a raw region would orphan its segmentation and spectra behind
+    an image source that knows nothing about them."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/x.tif")
+    h = e.ensure_well("A1")
+    h.bundle_path, h.has_spectra = "/tmp/e.rexp/wells/A1.zip", True
+    with pytest.raises(ValueError, match="measurements"):
+        assign_regions(e, cap, {"A1": (0, 0, 5, 5)})
+
+
+def test_assign_regions_is_all_or_nothing():
+    """A partial assignment would leave some wells pointing into a capture and others not, with no
+    record of which half succeeded."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/x.tif")
+    with pytest.raises(ValueError):
+        assign_regions(e, cap, {"A1": (0, 0, 5, 5), "Z9": (0, 0, 5, 5)})
+    assert "A1" not in e.wells or not e.wells["A1"].source, "a rejected batch must write nothing"
+
+
+# --- the unequal-size notice (D6: freely sized, never refused) ---------------------------------------
+
+def test_regions_of_one_size_draw_no_notice():
+    assert region_size_notice({"A1": (0, 0, 900, 900), "A3": (1000, 0, 900, 900)}) is None
+
+
+def test_regions_of_different_sizes_draw_a_notice_but_are_allowed():
+    note = region_size_notice({"A1": (0, 0, 900, 900), "A3": (1000, 0, 700, 820)})
+    assert note and "900" in note and "700" in note
+    # It is a NOTICE, not a refusal: cells sitting off-centre is the normal case, and forcing one
+    # size would misframe wells to suit the comparison view.
+    e = _exp()
+    cap = register_capture(e, bf="/img/x.tif")
+    assign_regions(e, cap, {"A1": (0, 0, 900, 900), "A3": (1000, 0, 700, 820)})
+    assert e.well("A3").source["roi"] == [1000, 0, 700, 820]
+
+
+def test_a_single_region_draws_no_notice():
+    assert region_size_notice({"A1": (0, 0, 10, 10)}) is None
+
+
+# --- region membership: which coverslip does a point fall on? (Phase 1) ----------------------------
+#
+# One stitched image holds N coverslips side by side. A cell is assigned to a coverslip by its
+# CENTROID, in the PARENT's full-resolution frame — the same frame the regions are stored in.
+
+def _cell(cid, x, y):
+    """A minimal mosaic-cell dict: an id and a centroid in parent pixels."""
+    return {"id": cid, "x": float(x), "y": float(y)}
+
+
+def test_region_of_point_returns_the_well_whose_rectangle_contains_the_centroid():
+    # DISTINCT rectangles for DISTINCT wells, well apart: a point inside each must come back as
+    # that well and not the other, so a crossed region->well mapping cannot pass.
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 500, 100, 100)}
+    assert region_of_point(regions, 50, 50) == "A2"
+    assert region_of_point(regions, 550, 550) == "A4"
+
+
+def test_region_of_point_is_none_outside_every_region():
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 500, 100, 100)}
+    assert region_of_point(regions, 300, 300) is None
+
+
+def test_region_of_point_is_inclusive_of_the_far_edge():
+    """The far edge belongs to the region: display_to_parent ceils it for exactly this reason, so a
+    centroid that lands on the boundary stays inside the well rather than falling out of it."""
+    assert region_of_point({"A2": (0, 0, 100, 100)}, 100, 100) == "A2"
+
+
+def test_region_of_point_breaks_a_shared_edge_tie_by_sorted_well_id():
+    """Two coverslips can be drawn touching at an edge. A centroid on that shared edge is inside both,
+    so membership must resolve DETERMINISTICALLY — by sorted well id — or two runs disagree and a cell
+    silently changes wells. The dict is built A4-first so a first-match-wins bug would answer A4."""
+    regions = {"A4": (100, 0, 100, 100), "A2": (0, 0, 100, 100)}
+    assert region_of_point(regions, 100, 50) == "A2"
+
+
+# --- assigning a whole segmentation's cells to the coverslips --------------------------------------
+
+def test_assign_cells_to_regions_groups_each_cell_under_its_region():
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 500, 100, 100)}
+    a2_cell, a4_cell = _cell(1, 50, 50), _cell(2, 550, 550)
+    out = assign_cells_to_regions([a2_cell, a4_cell], regions)
+    assert out["by_well"]["A2"] == [a2_cell]
+    assert out["by_well"]["A4"] == [a4_cell]
+    assert out["unassigned"] == []
+
+
+def test_assign_cells_to_regions_keeps_cells_between_coverslips_under_unassigned():
+    """The gap between two coverslips is real estate that can hold debris. A cell there is a fact about
+    the slide, KEPT and reported — silently dropping it would make the counts stop adding up with no
+    way to notice."""
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 500, 100, 100)}
+    gap_cell = _cell(9, 300, 300)
+    out = assign_cells_to_regions([_cell(1, 50, 50), gap_cell], regions)
+    assert out["unassigned"] == [gap_cell]
+    # KEPT, not dropped: every input cell is accounted for in exactly one bucket.
+    placed = sum(len(v) for v in out["by_well"].values()) + len(out["unassigned"])
+    assert placed == 2
+
+
+def test_assign_cells_to_regions_keeps_a_cell_whose_centroid_is_unusable():
+    """A missing or NaN centroid belongs to no region — the cell is KEPT under unassigned rather than
+    crashing the split. A missing key is the load-bearing case: ``float(None)`` would raise and abort
+    the whole split unless it is caught."""
+    regions = {"A2": (0, 0, 100, 100)}
+    no_centroid = {"id": 5}                                  # no x/y at all -> cell.get returns None
+    nan_cell = {"id": 6, "x": float("nan"), "y": float("nan")}
+    out = assign_cells_to_regions([no_centroid, nan_cell], regions)
+    assert out["unassigned"] == [no_centroid, nan_cell]
+    assert out["by_well"]["A2"] == []
+
+
+def test_assign_cells_to_regions_lists_every_region_even_one_with_no_cells():
+    """A coverslip that caught no cells still appears with a count of zero, so the interface can show
+    'A6: 0 cells' rather than omitting it as if it were never drawn."""
+    regions = {"A2": (0, 0, 100, 100), "A6": (500, 500, 100, 100)}
+    out = assign_cells_to_regions([_cell(1, 50, 50)], regions)
+    assert out["by_well"]["A6"] == []
+
+
+def test_a_boundary_cell_lands_in_one_well_and_the_same_one_on_a_rerun():
+    """The done-criterion: a cell near a region boundary lands in exactly ONE well, and the same well
+    every run. Touching regions, centroid on the shared edge."""
+    regions = {"A4": (100, 0, 100, 100), "A2": (0, 0, 100, 100)}
+    boundary = _cell(7, 100, 50)
+    first = assign_cells_to_regions([boundary], regions)
+    second = assign_cells_to_regions([boundary], regions)
+    assert first["by_well"]["A2"] == [boundary] and first["by_well"]["A4"] == []
+    assert first == second
+
+
+# --- overlapping regions are refused (membership must be unambiguous) ------------------------------
+
+def test_assign_regions_refuses_overlapping_regions():
+    """Two rectangles that share area make a cell in the overlap countable into two wells. Refused at
+    assignment time, all-or-nothing like the other checks."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/x.tif")
+    with pytest.raises(ValueError, match="overlap"):
+        assign_regions(e, cap, {"A2": (0, 0, 100, 100), "A4": (50, 50, 100, 100)})
+    assert "A2" not in e.wells or not e.wells["A2"].source, "a rejected batch must write nothing"
+
+
+def test_assign_regions_allows_regions_that_only_touch_at_an_edge():
+    """Adjacent coverslips share a boundary line but no AREA — that is the normal way to draw them and
+    must be allowed. The shared-edge tie in region_of_point is what keeps membership unambiguous."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/x.tif")
+    assign_regions(e, cap, {"A2": (0, 0, 100, 100), "A4": (100, 0, 100, 100)})
+    assert e.well("A2").source["roi"] == [0, 0, 100, 100]
+    assert e.well("A4").source["roi"] == [100, 0, 100, 100]
+
+
+# --- landmark coverage: warn (never block) on a coverslip with no fiducial -------------------------
+
+def test_landmark_coverage_names_a_region_with_no_landmark_inside_it():
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 500, 100, 100)}
+    landmarks = [{"pixel": [50, 50], "stage": [1.0, 2.0]}]      # inside A2 only
+    assert landmark_coverage(regions, landmarks) == ["A4"]
+
+
+def test_landmark_coverage_is_empty_when_every_region_holds_a_landmark():
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 500, 100, 100)}
+    landmarks = [{"pixel": [50, 50], "stage": [1.0, 2.0]},
+                 {"pixel": [550, 550], "stage": [3.0, 4.0]}]
+    assert landmark_coverage(regions, landmarks) == []
+
+
+def test_landmark_coverage_ignores_a_landmark_with_no_placed_pixel():
+    """An un-placed landmark (pixel None) is not coverage of anything — it has no location on the
+    image yet."""
+    regions = {"A2": (0, 0, 100, 100)}
+    assert landmark_coverage(regions, [{"pixel": None, "stage": None}]) == ["A2"]
+
+
+def test_landmark_coverage_returns_the_wells_sorted():
+    regions = {"A4": (500, 500, 100, 100), "A2": (0, 0, 100, 100)}
+    assert landmark_coverage(regions, []) == ["A2", "A4"]
+
+
+# --- splitting one parent segmentation into per-well cells, translated to each region frame --------
+#
+# Cell coordinates are stored per well, so a cell segmented in the PARENT frame must be translated
+# into its region's OWN frame (x - origin_x) — the same origin view_repair._bundle_well_frame uses to
+# cut the well back out later. A coordinate left in the parent frame would place every target on the
+# wrong part of the coverslip and look entirely plausible.
+
+def _seg_cell(cid, x, y, **extra):
+    cell = {"id": cid, "x": float(x), "y": float(y), "area_px": 42}
+    cell.update(extra)
+    return cell
+
+
+def test_split_cells_by_region_translates_the_centroid_into_the_region_frame():
+    # ox != oy so an axis swap is visible; local x != local y so a swapped translation is caught.
+    regions = {"A2": (10, 20, 100, 100)}
+    out = split_cells_by_region([_seg_cell(1, 15, 27)], regions)
+    cell = out["by_well"]["A2"][0]
+    assert (cell["x"], cell["y"]) == (5.0, 7.0)
+
+
+def test_split_cells_by_region_translates_the_outline_points_too():
+    """The per-cell outline is a coordinate too; left in the parent frame it draws over the wrong
+    pixels when the well is reopened as a crop."""
+    regions = {"A2": (10, 20, 100, 100)}
+    out = split_cells_by_region([_seg_cell(1, 15, 27, outline=[[15.0, 27.0], [30.0, 40.0]])], regions)
+    assert out["by_well"]["A2"][0]["outline"] == [[5.0, 7.0], [20.0, 20.0]]
+
+
+def test_split_cells_by_region_does_not_mutate_the_input_cells():
+    """The parent-frame cells are shared (the whole-slide export reads them). Translating in place
+    would silently move every exported target by one region's origin."""
+    regions = {"A2": (10, 20, 100, 100)}
+    original = _seg_cell(1, 15, 27, outline=[[15.0, 27.0]])
+    split_cells_by_region([original], regions)
+    assert (original["x"], original["y"]) == (15.0, 27.0)
+    assert original["outline"] == [[15.0, 27.0]]
+
+
+def test_split_cells_by_region_routes_each_cell_to_its_own_regions_frame():
+    """Two coverslips with DISTINCT origins: a cell must be translated by ITS well's origin, not the
+    other's — a crossed mapping would push a coordinate negative."""
+    regions = {"A2": (10, 20, 100, 100), "A4": (500, 600, 100, 100)}
+    out = split_cells_by_region([_seg_cell(1, 15, 27), _seg_cell(2, 515, 627)], regions)
+    assert (out["by_well"]["A2"][0]["x"], out["by_well"]["A2"][0]["y"]) == (5.0, 7.0)
+    assert (out["by_well"]["A4"][0]["x"], out["by_well"]["A4"][0]["y"]) == (15.0, 27.0)
+
+
+def test_split_cells_by_region_keeps_unassigned_cells_untouched_in_the_parent_frame():
+    regions = {"A2": (10, 20, 100, 100)}
+    gap = _seg_cell(9, 300, 300)
+    out = split_cells_by_region([gap], regions)
+    assert out["unassigned"] == [gap]
+    assert (out["unassigned"][0]["x"], out["unassigned"][0]["y"]) == (300.0, 300.0)
+
+
+def test_split_cells_by_region_preserves_the_other_cell_fields():
+    regions = {"A2": (10, 20, 100, 100)}
+    out = split_cells_by_region([_seg_cell(7, 15, 27, fl={"0": 1234.0}, excluded=True)], regions)
+    cell = out["by_well"]["A2"][0]
+    assert cell["id"] == 7 and cell["area_px"] == 42
+    assert cell["fl"] == {"0": 1234.0} and cell["excluded"] is True
+
+
+# --- committing a slide capture as one transaction (shared by both entry points) ------------------
+
+def test_commit_capture_registers_the_image_and_points_each_well_at_its_region():
+    e = _exp()
+    cap = commit_capture(e, bf="/img/slide_BF.tif", fl="/img/slide_FL.tif",
+                         regions={"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)})
+    assert e.captures[cap]["bf"] == "/img/slide_BF.tif"
+    assert e.well("A2").source == {"kind": "crop", "capture": cap, "roi": [0, 0, 100, 100]}
+    assert e.well("A4").source["capture"] == cap
+
+
+def test_commit_capture_rolls_back_the_capture_when_assignment_fails():
+    """Register and assign are ONE transaction: a failed assignment must leave no orphan capture
+    behind, or a File > Open Experiment would carry a capture that points at nothing."""
+    e = _exp()
+    before = dict(e.captures)
+    with pytest.raises(ValueError, match="overlap"):
+        commit_capture(e, bf="/img/x.tif", fl=None,
+                       regions={"A2": (0, 0, 100, 100), "A4": (50, 50, 100, 100)})  # overlap
+    assert e.captures == before, "the just-registered capture must be popped on failure"
+    assert "A2" not in e.wells or not e.wells["A2"].source
+
+
+# --- the Targeting-side draw-and-commit orchestration (dialog injected, so it is Qt-free) ----------
+
+def test_plan_slide_regions_commits_the_drawn_regions_and_returns_them():
+    e = _exp()
+    out = plan_slide_regions(e, bf="/img/slide.tif", fl="/img/slide_fl.tif",
+                             split=lambda bf, wells: {"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)})
+    assert out == {"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)}
+    assert e.well("A2").source["kind"] == "crop"
+
+
+def test_plan_slide_regions_offers_only_non_acquired_wells_to_the_dialog():
+    """A well that already holds measurements is not on offer — the one-pass rule, enforced first at
+    the point where the operator chooses, not only at the data layer."""
+    e = _exp()
+    h = e.ensure_well("A2")
+    h.bundle_path, h.has_spectra = "/tmp/e.rexp/wells/A2.zip", True     # acquired
+    seen = {}
+
+    def _split(bf, wells):
+        seen["wells"] = list(wells)
+        return None
+    plan_slide_regions(e, bf="/img/s.tif", fl=None, split=_split)
+    assert "A2" not in seen["wells"] and "A4" in seen["wells"]
+
+
+def test_plan_slide_regions_returns_none_when_the_draw_is_cancelled():
+    e = _exp()
+    assert plan_slide_regions(e, bf="/img/s.tif", fl=None, split=lambda bf, wells: None) is None
+    assert not e.captures, "a cancelled draw commits nothing"
+
+
+def test_plan_slide_regions_propagates_an_overlap_refusal():
+    """The dialog cannot catch overlapping rectangles (it only checks names); the refusal must reach
+    the operator, not be swallowed into a silent no-op."""
+    e = _exp()
+    with pytest.raises(ValueError, match="overlap"):
+        plan_slide_regions(e, bf="/img/s.tif", fl=None,
+                           split=lambda bf, wells: {"A2": (0, 0, 100, 100), "A4": (50, 50, 100, 100)})
+
+
+# --- distributing ONE parent segmentation to the wells and writing each (Phase 3) -----------------
+#
+# The whole slide is segmented once; those cells are split by coverslip and written per well. The
+# materialize step resets well-scoped state (landmarks, cells) to pristine, so the slide's calibration
+# has to be RE-INJECTED onto each well or view_repair._calibration_ran reports no calibration.
+
+def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibration():
+    state = {}
+    saved = {}
+
+    def _materialize(well_id):
+        state["landmarks"] = []          # what reset_well_state does when it materializes a crop
+        state["mosaic_cells"] = []
+
+    def _save(well_id):
+        saved[well_id] = {
+            "cells": [dict(c) for c in state["mosaic_cells"]],
+            "landmarks": [dict(lm) for lm in state["landmarks"]],
+            "um_per_px": state.get("um_per_px"),
+            "seg_params": dict(state.get("seg_params") or {}),
+        }
+
+    slide_lms = [{"pixel": [1, 1], "stage": [2, 2]}, {"pixel": [3, 3], "stage": [4, 4]}]
+    regions = {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
+    parent = [_seg_cell(1, 15, 27), _seg_cell(2, 550, 40), _seg_cell(9, 300, 300)]   # A2, A4, gap
+    report = write_slide_wells(
+        state, regions=regions, parent_cells=parent, seg_params={"diameter_px": 30},
+        landmarks=slide_lms, um_per_px=0.5,
+        materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
+    # cells arrive translated into each well's own frame
+    assert (saved["A2"]["cells"][0]["x"], saved["A2"]["cells"][0]["y"]) == (5.0, 7.0)
+    assert saved["A4"]["cells"][0]["x"] == 50.0
+    # the slide fit is carried onto each well AFTER the materialize reset cleared it
+    assert len(saved["A2"]["landmarks"]) == 2 and len(saved["A4"]["landmarks"]) == 2
+    assert saved["A2"]["um_per_px"] == 0.5 and saved["A2"]["seg_params"]["diameter_px"] == 30
+    assert report["by_well"] == {"A2": 1, "A4": 1} and report["unassigned"] == 1
+
+
+def test_write_slide_wells_computes_readouts_on_the_wells_cells_before_saving():
+    """The order is materialize, set this well's cells, compute readouts, save — so the readouts are
+    measured on the well's cells, not on the empty post-materialize state."""
+    order = []
+    state = {}
+    write_slide_wells(
+        state, regions={"A2": (0, 0, 100, 100)}, parent_cells=[_seg_cell(1, 50, 50)],
+        seg_params={}, landmarks=[], um_per_px=0.5,
+        materialize=lambda w: order.append(("materialize", len(state.get("mosaic_cells", [])))),
+        compute_readouts=lambda: order.append(("compute", len(state["mosaic_cells"]))),
+        save_well=lambda w: order.append(("save", len(state["mosaic_cells"]))))
+    assert ("compute", 1) in order
+    assert order.index(("compute", 1)) < order.index(("save", 1))
+
+
+def test_combine_region_segmentations_translates_to_parent_and_renumbers():
+    """Segmenting each coverslip on its own gives region-local cells with per-region ids; combining
+    them back into ONE slide-frame list means translating each by its region origin and renumbering
+    into a single id sequence so downstream (split, export) sees a normal whole-slide segmentation."""
+    regions = {"A2": (10, 20, 100, 100), "A4": (500, 600, 100, 100)}
+    region_cells = {
+        "A2": [{"id": 1, "x": 5.0, "y": 7.0, "area_px": 30, "outline": [[5.0, 7.0], [8.0, 9.0]]}],
+        "A4": [{"id": 1, "x": 15.0, "y": 27.0, "area_px": 40}],
+    }
+    out = combine_region_segmentations(regions, region_cells)
+    assert len(out) == 2
+    assert (out[0]["x"], out[0]["y"]) == (15.0, 27.0)        # A2: 5+10, 7+20
+    assert out[0]["outline"] == [[15.0, 27.0], [18.0, 29.0]]
+    assert (out[1]["x"], out[1]["y"]) == (515.0, 627.0)      # A4: 15+500, 27+600
+    assert [c["id"] for c in out] == [1, 2]                  # one id sequence across coverslips
+    assert region_cells["A2"][0]["x"] == 5.0, "inputs must not be mutated"
+
+
+def test_combine_region_segmentations_preserves_other_cell_fields():
+    regions = {"A2": (0, 0, 100, 100)}
+    out = combine_region_segmentations(regions, {"A2": [{"id": 7, "x": 5.0, "y": 5.0, "area_px": 12,
+                                                         "fl": {"0": 99.0}}]})
+    assert out[0]["area_px"] == 12 and out[0]["fl"] == {"0": 99.0}
+
+
+def test_stamp_wells_tags_each_cell_with_its_coverslip_for_the_export():
+    """The one exported point list carries which coverslip each point is on: a cell gets its well, a
+    cell in the gap gets None (an untagged, single-well-style name). Input cells are not mutated."""
+    regions = {"A2": (0, 0, 100, 100), "A4": (500, 0, 100, 100)}
+    src = [_seg_cell(1, 50, 50), _seg_cell(2, 550, 50), _seg_cell(9, 300, 50)]
+    out = stamp_wells(src, regions)
+    assert [c.get("well") for c in out] == ["A2", "A4", None]
+    assert "well" not in src[0], "the source cells must not be mutated"
+
+
+def test_write_slide_wells_saves_every_region_even_one_with_no_cells():
+    saved = []
+    write_slide_wells(
+        {}, regions={"A2": (0, 0, 100, 100), "A6": (500, 0, 100, 100)},
+        parent_cells=[_seg_cell(1, 50, 50)], seg_params={}, landmarks=[], um_per_px=0.5,
+        materialize=lambda w: None, compute_readouts=lambda: None, save_well=lambda w: saved.append(w))
+    assert sorted(saved) == ["A2", "A6"]     # A6 caught no cells but is still a well of the slide

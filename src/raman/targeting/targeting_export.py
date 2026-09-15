@@ -86,11 +86,16 @@ def _stage_targets_for_cells(items, transform, fac, npts, sampler):
     the coordinate transform are identical everywhere. ``sampler(cell, npts)``
     yields the per-cell points (the app injects its memoized cache so a live
     preview reuses geometry instead of re-rasterizing every outline)."""
+    from raman.session.pointlist_results import well_tagged_name
     rows = []                                   # (name, px, py, cell_id)
     for prefix, c in items:
         cid = int(c.get("id", 0))
+        # A multi-coverslip slide exports one point list for N wells; a cell that knows its well gets
+        # a '{well}__' tag so a returned spectrum routes to the right sample (cell ids are unique only
+        # within one coverslip). A cell with no 'well' is untagged — the single-well name is unchanged.
+        well = c.get("well")
         for k, (px, py) in enumerate(sampler(c, npts)):
-            rows.append((f"{prefix}c{cid}_p{k}", px, py, cid))
+            rows.append((well_tagged_name(well, f"{prefix}c{cid}_p{k}"), px, py, cid))
     if not rows:
         return []
     pix = np.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)

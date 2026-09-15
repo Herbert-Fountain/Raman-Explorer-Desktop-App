@@ -74,12 +74,82 @@ class DisplayMixin(_Base):
         self._cells_item.setSize(size_data)
         self._blanks_item.setSize(size_data)
 
+    def _fl_overview_visible(self) -> bool:
+        """Whether the FL OVERVIEW layer should show right now: the FL toggle is on, an FL image is
+        loaded, and the full-res detail is NOT covering the viewport (when it is, the overview is
+        hidden so the two semi-transparent overlays do not stack into a darker patch)."""
+        return (self._tgl_fl.isChecked()
+                and getattr(self._fl_item, "image", None) is not None
+                and self._lod_detail_region["box"] is None)
+
+    def _clear_lod_detail(self) -> None:
+        """Drop the full-res detail overlays (bright field AND fluorescence) and fall back to the
+        overviews — the FL overview returns to view because the detail no longer covers it."""
+        self._bf_detail.clear()
+        self._fl_detail.clear()
+        self._lod_detail_region["box"] = None
+        self._fl_item.setVisible(self._fl_overview_visible())
+
+    def _fl_offset(self):
+        """The operator's FL-to-BF alignment nudge as (dx, dy) floats, in full-res pixels. The FL overlay
+        (overview AND zoom-in detail) is drawn shifted by this, and readout sampling is shifted to match,
+        so the value reported for a cell is taken where the FL is aligned on screen. (0, 0) is identity."""
+        off = (self._state.get("fl") or {}).get("offset") or (0, 0)
+        try:
+            return float(off[0]), float(off[1])
+        except (TypeError, ValueError, IndexError):
+            return 0.0, 0.0
+
+    def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect) -> None:
+        """Crop the full-res FL for the same region as the bright-field detail onto ``_fl_detail`` so
+        the fluorescence sharpens on zoom exactly like the bright field, matching the FL overview's
+        colour / opacity / levels, and hide the overview while the detail covers the viewport. A no-op
+        that leaves the overview showing when no FL is loaded."""
+        import numpy as _np
+        stack = (self._state.get("fl") or {}).get("stack")
+        fl_on = self._tgl_fl.isChecked()
+        if stack is None:
+            self._fl_detail.clear()
+            self._fl_item.setVisible(fl_on and getattr(self._fl_item, "image", None) is not None)
+            return
+        fcrop = _np.asarray(stack[0])[cy0:cy1, cx0:cx1]
+        lv = getattr(self._fl_item, "levels", None)
+        if lv is not None:
+            self._fl_detail.setImage(fcrop, levels=(float(lv[0]), float(lv[1])), autoLevels=False)
+        else:
+            self._fl_detail.setImage(fcrop, autoLevels=False)
+        _dx, _dy = self._fl_offset()
+        self._fl_detail.setRect(rect.translated(_dx, _dy) if (_dx or _dy) else rect)
+        self._fl_detail.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
+        self._fl_detail.setOpacity(self._sld_fl_opacity.value() / 100.0)
+        self._fl_detail.setVisible(fl_on)
+        self._fl_item.setVisible(False)     # the detail covers the viewport → don't double-draw the FL
+
+    @staticmethod
+    def _centered_prefetch_box(x0, y0, x1, y1, W, H, crop_max):
+        """A large full-res crop, side ``crop_max`` (or the whole image if smaller), CENTERED on the
+        viewport ``[x0,x1]×[y0,y1]`` and clamped inside the ``W×H`` image.
+
+        Prefetching this instead of a viewport-hugging crop is what makes click-drag panning smooth:
+        the loaded region extends far beyond the view, so an ordinary drag stays INSIDE the already-
+        loaded full-res pixels rather than sliding onto the coarse overview and triggering a reload. The
+        box always covers the viewport (``crop_max`` is larger than the zoom threshold that enables
+        detail at all), so the returned crop can never be smaller than what is on screen."""
+        cw = min(int(crop_max), int(W))
+        ch = min(int(crop_max), int(H))
+        ccx = (int(x0) + int(x1)) // 2
+        ccy = (int(y0) + int(y1)) // 2
+        cx0 = min(max(0, ccx - cw // 2), max(0, int(W) - cw))
+        cy0 = min(max(0, ccy - ch // 2), max(0, int(H) - ch))
+        return int(cx0), int(cy0), int(cx0 + cw), int(cy0 + ch)
+
     def _lod_update_single(self):
         """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
-        in past a threshold, crop the visible region from the full-res array
-        (_state["bf_img"]) onto _bf_detail so native pixels show through the
-        downsampled overview; clear it when zoomed out. No-op until a big BF
-        (overview downsample factor > 1) is loaded.
+        in past a threshold, crop the visible region from the full-res arrays
+        (the bright field AND the FL stack) onto _bf_detail / _fl_detail so
+        native pixels show through the downsampled overviews; clear them when
+        zoomed out. No-op until a big BF (overview downsample factor > 1) is
+        loaded.
 
         To keep panning sharp, the crop covers the viewport PLUS a margin, and
         a re-crop is skipped entirely while the viewport stays inside the
@@ -89,7 +159,7 @@ class DisplayMixin(_Base):
         full = self._state.get("bf_img")
         ds = self._state.get("bf_overview_ds", 1)
         if full is None or ds <= 1:
-            self._bf_detail.clear(); self._lod_detail_region["box"] = None
+            self._clear_lod_detail()
             return
         try:
             H, W = int(full.shape[0]), int(full.shape[1])
@@ -99,7 +169,7 @@ class DisplayMixin(_Base):
             vw = x1 - x0; vh = y1 - y0
             DETAIL_MAX = 4000     # only crop once the view is small/cheap enough
             if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
-                self._bf_detail.clear(); self._lod_detail_region["box"] = None
+                self._clear_lod_detail()
                 return
             # Already-loaded native pixels cover the viewport → nothing to do.
             # A crop stays valid for any sub-view of the region it covers, so
@@ -110,29 +180,27 @@ class DisplayMixin(_Base):
                     and box[0] <= x0 and box[1] <= y0
                     and box[2] >= x1 and box[3] >= y1):
                 return
-            # Load the viewport PLUS a margin so the next few small drags land
-            # inside the crop. Cap the crop side so the margin can't blow up
-            # memory near the DETAIL_MAX zoom.
-            MARGIN = 0.4; CROP_MAX = 6000
-            mx = int(vw * MARGIN); my = int(vh * MARGIN)
-            cx0 = max(0, x0 - mx); cy0 = max(0, y0 - my)
-            cx1 = min(W, x1 + mx); cy1 = min(H, y1 + my)
-            if (cx1 - cx0) > CROP_MAX or (cy1 - cy0) > CROP_MAX:
-                cx0, cy0, cx1, cy1 = x0, y0, x1, y1     # margin too big → exact
+            # Prefetch a LARGE region CENTERED on the viewport, not a viewport-hugging crop: an
+            # ordinary click-drag then stays inside the already-loaded full-res pixels instead of
+            # sliding onto the coarse overview and re-loading when it stops. CROP_MAX bounds the one-time
+            # upload and the GPU texture (8192 is within every modern GPU's max texture size).
+            CROP_MAX = 8192
+            cx0, cy0, cx1, cy1 = self._centered_prefetch_box(x0, y0, x1, y1, W, H, CROP_MAX)
             crop = full[cy0:cy1, cx0:cx1]
             lv = getattr(self._bf_item, "levels", None)
+            _rect = _QRectF_lod(float(cx0), float(cy0), float(cx1 - cx0), float(cy1 - cy0))
             if lv is not None:
                 self._bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])),
                                     autoLevels=False)
             else:
                 self._bf_detail.setImage(crop, autoLevels=False)
-            self._bf_detail.setRect(_QRectF_lod(float(cx0), float(cy0),
-                                           float(cx1 - cx0), float(cy1 - cy0)))
+            self._bf_detail.setRect(_rect)
             self._bf_detail.setVisible(self._tgl_bf.isChecked())
             self._lod_detail_region["box"] = (cx0, cy0, cx1, cy1)
+            self._composite_fl_detail(cx0, cy0, cx1, cy1, _rect)   # sharpen the FL for the same region
         except Exception as _exc:
             _logger.debug(f"[LOD-single] detail skipped: {_exc}")
-            self._bf_detail.clear(); self._lod_detail_region["box"] = None
+            self._clear_lod_detail()
 
     def _lod_update(self):
         """When a stitched mosaic is loaded and the user zooms in past a
@@ -330,6 +398,8 @@ class DisplayMixin(_Base):
                     self._bf_detail.setLevels(lv)
             elif getattr(self._fl_item, "image", None) is not None:
                 self._fl_item.setLevels(lv)
+                if getattr(self._fl_detail, "image", None) is not None:
+                    self._fl_detail.setLevels(lv)
         except Exception:
             _logger.debug("brightness/contrast display level update skipped", exc_info=True)
 
@@ -346,8 +416,14 @@ class DisplayMixin(_Base):
     def _on_toggle_layers(self, _=None):
         self._bf_item.setVisible(self._tgl_bf.isChecked())
         self._bf_detail.setVisible(self._tgl_bf.isChecked())
-        self._fl_item.setVisible(self._tgl_fl.isChecked()
-                            and getattr(self._fl_item, "image", None) is not None)
+        # FL: when zoomed in the full-res detail is what shows and the overview is hidden; when zoomed
+        # out the overview shows. _fl_overview_visible() encodes exactly that, and the detail follows
+        # the toggle only while it is actually covering the viewport (a box is loaded).
+        _fl_on = self._tgl_fl.isChecked() and getattr(self._fl_item, "image", None) is not None
+        _detail_active = (self._lod_detail_region["box"] is not None
+                          and getattr(self._fl_detail, "image", None) is not None)
+        self._fl_detail.setVisible(_fl_on and _detail_active)
+        self._fl_item.setVisible(self._fl_overview_visible())
 
     def _apply_view_flip(self):
         try:
@@ -431,6 +507,34 @@ class DisplayMixin(_Base):
         self._ld_resyncers.append(_resync_chk)
         return chk
 
+    def _clear_well_display(self):
+        """Blank the images and filenames this view shows for a well, back to the launch state.
+
+        Clearing ``AppState`` does not clear the CANVAS: a pyqtgraph ``ImageItem`` keeps the pixels it
+        was last given, and a QLabel keeps its text, so a well opened after another showed the previous
+        well's bright field and its filename with an empty state behind them. The data was right and
+        only the picture was wrong — which is the failure mode nothing downstream can catch.
+
+        The status labels are NOT set here: ``_refresh_fl_status`` and ``_refresh_readouts_indicator``
+        already derive theirs from state, so calling them after a reset IS the clear. Only the two
+        image items and the bright-field filename have no state-derived refresher of their own.
+        """
+        # _bf_detail / _fl_detail are the zoom-in layers holding full-res pixels cropped from bf_img /
+        # the FL stack — they survive independently of the overview items and would keep showing the
+        # previous well at high zoom.
+        for name in ("_bf_item", "_fl_item", "_bf_detail", "_fl_detail"):
+            item = getattr(self, name, None)
+            if item is None:
+                continue
+            try:
+                item.clear()
+            except Exception:
+                _logger.debug("clearing image item %s failed", name, exc_info=True)
+        lbl = getattr(self, "_lbl_bf_filename", None)
+        if lbl is not None:
+            lbl.setText("(no file loaded)")          # exactly what a fresh launch shows
+            lbl.setStyleSheet("color: gray;")
+
     def _refresh_fl_status(self):
         # Show JUST the fluorescence tiff's filename (like the brightfield name above it), not the
         # channel-count / dimensions / rotation detail.
@@ -445,6 +549,107 @@ class DisplayMixin(_Base):
         self._lbl_fl_status.setText(_fl_name or "(loaded)")
         self._lbl_fl_status.setStyleSheet("color: black;")
 
+    def _reset_fl_controls(self):
+        """Return the fluorescence controls to their no-FL state (rotate / compute / align / overlay off)."""
+        for _b in ("_btn_rotate_fl", "_btn_compute_readouts", "_btn_reset_fl_align",
+                   "_spn_fl_dx", "_spn_fl_dy"):
+            _w = getattr(self, _b, None)
+            if _w is not None:
+                _w.setEnabled(False)
+        for _sn in ("_spn_fl_dx", "_spn_fl_dy"):     # zero the nudge without firing _nudge_fl
+            _s = getattr(self, _sn, None)
+            if _s is not None:
+                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+        _t = getattr(self, "_tgl_fl", None)
+        if _t is not None:
+            _t.blockSignals(True)
+            _t.setChecked(False)
+            _t.setEnabled(False)
+            _t.blockSignals(False)
+
+    def _remove_fl(self):
+        """Unload the fluorescence image + its channels/readouts, keeping the bright field and cells
+        (the FL is optional and same-field-of-view, so removing it is a local clear). No-op if none is
+        loaded."""
+        _fl = self._state.get("fl")
+        if not isinstance(_fl, dict) or _fl.get("stack") is None:
+            return
+        _fl["stack"] = None
+        _fl["path"] = None
+        _fl["orig_name"] = None
+        _fl["offset"] = [0, 0]           # a new FL needs its own alignment; don't carry this one's nudge
+        _fl.pop("readout_flatfield", None)
+        try:
+            self._fl_item.clear()
+            self._fl_detail.clear()
+        except Exception:
+            _logger.debug("clearing the FL image items on remove failed", exc_info=True)
+        self._rebuild_fl_rows()          # stack is None now → drops every per-channel row
+        self._reset_fl_controls()
+        self._refresh_fl_status()        # label → "(no file loaded)"
+        self._mark_dirty()
+        self._log("Removed the fluorescence image.")
+
+    def _repaint_well_overlays(self):
+        """Repaint every per-well overlay/widget from the current state (a cleared state clears the
+        canvas + the landmark table + the rounds list). Reuses the swap driver's canonical refresher
+        list — deferred import to avoid the app↔targeting import cycle — so it can never drift from
+        what a well-swap repaints."""
+        from raman.app.well_swap import WellSwapDriver as _WSD
+        for _name in _WSD.OVERLAY_REFRESHERS:
+            fn = getattr(self, _name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    _logger.debug("repaint via %s failed", _name, exc_info=True)
+
+    def _remove_bf(self):
+        """Unload the bright field and everything derived from it — cells, labels, nuclei, fluorescence,
+        landmarks and acquisition rounds — returning the well to its pristine 'no image' state so a
+        different tiff can be loaded. A wrong bright field invalidates all of it, so a clean slate is the
+        safe reset (the in-place counterpart of the empty-well swap). No-op if none is loaded."""
+        if self._state.get("bf_img") is None:
+            return
+        from raman.core import app_state as _as
+        _as.reset_well_state(self._state)
+        self._state.setdefault("fl", _as.FLState.new_state_dict())
+        self._repaint_well_overlays()    # canvas overlays + landmark table + rounds list
+        self._rebuild_fl_rows()          # the per-channel FL rows (not a canvas overlay)
+        self._reset_fl_controls()
+        _lbl_sc = getattr(self, "_lbl_bf_scale", None)
+        if _lbl_sc is not None:
+            _lbl_sc.setVisible(False)    # the µm/px readout belonged to the removed image
+        self._invalidate_sample_pts_cache()
+        self._mark_dirty()
+        self._log("Removed the bright field — load a tiff to start this well.")
+
+    def _on_imaging_scale_changed(self, *_a):
+        """Objective (+ binning + zoom) → µm/px via the Keyence S₁₁ table, pushed into the pixel-size
+        widget (whose valueChanged refreshes the scale bar) and state['um_per_px'] (cell area in µm², µm
+        gating). The operator picks the objective they imaged with — no landmarks or embedded file scale
+        needed. A file that carries its own scale still overrides this on load."""
+        from raman.imaging import image_scale as _iscale
+        combo = getattr(self, "_imaging_obj_combo", None)
+        mag = combo.currentData() if combo is not None else None
+        if not mag:
+            return
+        _bin = getattr(self, "_imaging_bin_spin", None)
+        _zoom = getattr(self, "_imaging_zoom_spin", None)
+        binning = float(_bin.value()) if _bin is not None else 1.0
+        zoom = float(_zoom.value()) if _zoom is not None else 1.0
+        try:
+            umpp = _iscale.keyence_um_per_px(mag, binning=binning, zoom=zoom)
+        except ValueError:
+            return
+        self._pxsz_spin.setValue(umpp)           # valueChanged → _refresh_scale_bar (live bar)
+        self._state["um_per_px"] = umpp
+        _lbl = getattr(self, "_lbl_bf_scale", None)
+        if _lbl is not None:
+            _lbl.setText(f"Scale: {umpp:.4f} µm/px  ({combo.currentText()}, Keyence objective)")
+            _lbl.setVisible(True)
+        self._mark_dirty()
+
     def _fl_lut(self, color_name):
         import numpy as _np
         r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
@@ -453,15 +658,41 @@ class DisplayMixin(_Base):
         lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha ∝ intensity
         return lut
 
-    def _make_overview(self, arr, max_side=5000):
+    def _make_overview(self, arr, max_side=5000, max_px=24_000_000):
         """A strided, display-only downsample of a big mosaic so the viewer
         blits a small fixed image instead of re-downsampling hundreds of Mpx
         on every zoom/pan frame. Returns (overview, downsample_factor, H, W).
-        The full-resolution array is untouched and still drives analysis."""
+        The full-resolution array is untouched and still drives analysis.
+
+        The decision is by TOTAL pixel count (``max_px`` — the per-frame blit cost), not the longest
+        edge. A WIDE image (e.g. 6111x2049 = 12.5 Mpx) is therefore shown at FULL resolution, the same
+        as a squarer image of the same pixel count — the old longest-edge rule downsampled a wide image
+        that was no more expensive to blit, so a 6111 px slide looked pixelated while a 3468 px single
+        coverslip of the same pixel count did not. Only genuinely large mosaics (over ``max_px``) are
+        strided down, and ``max_side`` then bounds the overview's longest edge as before."""
         import numpy as _np
         H, W = int(arr.shape[0]), int(arr.shape[1])
+        if H * W <= int(max_px):
+            return arr, 1, H, W                    # cheap enough to blit whole → full resolution
         ds = max(1, int(_np.ceil(max(H, W) / float(max_side))))
-        ov = _np.ascontiguousarray(arr[::ds, ::ds]) if ds > 1 else arr
+        if ds <= 1:
+            return arr, 1, H, W
+        # AREA-AVERAGE each ds×ds block, do NOT stride. Striding (``arr[::ds]``) keeps only 1/ds² of the
+        # pixels and ALIASES: a one-pixel structure that lands between the sampled rows disappears when
+        # zoomed out and only pops back when the detail layer swaps in — the "loses structure zoomed out"
+        # glitch. Averaging costs the same one-time pass and blits the same small overview. The <ds-px
+        # remainder at the far edge is dropped; setRect stretches the result across the full-res box, a
+        # <0.02% scale that is invisible. A colour axis (H,W,C) is handled too.
+        Hc, Wc = (H // ds) * ds, (W // ds) * ds
+        a = _np.ascontiguousarray(arr[:Hc, :Wc])
+        if a.ndim == 2:
+            blocks = a.reshape(Hc // ds, ds, Wc // ds, ds)
+            ov = blocks.mean(axis=(1, 3))
+        else:
+            C = a.shape[2]
+            blocks = a.reshape(Hc // ds, ds, Wc // ds, ds, C)
+            ov = blocks.mean(axis=(1, 3))
+        ov = _np.ascontiguousarray(_np.rint(ov).astype(arr.dtype))
         return ov, ds, H, W
 
     def _show_fl_image(self):
@@ -484,11 +715,23 @@ class DisplayMixin(_Base):
         # the whole mosaic each frame.
         self._fl_item.setOpts(autoDownsample=False)
         self._fl_item.setImage(ov, autoLevels=False)
-        if ds > 1:
-            self._fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
-        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
-        self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
+        # Map the overview onto the full-res box, shifted by the operator's FL-to-BF alignment nudge.
+        # Always set the rect (even at ds == 1) so the offset applies and any stale rect from a previous,
+        # larger FL is reset. _make_overview returns the full-res dims in both the downsampled and 1:1 cases.
+        dx, dy = self._fl_offset()
+        self._fl_item.setRect(_QRectF(dx, dy, float(W_full), float(H_full)))
+        _fl_lut_cur = self._fl_lut(self._fl_color_combo.currentData())
+        _fl_op_cur = self._sld_fl_opacity.value() / 100.0
+        self._fl_item.setLookupTable(_fl_lut_cur)
+        self._fl_item.setOpacity(_fl_op_cur)
+        # A new FL invalidates the zoom-in detail (it was cropped from the previous stack); drop it and
+        # give it the current colour/opacity so a re-crop composites it correctly. _lod_update_single
+        # (wired to the view) recomposites it if the view is already zoomed in.
+        self._fl_detail.clear()
+        self._fl_detail.setLookupTable(_fl_lut_cur)
+        self._fl_detail.setOpacity(_fl_op_cur)
         self._apply_levels("fl")
+        self._lod_update_single()
 
     def _apply_fl_loaded(self, res, announce=True, clear_readouts=True, orig_name=None):
         """Main-thread half of an FL load: store the collapsed stack and
@@ -525,10 +768,17 @@ class DisplayMixin(_Base):
         self._on_toggle_layers()
         self._btn_rotate_fl.setEnabled(True)
         self._btn_compute_readouts.setEnabled(True)
+        self._sync_fl_offset_controls()      # reflect the restored/zero offset, then enable the nudge
         self._rebuild_fl_rows()
         self._refresh_fl_status()
         self._refresh_readouts_indicator()
         if announce:
+            _rs = res.get("resampled_from")
+            if _rs is not None:
+                self._log(f"Fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this bright "
+                          f"field — auto-resampled to {stack.shape[1]}×{stack.shape[2]} to match. VERIFY "
+                          f"this is the correct FL for this bright field: a matching field-of-view SHAPE "
+                          f"is not proof it is the same field.", color="orange")
             if plane_peaks is not None:
                 self._log(f"FL tiff had {n_in} color planes (peak per plane: "
                      f"{plane_peaks}); collapsed to 1 channel by max "
@@ -573,15 +823,82 @@ class DisplayMixin(_Base):
         from raman.core import qt_worker as _qw
         self._state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
 
-    def _read_fl_arrays(self, path, bf_hw, rot):
+    def _sync_fl_offset_controls(self):
+        """Push the stored FL offset into the X/Y nudge spinboxes (without re-firing the nudge) and enable
+        the alignment controls. Called after an FL loads or is restored so the widgets show the real value."""
+        off = (self._state.get("fl") or {}).get("offset") or [0, 0]
+        pairs = ((getattr(self, "_spn_fl_dx", None), off[0] if len(off) > 0 else 0),
+                 (getattr(self, "_spn_fl_dy", None), off[1] if len(off) > 1 else 0))
+        for _s, _v in pairs:
+            if _s is not None:
+                _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
+                _s.setEnabled(True)
+        _r = getattr(self, "_btn_reset_fl_align", None)
+        if _r is not None:
+            _r.setEnabled(True)
+
+    def _nudge_fl(self):
+        """Apply the operator's FL-to-BF alignment offset (the X/Y nudge spinboxes, in full-res pixels) to
+        the overlay, live. The FL is displayed shifted by this so it can be slid into register with the
+        bright field. Readouts are NOT recomputed here — that is the 'Compute per-cell readouts' step, which
+        samples the current offset when next run; only the on-screen overlay moves."""
+        fl = self._state.get("fl")
+        if not isinstance(fl, dict) or fl.get("stack") is None:
+            return
+        dx = int(self._spn_fl_dx.value())
+        dy = int(self._spn_fl_dy.value())
+        if list(fl.get("offset") or [0, 0]) == [dx, dy]:
+            return                                    # no change → don't churn the render or the dirty flag
+        fl["offset"] = [dx, dy]
+        self._mark_dirty()                            # the FL alignment is a saved change
+        self._show_fl_image()                         # re-map the overview (and the zoom detail) at the offset
+
+    def _reset_fl_alignment(self):
+        """Zero the FL-to-BF alignment nudge and re-render, via the same path as an ordinary nudge."""
+        for _s in (self._spn_fl_dx, self._spn_fl_dy):
+            _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+        self._nudge_fl()
+
+    def _read_fl_arrays(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """Qt-free half of an FL load: read the tiff, collapse the single
         stain (per-pixel max over planes), rotate, and validate dimensions.
         Returns a dict; raises on a bad/mismatched FL. Safe on a worker
-        thread (no Qt, no _state mutation)."""
+        thread (no Qt, no _state mutation).
+
+        ``roi``/``parent_hw`` read a WELL out of a shared multi-well capture.
+        Two things then differ, and both matter quantitatively:
+
+        * the channel layout is resolved against the PARENT's dimensions
+          (``parent_hw``) before cropping, since the crop's own shape cannot
+          identify which axis is the channel axis; and
+        * the illumination model is fitted ONCE over the whole capture and
+          returned as ``capture_field``, with this well's parent-frame origin.
+          Fitting it per crop instead would normalise each well to its own
+          illumination level and leave the between-well difference exactly as
+          uncorrected — see ``fl_channels.compute_readouts_dual``.
+
+        A non-zero ``rot`` with a ``roi`` is REFUSED: the recorded regions are in
+        the capture's own frame, so rotating first would crop the wrong pixels.
+        """
         from raman.imaging import fl_channels as _flc
         import numpy as _np
+        if roi is not None and int(rot) % 4:
+            raise ValueError(
+                "a multi-well capture cannot be rotated: its per-well regions are recorded in the "
+                "capture's own frame, so rotating first would crop the wrong pixels")
         raw = _flc.load_fl_stack(path)
-        stack = _flc.as_channel_stack(raw, bf_hw)
+        # A same-field FL exported at a DIFFERENT resolution (a Keyence "Full Scale" FL is 1/3 the BF)
+        # would otherwise be rejected as a size mismatch. If its aspect ratio matches the BF's (same
+        # field of view), upscale it to the BF's exact size here — before channel resolution, which
+        # cannot even identify the channel axis while the dims disagree. A genuinely different-shaped or
+        # rotated FL fails same_field_scale and is left to be rejected below. Same SHAPE is not proof of
+        # same FIELD (see same_field_scale), so this is reported and the caller warns the operator.
+        _resampled_from = None
+        _matched = _flc.resample_fl_to_bf(raw, parent_hw or bf_hw)
+        if _matched is not None:
+            _resampled_from = _flc._fl_spatial_dims(raw.shape)
+            raw = _matched
+        stack = _flc.as_channel_stack(raw, parent_hw or bf_hw)
         # Single-stain workflow: a tiff with multiple color planes (e.g. an
         # RGB export of one Hoechst stain) is collapsed to a single intensity
         # channel by per-pixel max. Capture per-plane peaks first so a
@@ -591,10 +908,19 @@ class DisplayMixin(_Base):
         plane_peaks = ([int(_np.asarray(stack[i]).max())
                         for i in range(n_in)] if n_in > 1 else None)
         stack = _flc.collapse_single_stain(stack)
+        capture_field = None
+        if roi is not None:
+            # Fit the illumination model over the WHOLE capture, before cropping — one model spanning
+            # every well is what makes their fluorescence comparable. Then crop this well out of it.
+            model = _flc.estimate_flatfield(stack[0])
+            capture_field = {"model": model, "shape": tuple(stack.shape[1:3]),
+                             "origin": (int(roi[0]), int(roi[1]))}
+            from raman.session.well_source import apply_roi as _apply_roi
+            stack = _apply_roi(stack[0], roi)[None, ...]
         stack = _flc.rotate_stack(stack, rot)
         _flc.validate_fl_dims(stack, bf_hw)
-        return {"path": path, "stack": stack,
-                "n_in": n_in, "plane_peaks": plane_peaks}
+        return {"path": path, "stack": stack, "n_in": n_in, "plane_peaks": plane_peaks,
+                "capture_field": capture_field, "resampled_from": _resampled_from}
 
     def _load_fl_async(self, path):
         """Interactive FL load: read the (possibly multi-GB) tiff on a worker
@@ -647,10 +973,16 @@ class DisplayMixin(_Base):
         sld.valueChanged.connect(_changed)
         return sld
 
-    def _read_bf_arrays(self, path):
+    def _read_bf_arrays(self, path, roi=None):
         """Heavy, Qt-free half of a BF load: read the file, make a float32
         grayscale, build the display overview, and compute percentile
-        contrast. Returns a dict. Safe to run on a worker thread."""
+        contrast. Returns a dict. Safe to run on a worker thread.
+
+        ``roi`` ``(x, y, w, h)`` reads a WELL out of a shared multi-well capture:
+        the file is decoded whole (tiffs are not randomly addressable here) and
+        then cropped, so the overview and the contrast percentiles are computed
+        over the well rather than over the whole plate — otherwise a bright
+        neighbouring well would set the contrast for this one."""
         import numpy as _np
         from skimage.io import imread as _imread
         path = str(path)
@@ -660,13 +992,20 @@ class DisplayMixin(_Base):
         # with no meaningful precision loss. See _bf_gray_f32 for why the
         # accumulation is chained rather than a `.mean(axis=-1)` reduction.
         img = _bf_gray_f32(img)
+        if roi is not None:
+            from raman.session.well_source import apply_roi as _apply_roi
+            img = _apply_roi(img, roi)
         ov, ds, H_full, W_full = self._make_overview(img)
         lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
         hi = float(_np.percentile(ov, 98.0))
         if hi <= lo:
             hi = lo + 1.0
+        from raman.imaging import image_scale as _iscale
         return {"path": path, "img": img, "ov": ov, "ds": ds,
-                "lo": lo, "hi": hi, "H": H_full, "W": W_full}
+                "lo": lo, "hi": hi, "H": H_full, "W": W_full,
+                # The REAL µm/px read from the file's own metadata (BioTek/Cytation), self-consistent
+                # and downsample-proof; None when the file carries no embedded scale.
+                "scale": _iscale.scale_from_tiff(path)}
 
     def _mk_color_btn(self, layer, field):
         from qtpy.QtWidgets import QPushButton as _QPB, QColorDialog as _QCD
@@ -705,8 +1044,13 @@ class DisplayMixin(_Base):
         self._state["bf_overview_ds"] = ds
         self._bf_item.setOpts(autoDownsample=False)
         self._bf_item.setImage(ov, levels=(lo, hi), autoLevels=False)
-        if ds > 1:
-            self._bf_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
+        # Map the overview onto the full-res coordinate box on EVERY load — including ds==1. `_bf_item`
+        # persists across well swaps and `setRect` is its ONLY coordinate transform (`setImage` never
+        # resets it). Skipping this for ds==1 let a previously-opened LARGER well's scale transform stay
+        # on the item, so a smaller well's BF rendered stretched and its raw-coordinate cell/region/target
+        # overlays shrank into the top-left. For ds==1 the overview is native-size, so setRect(0,0,W,H) is
+        # the identity mapping — correct, and it clears any stale transform.
+        self._bf_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
         # Remember the percentile base levels + reset B/C sliders to neutral.
         self._state["bf_base_levels"] = (lo, hi)
         self._bc_vals["bf"] = [0, 0]
@@ -771,7 +1115,14 @@ class DisplayMixin(_Base):
         self._state["include_polys"] = []
         self._redraw_region_polys()
         self._redraw_include_polys()
+        # Coverslip boxes are image-specific too: they are stored in PARENT PIXELS of the bright
+        # field they were drawn on, so carrying them onto a different slide would crop the wrong
+        # areas and hand cells to the wrong wells. Cleared unconditionally on every BF load; a
+        # session restore re-adds only what it saved (_restore_slide_regions runs after this).
+        self._state["slide_regions"] = {}
+        self._clear_region_boxes()
         self._bf_detail.clear()
+        self._fl_detail.clear()          # a new BF invalidates the previous FL zoom-in crop too
         self._lod_detail_region["box"] = None   # stale crop must not be reused
         # A new/different BF invalidates any loaded FL overlay (different FOV)
         # and its per-cell readouts; force a fresh FL load + recompute.
@@ -782,9 +1133,21 @@ class DisplayMixin(_Base):
         self._fl_item.clear()
         self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(False)
         self._tgl_fl.setEnabled(False); self._tgl_fl.blockSignals(False)
-        for _c in (self._state.get("mosaic_cells") or []):
-            _c.pop("fl", None)
-            _c.pop("fl_raw", None)               # invalidate raw + active together (new FOV)
+        # A new BF is a NEW IMAGE, so the previous well's SEGMENTATION is stale in exactly the way its
+        # nuclei are (cleared above): the cells, their id-keyed label MASK and the settings that made
+        # them all belong to the old image. The bare-BF-load path ("Add Tiff File") has nothing running
+        # after it — a session open runs _restore_cells / _restore_labels / _restore_seg_params BEHIND
+        # this apply and overwrites them, so clearing here is safe for that path too. Without this the
+        # previous well's cells stay resident, and because the new image is a DIFFERENT SIZE they render
+        # at their old, smaller coordinate range — compressed into the top-left corner. (The former
+        # behaviour only stripped each cell's FL readout and KEPT the cells, which is what produced the
+        # mis-scaled stale overlay.) Cleared to the SegmentationState defaults: mosaic_cells a real
+        # (mutable) empty list — the manual-draw path appends to it — and labels / seg_params None.
+        self._state["mosaic_cells"] = []
+        for _stale_seg in ("labels", "seg_params"):
+            self._state[_stale_seg] = None
+        self._invalidate_sample_pts_cache()   # id-reused preview points against the old cells are stale
+        self._show_mosaic_cells()             # WIPE the overlay items (dots + outlines), not just the store
         self._refresh_fl_status()
         self._refresh_readouts_indicator()
 
@@ -796,6 +1159,26 @@ class DisplayMixin(_Base):
         self._state["bf_orig_name"] = short
         self._lbl_bf_filename.setText(short)
         self._lbl_bf_filename.setStyleSheet("color: black;")
+        # Real µm/pixel from the image's own metadata → the pixel-size widget (drives the segmentation
+        # cell diameter) AND state["um_per_px"] (drives cell area in µm², µm gating, the scale bar). A
+        # later WITec landmark fit still overrides this; for wells with no landmarks it stands, replacing
+        # the shipped 0.363 default. Restored sessions carry no "scale" (bundle bytes, not a path) → the
+        # saved pixel size is left untouched.
+        _sc = res.get("scale")
+        _lbl_sc = getattr(self, "_lbl_bf_scale", None)
+        if _sc and _sc.get("um_per_px"):
+            _umpp = float(_sc["um_per_px"])
+            self._pxsz_spin.setValue(_umpp)
+            self._state["um_per_px"] = _umpp
+            _obj = _sc.get("objective")
+            _txt = f"Scale: {_umpp:.4f} µm/px" + (f"  ({_obj}, from image metadata)" if _obj
+                                                  else "  (from image metadata)")
+            self._log(f"  {_txt}")
+            if _lbl_sc is not None:
+                _lbl_sc.setText(_txt)
+                _lbl_sc.setVisible(True)
+        elif _lbl_sc is not None:
+            _lbl_sc.setVisible(False)
         self._update_corner_ui()
         self._lbl_next_corner.setText(f"Next: {self._CORNER_LABELS[0]}")
         self._lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
@@ -930,7 +1313,11 @@ class DisplayMixin(_Base):
         self._mosaic_region_outlines_item.setVisible(on)
 
     def _on_fl_opacity(self, _=None):
-        self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
+        _op = self._sld_fl_opacity.value() / 100.0
+        self._fl_item.setOpacity(_op)
+        self._fl_detail.setOpacity(_op)       # keep the zoom-in detail in step with the overview
 
     def _on_fl_color(self, _=None):
-        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
+        _lut = self._fl_lut(self._fl_color_combo.currentData())
+        self._fl_item.setLookupTable(_lut)
+        self._fl_detail.setLookupTable(_lut)

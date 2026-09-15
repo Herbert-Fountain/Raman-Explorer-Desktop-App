@@ -1,0 +1,822 @@
+"""view_repair.py — rebuild a per-well view record from its saved bundle, without opening the well.
+
+Two writer defects put wrong records on disk, and this module fixes both without re-opening a well.
+
+Every view record written before 2026-07-27 stores NaN for fluorescence. A cell's readout is a
+per-channel dict (``fl = {"0": 6368.21}``, because the platform images more than one stain) and the
+record writer flattened it with ``float()``, which raises on a dict and was swallowed into NaN. The
+side-by-side comparison consequently reported no fluorescence for wells that had plenty.
+
+Every record written before 2026-07-28 also stores a malformed fluorescence THUMBNAIL. The writer
+strided a ``(C, H, W)`` stack with 2-D logic, decimating its channel and height axes and leaving
+width at full size: the operator's A1 record holds ``bf=(694, 723)`` beside
+``fl_image=(1, 694, 3612)``. The comparison panel drew a caption and no image.
+
+Records regenerate when a well is saved, so the repair *could* be "open and save all 24 wells". That
+is an hour of clicking through ~50 MB bundles to fix a writer bug. Everything a record needs is
+already in the bundle, so this reads it directly.
+
+Deliberately NOT via ``session_io.read_session``: that wants reader callbacks, scratch-directory
+management and the whole session-restore path, to produce far more state than a record summarises.
+Reading the four members that matter keeps the repair cheap enough to run over a plate.
+
+WHAT A BUNDLE DOES NOT KNOW
+---------------------------
+A bundle is one well's own data. It does not know the well's place on a plate, and it does not know
+which shared capture it was cut from — that lives in the experiment index, and in the record itself.
+So a rebuild READS THE OLD RECORD FIRST and carries four fields forward untouched: ``capture_id``,
+``origin``, ``um_per_px`` and ``signature`` (see :func:`_existing_provenance`). Recomputing them from
+the bundle would answer ``""``, ``(0, 0)``, ``NaN`` and a different hash — and ``capture_id`` is the
+*recorded basis* for saying two wells' fluorescence is comparable at all, so wiping it turns a true
+statement ("cut from one capture, one exposure, one gain") into a false one ("imaged separately") on
+a File ▸ Open Experiment. A repair must never lose what it did not measure.
+
+THE CROP CASE
+-------------
+A well cut out of a shared multi-well capture re-embeds the WHOLE capture, in both channels: the
+session stores the bytes of ``state["bf_path"]`` / ``state["fl"]["path"]``, and for a crop those are
+the capture's files while ``state["bf_img"]`` is the crop. Taking the bundled images at face value
+would therefore record a picture of the whole plate as one well's thumbnail. The window is
+recoverable — the manifest records the CROP's shape (it is taken from ``bf_img``) and the record
+records its ``origin`` — so :func:`_bundle_well_frame` cuts the same well out of the same capture,
+repeating the live loader's order of operations exactly (see :func:`_bundle_fl_stack`).
+
+THE TABLE AND THE PICTURE ARE REPAIRED SEPARATELY
+-------------------------------------------------
+This module exists for the per-cell NaN bug. A record can be broken in the table, in the thumbnail,
+or in both, and the bundle can be able to rebuild one and not the other — so a rebuild treats them as
+two independent repairs. Making the picture a precondition for the table stranded exactly the records
+this module was written for: a record with the NaN table AND a thumbnail, whose bundle no longer
+carries a fluorescence file, reported ``record_needs_repair() == True`` and was then never repaired,
+on every pass, forever (measured 2026-07-28 over three consecutive
+:func:`repair_experiment_views` passes). The table is now always rebuilt; when the bundle cannot
+redraw the picture, the record's existing ``fl_image`` is carried across unchanged rather than
+dropped or used as a veto — see :func:`rebuild_view_record`.
+
+That carry is the one path here that assembles a record from TWO reads, so it is gated on the frames
+agreeing (:func:`_same_field_of_view`) and not merely on the thumbnails being the same size: both are
+decimated to fit 768 px, which makes a whole 1536² capture and a 768² well cut out of it
+indistinguishable by shape.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import zipfile
+
+import numpy as np
+
+from raman.core.app_logging import get_logger as _get_logger
+from raman.session.well_view import write_view_record
+
+_logger = _get_logger("view_repair")
+
+#: Members read out of a well bundle. The outline is NOT among them: a record stores centroids,
+#: areas, readouts and exclusion, and re-parsing thousands of polygons would dominate the repair.
+_CELLS_MEMBER = "mosaic_cells.csv"
+_MANIFEST_MEMBER = "manifest.json"
+
+#: The two image members are identified by STEM, never by a full filename. A session stores an image
+#: under the operator's ORIGINAL extension — ``"bright_field" + ext`` with ``ext`` defaulting to
+#: ``".png"``, and ``"fluorescence" + ext`` defaulting to ``".tif"`` (see the ``bf_stored`` /
+#: ``fl_stored`` assignments in ``raman.targeting.targeting_session``'s session save). The hard-coded
+#: ``"bright_field.tif"`` / ``"fluorescence.tif"`` this replaces therefore made any other extension
+#: INVISIBLE, and the two failures were not equally loud: a ``.tiff``/``.png`` fluorescence quietly
+#: degraded the repair to "this well has no fluorescence", while a ``.tiff``/``.png`` bright field
+#: aborted it outright ("no bright field in ... — nothing to rebuild"), so the per-cell table was
+#: never repaired either. Measured 2026-07-28; the operator's current plate is ``.tif``, which is the
+#: only reason it was not biting.
+_BF_STEM = "bright_field"
+_FL_STEM = "fluorescence"
+
+#: Extensions decoded with ``tifffile`` rather than ``imageio`` — the same split the live loaders use
+#: (``fl_channels.load_fl_stack`` is tifffile; ``targeting_display._read_bf_arrays`` is
+#: ``skimage.io.imread``, which hands a ``.png`` to imageio).
+_TIFF_EXTENSIONS = (".tif", ".tiff", "")
+
+
+def _json_or_none(text):
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _float_or_nan(text):
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def bundle_cells(bundle_path: str) -> list:
+    """The per-cell table from a well bundle, in the ``mosaic_cells`` dict shape.
+
+    ``fl`` and ``fl_raw`` come back as the per-channel dicts they are stored as, not flattened —
+    flattening them is the bug this module exists to repair.
+    """
+    try:
+        with zipfile.ZipFile(bundle_path) as zf:
+            if _CELLS_MEMBER not in zf.namelist():
+                return []
+            text = zf.read(_CELLS_MEMBER).decode("utf-8")
+    except (OSError, zipfile.BadZipFile):
+        _logger.debug("could not read cells from %s", bundle_path, exc_info=True)
+        return []
+    out = []
+    for row in csv.DictReader(io.StringIO(text)):
+        out.append({
+            "id": int(_float_or_nan(row.get("id"))) if row.get("id") else None,
+            "x": _float_or_nan(row.get("x_px")),
+            "y": _float_or_nan(row.get("y_px")),
+            "area_px": _float_or_nan(row.get("area_px")),
+            "fl": _json_or_none(row.get("fl")),
+            "fl_raw": _json_or_none(row.get("fl_raw")),
+            "excluded": str(row.get("excluded", "")).strip().lower() == "true",
+        })
+    return out
+
+
+def _bundle_manifest(zf) -> dict:
+    """The bundle's ``manifest.json``, or ``{}``. Read BEFORE either image, because it is what names
+    them (see :func:`_bundle_member`)."""
+    if _MANIFEST_MEMBER not in zf.namelist():
+        return {}
+    try:
+        parsed = _json_or_none(zf.read(_MANIFEST_MEMBER).decode("utf-8"))
+    except (KeyError, OSError, UnicodeDecodeError, zipfile.BadZipFile):
+        _logger.debug("could not read the bundle manifest", exc_info=True)
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _bundle_member(zf, manifest, stem):
+    """The member holding the ``stem`` image (``'bright_field'`` / ``'fluorescence'``), or ``None``.
+
+    The manifest's own ``stored_as`` is asked FIRST — it is the authority, and it is what the live
+    loader reads (``session_io.read_session`` opens ``manifest["bright_field"]["stored_as"]``). The
+    stem scan behind it covers a bundle whose manifest lost the block, or disagrees with what is
+    actually inside; matching on the stem rather than on a fixed filename is what makes a ``.tiff`` or
+    ``.png`` original visible at all (see :data:`_BF_STEM`).
+
+    Sorted, so a bundle that somehow holds two candidates resolves the same way every run rather than
+    on zip order.
+    """
+    names = zf.namelist()
+    block = (manifest or {}).get(stem) if isinstance(manifest, dict) else None
+    stored = block.get("stored_as") if isinstance(block, dict) else None
+    if stored and stored in names:
+        return str(stored)
+    for name in sorted(names):
+        base = os.path.basename(name)
+        if base and os.path.splitext(base)[0].lower() == stem:
+            return name
+    return None
+
+
+def _decode_tiff(data):
+    try:
+        import tifffile
+        return tifffile.imread(io.BytesIO(data))
+    except Exception:
+        _logger.debug("tifffile could not decode a bundled image", exc_info=True)
+        return None
+
+
+def _decode_other(data):
+    try:
+        import imageio.v3 as _iio
+        return _iio.imread(data)
+    except Exception:
+        _logger.debug("imageio could not decode a bundled image", exc_info=True)
+        return None
+
+
+def _bundle_image(zf, member):
+    """Decode one image member out of a bundle; ``None`` when it is absent or will not decode.
+
+    Two readers, ordered by extension and then tried the other way round, because the extension is the
+    operator's filename and not a guarantee of the bytes: ``tifffile`` for a tiff (what
+    ``fl_channels.load_fl_stack`` uses) and ``imageio`` for anything else (what ``skimage.io.imread``,
+    the bright-field loader, delegates to for a ``.png``). Reading only the tiff branch was the other
+    half of the hard-coded-name defect — a bundle whose bright field is the DEFAULT ``.png`` would
+    have been found by the stem scan and then failed to decode.
+    """
+    if not member:
+        return None
+    try:
+        data = zf.read(member)
+    except (KeyError, OSError, zipfile.BadZipFile):
+        _logger.debug("could not read %s", member, exc_info=True)
+        return None
+    tiff_first = os.path.splitext(member)[1].lower() in _TIFF_EXTENSIONS
+    for decode in ((_decode_tiff, _decode_other) if tiff_first else (_decode_other, _decode_tiff)):
+        img = decode(data)
+        if img is not None:
+            return img
+    _logger.info("could not decode the bundled image %s with either reader", member)
+    return None
+
+
+def _bf_grayscale(img):
+    """The bundled bright field as the app itself holds it: ONE 2-D plane, the channel mean.
+
+    A bundle stores the operator's ORIGINAL file, and those are routinely RGB — but ``state["bf_img"]``,
+    which a live save hands to ``write_view_record``, is the float32 channel mean computed by
+    ``targeting_display._read_bf_arrays``. Passing the raw read straight through recorded a 3-D
+    ``(h, w, 3)`` ``bf``, breaking the "``bf`` is 2-D ``(h, w)``" contract in
+    :mod:`raman.session.well_view` for the very same well a save would record as 2-D — measured
+    2026-07-28, and not caught by :func:`_fl_image_is_malformed`, which only compares ``bf``'s first
+    two axes.
+
+    Defers to ``_bf_gray_f32`` rather than restating its reduction: that function is bit-exact about
+    its summation order on purpose (see its docstring), and a second copy here would drift from the
+    live save this repair has to agree with. Its channels-LAST assumption comes along with it, which
+    is correct for a file read by imageio/tifffile and is the same assumption the live loader makes.
+    The import is lazy and Qt-free — ``targeting_display``'s module body pulls only
+    ``targeting_common``.
+    """
+    arr = np.asarray(img)
+    if arr.ndim != 3:
+        return arr
+    from raman.targeting.targeting_display import _bf_gray_f32
+    return _bf_gray_f32(arr)
+
+
+def _member_shape(zf, key):
+    """The shape of one array inside an ``.npz``, WITHOUT decompressing it.
+
+    An ``.npz`` is a zip of ``.npy`` members, and every ``.npy`` opens with a short header that states
+    the shape. Reading it costs one buffer of the deflate stream; ``z[key]`` costs the whole array —
+    ~10 MB for a fluorescence thumbnail, times every well of a plate, every time one is opened. That
+    is the difference this function exists for, and the test named
+    ``..._malformed_check_never_decompresses_the_image`` pins it: it truncates the member's body and
+    requires the check to succeed anyway, which it can only do by never reading past the header.
+
+    ``None`` when the member is absent or written in a ``.npy`` format version this numpy does not
+    expose a public header reader for — the caller then treats the shape as unknown, not as broken.
+    """
+    member = f"{key}.npy"
+    if member not in zf.namelist():
+        return None
+    readers = {(1, 0): np.lib.format.read_array_header_1_0,
+               (2, 0): np.lib.format.read_array_header_2_0}
+    with zf.open(member) as f:
+        reader = readers.get(np.lib.format.read_magic(f))
+        if reader is None:
+            return None
+        shape, _fortran, _dtype = reader(f)
+    return tuple(int(n) for n in shape)
+
+
+def _fl_image_is_malformed(view_path: str) -> bool:
+    """True when a record's ``fl_image`` breaks the shape contract in :mod:`raman.session.well_view`:
+    3-D ``(C, h, w)`` whose ``h, w`` are the bright-field thumbnail's.
+
+    Every record written before 2026-07-28 fails this. The writer strided the fluorescence STACK with
+    2-D logic, decimating its channel and height axes and leaving width untouched — the operator's A1
+    record holds ``bf=(694, 723)`` beside ``fl_image=(1, 694, 3612)``, a 5:1 stretch. The comparison
+    panel drew the caption and no image, so the damage looked like missing data rather than a broken
+    array, which is how it survived.
+
+    Compares against ``bf`` rather than against ``full_shape`` and the decimation rule, because it is
+    the two THUMBNAILS a viewer puts side by side; re-deriving the expected size here would restate
+    ``_downsample``'s arithmetic and could agree with itself while disagreeing with the file.
+
+    EXACT shape equality, deliberately, and this function is the SINGLE definition of "malformed" for
+    the whole codebase — the display side defers to it rather than carrying a looser rule of its own.
+    Nothing here is tolerant: not an off-by-one from a different decimation step, not a transposed
+    pair, not a stack that merely "looks close". Two thumbnails claim to be the same field of view at
+    the same scale, so anything but an exact match means one of them is being drawn over the wrong
+    cells, and there is no shape mismatch small enough for that to be acceptable. A single strict rule
+    in one place is also what keeps a repair and a viewer from disagreeing about whether a given
+    record is broken — a disagreement that would show as a record repaired forever, or as one drawn
+    though the repair had already given up on it.
+
+    WHAT THIS TEST IS AND IS NOT (read before relying on it)
+    --------------------------------------------------------
+    Shape equality is a sound proxy for "same field of view" only because every writer decimates BOTH
+    thumbnails out of ONE read: whatever the source frame was, the two came from it together. The one
+    path that composes a record out of two SEPARATE reads is the carry-forward in
+    :func:`rebuild_view_record`, and there the decimation step can cancel a real difference in field
+    of view — a 1536² capture and a 768² well cut out of it both decimate to 768², so a record holding
+    the capture as its picture would pass this test while showing the wrong cells (measured
+    2026-07-28). That path therefore does NOT rely on this function; it checks the FULL-size frame
+    with :func:`_same_field_of_view` before carrying anything. Any future writer that composes two
+    thumbnails from two reads must do the same.
+    """
+    try:
+        with zipfile.ZipFile(view_path) as zf:
+            fl_shape = _member_shape(zf, "fl_image")
+            bf_shape = _member_shape(zf, "bf") if fl_shape is not None else None
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return False
+    if fl_shape is None or bf_shape is None:
+        return False                             # no fluorescence recorded, or nothing to compare to
+    return len(fl_shape) != 3 or fl_shape[1:] != bf_shape[:2]
+
+
+def _bf_is_malformed(view_path: str) -> bool:
+    """True when a record's ``bf`` thumbnail is not 2-D, the other half of the shape contract.
+
+    Split from :func:`_fl_image_is_malformed` because that one answers "no" the moment there is no
+    ``fl_image`` to compare against — so a record with a 3-D bright field and no fluorescence was
+    never flagged by anything, and a bright field is the one thumbnail EVERY record has.
+
+    The damage is silent end to end: :func:`raman.app.well_compare_dialog._pixmap` takes ``h, w`` from
+    the first two axes and tells Qt the buffer is ``h*w`` grayscale bytes, so an ``(h, w, 3)`` array
+    renders the first third of its interleaved RGB as the picture, without an error. That is what the
+    pre-2026-07-28 repair produced when it rebuilt a bright field from the operator's channels-LAST
+    original tiff.
+
+    Reads the ``.npy`` header only, like its sibling — this runs over every well of a plate on open.
+    """
+    try:
+        with zipfile.ZipFile(view_path) as zf:
+            bf_shape = _member_shape(zf, "bf")
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return False
+    return bf_shape is not None and len(bf_shape) != 2
+
+
+def record_needs_repair(view_path: str) -> bool:
+    """True when a record holds cells but not one finite fluorescence value, or when either of its
+    thumbnails is malformed.
+
+    A well with NO cells is not broken — it was never segmented, and there is nothing to measure.
+    Rebuilding it would be work with no change. An unreadable or missing record is left alone too:
+    this is a repair, not a creator, and inventing a record for a well nobody has saved would be a
+    different operation with different failure modes.
+
+    Reads ONLY the ``fl`` array and two ``.npy`` headers. A record is ~4.5 MB, most of it the two
+    thumbnails, and this runs over every well of a plate every time one is opened — decompressing
+    110 MB of images to look at one column would make the check cost more than the repair. The
+    malformed-image test therefore reads shapes out of the headers rather than the arrays, and is
+    tried FIRST because it is the cheaper of the two.
+    """
+    if _fl_image_is_malformed(view_path) or _bf_is_malformed(view_path):
+        return True
+    try:
+        with np.load(view_path, allow_pickle=False) as z:
+            if "fl" not in z.files:
+                return False
+            fl = np.asarray(z["fl"], dtype=float)
+    except Exception:
+        return False
+    if fl.size == 0:
+        return False
+    return not bool(np.isfinite(fl).any())
+
+
+def _existing_provenance(view_path: str) -> dict:
+    """What a rebuild must carry forward from the record it is about to overwrite.
+
+    Returns any of ``capture_id``, ``origin``, ``um_per_px``, ``signature`` and ``has_fl_image`` the
+    file actually carries. None of the four can be recovered from a bundle:
+
+    * ``capture_id`` and ``origin`` are the EXPERIMENT's knowledge — which shared capture this well
+      was cut from and where — and a bundle is one well's own data. ``capture_id`` is the recorded
+      basis for :func:`raman.session.well_compare.fl_comparability` saying two wells share an exposure
+      and a gain, so a repair that blanked it would flip a true comparability verdict to a false one
+      without anything about the data having changed.
+    * ``um_per_px`` is read off the live ``AppState`` at save time. The record is the FIRST source,
+      but — contrary to what this docstring claimed until 2026-07-28 — it is NOT the only one: a
+      bundle's manifest carries the same number as ``pixel_size_um`` (the mapping
+      ``"um_per_px": manifest.get("pixel_size_um")`` is already made in
+      ``raman.analysis.calibration.session_probe``). :func:`_manifest_um_per_px` is the fallback, and
+      it is load-bearing rather than defensive: an intermediate build of this module recomputed the
+      field instead of carrying it, writing ``NaN`` over three of the operator's real records, and
+      because a later carry-forward faithfully preserves whatever it finds, the NaN would have been
+      permanent with no way back. A repair must be able to recover a value, not only avoid losing it.
+    * ``signature`` is a token over inputs including the label image, which a rebuild never loads —
+      see ``write_view_record``'s ``signature`` argument for why minting a new one is wrong.
+
+    Reads scalars and two tiny arrays. ``np.load`` on an npz is lazy per key, so the ~4.5 MB of
+    thumbnails are never decompressed.
+    """
+    out = {}
+    try:
+        with np.load(view_path, allow_pickle=False) as z:
+            names = set(z.files)
+            for key in ("capture_id", "signature"):
+                if key in names:
+                    out[key] = str(z[key])
+            if "um_per_px" in names:
+                val = float(z["um_per_px"])
+                if np.isfinite(val):          # a NaN is not provenance worth carrying forward
+                    out["um_per_px"] = val
+            for key in ("origin", "full_shape"):
+                if key in names:
+                    out[key] = tuple(int(n) for n in np.asarray(z[key]).ravel())
+            out["has_fl_image"] = "fl_image" in names
+    except Exception:
+        _logger.debug("could not read the provenance of %s", view_path, exc_info=True)
+    return out
+
+
+def _calibration_ran(manifest) -> bool:
+    """Did a WITec landmark registration actually produce a spatial scale for this well?
+
+    ``True`` only when at least two landmarks carry BOTH a pixel and a stage coordinate, which is what
+    the fit needs to relate the two frames. Anything less and there is no measured scale, whatever the
+    manifest's ``pixel_size_um`` says.
+    """
+    marks = (manifest or {}).get("landmarks") or []
+    paired = [m for m in marks
+              if isinstance(m, dict) and m.get("pixel") is not None and m.get("stage") is not None]
+    return len(paired) >= 2
+
+
+def _manifest_um_per_px(manifest):
+    """A bundle manifest's ``pixel_size_um``, but ONLY when a calibration actually measured it.
+
+    **This is not simply "read the stored number", and the difference is the whole point.** The pixel
+    size widget in Targeting Setup is HIDDEN and ships at 0.363 (see
+    ``targeting_window``: "the spatial scale is taken from the WITec landmark fit
+    (abs(cal.transform.a)), which overrides this value when the pipeline runs"). So on a well that was
+    never registered against the stage, ``pixel_size_um`` is the shipped DEFAULT sitting untouched in
+    the file, not a measurement of anything.
+
+    Recorded because this function got it wrong first. It was added on 2026-07-28 to recover a
+    ``um_per_px`` an earlier build had overwritten with NaN, and it read the manifest number as
+    provenance. The operator caught the result: their plate drew a 50 um scale bar on a well whose
+    landmarks are all ``{"pixel": None, "stage": None}``, so no fit had ever run and there was no
+    calibration behind the number. Recovering a default and calling it a measurement is worse than
+    recovering nothing, because a scale bar is a claim a reader measures off the page.
+
+    ``None`` therefore means "no scale this file can vouch for", and a well with no scale gets no bar.
+    """
+    if not _calibration_ran(manifest):
+        return None
+    try:
+        val = float((manifest or {}).get("pixel_size_um"))
+    except (TypeError, ValueError):
+        return None
+    return val if np.isfinite(val) and val > 0 else None
+
+
+def _well_hw(manifest, fallback=None):
+    """This well's OWN bright-field ``(h, w)``, or ``None`` if nothing records it.
+
+    ``manifest["bright_field"]["shape"]`` is taken from ``state["bf_img"]`` at save time, so for a
+    crop well it is the CROP's shape while the bundled image file is the whole capture. ``fallback``
+    is the record's ``full_shape``, which is the same number from the other side — used only when a
+    bundle predates the manifest block, so the crop repair does not silently turn into a no-op.
+    """
+    shape = ((manifest or {}).get("bright_field") or {}).get("shape")
+    if not shape or len(shape) < 2:
+        shape = fallback
+    if not shape or len(shape) < 2:
+        return None
+    return int(shape[0]), int(shape[1])
+
+
+def _well_roi(bundle_hw, well_hw, origin):
+    """The ``(x, y, w, h)`` window this well occupies inside the BUNDLED images, or ``None`` when the
+    bundled images already are the well.
+
+    A crop well's bundle holds the whole shared capture (the session re-embeds the file it loaded,
+    and for a crop that is the capture's file). The well's own shape disagreeing with the bundled
+    image's is exactly the signal that a window has to be cut, and the record's ``origin`` — ``(x,
+    y)``, the first two entries of the source region — says where.
+
+    A window that would run off the bundled image is REFUSED (``None``) rather than clipped, the same
+    rule :func:`raman.session.well_source.apply_roi` applies: a truncated crop would still be recorded
+    with the full window's origin, so every parent-frame coordinate derived from it would be wrong.
+    """
+    if well_hw is None:
+        return None
+    h, w = int(well_hw[0]), int(well_hw[1])
+    parent_h, parent_w = int(bundle_hw[0]), int(bundle_hw[1])
+    if (h, w) == (parent_h, parent_w):
+        return None
+    x, y = (int(origin[0]), int(origin[1])) if origin is not None and len(origin) >= 2 else (0, 0)
+    if x < 0 or y < 0 or y + h > parent_h or x + w > parent_w:
+        _logger.info("the recorded window (x=%d, y=%d, w=%d, h=%d) falls outside the bundled "
+                     "%dx%d image — rebuilding from the bundled image whole", x, y, w, h,
+                     parent_h, parent_w)
+        return None
+    return (x, y, w, h)
+
+
+def _bundle_fl_stack(zf, bf_hw, manifest, *, parent_hw=None, roi=None):
+    """The bundle's fluorescence in the form the live app holds it: channels-FIRST ``(1, H, W)``,
+    single stain collapsed, cropped to this well, rotated the way the operator rotated it. ``None``
+    when there is none, or when it cannot be put in the bright field's frame.
+
+    The stored member is the operator's ORIGINAL tiff bytes, not the array the app worked from — a
+    session re-embeds the file it loaded, because the in-memory stack cannot round-trip a colour
+    image. For the operator's plate that is ``(3468, 3612, 3)`` uint16: channels LAST, three planes,
+    un-rotated. Handing that straight to the record writer, as this did, recorded something with a
+    different geometry AND different values from what the same well records on a save.
+
+    So it repeats ``targeting_display._read_fl_arrays``'s order of operations exactly, and the ORDER
+    is the whole point:
+
+    #. the channel axis is resolved against the PARENT's dimensions, because a crop's own shape
+       cannot identify which axis is the channel axis;
+    #. the planes are collapsed by max projection — quantitatively load-bearing, since the per-cell
+       readouts in this very bundle were measured on the collapsed image;
+    #. only THEN is the well's window cut out, because the recorded region is in the capture's frame;
+    #. and the rotation is applied last. A non-zero rotation together with a window is refused, for
+       the same reason the live loader refuses it: rotating first would crop the wrong pixels, and
+       that combination cannot have been produced by the app.
+
+    A KNOWN TENSION WITH ``well_view``'S CONTRACT (step 2)
+    ------------------------------------------------------
+    :mod:`raman.session.well_view` states the opposite rule for ``fl_image``: it is ``(C, h, w)`` and
+    channels are NOT reduced, because "this platform predicts MANY stains from one Raman spectrum —
+    dropping channels would lose data from a scientific record, and projecting them into one plane
+    would change the intensities" (module docstring, THE IMAGE SHAPE CONTRACT, and ``_downsample``).
+    ``collapse_single_stain`` here is exactly such a projection: a per-pixel MAX over the planes.
+
+    It is the right call TODAY and only today. The live FL loader
+    (``targeting_display._read_fl_arrays``) collapses too, so every record on disk is ``(1, h, w)``,
+    and — the part that actually decides it — the per-cell ``fl`` values inside this same bundle were
+    MEASURED on the collapsed image. A repair that stored the un-collapsed planes would put a
+    thumbnail beside a table that does not describe it. So the repair reproduces the app, deliberately.
+
+    What that costs: a genuinely multi-stain bundle would be silently reduced to a max projection,
+    which is not a measurement of any one stain — the max of a nucleus channel and a viability channel
+    is neither. The day the loader stops collapsing, THIS call must go with it, and the two must change
+    together: leaving one collapsed would make the repaired records and the saved records disagree
+    about what a channel is. The planes are not lost either way — the original tiff stays in the
+    bundle.
+    """
+    raw = _bundle_image(zf, _bundle_member(zf, manifest, _FL_STEM))
+    if raw is None:
+        return None
+    from raman.imaging.fl_channels import (as_channel_stack, collapse_single_stain, rotate_stack,
+                                           resample_fl_to_bf, validate_fl_dims)
+    from raman.session.well_source import apply_roi
+    rot = int(((manifest or {}).get("fluorescence") or {}).get("rot") or 0) % 4
+    try:
+        if roi is not None and rot:
+            raise ValueError("a well cropped from a multi-well capture cannot also be rotated")
+        # Mirror _read_fl_arrays: a same-field FL exported at a different resolution is upscaled to the
+        # BF's size rather than triggering a rebuild-from-BF. resample_fl_to_bf returns None when it
+        # already fits or is unrelated, in which case the original raw is kept unchanged.
+        if raw is not None:
+            _matched = resample_fl_to_bf(raw, parent_hw or bf_hw)
+            if _matched is not None:
+                raw = _matched
+        stack = collapse_single_stain(as_channel_stack(raw, parent_hw or bf_hw))
+        if roi is not None:
+            stack = apply_roi(stack[0], roi)[None, ...]
+        stack = rotate_stack(stack, rot)
+        validate_fl_dims(stack, bf_hw)
+    except (ValueError, IndexError, TypeError) as exc:
+        _logger.info("the bundled fluorescence %s does not fit the bright field %s (%s) — rebuilding "
+                     "the record without it", np.asarray(raw).shape, tuple(bf_hw), exc)
+        return None
+    return stack
+
+
+def _bundle_well_frame(zf, view_origin, well_hw_fallback=None):
+    """``(bf, roi, manifest, parent_hw)`` — this well's OWN bright field out of the bundle, as the
+    single 2-D grayscale plane a live save would record.
+
+    ``bf`` is ``None`` when the bundle has none. ``roi`` is the window that was cut, or ``None`` when
+    the bundled image already was the well.
+
+    Grayscale FIRST, then crop — the live loader's order (``_read_bf_arrays``). The values are the
+    same either way; the order is kept so there is one sequence to compare against, not two.
+    """
+    manifest = _bundle_manifest(zf)
+    bf = _bundle_image(zf, _bundle_member(zf, manifest, _BF_STEM))
+    if bf is None:
+        return None, None, manifest, None
+    bf = _bf_grayscale(bf)
+    parent_hw = tuple(int(n) for n in np.asarray(bf).shape[:2])
+    roi = _well_roi(parent_hw, _well_hw(manifest, well_hw_fallback), view_origin)
+    if roi is not None:
+        from raman.session.well_source import apply_roi
+        bf = apply_roi(np.asarray(bf), roi)
+    return bf, roi, manifest, parent_hw
+
+
+def _same_field_of_view(prior: dict, bf_hw, origin) -> bool:
+    """True when this rebuild landed on the SAME window of the SAME frame the record already described.
+
+    The gate on the carry-forward, and the reason it needs one. Carrying a picture over is the only
+    place in the codebase that composes a record out of TWO reads — a bright field freshly derived
+    from the bundle, and the record's own ``fl_image`` — so it is the only place where the two
+    thumbnails can disagree about what they are pictures OF. :func:`_fl_image_is_malformed` cannot
+    catch that: it compares the two DECIMATED thumbnails, and the decimation step is chosen to fit
+    768 px, so a 1536² capture and a 768² well cut out of that capture decimate to the very same
+    768² thumbnail. A record whose picture is the whole capture would pass the shape contract and be
+    drawn, full-size, under one well's name — in the panel whose entire purpose is reading one well's
+    fluorescence against another's. Measured 2026-07-28; the shape test alone returns "healthy".
+
+    So the comparison is made on the FULL-size frame, which is what actually identifies a field of
+    view and which the decimation cannot flatten: the record's ``full_shape`` (its un-decimated
+    ``bf``) and its ``origin`` (where that frame sits inside its shared capture). Both are read out
+    of the record by :func:`_existing_provenance` BEFORE the rebuild overwrites it, so this costs no
+    extra I/O. Both must match — the shape alone would accept the same-sized window slid to a
+    different place on a capture, which is a different set of cells.
+
+    A record carrying neither is treated as NOT verifiable and its picture is dropped.
+    ``write_view_record`` has written both keys for as long as it has written records, so the only
+    records missing them are ones nothing in this module can vouch for; guessing in their favour is
+    guessing about which cells the operator is looking at.
+    """
+    prior_shape = tuple(int(n) for n in (prior.get("full_shape") or ()))[:2]
+    prior_origin = tuple(int(n) for n in (prior.get("origin") or ()))[:2]
+    if len(prior_shape) < 2 or len(prior_origin) < 2:
+        return False
+    return (prior_shape == tuple(int(n) for n in bf_hw)[:2]
+            and prior_origin == tuple(int(n) for n in origin)[:2])
+
+
+def _carried_fl_image(view_path: str, well_id: str):
+    """The record's EXISTING ``fl_image``, read out BEFORE the rebuild overwrites the file. ``None``
+    when there is none, or when it will not decompress.
+
+    Reached only on the one path where the bundle cannot redraw the picture, which is why this is the
+    only place in the module that decompresses a thumbnail (~10 MB) rather than reading its header.
+    Everywhere else that cost would be paid for every well of a plate on every open; here the
+    alternative is deleting the only surviving copy of a measured image.
+
+    A thumbnail that cannot be read is reported and then treated as absent: the rebuild still repairs
+    the per-cell table, which is the data.
+    """
+    try:
+        with np.load(view_path, allow_pickle=False) as z:
+            if "fl_image" not in z.files:
+                return None
+            return np.asarray(z["fl_image"])
+    except Exception:
+        _logger.warning("well %s: the record's existing fluorescence thumbnail could not be read, so "
+                        "the repaired record will have none", well_id, exc_info=True)
+        return None
+
+
+def _restore_fl_image(view_path: str, thumbnail, well_id: str) -> bool:
+    """Put a carried-forward thumbnail back into the record just rewritten. ``True`` on success.
+
+    A second write of the record, and deliberately so. ``write_view_record`` owns the payload — the
+    shape contract, the flat-field scope, the obs columns — and re-implementing it here to slip one
+    extra key in would be a second writer to keep in step with the first. This path is rare (the
+    bundle lost its fluorescence file), so one extra ~4.5 MB round trip is the cheap side of that
+    trade.
+
+    A failure here leaves the record with its per-cell table REPAIRED and no picture, which is the
+    right way round to fail: the numbers are the data, the thumbnail is for looking at.
+    """
+    try:
+        with np.load(view_path, allow_pickle=False) as z:
+            payload = {k: z[k] for k in z.files}
+        payload["fl_image"] = np.asarray(thumbnail)
+        np.savez_compressed(view_path, **payload)
+        return True
+    except Exception:
+        _logger.warning("well %s: the per-cell table was repaired but the existing fluorescence "
+                        "thumbnail could not be written back", well_id, exc_info=True)
+        return False
+
+
+def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
+                        capture_id: str | None = None, origin=None):
+    """Rewrite ``view_path`` from ``bundle_path``. Returns the path, or ``None`` if it could not be.
+
+    ``capture_id`` and ``origin`` default to ``None`` meaning **carry forward whatever the record
+    already holds** (see :func:`_existing_provenance`); pass a value only when the caller genuinely
+    knows better than the record does. ``""`` and ``(0, 0)`` are therefore assertions, not defaults —
+    the previous defaults silently blanked a shared-capture well's provenance on every repair pass.
+
+    ``None`` rather than an empty record when the bundle has no bright field, matching
+    ``write_view_record``: an empty record reads as a real but blank well, which is worse than an
+    absent one. That is the ONLY reason a rebuild returns ``None``.
+
+    THE TABLE IS REPAIRED EVEN WHEN THE PICTURE CANNOT BE
+    ------------------------------------------------------
+    The per-cell table and the fluorescence thumbnail are two independent repairs, and a bundle can be
+    able to do one and not the other. When the bundle cannot produce a thumbnail, the record's
+    EXISTING ``fl_image`` is carried across unchanged — not dropped, and not treated as a veto:
+
+    * dropping it would erase a measured picture permanently, since nothing flags an absent
+      ``fl_image`` again; while
+    * vetoing the whole rebuild strands the records this module was written for. Measured 2026-07-28:
+      a record carrying the original all-NaN per-cell bug AND a thumbnail, whose bundle has no
+      fluorescence member, was reported as needing repair and then never repaired, three passes
+      running. Before the veto existed that table WOULD have been fixed. Losing per-cell data to save
+      a picture is the wrong trade in a module whose whole job is the per-cell data.
+
+    ...but ONLY ONTO THE SAME FIELD OF VIEW. The carry is gated on :func:`_same_field_of_view`, which
+    requires the freshly derived bright field's ``full_shape`` AND ``origin`` to be the ones the
+    record already carried. This is the only path in the codebase that builds a record out of two
+    separate reads, and a shape check on the THUMBNAILS cannot police it: the decimation step fits
+    both to 768 px, so a record whose picture is a whole 1536² multi-well capture, rebuilt against a
+    768² well cut out of that capture, passes :func:`_fl_image_is_malformed` and is then drawn — one
+    well's name over another well's cells, in the panel built for comparing wells (measured
+    2026-07-28). When the frames disagree the picture is DROPPED and the reason logged. Dropping is
+    the right way to fail here even though this module otherwise refuses to: the alternative is not
+    "keep the operator's picture", it is "show them a picture of different cells and say nothing".
+
+    If the carried-forward image is itself malformed it stays malformed — this rebuild has no way to
+    fix it, and :func:`_fl_image_is_malformed` is the single contract the display side defers to, so
+    it will be refused rather than drawn. The visible consequence is that such a record keeps
+    reporting :func:`record_needs_repair` and is rebuilt again on each pass: the table is correct
+    after the first, and each later pass re-derives the same content at the cost of one bundle read.
+    That churn is accepted knowingly; the alternative is silently deleting the only copy of a picture,
+    or refusing to repair the numbers.
+    """
+    prior = _existing_provenance(view_path)
+    origin_out = tuple(prior.get("origin") or (0, 0)) if origin is None else tuple(origin)
+    try:
+        with zipfile.ZipFile(bundle_path) as zf:
+            bf, roi, manifest, parent_hw = _bundle_well_frame(zf, origin_out,
+                                                              prior.get("full_shape"))
+            if bf is None:
+                _logger.info("no bright field in %s — nothing to rebuild", bundle_path)
+                return None
+            fl_stack = _bundle_fl_stack(zf, np.asarray(bf).shape[:2], manifest,
+                                        parent_hw=parent_hw, roi=roi)
+    except (OSError, ValueError, zipfile.BadZipFile):
+        _logger.info("could not open bundle %s", bundle_path, exc_info=True)
+        return None
+    carried = None
+    if fl_stack is None and prior.get("has_fl_image"):
+        bf_hw = tuple(int(n) for n in np.asarray(bf).shape[:2])
+        if _same_field_of_view(prior, bf_hw, origin_out):
+            _logger.warning(
+                "well %s: the bundle cannot rebuild a fluorescence thumbnail, so the per-cell table "
+                "is repaired and the record's existing picture is carried forward unchanged", well_id)
+            carried = _carried_fl_image(view_path, well_id)
+        else:
+            _logger.warning(
+                "well %s: the bundle cannot rebuild a fluorescence thumbnail AND this rebuild moved "
+                "the well's frame (%s at %s -> %s at %s), so the record's existing picture is of a "
+                "DIFFERENT field of view and is dropped rather than drawn under this well's name; "
+                "the per-cell table is still repaired", well_id,
+                tuple(prior.get("full_shape") or ()), tuple(prior.get("origin") or ()),
+                bf_hw, origin_out)
+
+    # Shaped like the live AppState so write_view_record derives the flat-field scope the same way it
+    # does on a save — the alternative is a second implementation of that rule, which would drift.
+    state = {
+        "bf_img": bf,
+        "mosaic_cells": bundle_cells(bundle_path),
+        # The record first, the bundle manifest second. Never NaN when either can answer.
+        "um_per_px": prior.get("um_per_px") or _manifest_um_per_px(manifest),
+        "fl": {"stack": fl_stack,
+               "readout_flatfield": ((manifest or {}).get("fluorescence") or {})
+               .get("readout_flatfield") or {}},
+    }
+    written = write_view_record(state, view_path, well_id=well_id,
+                                capture_id=(prior.get("capture_id", "") if capture_id is None
+                                            else capture_id),
+                                origin=origin_out, signature=prior.get("signature"))
+    if written is not None and carried is not None:
+        _restore_fl_image(view_path, carried, well_id)
+    return written
+
+
+def repair_experiment_views(folder: str, *, capture_ids=None) -> dict:
+    """Rebuild every stale record in an experiment folder. Returns ``{repaired, unrepairable}``.
+
+    Only records that actually need it are touched: rewriting a healthy one costs minutes across a
+    plate and rewrites a file that had nothing wrong with it. A well whose bundle is missing is
+    REPORTED rather than raised on — a record can outlive its bundle (moved, or a partial copy), and
+    the other wells are still worth fixing.
+
+    ``capture_ids`` is an OPTIONAL ``{well_id: capture_id}`` override for a caller that has the
+    experiment index open. A well absent from it is not "no capture" — it is "the caller did not
+    say", so the rebuild carries the record's own capture id forward. The app's only caller supplies
+    no map at all, which is precisely why the absent case must not resolve to ``""``: that blanks the
+    shared-capture provenance of every well on a File ▸ Open Experiment.
+
+    ``unrepairable`` now means one thing only: **the bundle could not produce a bright field** (it is
+    missing, unreadable, or holds no bright-field member). It no longer covers "the bundle could not
+    redraw the thumbnail" — that well is repaired, in its per-cell table, and keeps the picture it
+    already had (see :func:`rebuild_view_record`). A well in that state is listed under ``repaired``
+    on every pass, because its carried-forward image still fails the shape contract and so still
+    reports :func:`record_needs_repair`; the table is right after the first pass and every later pass
+    re-derives the same content.
+    """
+    views = os.path.join(folder, "views")
+    wells = os.path.join(folder, "wells")
+    repaired, unrepairable = [], []
+    if not os.path.isdir(views):
+        return {"repaired": repaired, "unrepairable": unrepairable}
+    for name in sorted(os.listdir(views)):
+        if not name.lower().endswith(".npz"):
+            continue
+        well_id = os.path.splitext(name)[0]
+        view_path = os.path.join(views, name)
+        if not record_needs_repair(view_path):
+            continue
+        bundle = os.path.join(wells, f"{well_id}.zip")
+        if not os.path.exists(bundle):
+            unrepairable.append(well_id)
+            continue
+        got = rebuild_view_record(bundle, view_path, well_id=well_id,
+                                  capture_id=(capture_ids or {}).get(well_id))
+        (repaired if got else unrepairable).append(well_id)
+    if repaired:
+        _logger.info("rebuilt %d stale view record(s): %s", len(repaired), ", ".join(repaired))
+    return {"repaired": repaired, "unrepairable": unrepairable}

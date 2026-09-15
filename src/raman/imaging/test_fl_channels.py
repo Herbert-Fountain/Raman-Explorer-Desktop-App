@@ -852,3 +852,228 @@ def test_blank_clearance_px_measures_distance_to_the_nearest_cell():
     assert blank_clearance_px([(20.0, 25.0)], labels) == [5.0]
     assert blank_clearance_px([(28.0, 20.0)], labels) == [8.0]
     assert blank_clearance_px([(999.0, 0.0)], labels) == [0.0]
+
+
+# --- fl_fits_bf: does this fluorescence tiff belong to this brightfield? ---------------------------
+#
+# Asked when images are attached to a well, BEFORE anything is recorded. It mirrors as_channel_stack's
+# layout reasoning rather than repeating it loosely: an FL fits if removing exactly one axis leaves
+# the brightfield's (H, W). Getting this wrong in the permissive direction records a mismatched pair
+# whose per-cell readouts sample the wrong pixels; getting it wrong in the strict direction rejects a
+# perfectly good channels-first tiff.
+
+def test_fl_fits_bf_accepts_a_two_dimensional_match():
+    assert fl.fl_fits_bf((600, 800), (600, 800)) is True
+
+
+def test_fl_fits_bf_accepts_both_channel_layouts():
+    assert fl.fl_fits_bf((600, 800), (600, 800, 3)) is True     # channels last
+    assert fl.fl_fits_bf((600, 800), (3, 600, 800)) is True     # channels first
+
+
+def test_fl_fits_bf_rejects_a_different_field_of_view():
+    assert fl.fl_fits_bf((600, 800), (512, 512)) is False
+    assert fl.fl_fits_bf((600, 800), (512, 512, 3)) is False
+
+
+def test_fl_fits_bf_rejects_a_transposed_image():
+    """A 800x600 FL against a 600x800 BF is the same pixel count in the wrong orientation — accepting
+    it would overlay the image rotated, and every per-cell readout would come from the wrong place."""
+    assert fl.fl_fits_bf((600, 800), (800, 600)) is False
+
+
+def test_fl_fits_bf_rejects_unusable_dimensionality():
+    assert fl.fl_fits_bf((600, 800), (600,)) is False
+    assert fl.fl_fits_bf((600, 800), (2, 3, 600, 800)) is False
+
+
+# --- same_field_scale + resample_fl_to_bf: accept a same-field FL at a different resolution ---------
+#
+# A Keyence "Full Scale" FL comes out 1/3 the brightfield resolution and as RGB, so the exact-size gate
+# rejects it even though it is the same field. same_field_scale answers "same field-of-view SHAPE at a
+# uniform scale?" by ASPECT ratio, so a 1/3 copy passes while a rotated / differently-shaped FL fails.
+
+def test_same_field_scale_accepts_a_third_resolution_copy():
+    # the operator's real 2nd pair: BF 27687x27529, FL 9235x9179x3 -> ~3x, aspect matches
+    f = fl.same_field_scale((27687, 27529), (9235, 9179, 3))
+    assert f is not None and abs(f - 3.0) < 0.02
+
+
+def test_same_field_scale_accepts_a_2d_and_a_non_integer_ratio():
+    assert abs(fl.same_field_scale((30, 36), (10, 12)) - 3.0) < 1e-6
+    assert abs(fl.same_field_scale((600, 800), (400, 533)) - 1.5) < 0.01   # any clean ratio, not just 1/k
+
+
+def test_same_field_scale_rejects_a_rotated_field():
+    # spatial dims swapped (the "use the rotate control" case) -> aspect disagrees -> None
+    assert fl.same_field_scale((27687, 27529), (9179, 9235, 3)) is None
+
+
+def test_same_field_scale_rejects_a_different_field_and_a_thumbnail():
+    assert fl.same_field_scale((600, 800), (512, 512)) is None          # wrong aspect ratio
+    assert fl.same_field_scale((27687, 27529), (100, 99)) is None       # right aspect but too small (>max_factor)
+
+
+def test_resample_fl_to_bf_upscales_a_same_field_copy_preserving_channels():
+    import numpy as np
+    rgb = (np.arange(10 * 12 * 3).reshape(10, 12, 3) % 251).astype(np.uint16)
+    out = fl.resample_fl_to_bf(rgb, (30, 36))
+    assert out is not None and out.shape == (30, 36, 3) and out.dtype == np.uint16
+    # channels-first is preserved in place
+    cf = np.moveaxis(rgb, 2, 0)                                          # (3, 10, 12)
+    out_cf = fl.resample_fl_to_bf(cf, (30, 36))
+    assert out_cf.shape == (3, 30, 36)
+    # a 2-D FL upscales too
+    assert fl.resample_fl_to_bf(np.zeros((10, 12), np.uint16), (30, 36)).shape == (30, 36)
+
+
+def test_compute_cell_readouts_offset_shifts_the_sampling():
+    """The FL-to-BF alignment offset must move where the readout is SAMPLED, matching the display: the FL
+    is drawn shifted by (dx, dy), so the value under a cell at (x, y) is the FL pixel (x - dx, y - dy)."""
+    import numpy as np
+    img = np.zeros((30, 40), np.float32)
+    img[8:22, 20:34] = 100.0                                    # bright block: cols (x) 20-33, rows (y) 8-21
+    cell = {"id": 1, "outline": [[5, 10], [14, 10], [14, 19], [5, 19]]}  # a square over dark cols (x) 5-14
+    assert fl.compute_cell_readouts([cell], img, offset=(0, 0))[1] == 0.0        # samples the dark region
+    got = fl.compute_cell_readouts([cell], img, offset=(-15, 0))[1]              # FL shifted left 15 px
+    assert got == 100.0, got                                    # sampling now lands wholly on the bright block
+
+
+def test_compute_readouts_dual_threads_the_offset():
+    import numpy as np
+    img = np.zeros((30, 40), np.float32); img[8:22, 20:34] = 100.0
+    cell = {"id": 1, "outline": [[5, 10], [14, 10], [14, 19], [5, 19]]}
+    raw, active, _prov = fl.compute_readouts_dual([cell], img, flatfield_on=False, offset=(-15, 0))
+    assert raw[1] == 100.0 and active[1] == raw[1]             # offset reaches the raw readout
+
+
+def test_resample_fl_to_bf_returns_none_for_exact_and_for_mismatched():
+    import numpy as np
+    assert fl.resample_fl_to_bf(np.zeros((30, 36), np.uint16), (30, 36)) is None       # exact — no resample
+    assert fl.resample_fl_to_bf(np.zeros((30, 36, 3), np.uint16), (30, 36)) is None    # exact RGB
+    assert fl.resample_fl_to_bf(np.zeros((17, 40), np.uint16), (30, 36)) is None       # wrong aspect -> reject
+
+
+# =================================================================================================
+# Capture-scoped flat-field: correcting wells that were imaged in ONE exposure
+# =================================================================================================
+#
+# Imaging N wells in a single exposure makes their fluorescence comparable by construction — same
+# lamp, same gain, same instant. But the illumination is NOT uniform across that field, so a well at
+# the bright side reads higher than an identical well at the dim side.
+#
+# The trap is that correcting each cropped well SEPARATELY does not fix this. estimate_flatfield fits
+# from whatever image it is handed and flatfield_divisor normalises by that image's own mean, so a
+# per-crop correction flattens the gradient WITHIN each well and normalises each to its OWN level —
+# leaving the BETWEEN-well difference exactly where it was. Measured below: per-crop is identical to
+# no correction at all, to three decimal places. It cannot manufacture or erase a difference by
+# itself; it simply fails to remove the illumination one, so a spurious difference survives and a
+# real one can stay masked.
+
+def _gradient_capture():
+    """A capture whose illumination rises 1x -> 3x left to right, holding two wells of EQUAL true
+    intensity: one on the dim side, one on the bright side. Any honest correction must report them
+    as equal."""
+    H, W = 400, 1600
+    field = np.tile(1.0 + 2.0 * (np.arange(W, dtype=np.float64) / (W - 1)), (H, 1))
+    parent = field * 100.0                                   # background
+    wells, cells = {"A": (100, 500), "B": (1100, 1500)}, {}
+    for name, (x0, x1) in wells.items():
+        cs = []
+        for i, cx in enumerate(np.linspace(x0 + 60, x1 - 60, 6)):
+            cy, cxi = H // 2, int(cx)
+            cs.append({"id": i + 1, "x": float(cxi), "y": float(cy)})
+            parent[cy - 10:cy + 10, cxi - 10:cxi + 10] = 500.0 * field[cy, cxi]
+        cells[name] = cs
+    return parent, wells, cells
+
+
+def _raw(cells, img):
+    return {c["id"]: float(img[int(c["y"]), int(c["x"])]) for c in cells}
+
+
+def test_per_crop_flatfield_leaves_the_between_well_difference_uncorrected():
+    """The measurement that justifies the whole capture-scoped design. Two wells of EQUAL true
+    intensity read 1.91x apart because of where they sit in the field; correcting each crop on its own
+    leaves that 1.91x completely intact."""
+    parent, wells, cells = _gradient_capture()
+    means = {}
+    for name, (x0, x1) in wells.items():
+        crop = parent[:, x0:x1]
+        raw = _raw(cells[name], parent)
+        crop_model = fl.estimate_flatfield(crop, method="local")
+        crop_cells = [{"id": c["id"], "x": c["x"] - x0, "y": c["y"]} for c in cells[name]]
+        corrected = fl.correct_readouts(dict(raw), crop_cells, crop_model, crop.shape[:2])
+        means[name] = (np.mean(list(raw.values())), np.mean(list(corrected.values())))
+
+    uncorrected_ratio = means["B"][0] / means["A"][0]
+    per_crop_ratio = means["B"][1] / means["A"][1]
+    assert uncorrected_ratio > 1.8, f"the synthetic gradient must bite: {uncorrected_ratio}"
+    assert abs(per_crop_ratio - uncorrected_ratio) < 0.01, (
+        f"per-crop correction changed the between-well ratio ({per_crop_ratio:.3f} vs "
+        f"{uncorrected_ratio:.3f}); this test exists because it does NOT")
+
+
+def test_a_capture_fitted_flatfield_recovers_two_equally_bright_wells():
+    """The same two wells, corrected with ONE model fitted on the parent and looked up at
+    parent-frame coordinates: the spurious 1.91x collapses toward the true 1.0."""
+    parent, wells, cells = _gradient_capture()
+    model = fl.estimate_flatfield(parent, method="local")
+    assert model["ok"]
+    means = {}
+    for name in wells:
+        raw = _raw(cells[name], parent)
+        corrected = fl.correct_readouts(dict(raw), cells[name], model, parent.shape[:2])
+        means[name] = np.mean(list(corrected.values()))
+    ratio = means["B"] / means["A"]
+    assert ratio < 1.25, f"parent-fitted correction left a {ratio:.3f}x spurious difference"
+
+
+def test_correct_readouts_offsets_the_lookup_by_the_wells_origin():
+    """A crop's cells carry WELL coordinates; the capture model is indexed in PARENT coordinates.
+    The origin is what bridges them — without it every cell is looked up at the wrong place in the
+    illumination field, which is worse than not correcting."""
+    parent, wells, cells = _gradient_capture()
+    model = fl.estimate_flatfield(parent, method="local")
+    x0 = wells["B"][0]
+    raw = _raw(cells["B"], parent)
+    well_cells = [{"id": c["id"], "x": c["x"] - x0, "y": c["y"]} for c in cells["B"]]
+
+    with_origin = fl.correct_readouts(dict(raw), well_cells, model, parent.shape[:2],
+                                      origin=(x0, 0))
+    reference = fl.correct_readouts(dict(raw), cells["B"], model, parent.shape[:2])
+    for cid in reference:
+        assert with_origin[cid] == pytest.approx(reference[cid]), "origin did not restore parent coords"
+
+    without_origin = fl.correct_readouts(dict(raw), well_cells, model, parent.shape[:2])
+    assert np.mean(list(without_origin.values())) != pytest.approx(
+        np.mean(list(reference.values())), rel=0.05), "omitting the origin should be visibly wrong"
+
+
+def test_compute_readouts_dual_uses_an_injected_capture_field_instead_of_refitting(monkeypatch):
+    """When a capture-scoped field is supplied, the per-image fit must NOT run — refitting on the crop
+    is precisely the mistake."""
+    fitted = []
+    real = fl.estimate_flatfield
+    monkeypatch.setattr(fl, "estimate_flatfield",
+                        lambda *a, **k: (fitted.append(1), real(*a, **k))[1])
+    parent, wells, cells = _gradient_capture()
+    model = real(parent, method="local")
+    fitted.clear()
+
+    img = parent[:, wells["B"][0]:wells["B"][1]]
+    cs = [{"id": c["id"], "x": c["x"] - wells["B"][0], "y": c["y"],
+           "outline": None} for c in cells["B"]]
+    _raw_out, _active, prov = fl.compute_readouts_dual(
+        cs, img, flatfield_on=True,
+        field={"model": model, "shape": parent.shape[:2], "origin": (wells["B"][0], 0)})
+    assert fitted == [], "a capture-scoped field must not trigger a per-image fit"
+    assert prov["applied"] is True
+    assert prov.get("scope") == "capture", f"provenance must record the scope: {prov}"
+
+
+def test_compute_readouts_dual_still_fits_per_image_when_no_field_is_given():
+    parent, wells, cells = _gradient_capture()
+    cs = [{"id": c["id"], "x": c["x"], "y": c["y"], "outline": None} for c in cells["A"]]
+    _raw_out, _active, prov = fl.compute_readouts_dual(cs, parent, flatfield_on=True)
+    assert prov["applied"] is True and prov.get("scope") == "image"

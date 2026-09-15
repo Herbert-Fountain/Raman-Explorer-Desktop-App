@@ -171,13 +171,22 @@ def _bf_res():
             "ov": np.zeros((4, 4)), "ds": 1, "lo": 0.0, "hi": 1.0, "W": 4, "H": 4}
 
 
-def test_apply_bf_loaded_new_fov_drops_stale_fl_raw_and_provenance(_app):
+def test_apply_bf_loaded_new_fov_clears_the_previous_segmentation(_app):
+    """A new BF is a NEW IMAGE, so the previous well's segmentation must be CLEARED, not kept: keeping
+    the old cells (in the old image's coordinates) is what rendered them mis-scaled — compressed into
+    the top-left corner — on a differently-sized new image. Cells, the id-keyed label mask and the
+    settings all go, the overlay is wiped (not just the store), and the readout provenance is dropped."""
+    import numpy as np
     st = _seeded_state()
-    targeting_window.TargetingWindow._apply_bf_loaded(_bf_apply_self(st), _bf_res())
-    assert all("fl" not in c for c in st["mosaic_cells"]), (
-        "a new BF (new FOV) must drop every cell's stale readout")
-    assert all("fl_raw" not in c for c in st["mosaic_cells"]), (
-        "a new BF must ALSO drop the preserved raw — else fl_raw is orphaned (belongs to the old FOV)")
+    st["labels"] = np.ones((4, 4), dtype=int)
+    st["seg_params"] = {"flow_threshold": 0.4, "cellprob_threshold": -1.0}
+    ns = _bf_apply_self(st)
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, _bf_res())
+    assert st["mosaic_cells"] == [] and isinstance(st["mosaic_cells"], list), (
+        "the previous well's cells must be cleared to a real empty list, not kept and re-drawn on the "
+        "new (differently-sized) image")
+    assert st["labels"] is None and st["seg_params"] is None, "the stale label mask + settings go too"
+    assert ns._show_mosaic_cells.called, "the cell overlay must be redrawn (wiped), not just the store"
     assert "readout_flatfield" not in st["fl"], (
         "a new BF must drop the readout provenance describing the now-stale readouts")
 
@@ -1141,6 +1150,45 @@ def test_read_bf_arrays_casts_2d_and_widens_degenerate_contrast(_app, monkeypatc
     assert out["hi"] == out["lo"] + 1.0, "a degenerate (flat) contrast range is widened by 1.0"
 
 
+def test_make_overview_area_averages_so_thin_structure_is_not_aliased_away():
+    """The zoomed-out overview of a big mosaic must AREA-AVERAGE, not stride. Strided subsampling
+    (``arr[::ds]``) keeps only 1/ds^2 of the pixels, so a thin structure that falls between the sampled
+    rows — a fibroblast process, a fine edge — vanishes entirely when zoomed out and only reappears when
+    the full-res detail layer swaps in on zoom. That pop is exactly the 'loses structure zoomed out,
+    gains it zoomed in' the operator saw. Area-averaging each ds x ds block preserves it."""
+    import numpy as np
+    from raman.targeting.targeting_window import TargetingWindow
+    arr = np.zeros((6000, 6000), np.uint16)     # 36 Mpx > the 24 Mpx default -> it downsamples
+    arr[1::2, :] = 60000                          # bright lines on EVERY odd row
+    ov, ds, H, W = TargetingWindow._make_overview(None, arr)
+    assert ds >= 2 and (H, W) == (6000, 6000)
+    # strided arr[::2] samples only EVEN rows -> every bright line is dropped -> ov is all zeros.
+    # area-averaging every block spans one lit + one dark row -> the lines survive as ~half intensity.
+    assert int(ov.max()) > 1000, "thin lines off the stride grid must survive the overview downsample"
+
+
+def test_centered_prefetch_box_centers_clamps_and_covers_viewport():
+    """The zoom-in detail crop is prefetched as a LARGE region centered on the viewport (not a
+    viewport-hugging crop), so click-drag panning stays inside the already-loaded full-res crop instead
+    of sliding onto the coarse overview and re-loading. The box must be centered, clamped inside the
+    image, always cover the viewport, and collapse to the whole image when the image is smaller."""
+    from raman.targeting.targeting_window import TargetingWindow
+    f = TargetingWindow._centered_prefetch_box
+    W = H = 20000
+    CM = 8192
+    # away from edges: a full CM×CM box, centered on and covering the viewport
+    bx0, by0, bx1, by1 = f(9500, 9500, 10500, 10500, W, H, CM)
+    assert (bx1 - bx0, by1 - by0) == (CM, CM)
+    assert bx0 <= 9500 and by0 <= 9500 and bx1 >= 10500 and by1 >= 10500
+    assert abs(((bx0 + bx1) // 2) - 10000) <= 1 and abs(((by0 + by1) // 2) - 10000) <= 1
+    # clamped at the top-left corner (no negative origin)
+    assert f(0, 0, 1000, 1000, W, H, CM) == (0, 0, CM, CM)
+    # clamped at the bottom-right corner (does not run off the image)
+    assert f(W - 1000, H - 1000, W, H, W, H, CM) == (W - CM, H - CM, W, H)
+    # image smaller than the cap → the whole image
+    assert f(100, 100, 200, 200, 5000, 3000, CM) == (0, 0, 5000, 3000)
+
+
 # --- _mk_color_btn: per-layer colour-picker button factory (B2.73) ------------------------------------
 #
 # Builds a swatch button whose click opens QColorDialog and writes the chosen RGB back into
@@ -1416,8 +1464,9 @@ def test_apply_session_does_not_bleed_well_a_savable_keys_into_well_b(_app, monk
     assert ns._state["fl"]["path"] is None
     assert ns._state["fl"]["orig_name"] is None
     assert "readout_flatfield" not in ns._state["fl"]
-    assert "fl" not in ns._state["mosaic_cells"][0]
-    assert "fl_raw" not in ns._state["mosaic_cells"][0]
+    # A new BF clears the previous well's cells entirely (stronger than stripping their FL): well A's
+    # segmentation, in A's image coordinates, must not survive into B where it would render mis-scaled.
+    assert ns._state["mosaic_cells"] == []
 
 
 def test_apply_session_replaces_well_a_stitch_with_well_b_stitch(_app, monkeypatch):
@@ -1648,10 +1697,275 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     assert ns._state["region_polys"] == [] and ns._state["include_polys"] == []
     assert ns._state["_cov_args"] is None and ns._state["measured_ids"] is None and ns._state["scan_path"] is None
     assert ns._state["fl"]["stack"] is None, "the loaded FL overlay is invalidated for the new FOV"
-    assert "fl" not in ns._state["mosaic_cells"][0], "per-cell FL readouts are cleared"
+    assert ns._state["mosaic_cells"] == [], "the previous image's cells are cleared, not kept"
     assert ns._do_reset_corners.called and ns._fl_item.clear.called
     assert ns._state["bf_orig_name"] == "scan01.tif"
     ns._lbl_bf_filename.setText.assert_called_with("scan01.tif")
+
+
+def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app):
+    """Every BF load must map the overview onto ITS OWN full-res box, including ds==1 (a native-size
+    overview). ``_bf_item`` is a single ImageItem reused across well swaps and ``setRect`` is its only
+    coordinate transform: opening a large well (ds>1 → a scale transform) and then a smaller well left
+    the large well's transform on the item, so the smaller BF rendered ~stretched and its
+    raw-coordinate cell/region/target overlays shrank into the top-left. setRect(0,0,W,H) with the
+    native-size overview is the identity, so it is both correct and required on ds==1."""
+    from unittest.mock import MagicMock
+    import numpy as np
+    from qtpy.QtCore import QRectF
+    ns = MagicMock()
+    ns._state = {"fl": {"stack": "S"}, "mosaic_cells": []}
+    ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
+    ns._bc_target.return_value = "bf"
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    img = np.zeros((3468, 3612), dtype=np.float32)
+    res = {"path": "/A1_BF.tif", "img": img, "ov": img,          # ds==1 → the overview IS full-size
+           "ds": 1, "lo": 0.0, "hi": 1.0, "W": 3612, "H": 3468}
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
+    assert ns._bf_item.setRect.called, (
+        "ds==1 must ALSO map the BF onto its own box, to reset a previous larger well's stale transform")
+    rect = ns._bf_item.setRect.call_args.args[0]
+    assert isinstance(rect, QRectF)
+    assert (rect.width(), rect.height()) == (3612.0, 3468.0), "mapped onto THIS well's full-res frame"
+
+
+def _bf_ns_for_scale():
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"fl": {"stack": None}, "mosaic_cells": []}
+    ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
+    ns._bc_target.return_value = "bf"
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    return ns
+
+
+def test_apply_bf_loaded_sets_pixel_size_and_um_per_px_from_image_metadata(_app):
+    """A BF whose file metadata carries a real scale sets the pixel-size widget (→ segmentation cell
+    diameter) AND state['um_per_px'] (→ cell area in µm², µm gating, scale bar), replacing the default."""
+    import numpy as np
+    ns = _bf_ns_for_scale()
+    img = np.zeros((100, 120), dtype=np.float32)
+    res = {"path": "/x/A1.tif", "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0, "W": 120, "H": 100,
+           "scale": {"um_per_px": 0.6978, "objective": "20x", "source": "biotek_metadata"}}
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
+    ns._pxsz_spin.setValue.assert_any_call(0.6978)
+    assert ns._state["um_per_px"] == 0.6978
+    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+
+
+def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
+    """A file with no embedded scale (scale=None) must not fabricate one — the pixel size is left to the
+    landmark fit / default, and the scale readout stays hidden."""
+    import numpy as np
+    ns = _bf_ns_for_scale()
+    img = np.zeros((100, 120), dtype=np.float32)
+    res = {"path": "/x/plain.tif", "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0,
+           "W": 120, "H": 100, "scale": None}
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
+    assert ns._state.get("um_per_px") is None, "no metadata scale → um_per_px untouched"
+    ns._lbl_bf_scale.setVisible.assert_called_with(False)
+
+
+def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
+    """Picking the objective sets µm/px via the Keyence sheet (S₁₁ = 7.54884 / magnification), into the
+    pixel-size widget (whose valueChanged refreshes the scale bar) and state['um_per_px']."""
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._imaging_obj_combo.currentData.return_value = 20.0        # 20×
+    ns._imaging_obj_combo.currentText.return_value = "20× (0.45)"
+    ns._imaging_bin_spin.value.return_value = 1
+    ns._imaging_zoom_spin.value.return_value = 1.0
+    targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    val = ns._pxsz_spin.setValue.call_args.args[0]
+    assert abs(val - 0.37744) < 1e-4                             # 7.54884 / 20
+    assert abs(ns._state["um_per_px"] - 0.37744) < 1e-4
+    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+
+
+def test_imaging_objective_scales_pixel_size_by_binning(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._imaging_obj_combo.currentData.return_value = 20.0
+    ns._imaging_obj_combo.currentText.return_value = "20×"
+    ns._imaging_bin_spin.value.return_value = 3                  # 3×3 binning → 3× coarser
+    ns._imaging_zoom_spin.value.return_value = 1.0
+    targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    val = ns._pxsz_spin.setValue.call_args.args[0]
+    assert abs(val - 0.37744 * 3) < 1e-4                         # 1.132 µm/px
+
+
+def test_imaging_objective_no_selection_is_a_noop(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._imaging_obj_combo.currentData.return_value = None
+    targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    ns._pxsz_spin.setValue.assert_not_called()
+    assert "um_per_px" not in ns._state
+
+
+# --- Cell-diameter µm ⇄ px sync (feature B) -----------------------------------------------------
+#
+# The operator sizes cells in physical units (µm); Cellpose needs pixels. µm is the anchor and the
+# pixel spinbox (what segmentation reads) is derived through the pixel size. These pin: both
+# directions of the conversion, that 0 stays 0 (auto) both ways, that a pixel-size change keeps the
+# physical size fixed and recomputes the pixels, and — the subtle one — that the feedback write back
+# from px→µm does NOT clobber the µm the operator typed when rounding makes the round trip inexact.
+
+def _diam_sync_self(px_um, px_diam=0, um_diam=0.0):
+    """A real TargetingWindow instance (heavy __init__ bypassed) carrying only the three spin widgets
+    the diameter-sync methods touch, so the real bound methods run against real Qt widgets."""
+    from qtpy.QtWidgets import QSpinBox, QDoubleSpinBox
+    ns = targeting_window.TargetingWindow.__new__(targeting_window.TargetingWindow)
+    ns._pxsz_spin = QDoubleSpinBox(); ns._pxsz_spin.setRange(0.001, 100.0)
+    ns._pxsz_spin.setDecimals(3); ns._pxsz_spin.setValue(px_um)
+    ns._seg_mosaic_diam = QSpinBox(); ns._seg_mosaic_diam.setRange(0, 400)
+    ns._seg_mosaic_diam.setValue(px_diam)
+    ns._seg_mosaic_diam_um = QDoubleSpinBox(); ns._seg_mosaic_diam_um.setRange(0.0, 500.0)
+    ns._seg_mosaic_diam_um.setDecimals(1); ns._seg_mosaic_diam_um.setValue(um_diam)
+    return ns
+
+
+def test_diam_um_to_px_uses_the_pixel_size(_app):
+    ns = _diam_sync_self(px_um=0.5, um_diam=15.0)
+    ns._on_seg_diam_um_changed()
+    assert ns._seg_mosaic_diam.value() == 30                # 15 µm / 0.5 µm/px
+
+
+def test_diam_px_to_um_uses_the_pixel_size(_app):
+    ns = _diam_sync_self(px_um=0.5, px_diam=30)
+    ns._on_seg_diam_px_changed()
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)   # 30 px × 0.5 µm/px
+
+
+def test_diam_zero_um_maps_to_zero_px_preserving_auto(_app):
+    ns = _diam_sync_self(px_um=0.5, um_diam=0.0)
+    ns._on_seg_diam_um_changed()
+    assert ns._seg_mosaic_diam.value() == 0                 # 0 µm stays 0 px (auto)
+
+
+def test_diam_zero_px_maps_to_zero_um_preserving_auto(_app):
+    ns = _diam_sync_self(px_um=0.5, px_diam=0)
+    ns._on_seg_diam_px_changed()
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(0.0)
+
+
+def test_pixel_size_change_keeps_physical_size_and_recomputes_pixels(_app):
+    """A new objective (different µm/px) must keep the µm the operator chose and re-derive the pixels."""
+    ns = _diam_sync_self(px_um=0.5, um_diam=15.0)
+    ns._on_seg_diam_um_changed()
+    assert ns._seg_mosaic_diam.value() == 30
+    ns._pxsz_spin.setValue(0.25)                            # switch to a finer objective
+    ns._on_pixel_size_changed_for_diam()
+    assert ns._seg_mosaic_diam.value() == 60                # same 15 µm is now 60 px
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)   # physical size unchanged
+
+
+def test_pixel_size_change_is_a_noop_while_diameter_is_auto(_app):
+    """With the cell size on auto (µm == 0), a pixel-size change must not invent a pixel diameter."""
+    ns = _diam_sync_self(px_um=0.5, um_diam=0.0, px_diam=0)
+    ns._pxsz_spin.setValue(0.25)
+    ns._on_pixel_size_changed_for_diam()
+    assert ns._seg_mosaic_diam.value() == 0                 # still auto
+
+
+def test_editing_um_is_not_clobbered_by_the_px_feedback_write(_app):
+    """The anti-loop guard. With the real signals wired, typing a µm value writes the pixel diameter,
+    whose valueChanged writes µm back. When rounding makes that round trip inexact, an unblocked
+    feedback write would overwrite the operator's 15.0 with 14.9. blockSignals must prevent it."""
+    ns = _diam_sync_self(px_um=0.363)
+    ns._seg_mosaic_diam.valueChanged.connect(ns._on_seg_diam_px_changed)
+    ns._seg_mosaic_diam_um.valueChanged.connect(ns._on_seg_diam_um_changed)
+    ns._seg_mosaic_diam_um.setValue(15.0)                   # drives the real signal chain
+    assert ns._seg_mosaic_diam.value() == 41                # round(15 / 0.363)
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)   # NOT clobbered to ~14.9
+
+
+# --- Segmentation model switch resets the knobs to that model's defaults --------------------------
+#
+# cellpose-SAM and cyto3 read flow/cellprob differently and cyto3 is diameter-sensitive; switching
+# models must reset the sensitivity + diameter knobs to the new model's defaults so a cyto3 run does
+# not silently inherit cellpose-SAM's cranked 0.8 / -3.0 (which over-fragment spindly cells).
+
+def _model_switch_self(select_model, *, flow=0.8, cellprob=-3.0, diam=80):
+    """A real TargetingWindow instance (heavy __init__ bypassed) carrying the model combo + the three
+    knobs the reset touches, pre-loaded with cranked (non-default) values to prove they get reset."""
+    from qtpy.QtWidgets import QComboBox, QDoubleSpinBox, QSpinBox
+    ns = targeting_window.TargetingWindow.__new__(targeting_window.TargetingWindow)
+    ns._log = lambda *a, **k: None
+    combo = QComboBox()
+    combo.addItem("Cellpose-SAM (in-app)", "cpsam")
+    combo.addItem("cyto3 (better for spindly cells)", "cyto3")
+    combo.setCurrentIndex(1 if select_model == "cyto3" else 0)
+    ns._seg_model_combo = combo
+    ns._seg_flow_thr = QDoubleSpinBox(); ns._seg_flow_thr.setRange(0.0, 3.0); ns._seg_flow_thr.setValue(flow)
+    ns._seg_prob_thr = QDoubleSpinBox(); ns._seg_prob_thr.setRange(-6.0, 6.0); ns._seg_prob_thr.setValue(cellprob)
+    ns._seg_mosaic_diam = QSpinBox(); ns._seg_mosaic_diam.setRange(0, 400); ns._seg_mosaic_diam.setValue(diam)
+    return ns
+
+
+def test_switching_to_cyto3_resets_the_knobs_to_cyto3_defaults(_app):
+    ns = _model_switch_self("cyto3", flow=0.8, cellprob=-3.0, diam=80)   # inherited cranked cpsam values
+    targeting_window.TargetingWindow._on_seg_model_changed(ns)
+    assert ns._seg_flow_thr.value() == pytest.approx(0.4)
+    assert ns._seg_prob_thr.value() == pytest.approx(0.0)
+    assert ns._seg_mosaic_diam.value() == 0                              # auto — the setting cyto3 needs
+
+
+def test_switching_to_cpsam_resets_the_knobs_to_cpsam_defaults(_app):
+    ns = _model_switch_self("cpsam", flow=0.9, cellprob=-4.0, diam=120)
+    targeting_window.TargetingWindow._on_seg_model_changed(ns)
+    assert ns._seg_flow_thr.value() == pytest.approx(0.4)
+    assert ns._seg_prob_thr.value() == pytest.approx(0.0)
+    assert ns._seg_mosaic_diam.value() == 0
+
+
+def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
+    """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
+    while keeping the bright field and cells, so the operator can load a different one."""
+    from unittest.mock import MagicMock
+    import numpy as np
+    ns = MagicMock()
+    ns._state = {"fl": {"stack": np.zeros((2, 4, 4), np.float32), "path": "/f.tif",
+                        "orig_name": "f.tif", "readout_flatfield": {"x": 1}},
+                 "bf_img": np.zeros((4, 4), np.float32)}
+    targeting_window.TargetingWindow._remove_fl(ns)
+    assert ns._state["fl"]["stack"] is None and ns._state["fl"]["path"] is None
+    assert "readout_flatfield" not in ns._state["fl"]
+    assert ns._state["bf_img"] is not None                 # the brightfield is kept
+    ns._rebuild_fl_rows.assert_called()                    # per-channel rows dropped
+    ns._refresh_fl_status.assert_called()                  # label → "(no file loaded)"
+    ns._mark_dirty.assert_called()
+    ns2 = MagicMock(); ns2._state = {"fl": {"stack": None}}
+    targeting_window.TargetingWindow._remove_fl(ns2)       # no-op when nothing is loaded
+    ns2._mark_dirty.assert_not_called()
+
+
+def test_remove_bf_resets_the_well_to_a_clean_slate(_app):
+    """The 'Remove' button next to a loaded bright field unloads it AND everything derived from it
+    (cells, landmarks, rounds), returning the well to its pristine 'no image' state — a wrong bright
+    field invalidates all of it."""
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import app_state as _as
+    st = _as.AppState()
+    st["bf_img"] = np.zeros((4, 4), np.float32)
+    st["mosaic_cells"] = [{"id": 1}]
+    st["landmarks"] = [{"label": "L1"}]
+    st["acquisition_sessions"] = [{"round_id": "session0"}]
+    ns = MagicMock(); ns._state = st
+    targeting_window.TargetingWindow._remove_bf(ns)
+    assert st.get("bf_img") is None                        # brightfield gone
+    assert (st.get("mosaic_cells") or []) == []            # cells gone
+    assert (st.get("landmarks") or []) == []               # landmarks gone
+    assert (st.get("acquisition_sessions") or []) == []    # rounds gone
+    ns._repaint_well_overlays.assert_called()              # canvas + landmark table + rounds repainted
+    ns._mark_dirty.assert_called()
+    ns2 = MagicMock(); ns2._state = _as.AppState()
+    targeting_window.TargetingWindow._remove_bf(ns2)       # no-op when there is no brightfield
+    ns2._mark_dirty.assert_not_called()
 
 
 # --- _load_bf_async: interactive (worker-thread) brightfield load (B2.84) -----------------------------
@@ -4244,6 +4558,154 @@ def test_append_acquisition_sits_directly_above_fit_accuracy(_app):
     assert titles.index("Acquisition Rounds") == titles.index("2. Landmarks") + 1
 
 
+# ---- Slide Regions: placement in the same column (the multi-coverslip entry point) ----
+# Kept beside the Append-Acquisition guard above on purpose: same column, same invariant, and the
+# Slide Regions panel repeated the very bug that guard was written for.
+
+def _slide_regions_panel(state=None):
+    """Build the REAL 'Slide Regions' group into a stand-in panel that mimics the live coverage
+    column — including the TRAILING STRETCH the focal-Z builder appends, which is the thing a plain
+    addWidget() lands behind."""
+    from qtpy.QtWidgets import QVBoxLayout, QWidget, QGroupBox
+    from raman.targeting import targeting_window as _tw
+
+    f = _tw.TargetingWindow.__new__(_tw.TargetingWindow)
+    f._state = dict(state or {})
+    f._on_draw_slide_regions = lambda *a: None
+    f._on_save_slide_wells = lambda *a: None
+
+    host = QWidget(); cov = QVBoxLayout(host)
+    # Real group titles, so the fixture does not teach a false model of the column.
+    cov.addWidget(QGroupBox("Landmarks: Pixel ↔ WITec Stage Coordinates (in µm)"))
+    grp3 = QGroupBox("Fit Accuracy & Laser Spot"); cov.addWidget(grp3)
+    cov.addWidget(QGroupBox("Collection Coverage"))
+    cov.addStretch(1)          # the live column ends in a stretch (_build_focal_z_banding adds it)
+    f._grp_fit_accuracy = grp3
+    _tw.TargetingWindow._build_slide_regions_section(f, cov)
+    return f, cov, host
+
+
+def _cov_titles(cov):
+    out = []
+    for i in range(cov.count()):
+        w = cov.itemAt(i).widget()
+        # not every widget in the column is a QGroupBox; never AttributeError here
+        out.append(None if w is None else getattr(w, "title", lambda: type(w).__name__)())
+    return out
+
+
+def test_fit_accuracy_is_built_before_slide_regions(_app):
+    """The panel anchors to the fit-accuracy WIDGET, so that widget must already be in the column.
+    The fixture above hands the anchor in by hand, so without this guard someone could swap the two
+    build calls and the placement tests would stay green while production fell into the fallback."""
+    import inspect
+    from raman.targeting.targeting_window import TargetingWindow
+    src = inspect.getsource(TargetingWindow.open)
+    assert src.index("_build_fit_accuracy_section(") < src.index("_build_slide_regions_section("), \
+        "Slide Regions anchors to the fit-accuracy widget; it must be built after it."
+
+
+def test_the_coverage_column_still_ends_in_a_stretch(_app):
+    """The placement guards model the live column with cov.addStretch(1). If the real builder stopped
+    adding one, the modelled invariant would evaporate while the tests kept passing."""
+    import inspect
+    from raman.targeting.targeting_window import TargetingWindow
+    assert "cov_layout.addStretch(" in inspect.getsource(TargetingWindow._build_focal_z_banding), \
+        "the placement guards below model a trailing stretch; the live column no longer ends in one"
+
+
+def test_slide_regions_is_not_stranded_after_the_trailing_stretch(_app):
+    """The operator-visible bug: a bare addWidget() put this panel BEHIND the column's trailing
+    stretch, so it rendered below Optimal Sensor Placement at the very bottom of the scroll and the
+    operator could not find the only entry point to the multi-coverslip workflow."""
+    _f, cov, _h = _slide_regions_panel()
+    titles = _cov_titles(cov)
+    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
+    idx = titles.index("Slide Regions")
+    stretches = [i for i in range(cov.count()) if cov.itemAt(i).spacerItem() is not None]
+    assert stretches, "fixture must model the live column's trailing stretch"
+    assert idx < min(stretches), "Slide Regions must sit BEFORE the trailing stretch, not after it"
+
+
+# ---- Slide Regions: the split survives a save/reload ----
+
+def _restore_ns(state=None):
+    """A stand-in carrying just what _restore_slide_regions touches."""
+    import types
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_session import SessionMixin
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin
+
+    ns = types.SimpleNamespace()
+    ns._state = AppState()                      # the REAL AppState: routed keys cannot be popped
+    for k, v in (state or {}).items():
+        ns._state[k] = v
+    ns._log = lambda *a, **k: None
+    ns._slide_regions_summary_lbl = None        # _refresh_slide_regions_summary returns early
+    ns._slide_regions_coverage_lbl = None
+    ns._slide_region_rows = []
+    # No _slide_regions_rows_l: _restore_region_boxes then returns after clearing, which is the real
+    # "panel not built yet" path — the boxes themselves need a canvas and are covered by gui_flows.
+    ns._refresh_slide_regions_summary = types.MethodType(
+        SlideRegionsMixin._refresh_slide_regions_summary, ns)
+    ns._renumber_region_rows = types.MethodType(SlideRegionsMixin._renumber_region_rows, ns)
+    ns._clear_region_boxes = types.MethodType(SlideRegionsMixin._clear_region_boxes, ns)
+    ns._restore_region_boxes = types.MethodType(SlideRegionsMixin._restore_region_boxes, ns)
+    ns._restore_slide_regions = types.MethodType(SessionMixin._restore_slide_regions, ns)
+    return ns
+
+
+def test_slide_regions_survive_a_save_and_reload(_app):
+    """Raman acquisition spans sittings; without this the coverslip boxes are lost on reopen."""
+    ns = _restore_ns()
+    ns._restore_slide_regions({"A2": [10, 20, 100, 200], "A4": [200, 20, 100, 200]})
+    got = ns._state["slide_regions"]
+    assert sorted(got) == ["A2", "A4"]
+    assert got["A2"] == (10.0, 20.0, 100.0, 200.0), "JSON lists must come back as a 4-tuple of floats"
+
+
+def test_a_session_with_no_regions_CLEARS_the_previous_session_s(_app):
+    """_state is ONE AppState reused for the whole run. A conditional restore would mean "keep the
+    last slide's boxes", silently splitting this slide by another slide's geometry."""
+    ns = _restore_ns({"slide_regions": {"A2": (10, 20, 100, 200)}})
+    ns._restore_slide_regions(None)
+    assert ns._state["slide_regions"] == {}, "the previous session's regions leaked into this one"
+
+
+def test_an_unusable_region_record_is_dropped_not_crashed_on(_app):
+    ns = _restore_ns()
+    ns._restore_slide_regions({"A2": [10, 20, 100, 200], "A4": "nonsense", "A6": [1, 2]})
+    assert sorted(ns._state["slide_regions"]) == ["A2"]
+
+
+def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):
+    """The checkbox's comment claimed it was "enabled only once regions exist" — there was no such
+    code. Ticking it with no regions made Segment Cells abort with only a line in the status box."""
+    from qtpy.QtWidgets import QCheckBox
+    f, _cov, _h = _slide_regions_panel()
+    f._chk_seg_by_region = QCheckBox("Segment each coverslip separately")
+    f._chk_seg_by_region.setChecked(True)         # operator ticked it before drawing anything
+
+    f._state["slide_regions"] = {}
+    f._refresh_slide_regions_summary()
+    assert f._chk_seg_by_region.isEnabled() is False, "must be gated while no regions are drawn"
+    assert f._chk_seg_by_region.isChecked() is False, "a ticked box here would refuse to segment"
+    assert "Place a box over each coverslip first" in f._chk_seg_by_region.toolTip()
+
+    f._state["slide_regions"] = {"A2": (0, 0, 100, 100)}
+    f._refresh_slide_regions_summary()
+    assert f._chk_seg_by_region.isEnabled() is True, "must unlock once regions exist"
+
+
+def test_slide_regions_sits_directly_below_fit_accuracy(_app):
+    # Its own docstring promises it sits "just below the fit-accuracy readout so the two calibration
+    # cues sit together" — the landmark-coverage warning it owns belongs next to the fit readout.
+    _f, cov, _h = _slide_regions_panel()
+    titles = _cov_titles(cov)
+    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
+    assert titles.index("Slide Regions") == titles.index("Fit Accuracy & Laser Spot") + 1
+
+
 def test_append_is_greyed_out_until_a_cell_has_actually_been_measured(_app):
     import numpy as _np
     f, _t, _h = _rounds_panel({})                      # nothing measured
@@ -4374,3 +4836,24 @@ def test_restore_of_a_legacy_session_under_the_legacy_representation_is_unchange
     ns._state = {}
     SessionMixin._restore_analysis_results(ns, {"group_stats_result": _stamped()})
     assert ns._state["group_stats_result"] == _stamped()
+
+
+def test_warn_if_blank_too_close_uses_bounded_local_clearance_not_full_transform(_app, monkeypatch):
+    """The per-click blank-clearance warn must call the O(search_r^2) LOCAL search, never the
+    full-image distance transform — that transform cost ~4 s / 666 MB on the full-res mosaic and ran on
+    every placement, which nearly froze the app each time a blank was dropped."""
+    import numpy as np
+    from unittest.mock import MagicMock
+    from raman.targeting import targeting as _t
+    from raman.targeting.targeting_gating import GatingMixin
+    calls = {"local": 0, "full": 0}
+    monkeypatch.setattr(_t, "blank_clearance_px_local",
+                        lambda x, y, labels, r: (calls.__setitem__("local", calls["local"] + 1), 100.0)[1])
+    monkeypatch.setattr(_t, "blank_clearance_px",
+                        lambda pts, labels: (calls.__setitem__("full", calls["full"] + 1), [100.0])[1])
+    ns = MagicMock()
+    ns._state = {"blank_px": [(1.0, 1.0)], "um_per_px": 1.13}
+    ns._blank_min_clearance = MagicMock(return_value=(30.0, 27.0))   # calibrated -> the check runs
+    ns._ensure_blank_labels = MagicMock(return_value=np.zeros((50, 50), dtype=int))
+    GatingMixin._warn_if_blank_too_close(ns, 10.0, 10.0)
+    assert calls["local"] == 1 and calls["full"] == 0, "per-click warn must use the bounded local search"

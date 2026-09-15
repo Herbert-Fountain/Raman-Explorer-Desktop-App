@@ -1,0 +1,500 @@
+"""gui_flows.py — drive the REAL application the way an operator does, and report what they'd see.
+
+``gui_capture`` renders panels; this drives *workflows*. It boots the actual app through the same
+``_CAPTURE_READY`` seam, then finds widgets **by their visible label** and clicks them, because that
+is what an operator does — they do not call ``_on_place_region_boxes``, they look for a button that says
+"Place Boxes" and press it.
+
+Why this exists: the multi-coverslip workflow shipped with unit tests over its coordinate maths, its
+callbacks and its panel construction, all green, while the operator could not complete a single step.
+Every one of those tests asserted something *behind* the button. Nothing pressed it. A flow here
+fails if an operator would be stuck, which is the only definition of "works" that matters.
+
+Two things are captured that a normal test cannot see:
+
+* **Modal dialogs are intercepted, not shown.** ``dialogs.warn``/``info``/``error`` are recorded, so
+  "the click popped a warning and did nothing" is a visible, assertable outcome rather than silence.
+* **A modal ``exec()`` can be driven.** ``ModalDriver`` replaces a dialog class's blocking ``exec()``
+  with a scripted interaction, so a flow can assert what a modal actually did. (The coverslip boxes
+  are no longer a modal — they are drawn on the main image — but other flows will need this.)
+
+Run one flow:
+
+    python -m raman.app.gui_flows --flow slide_regions
+
+Exit code is non-zero if any step fails, so this is usable as a validation gate.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+_STEPS: list[dict] = []
+
+
+# --- reporting ---------------------------------------------------------------------------------
+
+def step(name, ok, detail=""):
+    _STEPS.append({"name": name, "ok": bool(ok), "detail": str(detail)})
+    mark = "PASS" if ok else "FAIL"
+    print(f"  [{mark}] {name}" + (f" — {detail}" if detail else ""), flush=True)
+    return ok
+
+
+def report():
+    bad = [s for s in _STEPS if not s["ok"]]
+    print("\n" + "=" * 78)
+    print(f"{len(_STEPS) - len(bad)}/{len(_STEPS)} steps passed")
+    for s in bad:
+        print(f"  FAILED: {s['name']} — {s['detail']}")
+    print("=" * 78, flush=True)
+    return 0 if not bad else 1
+
+
+# --- widget lookup, the way an operator finds things -------------------------------------------
+
+def find_widgets(root, cls, text=None, visible_only=False):
+    """Every ``cls`` under ``root``, optionally whose visible text contains ``text``."""
+    out = []
+    for w in root.findChildren(cls):
+        if visible_only and not w.isVisibleTo(root):
+            continue
+        if text is None:
+            out.append(w)
+            continue
+        label = ""
+        for getter in ("text", "title", "windowTitle"):
+            fn = getattr(w, getter, None)
+            if callable(fn):
+                try:
+                    label = fn() or ""
+                except Exception:
+                    label = ""
+            if label:
+                break
+        if text.lower() in str(label).lower():
+            out.append(w)
+    return out
+
+
+def click(root, text, cls=None):
+    """Press the button an operator would press. Raises if it is missing or disabled."""
+    from qtpy.QtWidgets import QPushButton
+    cls = cls or QPushButton
+    hits = find_widgets(root, cls, text)
+    if not hits:
+        raise AssertionError(f"no {cls.__name__} labelled {text!r} anywhere in the window")
+    btn = hits[0]
+    if not btn.isEnabled():
+        raise AssertionError(f"{text!r} is DISABLED — an operator cannot press it "
+                             f"(tooltip: {btn.toolTip()!r})")
+    btn.click()
+    return btn
+
+
+# --- interception ------------------------------------------------------------------------------
+
+class DialogRecorder:
+    """Records dialogs.warn/info/error instead of showing them (they are modal and would block).
+
+    It still RESOLVES THE OWNER through ``dialogs.main_parent`` and builds the real box. Replacing
+    the whole function is what let a live bug hide from this harness: every call site passed a
+    ``pathlib.Path`` as the owner, ``main_parent`` returned the Path's ``.root`` *string*, and
+    ``QMessageBox(str)`` raised TypeError inside a Qt slot — so the button did nothing. The recorder
+    short-circuited all of that and cheerfully reported the message text. Anything that raises while
+    resolving or constructing is recorded in ``errors`` and surfaces as a failed step.
+    """
+
+    def __init__(self):
+        self.messages = []
+        self.errors = []
+        self._orig = {}
+
+    def __enter__(self):
+        from raman.app import dialogs
+        for name in ("warn", "info", "error"):
+            fn = getattr(dialogs, name, None)
+            if fn is None:
+                continue
+            self._orig[name] = fn
+            setattr(dialogs, name, self._make(name))
+        return self
+
+    def _make(self, kind):
+        from qtpy.QtWidgets import QMessageBox
+        from raman.app import dialogs
+
+        def _rec(owner=None, text="", *a, **k):
+            msg = text if isinstance(text, str) else ""
+            self.messages.append((kind, msg))
+            try:                       # exercise the real parent resolution + construction, never exec
+                dialogs._build_message_box(owner, "Warning", msg,
+                                           QMessageBox.StandardButton.Ok,
+                                           QMessageBox.StandardButton.Ok)
+            except Exception as exc:
+                self.errors.append(f"{kind}({owner!r}): {type(exc).__name__}: {exc}")
+            return None
+        return _rec
+
+    def __exit__(self, *exc):
+        from raman.app import dialogs
+        for name, fn in self._orig.items():
+            setattr(dialogs, name, fn)
+        return False
+
+    @property
+    def texts(self):
+        return [m for _k, m in self.messages]
+
+
+_MISSING = object()
+
+
+class ModalDriver:
+    """Replaces ``exec()`` on a dialog class so a scripted interaction runs instead of blocking.
+
+    Restores the class's OWN ``exec`` attribute, not whatever it inherited. ``_CaptureSplitDialog``
+    does not define ``exec``, so ``cls.exec`` reads the unbound ``QDialog.exec``; writing that back
+    into the subclass's ``__dict__`` leaves it unable to bind, and the dialog can never be opened
+    again in that process — a booby trap for the first flow that opens it twice.
+    """
+
+    def __init__(self, cls, interact, accept=True):
+        self.cls, self.interact, self.accept = cls, interact, accept
+        self.instances = []
+        self.error = None
+        self._orig = _MISSING
+
+    def __enter__(self):
+        self._orig = self.cls.__dict__.get("exec", _MISSING)
+
+        def _exec(dlg, *a, **k):
+            self.instances.append(dlg)
+            try:
+                self.interact(dlg)
+            except Exception as exc:          # a failed interaction must not look like a cancel
+                self.error = f"{type(exc).__name__}: {exc}"
+                traceback.print_exc()
+                return 0
+            return 1 if self.accept else 0
+
+        self.cls.exec = _exec
+        return self
+
+    def __exit__(self, *exc):
+        if self._orig is _MISSING:
+            try:
+                delattr(self.cls, "exec")       # it had none of its own: remove ours, don't shadow
+            except AttributeError:
+                pass
+        else:
+            self.cls.exec = self._orig
+        return False
+
+
+# --- boot --------------------------------------------------------------------------------------
+
+def boot(on_ready):
+    """Start the real application headless and hand ``on_ready`` the seam objects.
+
+    The NATIVE Qt platform is used, not ``offscreen``: napari's vispy canvas asks for a real GL
+    context at construction and dies with ``GLError(invalid operation)`` without one. The window
+    stays invisible because the capture seam flags it ``WA_DontShowOnScreen`` — the same trick
+    ``gui_capture`` relies on.
+    """
+    os.environ.pop("QT_QPA_PLATFORM", None)
+    import napari
+    napari.run = lambda *a, **k: None
+    from raman.app import napari_explorer
+    napari_explorer._CAPTURE_READY = on_ready
+    saved = sys.argv
+    sys.argv = [sys.argv[0]]
+    try:
+        napari_explorer.main()
+    finally:
+        sys.argv = saved
+        napari_explorer._CAPTURE_READY = None
+
+
+def make_slide(path, coverslips=3, shape=(957, 2710)):
+    """A synthetic slide holding N bright coverslips on a dark background.
+
+    957x2710 strides to a 479x1355 preview — the same preview geometry as the operator's real
+    9569x27100 Axioscan export, which is the geometry that broke automatic box placement.
+    """
+    import numpy as np
+    import tifffile
+    h, w = shape
+    img = np.full((h, w, 3), 3000, dtype=np.uint16)
+    rng = np.random.default_rng(0)
+    band = w // coverslips
+    for k in range(coverslips):
+        x0 = k * band + band // 12
+        x1 = (k + 1) * band - band // 12
+        img[h // 20: h - h // 20, x0:x1, :] = 26000
+        ys = rng.integers(h // 15, h - h // 15, 3000)
+        xs = rng.integers(x0 + 10, x1 - 10, 3000)
+        img[ys, xs, :] = 11000
+    tifffile.imwrite(str(path), img, tile=(256, 256))
+    return path
+
+
+# --- the flow ----------------------------------------------------------------------------------
+
+def flow_slide_regions(objs, workdir, slide=None, fl=None, save_wells=False, shot=None):
+    """An operator with one slide of three coverslips: open an experiment, load the slide, draw a
+    box round each coverslip, assign a well to each, and commit.
+
+    ``slide``/``fl`` point the flow at a REAL export instead of the synthetic stand-in — worth doing
+    at least once per change, because a real whole-slide image is three orders of magnitude larger
+    than any fixture and has already produced two failures no fixture reproduced. ``save_wells``
+    additionally runs "Save Slide Wells", which re-reads the bright field to cut each coverslip out.
+    """
+    import time
+
+    from qtpy.QtWidgets import QCheckBox, QPushButton
+    from raman.app import gui_probe
+
+    tw = objs["targeting_window"]
+    ctrl = objs["experiment_controller"]
+
+    exp_dir = Path(workdir) / "Harness Experiment.rexp"
+    made = ctrl.new_experiment(str(exp_dir)) if callable(getattr(ctrl, "new_experiment", None)) else None
+    step("an experiment can be created", made is not False and exp_dir.exists(),
+         f"{exp_dir}  (returned {made!r})")
+
+    central = objs["open_targeting_setup_window"]()
+    gui_probe.settle(600)
+    step("Targeting Setup opens", central is not None)
+
+    root = central
+    btns = find_widgets(root, QPushButton, "Place Boxes")
+    step("an operator can SEE a 'Place Boxes' button", bool(btns), f"found {len(btns)}")
+    if not btns:
+        return
+
+    # --- press it with no bright field loaded: must EXPLAIN, not sit silent -------------------
+    with DialogRecorder() as rec:
+        click(root, "Place Boxes")
+        gui_probe.settle(200)
+    step("with no slide loaded the click explains itself", bool(rec.texts),
+         f"messages={rec.texts}")
+    step("  ...and that message can actually be SHOWN", not rec.errors, f"{rec.errors}")
+
+    # Save Slide Wells is reachable from the very start and its guard messages go through the same
+    # owner resolution, so press it here too — its slot had no exception handler at all.
+    with DialogRecorder() as rec_s:
+        save_btn = find_widgets(root, QPushButton, "Save Slide Wells")
+        if save_btn and save_btn[0].isEnabled():
+            save_btn[0].click()
+            gui_probe.settle(200)
+    step("  ...and so can Save Slide Wells' guard messages", not rec_s.errors, f"{rec_s.errors}")
+
+    # --- load a slide the way the operator does ------------------------------------------------
+    if slide:
+        size_mb = os.path.getsize(slide) / 1e6
+        print(f"    using the REAL slide: {slide}  ({size_mb:.0f} MB)", flush=True)
+    else:
+        slide = make_slide(Path(workdir) / "harness_slide.tif")
+    t0 = time.time()
+    tw._load_bf_async(str(slide))
+    for _ in range(600):                          # a whole-slide export takes a while to decode
+        gui_probe.settle(250)
+        if (tw._state or {}).get("bf_path"):
+            break
+    step("the slide loads", bool((tw._state or {}).get("bf_path")),
+         f"{time.time() - t0:.0f}s; bf_path={(tw._state or {}).get('bf_path')!r}")
+
+    # --- press it for real ----------------------------------------------------------------------
+    seen = {}
+
+    # --- add one box per coverslip, ON THE IMAGE, and name each ----------------------------------
+    t0 = time.time()
+    with DialogRecorder() as rec2:
+        tw._slide_regions_count.setValue(3)            # "three coverslips on this slide"
+        click(root, "Place Boxes")
+        gui_probe.settle(300)
+    add_s = time.time() - t0
+    seen["rows"] = len(getattr(tw, "_slide_region_rows", []))
+    step("ONE press places a box per coverslip", seen["rows"] == 3,
+         f"{add_s:.1f}s; boxes={seen['rows']}; warnings={rec2.texts}")
+    step("  ...with no pop-up dialog in the way", not rec2.errors, f"{rec2.errors}")
+    if seen["rows"] != 3:
+        return
+
+    # The boxes must be in FULL-RESOLUTION slide pixels, not preview pixels: the canvas maps the
+    # (possibly downsampled) overview onto the full-res box, so the extent has to equal the file's
+    # real dimensions and every box has to sit inside it.
+    boxes = tw._region_rects()
+    extent = tw._bf_extent()
+    try:
+        import tifffile
+        with tifffile.TiffFile(str(slide)) as _tf:
+            _shape = _tf.series[0].shape
+        true_wh = (float(_shape[1]), float(_shape[0]))
+    except Exception as exc:
+        true_wh = None
+        step("the slide's true size is readable", False, f"{exc}")
+    inside = all(0 <= b[0] and 0 <= b[1] and b[0] + b[2] <= extent[0] + 1
+                 and b[1] + b[3] <= extent[1] + 1 for b in boxes) if extent else False
+    step("the boxes are in FULL-RESOLUTION slide pixels",
+         bool(boxes) and extent is not None and true_wh is not None
+         and abs(extent[0] - true_wh[0]) < 1 and abs(extent[1] - true_wh[1]) < 1 and inside,
+         f"canvas extent={extent} vs file {true_wh}; inside={inside}; "
+         f"boxes={[tuple(round(v) for v in b) for b in boxes]}")
+
+    from raman.session.capture_split import _rectangles_overlap
+    clash = [(i, j) for i in range(len(boxes)) for j in range(i + 1, len(boxes))
+             if _rectangles_overlap(boxes[i], boxes[j])]
+    step("the boxes do not overlap each other", not clash, f"{clash}")
+    sizes = [(round(b[2], 1), round(b[3], 1)) for b in boxes]
+    step("every box is the same size", len(set(sizes)) == 1, f"{sizes}")
+
+    for (_roi, combo, _row), wid in zip(tw._slide_region_rows, ("A2", "A4", "A6")):
+        idx = combo.findData(wid)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+    gui_probe.settle(150)
+    regions = (tw._state or {}).get("slide_regions") or {}
+    step("choosing a well per box records the split", sorted(regions) == ["A2", "A4", "A6"],
+         f"{sorted(regions)}")
+
+    if shot:                                   # what the operator will actually be looking at
+        gui_probe.settle(400)
+        try:
+            central.grab().save(str(shot))
+            print(f"    screenshot -> {shot}", flush=True)
+        except Exception as exc:
+            print(f"    screenshot failed: {exc}", flush=True)
+
+    # Moving a box must update the split — the boxes are the source of truth, not a snapshot.
+    roi0 = tw._slide_region_rows[0][0]
+    before = tuple((tw._state["slide_regions"] or {}).get("A2") or ())
+    roi0.setPos([float(roi0.pos()[0]) + 25.0, float(roi0.pos()[1]) + 10.0])
+    gui_probe.settle(150)
+    after = tuple((tw._state["slide_regions"] or {}).get("A2") or ())
+    step("moving a box updates the split", before and after and before != after,
+         f"{tuple(round(v) for v in before)} -> {tuple(round(v) for v in after)}")
+
+    chks = find_widgets(root, QCheckBox, "Segment each coverslip separately")
+    step("'Segment each coverslip separately' unlocks once regions exist",
+         bool(chks) and chks[0].isEnabled(),
+         f"found={len(chks)} enabled={chks[0].isEnabled() if chks else None}")
+
+    save = find_widgets(root, QPushButton, "Save Slide Wells")
+    step("'Save Slide Wells' unlocks once regions exist",
+         bool(save) and save[0].isEnabled(),
+         f"found={len(save)} enabled={save[0].isEnabled() if save else None}")
+
+    if not save_wells:
+        return
+
+    # --- Save Slide Wells ------------------------------------------------------------------------
+    def _rss_mb():
+        try:
+            import psutil
+            return psutil.Process(os.getpid()).memory_info().rss / 1e6
+        except Exception:
+            return float("nan")
+
+    # Defining which coverslip is which well is SETUP. It must NOT require a ~40-minute Cellpose run
+    # first — the operator said so directly, and it is the step they came to do.
+    before_save = _rss_mb()
+    t_setup = time.time()
+    with DialogRecorder() as rec3:
+        click(root, "Save Slide Wells")
+        gui_probe.settle(1500)
+    step("Save Slide Wells works BEFORE segmenting", not rec3.texts,
+         f"{time.time() - t_setup:.0f}s; messages={rec3.texts}")
+    exp0 = objs["experiment_controller"].get_experiment()
+    step("  ...and the coverslips become wells with no cells yet",
+         sorted(getattr(exp0, "wells", {}) or {}) == ["A2", "A4", "A6"],
+         f"{sorted(getattr(exp0, 'wells', {}) or {})}; RSS {before_save:.0f}->{_rss_mb():.0f} MB")
+
+    # Distribution and cropping are the heavy, untested half, and reaching them through Cellpose on a
+    # 259-megapixel slide would take ~40 minutes. Stand in for segmentation by placing cells directly,
+    # which exercises the REAL split + crop + per-well write against the REAL image. This validates
+    # the path, NOT segmentation quality.
+    regions = dict((tw._state or {}).get("slide_regions") or {})
+    fake = []
+    cid = 1
+    for _wid, (rx, ry, rw, rh) in sorted(regions.items()):
+        for k in range(5):
+            cx = float(rx) + rw * (0.25 + 0.1 * k)
+            cy = float(ry) + rh * 0.5
+            fake.append({"id": cid, "centroid": (cx, cy), "area": 120.0,
+                         "outline": [[cx - 5, cy - 5], [cx + 5, cy - 5],
+                                     [cx + 5, cy + 5], [cx - 5, cy + 5]]})
+            cid += 1
+    tw._state["mosaic_cells"] = fake
+    step("stand-in cells placed inside the drawn regions", len(fake) == 15, f"{len(fake)} cells")
+
+    # save_slide_wells is deliberately synchronous, so the click returns only once it is finished.
+    before, t0 = _rss_mb(), time.time()
+    with DialogRecorder() as rec4:
+        try:
+            click(root, "Save Slide Wells")
+            gui_probe.settle(1000)
+            crashed = None
+        except Exception as exc:
+            crashed = f"{type(exc).__name__}: {exc}"
+            traceback.print_exc()
+    step("Save Slide Wells runs on the real image without raising", crashed is None,
+         f"{crashed or ''} {time.time() - t0:.0f}s, RSS {before:.0f}->{_rss_mb():.0f} MB; "
+         f"messages={rec4.texts}")
+
+    exp = objs["experiment_controller"].get_experiment()
+    wells = sorted(getattr(exp, "wells", {}) or {})
+    step("Save Slide Wells registers each coverslip as a well", wells == ["A2", "A4", "A6"],
+         f"{wells}")
+    for wid in wells:
+        src = getattr(exp.wells[wid], "source", None) or {}
+        step(f"  well {wid} records its crop source",
+             src.get("kind") == "crop" and bool(src.get("roi")), f"{src}")
+        bundle = getattr(exp.wells[wid], "bundle_path", None)
+        step(f"  well {wid} has a saved bundle", bool(bundle), f"{bundle}")
+
+
+FLOWS = {"slide_regions": flow_slide_regions}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Drive the real app as an operator would.")
+    ap.add_argument("--flow", default="slide_regions", choices=sorted(FLOWS))
+    ap.add_argument("--keep", action="store_true", help="keep the temporary work directory")
+    ap.add_argument("--slide", default=None,
+                    help="run against a REAL slide export instead of the synthetic stand-in")
+    ap.add_argument("--fl", default=None, help="optional fluorescence tiff to load alongside")
+    ap.add_argument("--save-wells", action="store_true",
+                    help="also press 'Save Slide Wells' (re-reads the slide to cut each coverslip)")
+    ap.add_argument("--shot", default=None,
+                    help="save a screenshot of the window once the boxes are placed")
+    args = ap.parse_args(argv)
+
+    workdir = tempfile.mkdtemp(prefix="raman_flow_")
+    rc = {"code": 1}
+    print(f"\nFLOW: {args.flow}   (workdir {workdir})\n" + "-" * 78, flush=True)
+
+    def on_ready(objs):
+        try:
+            FLOWS[args.flow](objs, workdir, slide=args.slide, fl=args.fl,
+                             save_wells=args.save_wells, shot=args.shot)
+        except Exception as exc:
+            step(f"flow {args.flow} ran to completion", False, f"{type(exc).__name__}: {exc}")
+            traceback.print_exc()
+        finally:
+            rc["code"] = report()
+
+    boot(on_ready)
+    if not args.keep:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return rc["code"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

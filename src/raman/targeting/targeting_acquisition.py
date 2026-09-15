@@ -650,6 +650,14 @@ class AcquisitionMixin(_Base):
             if len(cells_all) != _before:
                 self._log(f"{_before - len(cells_all)} cell(s) measured in earlier rounds are excluded "
                           f"from this round's targets.", color="gray")
+        # Multi-coverslip slide: tag each cell with the coverslip well it sits on, so the ONE exported
+        # point list carries which sample each point belongs to (the planner turns 'well' into a
+        # '{well}__' name prefix, and the returned spectra route back by it). Cells in the gaps between
+        # coverslips carry no well and export untagged. No slide regions -> a single well -> unchanged.
+        _regions = self._state.get("slide_regions")
+        if _regions:
+            from raman.session.capture_split import stamp_wells as _stamp
+            cells_all = _stamp(cells_all, _regions)
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
@@ -2058,6 +2066,17 @@ class AcquisitionMixin(_Base):
             names_spec, _wn = _plr.read_pointlist_result(path, laser_nm=_laser)
         except Exception as exc:
             return f"ERROR: could not read — {exc}"
+        # Multi-coverslip slide: one returned file holds every coverslip's points, each name tagged
+        # with its well. Keep ONLY the active well's points, so coverage, band completion and the
+        # merged spectra below are this coverslip's and its cell ids do not collide with another
+        # coverslip's. An untagged (ordinary single-well) file is left exactly as it was read.
+        _active = self._state.get("active_well_id")
+        _parts = _plr.partition_result_by_well(names_spec)
+        if _active and (set(_parts) - {None}):
+            names_spec = _parts.get(_active, {})
+            if not names_spec:
+                self._log(f"[bands] this file carries no points tagged for the active well "
+                          f"{_active}; nothing was loaded into it.", color="orange")
         # Classify EVERY column and keep what could not be classified. The old loop swallowed
         # those at DEBUG level, so a background column the instrument mangled would vanish
         # between the file and the analysis without a visible message.

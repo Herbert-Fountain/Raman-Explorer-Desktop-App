@@ -51,18 +51,63 @@ class SessionMixin(_Base):
             self._state["_dirty"] = False
             self._update_window_title()
 
+    def _settle_launch_state(self):
+        """Clear the dirty flag left by construction-time defaulting, so a freshly launched app does
+        not claim unsaved changes before the operator has touched anything.
+
+        Seeding a default is not an edit, but some of those defaults live under savable keys (the
+        ``"fl"`` glue dict is seeded with ``setdefault`` during panel construction, and ``"fl"`` is in
+        ``SAVABLE_KEYS``), so the shared-state hook fires and the title reads
+        "Untitled session — Unsaved changes" on launch. A title that lies the moment the window opens
+        is a title nobody reads afterwards.
+
+        Only a launch with **nothing open** is provably clean. If a session is already named, its flag
+        was set by the load/save path and is not ours to clear.
+        """
+        if self._state.get("session_path"):
+            return
+        self._mark_clean()
+
     def _update_window_title(self):
-        """Set the napari window title to
-        ``Raman Cell Explorer — <session file> — <Saved | Unsaved changes>``. A never-saved,
-        never-edited launch shows the plain app name; unsaved new work before its first save shows
-        "Untitled session"."""
+        """Set the napari window title.
+
+        With an experiment open the EXPERIMENT is the document and the session is a well inside it::
+
+            Raman Cell Explorer — Plate A Experiment
+            Raman Cell Explorer — Plate A Experiment — Well A3 — Unsaved changes
+
+        With a well open the indicator describes that well's SESSION. With no well open it describes
+        the EXPERIMENT's own last write, which happens on every edit — "Saved" once the index is
+        written, "NOT SAVED" if that write failed — rather than staying silent and leaving the operator
+        to guess whether their typing landed. The well's
+        bundle filename is deliberately not shown: inside an experiment ``wells/A3.zip`` is an
+        implementation detail, and the operator is looking for the plate they named.
+
+        Without an experiment the historical single-session form is unchanged::
+
+            Raman Cell Explorer — <session file> — <Saved | Unsaved changes>
+            Raman Cell Explorer — Untitled session — Unsaved changes
+            Raman Cell Explorer
+        """
         import os as _os
         _v = getattr(self, "_viewer", None)
         if _v is None:
             return
         _p = self._state.get("session_path")
         _dirty = bool(self._state.get("_dirty"))
-        if _p:
+        _exp = self._state.get("experiment_name")
+        _well = self._state.get("active_well_id")
+        if _exp:
+            _parts = [str(_exp)]
+            if _well:
+                _parts.append(f"Well {_well}")
+                _parts.append("Unsaved changes" if _dirty else "Saved")
+            elif self._state.get("experiment_saved") is True:
+                _parts.append("Saved")
+            elif self._state.get("experiment_saved") is False:
+                _parts.append("NOT SAVED")
+            _title = "Raman Cell Explorer — " + " — ".join(_parts)
+        elif _p:
             _title = (f"Raman Cell Explorer — {_os.path.basename(_p)} — "
                       f"{'Unsaved changes' if _dirty else 'Saved'}")
         elif _dirty:
@@ -132,6 +177,7 @@ class SessionMixin(_Base):
                            for ch in (self._state.get("fl") or {}).get("channels", [])],
             orig_name=(_os.path.basename(_fl_path) if _fl_path else None),
             gates=(self._state.get("fl") or {}).get("gates"),
+            offset=(self._state.get("fl") or {}).get("offset") or [0, 0],
         ).to_dict()
         fl_stored = None; fl_manifest = None
         if _fl_path and _os.path.exists(_fl_path):
@@ -143,6 +189,7 @@ class SessionMixin(_Base):
                 "stored_as": fl_stored,
                 "sha256": None,                 # filled by the worker
                 "rot": _fl_typed["rot"],
+                "offset": _fl_typed["offset"],  # FL-to-BF alignment nudge (display + readout sampling)
                 "channel_names": _fl_typed["channel_names"],
                 "shape": (list(_fl_stack.shape)
                           if _fl_stack is not None else None),
@@ -205,6 +252,10 @@ class SessionMixin(_Base):
             # records (model, target, metrics, registered flag, provenance) so the leaderboard survives
             # a session save/load, mirroring ask_results.
             "ml_runs": list(self._state.get("ml_runs") or []),
+            # Experiment/plate metadata entered in the Experiment tab (name + plate defaults + per-well
+            # overrides; JSON-friendly, from experiment.experiment_meta_dict) so the entered design
+            # parameters survive a session save/load — same unrouted-savable pattern as ml_runs.
+            "experiment_meta": dict(self._state.get("experiment_meta") or {}),
             # Sample-point preview cache (current-N layer only, signature-tagged)
             # so a reopened session shows the preview without recomputing it.
             "sample_pts_cache": _sample_pts_blob,
@@ -268,6 +319,15 @@ class SessionMixin(_Base):
             "output_csv": self._out_csv_edit.text().strip()
                           or self._out_csv_edit.placeholderText().strip(),
             "avg_cell_diam_px": self._state.get("avg_cell_diam_px"),
+            # The Cellpose settings that produced mosaic_cells. Saved with the cells because they are
+            # part of the method: a well reopened without them shows Cellpose's defaults over cells
+            # made at something else entirely, which misreports what was done AND made "Find More
+            # Cells" step backwards (measured: 9941 cells replaced by 6059).
+            "seg_params": self._state.get("seg_params"),
+            # The multi-coverslip split: {well_id: (x, y, w, h)} in PARENT pixels. JSON has no tuples,
+            # so it round-trips as lists; every consumer indexes [0..3] rather than unpacking a tuple
+            # type, and capture_split coerces with int()/float() at the boundary.
+            "slide_regions": self._state.get("slide_regions") or None,
             "roi_source": str(self._cfg.get("targeting", {}).get("roi_source", "polygon")),
             "scan": (
                 {"filename": _os.path.basename(self._state["scan_path"]),
@@ -523,13 +583,16 @@ class SessionMixin(_Base):
         for key, default in (("group_stats_result", None),
                              ("field_reconstruction_result", None),
                              ("ask_results", []),
-                             ("ml_runs", [])):
-            # ML runs carry no spectral-representation stamp yet (synthetic-preview runs), so they are
-            # not representation-gated; the other results are per-wavenumber measurements that are.
-            val = (disp.get(key) if key == "ml_runs"
+                             ("ml_runs", []),
+                             ("experiment_meta", {})):
+            # ML runs (synthetic-preview) and experiment_meta (plain design metadata) carry no
+            # spectral-representation stamp, so they are NOT representation-gated; the other results are
+            # per-wavenumber measurements that are.
+            val = (disp.get(key) if key in ("ml_runs", "experiment_meta")
                    else _sub.drop_foreign_representation(disp.get(key), _current, what=key,
                                                          warn=_logger.error))
             self._state[key] = (list(val) if key in ("ask_results", "ml_runs") and val
+                                else dict(val) if key == "experiment_meta" and val
                                 else (val if val else default))
 
     def _restore_display(self, bundle, manifest, names, path):
@@ -1165,6 +1228,90 @@ class SessionMixin(_Base):
             self._out_csv_edit.setText(manifest["output_csv"])
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
+        self._restore_seg_params(manifest.get("seg_params"))
+        self._restore_slide_regions(manifest.get("slide_regions"))
+
+    def _restore_slide_regions(self, rec):
+        """Restore the multi-coverslip split, and refresh everything gated on it.
+
+        UNCONDITIONAL, like ``_restore_seg_params``: ``_state`` is one AppState reused for the whole
+        run, so ``if rec: self._state[k] = rec`` would mean "keep the PREVIOUS session's coverslip
+        boxes" whenever a session carries none — silently splitting one slide by another slide's
+        geometry. A session saved before regions were persisted simply has none.
+
+        JSON gives lists back where tuples went in; consumers index [0..3] and coerce at the
+        boundary, so the shape is normalised to a 4-tuple of floats here and nowhere else.
+        """
+        parsed = {}
+        if isinstance(rec, dict):
+            for wid, roi in rec.items():
+                try:
+                    x, y, w, h = (float(v) for v in tuple(roi)[:4])
+                except (TypeError, ValueError):
+                    _logger.debug("session carried an unusable slide region for %r: %r", wid, roi)
+                    continue
+                parsed[str(wid)] = (x, y, w, h)
+        self._state["slide_regions"] = parsed        # UNCONDITIONAL — see the docstring
+        if parsed:
+            self._log(f"  restored {len(parsed)} coverslip region(s): {', '.join(sorted(parsed))}.")
+        # Put the boxes back ON THE IMAGE (this also clears any left over from the previous session),
+        # then re-gate "Save Slide Wells" and "Segment each coverslip separately".
+        self._restore_region_boxes()
+        self._refresh_slide_regions_summary()
+
+    def _restore_seg_params(self, rec):
+        """Put the Cellpose settings that produced this well's cells back into the state AND the
+        widgets.
+
+        Both matter, for different reasons. The state is what "Find More Cells" steps forward from.
+        The widgets are what an operator reads back when writing up their method — leaving them at
+        Cellpose's defaults over cells made at flow 0.8 / cellprob -3.0 misreports the analysis.
+
+        Assignment is UNCONDITIONAL, and that is load-bearing rather than stylistic. ``_state`` is one
+        object mutated in place across every session open, so "assign only if the payload has it"
+        means "keep whatever the PREVIOUSLY-OPEN well left here" — the carryover class that once put
+        one well's labels, cells and nucleus mask under another well's image. A well with no record
+        must end up with NO record, not the last well's, or its next save would inherit settings that
+        never produced its cells. Same reason the knobs fall back to Cellpose's defaults rather than
+        keeping whatever the previous well showed.
+
+        Sessions saved before these were persisted carry nothing, which is reported rather than
+        guessed at: the settings that made those cells are genuinely unknown.
+        """
+        from raman.imaging.segment_mosaic import SENSITIVITY_STEPS
+        parsed = None
+        if isinstance(rec, dict):
+            try:
+                parsed = dict(rec)
+                parsed["flow_threshold"] = float(rec["flow_threshold"])
+                parsed["cellprob_threshold"] = float(rec["cellprob_threshold"])
+            except (KeyError, TypeError, ValueError):
+                _logger.debug("session carried an unusable seg_params record: %r", rec)
+                parsed = None
+        self._state["seg_params"] = parsed          # UNCONDITIONAL — see the docstring
+        base = parsed or SENSITIVITY_STEPS[0]
+        for widget, value in ((getattr(self, "_seg_flow_thr", None), base["flow_threshold"]),
+                              (getattr(self, "_seg_prob_thr", None), base["cellprob_threshold"]),
+                              (getattr(self, "_seg_mosaic_diam", None),
+                               (parsed or {}).get("diameter_px"))):
+            if widget is None or value is None:
+                continue
+            try:
+                widget.blockSignals(True)      # a restore is not an edit
+                widget.setValue(float(value))
+            finally:
+                widget.blockSignals(False)
+        refresh = getattr(self, "_refresh_sensitivity_label", None)
+        if callable(refresh):
+            refresh()
+        if parsed is None and (self._state.get("mosaic_cells") or []):
+            # Saved before the settings travelled with the cells. Worth saying: "Find More Cells" has
+            # nothing to step forward FROM, so it starts from Cellpose's defaults and its first press
+            # may well find fewer cells than are already here.
+            self._log("These cells were saved without the Cellpose settings that produced them, so "
+                      "the detector starts from its defaults. Re-run Segment Cells at the setting you "
+                      "want before using Find More Cells, or the next pass may find fewer.",
+                      color="orange")
 
     def _restore_fl(self, bundle, manifest, names, path):
         # 14. FL image (after cells so restored readouts survive).
@@ -1180,7 +1327,15 @@ class SessionMixin(_Base):
             # next "Add Tiff File" landed the overlay 90/180/270° off the brightfield — which puts
             # the per-cell FL readouts, the ML target, on the wrong pixels. `bundle["fl_rot"]` is
             # only populated alongside an FL image, so absence correctly means the 0 default.
-            self._state["fl"]["rot"] = int(bundle.get("fl_rot") or 0) % 4
+            _fld = self._state["fl"]
+            _fld["rot"] = int(bundle.get("fl_rot") or 0) % 4
+            # Same carry-over hazard as `rot`, reset the same way: _apply_fl_loaded reads the RESIDENT
+            # offset (via _sync_fl_offset_controls), so a session/well carrying no FL — or one saved
+            # before this feature — must land the next FL un-nudged rather than inheriting the previous
+            # well's alignment. `bundle["fl_offset"]` is populated only alongside an FL image; absence
+            # correctly means the [0, 0] default (FLState.from_dict normalises + clamps).
+            _fld["offset"] = _app_state.FLState.from_dict(
+                {"offset": bundle.get("fl_offset")}).offset
             if bundle.get("fl") is not None:
                 # (No second `rot` write: the unconditional one above already applies exactly the
                 # normalization FLState.from_dict would — `int(… or 0) % 4` — to the same bundle

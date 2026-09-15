@@ -50,14 +50,29 @@ def test_fl_defaults():
     assert f.channel_names == []
     assert f.orig_name is None
     assert f.gates == {}
+    assert f.offset == [0, 0]
 
 
 def test_fl_new_state_dict_is_canonical_default_and_fresh():
     a = app_state.FLState.new_state_dict()
-    assert a == {"stack": None, "rot": 0, "channels": []}
+    assert a == {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
     b = app_state.FLState.new_state_dict()
     b["channels"].append("x")          # must not leak into the next default
     assert app_state.FLState.new_state_dict()["channels"] == []
+
+
+def test_fl_offset_roundtrips_and_from_dict_sanitizes():
+    # The FL-to-BF alignment nudge survives save/load as a clean [dx, dy] int pair.
+    f = app_state.FLState(offset=[4, -6])
+    assert f.to_dict()["offset"] == [4, -6]
+    assert app_state.FLState.from_dict(f.to_dict()).offset == [4, -6]
+    # ...and a corrupt / missing / over-range offset degrades safely rather than shifting the FL to nowhere.
+    assert app_state.FLState.from_dict({}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": None}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": ["x", "y"]}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": [3]}).offset == [0, 0]
+    assert app_state.FLState.from_dict({"offset": [1e9, -1e9]}).offset == [100000, -100000]
+    assert app_state.FLState.from_dict({"offset": [2.9, -3.9]}).offset == [2, -3]   # truncated to int
 
 
 def test_fl_to_from_dict_roundtrip():
@@ -599,3 +614,106 @@ def test_persisted_slice_to_dict_shapes_match_targeting_session_serialization():
         "band_npts": {"2": 40}, "band_timestamps": {"2": 1.5}, "band_audit": [{"lost": [1]}],
         "measured_ids": [2, 5], "avg_cell_diam_px": 12.5,
     }
+
+
+# ==================================================================================================
+# reset_well_state — the cross-well contamination guard (multi-well design §8.1)
+# ==================================================================================================
+#
+# Opening a well that has images but no saved bundle runs the bare BF/FL loaders, which have nothing
+# running behind them to overwrite the previous well's state. test_session_carryover.py records what
+# that already cost once: well A's nucleus mask, hand-drawn nuclei and {cell_id: status} map stayed
+# resident while well B's image was displayed, with A's outlines drawn on B. A stranded label map
+# ATTRIBUTES ONE WELL'S CELLS TO ANOTHER, and an excluded cell drops its Raman from every downstream
+# statistic — so this reset is a data-integrity control, not housekeeping.
+
+def _seeded_state():
+    """A live AppState carrying a well's worth of data across every typed slice."""
+    s = app_state.AppState()
+    s["bf_img"] = "A1-mosaic"
+    s["bf_path"] = "/img/A1.tif"
+    s["um_per_px"] = 0.31                     # calibration — wrong for another well
+    s["labels"] = "A1-labels"
+    s["mosaic_cells"] = [{"id": 1}, {"id": 2}]
+    s["nucleus_mask"] = "A1-nuclei"
+    s["nucleus_cell_status"] = {1: "has", 2: "none"}
+    s["nucleus_manual_mask"] = "A1-manual"
+    s["region_polys"] = [[[0, 0], [1, 1]]]
+    s["landmarks"] = [{"label": "TL"}]
+    s["band_results"] = "A1-bands"
+    s["measured_ids"] = [1, 2]
+    s["fl"] = {"stack": "A1-fl"}
+    s["experiment_meta"] = {"name": "old plate"}
+    s["ml_runs"] = [{"run": 1}]
+    return s
+
+
+def test_reset_well_state_clears_every_carrier_of_the_previous_wells_data():
+    s = _seeded_state()
+    app_state.reset_well_state(s)
+    assert s.get("bf_img") is None and s.get("bf_path") is None
+    assert s.get("labels") is None
+    assert s.get("nucleus_mask") is None
+    assert s.get("nucleus_manual_mask") is None
+    assert s.get("nucleus_cell_status") is None      # the map that drops cells from analysis
+    assert s.get("band_results") is None
+    assert s.get("measured_ids") is None
+    assert not s.get("region_polys")
+    assert not s.get("landmarks")
+    assert not s.get("fl")
+    assert not s.get("experiment_meta")
+    assert not s.get("ml_runs")
+
+
+def test_reset_well_state_clears_the_calibration_which_is_not_even_savable():
+    """um_per_px is re-derived, so it is absent from SAVABLE_KEYS — but carrying well A's microns-per-
+    pixel into well B would corrupt every coordinate in it. The reset surface is well-derived state,
+    which is wider than the savable set."""
+    s = _seeded_state()
+    assert "um_per_px" not in app_state.SAVABLE_KEYS
+    app_state.reset_well_state(s)
+    assert s.get("um_per_px") is None
+
+
+def test_reset_well_state_restores_list_defaults_not_none():
+    """mosaic_cells is a routed list whose default is [] — code does setdefault(...).append(...) on it,
+    and a routed key is always present, so setdefault returns the field rather than inserting. None
+    here would break the manual-cell-draw path."""
+    s = _seeded_state()
+    app_state.reset_well_state(s)
+    assert s["mosaic_cells"] == []
+    s["mosaic_cells"].append({"id": 9})               # must be a live, mutable list
+    assert s["mosaic_cells"] == [{"id": 9}]
+
+
+def test_reset_well_state_preserves_in_flight_operation_flags():
+    """RuntimeFlags track live operations and Qt keepalives, not well data. Clearing _saving mid-save
+    would make the swap's save-wait return immediately and swap into a half-written well."""
+    s = _seeded_state()
+    s["_saving"] = True
+    s["_save_sig"] = "live-qt-ref"
+    app_state.reset_well_state(s)
+    assert s.get("_saving") is True and s.get("_save_sig") == "live-qt-ref"
+
+
+def test_reset_well_state_does_not_mark_the_session_dirty():
+    """The reset is part of materializing a well, not an edit to it. Marking dirty here would make the
+    very next swap prompt about unsaved changes that were never made."""
+    s = _seeded_state()
+    marked = []
+    s._dirty_cb = marked.append
+    app_state.reset_well_state(s)
+    assert marked == []
+    s["labels"] = "new"                                # ...and the hook still works afterwards
+    assert marked == ["labels"]
+
+
+def test_the_reset_surface_is_derived_from_the_routing_table_not_hand_copied():
+    """A key added to SAVABLE_KEYS or to a routed slice later must be cleared automatically. A
+    hand-maintained list is exactly how a carrier gets silently missed."""
+    keys = app_state.well_scoped_keys()
+    assert set(app_state.SAVABLE_KEYS) <= keys
+    routed_data = {k for k, sub in app_state.AppState._ROUTED.items() if sub != "flags"}
+    assert routed_data <= keys
+    flag_keys = {k for k, sub in app_state.AppState._ROUTED.items() if sub == "flags"}
+    assert not (flag_keys & keys), "in-flight flags must not be in the reset surface"

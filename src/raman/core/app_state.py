@@ -26,14 +26,18 @@ from raman.core import scale_bar as _sb
 #: their own signal / a bridge callback.
 SAVABLE_KEYS = frozenset({
     "bf_img", "bf_path", "bf_orig_name", "fl", "landmarks", "avg_cell_diam_px", "mosaic_cells",
+    "seg_params",   # the Cellpose settings that produced mosaic_cells; part of the method
     "labels", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status", "region_polys",
     "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
     "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "group_stats_result", "field_reconstruction_result", "ask_results", "ml_runs", "subtract_background",
-    "view_flip_h", "view_flip_v",
+    "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",
+    "slide_regions",   # {well_id: (x, y, w, h)} in PARENT px — the multi-coverslip split. Saved
+                       # because Raman acquisition spans sittings: without it, reopening a session
+                       # loses the coverslip boxes and re-locks per-coverslip segmentation.
 })
 
 
@@ -115,6 +119,17 @@ def sanitize_gates(gates: dict | None) -> dict:
     return out
 
 
+def _clean_offset(v) -> list:
+    """A safe [dx, dy] integer pixel offset from anything (None / bad type / wrong length -> [0, 0]),
+    clamped to a sane range so a corrupt session can't shift the FL off into nowhere."""
+    try:
+        dx, dy = int(v[0]), int(v[1])
+    except (TypeError, ValueError, IndexError):
+        return [0, 0]
+    lim = 100000
+    return [max(-lim, min(lim, dx)), max(-lim, min(lim, dy))]
+
+
 @dataclass
 class FLState:
     """Persisted fluorescence concern. Models the four fields of ``_state['fl']`` that round-trip
@@ -124,6 +139,10 @@ class FLState:
     channel_names: list = field(default_factory=list)
     orig_name: str | None = None
     gates: dict = field(default_factory=dict)
+    # Operator FL-to-BF alignment shift [dx, dy] in full-res pixels (the FL and BF are separate
+    # acquisitions/stitches of one field, so a few-pixel channel offset is normal). Applied to the FL
+    # overlay AND to per-cell readout sampling, so [0, 0] is a no-op.
+    offset: list = field(default_factory=lambda: [0, 0])
     # A4c-ii runtime-only: FL display contrast levels (lo, hi), recomputed from the FL stack on load — the
     # analog of ImageState.bf_base_levels. Deliberately absent from to_dict (never persisted); read via
     # _state.get("fl_base_levels") (default None) through the dynamic key in targeting_display._levels_for.
@@ -135,6 +154,7 @@ class FLState:
             "channel_names": [str(n) for n in self.channel_names],
             "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
             "gates": sanitize_gates(self.gates),
+            "offset": _clean_offset(self.offset),
         }
 
     @classmethod
@@ -146,6 +166,7 @@ class FLState:
             channel_names=[str(n) for n in (d.get("channel_names") or [])],
             orig_name=(str(_orig) if _orig is not None else None),
             gates=sanitize_gates(d.get("gates")),
+            offset=_clean_offset(d.get("offset")),
         )
 
     @staticmethod
@@ -154,7 +175,7 @@ class FLState:
 
         Replaces the ``{"stack": None, "rot": 0, "channels": []}`` literal duplicated at
         napari_explorer.py:7540 / :11303 / :11386."""
-        return {"stack": None, "rot": 0, "channels": []}
+        return {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
 
 
 @dataclass
@@ -605,3 +626,60 @@ class AppState(MutableMapping):
         # "state") or {}` sites guard against (that idiom is really a None-check). Always truthy, so
         # a populated live state is never silently swapped for a throwaway {} (hazard H1).
         return True
+
+
+#: The typed slice holding in-flight operation tracking + Qt keepalives rather than well data. It is
+#: the ONE slice :func:`reset_well_state` must not touch: clearing ``_saving`` mid-save would make the
+#: swap's save-wait return immediately and swap into a half-written well.
+_INFLIGHT_SLICE = "flags"
+
+
+def well_scoped_keys() -> frozenset:
+    """Every state key that carries data about ONE well, and must therefore be cleared before a
+    different well is materialized into this same shared state.
+
+    **Derived, never hand-copied.** It is every routed key whose owning slice is not the in-flight
+    flags, unioned with :data:`SAVABLE_KEYS`. A key added to either later is covered automatically —
+    a hand-maintained list is precisely how a carrier of the previous well's data gets silently
+    missed, and the cost of missing one is attributing one well's cells to another.
+
+    Note this is deliberately WIDER than ``SAVABLE_KEYS``: ``um_per_px`` is re-derived and so is not
+    savable, but carrying well A's microns-per-pixel into well B would corrupt every coordinate in it.
+    """
+    routed_data = {k for k, sub in AppState._ROUTED.items() if sub != _INFLIGHT_SLICE}
+    return frozenset(routed_data | set(SAVABLE_KEYS))
+
+
+def reset_well_state(state) -> None:
+    """Clear every carrier of the current well's data from ``state``, in place.
+
+    Required before materializing a well that has images but no saved bundle: that path runs the bare
+    bright-field/fluorescence loaders, which — unlike a session load — have no ``_restore_*`` pipeline
+    running behind them to overwrite what was there. ``test_session_carryover.py`` records what that
+    already cost once: the previous well's nucleus mask, hand-drawn nuclei and ``{cell_id: status}``
+    map stayed resident with its outlines drawn over the new image.
+
+    Each key is restored to its **field default** (from a pristine ``AppState``), not blanket-``None``:
+    ``mosaic_cells`` and ``landmarks`` default to ``[]`` and are appended to in place, and the display
+    dicts default to validated settings. Non-routed keys are removed outright, which is exactly what a
+    fresh state looks like. Dirty-marking is suppressed — this is part of materializing a well, not an
+    edit to one.
+    """
+    fresh = AppState()
+    suspend = getattr(state, "suspend_dirty", None)
+    if suspend is None:                       # a plain-dict stand-in: no hook to suppress
+        _reset_keys(state, fresh)
+        return
+    with suspend():
+        _reset_keys(state, fresh)
+
+
+def _reset_keys(state, fresh: "AppState") -> None:
+    for key in well_scoped_keys():
+        if key in AppState._ROUTED:
+            state[key] = fresh[key]           # routed keys are always present → the field default
+        else:
+            try:
+                del state[key]                # absent IS the pristine state for an _extra key
+            except KeyError:
+                pass

@@ -17,6 +17,10 @@ Three small, pure/near-pure pieces lifted out of ``napari_explorer.main()``, bui
 """
 from __future__ import annotations
 
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("app_shell")
+
 
 class ModeStyler:
     """Prefixes a bullet to the active mode's menubar action label (the active-mode marker)."""
@@ -55,6 +59,7 @@ class ModeRouter:
         self.styler = styler            # the ModeStyler (each enter also styles itself today)
         self._modes = {}                # name -> Mode
         self._current = None
+        self._pre_switch = []           # callables run before entering a mode; see add_pre_switch
 
     def register(self, name, enter, kind=None):
         """Register a mode: ``name`` → a ``Mode(name, kind, enter)``. ``kind`` is declarative metadata
@@ -62,10 +67,31 @@ class ModeRouter:
         name replaces it."""
         self._modes[name] = Mode(name, kind, enter)
 
+    def add_pre_switch(self, fn):
+        """Register ``fn(name) -> bool``, run before a mode is entered. Returning ``False`` VETOES the
+        switch.
+
+        The router is the one place that sees every mode change, which is what a hook needs; it stays
+        generic and knows nothing about what any hook is for. A hook that RAISES is logged and ignored
+        rather than allowed to veto — a broken hook must not strand the operator on the current tab.
+        """
+        self._pre_switch.append(fn)
+        return fn
+
     def switch(self, name):
-        """Enter mode ``name``: call its registered enter, then record it as current. Raises ``KeyError``
-        for an unregistered name (a loud programming error, not a silent no-op)."""
-        self._modes[name].enter()
+        """Enter mode ``name``: run the pre-switch hooks, call its registered enter, then record it as
+        current. A hook returning ``False`` aborts before entering. Raises ``KeyError`` for an
+        unregistered name (a loud programming error, not a silent no-op)."""
+        mode = self._modes[name]
+        for fn in self._pre_switch:
+            try:
+                proceed = fn(name)
+            except Exception:
+                _logger.exception("a pre-switch hook failed for mode %r; continuing", name)
+                continue
+            if proceed is False:
+                return
+        mode.enter()
         self._current = name
 
     def kind(self, name):

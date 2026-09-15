@@ -62,12 +62,16 @@ class WellSwapDriver:
         "ask",                  # ask_panel: compare / correlate / nuc-vs-cyt / equivalence
         "group-stats",          # group_stats_panel: per-wavenumber permutation test
         "field-recon",          # field_reconstruction_panel: kriging field reconstruction
+        "cell-field-map",       # field_reconstruction_panel: single-cell chemical-map render (per cell)
         "shape_clusters",       # shape_clusters_panel: morphology clustering
+        "ml-train",             # ml_panel: train/evaluate — its on_done writes savable ml_runs, so a swap
+                                # mid-train must cancel it (the run's compute checks task.cancelled → None)
     )
     # The full set of worker groups a swap quiesces (band-build via cancel_build + the CANCEL_GROUPS).
     QUIESCED_GROUPS = ("band-build",) + CANCEL_GROUPS
 
-    def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None):
+    def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None,
+                 get_captures=None):
         self._tw = targeting_window
         self._ew = explore_window
         if confirm is None:
@@ -75,6 +79,9 @@ class WellSwapDriver:
             confirm = dialogs.confirm
         self._confirm_fn = confirm
         self._owner = owner if owner is not None else targeting_window
+        # Optional: the experiment's shared multi-well captures, needed only to resolve a `crop`
+        # source. Injected so the driver stays constructible (and testable) without an Experiment.
+        self._get_captures = get_captures
 
     # ---- guards / state reads --------------------------------------------------------------------
     def is_dirty(self) -> bool:
@@ -157,12 +164,21 @@ class WellSwapDriver:
         self._ew.restore_transient_state(snap)
 
     # ---- materialize the destination (BLOCKER-FIX A) ----------------------------------------------
-    def load(self, path: str) -> None:
-        """Materialize the destination well and GUARANTEE its art is fully built on return.
+    def materialize(self, handle) -> None:
+        """Materialize the destination WELL and GUARANTEE its art is fully built on return.
 
-        Splits into the M4 seam :meth:`_materialize_destination` (bundle path → live built art) so a
-        future warm-swap can swap in a cache reload without touching the orchestration."""
-        self._materialize_destination(path)
+        Takes the ``WellHandle``, not a path, because only the handle says which branch applies — a
+        well that has never been saved has no path to pass. **The bundle wins whenever there is one**:
+        once a well has been saved its bundle carries the segmentation, manual edits and exclusions
+        that the source images know nothing about, so re-deriving from images would silently discard
+        them. Only a well with no bundle at all is built fresh from its image source.
+
+        Splits into the M4 seam :meth:`_materialize_destination` so a future warm-swap can swap in a
+        cache reload without touching the orchestration."""
+        if handle.bundle_path:
+            self._materialize_destination(handle.bundle_path)
+        else:
+            self._materialize_fresh_well(handle)
 
     def _materialize_destination(self, path: str) -> None:
         """SEAM (M4): turn a bundle path into a live, fully-built destination art.
@@ -174,6 +190,151 @@ class WellSwapDriver:
         art-cache reload — the post-condition (art built on return) is all callers depend on."""
         self._tw._load_session_path(path)
         self._force_sync_rebuild()
+
+    def _materialize_fresh_well(self, handle) -> None:
+        """Build a never-saved well from its image source (multi-well design §8).
+
+        Runs the SAME bright-field/fluorescence loaders the interactive "Add Tiff File" buttons use,
+        but **synchronously** — ``materialize``'s post-condition is that the art is built on return,
+        which an async worker+callback could not honour.
+
+        The reset is the load-bearing step. Unlike a session load, these loaders have no
+        ``_restore_*`` pipeline running behind them to overwrite what the previous well left in the
+        shared ``AppState``; ``test_session_carryover.py`` records the same bug class already hit
+        once, where one well's nucleus mask and ``{cell_id: status}`` map stayed resident under
+        another well's image. So state is cleared explicitly FIRST, never by relying on the loaders.
+
+        The whole body is dirty-suppressed: materializing a well is not editing it, and marking dirty
+        here would make the very next swap prompt about changes the operator never made.
+        """
+        from raman.core import app_state as _as
+        from raman.session.well_source import resolve_source
+
+        state = self._tw._state
+        if not handle.source:
+            # An empty well: the correct materialization is a CLEAN workspace belonging to this well.
+            # The reset is the same contamination guard the images path uses — without it the previous
+            # well's cells and labels would sit under whatever is loaded next.
+            self._reset_only(state)
+            self._force_sync_rebuild()
+            return
+        src = resolve_source(handle.source, self._captures())
+        suspend = getattr(state, "suspend_dirty", None)
+        if suspend is None:
+            self._build_fresh(state, src)
+        else:
+            with suspend():
+                self._build_fresh(state, src)
+        self._force_sync_rebuild()
+
+    #: Display refreshers driven by per-well state. Each re-reads the state it draws from, so calling
+    #: them after a reset CLEARS them — that is the contract this relies on (``_show_mosaic_cells``
+    #: explicitly empties every scatter when there are no cells; ``_refresh_blank_overlay`` sets empty
+    #: data). Order does not matter; each is independent.
+    #:
+    #: Clearing the state is NOT enough on its own. The scatter items keep whatever was last pushed
+    #: into them, so a well opened after a segmented one showed the PREVIOUS well's cell dots and blank
+    #: markers on top of the new bright field — the data was right and the picture was wrong, which is
+    #: the more dangerous way round: nothing downstream disagrees, so nothing catches it.
+    #: Most entries redraw a CANVAS overlay, but the last two are per-well Qt WIDGETS (the landmark
+    #: table and the acquisition-rounds list). They are refreshed only on the bundle-load path, so a
+    #: never-imaged well was left showing the previously-open well's 27 landmark rows and its
+    #: "Session 0 — N cells, M spectra" round; both re-read their state, so calling them after a reset
+    #: empties them.
+    OVERLAY_REFRESHERS = (
+        "_clear_well_display",       # the BRIGHT FIELD + fluorescence images and the BF filename label
+        "_refresh_fl_status",        # the fluorescence filename label
+        "_refresh_readouts_indicator",   # "Readout Computed: N Cells"
+        "_show_mosaic_cells",        # cell dots + outlines, excluded, measured, region, sample points
+        "_refresh_blank_overlay",    # the orange blank squares
+        "_redraw_region_polys",      # exclude-region polygons
+        "_redraw_include_polys",     # include-region polygons
+        "_clear_nucleus_overlay",    # nucleus mask + hand-drawn nuclei
+        "_redraw_corners",           # landmark corner markers
+        "_rerender_coverage",        # laser-spot / coverage overlay
+        "_refresh_band_overlay",     # focal-band bands drawn on the image
+        "_rebuild_landmark_table",   # the Landmarks table rows (L1..L27) — re-read from state["landmarks"]
+        "_refresh_round_ui",         # the Acquisition Rounds list — re-read from state["acquisition_sessions"]
+    )
+
+    def _clear_well_overlays(self) -> None:
+        """Re-render every overlay fed by per-well state, so a cleared state clears the canvas too.
+
+        Each refresher is called defensively: a display that cannot repaint must not abort a well
+        swap, and a stale overlay is a visible problem the operator will report — an aborted swap is a
+        broken application.
+        """
+        for name in self.OVERLAY_REFRESHERS:
+            fn = getattr(self._tw, name, None)
+            if not callable(fn):
+                continue
+            try:
+                fn()
+            except Exception:
+                _logger.debug("clearing overlay via %s failed", name, exc_info=True)
+
+    def _reset_only(self, state) -> None:
+        """Clear the workspace for a well that holds nothing yet, dirty-suppressed (preparing a well is
+        not editing it)."""
+        from raman.core import app_state as _as
+        suspend = getattr(state, "suspend_dirty", None)
+        if suspend is None:
+            _as.reset_well_state(state)
+            state.setdefault("fl", _as.FLState.new_state_dict())
+            self._clear_well_overlays()
+            return
+        with suspend():
+            _as.reset_well_state(state)
+            state.setdefault("fl", _as.FLState.new_state_dict())
+        self._clear_well_overlays()
+
+    def _build_fresh(self, state, src) -> None:
+        """Reset the shared state, then load this well's images into it. Split out so the
+        dirty-suppression bracket in :meth:`_materialize_fresh_well` stays one statement."""
+        import os
+        from raman.core import app_state as _as
+
+        _as.reset_well_state(state)
+        # The reset restores the PRISTINE state, in which the legacy "fl" glue dict is simply absent —
+        # so re-seed the default the window seeds at build time. (Re-seeding here rather than inside
+        # the reset keeps "pristine" meaning exactly "a new AppState".)
+        state.setdefault("fl", _as.FLState.new_state_dict())
+        self._clear_well_overlays()          # the bright-field loader does not repaint these
+
+        # A crop reads its well out of a shared capture; roi is None for a well that owns its files.
+        bf = self._tw._read_bf_arrays(src.bf_path, roi=src.roi) if src.roi is not None \
+            else self._tw._read_bf_arrays(src.bf_path)
+        self._tw._apply_bf_loaded(bf)
+        state["well_origin"] = tuple(src.origin)           # (0, 0) unless this well is a crop
+        if not src.fl_path:
+            return
+        img = state.get("bf_img")
+        bf_hw = img.shape[:2] if img is not None else None
+        rot = (state.get("fl") or {}).get("rot", 0)
+        if src.roi is None:
+            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot)
+        else:
+            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot, roi=src.roi,
+                                          parent_hw=self._parent_hw(src))
+        self._tw._apply_fl_loaded(fl, orig_name=os.path.basename(str(src.fl_path)))
+        # The capture-scoped illumination model + this well's parent-frame origin, for the per-cell
+        # readouts. Runtime-only and re-derived on every materialize, so it is deliberately NOT a
+        # savable key — a stale model must never outlive the capture it was fitted on.
+        state["fl_capture_field"] = (fl or {}).get("capture_field")
+
+    def _parent_hw(self, src):
+        """The CAPTURE's (H, W). Needed before cropping so the fluorescence channel axis is resolved
+        against the parent's dimensions — a crop's own shape cannot identify which axis is which."""
+        from raman.imaging.image_probe import image_shape
+        shape = image_shape(src.bf_path)
+        return (int(shape[0]), int(shape[1]))
+
+    def _captures(self) -> dict:
+        """The experiment's shared multi-well captures, for resolving a ``crop`` source. Injected
+        (``get_captures``) rather than reached for, so the driver stays testable without an
+        Experiment."""
+        get = getattr(self, "_get_captures", None)
+        return (get() if callable(get) else None) or {}
 
     def _force_sync_rebuild(self) -> None:
         """Force the Explore art to (re)build synchronously for the just-loaded well, so it is fully

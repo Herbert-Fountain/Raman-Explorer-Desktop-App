@@ -348,6 +348,23 @@ def test_restore_fl_restores_the_saved_rotation_when_an_image_is_carried(_app):
     assert ns._state["fl"]["rot"] == 3
 
 
+def test_restore_fl_clears_the_previous_sessions_fl_offset_when_no_image_is_carried(_app):
+    """The FL-to-BF alignment nudge has the same carry-over hazard as the rotation: _apply_fl_loaded
+    reads the RESIDENT offset, so a session carrying no FL must reset it to [0, 0] or the next
+    "Add Tiff File" lands the overlay pre-nudged by the PREVIOUS well's alignment — and the per-cell
+    readouts are then sampled at the wrong pixels."""
+    ns = _ns(fl={"offset": [5, 7], "stack": None, "channels": []})
+    SessionMixin._restore_fl(ns, {}, {}, [], "wellB.zip")
+    assert ns._state["fl"]["offset"] == [0, 0]
+
+
+def test_restore_fl_restores_the_saved_offset_when_an_image_is_carried(_app):
+    # The control: a session that DID save an FL nudge still gets its offset back.
+    ns = _ns(fl={"offset": [5, 7], "stack": None, "channels": []})
+    SessionMixin._restore_fl(ns, {"fl": {"stack": None}, "fl_offset": [4, -6]}, {}, [], "wellB.zip")
+    assert ns._state["fl"]["offset"] == [4, -6]
+
+
 def test_restore_display_clears_both_acquired_point_caches(_app):
     # Two caches feed the acquired-Raman-point overlay: the unlabelled reconstruction and the Ask
     # nuc-vs-cyt labelled list that takes priority over it. Neither is persisted, so a load must null

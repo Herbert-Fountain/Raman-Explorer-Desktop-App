@@ -32,14 +32,45 @@ def test_with_all_appends_all_files():
     assert dialogs._with_all("Any (*)") == "Any (*)"     # already has a wildcard -> not doubled
 
 
-def test_main_parent_prefers_the_main_window_then_root_then_central():
-    o = SimpleNamespace(_viewer=SimpleNamespace(window=SimpleNamespace(_qt_window="MAINWIN")),
-                        root="ROOT", _central="CENTRAL")
-    assert dialogs.main_parent(o) == "MAINWIN"
-    assert dialogs.main_parent(SimpleNamespace(root="ROOT", _central="CENTRAL")) == "ROOT"
-    assert dialogs.main_parent(SimpleNamespace(_central="CENTRAL")) == "CENTRAL"
+def test_main_parent_prefers_the_main_window_then_root_then_central(_app):
+    # Real widgets: main_parent must hand QMessageBox something QMessageBox accepts. This test used
+    # to assert with the STRINGS "MAINWIN"/"ROOT"/"CENTRAL", which pinned the very behaviour that
+    # broke the app — see the Path test below.
+    from qtpy.QtWidgets import QWidget
+    win, root_w, central = QWidget(), QWidget(), QWidget()
+    o = SimpleNamespace(_viewer=SimpleNamespace(window=SimpleNamespace(_qt_window=win)),
+                        root=root_w, _central=central)
+    assert dialogs.main_parent(o) is win
+    assert dialogs.main_parent(SimpleNamespace(root=root_w, _central=central)) is root_w
+    assert dialogs.main_parent(SimpleNamespace(_central=central)) is central
     assert dialogs.main_parent(SimpleNamespace()) is None
     assert dialogs.main_parent(None) is None
+
+
+def test_main_parent_refuses_a_pathlib_path_owner(_app):
+    """A ``Path`` HAS a ``.root`` — ``'\\\\'`` on Windows, ``''`` when relative — so a duck-typed probe
+    returns a *string* that is not None. ``QMessageBox(str)`` then raises TypeError inside a Qt slot,
+    where nothing catches it, and the button silently does nothing. That is the exact failure an
+    operator hit on the multi-coverslip workflow: TargetingWindow is built with ``root=<project
+    Path>`` and several call sites passed ``self._root`` as the dialog owner."""
+    from pathlib import Path
+    assert Path("C:/x").root, "precondition: an absolute Path has a truthy .root"
+    assert dialogs.main_parent(Path("C:/x")) is None
+    assert dialogs.main_parent(Path(".")) is None
+    # Build (never exec — that would enter a modal loop and hang the suite) a real box with a Path
+    # owner: constructing it is what used to raise TypeError.
+    box = dialogs._build_message_box(Path("C:/x"), "Warning", "must not raise",
+                                     QMessageBox.StandardButton.Ok, QMessageBox.StandardButton.Ok)
+    assert box.parent() is None
+
+
+def test_main_parent_ignores_a_non_widget_attribute(_app):
+    # Generalisation of the Path case: any duck-typed hit that is not a QWidget must be skipped, and
+    # a later probe that IS a widget must still win.
+    from qtpy.QtWidgets import QWidget
+    central = QWidget()
+    assert dialogs.main_parent(SimpleNamespace(root=object(), _central=central)) is central
+    assert dialogs.main_parent(SimpleNamespace(root="not a widget")) is None
 
 
 def test_set_theme_rejects_unknown():

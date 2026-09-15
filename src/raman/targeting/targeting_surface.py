@@ -86,6 +86,7 @@ class _TargetingSurface(Protocol):
     # ── labels ──────────────────────────────────────────────────────────────────
     _lbl_cov_counts: "QLabel"
     _lbl_bf_filename: "QLabel"
+    _lbl_bf_scale: "QLabel"
     _lbl_next_corner: "QLabel"
     _lbl_acq_total: "QLabel"
     _lbl_acq_bands_note: "QLabel"
@@ -94,6 +95,10 @@ class _TargetingSurface(Protocol):
     _lbl_seg_count: "QLabel"
     _lbl_readouts: "QLabel"
     _lbl_fit_accuracy: "QLabel"
+    _slide_regions_btn: "QPushButton"          # SlideRegionsMixin
+    _slide_regions_save_btn: "QPushButton"     # SlideRegionsMixin
+    _slide_regions_summary_lbl: "QLabel"       # SlideRegionsMixin
+    _slide_regions_coverage_lbl: "QLabel"      # SlideRegionsMixin
     _lbl_fb_status: "QLabel"
     _lbl_focus_accuracy: "QLabel"
     _lbl_fl_status: "QLabel"
@@ -111,7 +116,10 @@ class _TargetingSurface(Protocol):
     _btn_flip_h: "QPushButton"               # checkable
     _btn_flip_v: "QPushButton"               # checkable
     _btn_rotate_fl: "QPushButton"
+    _btn_reset_fl_align: "QPushButton"
     _btn_compute_readouts: "QPushButton"
+    _btn_remove_bf: "QPushButton"
+    _btn_remove_fl: "QPushButton"
     _btn_laser_spot: "QPushButton"           # checkable
 
     # ── checkboxes ──────────────────────────────────────────────────────────────
@@ -133,6 +141,9 @@ class _TargetingSurface(Protocol):
     _integration_spin: "QDoubleSpinBox"
     _sb_um: "QDoubleSpinBox"
     _pxsz_spin: "QDoubleSpinBox"
+    _imaging_obj_combo: "QComboBox"
+    _imaging_bin_spin: "QSpinBox"
+    _imaging_zoom_spin: "QDoubleSpinBox"
     _band_tol_spin: "QDoubleSpinBox"
     _accum_spin: "QSpinBox"
     _sb_thick: "QSpinBox"
@@ -140,7 +151,18 @@ class _TargetingSurface(Protocol):
     _blank_spin: "QSpinBox"
     _pts_per_cell_spin: "QSpinBox"
     _focal_tile_spin: "QSpinBox"              # hidden / legacy
-    _seg_mosaic_diam: "QSpinBox"
+    _spn_fl_dx: "QSpinBox"               # FL-to-BF alignment nudge, X, in full-res pixels
+    _spn_fl_dy: "QSpinBox"               # FL-to-BF alignment nudge, Y, in full-res pixels
+    _seg_mosaic_diam: "QSpinBox"         # cell diameter in pixels (what Cellpose receives; 0 = auto)
+    _seg_mosaic_diam_um: "QDoubleSpinBox"  # same diameter in µm — the operator-facing physical anchor
+    _seg_running: bool                   # a segmentation worker is in flight (UI lock)
+    _seg_flow_thr: "QDoubleSpinBox"      # Cellpose flow_threshold — shape tolerance
+    _seg_prob_thr: "QDoubleSpinBox"      # Cellpose cellprob_threshold — detection threshold
+    _chk_seg_clahe: "QCheckBox"          # CLAHE bright-field enhancement (segmentation only)
+    _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
+    _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
+    _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
+    _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
     _fl_color_combo: "QComboBox"
     _bc_target_combo: "QComboBox"
@@ -164,6 +186,7 @@ class _TargetingSurface(Protocol):
     _band_overlay_item: "pg.ImageItem"
     _bf_item: "pg.ImageItem"
     _bf_detail: "pg.ImageItem"
+    _fl_detail: "pg.ImageItem"                 # DisplayMixin: full-res FL zoom-in overlay
     _nucleus_overlay_item: "pg.ImageItem"
     _band_sel_edge_item: "pg.PlotCurveItem"
     _region_polys_item: "pg.PlotCurveItem"
@@ -220,6 +243,7 @@ class _TargetingSurface(Protocol):
     _lbl_sensor_power: "QLabel"
     _lbl_sensor_warn: "QLabel"
     _btn_sensor_export: "QPushButton"
+    _btn_sensor_import: "QPushButton"
     _sensor_grid_item: "pg.ScatterPlotItem"
     _sensor_sel_item: "pg.ScatterPlotItem"
     _sensor_selected_ids: list                 # picked cell ids (D1); mutated in place
@@ -246,6 +270,7 @@ class _TargetingSurface(Protocol):
     def _corner_count(self, *args: Any, **kwargs: Any) -> Any: ...
     def _corner_pts(self, *args: Any, **kwargs: Any) -> Any: ...
     def _read_stage_pairs(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _load_band_result(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
     def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
     def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # guarded by hasattr in AcquisitionMixin
     def _refresh_nucleus_points(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -282,8 +307,20 @@ class _TargetingSurface(Protocol):
     def _recompute_spatial_gates(self, *args: Any, **kwargs: Any) -> Any: ...
     def _redraw_region_inprog(self, *args: Any, **kwargs: Any) -> Any: ...
     def _default_cell_diam_px(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _seg_pixel_size_um(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _sync_px_diam_from_um(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _sync_um_diam_from_px(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_seg_diam_um_changed(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_seg_diam_px_changed(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_pixel_size_changed_for_diam(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_seg_model_changed(self, *args: Any, **kwargs: Any) -> Any: ...
     def _acquired_points_disp(self, *args: Any, **kwargs: Any) -> Any: ...
     def _rebuild_fl_rows(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _remove_bf(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _remove_fl(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_imaging_scale_changed(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _repaint_well_overlays(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _reset_fl_controls(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_readouts_indicator(self, *args: Any, **kwargs: Any) -> Any: ...
     def _redraw_region_polys(self, *args: Any, **kwargs: Any) -> Any: ...
     def _redraw_include_polys(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -303,6 +340,13 @@ class _TargetingSurface(Protocol):
     def _on_bc_target_changed(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_bc(self, *args: Any, **kwargs: Any) -> Any: ...
     def _on_toggle_layers(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _composite_fl_detail(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _fl_offset(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
+    def _nudge_fl(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
+    def _reset_fl_alignment(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _sync_fl_offset_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
+    def _clear_lod_detail(self, *args: Any, **kwargs: Any) -> Any: ...       # DisplayMixin
+    def _fl_overview_visible(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin
     def _resync_layer_panel(self, *args: Any, **kwargs: Any) -> Any: ...
     def _show_nucleus_overlay(self, *args: Any, **kwargs: Any) -> Any: ...
     def _clear_nucleus_overlay(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -311,6 +355,25 @@ class _TargetingSurface(Protocol):
     def _refresh_band_overlay(self, *args: Any, **kwargs: Any) -> Any: ...
     def _band_review_active(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_fit_accuracy(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _build_slide_regions_section(self, *args: Any, **kwargs: Any) -> Any: ...   # SlideRegionsMixin
+    def _on_draw_slide_regions(self, *args: Any, **kwargs: Any) -> Any: ...         # SlideRegionsMixin
+    def _on_save_slide_wells(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
+    def _refresh_slide_regions_summary(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
+    def _sync_seg_by_region_enabled(self, *args: Any, **kwargs: Any) -> Any: ...     # SlideRegionsMixin
+    def _on_add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
+    def _on_place_region_boxes(self, *args: Any, **kwargs: Any) -> Any: ...          # SlideRegionsMixin
+    def _band_rect(self, *args: Any, **kwargs: Any) -> Any: ...                      # SlideRegionsMixin
+    def _add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...                 # SlideRegionsMixin
+    def _remove_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
+    def _clear_region_boxes(self, *args: Any, **kwargs: Any) -> Any: ...             # SlideRegionsMixin
+    def _restore_region_boxes(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
+    def _sync_slide_regions_from_boxes(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
+    def _renumber_region_rows(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
+    def _region_rects(self, *args: Any, **kwargs: Any) -> Any: ...                   # SlideRegionsMixin
+    def _free_region_spot(self, *args: Any, **kwargs: Any) -> Any: ...               # SlideRegionsMixin
+    def _slide_region_wells(self, *args: Any, **kwargs: Any) -> Any: ...             # SlideRegionsMixin
+    def _bf_extent(self, *args: Any, **kwargs: Any) -> Any: ...                      # SlideRegionsMixin
+    def _restore_slide_regions(self, *args: Any, **kwargs: Any) -> Any: ...          # SessionMixin
     def _rebuild_landmark_table(self, *args: Any, **kwargs: Any) -> Any: ...
     def _redraw_corners(self, *args: Any, **kwargs: Any) -> Any: ...
     def _update_dot_sizes(self, *args: Any, **kwargs: Any) -> Any: ...

@@ -317,3 +317,230 @@ def test_busy_context_manager(_app):
         assert w.calls == [False]
         assert lbl.text == "Working…"
     assert w.calls == [False, True]
+
+
+# --- the global thread pool must not hand back a reused OS thread -------------------------------
+
+def test_harden_global_threadpool_retires_pooled_threads():
+    """MEASURED 2026-07-27, and the cause of a reproducible crash on a second "Find More Cells".
+
+    napari/superqt run segmentation as a QRunnable on QThreadPool.globalInstance(). With Qt's default
+    30 s expiry, SIX consecutive runs all executed on ONE OS thread (native id 61988) while CPython
+    built a NEW foreign _DummyThread for each — so the Python thread state was torn down and recreated
+    on a thread that never exits.
+
+    torch 2.11's bundled pybind11 uses the non-simple GIL path: gil_scoped_acquire reads a cached
+    PyThreadState* out of a per-OS-thread Win32 TLS slot that has NO destructor, and calls
+    PyEval_AcquireThread(that pointer) whenever it differs from the attached state — which is
+    _PyThreadState_Attach, the exact function in "Fatal Python error: _PyThreadState_Attach: non-NULL
+    old thread state". A stale pointer requires the OS thread to have survived a previous run.
+
+    Setting the expiry to 0 retires an idle pooled thread immediately: measured 6 distinct OS threads
+    over 6 runs. That removes the substrate without touching the generator, the yields, the cancel
+    semantics or the progress plumbing.
+    """
+    pytest.importorskip("qtpy")
+    from qtpy.QtCore import QThreadPool
+    from qtpy.QtWidgets import QApplication
+    from raman.core.qt_worker import harden_global_threadpool
+
+    QApplication.instance() or QApplication([])
+    pool = QThreadPool.globalInstance()
+    before = pool.expiryTimeout()
+    try:
+        pool.setExpiryTimeout(30000)          # Qt's default: the crashing configuration
+        harden_global_threadpool()
+        assert pool.expiryTimeout() == 0, (
+            "a pooled thread that outlives a run is what carries the stale pybind11 tstate pointer")
+    finally:
+        pool.setExpiryTimeout(before)
+
+
+def test_harden_global_threadpool_never_raises_without_qt():
+    """Startup hardening must never be the thing that stops the application from booting."""
+    from raman.core import qt_worker
+    real = qt_worker._global_threadpool
+    try:
+        qt_worker._global_threadpool = lambda: (_ for _ in ()).throw(RuntimeError("no Qt"))
+        qt_worker.harden_global_threadpool()          # must not raise
+    finally:
+        qt_worker._global_threadpool = real
+
+
+# --- shutdown join ------------------------------------------------------------------------------
+#
+# Moving segmentation off napari's thread_worker removed a shutdown guarantee that has to be put
+# back. napari wires app.aboutToQuit -> superqt await_workers -> QThreadPool.waitForDone(-1), so
+# closing the window mid-segmentation aborted the worker at the next block boundary AND blocked exit
+# until it was gone. run_task starts a DAEMON thread that nothing joins: without this, the
+# interpreter would finalise while a Cellpose/CUDA call is still running on it.
+
+@pytest.fixture
+def _async_worker():
+    """conftest sets RAMAN_SYNC_COMPUTE=1 so background work runs inline and deterministically. These
+    tests are ABOUT the thread, so they must opt back into the real thing."""
+    from raman.core import qt_worker
+    prev = qt_worker.set_synchronous(False)
+    try:
+        yield
+    finally:
+        qt_worker.set_synchronous(prev)
+
+
+def test_run_task_keeps_a_joinable_handle_on_its_thread(_async_worker):
+    import time
+    from raman.core.qt_worker import run_task
+    t = run_task(lambda: time.sleep(0.05))
+    assert getattr(t, "_thread", None) is not None, "nothing can join a thread nobody kept"
+    t._thread.join(timeout=5)
+    assert not t._thread.is_alive()
+
+
+def test_await_live_tasks_asks_a_task_to_stop_and_waits_for_it(_async_worker):
+    import threading
+    from raman.core.qt_worker import run_task, await_live_tasks
+    stop = threading.Event()
+    ran = threading.Event()
+
+    def _work():
+        ran.set()
+        while not stop.is_set():          # only ends when asked
+            time.sleep(0.01)
+        return "clean"
+
+    import time
+    t = run_task(_work, on_quit=stop.set)
+    assert ran.wait(5), "worker never started"
+    left = await_live_tasks(timeout_s=10)
+    assert left == 0, f"{left} task(s) still running after the shutdown join"
+    assert not t._thread.is_alive()
+
+
+def test_await_live_tasks_is_bounded_and_does_not_hang_on_a_stuck_task(_async_worker):
+    """A worker stuck inside a native call cannot be interrupted. Exit must still proceed — a
+    scientist closing the window must not need Task Manager."""
+    import threading
+    import time
+    from raman.core.qt_worker import run_task, await_live_tasks
+    release = threading.Event()
+    started = threading.Event()
+
+    def _stuck():
+        started.set()
+        release.wait(30)                  # ignores the quit request entirely
+        return None
+
+    run_task(_stuck, on_quit=lambda: None)
+    assert started.wait(5)
+    t0 = time.perf_counter()
+    left = await_live_tasks(timeout_s=0.5)
+    elapsed = time.perf_counter() - t0
+    release.set()
+    assert left >= 1, "a stuck task should be reported, not silently ignored"
+    assert elapsed < 5, f"the shutdown join blocked for {elapsed:.1f}s — it must be bounded"
+
+
+# --- a task whose signal carrier died must not kill the worker thread -------------------------------
+#
+# Measured 2026-07-29 booting the real app: at interpreter shutdown a worker reached
+# _emit_terminal and PySide6 raised "RuntimeError: Signal source has been deleted" out of
+# _sig.finished.emit, so the thread died with a traceback on the way out. Nothing the operator does is
+# affected, because by then there is no receiver left to hand the result to. It is fixed anyway:
+# shutdown noise is where a REAL error goes unread.
+
+def _dead_carrier_task():
+    """A real async Task whose ``_sig`` has had its C++ object destroyed underneath it."""
+    from raman.core import qt_worker
+    task = qt_worker.Task.__new__(qt_worker.Task)
+    task._sync = False
+    task._done = False
+    task._cancelled = __import__("threading").Event()
+    task.group = None
+    task._sig = qt_worker._TaskSignals()
+    try:                                        # PySide6
+        import shiboken6
+        shiboken6.delete(task._sig)
+    except Exception:                           # PyQt5, or a build without shiboken
+        task._sig.deleteLater()
+        task._sig = None
+    return task
+
+
+def test_a_result_delivered_after_the_carrier_died_does_not_raise(_app):
+    """THE REPORTED FAILURE. The worker thread must survive handing back a result nobody can receive."""
+    task = _dead_carrier_task()
+    task._emit_terminal("done", 42)             # must not raise
+
+
+def test_the_same_holds_for_progress(_app):
+    """report() emits on the same dead carrier, and runs far more often than the terminal does."""
+    task = _dead_carrier_task()
+    task.report(0.5)                            # must not raise
+
+
+def test_a_live_carrier_still_delivers(_app):
+    """THE CONTROL. A guard that swallowed everything would pass both tests above and silently
+    discard every result the application depends on."""
+    from qtpy.QtCore import Qt
+    from raman.core import qt_worker
+    seen = []
+    task = qt_worker.Task.__new__(qt_worker.Task)
+    task._sync = False
+    task._done = False
+    task._cancelled = __import__("threading").Event()
+    task.group = None
+    task._sig = qt_worker._TaskSignals()
+    task._sig.finished.connect(lambda packed: seen.append(packed), Qt.DirectConnection)
+    task._emit_terminal("done", 7)
+    assert seen == [("done", 7)], seen
+
+
+@pytest.mark.qt_no_exception_capture       # the slot raises ON PURPOSE here
+def test_a_broken_slot_cannot_be_masked_by_this_guard(_app):
+    """Why catching RuntimeError around emit() is SAFE here, measured rather than assumed.
+
+    The worry with wrapping ``emit`` is absorbing an error raised by the RECEIVER, which would be a
+    real bug in that receiver silently swallowed by the task layer. It cannot happen: Qt absorbs a
+    slot's exception itself. Measured on PySide6 with a DirectConnection, a slot raising RuntimeError
+    prints "Exceptions caught in Qt event loop" and ``emit`` returns NORMALLY. So an exception that
+    does escape ``emit`` is about the signal carrier, never about a slot.
+
+    Pinned as a test because the guard's safety rests on it, and a future Qt that DID propagate would
+    silently turn a narrow guard into one that hides receiver bugs.
+    """
+    from qtpy.QtCore import Qt
+    from raman.core import qt_worker
+    reached = []
+
+    def _boom(_packed):
+        reached.append(1)
+        raise RuntimeError("the slot itself is broken")
+
+    task = qt_worker.Task.__new__(qt_worker.Task)
+    task._sync = False
+    task._done = False
+    task._cancelled = __import__("threading").Event()
+    task.group = None
+    task._sig = qt_worker._TaskSignals()
+    task._sig.finished.connect(_boom, Qt.DirectConnection)
+    task._emit_terminal("done", 1)              # returns normally; Qt kept the slot's error
+    assert reached == [1], "the slot never ran, so this proves nothing"
+
+
+# --- Task.is_alive(): the ground truth a stuck UI lock reconciles against ------------------------
+def test_task_is_alive_reflects_the_worker_thread():
+    """is_alive() is True only while the worker thread runs — the signal a cached 'job running' flag
+    checks to detect a lost terminal callback (cancelled task / carrier died mid-emit). A never-started
+    or finished task is not alive. sync=True so no QApplication is needed for the signal carrier."""
+    import threading
+    from raman.core.qt_worker import Task
+    t = Task(name="probe", sync=True)
+    assert t.is_alive() is False                 # never started
+    ev = threading.Event()
+    th = threading.Thread(target=ev.wait, daemon=True)
+    th.start()
+    t._thread = th
+    assert t.is_alive() is True                  # thread running
+    ev.set()
+    th.join(timeout=2.0)
+    assert t.is_alive() is False                 # thread finished

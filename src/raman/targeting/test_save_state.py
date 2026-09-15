@@ -29,6 +29,9 @@ def _ns():
     ns._viewer = MagicMock()
     # Bind the REAL title updater so _mark_dirty/_mark_clean drive real title code, not a mock no-op.
     ns._update_window_title = types.MethodType(SessionMixin._update_window_title, ns)
+    # _settle_launch_state delegates to _mark_clean, so bind that for real too — a mock would report
+    # success without clearing anything.
+    ns._mark_clean = types.MethodType(SessionMixin._mark_clean, ns)
     return ns
 
 
@@ -91,7 +94,7 @@ def test_appstate_suspend_dirty_suppresses_then_restores():
 # ---- static coverage guards: the edit surface marks dirty; save/load clear it -------------------
 
 _DIRTY_HANDLERS = {
-    "targeting_display.py": ["_load_bf_async", "_on_load_fl", "_on_rotate_fl"],
+    "targeting_display.py": ["_load_bf_async", "_on_load_fl", "_on_rotate_fl", "_nudge_fl"],
     "targeting_segmentation.py": ["_on_segment_mosaic", "_on_segment_nuclei", "_on_compute_readouts"],
     "targeting_registration.py": ["_add_landmark", "_clear_all_landmarks", "_click_landmark",
                                   "_mk_stage_upd", "_mk_z_upd"],
@@ -125,17 +128,70 @@ def test_save_and_load_clear_the_dirty_flag_and_save_remembers_the_name():
 
 # ---- request batch 2026-07-18: silent Save icon (C) + fast FL-name dirty flip (D) ---------------
 
-def test_save_icon_saves_silently_when_named_while_menu_save_as_still_prompts():
+def test_save_icon_saves_silently_when_named():
+    """The floppy is the session ``.zip`` SAVE route, and it re-saves without a dialog.
+
+    Rewritten 2026-07-28. The original also pinned "File ▸ Save As still prompts", which stopped being
+    a fact about sessions when the operator cut the File menu to two entries — Save As now writes the
+    EXPERIMENT FOLDER, and session save/open moved onto the menubar's corner buttons. The half of the
+    guard that is still about sessions (silent re-save, aimed at a well when an experiment is open)
+    stays here; the File menu's own contents are guarded in
+    ``raman/app/test_napari_explorer_helpers.py``.
+    """
+    from raman.app import napari_explorer as _ne
     src = open(os.path.join(_HERE, "..", "app", "napari_explorer.py"), encoding="utf-8").read()
     # the floppy icon (and Ctrl+S) route through a SILENT handler: op(save_as=False), which re-saves
-    # to the named file without a dialog (and still prompts on the first/unnamed save inside _save_session).
-    assert "def _toolbar_save_session():" in src
-    assert "op(save_as=False)" in src
-    # the icon is wired to that silent handler, NOT the always-prompt one (the bug was save_as=True)
-    assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session)" in src
-    # File ▸ "Save As" still opens the dialog every time (rename), via the save_as=True handler
-    assert 'addAction("Save As", _menu_save_session)' in src
-    assert "op(save_as=True)" in src
+    # to the named file without a dialog (and still prompts on the first/unnamed save inside
+    # _save_session). Exercised rather than grepped since 2026-07-28: the two handlers moved out of
+    # main() into _make_session_toolbar_ops, and the SECOND one now passes save_as=True on purpose, so
+    # "the file contains op(save_as=False) somewhere" stopped being evidence about the floppy.
+    #
+    # Given a BRIGHT FIELD since 2026-07-29. The handler grew a second branch that day: with no
+    # bright field loaded there is no session to write, so the floppy saves the experiment instead of
+    # building a targeting session out of nothing (see ``_save``'s own operator report, and the
+    # converse test below). This test is about the SESSION route, so it has to be in the state that
+    # route exists for. Without the handle it was silently exercising the other branch and asserting
+    # the session was written, which is the one thing that branch must not do.
+    seen = []
+    loaded = {"state": {"bf_img": object()}}
+    silent, _prompting = _ne._make_session_toolbar_ops(
+        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
+        targeting_shared=loaded)
+    silent()
+    assert seen == [False], seen
+    # the icon is wired to that silent handler, NOT an always-prompt one (the bug was save_as=True)
+    assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session," in src
+    # ...and the save is aimed at a WELL first when an experiment is open, so the operator is asked
+    # which well they imaged rather than asked to invent a session filename.
+    assert "_aim_save_at_experiment(exp_save_hook)" in src
+    assert "def _aim_save_at_experiment(hook_holder)" in src
+
+
+def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
+    """The other branch of the same handler, which had no test at all and is why the one above went
+    red as soon as it was added.
+
+    With no bright field loaded there is nothing a session ``.zip`` could hold. Building the panel to
+    write one would produce an empty session and a prompt asking which well it belongs to, which is a
+    question about a workflow the operator is not in. The button saves the EXPERIMENT instead.
+    """
+    from raman.app import napari_explorer as _ne
+    seen, saved = [], []
+
+    class _Controller:
+        def save_experiment(self):
+            saved.append("experiment")
+
+        def experiment_folder(self):
+            return os.path.join("nowhere", "Plate.rexp")
+
+    silent, _prompting = _ne._make_session_toolbar_ops(
+        lambda: seen.append("built the panel"),
+        {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
+        targeting_shared={}, controller=_Controller())
+    silent()
+    assert seen == [], f"a session was built or written with no bright field loaded: {seen}"
+    assert saved == ["experiment"], saved
 
 
 def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():
@@ -149,3 +205,84 @@ def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():
     # fl['gates'] AND marks dirty per keystroke; editingFinished keeps the expensive BF recolor on commit.
     ex = open(os.path.join(_HERE, "..", "app", "explore_window.py"), encoding="utf-8").read()
     assert "_w.textEdited.connect(lambda *_a: self._write_fl_gate_config())" in ex
+
+
+# ---- the title names the EXPERIMENT once one is open (multi-well) -------------------------------
+#
+# The title used to describe only the session — the well INSIDE an experiment. So creating an
+# experiment named "Plate A Experiment" left the bar reading "Untitled session — Unsaved changes",
+# which named nothing the operator had just done and claimed unsaved work that did not exist. An
+# experiment is the document now; a session is a well within it.
+
+def test_the_title_names_an_open_experiment(_app):
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment"}
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer — Plate A Experiment"
+
+
+def test_an_experiment_with_no_open_well_claims_no_save_state(_app):
+    """Nothing is pending: the experiment index is rewritten on every edit. Saying "Unsaved changes"
+    with no well open describes work that does not exist."""
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment", "_dirty": True}
+    SessionMixin._update_window_title(ns)
+    assert "Unsaved" not in ns._viewer.title and "Saved" not in ns._viewer.title
+
+
+def test_the_title_names_the_open_well_and_its_save_state(_app):
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment", "active_well_id": "A3", "_dirty": True}
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer — Plate A Experiment — Well A3 — Unsaved changes"
+    ns._state["_dirty"] = False
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title.endswith("Well A3 — Saved")
+
+
+def test_the_experiment_name_wins_over_the_wells_bundle_filename(_app):
+    """Inside an experiment the bundle path is an implementation detail — wells/A3.zip means nothing
+    to the operator, who is looking for the plate they named."""
+    ns = _ns()
+    ns._state = {"experiment_name": "Plate A Experiment", "active_well_id": "A3",
+                 "session_path": "/x/Plate A Experiment.rexp/wells/A3.zip", "_dirty": False}
+    SessionMixin._update_window_title(ns)
+    assert "Plate A Experiment" in ns._viewer.title and "A3.zip" not in ns._viewer.title
+
+
+def test_a_plain_session_with_no_experiment_titles_exactly_as_before(_app):
+    """The single-session workflow is untouched."""
+    ns = _ns()
+    ns._state = {"session_path": "/a/b/cells.zip", "_dirty": False}
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer — cells.zip — Saved"
+
+
+def test_a_non_string_experiment_name_does_not_break_the_title(_app):
+    ns = _ns()
+    ns._state = {"experiment_name": ("Plate A", True)}
+    SessionMixin._update_window_title(ns)
+    assert isinstance(ns._viewer.title, str)
+
+
+# ---- a freshly launched app has no unsaved work -------------------------------------------------
+
+def test_the_launch_title_does_not_claim_unsaved_changes(_app):
+    """Seeding a default at construction (the "fl" glue dict is a savable key) fires the dirty hook,
+    so the app launched reading "Untitled session — Unsaved changes" before the operator had touched
+    anything. Verified at d63dd4a that this predates the multi-well work. A title that lies on launch
+    is a title nobody reads."""
+    ns = _ns()
+    ns._state = {"_dirty": True}                       # as construction leaves it
+    SessionMixin._settle_launch_state(ns)
+    assert ns._state["_dirty"] is False
+    assert ns._viewer.title == "Raman Cell Explorer"
+
+
+def test_settling_the_launch_state_leaves_a_loaded_session_alone(_app):
+    """Only a launch with nothing open is provably clean. If a session is already named, its flag is
+    whatever the load/save path set and must not be overwritten."""
+    ns = _ns()
+    ns._state = {"session_path": "/x/well1.zip", "_dirty": True}
+    SessionMixin._settle_launch_state(ns)
+    assert ns._state["_dirty"] is True, "a named session's dirty flag is not ours to clear"
