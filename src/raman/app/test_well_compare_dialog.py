@@ -51,9 +51,10 @@ def _well(wid, median, capture="cap_001", scope="capture", n=10):
 
 
 def _result(wells, comparable=True, reason="cut from one capture", caveat=None, ratio=None,
-            unreadable=()):
+            unreadable=(), channel_caveat=None):
     return {"wells": wells, "unreadable": list(unreadable), "ratio": ratio,
-            "comparability": {"comparable": comparable, "reason": reason, "caveat": caveat}}
+            "comparability": {"comparable": comparable, "reason": reason, "caveat": caveat,
+                              "channel_caveat": channel_caveat}}
 
 
 def test_the_verdict_is_shown_for_comparable_wells(_app):
@@ -412,11 +413,13 @@ def test_the_banner_and_the_caption_never_disagree_across_every_verdict(_app):
     Green/amber is read off the banner's own stylesheet, not off the verdict dict, so a caption gated
     on a second copy of the rule cannot pass by agreeing with the copy instead of with the screen.
     """
+    stains = "Not the same stain in every well: A1 reads Blue, A3 reads Green."
     cases = [
         dict(comparable=True, caveat=None, reason="cut from one capture"),      # green
         dict(comparable=True, caveat="Their illumination correction was per crop.",
              reason="cut from one capture"),
         dict(comparable=False, caveat=None, reason="imaged separately"),
+        dict(comparable=True, caveat=stains, channel_caveat=stains, reason="cut from one capture"),
     ]
     seen = set()
     for case in cases:
@@ -1292,14 +1295,17 @@ def _fully_loaded(**verdict):
 def test_no_string_this_view_puts_on_screen_uses_a_dash(_app):
     """No em dash, no en dash, no dash joining clauses, tooltips included, because they are read too.
 
-    Walked over ALL THREE verdicts, because three of the strings are chosen by the verdict and a
+    Walked over ALL FOUR verdicts, because three of the strings are chosen by the verdict and a
     single fixture leaves two of them unbuilt. Checked when this guard was written: with only the
     caveat case, an em dash put back into the confident caption went completely unnoticed.
     """
     seen = set()
+    stains = "Not the same stain in every well: A1 reads Blue, A3 reads Green."
     for verdict in (dict(comparable=True, caveat=None, reason="cut from one capture"),
                     dict(comparable=True, caveat="Fitted per crop.", reason="cut from one capture"),
-                    dict(comparable=False, caveat=None, reason="imaged separately")):
+                    dict(comparable=False, caveat=None, reason="imaged separately"),
+                    dict(comparable=True, caveat=stains, channel_caveat=stains,
+                         reason="cut from one capture")):
         view = _fully_loaded(**verdict)
         strings = _every_string_on_screen(view)
         assert any("cannot be read as this well" in s for s in strings), (
@@ -1308,7 +1314,7 @@ def test_no_string_this_view_puts_on_screen_uses_a_dash(_app):
         seen.add(view.range_text())
         offenders = [s for s in strings if "—" in s or "–" in s or " - " in s]
         assert not offenders, (verdict, offenders)
-    assert len(seen) == 3, f"the walk did not reach three different captions: {seen}"
+    assert len(seen) == 4, f"the walk did not reach four different captions: {seen}"
 
 
 def test_the_shared_range_caption_is_one_short_paragraph(_app):
@@ -1320,3 +1326,34 @@ def test_the_shared_range_caption_is_one_short_paragraph(_app):
     assert "A brighter panel is a brighter well." in text
     assert "black" not in text and "white" not in text, (
         "the caption names a colour, but the map is the operator's choice")
+
+
+def test_wells_reporting_different_stains_say_so_in_banner_caption_and_ratio(_app, tmp_path):
+    """End to end from the real writer: A1's only readouts are Blue, A3's only readouts are Green, both
+    cut from one capture and corrected at capture scope. Every other reason to hedge is absent, so the
+    stain difference is the ONLY thing between the reader and a confident claim."""
+    from raman.session.well_compare import compare_wells
+    from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
+
+    paths = []
+    for wid, cid, name, level in (("A1", "0", "EdU", 100.0), ("A3", "1", "LaminB1", 900.0)):
+        state = {"bf_img": np.zeros((240, 320), dtype=np.float32),
+                 "fl": fl_state_from_planes({cid: np.full((240, 320), level, np.float32)},
+                                            names={cid: name},
+                                            readout_flatfield={cid: {"applied": True,
+                                                                     "scope": "capture"}}),
+                 "mosaic_cells": [{"id": 1, "x": 3, "y": 4, "area_px": 20, "fl": {cid: level},
+                                   "fl_raw": {cid: level}}]}
+        paths.append(write_view_record(state, str(tmp_path / f"{wid}.npz"), well_id=wid,
+                                       capture_id="cap_001"))
+    images = {}
+    for path in paths:
+        rec = read_view_record(path)
+        images[str(rec["well_id"])] = {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
+
+    d = wcd.WellCompareView(compare_wells(paths), images=images)
+    assert "A1 reads Blue (EdU)" in d.banner_text() and "A3 reads Green (LaminB1)" in d.banner_text()
+    assert wcd._WARN[0].lower() in d._banner.styleSheet().lower(), "a different-stain pair is not green"
+    assert "not the same stain" in d.range_text(), d.range_text()
+    assert "A brighter panel is a brighter well" not in d.range_text()
+    assert "not the same stain" in d.ratio_text(), d.ratio_text()

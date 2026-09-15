@@ -211,6 +211,13 @@ _RANGE_CLAIM_UNCORRECTED = (
 #: straight through to it. Same standard as :data:`_RANGE_CLAIM_UNVERIFIED`: a caption that does not
 #: apply is a fresh false claim, not a fallback.
 _RANGE_CLAIM_SINGLE = "One well is shown, so the range makes no comparison between wells."
+#: The wells' flat columns are different COLOURS (``fl_comparability``'s ``channel_caveat``): each
+#: well's numbers describe a different stain, so no between-well brightness claim of any strength
+#: applies, whatever the capture or the correction. Checked before the other captions, because it is
+#: the more fundamental failure: a perfect exposure match does not make two stains one measurement.
+_RANGE_CLAIM_CHANNELS = (
+    "A brighter panel holds brighter pixels, not necessarily a brighter well. The banner names the "
+    "stain each well reports, and they are not the same stain.")
 
 #: Said once, under the columns, rather than repeated in all twenty-four of them.
 _NO_THRESHOLD_TEXT = ("No gate threshold is set, so no cell here is counted positive or negative. "
@@ -349,8 +356,8 @@ def _frame_agrees(shape, bf_shape):
     """Is this fluorescence plane in the bright field's frame — the same ``(h, w)``, exactly?
 
     EXACT, deliberately, and this is the one rule rather than a second opinion. The record writer
-    guarantees it (``well_view._fl_thumbnail`` decimates the stack with the bright field's own stride
-    and drops the thumbnail entirely if it does not land), and
+    guarantees it (``well_view._fl_plane_thumbnail`` decimates each colour's plane with the bright
+    field's own stride and leaves out a colour that does not land), and
     :func:`raman.session.view_repair._fl_image_is_malformed` — the check that decides whether a record
     gets rebuilt on File ▸ Open Experiment — tests ``fl_shape[1:] != bf_shape[:2]``, exact equality.
 
@@ -533,7 +540,8 @@ class WellCompareView(QWidget):
         the verdict must call this, so a fourth surface cannot re-open the same gap.
         """
         verdict = self._result.get("comparability") or {}
-        return bool(verdict.get("comparable")) and not verdict.get("caveat")
+        return (bool(verdict.get("comparable")) and not verdict.get("caveat")
+                and not verdict.get("channel_caveat"))
 
     def _verdict_claim(self):
         """Which range caption this verdict licenses — see :data:`_RANGE_CLAIM_OK`.
@@ -545,6 +553,8 @@ class WellCompareView(QWidget):
         """
         if len(self._result.get("wells") or []) < 2:
             return _RANGE_CLAIM_SINGLE
+        if (self._result.get("comparability") or {}).get("channel_caveat"):
+            return _RANGE_CLAIM_CHANNELS
         if self._verdict_ok():
             return _RANGE_CLAIM_OK
         comparable = bool((self._result.get("comparability") or {}).get("comparable"))
@@ -553,9 +563,11 @@ class WellCompareView(QWidget):
     def _apply_banner(self):
         verdict = self._result.get("comparability") or {}
         text = verdict.get("reason", "")
-        caveat = verdict.get("caveat")
-        if caveat:
-            text = f"{text}  {caveat}"
+        # The channel caveat normally arrives already folded into ``caveat``; appended only when it is
+        # not, so a verdict built elsewhere cannot drop it and a joined one does not print it twice.
+        for extra in (verdict.get("caveat"), verdict.get("channel_caveat")):
+            if extra and extra not in text:
+                text = f"{text}  {extra}"
         bg, fg, bd = _OK if self._verdict_ok() else _WARN
         self._banner.setText(text)
         self._banner.setStyleSheet(
@@ -611,7 +623,10 @@ class WellCompareView(QWidget):
                 f"{second['well_id']} / {first['well_id']} = {ratio:.2f}×")
         if self._verdict_ok():
             return line
-        comparable = bool((self._result.get("comparability") or {}).get("comparable"))
+        verdict = self._result.get("comparability") or {}
+        if verdict.get("channel_caveat"):
+            return line + "  Descriptive only. These medians are not the same stain."
+        comparable = bool(verdict.get("comparable"))
         return line + ("  Descriptive only. The between-well illumination difference has not been "
                        "removed." if comparable else
                        "  Descriptive only. These wells were not imaged together.")

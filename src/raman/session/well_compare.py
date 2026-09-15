@@ -48,27 +48,81 @@ def well_summary(record: dict) -> dict:
     }
 
 
+def _flat_colour(record):
+    """``(cid, label)`` for the colour of a record's flat ``fl`` column, or ``None`` when it has none.
+
+    A record written since per-colour channels names it (``fl_flat_cid``). An older record does not,
+    but its flat column was always the first of ``fl_channels``, so that is read instead; such a record
+    predates colour slots, so its label says so rather than guessing a colour it never recorded.
+    """
+    from raman.imaging.fl_slots import SLOT_BY_CID
+    chans = [str(c) for c in np.asarray(record.get("fl_channels", np.zeros(0, dtype=str))).ravel()]
+    if "fl_flat_cid" in record:
+        cid = str(record.get("fl_flat_cid"))
+        slot = SLOT_BY_CID.get(cid)
+        base = slot.label if slot is not None else f"channel {cid}"
+    else:
+        cid = chans[0] if chans else ""
+        base = f"channel {cid} (recorded before colours were tracked)"
+    if not cid:
+        return None
+    names = [str(n) for n in np.asarray(record.get("fl_channel_names",
+                                                   np.zeros(0, dtype=str))).ravel()]
+    name = names[chans.index(cid)].strip() if cid in chans and len(names) == len(chans) else ""
+    return cid, (f"{base} ({name})" if name and name != base else base)
+
+
+def _flat_colour_caveat(records):
+    """A sentence when the compared wells' flat columns are not the same colour, else ``None``.
+
+    The per-well numbers (medians, gate counts, trends) come from each record's flat column, which is
+    the first colour that has readouts. Two wells whose first colours differ are being compared on two
+    different stains under one name, and nothing about the capture or the correction can make that a
+    comparison of one stain. Records with no per-colour readings are left out of the check.
+    """
+    known = []
+    for r in records:
+        got = _flat_colour(r)
+        if got is not None:
+            known.append((str(r.get("well_id", "")), got[0], got[1]))
+    if len({cid for _well, cid, _label in known}) < 2:
+        return None
+    listed = ", ".join(f"{well} reads {label}" for well, _cid, label in known)
+    return (f"The fluorescence numbers are not the same stain in every well: {listed}. A difference "
+            f"between these wells compares different stains, not one stain in two wells.")
+
+
 def fl_comparability(records) -> dict:
     """Are these wells' fluorescence values comparable, and why?
 
-    Returns ``{"comparable": bool, "reason": str, "caveat": str | None}``. The reason is written for
-    the operator, not for a log.
+    Returns ``{"comparable": bool, "reason": str, "caveat": str | None,
+    "channel_caveat": str | None}``. The reason is written for the operator, not for a log.
+
+    ``channel_caveat`` is set when the wells' flat columns are different colours
+    (:func:`_flat_colour_caveat`). It is ALSO folded into ``caveat``, so every surface that already
+    prints the caveat says it; it is kept on its own so a surface can word that case honestly.
     """
     records = list(records)
     if len(records) < 2:
-        return {"comparable": False, "caveat": None,
+        return {"comparable": False, "caveat": None, "channel_caveat": None,
                 "reason": "Only one well. There is nothing to compare it with."}
+    channel_caveat = _flat_colour_caveat(records)
+
+    def _verdict(comparable, reason, caveat=None):
+        joined = " ".join(c for c in (caveat, channel_caveat) if c) or None
+        return {"comparable": comparable, "reason": reason, "caveat": joined,
+                "channel_caveat": channel_caveat}
 
     captures = [str(r.get("capture_id", "")) for r in records]
     if not all(captures):
-        return {"comparable": False, "caveat": None, "reason": (
+        return _verdict(False, (
             "These wells were imaged separately, so their exposure and gain are unverified. A "
             "difference in fluorescence between them cannot be separated from a difference in how "
-            "they were photographed. Image them in one capture to compare them directly.")}
+            "they were photographed. Image them in one capture to compare them directly."))
     if len(set(captures)) > 1:
-        return {"comparable": False, "caveat": None, "reason": (
+        return _verdict(False, (
             f"These wells come from {len(set(captures))} different captures, so their exposure and "
-            f"gain are unverified. Only wells from the SAME capture are comparable by construction.")}
+            f"gain are unverified. Only wells from the SAME capture are comparable by construction."))
 
     scopes = {str(r.get("flatfield_scope", "")) for r in records}
     caveat = None
@@ -77,9 +131,9 @@ def fl_comparability(records) -> dict:
                   "between-well illumination difference has not been removed. A well at the bright "
                   "side of the image still reads higher than an identical well at the dim side. "
                   "Re-open these wells to correct them at capture scope.")
-    return {"comparable": True, "caveat": caveat, "reason": (
+    return _verdict(True, (
         f"These wells were cut from one capture ({captures[0]}). One exposure, one gain, one "
-        f"instant, so their fluorescence is comparable by construction.")}
+        f"instant, so their fluorescence is comparable by construction."), caveat)
 
 
 def compare_records(records, unreadable=()) -> dict:
