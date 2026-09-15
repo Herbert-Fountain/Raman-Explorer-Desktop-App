@@ -209,11 +209,23 @@ def _drop_all_scratch():
 
 def _extract_member(z, name, directory, suffix):
     """Stream one zip member into a new file in ``directory`` and return its path. The member is copied
-    in chunks, so a multi-GB image is never held in memory whole."""
+    in chunks, so a multi-GB image is never held in memory whole.
+
+    A copy that fails (the member's CRC check at the end of the stream, a full disk) raises, and its
+    PARTIAL file is removed first. That file is not one of the load-bearing extracts the scratch note
+    describes — no path to it is ever returned, so nothing can re-read it — and after a disk-full
+    failure it is exactly what is filling the disk."""
     tmp = _tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=directory)
     try:
         with z.open(name) as src:
             _shutil.copyfileobj(src, tmp, 8 * 1024 * 1024)
+    except BaseException:
+        tmp.close()
+        try:
+            _os.remove(tmp.name)
+        except OSError as exc:
+            _log.warning("could not remove the partial extract %s: %s", tmp.name, exc)
+        raise
     finally:
         tmp.close()
     return tmp.name
@@ -931,9 +943,19 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             _fl_v4_entries, _fl_warn = _v4_fluorescence_entries(manifest)
             bundle["warnings"].extend(_fl_warn)
         _fl_plan = _fl_decode_plan(manifest, _fl_is_v4, _fl_v4_entries, names)
-        _fl_paths = {_pe["stored_as"]: _extract_member(
-            z, _pe["stored_as"], _scr, _os.path.splitext(_pe["stored_as"])[1] or ".tif")
-            for _pe in _fl_plan}
+        # Each color is streamed out in its OWN error isolation, exactly as it is decoded: a bit-rotted
+        # member (the zip's CRC check raises BadZipFile at the end of the stream) or an OSError while
+        # copying a multi-GB color out (a full scratch disk) costs THAT color — it opens metadata-only
+        # with the error — never the bright field, the cells, the gates or the other colors.
+        _fl_paths, _fl_unextracted = {}, {}
+        for _pe in _fl_plan:
+            _sa = _pe["stored_as"]
+            try:
+                _fl_paths[_sa] = _extract_member(z, _sa, _scr, _os.path.splitext(_sa)[1] or ".tif")
+            except Exception as _xe:
+                _log.warning("fluorescence member %s not extracted: %s", _sa, _xe)
+                _fl_unextracted[_sa] = (None, f"{type(_xe).__name__}: {_xe}")
+        _fl_plan = [_pe for _pe in _fl_plan if _pe["stored_as"] in _fl_paths]
 
         _bf_shape = manifest["bright_field"].get("shape")
         _bf_hw_hint = ((int(_bf_shape[0]), int(_bf_shape[1]))
@@ -1306,7 +1328,7 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _e:
                 _dec["fl"] = {_pe["stored_as"]: (None, f"{type(_e).__name__}: {_e}")
                               for _pe in _fl_plan}
-        _assemble_fl_bundle(bundle, manifest, _fl_is_v4, _fl_v4_entries, _dec.get("fl") or {},
-                            names)
+        _assemble_fl_bundle(bundle, manifest, _fl_is_v4, _fl_v4_entries,
+                            {**(_dec.get("fl") or {}), **_fl_unextracted}, names)
     _pcb(1.0)
     return bundle
