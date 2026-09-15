@@ -476,7 +476,7 @@ class SessionMixin(_Base):
         self._state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
             lambda: self._write_session_zip(data), _on_done, name="session-save")
 
-    def _restore_display_settings(self, disp):
+    def _restore_display_settings(self, disp, fl_display=None):
         """Re-apply a session's saved display settings — and, first and separately, the one saved value
         in that block which is not a display setting at all.
 
@@ -494,8 +494,16 @@ class SessionMixin(_Base):
 
         If the saved display block is corrupt enough that it cannot even be parsed, the flag is left
         exactly as it was and the failure is logged loudly, rather than being quietly defaulted.
+
+        ``fl_display`` is the per-color block ``session_io`` assembled —
+        ``{"fl_channels": {cid: {"visible", "bc"}}, "fl_opacity"}``, already migrated for a schema-v3
+        session — so this method never reads the retired single-image keys (``fl_color``,
+        ``fl_visible``, ``bc.fl``). It runs after ``_restore_fl``, so a color's toggle is enabled exactly
+        when that color has an image; every color's brightness/contrast is reset, so a color this
+        session lacks cannot keep the previous session's (never cross-applied, 2026-06-23).
         """
         from raman.core import app_state as _app_state
+        from raman.imaging import fl_slots as _fls
         _disp_state = None
         try:
             _disp_state = _app_state.DisplayState.from_dict(disp)
@@ -509,14 +517,16 @@ class SessionMixin(_Base):
         try:
             _bcv = disp.get("bc") or {}
             self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
-            self._bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
-            _cix = self._fl_color_combo.findData(disp.get("fl_color", "blue"))
-            if _cix >= 0:
-                self._fl_color_combo.setCurrentIndex(_cix)
-            self._sld_fl_opacity.setValue(int(disp.get("fl_opacity", 70)))
+            _fld = fl_display if isinstance(fl_display, dict) else {}
+            _per_color = _fld.get("fl_channels") if isinstance(_fld.get("fl_channels"), dict) else {}
+            for _slot in _fls.SLOTS:
+                _cd = _per_color.get(_slot.cid) if isinstance(_per_color.get(_slot.cid), dict) else {}
+                self._bc_vals["fl" + _slot.cid] = list(_cd.get("bc") or [0, 0])
+                _tg = self._tgl_fl_channels[_slot.cid]
+                if _tg.isEnabled():
+                    _tg.setChecked(bool(_cd.get("visible", True)))
+            self._sld_fl_opacity.setValue(int(_fld.get("fl_opacity", 70)))
             self._tgl_bf.setChecked(bool(disp.get("bf_visible", True)))
-            if self._tgl_fl.isEnabled():
-                self._tgl_fl.setChecked(bool(disp.get("fl_visible", True)))
             # Flat-field setting — block signals so restoring it doesn't
             # kick off a recompute (the readouts already came back from
             # mosaic_cells.csv).
@@ -681,7 +691,7 @@ class SessionMixin(_Base):
         except Exception as _spce:
             _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
-            self._restore_display_settings(_disp)
+            self._restore_display_settings(_disp, bundle.get("fl_display"))
 
         # Focal Z-banding: bring the bands + overlay back automatically (no
         # manual "Compute bands"). The plan holds a fitted surface that can't be
@@ -779,25 +789,12 @@ class SessionMixin(_Base):
         # manual-cell-draw path appends to whatever this key hands back.
         self._state["mosaic_cells"] = bundle.get("cells") or []
         if bundle.get("cells") is not None:
-            # Migrate name-keyed per-cell FL readouts from a pre-Phase-2 session to the stable
-            # channel id (cid). New sessions are already cid-keyed -> a no-op (migrate is
-            # idempotent). This keeps c["fl"] keys consistent with the id-keyed gates so a
-            # later recompute can't leave a stale name-keyed value that resolve_gates reads.
-            from raman.imaging import fl_channels as _flc_mig
-            _fl_names_mig = bundle.get("fl_channel_names") or []
-            _all_fl_keys = set()
-            for _c in self._state["mosaic_cells"]:
-                if _c.get("fl"):
-                    _all_fl_keys |= set(_c["fl"].keys())
-            if _all_fl_keys:
-                _, _unmapped = _flc_mig.migrate_fl_identity(
-                    {k: None for k in _all_fl_keys}, _fl_names_mig, report=True)
-                if _unmapped:
-                    self._log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
-                         f"a channel id and were dropped: {_unmapped}", color="orange")
-                for _c in self._state["mosaic_cells"]:
-                    if _c.get("fl"):
-                        _c["fl"] = _flc_mig.migrate_fl_identity(_c["fl"], _fl_names_mig)
+            # The per-cell fluorescence readouts arrive ALREADY keyed by color id. For a schema-v3
+            # session the Qt-free read re-keyed them exactly once (fl_slots.migrate_v3_fluorescence,
+            # gated on the manifest's schema_version, with any key it could not place reported as a
+            # load warning); for v4 the ids are authoritative. Nothing here migrates again:
+            # migrate_fl_identity on a v4 key set drops or MERGES non-contiguous ids — a lone Red
+            # readout "2" would land on Blue's "0" — putting one stain's values on another.
             self._log(f"  restored {len(bundle['cells'])} segmented cells")
         # UNCONDITIONAL: clear the in-memory preview cache the instant the
         # cell list is replaced, independent of whether a display manifest
@@ -824,7 +821,7 @@ class SessionMixin(_Base):
     def _restore_gates_and_overlays(self, bundle, manifest, names, path):
         # 11/12/13. Gates / region polys / blanks
         from raman.core import app_state as _app_state
-        from raman.imaging import fl_channels as _flc_mig2
+        from raman.imaging import fl_slots as _fls
         # isinstance rather than setdefault: the gate write below now runs on EVERY load, not just on
         # a session that carries gates, so an `fl` slot that is missing OR None (which setdefault
         # would hand straight back — `_apply_bf_loaded` reads it defensively for the same reason)
@@ -837,13 +834,24 @@ class SessionMixin(_Base):
         # per-cell FL readouts it is applied to come back from THIS session's mosaic_cells.csv even
         # when no FL image does — so an inherited gate silently selects this session's cells by the
         # other session's thresholds, and every downstream statistic runs on the wrong cell set.
-        # `{}` is the established empty value (FLState's default, and what a genuinely-new FL load
-        # resets gates to in _apply_fl_loaded).
-        # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
-        # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
+        # `{}` is the established empty value (FLState's default). The gates arrive keyed by color id —
+        # a schema-v3 session's were re-keyed once by session_io — so they are only normalised here,
+        # never migrated again (see _restore_cells for why a second migration would move a gate onto
+        # another stain).
         _gm = _app_state.sanitize_gates(bundle.get("gates") or {})
-        self._state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
-            _gm, bundle.get("fl_channel_names") or [])
+        self._state["fl"]["gates"] = _gm
+        # UNCONDITIONAL too: which ONE color's gate WITEC targeting uses. It may only name a color that
+        # HAS a gate — a stale pointer from the previous session, or one naming a gate this session
+        # does not carry, must never select cells for the laser. (Alias write: the carryover AST guard
+        # cannot see it; test_session_carryover.py pins it behaviourally.)
+        _gc = bundle.get("fl_gate_channel")
+        _gc = str(_gc) if _gc is not None else None
+        _fl_state = self._state.get("fl")
+        _fl_state["gate_channel"] = _gc if _gc in _gm else None
+        if _gc is not None and _gc not in _gm:
+            _lbl = _fls.SLOT_BY_CID[_gc].label if _gc in _fls.SLOT_BY_CID else _gc
+            self._log(f"⚠ This session named the {_lbl} gate for targeting, but no {_lbl} gate was "
+                      "saved — targeting uses no fluorescence gate.", color="orange")
         if bundle.get("gates"):
             self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
         if bundle.get("region_polys") is not None:
@@ -1314,50 +1322,99 @@ class SessionMixin(_Base):
                       color="orange")
 
     def _restore_fl(self, bundle, manifest, names, path):
-        # 14. FL image (after cells so restored readouts survive).
-        # The whole body is guarded, as before, so a bad FL record never aborts the rest of the
-        # restore — which also covers the `fl` slot itself (built at window construction and
-        # re-asserted by _restore_gates_and_overlays, which runs earlier in _apply_session).
+        # 14. Fluorescence colors (after cells + gates, so the restored readouts and gates survive).
+        #
+        # CLEAR-THEN-RESTORE, every color, unconditionally. A color's record is not inert without an
+        # image: "Add Tiff File" on a row whose record survived is a REPLACE, which keeps that record's
+        # rotation, and the alignment offset rides on the record too. A record left over from the
+        # previously-open session would land the next file 90/180/270° off and pre-nudged by another
+        # well's alignment — and every per-cell readout would then be sampled at the wrong pixels.
+        # These writes go through the `_fl` alias, which the carryover AST guard cannot see; they are
+        # pinned behaviourally in test_session_carryover.py instead.
+        _fl = self._state.get("fl")
+        if not isinstance(_fl, dict):
+            _logger.warning("[session] fluorescence restore skipped: the fl state slot is missing")
+            return
+        from raman.imaging import fl_slots as _fls
+        _fls.channels(_fl).clear()
+        _items = [_it for _it in (bundle.get("fl_channels") or []) if isinstance(_it, dict)]
+        # Per-color readout provenance — restored whether or not a color's image decodes, because it
+        # describes the readouts (restored earlier), not the image.
+        _fl["readout_flatfield"] = {
+            str(_it["meta"].get("cid")): dict(_it["meta"]["readout_flatfield"])
+            for _it in _items
+            if isinstance(_it.get("meta"), dict)
+            and isinstance(_it["meta"].get("readout_flatfield"), dict)}
+        for _slot in _fls.SLOTS:
+            try:
+                self._clear_fl_channel_items(_slot.cid)
+            except Exception:
+                _logger.warning(f"[session] clearing the {_slot.label} fluorescence overlay failed",
+                                exc_info=True)
+        for _it in _items:
+            try:
+                self._restore_fl_channel(_it)
+            except Exception as _fe:
+                _logger.warning(f"[session] a fluorescence color could not be restored: {_fe}")
+                self._log(f"⚠ A fluorescence color in this session could not be restored ({_fe}).",
+                          color="orange")
         try:
-            from raman.core import app_state as _app_state
-            # UNCONDITIONAL, unlike the two FL fields below (which _apply_bf_loaded already resets at
-            # step 1). The rotation is NOT inert without an image: the interactive FL load reads
-            # the resident fl rotation and decodes the newly-picked tiff at it. So a session
-            # carrying no FL used to leave the PREVIOUSLY-OPEN session's rotation resident, and the
-            # next "Add Tiff File" landed the overlay 90/180/270° off the brightfield — which puts
-            # the per-cell FL readouts, the ML target, on the wrong pixels. `bundle["fl_rot"]` is
-            # only populated alongside an FL image, so absence correctly means the 0 default.
-            _fld = self._state["fl"]
-            _fld["rot"] = int(bundle.get("fl_rot") or 0) % 4
-            # Same carry-over hazard as `rot`, reset the same way: _apply_fl_loaded reads the RESIDENT
-            # offset (via _sync_fl_offset_controls), so a session/well carrying no FL — or one saved
-            # before this feature — must land the next FL un-nudged rather than inheriting the previous
-            # well's alignment. `bundle["fl_offset"]` is populated only alongside an FL image; absence
-            # correctly means the [0, 0] default (FLState.from_dict normalises + clamps).
-            _fld["offset"] = _app_state.FLState.from_dict(
-                {"offset": bundle.get("fl_offset")}).offset
-            if bundle.get("fl") is not None:
-                # (No second `rot` write: the unconditional one above already applies exactly the
-                # normalization FLState.from_dict would — `int(… or 0) % 4` — to the same bundle
-                # value, so a copy here would be dead code that a mutation test cannot even see.)
-                _fl_r = _app_state.FLState.from_dict({
-                    "channel_names": bundle.get("fl_channel_names") or [],
-                    "orig_name": bundle.get("fl_orig_name"),
-                })
-                # Restore per-channel readout flat-field provenance (empty for older sessions).
-                self._state["fl"]["readout_flatfield"] = (
-                    bundle.get("fl_readout_flatfield") or {})
-                if self._apply_fl_loaded(bundle["fl"], announce=False,
-                                    clear_readouts=False):
-                    for _ch, _nm in zip(
-                            self._state["fl"].get("channels", []),
-                            _fl_r.channel_names):
-                        _ch["name_w"].setText(_nm)
-                    self._state["fl"]["orig_name"] = _fl_r.orig_name
-                    self._refresh_fl_status()
-                    self._log("  restored fluorescence image")
-        except Exception as _fe:
-            _logger.warning(f"[session] FL image apply skipped: {_fe}")
+            self._rebuild_fl_rows()
+            self._refresh_fl_status()
+            self._refresh_gate_channel_combo()
+            self._sync_fl_offset_controls()
+        except Exception:
+            _logger.warning("[session] refreshing the fluorescence rows after restore failed",
+                            exc_info=True)
+
+    def _restore_fl_channel(self, item):
+        """Restore ONE color from a session bundle entry ``{"meta", "res", "error"}``; True if its image
+        was applied.
+
+        The color's metadata — name, mode, rotation, alignment offset, original file name, collapse rule
+        — is written WHETHER OR NOT the image decoded or applied, so a missing or unreadable file, or an
+        image whose apply raises, leaves a metadata-only row that still owns its per-cell readouts and
+        gate (restored earlier under this color's id) instead of orphaning them. The image is applied
+        with ``restoring=True`` (which keeps this color's readouts, gate and provenance) and then
+        re-placed at the restored offset."""
+        from raman.core import app_state as _app_state
+        from raman.imaging import fl_slots as _fls
+        _st = _app_state.FLChannelState.from_dict(item.get("meta"))     # ValueError on a non-color id
+        _label = _fls.SLOT_BY_CID[_st.cid].label
+        _res = item.get("res")
+        _why = item.get("error")
+        _problem = "file not found"
+        _ok = False
+        if _res is not None:
+            _problem = "its image could not be applied"
+            # The per-colour applier returns True or raises (Section 2a); a False would be a contract
+            # break and is handled defensively. A raise is the real failure mode and is caught HERE, not
+            # left to _restore_fl's catch-all: escaping would skip the metadata write below, leaving
+            # this colour's readouts and gate on no row.
+            try:
+                _ok = bool(self._apply_fl_channel_loaded(_res, _st.cid, restoring=True,
+                                                         orig_name=_st.orig_name))
+                if not _ok:
+                    _why = "the display apply returned False"
+            except Exception as _ae:
+                _logger.warning(f"[session] applying the {_label} fluorescence image failed",
+                                exc_info=True)
+                _why = f"{type(_ae).__name__}: {_ae}"
+        _fl = self._state.get("fl")
+        _rec = _fls.ensure_channel(_fl, _st.cid)
+        _rec.update(name=_st.name, mode=_st.mode, rot=_st.rot, offset=list(_st.offset),
+                    orig_name=_st.orig_name, collapse=_st.collapse, file_missing=not _ok)
+        _shown = _st.name or _label
+        if _ok:
+            self._place_fl_channel_items(_st.cid)
+            self._log(f"  restored {_label} fluorescence ({_shown})")
+            return True
+        _rec.update(plane=None, path=None, base_levels=None, capture_field=None)   # even a half-applied plane
+        self._clear_fl_channel_items(_st.cid)
+        self._log(f"⚠ {_label} fluorescence ({_shown}): {_problem} — {_why or 'no image was saved'}. "
+                  f"Its per-cell readouts and gate were kept; add the file again with Add Tiff File in "
+                  f"the {_label} row.", color="orange")
+        return False
 
     def _read_session(self, path, progress_cb=None):
         """Thin delegator to session_io.read_session (roadmap E6). Also remembers the session's path:
@@ -1367,7 +1424,9 @@ class SessionMixin(_Base):
         from raman.session import session_io as _sio
         self._state["session_path"] = path
         return _sio.read_session(
-            path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
+            path, read_bf_arrays=self._read_bf_arrays,
+            read_fl_arrays=self._read_fl_channel_legacy,     # a "max" color (a v3 session's image)
+            read_fl_channel=self._read_fl_channel,           # a "plane" color (every v4 load)
             exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path,
             progress_cb=progress_cb)
 

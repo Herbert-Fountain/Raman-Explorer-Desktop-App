@@ -295,12 +295,6 @@ _ALLOWED = {
     # it to decode the newly-picked tiff, so a stale rotation would land the next overlay 90/180/270°
     # off the brightfield and sample every per-cell FL readout at the wrong pixels. It is now assigned
     # unconditionally — the one flagged FL field that was a real bug rather than an exception.)
-    ("_restore_fl", "fl.readout_flatfield"):
-        "Per-channel flat-field provenance for the per-cell FL readouts. _apply_bf_loaded pops it at "
-        "step 1 (it describes the now-stale readouts), so it cannot survive from another session.",
-    ("_restore_fl", "fl.orig_name"):
-        "The operator-facing FL filename shown in the status label. _apply_bf_loaded sets it to None "
-        "at step 1, and it is display text only.",
 }
 
 
