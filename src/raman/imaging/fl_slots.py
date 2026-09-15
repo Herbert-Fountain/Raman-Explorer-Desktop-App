@@ -312,7 +312,13 @@ def readouts_changed_since(basis, fl, cells, cid) -> bool:
     readouts count. No basis (nothing was recorded) -> False: there is nothing to compare against."""
     if not isinstance(basis, dict):
         return False
-    return basis != readout_basis(fl, cells, cid)
+    live = readout_basis(fl, cells, cid)
+    if basis.get("signature") != live["signature"]:
+        return True
+    # An alignment the readouts never recorded (None: restored from a session whose provenance predates
+    # rot/offset) is unknown, not a different alignment: a recompute with nothing changed records rot 0 /
+    # offset [0, 0] beside identical values, and that is not new readouts.
+    return any(basis.get(k) is not None and basis.get(k) != live[k] for k in ("rot", "offset"))
 
 
 def readout_status_text(fl: dict, cells: list | None) -> str:

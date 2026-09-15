@@ -604,14 +604,16 @@ def fl_save_block(fl, *, file_exists=None) -> dict:
         elif plane is not None or src:
             warnings.append(
                 f"{label} fluorescence: its file is no longer at {src}, so the session was saved without "
-                "that image. Its per-cell readouts and gate were kept — add the file again and save to "
-                "embed it.")
+                "that image. Its per-cell readouts and gate were kept. Adding the file again with Add Tiff File embeds it on the "
+                "next save, but discards those readouts and that gate: compute per-cell readouts and set the "
+                "gate again afterwards.")
         elif rec.get("embedded_unreadable"):
             warnings.append(
                 f"{label} fluorescence: the image embedded in the session this was opened from could not "
                 f"be read out of it ({rec['embedded_unreadable']}), so the session was saved without that "
-                "image. Its per-cell readouts and gate were kept — add the file again and save to embed "
-                "it.")
+                "image. Its per-cell readouts and gate were kept. Adding the file again with Add Tiff File embeds it on the "
+                "next save, but discards those readouts and that gate: compute per-cell readouts and set the "
+                "gate again afterwards.")
         channels.append(fl_channel_manifest_entry(
             st, stored_as=stored,
             shape=(list(plane.shape[:2]) if plane is not None else rec.get("saved_shape")),

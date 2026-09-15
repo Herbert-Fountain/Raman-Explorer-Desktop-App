@@ -603,7 +603,13 @@ class DisplayMixin(_Base):
             _txt = str(ch.get("orig_name") or _os.path.basename(str(ch.get("path") or "")) or "(loaded)")
             _style = "color: black;"
         elif ch is not None and ch.get("file_missing"):
-            _txt, _style = "File not found — add it again", "color: orange;"
+            # A colour whose embedded original did not decode keeps that original as its path (a save
+            # re-embeds it), so "not found" would send the operator looking for a file that is in the
+            # session.
+            _kept = ch.get("path")
+            _txt = ("Image could not be decoded — kept in the session file"
+                    if _kept and _os.path.exists(str(_kept)) else "File not found — add it again")
+            _style = "color: orange;"
         else:
             _txt, _style = "(no file loaded)", "color: gray;"
         w["file"].setText(_txt)
