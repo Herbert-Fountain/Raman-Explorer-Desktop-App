@@ -202,9 +202,11 @@ def _drop_all_scratch():
 #   1. _fl_decode_plan: the distinct color files present in the zip, with how each became one plane;
 #   2. _decode_fl_channels: decode them ONE AT A TIME (a whole-slide RGB color can transiently hold
 #      several GB while it is read and resampled; decoding colors in parallel multiplies that);
-#   3. _assemble_fl_bundle: bundle["fl_channels"] = [{"meta", "res", "error"}] + "fl_gate_channel" +
-#      "fl_display". Every color's metadata is kept whether or not its file decoded, so a missing or
-#      unreadable file leaves a metadata-only color that still owns its readouts and gate.
+#   3. _assemble_fl_bundle: bundle["fl_channels"] = [{"meta", "res", "error", "path", "in_bundle"}] +
+#      "fl_gate_channel" + "fl_display". Every color's metadata is kept whether or not its file decoded,
+#      so a missing or unreadable file leaves a metadata-only color that still owns its readouts and
+#      gate — and a color whose member was streamed out but did not decode keeps that extract's "path",
+#      so a later Save re-embeds the original instead of deleting it from the bundle.
 # ---------------------------------------------------------------------------------------------
 
 def _extract_member(z, name, directory, suffix):
@@ -312,9 +314,15 @@ def _decode_fl_channels(plan, paths, bf_hw, read_fl_arrays, read_fl_channel):
     return out
 
 
-def _assemble_fl_bundle(bundle, manifest, is_v4, v4_entries, decoded, names):
+def _assemble_fl_bundle(bundle, manifest, is_v4, v4_entries, decoded, names, extracted=None):
     """Fill ``bundle["fl_channels"]`` / ``["fl_gate_channel"]`` / ``["fl_display"]`` (and, for a v3
     session, re-key ``bundle["cells"]`` / ``["gates"]``) from the manifest and the decoded files.
+
+    Each item is ``{"meta", "res", "error", "path", "in_bundle"}``. ``in_bundle`` is True when THIS
+    color's member is in the zip; ``path`` is that member's scratch extract (``extracted[stored_as]``),
+    or None when it was not streamed out. Both are set whether or not the file decoded: a color whose
+    embedded original is on disk but did not decode must keep it, or the next Save — which rewrites
+    the same zip — would delete the bundle's only copy.
 
     The v3 re-keying runs HERE, exactly once, gated on schema_version: the restore side never migrates
     again, because ``migrate_fl_identity`` applied to a v4 key set drops or MERGES non-contiguous ids."""
@@ -336,11 +344,12 @@ def _assemble_fl_bundle(bundle, manifest, is_v4, v4_entries, decoded, names):
         gate_channel = mig["gate_channel"]
         fl_display = mig["display"]
         bundle["warnings"].extend(mig["warnings"])
+    extracted = extracted or {}
     items, used = [], set()
     for e in entries:
         label = _fls.SLOT_BY_CID[str(e["cid"])].label
         sa = e.get("stored_as")
-        res = None
+        res, path, in_bundle = None, None, False
         if not sa:
             err = "no image file was saved for this color"
         elif sa in used:
@@ -349,10 +358,11 @@ def _assemble_fl_bundle(bundle, manifest, is_v4, v4_entries, decoded, names):
             err = f"its image file {sa!r} is missing from the session bundle"
         else:
             used.add(sa)
+            in_bundle, path = True, extracted.get(sa)
             res, err = decoded.get(sa, (None, "its image was not decoded"))
         if sa and res is None:
             bundle["skipped"].append(f"{label} fluorescence image")
-        items.append({"meta": dict(e), "res": res, "error": err})
+        items.append({"meta": dict(e), "res": res, "error": err, "path": path, "in_bundle": in_bundle})
     bundle["fl_channels"] = items
     bundle["fl_gate_channel"] = gate_channel
     bundle["fl_display"] = fl_display
@@ -544,7 +554,8 @@ def fl_channel_manifest_entry(channel_state, *, stored_as, shape, readout_flatfi
 
     ``filename`` is the color's ORIGINAL file name (``orig_name``); ``stored_as`` is None for a
     metadata-only color whose file is gone; ``shape`` is the ``[H, W]`` of the plane the readouts were
-    measured on (None without a plane); ``readout_flatfield`` is THIS color's provenance record (or
+    measured on (for a color without a decoded plane, the shape its bundle recorded, or None);
+    ``readout_flatfield`` is THIS color's provenance record (or
     None); ``sha256`` is stamped by ``write_session_zip`` when the member is embedded."""
     d = channel_state.to_dict()
     return {"cid": d["cid"], "slot": d["slot"], "filename": d["orig_name"], "stored_as": stored_as,
@@ -562,10 +573,15 @@ def fl_save_block(fl, *, file_exists=None) -> dict:
 
     Every color the session holds gets an entry — loaded OR metadata-only — so a color's name, mode,
     alignment and readout provenance survive even when its file is gone; its readouts and gate were
-    never tied to the file. Only a color whose plane is loaded AND whose source file still exists is
-    embedded; a loaded color whose file has vanished is saved metadata-only and named in ``warnings``
-    rather than dropped silently. Pure apart from the existence check (``file_exists``, default
-    ``os.path.exists``), so it is unit-testable without a window."""
+    never tied to the file. A color is embedded whenever its record names a file that still exists,
+    WITH OR WITHOUT a decoded plane: a color reopened from a bundle whose embedded original did not
+    decode keeps that original's scratch extract as its ``path`` (see ``_restore_fl_channel``), and
+    this save rewrites the same zip, so leaving it out would delete the bundle's only copy. Its entry
+    then records the shape the bundle recorded (the record's ``saved_shape``). A color whose file has
+    vanished, or whose embedded original could not be read out of the bundle it was opened from
+    (``embedded_unreadable``), is saved metadata-only and named in ``warnings`` — never dropped
+    silently. Pure apart from the existence check (``file_exists``, default ``os.path.exists``), so it
+    is unit-testable without a window."""
     from raman.core import app_state as _as
     from raman.imaging import fl_slots as _fls
     exists = file_exists or _os.path.exists
@@ -580,18 +596,25 @@ def fl_save_block(fl, *, file_exists=None) -> dict:
         st = typed.channels[cid]
         plane = rec.get("plane")
         src = rec.get("path")
+        label = _fls.SLOT_BY_CID[cid].label
         stored = None
-        if plane is not None and src and exists(src):
+        if src and exists(src):
             stored = fl_stored_name(st.slot, src)
             members.append({"cid": cid, "path": str(src), "stored_as": stored})
-        elif plane is not None:
+        elif plane is not None or src:
             warnings.append(
-                f"{_fls.SLOT_BY_CID[cid].label} fluorescence: its file is no longer at {src}, so the "
-                "session was saved without that image. Its per-cell readouts and gate were kept — add "
-                "the file again and save to embed it.")
+                f"{label} fluorescence: its file is no longer at {src}, so the session was saved without "
+                "that image. Its per-cell readouts and gate were kept — add the file again and save to "
+                "embed it.")
+        elif rec.get("embedded_unreadable"):
+            warnings.append(
+                f"{label} fluorescence: the image embedded in the session this was opened from could not "
+                f"be read out of it ({rec['embedded_unreadable']}), so the session was saved without that "
+                "image. Its per-cell readouts and gate were kept — add the file again and save to embed "
+                "it.")
         channels.append(fl_channel_manifest_entry(
             st, stored_as=stored,
-            shape=(list(plane.shape[:2]) if plane is not None else None),
+            shape=(list(plane.shape[:2]) if plane is not None else rec.get("saved_shape")),
             readout_flatfield=provenance.get(cid)))
     persisted = typed.to_dict()
     return {"channels": channels, "members": members, "gates": persisted["gates"],
@@ -1329,6 +1352,6 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                 _dec["fl"] = {_pe["stored_as"]: (None, f"{type(_e).__name__}: {_e}")
                               for _pe in _fl_plan}
         _assemble_fl_bundle(bundle, manifest, _fl_is_v4, _fl_v4_entries,
-                            {**(_dec.get("fl") or {}), **_fl_unextracted}, names)
+                            {**(_dec.get("fl") or {}), **_fl_unextracted}, names, extracted=_fl_paths)
     _pcb(1.0)
     return bundle

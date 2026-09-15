@@ -1353,22 +1353,39 @@ class SessionMixin(_Base):
                             exc_info=True)
 
     def _restore_fl_channel(self, item):
-        """Restore ONE color from a session bundle entry ``{"meta", "res", "error"}``; True if its image
-        was applied.
+        """Restore ONE color from a session bundle entry ``{"meta", "res", "error", "path", "in_bundle"}``
+        (session_io._assemble_fl_bundle); True if its image was applied.
 
         The color's metadata — name, mode, rotation, alignment offset, original file name, collapse rule
         — is written WHETHER OR NOT the image decoded or applied, so a missing or unreadable file, or an
         image whose apply raises, leaves a metadata-only row that still owns its per-cell readouts and
         gate (restored earlier under this color's id) instead of orphaning them. The image is applied
         with ``restoring=True`` (which keeps this color's readouts, gate and provenance) and then
-        re-placed at the restored offset."""
+        re-placed at the restored offset.
+
+        A metadata-only color whose original IS embedded in the bundle keeps what a later Save needs to
+        keep that original: the member's scratch extract as ``path`` (``fl_save_block`` re-embeds any
+        color whose file exists, plane or not) and the bundle's recorded shape as ``saved_shape``. When
+        the member could not even be streamed out (a damaged zip entry), ``embedded_unreadable`` records
+        why, so that Save says it is leaving the image out. Both are runtime-only record fields. The
+        extract is deliberately not deleted here: it lives in the session scratch, whose lifetime is the
+        open session (session_io's scratch note)."""
         from raman.core import app_state as _app_state
         from raman.imaging import fl_slots as _fls
         _st = _app_state.FLChannelState.from_dict(item.get("meta"))     # ValueError on a non-color id
         _label = _fls.SLOT_BY_CID[_st.cid].label
         _res = item.get("res")
         _why = item.get("error")
-        _problem = "file not found"
+        _extract = item.get("path") or None        # this color's embedded original, streamed out
+        _in_bundle = bool(item.get("in_bundle"))
+        # Name what actually went wrong: "file not found" told the operator to hunt for a file that was
+        # sitting in the session bundle all along.
+        if _extract:
+            _problem = "its image is in the session file but could not be decoded"
+        elif _in_bundle:
+            _problem = "its image is in the session file but could not be read out of it"
+        else:
+            _problem = "file not found"
         _ok = False
         if _res is not None:
             _problem = "its image could not be applied"
@@ -1394,11 +1411,20 @@ class SessionMixin(_Base):
             self._place_fl_channel_items(_st.cid)
             self._log(f"  restored {_label} fluorescence ({_shown})")
             return True
-        _rec.update(plane=None, path=None, base_levels=None, capture_field=None)   # even a half-applied plane
+        # Even a half-applied plane goes; the embedded original's extract (if any) stays for the Save.
+        _rec.update(plane=None, path=_extract, base_levels=None, capture_field=None)
+        _meta_shape = (item.get("meta") or {}).get("shape")
+        try:
+            _rec["saved_shape"] = [int(n) for n in _meta_shape[-2:]] if len(_meta_shape) >= 2 else None
+        except (TypeError, ValueError):
+            _rec["saved_shape"] = None
+        if _in_bundle and not _extract:
+            _rec["embedded_unreadable"] = _why or "its image could not be read out of the session file"
         self._clear_fl_channel_items(_st.cid)
+        _kept = ", and the image stays in the session file when it is saved" if _extract else ""
         self._log(f"⚠ {_label} fluorescence ({_shown}): {_problem} — {_why or 'no image was saved'}. "
-                  f"Its per-cell readouts and gate were kept; add the file again with Add Tiff File in "
-                  f"the {_label} row.", color="orange")
+                  f"Its per-cell readouts and gate were kept{_kept}; add the file again with Add Tiff File "
+                  f"in the {_label} row.", color="orange")
         return False
 
     def _read_session(self, path, progress_cb=None):
