@@ -90,6 +90,47 @@ def test_run_in_thread_returns_the_task_as_keepalive(_app, _sync_off):
     assert _wait_for(lambda: got == [1])
 
 
+@pytest.mark.parametrize("outcome", ["done", "error"])
+def test_a_finished_task_releases_what_its_callbacks_captured(_app, _sync_off, outcome):
+    """A caller may keep the Task handle after it finishes: Targeting Setup stores every load, rotate and
+    save handle in a runtime flag until the next job of that kind replaces it. A done callback's closure
+    routinely captures the data the job was about, so a finished task that kept its callbacks pinned that
+    data. Measured 2026-09-15 on a 9569 x 27100 slide: 2,148 MB (the bright field, captured by the last
+    fluorescence load's callback, and the label mask, captured by the last save's) still held after
+    Remove (bright field)."""
+    import gc
+    import weakref
+
+    class _Payload:
+        pass
+
+    got = []
+
+    def _start():
+        payload = _Payload()                   # captured by closure, as a real callback captures its arrays
+
+        def _on_done(r):
+            got.append((r, payload))
+            got[-1] = r
+
+        def _on_progress(v):
+            return payload
+
+        def _fn():
+            if outcome == "error":
+                raise ValueError("refused")
+            return 7
+        return weakref.ref(payload), qt_worker.run_task(_fn, on_done=_on_done, on_progress=_on_progress,
+                                                        name=f"t-release-{outcome}")
+
+    ref, handle = _start()
+    assert _wait_for(lambda: len(got) == 1)
+    assert _wait_for(lambda: not handle.is_alive())
+    gc.collect()
+    assert handle is not None                  # the caller still holds the finished task...
+    assert ref() is None, "...and the task still pins what its callbacks captured"
+
+
 # ============================ synchronous test mode ============================
 
 def test_sync_mode_runs_fn_inline_and_delivers_result(_app, _sync_on):

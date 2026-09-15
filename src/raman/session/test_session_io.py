@@ -645,6 +645,34 @@ def test_labels_sha256_matches_the_inline_labels_npz_member_hash(tmp_path):
     assert labels_sha256(labels) == expected
 
 
+def test_array_hashes_keep_the_historical_digest_without_copying_the_array():
+    """The label and nucleus-mask hashes are compared against hashes stored in sessions already on disk,
+    so the digest must stay byte-identical to ``sha256(a.tobytes() + repr(a.shape) + repr(a.dtype))``. That
+    spelling built two full copies of the array before hashing (``tobytes`` and the ``+``): 8 bytes per
+    pixel for an int32 mask, measured as a 2,075 MB transient on a 9569 x 27100 slide at every save and
+    every reopen (2026-09-15)."""
+    import hashlib
+    import tracemalloc
+    from raman.session.session_io import labels_sha256
+    cases = [np.array([[3, 0, 5], [5, 2, 0]], dtype=np.int32), np.zeros((0, 4), dtype=np.int32),
+             np.arange(24, dtype=np.uint16).reshape(4, 6)[:, ::2],          # not contiguous
+             np.array([[True, False], [False, True]]),                        # a nucleus mask
+             np.arange(6, dtype=">i4").reshape(2, 3)]                          # other byte order
+    for a in cases:
+        c = np.ascontiguousarray(a)
+        want = hashlib.sha256(c.tobytes() + repr(c.shape).encode() + repr(c.dtype).encode()).hexdigest()
+        assert labels_sha256(a) == want, (a.dtype, a.shape)
+    big = np.arange(10_000_000, dtype=np.int32).reshape(2000, 5000)          # 40 MB, contiguous
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        labels_sha256(big)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < big.nbytes // 4, f"hashing a {big.nbytes / 1e6:.0f} MB mask allocated {peak / 1e6:.0f} MB"
+
+
 def test_legacy_session_without_new_members_loads_defaults(tmp_path):
     # Backward compat: an old session with none of the new members loads with empty defaults.
     zp = tmp_path / "legacy.zip"

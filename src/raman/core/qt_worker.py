@@ -334,6 +334,14 @@ class Task:
                     if self._on_done is not None:
                         self._on_done(value)
         finally:
+            # A finished task is often still referenced: Targeting Setup keeps each load, rotate and save
+            # handle in a runtime flag until the next job of that kind replaces it. A done callback's
+            # closure routinely captures the data the job was about, so every callback is dropped here,
+            # delivered or suppressed alike. Keeping them pinned a whole-slide bright field (the last
+            # fluorescence load's callback) and label mask (the last save's): 2,148 MB still held after
+            # Remove (bright field) on a 9569 x 27100 slide, measured 2026-09-15.
+            self._on_done = self._on_error = self._on_progress = self._on_quit = None
+            self._busy = None
             with _LIVE_LOCK:
                 _LIVE.discard(self)
 

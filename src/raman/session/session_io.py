@@ -494,15 +494,29 @@ def validate_acquisition_sessions(sessions):
     return sessions
 
 
+def _array_sha256(arr) -> str:
+    """SHA-256 of an array's C-order bytes followed by ``repr(shape)`` and ``repr(dtype)``.
+
+    Byte-identical to the historical ``sha256(a.tobytes() + repr(a.shape).encode() +
+    repr(a.dtype).encode())`` — hashes stored in existing sessions are compared against it — but the
+    array's own buffer is fed to the hash in place. The old spelling built two full copies first
+    (``tobytes`` and the ``+``): 8 bytes per pixel for an int32 label mask, a 2,075 MB transient on a
+    9569 x 27100 slide at every save and every reopen (measured 2026-09-15)."""
+    import hashlib as _hashlib
+    a = _np.ascontiguousarray(arr)
+    h = _hashlib.sha256()
+    h.update(a.reshape(-1).view(_np.uint8))
+    h.update(repr(a.shape).encode())
+    h.update(repr(a.dtype).encode())
+    return h.hexdigest()
+
+
 def labels_sha256(labels) -> str:
     """Canonical content hash of a segmentation-label array — the ONE recipe used at both the
     ``labels.npz`` member ``source_hash`` (copy-forward) and the top-level ``manifest["labels_sha256"]``
     frozen-labels invariant (Task 1.7). Covers the raw bytes plus shape+dtype so a reshape/retype
-    changes the hash. Kept identical to the historical inline recipe."""
-    import hashlib as _hashlib
-    _lab = _np.ascontiguousarray(labels)
-    return _hashlib.sha256(
-        _lab.tobytes() + repr(_lab.shape).encode() + repr(_lab.dtype).encode()).hexdigest()
+    changes the hash. Kept identical to the historical inline recipe (see :func:`_array_sha256`)."""
+    return _array_sha256(labels)
 
 
 def fl_stored_name(slot_key, source_path) -> str:
@@ -648,9 +662,7 @@ def write_session_zip(data):
     # savez_compressed only when it actually changed.
     if data.get("nucleus_mask") is not None:
         _nm = _np.ascontiguousarray(data["nucleus_mask"])
-        _nm_h = _hashlib.sha256(
-            _nm.tobytes() + repr(_nm.shape).encode()
-            + repr(_nm.dtype).encode()).hexdigest()
+        _nm_h = _array_sha256(_nm)
 
         def _produce_nucleus(_m=_nm):
             _mb = _io.BytesIO()
@@ -661,9 +673,7 @@ def write_session_zip(data):
     # Hand-drawn nucleus mask (bool, sub-project C part 2): same scheme.
     if data.get("nucleus_manual_mask") is not None:
         _mm = _np.ascontiguousarray(data["nucleus_manual_mask"])
-        _mm_h = _hashlib.sha256(
-            _mm.tobytes() + repr(_mm.shape).encode()
-            + repr(_mm.dtype).encode()).hexdigest()
+        _mm_h = _array_sha256(_mm)
 
         def _produce_nuc_manual(_m=_mm):
             _mb = _io.BytesIO()
