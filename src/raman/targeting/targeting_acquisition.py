@@ -1424,6 +1424,17 @@ class AcquisitionMixin(_Base):
                                         loo_ok=prev.get("loo_ok", True),
                                         loo_max_um=prev.get("loo_max_um"))
 
+    def _refresh_export_gate_warning(self):
+        """Rewrite ONLY the orange targeting-gate warning under the export preview (the one writer of
+        that label). A nudge or rotation changes whether the gate color's readouts are current but not
+        which cells its gate selects, so it calls this rather than re-planning the whole export on every
+        spin-box click; _refresh_export_preview calls it too. No-op before the export group is built."""
+        _gwarn = getattr(self, "_export_gate_warning_lbl", None)
+        if _gwarn is not None:
+            _gtxt = self._gate_warning_text()
+            _gwarn.setText(_gtxt)
+            _gwarn.setVisible(bool(_gtxt))
+
     def _refresh_export_preview(self):
         """Re-render the export preview + enable/disable the export button, from
         the SAME plan the export would write."""
@@ -1432,11 +1443,7 @@ class AcquisitionMixin(_Base):
         if lbl is None:
             return
         self._refresh_gate_channel_combo()
-        _gwarn = getattr(self, "_export_gate_warning_lbl", None)
-        if _gwarn is not None:
-            _gtxt = self._gate_warning_text()
-            _gwarn.setText(_gtxt)
-            _gwarn.setVisible(bool(_gtxt))
+        self._refresh_export_gate_warning()
         # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
         # the preview label + disable export, short-circuiting the (now meaningless) plan preview.
         _reopen = _tex.reopen_export_block_reason(self._state)

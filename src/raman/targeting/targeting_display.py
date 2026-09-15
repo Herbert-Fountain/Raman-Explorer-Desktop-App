@@ -956,10 +956,11 @@ class DisplayMixin(_Base):
     def _on_rotate_fl(self):
         """Rotate the ALIGNING color's image 90° on a worker thread (only that color). On success that
         color's rotation is incremented and the session marked dirty. Its readouts are NOT deleted —
-        fl_slots.readouts_out_of_date now reports them out of date, as for a nudge. Refused while a load
-        or rotation is in flight, and for a well cut from a shared capture (its per-well region and
-        illumination model are in the capture's own frame). A rotation that finishes after the bright
-        field or that color's image changed is dropped with a log line."""
+        fl_slots.readouts_out_of_date now reports them out of date, as for a nudge (the readouts line and
+        the export gate warning are refreshed the same way). Refused while a load or rotation is in
+        flight, and for a well cut from a shared capture (its per-well region and illumination model are
+        in the capture's own frame). A rotation that finishes after the bright field or that color's
+        image changed is dropped with a log line."""
         from raman.imaging import fl_channels as _flc
         from raman.imaging import fl_slots as _fls
         cid = self._aligning_cid()
@@ -1000,6 +1001,10 @@ class DisplayMixin(_Base):
             self._show_fl_channel(cid)
             self._rebuild_fl_rows()
             self._refresh_readouts_indicator()        # its readouts are now out of date
+            try:                                      # ...which the warning beside Export must say at once
+                self._refresh_export_gate_warning()
+            except Exception as _pe:                  # display-only: never hide the rotation that happened
+                self._log(f"Could not refresh the export gate warning: {_pe}", color="orange")
             self._log(f"Rotated {label} fluorescence 90°.")
 
         def _rotate_fl():
@@ -1057,7 +1062,10 @@ class DisplayMixin(_Base):
     def _nudge_fl(self):
         """Apply the X/Y spin boxes (full-res pixels) as the ALIGNING color's FL-to-BF offset, live. Only
         that color's two items move (setRect). Readouts are NOT recomputed here (2026-08-06 rule); the
-        color's readouts now report out of date until Compute Per-Cell Readouts runs again."""
+        color's readouts now report out of date until Compute Per-Cell Readouts runs again — in the
+        readouts line and, when it is the targeting gate's color, in the warning beside Export. Only that
+        warning is rewritten: an offset changes no stored readout, so no gated cell, and re-planning the
+        export on every spin-box click is not needed."""
         from raman.imaging import fl_slots as _fls
         cid = self._aligning_cid()
         ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
@@ -1071,6 +1079,10 @@ class DisplayMixin(_Base):
         self._mark_dirty()                            # the color's alignment is a saved change
         self._place_fl_channel_items(cid)
         self._refresh_readouts_indicator()
+        try:
+            self._refresh_export_gate_warning()
+        except Exception as _pe:                      # display-only: the nudge is already applied and saved
+            self._log(f"Could not refresh the export gate warning: {_pe}", color="orange")
 
     def _reset_fl_alignment(self):
         """Zero the ALIGNING color's offset, via the same path as an ordinary nudge."""

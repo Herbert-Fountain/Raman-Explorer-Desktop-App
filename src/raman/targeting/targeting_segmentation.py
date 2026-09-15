@@ -1158,6 +1158,10 @@ class SegmentationMixin(_Base):
             self._log(f"Readouts failed for {', '.join(_failed)} — see the errors above. The other "
                       f"colors were computed.", color="red")
         self._refresh_readouts_indicator()
+        try:                                          # the targeting gate selects by these readouts, and its
+            self._refresh_export_preview()            # "out of date" / "failed" warning follows this compute
+        except Exception as _pe:                      # display-only: never hide the readouts just computed
+            self._log(f"Could not refresh the export preview: {_pe}", color="orange")
 
     def _nucleus_cell_footprint(self):
         """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
