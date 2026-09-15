@@ -15,12 +15,21 @@ Two things are captured that a normal test cannot see:
 * **Modal dialogs are intercepted, not shown.** ``dialogs.warn``/``info``/``error`` are recorded, so
   "the click popped a warning and did nothing" is a visible, assertable outcome rather than silence.
 * **A modal ``exec()`` can be driven.** ``ModalDriver`` replaces a dialog class's blocking ``exec()``
-  with a scripted interaction, so a flow can assert what a modal actually did. (The coverslip boxes
-  are no longer a modal — they are drawn on the main image — but other flows will need this.)
+  / ``exec_()`` with a scripted interaction, so a flow can assert what a modal actually did;
+  ``MessageBoxDriver`` answers confirmations and ``FileDialogAnswer`` answers file pickers, each while
+  the app's own dialog code (owner resolution, box construction) still runs.
 
-Run one flow:
+Where a label is ambiguous — every fluorescence row and the bright-field group all say "Add Tiff File"
+and "Remove" — a flow presses the one widget with that ``objectName`` inside the right group
+(``click_named``/``group``), never the first label match.
+
+Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``):
 
     python -m raman.app.gui_flows --flow slide_regions
+    python -m raman.app.gui_flows --flow fl_channels
+
+Every flow is called as ``flow(objs, workdir, **options)`` with the same option set (``slide``, ``bf``,
+``fl``, ``save_wells``, ``shot``, ``rss``), so a flow takes the ones it uses and ``**_unused``.
 
 Exit code is non-zero if any step fails, so this is usable as a validation gate.
 """
@@ -97,6 +106,113 @@ def click(root, text, cls=None):
     return btn
 
 
+def named(root, cls, object_name):
+    """The ONE ``cls`` under ``root`` whose objectName is ``object_name``.
+
+    Raises when there is none OR several. Label lookups are ambiguous in exactly the place a per-color
+    flow works: the bright-field group and every fluorescence row all have an "Add Tiff File" and a
+    "Remove", and ``click(root, "Add Tiff File")`` presses the bright field's (created first) — a flow
+    would PASS while never touching a fluorescence row."""
+    hits = [w for w in root.findChildren(cls) if w.objectName() == object_name]
+    if len(hits) != 1:
+        raise AssertionError(f"expected exactly one {cls.__name__} named {object_name!r} under "
+                             f"{type(root).__name__}, found {len(hits)}")
+    return hits[0]
+
+
+def _press(btn, root, what):
+    if not btn.isVisibleTo(root):
+        raise AssertionError(f"{what} is HIDDEN — an operator cannot see it")
+    if not btn.isEnabled():
+        raise AssertionError(f"{what} is DISABLED — an operator cannot press it "
+                             f"(tooltip: {btn.toolTip()!r})")
+    btn.click()
+    return btn
+
+
+def click_named(root, object_name):
+    """Press the one button named ``object_name`` under ``root``. Raises if it is missing, duplicated,
+    hidden or disabled."""
+    from qtpy.QtWidgets import QAbstractButton
+    btn = named(root, QAbstractButton, object_name)
+    return _press(btn, root, f"{object_name!r} ({btn.text()!r})")
+
+
+def click_text(root, text):
+    """Press the one button under ``root`` whose label is EXACTLY ``text`` (scope ``root`` to a group)."""
+    from qtpy.QtWidgets import QAbstractButton
+    hits = [b for b in root.findChildren(QAbstractButton) if b.text() == text]
+    if len(hits) != 1:
+        raise AssertionError(f"expected exactly one button labelled {text!r} under "
+                             f"{type(root).__name__}, found {len(hits)}")
+    return _press(hits[0], root, repr(text))
+
+
+def group(root, title):
+    """The ONE ``QGroupBox`` under ``root`` titled exactly ``title``."""
+    from qtpy.QtWidgets import QGroupBox
+    hits = [g for g in root.findChildren(QGroupBox) if g.title() == title]
+    if len(hits) != 1:
+        raise AssertionError(f"expected exactly one group titled {title!r}, found {len(hits)}")
+    return hits[0]
+
+
+def form_field(root, label):
+    """The input a ``QFormLayout`` under ``root`` places beside the row label ``label`` — how an operator
+    finds a spin box: by the words next to it."""
+    from qtpy.QtWidgets import QFormLayout, QLabel
+    hits = []
+    for form in root.findChildren(QFormLayout):
+        for row in range(form.rowCount()):
+            lab = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
+            fld = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
+            lw = lab.widget() if lab is not None else None
+            if isinstance(lw, QLabel) and lw.text() == label and fld is not None and fld.widget() is not None:
+                hits.append(fld.widget())
+    if len(hits) != 1:
+        raise AssertionError(f"expected exactly one form row labelled {label!r}, found {len(hits)}")
+    return hits[0]
+
+
+def select_combo(combo, prefix):
+    """Pick the first item whose text starts with ``prefix`` (case-insensitive), as an operator would.
+    Raises when no item matches or the match is disabled (an operator cannot choose a greyed-out item)."""
+    items = [combo.itemText(i) for i in range(combo.count())]
+    for i, text in enumerate(items):
+        if text.lower().startswith(prefix.lower()):
+            model = combo.model()
+            item = model.item(i) if hasattr(model, "item") else None
+            if item is not None and not item.isEnabled():
+                raise AssertionError(f"{combo.objectName()!r}: {text!r} is DISABLED")
+            combo.setCurrentIndex(i)
+            return i
+    raise AssertionError(f"{combo.objectName()!r} has no item starting with {prefix!r}: {items}")
+
+
+def type_text(edit, text):
+    """Replace a ``QLineEdit``'s text by TYPING it, so ``textEdited`` fires exactly as it does for an
+    operator (``setText`` fires only ``textChanged``, which the app deliberately does not treat as an edit)."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    if not edit.isEnabled():
+        raise AssertionError(f"{edit.objectName()!r} is DISABLED — an operator cannot type in it")
+    edit.selectAll()
+    QTest.keyClick(edit, Qt.Key.Key_Delete)
+    QTest.keyClicks(edit, text)
+    return edit
+
+
+def log_text(tw):
+    """Everything the Targeting Setup status box currently shows (plain text)."""
+    box = getattr(tw, "_status_box", None)
+    return box.toPlainText() if box is not None else ""
+
+
+def text_added(before, after):
+    """The part of ``after`` that was appended since ``before`` (all of it if the box was trimmed)."""
+    return after[len(before):] if after.startswith(before) else after
+
+
 # --- interception ------------------------------------------------------------------------------
 
 class DialogRecorder:
@@ -155,23 +271,50 @@ class DialogRecorder:
 _MISSING = object()
 
 
-class ModalDriver:
-    """Replaces ``exec()`` on a dialog class so a scripted interaction runs instead of blocking.
+def _patch_class_attrs(cls, names, value):
+    """Set ``names`` on ``cls`` to ``value``; return what each name held in the class's OWN __dict__."""
+    saved = {}
+    for name in names:
+        saved[name] = cls.__dict__.get(name, _MISSING)
+        setattr(cls, name, value)
+    return saved
 
-    Restores the class's OWN ``exec`` attribute, not whatever it inherited. ``_CaptureSplitDialog``
-    does not define ``exec``, so ``cls.exec`` reads the unbound ``QDialog.exec``; writing that back
-    into the subclass's ``__dict__`` leaves it unable to bind, and the dialog can never be opened
-    again in that process — a booby trap for the first flow that opens it twice.
+
+def _restore_class_attrs(cls, saved):
+    """Undo ``_patch_class_attrs``: put back an own attribute, or delete ours when the class had none
+    (writing an inherited method back into a subclass's __dict__ would leave it unable to bind)."""
+    for name, orig in saved.items():
+        if orig is _MISSING:
+            try:
+                delattr(cls, name)
+            except AttributeError:
+                pass
+        else:
+            setattr(cls, name, orig)
+
+
+class ModalDriver:
+    """Replaces ``exec()`` AND ``exec_()`` on a dialog class so a scripted interaction runs instead of
+    blocking.
+
+    Both spellings are patched because the app uses both: ``qtpy`` exposes ``exec_`` on every binding and
+    the fluorescence Gate dialog calls ``dlg.exec_()``. Patching only ``exec`` let that dialog open for
+    real inside a flow and block it forever.
+
+    Restores the class's OWN attributes, not whatever it inherited. ``_CaptureSplitDialog`` does not define
+    ``exec``, so ``cls.exec`` reads the unbound ``QDialog.exec``; writing that back into the subclass's
+    ``__dict__`` leaves it unable to bind, and the dialog can never be opened again in that process — a
+    booby trap for the first flow that opens it twice.
     """
 
     def __init__(self, cls, interact, accept=True):
         self.cls, self.interact, self.accept = cls, interact, accept
         self.instances = []
         self.error = None
-        self._orig = _MISSING
+        self._saved = {}
 
     def __enter__(self):
-        self._orig = self.cls.__dict__.get("exec", _MISSING)
+        from qtpy.QtWidgets import QDialog
 
         def _exec(dlg, *a, **k):
             self.instances.append(dlg)
@@ -180,21 +323,102 @@ class ModalDriver:
             except Exception as exc:          # a failed interaction must not look like a cancel
                 self.error = f"{type(exc).__name__}: {exc}"
                 traceback.print_exc()
-                return 0
-            return 1 if self.accept else 0
+                return QDialog.DialogCode.Rejected
+            return QDialog.DialogCode.Accepted if self.accept else QDialog.DialogCode.Rejected
 
-        self.cls.exec = _exec
+        self._saved = _patch_class_attrs(self.cls, ("exec", "exec_"), _exec)
         return self
 
     def __exit__(self, *exc):
-        if self._orig is _MISSING:
-            try:
-                delattr(self.cls, "exec")       # it had none of its own: remove ours, don't shadow
-            except AttributeError:
-                pass
-        else:
-            self.cls.exec = self._orig
+        _restore_class_attrs(self.cls, self._saved)
         return False
+
+
+class MessageBoxDriver:
+    """Answers every ``QMessageBox`` — ``dialogs.confirm``/``question``/``warn``/``info``/``error`` — without
+    showing it, and records what it said.
+
+    It patches only the box's blocking ``exec``/``exec_``. The caller's real ``dialogs`` function, the
+    owner resolution through ``dialogs.main_parent`` and the box construction all still run, so a confirm
+    that could not be SHOWN still fails the flow (the lesson ``DialogRecorder`` records). A box offering
+    Yes is answered Yes (or No when ``answer_yes`` is False); any other box is answered Ok.
+    """
+
+    def __init__(self, answer_yes=True):
+        self.answer_yes = answer_yes
+        self.messages = []          # (window title, text the operator would read)
+        self._saved = {}
+
+    def __enter__(self):
+        from qtpy.QtWidgets import QMessageBox
+
+        def _exec(box, *a, **k):
+            self.messages.append((box.windowTitle(), box.informativeText() or box.text()))
+            yes = QMessageBox.StandardButton.Yes
+            if box.standardButtons() & yes:
+                return yes if self.answer_yes else QMessageBox.StandardButton.No
+            return QMessageBox.StandardButton.Ok
+
+        self._saved = _patch_class_attrs(QMessageBox, ("exec", "exec_"), _exec)
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtWidgets import QMessageBox
+        _restore_class_attrs(QMessageBox, self._saved)
+        return False
+
+    @property
+    def texts(self):
+        return [t for _title, t in self.messages]
+
+
+class FileDialogAnswer:
+    """Answers ``QFileDialog.getOpenFileName`` / ``getSaveFileName`` from queues of paths.
+
+    Deliberately patches the Qt static, NOT ``dialogs.get_open_file``: the app's own picker, its filter
+    policy and its ``dialogs.main_parent`` owner resolution still run, and the parent each dialog was given
+    is recorded so a flow can assert it is a real window (a ``Path`` owner once made every dialog on a
+    panel silently fail to open). A dialog requested with nothing queued answers "cancelled" and is
+    recorded in ``unexpected``.
+    """
+
+    def __init__(self, open_paths=(), save_paths=()):
+        self.open_paths = [str(p) for p in open_paths]
+        self.save_paths = [str(p) for p in save_paths]
+        self.calls = []             # (kind, caption, parent)
+        self.unexpected = []
+        self._saved = []
+
+    def __enter__(self):
+        from qtpy.QtWidgets import QFileDialog
+
+        def _answerer(kind, queue):
+            def _answer(parent=None, caption="", *a, **k):
+                self.calls.append((kind, caption, parent))
+                if not queue:
+                    self.unexpected.append(f"{kind}: {caption!r}")
+                    return "", ""
+                return queue.pop(0), ""
+            return staticmethod(_answer)
+
+        self._saved = [
+            _patch_class_attrs(QFileDialog, ("getOpenFileName",), _answerer("open", self.open_paths)),
+            _patch_class_attrs(QFileDialog, ("getSaveFileName",), _answerer("save", self.save_paths)),
+        ]
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtWidgets import QFileDialog
+        for saved in self._saved:
+            _restore_class_attrs(QFileDialog, saved)
+        return False
+
+    @property
+    def bad_parents(self):
+        """Dialogs whose parent was not a widget (or None) — each one would have raised in the real app."""
+        from qtpy.QtWidgets import QWidget
+        return [(kind, caption, type(parent).__name__) for kind, caption, parent in self.calls
+                if parent is not None and not isinstance(parent, QWidget)]
 
 
 # --- boot --------------------------------------------------------------------------------------
