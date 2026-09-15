@@ -447,6 +447,10 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
     3. ``gate_channel`` is that row's id exactly when a gate survived; ``collapse`` is ``"max"`` (the
        per-pixel max-merge the stored readouts were measured on, so they reproduce); rotation, offset,
        original filename, name, ``bc.fl`` and ``fl_visible`` are carried.
+    4. When the row has per-cell readouts, its provenance records the saved rotation and offset (the
+       alignment those readouts correspond to), so a later rotate or nudge marks them out of date
+       (:func:`readouts_out_of_date`). Only ``rot`` / ``offset`` are added — an alignment-only record
+       when the session predates provenance; the flat-field fields are never invented or changed.
 
     Returns ``{"channels": [v4 manifest entry] (0 or 1), "cells": list | None (new dicts; the inputs are
     never mutated), "gates": {cid: gate}, "gate_channel": cid | None,
@@ -537,13 +541,26 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
         offset = [0, 0]
     shape = b.get("shape")
     _bc_block = display.get("bc") if isinstance(display.get("bc"), dict) else {}
+    # Rule 4: the alignment the stored readouts correspond to. A v3 compute never recorded it, and
+    # readouts_out_of_date cannot call readouts stale without it, so a rotate or nudge after reopening
+    # left them "✓" and the export manifest said they were current. The saved rotation and offset are
+    # the alignment the session's readouts were saved with; readouts already stale AT that save (a v3
+    # nudge without a recompute) cannot be told from a v3 file, but no later change goes unflagged.
+    # setdefault never overrides a recorded value, and nothing else is added: the flat-field fields
+    # ("applied", "method", "scope") stay exactly as saved, or absent when the session predates
+    # provenance — which every flat-field reader treats exactly as no record.
+    prov = dict(rf[cid]) if isinstance(rf.get(cid), dict) else None
+    if any(cid in c[k] for c in (out["cells"] or []) for k in ("fl", "fl_raw") if isinstance(c.get(k), dict)):
+        prov = dict(prov or {})
+        prov.setdefault("rot", rot)
+        prov.setdefault("offset", list(offset))
     out["channels"] = [{
         "cid": cid, "slot": slot.key, "filename": b.get("filename"), "stored_as": b.get("stored_as"),
         "sha256": b.get("sha256"), "rot": rot, "offset": offset, "name": (names[0] if names else ""),
         "mode": "intensity", "collapse": "max",
         "shape": ([int(n) for n in shape[-2:]]
                   if isinstance(shape, (list, tuple)) and len(shape) >= 2 else None),
-        "readout_flatfield": (dict(rf[cid]) if isinstance(rf.get(cid), dict) else None),
+        "readout_flatfield": prov,
     }]
     out["display"]["fl_channels"] = {cid: {
         "visible": bool(display.get("fl_visible", True)),
