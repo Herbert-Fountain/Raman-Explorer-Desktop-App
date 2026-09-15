@@ -879,7 +879,638 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
         step(f"  well {wid} has a saved bundle", bool(bundle), f"{bundle}")
 
 
-FLOWS = {"slide_regions": flow_slide_regions}
+# --- the per-color fluorescence flow -----------------------------------------------------------
+
+_FL_GROUP = "Load Fluorescence Channel Images"
+_KEYS = ("blue", "green", "red")
+
+
+def flow_fl_channels(objs, workdir, bf=None, fl=None, rss=None, shot=None, **_unused):
+    """An operator with a bright field and one tiff per stain color: add Blue, Green and Red from their
+    own rows, compute per-cell readouts, align Green, gate and target Green, remove Blue, save, and
+    reopen — checking at every step that each color's data and drawing belong to that color alone.
+
+    Defaults are Herb's real 2026-09-14 LaminB1 exports (``--bf``/``--fl-blue``/``--fl-green``/``--fl-red``
+    override them; ``scripts/fl_channels_real_size.py`` drives this flow on a whole-slide-size set with
+    memory budgets). Cells are placed by ``stand_in_cells`` through the app's own segmentation installer,
+    as ``flow_slide_regions`` does: this validates fluorescence, not Cellpose.
+    """
+    from types import SimpleNamespace
+    from raman.app import gui_probe
+
+    fl = dict(fl or {})
+    missing = [p for p in [bf, *(fl.get(k) for k in _KEYS)] if not p or not os.path.exists(str(p))]
+    if not step("the bright field and a tiff for each of Blue, Green and Red exist", not missing,
+                f"missing={missing}"):
+        return
+    ctx = SimpleNamespace(objs=objs, tw=objs["targeting_window"], workdir=Path(workdir), bf=str(bf),
+                          fl={k: str(fl[k]) for k in _KEYS}, rss=dict(rss or {}), shot=shot,
+                          names={"blue": "HarnessBlue", "green": "HarnessGreen", "red": "HarnessRed"},
+                          offset=(7, -5), readouts={})
+    ctx.central = objs["open_targeting_setup_window"]()
+    gui_probe.settle(600)
+    if not step("Targeting Setup opens", ctx.central is not None):
+        return
+    ctx.base_mb = rss_mb()
+    print(f"    RSS with Targeting Setup open: {ctx.base_mb:.0f} MB", flush=True)
+    for phase in (_flc_load_bright_field, _flc_add_colors, _flc_compute_readouts, _flc_align_green,
+                  _flc_gate_and_target, _flc_remove_blue, _flc_save, _flc_reopen):
+        if phase(ctx) is False:
+            step(f"flow stopped after {phase.__name__}", False,
+                 "a prerequisite failed; the later phases would only report its consequences")
+            return
+
+
+def _flc_mem(ctx, label):
+    print(f"    RSS {label}: {rss_mb():.0f} MB (peak {peak_rss_mb():.0f} MB)", flush=True)
+
+
+def _flc_load_bright_field(ctx):
+    from raman.core.qt_wait import wait_for
+    tw = ctx.tw
+    with FileDialogAnswer(open_paths=[ctx.bf]) as dlg, DialogRecorder() as rec:
+        click_text(group(ctx.central, "Load Bright Field Image"), "Add Tiff File")
+        ok = wait_for(lambda: bool(tw._state.get("bf_path")) and not tw._state.get("_bf_loading"),
+                      timeout_s=900)
+    step("the bright field loads from its own group's Add Tiff File", ok and not dlg.unexpected,
+         f"bf_path={tw._state.get('bf_path')!r}; messages={rec.texts}")
+    step("  ...and its file dialog was given a real window as parent", not dlg.bad_parents,
+         f"{dlg.bad_parents}")
+    if not ok:
+        return False
+    ctx.h, ctx.w, _dtype = tiff_plane_info(ctx.bf)
+    ctx.ds = int(tw._state.get("bf_overview_ds", 1) or 1)
+    ctx.bf_rect = item_rect(tw._bf_item)
+    _flc_mem(ctx, "after the bright field")
+    return True
+
+
+def _flc_add(ctx, key, path, *, into_empty_row=True):
+    """Press ``key``'s Add/Replace button with the file dialog answering ``path``. Returns what the
+    operator was told (status lines, message boxes, dialogs). Adding into an empty row has nothing to
+    discard, so it must not ask for confirmation — a confirm there would be auto-answered and hidden."""
+    from qtpy.QtWidgets import QPushButton
+    tw = ctx.tw
+    grp = group(ctx.central, _FL_GROUP)
+    before = log_text(tw)
+    with FileDialogAnswer(open_paths=[path]) as dlg, DialogRecorder() as rec, MessageBoxDriver() as boxes:
+        click_named(grp, f"btn_fl_add_{key}")
+        enabled = [k for k in _KEYS if named(grp, QPushButton, f"btn_fl_add_{k}").isEnabled()]
+        done = wait_fl_load(tw, None)
+    step(f"  while the {key} file loads, every Add/Replace button is disabled", not enabled,
+         f"still enabled: {enabled}")
+    step(f"  ...the {key} load finished and its dialog had a real parent",
+         done and not dlg.unexpected and not dlg.bad_parents and not rec.errors,
+         f"unexpected={dlg.unexpected} parents={dlg.bad_parents} errors={rec.errors}")
+    if into_empty_row:
+        step(f"  ...and adding into the empty {key} row asked for no confirmation", not boxes.messages,
+             f"{boxes.messages}")
+    return " ".join([text_added(before, log_text(tw))] + rec.texts + boxes.texts)
+
+
+def _flc_check_loaded(ctx, key):
+    """One loaded color, checked where the operator sees it: record, rendered items, row, toggle."""
+    from qtpy.QtWidgets import QLabel, QPushButton
+    from raman.imaging import fl_slots
+    from raman.targeting.targeting_common import _FL_COLORS
+    tw, slot = ctx.tw, fl_slots.SLOT_BY_KEY[key]
+    fl = tw._state.get("fl") or {}
+    rec = fl_slots.channel(fl, slot.cid) or {}
+    plane = fl_slots.plane(fl, slot.cid)
+    _h, _w, dtype = tiff_plane_info(ctx.fl[key])
+    step(f"{slot.label}: holds a {ctx.h}x{ctx.w} {dtype} plane taken from its own color plane",
+         plane is not None and plane.shape == (ctx.h, ctx.w) and plane.dtype == dtype
+         and rec.get("slot") == key and rec.get("collapse") == "plane",
+         f"plane={None if plane is None else (plane.shape, str(plane.dtype))} "
+         f"slot={rec.get('slot')!r} collapse={rec.get('collapse')!r}")
+    ov, det = tw._fl_item_pair(slot.cid)
+    img = getattr(ov, "image", None)
+    step(f"  {slot.label}: the RENDERED overview is this color's plane",
+         img is not None and plane is not None and overview_matches_plane(img, plane, ctx.ds),
+         f"image={None if img is None else (img.shape, str(img.dtype))} ds={ctx.ds}")
+    step(f"  {slot.label}: drawn in its own color, at its own depth",
+         lut_rgb(ov) == tuple(_FL_COLORS[key]) and abs(ov.zValue() - (2.0 + 0.1 * int(slot.cid))) < 1e-9
+         and abs(det.zValue() - (3.0 + 0.1 * int(slot.cid))) < 1e-9,
+         f"lut={lut_rgb(ov)} z={ov.zValue()}/{det.zValue()}")
+    dx, dy = [int(v) for v in (rec.get("offset") or [0, 0])]
+    want = (ctx.bf_rect[0] + dx, ctx.bf_rect[1] + dy, ctx.bf_rect[2], ctx.bf_rect[3])
+    step(f"  {slot.label}: placed over the bright field at its own offset", item_rect(ov) == want,
+         f"{item_rect(ov)} vs {want}")
+    grp = group(ctx.central, _FL_GROUP)
+    add = named(grp, QPushButton, f"btn_fl_add_{key}")
+    lbl = named(grp, QLabel, f"lbl_fl_file_{key}")
+    rem = named(grp, QPushButton, f"btn_fl_remove_{key}")
+    step(f"  {slot.label}: its row offers Replace Tiff File, names the file and shows Remove",
+         add.text() == "Replace Tiff File" and os.path.basename(ctx.fl[key]) in lbl.text()
+         and rem.isVisibleTo(grp),
+         f"button={add.text()!r} file={lbl.text()!r} remove visible={rem.isVisibleTo(grp)}")
+    tgl = named(ctx.central, QPushButton, f"tgl_fl_{key}")
+    step(f"  {slot.label}: its Display toggle is enabled and on, and the overview is visible",
+         tgl.isEnabled() and tgl.isChecked() and ov.isVisible(),
+         f"enabled={tgl.isEnabled()} checked={tgl.isChecked()} visible={ov.isVisible()}")
+
+
+def _flc_name(ctx, key):
+    from qtpy.QtWidgets import QLineEdit
+    from raman.imaging import fl_slots
+    slot = fl_slots.SLOT_BY_KEY[key]
+    type_text(named(group(ctx.central, _FL_GROUP), QLineEdit, f"edt_fl_name_{key}"), ctx.names[key])
+    rec = fl_slots.channel(ctx.tw._state.get("fl") or {}, slot.cid) or {}
+    step(f"  {slot.label}: the stain name typed in its row is stored on that color",
+         rec.get("name") == ctx.names[key], f"stored={rec.get('name')!r}")
+
+
+def _flc_digests(tw):
+    from raman.imaging import fl_slots
+    fl = tw._state.get("fl") or {}
+    return {cid: plane_digest(fl_slots.plane(fl, cid)) for cid in fl_slots.loaded_cids(fl)}
+
+
+def _flc_add_colors(ctx):
+    from qtpy.QtWidgets import QLabel, QPushButton
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    for key in ("blue", "green"):
+        _flc_add(ctx, key, ctx.fl[key])
+        _flc_check_loaded(ctx, key)
+        _flc_name(ctx, key)
+
+    # REFUSAL: the Blue file pressed into the (empty) Red row must be refused, not loaded as Red.
+    kept = _flc_digests(tw)
+    said = _flc_add(ctx, "red", ctx.fl["blue"])
+    grp = group(ctx.central, _FL_GROUP)
+    red = fl_slots.channel(tw._state.get("fl") or {}, "2")
+    step("REFUSAL: the Blue file in the Red row is refused and names the row it belongs in",
+         red is None and "load it into the Blue row" in said,
+         f"red record={red!r}; said={said.strip()[-300:]!r}")
+    step("  ...and Blue's and Green's planes are untouched by the refused load", _flc_digests(tw) == kept,
+         f"{sorted(kept)} vs {sorted(_flc_digests(tw))}")
+    add_red = named(grp, QPushButton, "btn_fl_add_red")
+    step("  ...and the Red row is still empty, pressable, and draws nothing",
+         add_red.text() == "Add Tiff File" and add_red.isEnabled()
+         and named(grp, QLabel, "lbl_fl_file_red").text() == "(no file loaded)"
+         and getattr(tw._fl_item_pair("2")[0], "image", None) is None,
+         f"button={add_red.text()!r} enabled={add_red.isEnabled()}")
+
+    _flc_add(ctx, "red", ctx.fl["red"])
+    _flc_check_loaded(ctx, "red")
+    _flc_name(ctx, "red")
+    loaded = fl_slots.loaded_cids(tw._state.get("fl") or {})
+    ok, detail = budget_verdict(rss_mb(), ctx.rss.get("steady"))
+    step("RSS with all three colors loaded is within budget", ok, detail)
+    _flc_mem(ctx, "after three colors")
+    return step("all three colors are loaded, each in its own row", loaded == ["0", "1", "2"], f"{loaded}")
+
+
+def _flc_press_compute(ctx):
+    from raman.core.qt_wait import wait_for
+    tw = ctx.tw
+    with DialogRecorder() as rec, MessageBoxDriver() as boxes:
+        click_text(group(ctx.central, _FL_GROUP), "Compute Per-Cell Readouts")
+        ok = wait_for(lambda: not tw._state.get("_readouts_running"), timeout_s=1800)
+    return ok, rec.texts + boxes.texts
+
+
+def _flc_expected_readouts(tw, cid):
+    """Each cell's raw readout recomputed independently from THIS color's plane at ITS offset."""
+    from raman.imaging import fl_channels, fl_slots
+    fl = tw._state.get("fl") or {}
+    rec = fl_slots.channel(fl, cid) or {}
+    cells = tw._state.get("mosaic_cells") or []
+    return fl_channels.compute_cell_readouts(cells, fl_slots.plane(fl, cid),
+                                             offset=tuple(int(v) for v in (rec.get("offset") or [0, 0])))
+
+
+def _flc_stored_readouts(tw, cid, which="fl_raw"):
+    return {c.get("id"): (c.get(which) or {}).get(cid) for c in (tw._state.get("mosaic_cells") or [])}
+
+
+def _same_values(a, b):
+    """Equal dicts of floats, treating NaN as equal to NaN (a cell outside the image reads NaN)."""
+    if set(a) != set(b):
+        return False
+    for k in a:
+        x, y = a[k], b[k]
+        if not (x == y or (x != x and y != y)):      # None == None holds; None never equals a number
+            return False
+    return True
+
+
+def _flc_compute_readouts(ctx):
+    from qtpy.QtWidgets import QCheckBox
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    grp = group(ctx.central, _FL_GROUP)
+    ff = [c for c in grp.findChildren(QCheckBox) if c.text() == "Apply Flatfield Correction"]
+    step("flat-field correction is off, so each active readout must equal its raw readout",
+         len(ff) == 1 and not ff[0].isChecked(), f"found={len(ff)}")
+    tw._apply_segmentation_result(stand_in_cells(ctx.h, ctx.w))
+    ok, said = _flc_press_compute(ctx)
+    step("Compute Per-Cell Readouts runs", ok, f"messages={said}")
+    for slot in fl_slots.SLOTS:
+        want = _flc_expected_readouts(tw, slot.cid)
+        raw = _flc_stored_readouts(tw, slot.cid)
+        step(f"{slot.label}: every cell's readout is the mean of ITS OWN plane under that cell",
+             bool(want) and _same_values(raw, want)
+             and _same_values(_flc_stored_readouts(tw, slot.cid, "fl"), raw),
+             f"cells={len(raw)} expected={len(want)}")
+        ctx.readouts[slot.cid] = raw
+    distinct = [(a.label, b.label) for i, a in enumerate(fl_slots.SLOTS) for b in fl_slots.SLOTS[i + 1:]
+                if _same_values(ctx.readouts[a.cid], ctx.readouts[b.cid])]
+    step("the three colors' readouts are DISTINCT (no color was measured on another's plane)",
+         not distinct, f"identical pairs={distinct}")
+    _flc_check_status(ctx, {"Blue": "✓", "Green": "✓", "Red": "✓"})
+    _flc_mem(ctx, "after readouts")
+    return ok
+
+
+def _flc_check_status(ctx, want):
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    text = tw._lbl_readouts.text()
+    expected = fl_slots.readout_status_text(tw._state.get("fl") or {}, tw._state.get("mosaic_cells") or [])
+    step(f"the readout line reports per color: {want}",
+         text == expected and all(f"{label} {mark}" in text for label, mark in want.items()),
+         f"shown={text!r} expected={expected!r}")
+
+
+def _flc_zoom(ctx, zoom_in):
+    """Zoom the canvas in on the image centre (or back out). Only a downsampled whole slide has a detail
+    layer, so at ``ds`` 1 this is a no-op that reports True."""
+    from raman.core.qt_wait import wait_for
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    if ctx.ds <= 1:
+        return True
+    vb = tw._plot.getViewBox()
+    if zoom_in:
+        cx, cy = ctx.w / 2.0, ctx.h / 2.0
+        vb.setRange(xRange=(cx - 1000, cx + 1000), yRange=(cy - 1000, cy + 1000), padding=0)
+        return wait_for(lambda: all(getattr(tw._fl_item_pair(c)[1], "image", None) is not None
+                                    for c in fl_slots.loaded_cids(tw._state.get("fl") or {})),
+                        timeout_s=120)
+    vb.autoRange()
+    return wait_for(lambda: all(getattr(tw._fl_item_pair(s.cid)[1], "image", None) is None
+                                for s in fl_slots.SLOTS), timeout_s=120)
+
+
+def _flc_align_green(ctx):
+    from qtpy.QtWidgets import QComboBox
+    from raman.app import gui_probe
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    grp = group(ctx.central, _FL_GROUP)
+    align = named(grp, QComboBox, "cmb_fl_align")
+    select_combo(align, "Green")
+    gui_probe.settle(150)
+    spin_dx = form_field(grp, "Horizontal alignment offset (pixels)")
+    spin_dy = form_field(grp, "Vertical alignment offset (pixels)")
+    if ctx.ds > 1:
+        zin = _flc_zoom(ctx, True)
+        step("zoomed in on the slide, every color draws its full-resolution detail over a hidden overview",
+             zin and all(not tw._fl_item_pair(s.cid)[0].isVisible() for s in fl_slots.SLOTS),
+             f"details={[rect_if_drawn(tw._fl_item_pair(s.cid)[1]) for s in fl_slots.SLOTS]}")
+    before = {s.cid: tuple(rect_if_drawn(it) for it in tw._fl_item_pair(s.cid)) for s in fl_slots.SLOTS}
+    dx, dy = ctx.offset
+    rebuilt = []
+    overviews = [tw._fl_item_pair(s.cid)[0] for s in fl_slots.SLOTS]
+    for s, ov in zip(fl_slots.SLOTS, overviews, strict=True):
+        # Count setImage on each overview for the duration of the nudge: an instance attribute shadows
+        # the method, and deleting it afterwards restores the class's own.
+        ov.setImage = (lambda *a, _orig=ov.setImage, _label=s.label, **k:
+                       (rebuilt.append(_label), _orig(*a, **k))[1])
+    try:
+        spin_dx.setValue(dx)
+        spin_dy.setValue(dy)
+        gui_probe.settle(300)
+    finally:
+        for ov in overviews:
+            del ov.setImage
+    after = {s.cid: tuple(rect_if_drawn(it) for it in tw._fl_item_pair(s.cid)) for s in fl_slots.SLOTS}
+    moved = tuple(None if r is None else (r[0] + dx, r[1] + dy, r[2], r[3]) for r in before["1"])
+    step("setting Green's offset moves ONLY Green's drawing, by exactly that offset",
+         after["1"] == moved and after["0"] == before["0"] and after["2"] == before["2"],
+         f"green {before['1']} -> {after['1']}; blue {before['0']} -> {after['0']}; "
+         f"red {before['2']} -> {after['2']}")
+    step("  ...and no overview was rebuilt to do it (setRect only; no setImage on any color)",
+         not rebuilt, f"setImage called for {rebuilt}")
+    if ctx.ds > 1:
+        step("  ...and every color still draws its detail while zoomed in (no blank fluorescence)",
+             all(getattr(tw._fl_item_pair(s.cid)[1], "image", None) is not None for s in fl_slots.SLOTS),
+             f"{[rect_if_drawn(tw._fl_item_pair(s.cid)[1]) for s in fl_slots.SLOTS]}")
+    fl = tw._state.get("fl") or {}
+    offsets = {s.cid: [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
+               for s in fl_slots.SLOTS}
+    step("the offset is stored on Green alone", offsets == {"0": [0, 0], "1": [dx, dy], "2": [0, 0]},
+         f"{offsets}")
+    step("  ...and marks only Green's readouts out of date",
+         [fl_slots.readouts_out_of_date(fl, s.cid) for s in fl_slots.SLOTS] == [False, True, False], "")
+    _flc_check_status(ctx, {"Blue": "✓", "Green": "out of date", "Red": "✓"})
+
+    select_combo(align, "Blue")
+    gui_probe.settle(150)
+    fl = tw._state.get("fl") or {}
+    offsets_after = {s.cid: [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
+                     for s in fl_slots.SLOTS}
+    step("choosing Blue as the aligning channel shows Blue's offset and nudges nothing",
+         (spin_dx.value(), spin_dy.value()) == (0, 0) and offsets_after == offsets,
+         f"spins={(spin_dx.value(), spin_dy.value())} offsets={offsets_after}")
+    select_combo(align, "Green")
+    gui_probe.settle(150)
+    step("  ...and back on Green the spin boxes show Green's offset again",
+         (spin_dx.value(), spin_dy.value()) == (dx, dy), f"{(spin_dx.value(), spin_dy.value())}")
+    if ctx.shot:
+        try:
+            ctx.central.grab().save(str(ctx.shot))
+            print(f"    screenshot -> {ctx.shot}", flush=True)
+        except Exception as exc:
+            print(f"    screenshot failed: {exc}", flush=True)
+    if ctx.ds > 1:
+        zout = _flc_zoom(ctx, False)
+        step("zoomed back out, the details are dropped and each overview shows again",
+             zout and all(tw._fl_item_pair(s.cid)[0].isVisible() for s in fl_slots.SLOTS), "")
+
+    old = dict(ctx.readouts)
+    ok, said = _flc_press_compute(ctx)
+    new = {s.cid: _flc_stored_readouts(tw, s.cid) for s in fl_slots.SLOTS}
+    step("recomputing samples Green at its new offset", ok and _same_values(new["1"], _flc_expected_readouts(tw, "1"))
+         and not _same_values(new["1"], old["1"]), f"messages={said}")
+    step("  ...and leaves Blue's and Red's readouts bit-identical",
+         _same_values(new["0"], old["0"]) and _same_values(new["2"], old["2"]), "")
+    ctx.readouts = new
+    _flc_check_status(ctx, {"Blue": "✓", "Green": "✓", "Red": "✓"})
+    return ok
+
+
+def _flc_gate(ctx, key):
+    """Press ``key``'s Gate button and drive the real gate dialog: threshold at the median readout, the
+    upper group targeted. Returns the gate it stored."""
+    import numpy as np
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QCheckBox, QDialog
+    from raman.imaging import fl_slots
+    tw, slot = ctx.tw, fl_slots.SLOT_BY_KEY[key]
+    vals = np.array([v for v in ctx.readouts[slot.cid].values() if v is not None and v == v], dtype=float)
+    thr = float(np.median(vals))
+
+    def _interact(dlg):
+        lines = [it for pw in dlg.findChildren(pg.PlotWidget) for it in pw.getPlotItem().items
+                 if isinstance(it, pg.InfiniteLine)]
+        targets = [cb for cb in dlg.findChildren(QCheckBox) if cb.text().strip().lower() == "target"]
+        if len(lines) != 1 or len(targets) != 2:
+            raise AssertionError(f"gate dialog changed shape: {len(lines)} threshold line(s), "
+                                 f"{len(targets)} target box(es)")
+        lines[0].setValue(thr)
+        targets[0].setChecked(False)
+        targets[1].setChecked(True)
+
+    with ModalDriver(QDialog, _interact) as drv, DialogRecorder() as rec:
+        click_named(group(ctx.central, _FL_GROUP), f"btn_fl_gate_{key}")
+    gate = ((tw._state.get("fl") or {}).get("gates") or {}).get(slot.cid) or {}
+    step(f"{slot.label}: its Gate dialog stores a gate on {slot.label} at the chosen threshold",
+         drv.error is None and len(drv.instances) == 1
+         and [round(float(t), 6) for t in gate.get("thresholds", [])] == [round(thr, 6)]
+         and [bool(g.get("target")) for g in gate.get("groups", [])] == [False, True],
+         f"error={drv.error} dialogs={len(drv.instances)} gate={gate} messages={rec.texts}")
+    return gate
+
+
+def _flc_preview(tw):
+    lbl = getattr(tw, "_export_preview_lbl", None)
+    return lbl.text() if lbl is not None else ""
+
+
+def _flc_gate_and_target(ctx):
+    from qtpy.QtWidgets import QComboBox
+    from raman.app import gui_probe
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    _flc_gate(ctx, "blue")
+    green_gate = _flc_gate(ctx, "green")
+    fl = tw._state.get("fl") or {}
+    step("OK in Green's Gate dialog puts Green in charge of targeting, and Blue's gate is kept",
+         fl.get("gate_channel") == "1" and sorted((fl.get("gates") or {})) == ["0", "1"],
+         f"gate_channel={fl.get('gate_channel')!r} gates={sorted(fl.get('gates') or {})}")
+    combo = named(group(ctx.central, "Export WITec Coordinates"), QComboBox, "cmb_gate_channel")
+    items = [combo.itemText(i) for i in range(combo.count())]
+    # Expected labels come from the product's one labelling rule (fl_slots.channel_label: "Green (LaminB1)",
+    # or "Green" when no stain name is typed), so this step checks WHICH colors are offered and in what
+    # order, and cannot pass or fail on a spelling the flow invented. Red is loaded but ungated: not offered.
+    want = ["No Fluorescence Gate", fl_slots.channel_label(fl, "0"), fl_slots.channel_label(fl, "1")]
+    step("'Gate used for targeting' lists no gate plus each gated color, labelled with its stain name",
+         items == want and ctx.names["green"] in want[2], f"{items} vs {want}")
+    select_combo(combo, "No Fluorescence Gate")
+    gui_probe.settle(200)
+    fl = tw._state.get("fl") or {}
+    step("choosing No Fluorescence Gate targets every eligible cell and the preview says so",
+         fl.get("gate_channel") is None and fl_slots.gates_for_targeting(fl) == {}
+         and "No fluorescence gate" in _flc_preview(tw), f"preview={_flc_preview(tw)!r}")
+    select_combo(combo, "Green")
+    gui_probe.settle(200)
+    fl = tw._state.get("fl") or {}
+    preview = _flc_preview(tw)
+    green_label = fl_slots.channel_label(fl, "1")
+    step("choosing Green hands the export ONLY Green's gate, and the preview names Green",
+         fl.get("gate_channel") == "1" and fl_slots.gates_for_targeting(fl) == {"1": green_gate}
+         and combo.currentText() == green_label and green_label in preview
+         and "No fluorescence gate" not in preview, f"combo={combo.currentText()!r} preview={preview!r}")
+    return fl.get("gate_channel") == "1"
+
+
+def _flc_snapshot(ctx, cids):
+    """Everything per color that later steps must find unchanged — as values, never array references."""
+    import json
+    from raman.core.app_state import sanitize_gates
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    fl = tw._state.get("fl") or {}
+    out = {}
+    for cid in cids:
+        rec = fl_slots.channel(fl, cid) or {}
+        pl = fl_slots.plane(fl, cid)
+        ov, det = tw._fl_item_pair(cid)
+        levels = getattr(ov, "levels", None)
+        out[cid] = {
+            "digest": None if pl is None else plane_digest(pl),
+            "record": {"slot": rec.get("slot"), "name": rec.get("name"), "mode": rec.get("mode"),
+                       "rot": rec.get("rot"), "collapse": rec.get("collapse"),
+                       "orig_name": rec.get("orig_name"),
+                       "offset": [int(v) for v in (rec.get("offset") or [0, 0])]},
+            # Canonical forms, because the reopened values come back through JSON and the session loader's
+            # gate sanitizer (which spells out each group's "limit"): compare meaning, not spelling.
+            "gate": sanitize_gates({cid: (fl.get("gates") or {}).get(cid)}).get(cid),
+            "prov": json.loads(json.dumps((fl.get("readout_flatfield") or {}).get(cid))),
+            "raw": _flc_stored_readouts(tw, cid, "fl_raw"),
+            "active": _flc_stored_readouts(tw, cid, "fl"),
+            "rects": (rect_if_drawn(ov), rect_if_drawn(det)),
+            "lut": lut_rgb(ov),
+            "levels": None if levels is None else tuple(round(float(v), 6) for v in levels),
+        }
+    return out
+
+
+def _flc_same_snapshot(a, b):
+    """Two snapshots describe the same color state: readouts compared NaN-aware, the rest exactly."""
+    if set(a) != set(b):
+        return False, f"colors {sorted(a)} vs {sorted(b)}"
+    for cid in a:
+        for field in a[cid]:
+            x, y = a[cid][field], b[cid][field]
+            same = _same_values(x, y) if field in ("raw", "active") else x == y
+            if not same:
+                return False, f"color {cid} {field}: {x!r} != {y!r}"
+    return True, ""
+
+
+def _flc_remove_blue(ctx):
+    import gc
+    import weakref
+    from qtpy.QtWidgets import QComboBox, QLabel, QPushButton
+    from raman.app import gui_probe
+    from raman.imaging import fl_slots
+    tw = ctx.tw
+    fl = tw._state.get("fl") or {}
+    blue_plane = weakref.ref(fl_slots.plane(fl, "0"))
+    kept = _flc_snapshot(ctx, ("1", "2"))
+    grp = group(ctx.central, _FL_GROUP)
+    with MessageBoxDriver(answer_yes=True) as boxes, DialogRecorder() as rec:
+        click_named(grp, "btn_fl_remove_blue")
+        gui_probe.settle(300)
+    step("Remove on Blue asks first, because it discards Blue's readouts and gate",
+         boxes.texts == ["Removing Blue discards its per-cell readouts and gate."] and not rec.errors,
+         f"asked={boxes.texts}")
+    fl = tw._state.get("fl") or {}
+    cells = tw._state.get("mosaic_cells") or []
+    leftovers = [c.get("id") for c in cells if "0" in (c.get("fl") or {}) or "0" in (c.get("fl_raw") or {})]
+    step("Blue's channel, readouts (active AND raw), gate and flat-field provenance are ALL gone",
+         fl_slots.channel(fl, "0") is None and not leftovers and "0" not in (fl.get("gates") or {})
+         and "0" not in (fl.get("readout_flatfield") or {}),
+         f"record={fl_slots.channel(fl, '0')!r} cells still holding Blue={leftovers[:5]} "
+         f"gates={sorted(fl.get('gates') or {})} provenance={sorted(fl.get('readout_flatfield') or {})}")
+    ov, det = tw._fl_item_pair("0")
+    step("  ...nothing is drawn for Blue (both rendered items are empty)",
+         getattr(ov, "image", None) is None and getattr(det, "image", None) is None, "")
+    gc.collect()
+    step("  ...and Blue's plane is released (no item, record or cache still holds it)",
+         blue_plane() is None, "")
+    ok, detail = _flc_same_snapshot(kept, _flc_snapshot(ctx, ("1", "2")))
+    step("Green and Red are untouched: planes, names, offsets, gates, provenance, readouts and drawing",
+         ok, detail)
+    step("  ...and Green is still the color in charge of targeting", fl.get("gate_channel") == "1",
+         f"{fl.get('gate_channel')!r}")
+    combo = named(group(ctx.central, "Export WITec Coordinates"), QComboBox, "cmb_gate_channel")
+    items = [combo.itemText(i) for i in range(combo.count())]
+    green_label = fl_slots.channel_label(fl, "1")
+    step("  ...and 'Gate used for targeting' no longer offers Blue, and still shows Green",
+         items == ["No Fluorescence Gate", green_label] and combo.currentText() == green_label,
+         f"{items} current={combo.currentText()!r}")
+    add = named(grp, QPushButton, "btn_fl_add_blue")
+    step("the Blue row is back to empty and its Display toggle is disabled",
+         add.text() == "Add Tiff File" and named(grp, QLabel, "lbl_fl_file_blue").text() == "(no file loaded)"
+         and not named(grp, QPushButton, "btn_fl_remove_blue").isVisibleTo(grp)
+         and not named(ctx.central, QPushButton, "tgl_fl_blue").isEnabled(),
+         f"button={add.text()!r}")
+    _flc_check_status(ctx, {"Blue": "not loaded", "Green": "✓", "Red": "✓"})
+    return True
+
+
+def _flc_save(ctx):
+    import json
+    import zipfile
+    from raman.core.qt_wait import wait_for
+    tw = ctx.tw
+    ops = ctx.objs.get("targeting_session_ops") or {}
+    ctx.session = str(ctx.workdir / "fl_channels_session.zip")
+    ctx.kept = _flc_snapshot(ctx, ("1", "2"))
+    with FileDialogAnswer(save_paths=[ctx.session]) as dlg, DialogRecorder() as rec:
+        ops.get("save")(save_as=True)
+        ok = wait_for(lambda: tw._state.get("session_path") == ctx.session and not tw._state.get("_saving"),
+                      timeout_s=1800)
+    step("Save Session writes the bundle", ok and os.path.exists(ctx.session) and not dlg.unexpected,
+         f"{ctx.session} messages={rec.texts}")
+    if not ok:
+        return False
+    with zipfile.ZipFile(ctx.session) as z:
+        man = json.loads(z.read("manifest.json"))
+        members = set(z.namelist())
+    entries = {e.get("cid"): e for e in (man.get("fluorescence_channels") or [])}
+    files = {"1": os.path.basename(ctx.fl["green"]), "2": os.path.basename(ctx.fl["red"])}
+    stored = {"1": "fluorescence_green", "2": "fluorescence_red"}
+    step("the manifest is schema 4 with one entry per color present, and no legacy single block",
+         man.get("schema_version") == 4 and "fluorescence" not in man and sorted(entries) == ["1", "2"],
+         f"schema={man.get('schema_version')} entries={sorted(entries)}")
+    step("  ...each entry names the ORIGINAL file and embeds its own member",
+         all(entries.get(c, {}).get("filename") == files[c]
+             and str(entries.get(c, {}).get("stored_as") or "").startswith(stored[c])
+             and entries.get(c, {}).get("stored_as") in members for c in files),
+         f"{[(c, entries.get(c, {}).get('filename'), entries.get(c, {}).get('stored_as')) for c in files]}")
+    step("  ...and carries that color's offset, name, collapse rule and shape, plus the targeting gate",
+         entries.get("1", {}).get("offset") == list(ctx.offset) and entries.get("2", {}).get("offset") == [0, 0]
+         and entries.get("1", {}).get("name") == "HarnessGreen" and entries.get("2", {}).get("name") == "HarnessRed"
+         and all(entries.get(c, {}).get("collapse") == "plane"
+                 and entries.get(c, {}).get("shape") == [ctx.h, ctx.w] for c in files)
+         and man.get("fl_gate_channel") == "1",
+         f"{[(c, entries.get(c, {}).get('offset'), entries.get(c, {}).get('shape')) for c in files]} "
+         f"gate_channel={man.get('fl_gate_channel')!r}")
+    ok_pk, detail = budget_verdict(peak_rss_mb(), ctx.rss.get("peak"))
+    step("peak memory from the first load through the save is within budget", ok_pk, detail)
+    _flc_mem(ctx, "after save")
+    return True
+
+
+def _flc_reopen(ctx):
+    import gc
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    from raman.imaging import fl_slots
+    from qtpy.QtWidgets import QComboBox, QLabel, QLineEdit, QPushButton
+    tw = ctx.tw
+    ops = ctx.objs.get("targeting_session_ops") or {}
+    with DialogRecorder() as rec:
+        click_named(group(ctx.central, "Load Bright Field Image"), "btn_remove_bf")
+        gui_probe.settle(500)
+    gc.collect()
+    fl = tw._state.get("fl") or {}
+    step("Remove on the bright field clears every color first, so the reopen is what restores them",
+         tw._state.get("bf_img") is None and fl_slots.present_cids(fl) == []
+         and all(getattr(it, "image", None) is None for s in fl_slots.SLOTS for it in tw._fl_item_pair(s.cid)),
+         f"present={fl_slots.present_cids(fl)} messages={rec.texts}")
+    ok_rel, detail = budget_verdict(rss_mb() - ctx.base_mb, ctx.rss.get("release_slack"))
+    step("  ...and hands the images' memory back", ok_rel, f"above the Targeting Setup baseline: {detail}")
+
+    with DialogRecorder() as rec2:
+        ops.get("load_path")(ctx.session)      # return value dropped on purpose: the bundle holds arrays
+        wait_for(lambda: not tw._state.get("_fl_loading"), timeout_s=1800)
+        gui_probe.settle(500)
+    fl = tw._state.get("fl") or {}
+    step("the session reopens with Green and Red and without Blue",
+         fl_slots.loaded_cids(fl) == ["1", "2"] and fl_slots.channel(fl, "0") is None and not rec2.errors,
+         f"loaded={fl_slots.loaded_cids(fl)} messages={rec2.texts}")
+    ok, detail = _flc_same_snapshot(ctx.kept, _flc_snapshot(ctx, ("1", "2")))
+    step("each reopened color matches what was saved: plane, name, offset, gate, provenance, readouts, drawing",
+         ok, detail)
+    for key in ("green", "red"):
+        _flc_check_loaded(ctx, key)
+    grp = group(ctx.central, _FL_GROUP)
+    step("the reopened rows show the stain names",
+         named(grp, QLineEdit, "edt_fl_name_green").text() == "HarnessGreen"
+         and named(grp, QLineEdit, "edt_fl_name_red").text() == "HarnessRed"
+         and named(grp, QLabel, "lbl_fl_file_blue").text() == "(no file loaded)"
+         and named(grp, QPushButton, "btn_fl_add_blue").text() == "Add Tiff File", "")
+    combo = named(group(ctx.central, "Export WITec Coordinates"), QComboBox, "cmb_gate_channel")
+    green_label = fl_slots.channel_label(fl, "1")
+    step("Green is still the gate used for targeting, and the preview names it",
+         fl.get("gate_channel") == "1" and ctx.names["green"] in green_label
+         and combo.currentText() == green_label and green_label in _flc_preview(tw),
+         f"combo={combo.currentText()!r} label={green_label!r} preview={_flc_preview(tw)!r}")
+    _flc_check_status(ctx, {"Blue": "not loaded", "Green": "✓", "Red": "✓"})
+    ok_pk, detail = budget_verdict(peak_rss_mb(), ctx.rss.get("reopen_peak"))
+    step("peak memory through the reopen is within budget", ok_pk, detail)
+    _flc_mem(ctx, "after reopen")
+    return True
+
+
+FLOWS = {"slide_regions": flow_slide_regions, "fl_channels": flow_fl_channels}
 
 
 def main(argv=None):

@@ -380,3 +380,31 @@ def test_flow_slide_regions_accepts_the_shared_keyword_set():
     params = inspect.signature(gui_flows.flow_slide_regions).parameters
     assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
     assert "fl" not in params
+
+
+def test_every_registered_flow_accepts_the_options_main_passes():
+    assert set(gui_flows.FLOWS) == {"slide_regions", "fl_channels"}
+    for fn in gui_flows.FLOWS.values():
+        inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False, shot=None,
+                                   rss={})
+
+
+def test_same_values_is_nan_aware_and_strict_about_keys_and_missing_readouts():
+    nan = float("nan")
+    assert gui_flows._same_values({1: 2.5, 2: nan}, {1: 2.5, 2: nan})
+    assert not gui_flows._same_values({1: 2.5}, {1: 2.5000001})
+    assert not gui_flows._same_values({1: 2.5, 2: nan}, {1: 2.5})
+    assert not gui_flows._same_values({1: None}, {1: 0.0})
+    assert not gui_flows._same_values({1: nan}, {1: None})
+    assert gui_flows._same_values({1: None}, {1: None})
+
+
+def test_same_snapshot_reports_the_first_difference_by_color_and_field():
+    a = {"1": {"raw": {1: float("nan")}, "active": {1: 3.0}, "gate": {"thresholds": [1.0], "groups": []},
+               "rects": ((7.0, -5.0, 1981.0, 1485.0), None)}}
+    b = copy.deepcopy(a)
+    assert gui_flows._flc_same_snapshot(a, b) == (True, "")
+    b["1"]["rects"] = ((0.0, 0.0, 1981.0, 1485.0), None)
+    ok, detail = gui_flows._flc_same_snapshot(a, b)
+    assert not ok and detail.startswith("color 1 rects")
+    assert gui_flows._flc_same_snapshot(a, {})[0] is False
