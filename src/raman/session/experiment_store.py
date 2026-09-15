@@ -54,6 +54,10 @@ WELLS_DIR = "wells"
 VIEWS_DIR = "views"
 #: The index schema. A NEWER schema is refused rather than guessed at — a partially-understood index
 #: could mis-attribute a bundle to the wrong well, which silently mixes two samples' cells.
+#: Per-colour captures (2026-09-14) did NOT bump it: a capture's optional ``fl_channels`` map is
+#: additive, the legacy single ``fl`` path is still written, and an earlier build that ignores the map
+#: opens that one real file of the same capture. Pinned by
+#: test_a_captures_colour_map_round_trips_and_an_older_reader_still_finds_one_file.
 SCHEMA_VERSION = 1
 
 

@@ -555,3 +555,25 @@ def test_a_saved_gate_survives_a_folder_that_moved(tmp_path):
     dest = tmp_path / "moved.rexp"
     src.rename(dest)
     assert load_experiment(str(dest)).gate_settings() == _A_GATE
+
+
+def test_a_captures_colour_map_round_trips_and_an_older_reader_still_finds_one_file(tmp_path):
+    """Why the index schema did not move for per-colour captures: the colour map is ADDITIVE. This build
+    round-trips it exactly, and a reader that ignores the unknown key (any earlier build) still resolves
+    the legacy ``fl`` path to one real fluorescence file of the same capture."""
+    from raman.session.well_source import resolve_source
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.captures["cap_rgb"] = {"bf": "/img/slide_BF.tif", "fl": "/img/slide_Blue.tif",
+                             "fl_channels": {"0": "/img/slide_Blue.tif",
+                                             "1": "/img/slide_Green.tif",
+                                             "2": "/img/slide_Red.tif"},
+                             "um_per_px": None, "acquired_at": None}
+    e.ensure_well("A1").source = {"kind": "crop", "capture": "cap_rgb", "roi": [0, 0, 50, 40]}
+    write_index(e)
+    raw = json.loads((tmp_path / "e.rexp" / INDEX_NAME).read_text(encoding="utf-8"))
+    assert raw["schema"] == SCHEMA_VERSION
+    back = load_experiment(str(tmp_path / "e.rexp"))
+    assert back.captures["cap_rgb"]["fl_channels"] == e.captures["cap_rgb"]["fl_channels"]
+    older = {"cap_rgb": {k: v for k, v in back.captures["cap_rgb"].items() if k != "fl_channels"}}
+    legacy = resolve_source(back.well("A1").source, older)
+    assert legacy.fl_path == "/img/slide_Blue.tif" and legacy.fl_channels == ()

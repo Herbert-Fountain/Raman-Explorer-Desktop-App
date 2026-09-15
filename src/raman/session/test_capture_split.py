@@ -521,3 +521,48 @@ def test_write_slide_wells_saves_every_region_even_one_with_no_cells():
         parent_cells=[_seg_cell(1, 50, 50)], seg_params={}, landmarks=[], um_per_px=0.5,
         materialize=lambda w: None, compute_readouts=lambda: None, save_well=lambda w: saved.append(w))
     assert sorted(saved) == ["A2", "A6"]     # A6 caught no cells but is still a well of the slide
+
+
+# --- per-colour capture files ------------------------------------------------------------------------
+
+def test_register_capture_records_each_colours_file_beside_the_legacy_path():
+    e = _exp()
+    cap_id = register_capture(e, bf="/img/slide_BF.tif", fl="/img/slide_Blue.tif",
+                              fl_channels={"2": "/img/slide_Red.tif", "0": "/img/slide_Blue.tif"})
+    cap = e.captures[cap_id]
+    assert cap["fl"] == "/img/slide_Blue.tif"
+    assert cap["fl_channels"] == {"0": "/img/slide_Blue.tif", "2": "/img/slide_Red.tif"}
+    assert list(cap["fl_channels"]) == ["0", "2"], "stored in slot order"
+
+
+def test_a_capture_without_colours_has_no_colour_map_key():
+    """The legacy record shape is kept exactly when no colour is given."""
+    e = _exp()
+    cap_id = register_capture(e, bf="/img/plate_BF.tif", fl="/img/plate_FL.tif")
+    assert "fl_channels" not in e.captures[cap_id]
+
+
+def test_a_malformed_colour_map_is_refused_before_anything_is_recorded():
+    e = _exp()
+    with pytest.raises(ValueError, match="unknown channel"):
+        commit_capture(e, bf="/img/x.tif", fl_channels={"7": "/img/x_FL.tif"},
+                       regions={"A2": (0, 0, 100, 100)})
+    assert e.captures == {}
+    assert "A2" not in e.wells or not e.wells["A2"].source
+
+
+def test_commit_capture_threads_the_colour_map_through():
+    e = _exp()
+    cap = commit_capture(e, bf="/img/slide_BF.tif", fl="/img/slide_Green.tif",
+                         fl_channels={"1": "/img/slide_Green.tif"},
+                         regions={"A2": (0, 0, 100, 100)})
+    assert e.captures[cap]["fl_channels"] == {"1": "/img/slide_Green.tif"}
+
+
+def test_plan_slide_regions_threads_the_colour_map_through():
+    e = _exp()
+    plan_slide_regions(e, bf="/img/slide.tif", fl="/img/slide_Red.tif",
+                       fl_channels={"2": "/img/slide_Red.tif"},
+                       split=lambda bf, wells: {"A2": (0, 0, 100, 100)})
+    (cap,) = e.captures.values()
+    assert cap["fl_channels"] == {"2": "/img/slide_Red.tif"}
