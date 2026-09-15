@@ -350,6 +350,73 @@ def labels_sha256(labels) -> str:
         _lab.tobytes() + repr(_lab.shape).encode() + repr(_lab.dtype).encode()).hexdigest()
 
 
+def fl_stored_name(slot_key, source_path) -> str:
+    """The bundle member a color's original file is embedded as: ``fluorescence_<slot><ext>``, keeping
+    the operator's extension (lower-cased; ``.tif`` when there is none). One member per color, so the
+    three names can never collide."""
+    ext = _os.path.splitext(str(source_path))[1].lower() or ".tif"
+    return f"fluorescence_{slot_key}{ext}"
+
+
+def fl_channel_manifest_entry(channel_state, *, stored_as, shape, readout_flatfield, sha256=None) -> dict:
+    """One color's schema-v4 manifest entry, from its persisted ``FLChannelState``.
+
+    ``filename`` is the color's ORIGINAL file name (``orig_name``); ``stored_as`` is None for a
+    metadata-only color whose file is gone; ``shape`` is the ``[H, W]`` of the plane the readouts were
+    measured on (None without a plane); ``readout_flatfield`` is THIS color's provenance record (or
+    None); ``sha256`` is stamped by ``write_session_zip`` when the member is embedded."""
+    d = channel_state.to_dict()
+    return {"cid": d["cid"], "slot": d["slot"], "filename": d["orig_name"], "stored_as": stored_as,
+            "sha256": sha256, "rot": d["rot"], "offset": d["offset"], "name": d["name"],
+            "mode": d["mode"], "collapse": d["collapse"],
+            "shape": ([int(n) for n in shape] if shape is not None else None),
+            "readout_flatfield": (dict(readout_flatfield) if readout_flatfield else None)}
+
+
+def fl_save_block(fl, *, file_exists=None) -> dict:
+    """The fluorescence half of a session save (schema v4), from the runtime ``_state["fl"]`` dict.
+
+    Returns ``{"channels": [manifest entry per color], "members": [{"cid", "path", "stored_as"}],
+    "gates": {cid: gate}, "gate_channel": cid | None, "warnings": [str]}``.
+
+    Every color the session holds gets an entry — loaded OR metadata-only — so a color's name, mode,
+    alignment and readout provenance survive even when its file is gone; its readouts and gate were
+    never tied to the file. Only a color whose plane is loaded AND whose source file still exists is
+    embedded; a loaded color whose file has vanished is saved metadata-only and named in ``warnings``
+    rather than dropped silently. Pure apart from the existence check (``file_exists``, default
+    ``os.path.exists``), so it is unit-testable without a window."""
+    from raman.core import app_state as _as
+    from raman.imaging import fl_slots as _fls
+    exists = file_exists or _os.path.exists
+    fl = fl if isinstance(fl, dict) else {}
+    present = _fls.present_cids(fl)
+    typed = _as.FLState.from_dict({"channels": {c: _fls.channel(fl, c) for c in present},
+                                   "gates": fl.get("gates"), "gate_channel": fl.get("gate_channel")})
+    provenance = fl.get("readout_flatfield") or {}
+    channels, members, warnings = [], [], []
+    for cid in present:
+        rec = _fls.channel(fl, cid)
+        st = typed.channels[cid]
+        plane = rec.get("plane")
+        src = rec.get("path")
+        stored = None
+        if plane is not None and src and exists(src):
+            stored = fl_stored_name(st.slot, src)
+            members.append({"cid": cid, "path": str(src), "stored_as": stored})
+        elif plane is not None:
+            warnings.append(
+                f"{_fls.SLOT_BY_CID[cid].label} fluorescence: its file is no longer at {src}, so the "
+                "session was saved without that image. Its per-cell readouts and gate were kept — add "
+                "the file again and save to embed it.")
+        channels.append(fl_channel_manifest_entry(
+            st, stored_as=stored,
+            shape=(list(plane.shape[:2]) if plane is not None else None),
+            readout_flatfield=provenance.get(cid)))
+    persisted = typed.to_dict()
+    return {"channels": channels, "members": members, "gates": persisted["gates"],
+            "gate_channel": persisted["gate_channel"], "warnings": warnings}
+
+
 def write_session_zip(data):
     """Heavy, Qt-free half of a session save. Assembles the artifact list and
     writes the zip via session_incremental: unchanged big artifacts are
@@ -360,17 +427,33 @@ def write_session_zip(data):
     import json as _json, os as _os, io as _io, hashlib as _hashlib
     from raman.session import session_incremental as _si
     manifest = data["manifest"]
-    with open(data["bf_path"], "rb") as _f:
-        bf_bytes = _f.read()
-    _bf_h = _hashlib.sha256(bf_bytes).hexdigest()
+    if data.get("fl_path") or data.get("fl_stored"):
+        raise ValueError(
+            "write_session_zip: 'fl_path' / 'fl_stored' were retired by session schema v4 — pass "
+            "'fl_members' ([{cid, path, stored_as}]) with matching manifest 'fluorescence_channels' "
+            "entries. Refusing rather than silently leaving the fluorescence image out of the bundle.")
+    # Hash every embedded original by STREAMING it: the manifest is written FIRST, so each hash is needed
+    # before any member is, but a ~1 GB whole-slide bright field or color file is never held in memory.
+    # The copy into the zip streams too and re-checks the hash (session_incremental file entries).
+    _bf_h = _si.file_sha256(data["bf_path"])
     manifest["bright_field"]["sha256"] = _bf_h
-    fl_bytes = None; _fl_h = None
-    if data.get("fl_path"):
-        with open(data["fl_path"], "rb") as _ff:
-            fl_bytes = _ff.read()
-        _fl_h = _hashlib.sha256(fl_bytes).hexdigest()
-        if manifest.get("fluorescence"):
-            manifest["fluorescence"]["sha256"] = _fl_h
+    _fl_entries = {e.get("stored_as"): e for e in (manifest.get("fluorescence_channels") or [])
+                   if isinstance(e, dict) and e.get("stored_as")}
+    _fl_files = []
+    for _m in data.get("fl_members") or []:
+        _fe = _fl_entries.get(_m.get("stored_as"))
+        if _fe is None or str(_fe.get("cid")) != str(_m.get("cid")):
+            raise ValueError(
+                f"fluorescence member {_m.get('stored_as')!r} (color {_m.get('cid')!r}) has no matching "
+                "manifest entry — refusing to embed an image the session could not attribute to a color")
+        _fl_h = _si.file_sha256(_m["path"])
+        _fe["sha256"] = _fl_h
+        _fl_files.append((_m["stored_as"], _m["path"], _fl_h))
+    _missing = sorted(set(_fl_entries) - {_n for _n, _p, _h in _fl_files})
+    if _missing:
+        raise ValueError(
+            f"the manifest names fluorescence member(s) {_missing} but no file was given for them — "
+            "the saved session would point at images it does not contain")
 
     entries = []
 
@@ -379,14 +462,19 @@ def write_session_zip(data):
                         "source_hash": source_hash, "stored": stored,
                         "copyforward": copyforward})
 
+    def _add_file(name, source_path, sha256):
+        # Streamed from disk in chunks; `sha256` MUST be the file's own hash (the copy re-verifies it).
+        entries.append({"name": name, "source_path": source_path, "source_hash": sha256,
+                        "stored": True, "copyforward": False})
+
     def _file_bytes(path):
         with open(path, "rb") as _f2:
             return _f2.read()
 
-    # Big already-compressed binaries → STORED (skip wasteful re-DEFLATE).
-    _add(data["bf_stored"], (lambda _b=bf_bytes: _b), _bf_h, stored=True)
-    if fl_bytes is not None and data.get("fl_stored"):
-        _add(data["fl_stored"], (lambda _b=fl_bytes: _b), _fl_h, stored=True)
+    # Big already-compressed binaries → STORED (skip wasteful re-DEFLATE), streamed, one per color.
+    _add_file(data["bf_stored"], data["bf_path"], _bf_h)
+    for _fl_name, _fl_src, _fl_h in _fl_files:
+        _add_file(_fl_name, _fl_src, _fl_h)
     # labels: the big copy-forward win — hash the array cheaply, run the
     # expensive np.savez_compressed only when the labels actually changed.
     if data.get("labels") is not None:
