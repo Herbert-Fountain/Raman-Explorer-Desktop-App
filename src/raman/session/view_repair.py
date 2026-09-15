@@ -39,7 +39,7 @@ the bundled images at face value
 would therefore record a picture of the whole plate as one well's thumbnail. The window is
 recoverable — the manifest records the CROP's shape (it is taken from ``bf_img``) and the record
 records its ``origin`` — so :func:`_bundle_well_frame` cuts the same well out of the same capture,
-repeating the live loader's order of operations exactly (see :func:`_bundle_fl_stack`).
+repeating the live loader's order of operations exactly (see :func:`_bundle_channel_plane`).
 
 THE TABLE AND THE PICTURE ARE REPAIRED SEPARATELY
 -------------------------------------------------
@@ -503,79 +503,6 @@ def _well_roi(bundle_hw, well_hw, origin):
                      parent_h, parent_w)
         return None
     return (x, y, w, h)
-
-
-def _bundle_fl_stack(zf, bf_hw, manifest, *, parent_hw=None, roi=None):
-    """The bundle's fluorescence in the form the live app holds it: channels-FIRST ``(1, H, W)``,
-    single stain collapsed, cropped to this well, rotated the way the operator rotated it. ``None``
-    when there is none, or when it cannot be put in the bright field's frame.
-
-    The stored member is the operator's ORIGINAL tiff bytes, not the array the app worked from — a
-    session re-embeds the file it loaded, because the in-memory stack cannot round-trip a colour
-    image. For the operator's plate that is ``(3468, 3612, 3)`` uint16: channels LAST, three planes,
-    un-rotated. Handing that straight to the record writer, as this did, recorded something with a
-    different geometry AND different values from what the same well records on a save.
-
-    So it repeats ``targeting_display._read_fl_arrays``'s order of operations exactly, and the ORDER
-    is the whole point:
-
-    #. the channel axis is resolved against the PARENT's dimensions, because a crop's own shape
-       cannot identify which axis is the channel axis;
-    #. the planes are collapsed by max projection — quantitatively load-bearing, since the per-cell
-       readouts in this very bundle were measured on the collapsed image;
-    #. only THEN is the well's window cut out, because the recorded region is in the capture's frame;
-    #. and the rotation is applied last. A non-zero rotation together with a window is refused, for
-       the same reason the live loader refuses it: rotating first would crop the wrong pixels, and
-       that combination cannot have been produced by the app.
-
-    A KNOWN TENSION WITH ``well_view``'S CONTRACT (step 2)
-    ------------------------------------------------------
-    :mod:`raman.session.well_view` states the opposite rule for ``fl_image``: it is ``(C, h, w)`` and
-    channels are NOT reduced, because "this platform predicts MANY stains from one Raman spectrum —
-    dropping channels would lose data from a scientific record, and projecting them into one plane
-    would change the intensities" (module docstring, THE IMAGE SHAPE CONTRACT, and ``_downsample``).
-    ``collapse_single_stain`` here is exactly such a projection: a per-pixel MAX over the planes.
-
-    It is the right call TODAY and only today. The live FL loader
-    (``targeting_display._read_fl_arrays``) collapses too, so every record on disk is ``(1, h, w)``,
-    and — the part that actually decides it — the per-cell ``fl`` values inside this same bundle were
-    MEASURED on the collapsed image. A repair that stored the un-collapsed planes would put a
-    thumbnail beside a table that does not describe it. So the repair reproduces the app, deliberately.
-
-    What that costs: a genuinely multi-stain bundle would be silently reduced to a max projection,
-    which is not a measurement of any one stain — the max of a nucleus channel and a viability channel
-    is neither. The day the loader stops collapsing, THIS call must go with it, and the two must change
-    together: leaving one collapsed would make the repaired records and the saved records disagree
-    about what a channel is. The planes are not lost either way — the original tiff stays in the
-    bundle.
-    """
-    raw = _bundle_image(zf, _bundle_member(zf, manifest, _FL_STEM))
-    if raw is None:
-        return None
-    from raman.imaging.fl_channels import (as_channel_stack, collapse_single_stain, rotate_stack,
-                                           resample_fl_to_bf, validate_fl_dims)
-    from raman.session.well_source import apply_roi
-    rot = int(((manifest or {}).get("fluorescence") or {}).get("rot") or 0) % 4
-    try:
-        if roi is not None and rot:
-            raise ValueError("a well cropped from a multi-well capture cannot also be rotated")
-        # Mirror _read_fl_arrays: a same-field FL exported at a different resolution is upscaled to the
-        # BF's size rather than triggering a rebuild-from-BF. resample_fl_to_bf returns None when it
-        # already fits or is unrelated, in which case the original raw is kept unchanged.
-        if raw is not None:
-            _matched = resample_fl_to_bf(raw, parent_hw or bf_hw)
-            if _matched is not None:
-                raw = _matched
-        stack = collapse_single_stain(as_channel_stack(raw, parent_hw or bf_hw))
-        if roi is not None:
-            stack = apply_roi(stack[0], roi)[None, ...]
-        stack = rotate_stack(stack, rot)
-        validate_fl_dims(stack, bf_hw)
-    except (ValueError, IndexError, TypeError) as exc:
-        _logger.info("the bundled fluorescence %s does not fit the bright field %s (%s) — rebuilding "
-                     "the record without it", np.asarray(raw).shape, tuple(bf_hw), exc)
-        return None
-    return stack
 
 
 def _bundle_fl_entries(manifest) -> list:

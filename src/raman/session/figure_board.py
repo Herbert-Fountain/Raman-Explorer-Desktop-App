@@ -1005,26 +1005,50 @@ def stream_export(plan: ExportPlan, load_panel, sink) -> ExportReport:
     return report
 
 
+def _full_panel_cid(zf, manifest, prior, cid=None):
+    """Which colour a full resolution panel draws, or ``None`` when the bundle holds no colour file.
+
+    ``cid`` wins when the caller names one the bundle carries. Otherwise the default is the colour the
+    board's own thumbnail draws as channel 0 (the record's first ``fl_image_cids`` entry), so an export
+    shows the colour the operator saw on the board. Failing that, the first colour in slot order whose
+    file is in the bundle. A bundle written before per colour files has one channel, ``"0"``.
+    """
+    from raman.session.view_repair import _bundle_channel_member, _bundle_fl_entries
+    present = [str(e.get("cid")) for e in _bundle_fl_entries(manifest)
+               if _bundle_channel_member(zf, manifest, e)]
+    if cid is not None:
+        return str(cid) if str(cid) in present else None
+    shown = tuple(prior.get("fl_image_cids") or ())
+    if shown and shown[0] in present:
+        return shown[0]
+    return present[0] if present else None
+
+
 def read_full_panel(bundle_path: str, view_path: str | None = None, *,
-                    well_id: str = "") -> FullPanel:
+                    well_id: str = "", cid: str | None = None) -> FullPanel:
     """One well at full resolution, cut out of its saved bundle.
 
     Defers to :mod:`raman.session.view_repair` for the reading, and that is not laziness. Cutting a
     well out of a bundle is subtle in exactly one case and it is the case this project has: a well
-    cropped from a shared multi well capture re embeds the WHOLE capture in both channels, so the
+    cropped from a shared multi well capture re embeds the WHOLE capture in every channel, so the
     bundled image is the plate and not the well. Getting the order of operations wrong there puts a
     picture of six wells under one well's name. That sequence is already written down once, with the
     reasoning, and a second copy here would drift from it.
 
-    ``view_path`` supplies the four things a bundle cannot know: which capture the well came from,
-    where in it, its pixel size, and its per cell table. Without it the bundle is read whole, which is
-    correct for a one file well and wrong for a crop, so the caller is expected to pass it.
+    ``view_path`` supplies the things a bundle cannot know: which capture the well came from, where in
+    it, its pixel size, its per cell table, and which colour the board's thumbnail shows. Without it the
+    bundle is read whole, which is correct for a one file well and wrong for a crop, so the caller is
+    expected to pass it.
 
-    A KNOWN COST: for a crop well this decodes the entire parent capture before cutting the window
-    out, so peak residency during a load is one capture rather than one well. That is the same cost
-    the repair pass pays, and the alternative is a second tiff reader that reads a window.
+    ONE COLOUR, NOT EVERY COLOUR. A bundle may embed a file per colour and a panel draws one plane, so
+    only the chosen colour is decoded (:func:`_full_panel_cid`) and ``fluorescence`` is that colour's
+    ``(1, H, W)``, or ``None`` when the bundle has no file for it.
+
+    A KNOWN COST: for a crop well this decodes the chosen colour's entire parent capture before cutting
+    the window out, so peak residency during a load is one capture plane rather than one well. That is
+    the same cost the repair pass pays, and the alternative is a second tiff reader that reads a window.
     """
-    from raman.session.view_repair import (_bundle_fl_stack, _bundle_well_frame,
+    from raman.session.view_repair import (_bundle_fl_planes, _bundle_well_frame,
                                            _existing_provenance, _manifest_um_per_px)
     from raman.session.well_view import read_view_obs
 
@@ -1034,8 +1058,13 @@ def read_full_panel(bundle_path: str, view_path: str | None = None, *,
         bf, roi, manifest, parent_hw = _bundle_well_frame(zf, origin, prior.get("full_shape"))
         if bf is None:
             raise ValueError(f"{bundle_path} has no bright field, so there is nothing to render")
-        fl = _bundle_fl_stack(zf, np.asarray(bf).shape[:2], manifest,
-                              parent_hw=parent_hw, roi=roi)
+        chosen = _full_panel_cid(zf, manifest, prior, cid)
+        fluorescence = None
+        if chosen is not None:
+            bundled = _bundle_fl_planes(zf, np.asarray(bf).shape[:2], manifest,
+                                        parent_hw=parent_hw, roi=roi, cids=(chosen,))
+            plane = bundled["planes"].get(chosen)
+            fluorescence = None if plane is None else plane[None, ...]
     um_per_px = prior.get("um_per_px")
     if um_per_px is None:
         um_per_px = _manifest_um_per_px(manifest)
@@ -1045,7 +1074,7 @@ def read_full_panel(bundle_path: str, view_path: str | None = None, *,
             obs = read_view_obs(view_path)
         except Exception:
             _logger.info("could not read the per cell table of %s", view_path, exc_info=True)
-    return FullPanel(well_id=str(well_id), fluorescence=fl, bright_field=np.asarray(bf),
+    return FullPanel(well_id=str(well_id), fluorescence=fluorescence, bright_field=np.asarray(bf),
                      um_per_px=um_per_px, obs=obs)
 
 

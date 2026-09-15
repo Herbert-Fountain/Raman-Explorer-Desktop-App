@@ -897,6 +897,77 @@ def test_a_bundle_with_no_bright_field_is_refused_rather_than_rendered_empty(tmp
         fb.read_full_panel(path, well_id="A1")
 
 
+def _write_v4_bundle(path, *, shape=(40, 60), levels=None):
+    """A schema 4 bundle: one member per colour, each a per-colour RGB export whose own plane holds that
+    colour's constant, so the colour a panel drew is identifiable from its pixels."""
+    levels = {"1": 2222, "2": 131} if levels is None else levels
+    keys = {"0": ("blue", 2), "1": ("green", 1), "2": ("red", 0)}
+    base = _write_bundle(path, shape=shape)
+    with zipfile.ZipFile(base) as zf:
+        members = {n: zf.read(n) for n in zf.namelist() if n != "fluorescence.tif"}
+    manifest = json.loads(members["manifest.json"])
+    manifest.pop("fluorescence", None)
+    manifest["schema_version"] = 4
+    manifest["fluorescence_channels"] = []
+    for cid, level in levels.items():
+        key, idx = keys[cid]
+        arr = np.zeros(tuple(shape) + (3,), np.uint16)
+        arr[..., idx] = level
+        buf = io.BytesIO()
+        tifffile.imwrite(buf, arr, photometric="rgb")
+        members[f"fluorescence_{key}.tif"] = buf.getvalue()
+        manifest["fluorescence_channels"].append({
+            "cid": cid, "slot": key, "filename": f"{key}.tif", "stored_as": f"fluorescence_{key}.tif",
+            "sha256": None, "rot": 0, "offset": [0, 0], "name": "", "mode": "intensity",
+            "collapse": "plane", "shape": list(shape), "readout_flatfield": None})
+    members["manifest.json"] = json.dumps(manifest).encode("utf-8")
+    with zipfile.ZipFile(base, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return base
+
+
+def test_a_per_colour_panel_defaults_to_the_colour_the_board_draws_first(tmp_path):
+    """The board's thumbnail for this well shows Red as its channel 0 (Green was not in the record),
+    so the full resolution export must draw Red too, not the first colour the bundle happens to hold."""
+    bundle = _write_v4_bundle(tmp_path / "A1.zip")
+    view = tmp_path / "A1.npz"
+    np.savez_compressed(view, well_id=np.array("A1"), bf=np.zeros((40, 60), np.float32),
+                        full_shape=np.array([40, 60]), origin=np.array([0, 0]),
+                        fl_image_cids=np.array(["2"]))
+    panel = fb.read_full_panel(bundle, str(view), well_id="A1")
+    assert panel.fluorescence.shape == (1, 40, 60)
+    assert int(panel.fluorescence.max()) == 131, "the export drew another colour than the board"
+
+
+def test_a_named_colour_is_the_one_drawn(tmp_path):
+    bundle = _write_v4_bundle(tmp_path / "A1.zip")
+    assert int(fb.read_full_panel(bundle, well_id="A1", cid="1").fluorescence.max()) == 2222
+    assert fb.read_full_panel(bundle, well_id="A1", cid="0").fluorescence is None, "no Blue file"
+
+
+def test_without_a_record_the_first_colour_in_slot_order_is_drawn(tmp_path):
+    bundle = _write_v4_bundle(tmp_path / "A1.zip")
+    assert int(fb.read_full_panel(bundle, well_id="A1").fluorescence.max()) == 2222
+
+
+def test_only_the_drawn_colour_is_decoded(tmp_path, monkeypatch):
+    """Memory guard: a panel draws one plane, so one colour member is decoded, not all of them."""
+    from raman.session import view_repair
+    decoded = []
+    real = view_repair._bundle_channel_plane
+
+    def _spy(zf, manifest, entry, *a, **k):
+        decoded.append(entry.get("cid"))
+        return real(zf, manifest, entry, *a, **k)
+
+    monkeypatch.setattr(view_repair, "_bundle_channel_plane", _spy)
+    bundle = _write_v4_bundle(tmp_path / "A1.zip", levels={"0": 500, "1": 2222, "2": 131})
+    panel = fb.read_full_panel(bundle, well_id="A1")
+    assert decoded == ["0"], decoded
+    assert int(panel.fluorescence.max()) == 500
+
+
 def test_the_bundle_loader_drives_a_real_export_end_to_end(tmp_path):
     """Everything joined up: an experiment folder on disk, the loader, the streaming export."""
     from raman.session.experiment_store import VIEWS_DIR, WELLS_DIR
