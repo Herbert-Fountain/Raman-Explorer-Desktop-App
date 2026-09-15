@@ -16,8 +16,10 @@ SAFETY (this is the point):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import zipfile
 
 
@@ -72,19 +74,85 @@ def _zinfo(name, ctype):
     return zi
 
 
+#: Chunk size for every streamed copy and hash: big enough that a ~1 GB whole-slide image moves in ~128
+#: reads, small enough that no member is ever held in memory whole.
+FILE_CHUNK = 8 * 1024 * 1024
+
+
+def file_sha256(path, chunk_size=None) -> str:
+    """SHA-256 hex digest of the file at ``path``, read in ``FILE_CHUNK`` pieces (never whole)."""
+    size = int(chunk_size or FILE_CHUNK)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            buf = f.read(size)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def _stream_file_into(zout, zinfo, source_path, expected_sha256):
+    """Copy ``source_path`` into the open zip as ``zinfo``, in chunks, hashing as it goes.
+
+    The manifest (written first) already records ``expected_sha256`` for this file, so the bytes that
+    land in the zip MUST be the bytes that were hashed. A file changed between the hash and the copy —
+    an export still being written, a sync client replacing it — raises instead of committing a bundle
+    whose manifest describes different pixels than it holds."""
+    h = hashlib.sha256()
+    with open(source_path, "rb") as src, zout.open(zinfo, "w", force_zip64=True) as dst:
+        while True:
+            buf = src.read(FILE_CHUNK)
+            if not buf:
+                break
+            h.update(buf)
+            dst.write(buf)
+    if h.hexdigest() != expected_sha256:
+        raise IOError(
+            f"{source_path} changed while the session was being saved (its bytes no longer match the "
+            "hash recorded in the manifest); the previous session file was left untouched — save again")
+
+
+def _stream_member_into(zout, zinfo, prior_zip, name):
+    """Copy-forward one member from the prior zip, in chunks (the read validates its CRC at the end)."""
+    with prior_zip.open(name) as src, zout.open(zinfo, "w", force_zip64=True) as dst:
+        shutil.copyfileobj(src, dst, FILE_CHUNK)
+
+
+def _check_entries(entries):
+    """Refuse an entry list the verify step could not catch: a duplicate name (the verify compares name
+    SETS, so a second member of the same name would pass it and shadow the first on read), or an
+    entry that has both or neither of ``produce`` / ``source_path``."""
+    seen = set()
+    for e in entries:
+        name = e["name"]
+        if name in seen:
+            raise ValueError(f"session entry {name!r} is listed twice")
+        seen.add(name)
+        if (e.get("produce") is None) == (e.get("source_path") is None):
+            raise ValueError(f"session entry {name!r} needs exactly one of produce / source_path")
+
+
 def write_zip_incremental(out_path, manifest, entries, prior_path=None,
                           expected_revision=None) -> dict:
     """Write ``out_path`` from ``entries`` (a list of dicts), atomically.
 
-    Each entry: ``{name, produce, source_hash, stored, copyforward}`` where
-    ``produce()`` returns the entry bytes (called only when we must serialize),
-    ``source_hash`` is a stable hash of the LOGICAL source (labels array, file bytes…)
-    used for the copy-forward decision, ``stored`` picks ZIP_STORED vs ZIP_DEFLATED,
-    and ``copyforward`` marks the entry eligible for copy-forward.
+    Each entry: ``{name, source_hash, stored, copyforward}`` plus EXACTLY ONE of
+
+    * ``produce`` — a callable returning the entry bytes (called only when we must serialize), or
+    * ``source_path`` — a file on disk, streamed into the zip in ``FILE_CHUNK`` pieces. Its
+      ``source_hash`` MUST be the file's SHA-256 hex digest (``file_sha256``): the copy re-hashes what
+      it writes and refuses on a mismatch. This is how the bright field and each fluorescence color
+      are embedded, so a multi-GB original is never held in memory.
+
+    ``source_hash`` is a stable hash of the LOGICAL source (labels array, file bytes…) used for the
+    copy-forward decision, ``stored`` picks ZIP_STORED vs ZIP_DEFLATED, and ``copyforward`` marks the
+    entry eligible for copy-forward (copied member-to-member in chunks too). Entry names must be unique.
 
     ``manifest`` (a dict) is written to ``manifest.json`` with ``entry_hashes`` added
     (the copy-forward entries' source hashes). Returns ``{'copied': [...],
     'written': [...]}``."""
+    _check_entries(entries)
     prior_hashes = read_manifest_hashes(prior_path)
     prior_names = set()
     prior_zip = None
@@ -112,8 +180,11 @@ def write_zip_incremental(out_path, manifest, entries, prior_path=None,
                             and name in prior_names
                             and prior_hashes.get(name) == e["source_hash"])
                 if can_copy:
-                    zout.writestr(_zinfo(name, ctype), prior_zip.read(name))
+                    _stream_member_into(zout, _zinfo(name, ctype), prior_zip, name)
                     result["copied"].append(name)
+                elif e.get("source_path") is not None:
+                    _stream_file_into(zout, _zinfo(name, ctype), e["source_path"], e["source_hash"])
+                    result["written"].append(name)
                 else:
                     zout.writestr(_zinfo(name, ctype), e["produce"]())
                     result["written"].append(name)

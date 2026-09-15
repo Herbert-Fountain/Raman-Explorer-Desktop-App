@@ -1,3 +1,5 @@
+import builtins
+import hashlib
 import json
 import os
 import zipfile
@@ -166,3 +168,106 @@ def test_write_zip_incremental_allows_a_non_stale_write(tmp_path):
     si.write_zip_incremental(out, {"revision": 1}, [])
     si.write_zip_incremental(out, {"revision": 2}, [], expected_revision=1)   # on-disk still 1 → ok
     assert si.read_manifest_revision(out) == 2
+
+
+# ---- file-backed (streamed) entries: the bright field and every fluorescence color ----------
+
+def _file_entry(name, path, copyforward=False):
+    return {"name": name, "source_path": str(path), "source_hash": si.file_sha256(path),
+            "stored": True, "copyforward": copyforward}
+
+
+class _ReadRecorder:
+    """Wraps a real binary file and records every read size — so a whole-file read() shows up."""
+
+    def __init__(self, f, sizes):
+        self._f, self._sizes = f, sizes
+
+    def read(self, n=-1):
+        self._sizes.append(n)
+        return self._f.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._f.close()
+        return False
+
+
+def test_file_sha256_matches_hashlib_on_the_whole_file(tmp_path):
+    p = tmp_path / "plane.bin"
+    data = bytes(range(256)) * 1000 + b"tail"
+    p.write_bytes(data)
+    assert si.file_sha256(p, chunk_size=97) == hashlib.sha256(data).hexdigest()
+
+
+def test_a_file_backed_entry_is_hashed_and_copied_in_chunks_never_read_whole(tmp_path, monkeypatch):
+    src = tmp_path / "fluorescence_green.tif"
+    data = os.urandom(10_007)                       # not a multiple of the chunk
+    src.write_bytes(data)
+    monkeypatch.setattr(si, "FILE_CHUNK", 1024)
+    sizes = []
+    real_open = builtins.open
+
+    def _recording_open(path, mode="r", *a, **k):
+        f = real_open(path, mode, *a, **k)
+        if str(path) == str(src) and "b" in mode:
+            return _ReadRecorder(f, sizes)
+        return f
+    monkeypatch.setattr(si, "open", _recording_open, raising=False)
+    out = tmp_path / "s.zip"
+    entry = _file_entry("fluorescence_green.tif", src)
+    si.write_zip_incremental(str(out), {"v": 1}, [entry])
+    assert _read_zip(out)["fluorescence_green.tif"] == data
+    assert sizes, "the source file was never read through the module's open()"
+    assert all(n == 1024 for n in sizes), f"a read was not chunked: {sorted(set(sizes))}"
+
+
+def test_a_file_that_changes_between_hash_and_copy_is_refused_and_the_prior_session_survives(tmp_path):
+    out = tmp_path / "s.zip"
+    si.write_zip_incremental(str(out), {"v": 1}, [{"name": "a.bin", "produce": lambda: b"GOOD",
+                                                  "source_hash": "ha", "stored": True,
+                                                  "copyforward": False}])
+    before = _read_zip(out)
+    src = tmp_path / "bf.tif"
+    src.write_bytes(b"ORIGINAL-BYTES")
+    entry = _file_entry("bright_field.tif", src)
+    src.write_bytes(b"REPLACED-BYTES")                 # changed after the manifest hash was taken
+    with pytest.raises(IOError, match="changed while the session was being saved"):
+        si.write_zip_incremental(str(out), {"v": 2}, [entry], prior_path=str(out))
+    assert _read_zip(out) == before
+    assert not os.path.exists(str(out) + ".tmp")
+
+
+def test_duplicate_entry_names_are_refused_before_anything_is_written(tmp_path):
+    out = tmp_path / "s.zip"
+    e = {"name": "fluorescence_blue.tif", "produce": lambda: b"x", "source_hash": "h",
+         "stored": True, "copyforward": False}
+    with pytest.raises(ValueError, match="listed twice"):
+        si.write_zip_incremental(str(out), {"v": 1}, [e, dict(e)])
+    assert not out.exists() and not os.path.exists(str(out) + ".tmp")
+
+
+def test_an_entry_needs_exactly_one_byte_source(tmp_path):
+    out = tmp_path / "s.zip"
+    both = {"name": "a", "produce": lambda: b"x", "source_path": str(tmp_path / "a"),
+            "source_hash": "h", "stored": True}
+    neither = {"name": "b", "source_hash": "h", "stored": True}
+    for bad in (both, neither):
+        with pytest.raises(ValueError, match="exactly one of produce / source_path"):
+            si.write_zip_incremental(str(out), {"v": 1}, [bad])
+
+
+def test_a_copyforward_file_entry_is_copied_from_the_prior_zip_without_opening_the_source(tmp_path):
+    src = tmp_path / "tiles.bin"
+    src.write_bytes(b"TILE-BYTES-1")
+    out = tmp_path / "s.zip"
+    first = _file_entry("tiles/t.bin", src, copyforward=True)
+    si.write_zip_incremental(str(out), {"v": 1}, [first])
+    missing = dict(first, source_path=str(tmp_path / "gone.bin"))   # same hash, file no longer there
+    res = si.write_zip_incremental(str(out), {"v": 2}, [missing], prior_path=str(out))
+    assert res["copied"] == ["tiles/t.bin"]
+    got = _read_zip(out)
+    assert got["tiles/t.bin"] == b"TILE-BYTES-1"
+    assert json.loads(got["manifest.json"])["v"] == 2
