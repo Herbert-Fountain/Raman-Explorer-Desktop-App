@@ -1404,6 +1404,7 @@ class _ExperimentPanel:
         """
         from raman.app.well_compare_dialog import WellCompareView
         from raman.session.well_compare import compare_records
+        from raman.session.well_view import PICTURE_KEYS
         if token != self._compare_generation:
             return                                # a newer selection has already been asked for
         lay = self._clear_comparison()
@@ -1427,8 +1428,11 @@ class _ExperimentPanel:
                                   f"padding:4px 8px; border-radius:3px; font-size:11px;")
             lay.addWidget(skipped)
         result = compare_records([rec for _w, rec in records], unreadable=unreadable)
+        # The record's colour keys travel with its picture: without them the view can only draw plane
+        # 0, the first LOADED colour, under numbers that are the first colour with READOUTS.
         images = {(str(rec.get("well_id", "")) or well_id):
-                  {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
+                  {"bf": rec.get("bf"), "fl": rec.get("fl_image"),
+                   **{key: rec[key] for key in PICTURE_KEYS if key in rec}}
                   for well_id, rec in records}
         counts = self._comparison_counts(records)
         # Remember WHICH gate these columns were counted at. The operator's way back to this tab is

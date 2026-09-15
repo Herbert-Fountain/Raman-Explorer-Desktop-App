@@ -429,6 +429,15 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
     return path
 
 
+#: The keys that say which colour each picture plane and the flat column are. A consumer handed a
+#: record's pictures without these can only draw plane 0, which is a different stain from the numbers
+#: beside it whenever a loaded colour has no readouts (see
+#: :func:`raman.session.well_compare.flat_colour_picture`), so every caller that passes a picture on
+#: passes these with it.
+PICTURE_KEYS = ("fl_image_cids", "fl_image_names", "fl_flat_cid", "fl_channels", "fl_channel_names",
+                "fl_colours_recorded")
+
+
 def read_view_record(path: str) -> dict:
     """Read a record back as a plain dict of arrays (0-d arrays for the scalars, as ``np.savez``
     stores them — callers use ``str(...)`` / ``float(...)``)."""

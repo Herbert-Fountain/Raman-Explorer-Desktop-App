@@ -59,7 +59,7 @@ def _flat_colour(record):
     label says so rather than naming a colour it never recorded.
     """
     from raman.session.well_view import colours_recorded
-    chans =[str(c) for c in np.asarray(record.get("fl_channels", np.zeros(0, dtype=str))).ravel()]
+    chans = [str(c) for c in np.asarray(record.get("fl_channels", np.zeros(0, dtype=str))).ravel()]
     recorded = colours_recorded(record)
     cid = str(record.get("fl_flat_cid")) if "fl_flat_cid" in record else (chans[0] if chans else "")
     if not cid:
@@ -81,6 +81,77 @@ def _colour_label(cid, name, recorded) -> str:
     slot = SLOT_BY_CID.get(str(cid))
     base = slot.label if slot is not None else f"channel {cid}"
     return f"{base} ({name})" if name and name != base else base
+
+
+#: The pooling key of a picture whose record does not say which colour it is
+#: (:func:`raman.session.well_view.colours_recorded`). Such pictures share a range with each other, as
+#: every picture did before colours existed, and never with a picture whose colour IS recorded.
+UNRECORDED_COLOUR = "unrecorded"
+
+
+def colour_name(colour) -> str:
+    """How a range caption names a pooling key from :func:`flat_colour_picture`: the colour's label, or
+    for an unrecorded colour the one channel such a record draws."""
+    from raman.imaging.fl_slots import SLOT_BY_CID
+    if colour == UNRECORDED_COLOUR:
+        return "channel 0"
+    slot = SLOT_BY_CID.get(str(colour))
+    return slot.label if slot is not None else f"channel {colour}"
+
+
+def missing_picture_note(record, holder="record") -> str:
+    """The sentence a panel prints when the colour of its numbers has no picture in ``holder``."""
+    got = _flat_colour(record)
+    label = got[1] if got is not None else "one colour"
+    return (f"The numbers for this well are {label}, and its {holder} holds no picture of that colour. "
+            f"No other colour's picture is drawn in its place.")
+
+
+def flat_colour_picture(record) -> dict:
+    """Which plane of a record's ``fl_image`` a surface draws beside the numbers it prints for the well.
+
+    Returns ``{"index": int | None, "colour": str | None, "label": str, "note": str}``. ``index`` is the
+    plane; ``None`` means draw no fluorescence and print ``note`` instead. ``colour`` is the key a
+    display range is pooled by: the colour id, or :data:`UNRECORDED_COLOUR`. ``label`` names the drawn
+    colour.
+
+    The numbers under a picture (medians, gate counts, rings, the per cell table) are the FLAT column,
+    the first colour that has readouts, while the record stores a plane for every LOADED colour, Blue
+    first. They differ whenever a loaded colour has no readouts (Object mode, replaced and not yet
+    recomputed) or a colour with readouts has no file. Drawing plane 0 put one stain's pixels under
+    another stain's numbers, so the plane is chosen by ``fl_image_cids``:
+
+    * the plane whose colour is ``fl_flat_cid``;
+    * when the record names that colour and holds no picture of it, no plane at all. Another colour's
+      picture is not a lesser version of the right one, it is a picture of a different stain;
+    * when no colour has readouts (``fl_flat_cid`` is ``""``), the first plane, since there is no number
+      beside it to contradict;
+    * a record written before colours were tracked (no ``fl_image_cids``) keeps plane 0, which is the
+      one image its readouts were measured on.
+    """
+    from raman.session.well_view import colours_recorded
+    out = {"index": None, "colour": None, "label": "", "note": ""}
+    if record.get("fl_image") is None:
+        return out
+    recorded = colours_recorded(record)
+    if "fl_image_cids" not in record:
+        got = _flat_colour(record)
+        out.update(index=0, colour=UNRECORDED_COLOUR,
+                   label=(got[1] if got is not None else _colour_label("0", "", False)))
+        return out
+    cids = [str(c) for c in np.asarray(record.get("fl_image_cids")).ravel()]
+    names = [str(n) for n in np.asarray(record.get("fl_image_names", np.zeros(0, dtype=str))).ravel()]
+    flat = str(record.get("fl_flat_cid")) if "fl_flat_cid" in record else ""
+    if flat and flat not in cids:
+        got = _flat_colour(record)
+        out.update(label=(got[1] if got is not None else ""), note=missing_picture_note(record))
+        return out
+    index = cids.index(flat) if flat else 0
+    cid = cids[index] if index < len(cids) else "0"
+    name = names[index].strip() if len(names) == len(cids) and index < len(names) else ""
+    out.update(index=index, colour=(cid if recorded else UNRECORDED_COLOUR),
+               label=_colour_label(cid, name, recorded))
+    return out
 
 
 #: ``channel_match`` values. ``None`` means nothing to say: the compared flat columns are one recorded

@@ -415,6 +415,10 @@ def _existing_provenance(view_path: str) -> dict:
             out["has_fl_image"] = "fl_image" in names
             if "fl_image_cids" in names:
                 out["fl_image_cids"] = tuple(str(c) for c in np.asarray(z["fl_image_cids"]).ravel())
+            if "fl_flat_cid" in names:
+                # The colour of the record's numbers: the figure board's full resolution export draws
+                # that colour, not the first picture plane (figure_board._full_panel_cid).
+                out["fl_flat_cid"] = str(z["fl_flat_cid"])
     except Exception:
         _logger.debug("could not read the provenance of %s", view_path, exc_info=True)
     return out
