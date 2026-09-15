@@ -57,7 +57,10 @@ VIEWS_DIR = "views"
 #: Per-colour captures (2026-09-14) did NOT bump it: a capture's optional ``fl_channels`` map is
 #: additive, the legacy single ``fl`` path is still written, and an earlier build that ignores the map
 #: opens that one real file of the same capture. Pinned by
-#: test_a_captures_colour_map_round_trips_and_an_older_reader_still_finds_one_file.
+#: test_a_captures_colour_map_round_trips_and_an_older_reader_still_finds_one_file. The per-colour
+#: ``fl_collapse`` rule map beside it is additive in the same way: a record without it reads every
+#: colour file by its plane rule, which is what the build that wrote such a record did. Pinned by
+#: test_capture_keeps_each_colours_collapse_rule.test_the_rules_round_trip_through_the_experiment_index.
 SCHEMA_VERSION = 1
 
 
