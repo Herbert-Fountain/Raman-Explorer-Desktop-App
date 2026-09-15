@@ -447,6 +447,43 @@ class DisplayMixin(_Base):
         for _s, _v in ((self._sld_bright, _vals[0]), (self._sld_contrast, _vals[1])):
             _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
 
+    def _on_layer_show_checkbox(self, which, checked):
+        """The operator ticked or unticked a "Show" checkbox beside an image's file (``which`` is ``"bf"`` or
+        a color's cid). It is the SAME switch as that image's Display toggle, not a second visibility state:
+        it sets the toggle, whose toggled signal repaints the layers and brings every checkbox back in step.
+        A toggle that cannot change (disabled, or already in that state) just re-syncs the checkbox."""
+        tgl = (getattr(self, "_tgl_bf", None) if which == "bf"
+               else (getattr(self, "_tgl_fl_channels", None) or {}).get(which))
+        if tgl is None or not tgl.isEnabled() or tgl.isChecked() == bool(checked):
+            self._sync_layer_show_checkboxes()
+            return
+        tgl.setChecked(bool(checked))
+
+    def _sync_layer_show_checkboxes(self):
+        """Put each "Show" checkbox in step with its Display toggle: the same ticked and enabled state, and
+        visible only while there is an image to show (a loaded bright field; a color holding a plane). Called
+        from every place a toggle can change, including the ones that write it with signals blocked (a load,
+        a Remove, a session restore), so a checkbox never disagrees with what is drawn. Its writes block
+        signals, so a sync never acts as an operator click."""
+        from raman.imaging import fl_slots as _fls
+        pairs = []
+        chk_bf, tgl_bf = getattr(self, "_chk_show_bf", None), getattr(self, "_tgl_bf", None)
+        if chk_bf is not None and tgl_bf is not None:
+            pairs.append((chk_bf, tgl_bf, self._state.get("bf_img") is not None))
+        fl = self._state.get("fl") or {}
+        toggles = getattr(self, "_tgl_fl_channels", None) or {}
+        for cid, widgets in (getattr(self, "_fl_row_widgets", None) or {}).items():
+            chk, tgl = widgets.get("show"), toggles.get(cid)
+            if chk is not None and tgl is not None:
+                pairs.append((chk, tgl, _fls.plane(fl, cid) is not None))
+        for chk, tgl, has_image in pairs:
+            if chk.isChecked() != tgl.isChecked():
+                chk.blockSignals(True)
+                chk.setChecked(tgl.isChecked())
+                chk.blockSignals(False)
+            chk.setEnabled(tgl.isEnabled())
+            chk.setVisible(has_image)
+
     def _on_toggle_layers(self, _=None):
         self._bf_item.setVisible(self._tgl_bf.isChecked())
         self._bf_detail.setVisible(self._tgl_bf.isChecked())
@@ -460,6 +497,7 @@ class DisplayMixin(_Base):
                    and getattr(_item, "image", None) is not None)
             _detail.setVisible(_on and _box_on and getattr(_detail, "image", None) is not None)
             _item.setVisible(self._fl_overview_visible(_cid))
+        self._sync_layer_show_checkboxes()
 
     def _apply_view_flip(self):
         try:
@@ -653,6 +691,7 @@ class DisplayMixin(_Base):
         if _btn is not None:
             _btn.setEnabled(bool(loaded))
         self._sync_fl_offset_controls()
+        self._sync_layer_show_checkboxes()
 
     def _fl_discard_confirmed(self, cid, verb):
         """True when replacing or removing color ``cid`` may go ahead: nothing derived from that color

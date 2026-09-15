@@ -347,6 +347,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._btn_remove_bf = btn_remove_bf
         btn_remove_bf.clicked.connect(self._remove_bf)
         _bf_name_row.addWidget(btn_remove_bf, 0)
+        self._build_bf_show_checkbox(_bf_name_row)
         grp1_layout.addLayout(_bf_name_row)
 
         # The operator loads the slide HERE, in the left column, but the multi-coverslip entry point
@@ -2371,17 +2372,32 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         chk_flatfield.toggled.connect(self._on_flatfield_toggled)
         ff_method_combo.currentIndexChanged.connect(self._on_flatfield_method_changed)
 
+    def _build_bf_show_checkbox(self, bf_name_row):
+        """The "Show" checkbox at the start of the bright field's file row. It is the same switch as the
+        Bright Field toggle in the Display group (:meth:`_on_layer_show_checkbox`), shown only while a bright
+        field is loaded (:meth:`_sync_layer_show_checkboxes`)."""
+        from qtpy.QtWidgets import QCheckBox
+        chk = QCheckBox("Show")
+        chk.setObjectName("chk_show_bf")
+        chk.setToolTip("Show or hide the bright field image on the canvas. Display only: the same switch as "
+                       "Bright Field in the Display group.")
+        chk.setChecked(True)
+        chk.setVisible(False)
+        chk.toggled.connect(lambda checked: self._on_layer_show_checkbox("bf", checked))
+        bf_name_row.insertWidget(0, chk, 0)
+        self._chk_show_bf = chk
+
     def _build_fl_channel_row(self, slot, form):
         """One color row of the fluorescence panel, added to ``form`` under the color's label. Returns its
-        widgets keyed "add", "remove", "file", "name", "mode", "gate", "details".
+        widgets keyed "add", "remove", "show", "file", "name", "mode", "gate", "details".
 
-        Every widget carries a stable objectName (btn_fl_add_<color>, btn_fl_remove_<color>,
+        Every widget carries a stable objectName (btn_fl_add_<color>, btn_fl_remove_<color>, chk_fl_show_<color>,
         lbl_fl_file_<color>, edt_fl_name_<color>, cmb_fl_mode_<color>, btn_fl_gate_<color>): the bright-
         field group also has "Add Tiff File" and "Remove", so a harness must never click by label. Each
         handler binds the color's cid as a DEFAULT argument, never a late-binding loop variable, so row k
         can only ever act on color k."""
-        from qtpy.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
-        from qtpy.QtWidgets import QVBoxLayout, QWidget
+        from qtpy.QtWidgets import QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit
+        from qtpy.QtWidgets import QPushButton, QVBoxLayout, QWidget
         cid, key, label = slot.cid, slot.key, slot.label
         box = QWidget()
         box_l = QVBoxLayout(box)
@@ -2401,8 +2417,15 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_remove.setToolTip(f"Unload the {label} fluorescence image together with its per-cell readouts and "
                               f"gate. The other colors, the bright field and the cells are kept.")
         btn_remove.setVisible(False)
+        # The same switch as this color's toggle in the Display group, beside the file it shows or hides.
+        chk_show = QCheckBox("Show")
+        chk_show.setObjectName(f"chk_fl_show_{key}")
+        chk_show.setToolTip(f"Show or hide the {label} fluorescence layer on the canvas. Display only: the same "
+                            f"switch as {label} Fluorescence in the Display group.")
+        chk_show.setVisible(False)
         file_row = QHBoxLayout()
         file_row.setContentsMargins(0, 0, 0, 0)
+        file_row.addWidget(chk_show, 0)
         file_row.addWidget(lbl_file, 1)
         file_row.addWidget(btn_remove, 0)
         box_l.addLayout(file_row)
@@ -2428,12 +2451,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         form.addRow(lbl_color, box)
         btn_add.clicked.connect(lambda *_a, _cid=cid: self._on_load_fl_channel(_cid))
         btn_remove.clicked.connect(lambda *_a, _cid=cid: self._remove_fl_channel(_cid))
+        chk_show.toggled.connect(lambda checked, _cid=cid: self._on_layer_show_checkbox(_cid, checked))
         btn_gate.clicked.connect(lambda *_a, _cid=cid: self._open_gate_dialog(_cid))
         # textEdited fires on USER keystrokes only (NOT textChanged): a programmatic setText during a
         # session restore or a row refresh must not mark a freshly loaded session dirty.
         edt_name.textEdited.connect(lambda _text, _cid=cid: self._on_fl_name_edited(_cid, _text))
         cmb_mode.currentIndexChanged.connect(lambda *_a, _cid=cid: self._on_fl_mode_changed(_cid))
-        return {"add": btn_add, "remove": btn_remove, "file": lbl_file, "name": edt_name,
+        return {"add": btn_add, "remove": btn_remove, "show": chk_show, "file": lbl_file, "name": edt_name,
                 "mode": cmb_mode, "gate": btn_gate, "details": details}
 
     def _build_laser_spot_controls(self, cfg, grp3, grp3_layout, cov_layout, btn_err_circle):

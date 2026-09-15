@@ -112,6 +112,7 @@ class _TargetingSurface(Protocol):
     _btn_err_circle: "QPushButton"            # checkable
     _export_btn: "QPushButton"
     _tgl_bf: "QPushButton"                    # checkable
+    _chk_show_bf: "QCheckBox"                 # "Show" beside the bright field's file; mirrors _tgl_bf
     _tgl_fl_channels: "dict[str, QPushButton]"   # cid -> checkable "<Color> Fluorescence" Display toggle
     _btn_flip_h: "QPushButton"               # checkable
     _btn_flip_v: "QPushButton"               # checkable
@@ -363,6 +364,9 @@ class _TargetingSurface(Protocol):
     def _on_bc_target_changed(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_bc(self, *args: Any, **kwargs: Any) -> Any: ...
     def _on_toggle_layers(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_layer_show_checkbox(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _sync_layer_show_checkboxes(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _build_bf_show_checkbox(self, *args: Any, **kwargs: Any) -> Any: ...   # TargetingWindow
     def _composite_fl_detail(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
     def _fl_offset(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _nudge_fl(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin

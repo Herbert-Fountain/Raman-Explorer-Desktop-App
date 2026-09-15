@@ -62,7 +62,7 @@ function raises `TypeError`.
 
 **The `fl_channels` flow** adds Blue, Green and Red from their own rows (defaults: the 2026-09-14 LaminB1
 exports in `~/Downloads`; override with `--bf`, `--fl-blue`, `--fl-green`, `--fl-red`), refuses the Blue file
-in the Red row, computes readouts on stand-in cells and checks each color was measured on its own plane,
+in the Red row, hides and shows a color and the bright field with the Show checkbox beside each file, computes readouts on stand-in cells and checks each color was measured on its own plane,
 sets Green's offset and checks only Green moved, gates Blue and Green through the real Gate dialog, picks
 Green for targeting, removes Blue, saves, clears the well, reopens, and checks every color again.
 `--rss-steady-mb`, `--rss-peak-mb`, `--rss-release-slack-mb` and `--rss-reopen-peak-mb` turn its memory

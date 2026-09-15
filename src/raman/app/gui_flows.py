@@ -913,8 +913,8 @@ def flow_fl_channels(objs, workdir, bf=None, fl=None, rss=None, shot=None, **_un
         return
     ctx.base_mb = rss_mb()
     print(f"    RSS with Targeting Setup open: {ctx.base_mb:.0f} MB", flush=True)
-    for phase in (_flc_load_bright_field, _flc_add_colors, _flc_compute_readouts, _flc_align_green,
-                  _flc_gate_and_target, _flc_remove_blue, _flc_save, _flc_reopen):
+    for phase in (_flc_load_bright_field, _flc_add_colors, _flc_show_checkboxes, _flc_compute_readouts,
+                  _flc_align_green, _flc_gate_and_target, _flc_remove_blue, _flc_save, _flc_reopen):
         if phase(ctx) is False:
             step(f"flow stopped after {phase.__name__}", False,
                  "a prerequisite failed; the later phases would only report its consequences")
@@ -1093,6 +1093,43 @@ def _same_values(a, b):
         x, y = a[k], b[k]
         if not (x == y or (x != x and y != y)):      # None == None holds; None never equals a number
             return False
+    return True
+
+
+def _flc_show_checkboxes(ctx):
+    """The "Show" checkbox beside each image's file is the same switch as that image's Display toggle. An
+    operator unticks Green's and the bright field's, and ticks them back from the Display group: each time
+    the checkbox, the toggle and the DRAWN layer must agree, and the other colors must not move."""
+    from qtpy.QtWidgets import QCheckBox, QPushButton
+    from raman.app import gui_probe
+    tw = ctx.tw
+    grp = group(ctx.central, _FL_GROUP)
+    green = named(grp, QCheckBox, "chk_fl_show_green")
+    bf = named(group(ctx.central, "Load Bright Field Image"), QCheckBox, "chk_show_bf")
+    others = {cid: tw._fl_item_pair(cid)[0].isVisible() for cid in ("0", "2")}
+    step("each loaded image has a ticked Show checkbox beside its file",
+         all(named(grp, QCheckBox, f"chk_fl_show_{k}").isVisibleTo(grp)
+             and named(grp, QCheckBox, f"chk_fl_show_{k}").isChecked() for k in _KEYS)
+         and bf.isChecked(), f"green={green.isChecked()} bf={bf.isChecked()}")
+    green.click()
+    gui_probe.settle(150)
+    step("unticking Green's Show hides Green's layer and unticks its Display toggle, and nothing else",
+         not green.isChecked() and not tw._tgl_fl_channels["1"].isChecked()
+         and not tw._fl_item_pair("1")[0].isVisible()
+         and {cid: tw._fl_item_pair(cid)[0].isVisible() for cid in ("0", "2")} == others,
+         f"toggle={tw._tgl_fl_channels['1'].isChecked()} drawn={tw._fl_item_pair('1')[0].isVisible()}")
+    named(ctx.central, QPushButton, "tgl_fl_green").click()
+    gui_probe.settle(150)
+    step("  ...and ticking Green Fluorescence in the Display group ticks the checkbox and draws it again",
+         green.isChecked() and tw._fl_item_pair("1")[0].isVisible(), f"checkbox={green.isChecked()}")
+    bf.click()
+    gui_probe.settle(150)
+    step("unticking the bright field's Show hides the bright field and unticks its Display toggle",
+         not bf.isChecked() and not tw._tgl_bf.isChecked() and not tw._bf_item.isVisible(),
+         f"toggle={tw._tgl_bf.isChecked()} drawn={tw._bf_item.isVisible()}")
+    bf.click()
+    gui_probe.settle(150)
+    step("  ...and ticking it again draws the bright field", bf.isChecked() and tw._bf_item.isVisible(), "")
     return True
 
 
