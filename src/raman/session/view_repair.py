@@ -546,11 +546,12 @@ def _bundle_fl_entries(manifest) -> list:
                         "legacy": False})
         return out
     block = m.get("fluorescence") if isinstance(m.get("fluorescence"), dict) else {}
-    names = [str(n) for n in (block.get("channel_names") or []) if n]
     prov = block.get("readout_flatfield")
     return [{"cid": "0", "slot": _fls.SLOT_BY_CID["0"].key, "stored_as": block.get("stored_as"),
              "rot": int(block.get("rot") or 0) % 4, "collapse": "max",
-             "name": names[0] if names else "",
+             # The same name opening the well gives it (an unnamed channel is "ch0", the name its gate
+             # groups were exported under), so a repaired record and a re-saved one name it alike.
+             "name": _fls.legacy_channel_name(block.get("channel_names")) if block else "",
              "provenance": ({str(k): dict(v or {}) for k, v in prov.items()}
                             if isinstance(prov, dict) else {}),
              "legacy": True}]

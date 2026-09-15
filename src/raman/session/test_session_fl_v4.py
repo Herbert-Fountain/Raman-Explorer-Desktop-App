@@ -358,7 +358,8 @@ def test_a_v3_session_opens_into_the_same_bundle_shape_in_its_display_colors_row
                             "stored_as": "fluorescence.tif", "sha256": "cd" * 32, "rot": 3,
                             "offset": [6, -1], "name": "SA-B-Gal", "mode": "intensity",
                             "collapse": "max", "shape": [H, W],
-                            "readout_flatfield": {"applied": True, "method": "local"}}
+                            "readout_flatfield": {"applied": True, "method": "local", "rot": 3,
+                                                  "offset": [6, -1]}}
     assert np.array_equal(item["res"]["plane"], np.full((H, W), 77, np.uint8))
     assert [c["fl"] for c in bundle["cells"]] == [{"1": 7714.2}, {"1": 1203.9}]
     assert [c["fl_raw"] for c in bundle["cells"]] == [{"1": 7801.5}, {"1": 1250.0}]

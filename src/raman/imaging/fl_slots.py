@@ -420,6 +420,24 @@ def _pair_or_default(value, default):
     return list(default)
 
 
+# The name the pre-per-colour build gave an unnamed channel: ``ch{plane index}``, and a v3 session's one
+# collapsed plane is index 0.
+LEGACY_UNNAMED_CHANNEL = "ch0"
+
+
+def legacy_channel_name(channel_names) -> str:
+    """The stain name a schema-3 session's ONE channel carries into its color row: its recorded name, or
+    ``"ch0"`` when it had none (no names recorded, or a blank one).
+
+    Not the row's color label. The old build named an unnamed channel ``ch0`` everywhere, including the
+    WITec point names its gate groups are persisted by (``ch0_positive_c42_p0``); falling back to the row
+    label would export the same well's cells as ``Green_positive_…`` after the upgrade, splitting bands
+    collected before and after it into two gate groups for one gated population. A named channel keeps
+    its name as recorded."""
+    first = str((list(channel_names or []) or [""])[0])
+    return first if first.strip() else LEGACY_UNNAMED_CHANNEL
+
+
 def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
     """Carry a schema-v3 session's ONE fluorescence image into the fixed color rows. Pure.
 
@@ -438,10 +456,20 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
     2. Only id ``"0"`` exists after v3's single-plane collapse. A key that maps elsewhere (a
        pre-collapse multi-plane session) or not at all is DROPPED and named in ``warnings`` — never
        moved onto another color's row. Two keys that land on the same id (the last one wins, as in
-       migrate_fl_identity) are reported too.
+       migrate_fl_identity) are reported too. This is decided BEFORE migrate_fl_identity runs, because
+       with at most one recorded name its single-channel fallback maps EVERY key to ``"0"``: only
+       ``"0"``, ``"ch0"`` and a recorded name at index 0 can name the one plane — plus the documented
+       rename recovery, a name key beside exactly ONE recorded name (a gate keyed "Live/Dead" after
+       the channel was renamed "Live&Dead"). A plane id ``"1"``/``"2"``, a ``chN`` with N > 0, or a
+       name with no recorded name to be a renamed form of is dropped, named as the session saved it.
     3. ``gate_channel`` is that row's id exactly when a gate survived; ``collapse`` is ``"max"`` (the
        per-pixel max-merge the stored readouts were measured on, so they reproduce); rotation, offset,
-       original filename, name, ``bc.fl`` and ``fl_visible`` are carried.
+       original filename, name, ``bc.fl`` and ``fl_visible`` are carried. An unnamed channel is named
+       ``"ch0"`` (:func:`legacy_channel_name`), the name its gate groups were exported under.
+    4. When the row has per-cell readouts, its provenance records the saved rotation and offset (the
+       alignment those readouts correspond to), so a later rotate or nudge marks them out of date
+       (:func:`readouts_out_of_date`). Only ``rot`` / ``offset`` are added — an alignment-only record
+       when the session predates provenance; the flat-field fields are never invented or changed.
 
     Returns ``{"channels": [v4 manifest entry] (0 or 1), "cells": list | None (new dicts; the inputs are
     never mutated), "gates": {cid: gate}, "gate_channel": cid | None,
@@ -479,9 +507,24 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
     mig_names = names or [""]
     dropped, collided = set(), set()
 
+    def _names_plane_zero(key):
+        """Whether ``key`` can name the image's ONE plane (rule 2). A recorded name resolves by its
+        index; a decimal id or ``chN`` by its number; any other name only by the rename recovery."""
+        ks = str(key)
+        if ks in names:
+            return names.index(ks) == 0
+        number = ks[2:] if ks.startswith("ch") else ks
+        if number.isdigit():
+            return int(number) == 0
+        return len(names) == 1
+
     def _rekey(d, what):
         if not isinstance(d, dict) or not d:
             return {}
+        # Screen first: fed a one-entry name list, migrate_fl_identity would map another plane's key
+        # onto "0" (its single-channel fallback), and that value would replace plane 0's on the row.
+        dropped.update(str(k) for k in d if not _names_plane_zero(k))
+        d = {k: v for k, v in d.items() if _names_plane_zero(k)}
         got, lost = _flc.migrate_fl_identity(d, mig_names, report=True)
         if len(got) + len(lost) < len(d):
             collided.add(what)
@@ -517,13 +560,26 @@ def migrate_v3_fluorescence(fl_block, display, cells, gates) -> dict:
         offset = [0, 0]
     shape = b.get("shape")
     _bc_block = display.get("bc") if isinstance(display.get("bc"), dict) else {}
+    # Rule 4: the alignment the stored readouts correspond to. A v3 compute never recorded it, and
+    # readouts_out_of_date cannot call readouts stale without it, so a rotate or nudge after reopening
+    # left them "✓" and the export manifest said they were current. The saved rotation and offset are
+    # the alignment the session's readouts were saved with; readouts already stale AT that save (a v3
+    # nudge without a recompute) cannot be told from a v3 file, but no later change goes unflagged.
+    # setdefault never overrides a recorded value, and nothing else is added: the flat-field fields
+    # ("applied", "method", "scope") stay exactly as saved, or absent when the session predates
+    # provenance — which every flat-field reader treats exactly as no record.
+    prov = dict(rf[cid]) if isinstance(rf.get(cid), dict) else None
+    if any(cid in c[k] for c in (out["cells"] or []) for k in ("fl", "fl_raw") if isinstance(c.get(k), dict)):
+        prov = dict(prov or {})
+        prov.setdefault("rot", rot)
+        prov.setdefault("offset", list(offset))
     out["channels"] = [{
         "cid": cid, "slot": slot.key, "filename": b.get("filename"), "stored_as": b.get("stored_as"),
-        "sha256": b.get("sha256"), "rot": rot, "offset": offset, "name": (names[0] if names else ""),
+        "sha256": b.get("sha256"), "rot": rot, "offset": offset, "name": legacy_channel_name(names),
         "mode": "intensity", "collapse": "max",
         "shape": ([int(n) for n in shape[-2:]]
                   if isinstance(shape, (list, tuple)) and len(shape) >= 2 else None),
-        "readout_flatfield": (dict(rf[cid]) if isinstance(rf.get(cid), dict) else None),
+        "readout_flatfield": prov,
     }]
     out["display"]["fl_channels"] = {cid: {
         "visible": bool(display.get("fl_visible", True)),

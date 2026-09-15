@@ -791,7 +791,8 @@ def test_migrate_v3_places_the_single_channel_in_its_display_colors_row(color, c
                      "filename": "A1_SA-B-Gal.tif", "stored_as": "fluorescence.tif",
                      "sha256": "ab" * 32, "rot": 1, "offset": [4, -6], "name": "SA-B-Gal",
                      "mode": "intensity", "collapse": "max", "shape": [34, 36],
-                     "readout_flatfield": _PROV_V3}
+                     # the saved alignment its readouts correspond to (rule 4), beside the v3 provenance
+                     "readout_flatfield": dict(_PROV_V3, rot=1, offset=[4, -6])}
     assert out["warnings"] == []
 
 
@@ -809,7 +810,7 @@ def test_migrate_v3_rekeys_a_name_keyed_pre_2026_07_08_session():
     out = fl_slots.migrate_v3_fluorescence(block, {"fl_color": "red"}, cells, gates)
     assert out["cells"][0]["fl"] == {"2": 88.5} and out["cells"][0]["fl_raw"] == {"2": 91.25}
     assert out["gates"] == {"2": _GATE_V3} and out["gate_channel"] == "2"
-    assert out["channels"][0]["readout_flatfield"] == _PROV_V3
+    assert out["channels"][0]["readout_flatfield"] == dict(_PROV_V3, rot=1, offset=[4, -6])
 
 
 def test_migrate_v3_treats_empty_channel_names_beside_a_block_as_one_channel():
@@ -818,7 +819,7 @@ def test_migrate_v3_treats_empty_channel_names_beside_a_block_as_one_channel():
         _v3_block(channel_names=[]), {"fl_color": "green"}, _v3_cells(), {"0": copy.deepcopy(_GATE_V3)})
     assert out["cells"][0]["fl"] == {"1": 7714.2} and out["cells"][1]["fl_raw"] == {"1": 1250.0}
     assert out["gates"] == {"1": _GATE_V3} and out["gate_channel"] == "1"
-    assert out["channels"][0]["name"] == ""
+    assert out["channels"][0]["name"] == "ch0"            # the name its gate groups were exported under
     assert out["warnings"] == []
 
 
