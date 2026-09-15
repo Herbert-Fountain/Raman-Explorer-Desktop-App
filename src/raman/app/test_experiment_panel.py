@@ -799,14 +799,14 @@ _BF_SHAPE = ((20, 30), (20, 40), (30, 30), (16, 48), (36, 24), (24, 60))
 def _with_views(tmp_path, wells, capture=None):
     """An experiment whose wells have REAL view records on disk, each with its OWN pictures."""
     import numpy as np
-    from raman.session.well_view import write_view_record
+    from raman.session.well_view import fl_state_from_planes, write_view_record
     e = new_experiment(name="Fake", experiment_id="testexp")
     e.folder = str(tmp_path)
     for i, wid in enumerate(wells):
         level = _BF_LEVEL[i % len(_BF_LEVEL)]
         shape = _BF_SHAPE[i % len(_BF_SHAPE)]
         st = {"bf_img": np.full(shape, level, dtype=np.float32),
-              "fl": {"stack": np.full((1,) + shape, level + _FL_OFFSET, dtype=np.float32)},
+              "fl": fl_state_from_planes({"0": np.full(shape, level + _FL_OFFSET, dtype=np.float32)}),
               "mosaic_cells": [{"id": 1, "x": 1.0, "y": 1.0, "area_px": 100.0,
                                 "fl": 10.0 * (i + 1), "fl_raw": 20.0, "excluded": False}],
               "labels": np.zeros(shape, dtype=np.int32), "um_per_px": 0.65}

@@ -16,7 +16,7 @@ import pytest
 import tifffile
 
 from raman.session import view_repair
-from raman.session.well_view import read_view_record, write_view_record
+from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
 
 
 def _encode(array, member):
@@ -187,7 +187,7 @@ def _record_with_a_legacy_fl_image(path, cells, shape=_LEGACY_SHAPE, well_id="A1
     """A record exactly as the pre-2026-07-28 writer produced one: everything current except that
     ``fl_image`` is the stack strided with 2-D logic."""
     fl = np.zeros((1,) + shape, dtype=np.uint16)
-    write_view_record({"bf_img": np.zeros(shape, np.uint16), "fl": {"stack": fl},
+    write_view_record({"bf_img": np.zeros(shape, np.uint16), "fl": fl_state_from_planes({"0": fl[0]}),
                        "mosaic_cells": cells}, str(path), well_id=well_id)
     rec = read_view_record(str(path))
     step = int(np.ceil(max(shape) / 768.0))
@@ -208,7 +208,7 @@ def test_a_malformed_fluorescence_thumbnail_needs_repair(tmp_path):
 def test_a_well_formed_thumbnail_is_left_alone(tmp_path):
     """The control: an image that satisfies the contract must not be dragged through a rebuild."""
     write_view_record({"bf_img": np.zeros(_LEGACY_SHAPE, np.uint16),
-                       "fl": {"stack": np.zeros((1,) + _LEGACY_SHAPE, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.zeros(_LEGACY_SHAPE, np.uint16)}),
                        "mosaic_cells": _cells(3)}, str(tmp_path / "A1.npz"), well_id="A1")
     assert view_repair.record_needs_repair(str(tmp_path / "A1.npz")) is False
 
@@ -322,7 +322,7 @@ def _saved_record(path, *, well_id="A1", capture_id="cap_001", origin=(1380, 80)
              "labels": np.ones(shape, np.int32),
              "um_per_px": um_per_px}
     if with_fl:
-        state["fl"] = {"stack": np.zeros((1,) + shape, np.uint16)}
+        state["fl"] = fl_state_from_planes({"0": np.zeros(shape, np.uint16)})
     write_view_record(state, str(path), well_id=well_id, capture_id=capture_id, origin=origin)
     return str(path)
 
@@ -494,7 +494,7 @@ def test_the_carried_forward_picture_is_the_records_own_not_the_bright_field(tmp
     that is a different constant from the bright field, so a rebuild that carried the wrong array
     forward (or re-derived one from the bright field) lands on different numbers."""
     state = {"bf_img": np.full((60, 40), 3, np.uint16),
-             "fl": {"stack": np.full((1, 60, 40), 77, np.uint16)},
+             "fl": fl_state_from_planes({"0": np.full((60, 40), 77, np.uint16)}),
              "mosaic_cells": _NAN_CELL}
     view = str(tmp_path / "A1.npz")
     write_view_record(state, view, well_id="A1")
@@ -561,7 +561,7 @@ def _record_of_the_whole_capture(path, parent, origin, *, fl_fill):
     the capture's, and its fluorescence thumbnail is the capture's too. This is what a well saved
     before the crop was applied leaves on disk."""
     write_view_record({"bf_img": np.full(parent, 3, np.uint16),
-                       "fl": {"stack": np.full((1,) + parent, fl_fill, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.full(parent, fl_fill, np.uint16)}),
                        "mosaic_cells": _NAN_CELL},
                       str(path), well_id="A1", capture_id="cap_001", origin=origin)
     return str(path)
@@ -624,7 +624,7 @@ def test_a_window_slid_along_the_capture_is_also_refused(tmp_path):
     cells."""
     parent, well = (1536, 1536), (768, 768)
     write_view_record({"bf_img": np.full(well, 3, np.uint16),
-                       "fl": {"stack": np.full((1,) + well, 77, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.full(well, 77, np.uint16)}),
                        "mosaic_cells": _NAN_CELL},
                       str(tmp_path / "A1.npz"), well_id="A1", origin=(400, 300))
     view = str(tmp_path / "A1.npz")
@@ -641,7 +641,7 @@ def test_an_unchanged_frame_still_carries_its_picture(tmp_path):
     bundle shape, same origin — the picture stays, with its own distinct value."""
     parent, origin = (60, 40), (1380, 80)
     write_view_record({"bf_img": np.full(parent, 3, np.uint16),
-                       "fl": {"stack": np.full((1,) + parent, 77, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.full(parent, 77, np.uint16)}),
                        "mosaic_cells": _NAN_CELL},
                       str(tmp_path / "A1.npz"), well_id="A1", origin=origin)
     view = str(tmp_path / "A1.npz")

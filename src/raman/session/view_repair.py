@@ -69,7 +69,7 @@ import zipfile
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
-from raman.session.well_view import write_view_record
+from raman.session.well_view import fl_state_from_planes, write_view_record
 
 _logger = _get_logger("view_repair")
 
@@ -763,9 +763,10 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
         "mosaic_cells": bundle_cells(bundle_path),
         # The record first, the bundle manifest second. Never NaN when either can answer.
         "um_per_px": prior.get("um_per_px") or _manifest_um_per_px(manifest),
-        "fl": {"stack": fl_stack,
-               "readout_flatfield": ((manifest or {}).get("fluorescence") or {})
-               .get("readout_flatfield") or {}},
+        "fl": fl_state_from_planes(
+            {} if fl_stack is None else {"0": fl_stack[0]},
+            readout_flatfield=((manifest or {}).get("fluorescence") or {})
+            .get("readout_flatfield") or {}),
     }
     written = write_view_record(state, view_path, well_id=well_id,
                                 capture_id=(prior.get("capture_id", "") if capture_id is None

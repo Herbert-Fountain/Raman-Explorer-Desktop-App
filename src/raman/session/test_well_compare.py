@@ -14,7 +14,7 @@ from raman.session.well_compare import (
     fl_comparability,
     well_summary,
 )
-from raman.session.well_view import read_view_record, write_view_record
+from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
 
 
 def _state(fl_values, um_per_px=0.65, n=None):
@@ -23,7 +23,7 @@ def _state(fl_values, um_per_px=0.65, n=None):
              for i, v in enumerate(fl_values)]
     if n:
         cells = cells[:n]
-    return {"bf_img": np.zeros((20, 30), dtype=np.float32), "fl": {"stack": np.ones((20, 30))},
+    return {"bf_img": np.zeros((20, 30), dtype=np.float32), "fl": fl_state_from_planes({"0": np.ones((20, 30))}),
             "mosaic_cells": cells, "labels": np.zeros((20, 30), dtype=np.int32),
             "um_per_px": um_per_px}
 

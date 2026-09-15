@@ -385,10 +385,10 @@ def test_one_real_record_reaches_the_single_well_caption(_app, tmp_path):
     function stops producing it. Allowing a single well is what made this path reachable at all.
     """
     from raman.session.well_compare import compare_wells
-    from raman.session.well_view import read_view_record, write_view_record
+    from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
 
     state = {"bf_img": np.zeros((240, 320), dtype=np.float32),
-             "fl": {"stack": np.full((1, 240, 320), 500.0, dtype=np.float32)},
+             "fl": fl_state_from_planes({"0": np.full((240, 320), 500.0, dtype=np.float32)}),
              "mosaic_cells": [{"id": 1, "x": 3, "y": 4, "area_px": 20, "fl": {"0": 500.0},
                                "fl_raw": {"0": 500.0}}]}
     path = write_view_record(state, str(tmp_path / "A1.npz"), well_id="A1", capture_id="cap_001")
@@ -521,12 +521,12 @@ def test_real_view_records_render_a_fluorescence_picture(_app, tmp_path):
     its own input cannot see that class of bug.
     """
     from raman.session.well_compare import compare_wells
-    from raman.session.well_view import read_view_record, write_view_record
+    from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
 
     paths = []
     for wid, level in (("A1", 100.0), ("A3", 900.0)):
         state = {"bf_img": np.zeros((900, 1200), dtype=np.float32),
-                 "fl": {"stack": np.full((1, 900, 1200), level, dtype=np.float32)},
+                 "fl": fl_state_from_planes({"0": np.full((900, 1200), level, dtype=np.float32)}),
                  "mosaic_cells": [{"id": 1, "x": 3, "y": 4, "area_px": 20, "fl": {"0": level},
                                    "fl_raw": {"0": level}}]}
         paths.append(write_view_record(state, str(tmp_path / f"{wid}.npz"), well_id=wid,
@@ -552,12 +552,12 @@ def test_the_shipped_default_never_prints_the_confident_claim(_app, tmp_path):
     about a literal this test chose.
     """
     from raman.session.well_compare import compare_wells
-    from raman.session.well_view import read_view_record, write_view_record
+    from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
 
     paths = []
     for wid, level in (("A1", 100.0), ("A3", 900.0)):
         state = {"bf_img": np.zeros((240, 320), dtype=np.float32),
-                 "fl": {"stack": np.full((1, 240, 320), level, dtype=np.float32)},
+                 "fl": fl_state_from_planes({"0": np.full((240, 320), level, dtype=np.float32)}),
                  "mosaic_cells": [{"id": 1, "x": 3, "y": 4, "area_px": 20, "fl": {"0": level},
                                    "fl_raw": {"0": level}}]}
         paths.append(write_view_record(state, str(tmp_path / f"{wid}.npz"), well_id=wid,
