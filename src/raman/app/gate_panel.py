@@ -85,6 +85,7 @@ from qtpy.QtWidgets import (
 )
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.session.well_compare import comparable_by_construction
 from raman.session.well_gate import QUANTITIES, gate_wells
 
 _logger = _get_logger("gate_panel")
@@ -683,7 +684,8 @@ class GatePanel(QWidget):
         if not self._records:
             self._banner.setVisible(False)
             return
-        bg, fg, edge = _TIER_A if verdict.get("comparable") else _TIER_B
+        # The label every comparison surface reads: a shared exposure of two stains is not Tier A.
+        bg, fg, edge = _TIER_A if comparable_by_construction(verdict) else _TIER_B
         text = verdict.get("reason") or ""
         if verdict.get("caveat"):
             text = f"{text}  {verdict['caveat']}"
@@ -824,7 +826,7 @@ class GatePanel(QWidget):
             w = csv.writer(fh)
             w.writerow([f"# threshold: above {result['threshold']}"])
             w.writerow([f"# quantity: {result['quantity']}"])
-            w.writerow([f"# comparable: {bool(verdict.get('comparable'))}"])
+            w.writerow([f"# comparable: {comparable_by_construction(verdict)}"])
             w.writerow([f"# {verdict.get('reason', '')}"])
             if verdict.get("caveat"):
                 w.writerow([f"# {verdict['caveat']}"])

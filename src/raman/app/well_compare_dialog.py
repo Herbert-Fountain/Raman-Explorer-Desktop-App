@@ -581,9 +581,9 @@ class WellCompareView(QWidget):
         caption asserted "A brighter panel is a brighter well". Everything that weakens its wording on
         the verdict must call this, so a fourth surface cannot re-open the same gap.
         """
+        from raman.session.well_compare import comparable_by_construction
         verdict = self._result.get("comparability") or {}
-        return (bool(verdict.get("comparable")) and not verdict.get("caveat")
-                and not verdict.get("channel_caveat"))
+        return comparable_by_construction(verdict) and not verdict.get("caveat")
 
     def _verdict_claim(self):
         """Which range caption this verdict licenses — see :data:`_RANGE_CLAIM_OK`.

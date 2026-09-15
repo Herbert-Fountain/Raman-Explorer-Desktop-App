@@ -245,6 +245,22 @@ def fl_comparability(records) -> dict:
         f"instant, so their fluorescence is comparable by construction."), caveat)
 
 
+def comparable_by_construction(verdict) -> bool:
+    """May a surface LABEL this comparison comparable (Tier A, "Comparable", ``# comparable: True``)?
+
+    ``comparable`` alone answers whether the wells share an exposure. A shared exposure of two
+    DIFFERENT stains, or of stains the records cannot match (``channel_caveat``), is not a comparison
+    of one stain in two wells, so no label that certifies the comparison may be printed over it. The
+    flat-field caveat is different in kind: the wells ARE one stain in one exposure, the illumination
+    was simply not removed, and the surfaces keep the tier and print that caveat beside it, as they
+    always have. Every surface that labels a verdict reads this one expression, so a stain caveat
+    cannot demote Compare Wells and leave the Trends title, the Gate and Counts banner and the exported
+    tables vouching for the same wells.
+    """
+    verdict = verdict or {}
+    return bool(verdict.get("comparable")) and not verdict.get("channel_caveat")
+
+
 def compare_records(records, unreadable=()) -> dict:
     """Summarise records that have ALREADY been read, and say whether they are comparable.
 

@@ -61,7 +61,12 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
-from raman.session.well_compare import fl_comparability, flat_colour_picture, missing_picture_note
+from raman.session.well_compare import (
+    comparable_by_construction,
+    fl_comparability,
+    flat_colour_picture,
+    missing_picture_note,
+)
 from raman.session.well_gate import QUANTITIES, gate_wells
 
 _logger = _get_logger("figure_board")
@@ -658,7 +663,9 @@ PER_CELL_COLUMNS = ("Well", "Cell", "Fluorescence", "Quantity", "Threshold", "Ga
 
 
 def _verdict_text(verdict) -> tuple:
-    label = _TIER_A_LABEL if (verdict or {}).get("comparable") else _TIER_B_LABEL
+    # Not ``comparable`` alone: two stains from one exposure are not a comparable pair, and a row that
+    # says "Comparable" is what a reader filtering this column acts on.
+    label = _TIER_A_LABEL if comparable_by_construction(verdict) else _TIER_B_LABEL
     note = str((verdict or {}).get("reason") or "")
     caveat = (verdict or {}).get("caveat")
     if caveat:
