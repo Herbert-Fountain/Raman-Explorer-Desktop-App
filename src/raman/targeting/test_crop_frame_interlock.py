@@ -9,6 +9,10 @@ stage coordinate is shifted by that offset. Measured through the app's own plann
 Nothing in the export gate looked at where a landmark IS. This is that check, plus the two pieces of
 state it reads: the crop origin a bundle records, and its clearing when a new image is loaded (a
 stale origin would silently switch the check off for the next image).
+
+Both writers of a WITec coordinate file are covered, because there are two: the gated export through
+``_export_block``, and the Optimal Sensor Placement grid export, which builds its own pixel->stage fit
+from the same landmarks and so had to be made to ask the same question.
 """
 import pytest
 from qtpy.QtWidgets import QApplication
@@ -36,7 +40,7 @@ def test_a_landmark_off_the_image_refuses_the_export_and_says_by_how_much():
     reason = landmark_frame_block_reason(_lms((10, 10), (7388.0, 4180.0)), (6560, 6560))
     assert reason is not None
     assert "L2" in reason and "829" in reason          # 7388 - (6560 - 1) px past the far edge
-    assert "6560" in reason and "fit RMS" in reason.lower() or "rms" in reason.lower()
+    assert "6560" in reason and "rms" in reason.lower()
 
 
 def test_a_negative_landmark_pixel_is_refused_too():
@@ -81,6 +85,33 @@ def test_the_export_gate_refuses_a_frame_mismatch_before_it_writes_anything():
     assert "different frame" in (win._export_block(prev) or "")
     win._state["crop_origin"] = (45.0, 5.0)                    # a declared crop: geometry stands down
     assert win._export_block(prev) is None
+
+
+def test_the_sensor_grid_export_consults_the_same_interlock():
+    """The OTHER writer of a WITec CSV, which does not pass through ``_export_block`` at all.
+
+    The Optimal Sensor Placement "Export" button builds its own pixel->stage fit from the same
+    landmarks and writes its own coordinate file, gated only by: three complete landmarks, the stage
+    pairs filled in, the fit RMS, and the hull clip. Those are exactly the gates a constant frame
+    offset is invisible to, so without this consultation the main export would be refused while this
+    one still wrote coordinates tens of millimetres off with every message green.
+    """
+    import types
+    from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+    from raman.targeting.test_export_unification import _StubWindow, _state
+
+    win = _StubWindow(_state(), "")          # no output path: the gate AFTER the frame check speaks
+    win._state["landmarks"] = _lms((10.0, 10.0), (90.0, 15.0), (85.0, 92.0), (900.0, 900.0))
+    win._selected_sensor_cells = lambda: list(win._state["mosaic_cells"])
+    win._export_sensor_grid = types.MethodType(SensorPlacementMixin._export_sensor_grid, win)
+
+    msg = win._export_sensor_grid()
+    assert msg.startswith("ERROR: ") and "different frame" in msg
+    # A declared crop origin stands the geometry down here exactly as it does at the main gate, and the
+    # next gate in line then speaks — which is what proves the refusal above was the frame check and
+    # not some other guard this stub happens to trip.
+    win._state["crop_origin"] = (45.0, 5.0)
+    assert win._export_sensor_grid() == "ERROR: set an Output CSV path in Targeting Setup."
 
 
 def test_restoring_a_session_always_sets_the_crop_origin_it_knows_about(_app):
