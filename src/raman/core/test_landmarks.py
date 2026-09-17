@@ -186,6 +186,28 @@ def test_landmarks_pixels_only_keeps_pixel_clears_stage_and_z():
     assert lms[0]["stage"] == [10, 20]                        # input NOT mutated
 
 
+def test_landmarks_shifted_moves_only_the_pixel_into_the_crops_frame():
+    """The landmark sibling of capture_split._translated_cell: a crop moves the PIXEL frame and
+    nothing else. Stage µm is a physical stage position, z is a focus height — a crop moves neither."""
+    lms = [{"label": "A", "pixel": [15.0, 27.0], "stage": [111.0, 222.0], "z": 3.0},
+           {"label": "B", "pixel": None, "stage": [333.0, 444.0], "z": None}]
+    out = lm.landmarks_shifted(lms, 10, 20)
+    assert [o["pixel"] for o in out] == [[5.0, 7.0], None]
+    assert [o["stage"] for o in out] == [[111.0, 222.0], [333.0, 444.0]]
+    assert [o["z"] for o in out] == [3.0, None] and [o["label"] for o in out] == ["A", "B"]
+    assert lms[0]["pixel"] == [15.0, 27.0], "input not mutated"
+
+
+def test_landmarks_shifted_keeps_a_pixel_that_falls_outside_the_crop():
+    """One slide's landmarks are shifted into EVERY well's frame, so a landmark clicked in a
+    neighbouring well lands outside this crop — negative, or past its far edge. It is still a
+    correctly placed constraint on the same global fit, and dropping it would leave a well with too
+    few landmarks to fit at all (Herb's layout puts all 8 in the four CORNER wells)."""
+    out = lm.landmarks_shifted([{"label": "far", "pixel": [10.0, 10.0], "stage": [1.0, 2.0]}], 500, 0)
+    assert out[0]["pixel"] == [-490.0, 10.0]
+    assert lm.n_complete(out) == 1, "an out-of-crop landmark still counts toward the fit"
+
+
 def test_landmark_pixel_z_arrays_returns_pixel_not_stage():
     import numpy as np
     lms = [

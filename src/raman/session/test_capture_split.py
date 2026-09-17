@@ -464,6 +464,49 @@ def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibr
     assert report["by_well"] == {"A2": 1, "A4": 1} and report["unassigned"] == 1
 
 
+def test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame():
+    """A well's cells are stored in the well's OWN frame, so its landmark pixels must be too.
+
+    Re-injecting the SLIDE's pixels beside well-local cells leaves the fit perfectly self-consistent —
+    a constant pixel offset is absorbed by the fit's translation, not shown as residual — while every
+    exported stage coordinate is wrong by the well's crop origin. Measured through the app's own
+    planner on the real 18-well slide: well A1 0.95 mm off, well C6 43.7 mm off, fit RMS 0.000 µm,
+    max leave-one-out 0, nothing dropped by the hull. The STAGE coordinate is a physical stage
+    position and a crop does not move the stage, so it must NOT change; nor may the label or focus Z.
+    """
+    state, saved = {}, {}
+
+    def _materialize(well_id):
+        state["landmarks"] = []          # what reset_well_state does when it materializes a crop
+        state["mosaic_cells"] = []
+
+    def _save(well_id):
+        saved[well_id] = {"landmarks": [dict(lm) for lm in state["landmarks"]],
+                          "cells": [dict(c) for c in state["mosaic_cells"]],
+                          "crop_origin": state.get("crop_origin")}
+
+    slide_lms = [{"label": "L1", "pixel": [15.0, 27.0], "stage": [111.0, 222.0], "z": 3.0},
+                 {"label": "L2", "pixel": [550.0, 40.0], "stage": [333.0, 444.0], "z": None}]
+    regions = {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
+    write_slide_wells(state, regions=regions, parent_cells=[_seg_cell(1, 15, 27)],
+                      seg_params={}, landmarks=slide_lms, um_per_px=0.5,
+                      materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
+    # A2's origin is (10, 20): its cell moved by it (15,27)->(5,7), so its landmarks must move by it too.
+    assert saved["A2"]["cells"][0]["x"] == 5.0 and saved["A2"]["cells"][0]["y"] == 7.0   # control
+    assert [lm["pixel"] for lm in saved["A2"]["landmarks"]] == [[5.0, 7.0], [540.0, 20.0]]
+    # A4's origin is (500, 0) — a DIFFERENT shift, so one shared list cannot satisfy both wells. L1 was
+    # clicked in A2's area, so in A4's frame it is legitimately negative: a valid constraint, kept.
+    assert [lm["pixel"] for lm in saved["A4"]["landmarks"]] == [[-485.0, 27.0], [50.0, 40.0]]
+    for well in ("A2", "A4"):
+        assert [lm["stage"] for lm in saved[well]["landmarks"]] == [[111.0, 222.0], [333.0, 444.0]]
+        assert [lm["label"] for lm in saved[well]["landmarks"]] == ["L1", "L2"]
+        assert [lm["z"] for lm in saved[well]["landmarks"]] == [3.0, None]
+    # The origin those pixels are now relative to is RECORDED, not implied by the caller remembering it.
+    assert saved["A2"]["crop_origin"] == (10.0, 20.0)
+    assert saved["A4"]["crop_origin"] == (500.0, 0.0)
+    assert slide_lms[0]["pixel"] == [15.0, 27.0], "the caller's slide landmarks must not be mutated"
+
+
 def test_write_slide_wells_computes_readouts_on_the_wells_cells_before_saving():
     """The order is materialize, set this well's cells, compute readouts, save — so the readouts are
     measured on the well's cells, not on the empty post-materialize state."""
