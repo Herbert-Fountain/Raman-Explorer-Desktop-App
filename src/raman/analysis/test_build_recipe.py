@@ -295,3 +295,46 @@ def test_a_stub_preprocessor_degrades_to_the_legacy_representation():
     from raman.analysis import build_recipe as br
     assert br._substrate_policy_of(object()) == ""
     assert br._substrate_policy_of(None) == ""
+
+
+# --- the recipe's scale is the MEASUREMENT scale, not the registration -----------------------------
+#
+# recipe.um_per_px decides whether analysis_ingest reports every cell area in µm² or px², so it must be
+# the best scale the image actually has. state["um_per_px"] alone is the LANDMARK-FIT scale (four
+# export interlocks read it as "is this mount registered"), and reading it here reported px² for images
+# carrying a real, downsample-proof micron scale of their own. px² areas are not comparable across
+# images at different scales — 0.349 vs 0.698 µm/px on this project's own data is a 4x area difference
+# — so pooling them across a plate was silently wrong. See raman.imaging.image_scale.
+
+def test_the_recipe_scale_falls_back_to_the_images_own_metadata():
+    st = _st(um_per_px=None, image_um_per_px=0.5109, image_um_per_px_source="image_metadata")
+    assert recipe_from_explore_state(st, _CFG).um_per_px == pytest.approx(0.5109), (
+        "an image that knows its own micron scale still produced a recipe with no scale, so every "
+        "cell area in the analysis would be reported in px²")
+
+
+def test_the_recipe_scale_prefers_the_landmark_fit():
+    st = _st(um_per_px=0.62, image_um_per_px=0.5109, image_um_per_px_source="image_metadata")
+    assert recipe_from_explore_state(st, _CFG).um_per_px == pytest.approx(0.62)
+
+
+def test_the_recipe_has_no_scale_when_nothing_supplied_one():
+    # The honest px² case must survive: no fit, no file scale, no objective pick -> no µm².
+    st = _st(um_per_px=None, image_um_per_px=None)
+    assert recipe_from_explore_state(st, _CFG).um_per_px is None
+
+
+def test_the_images_own_scale_moves_the_signature():
+    # A recalibration must invalidate cached analysis art; so must acquiring the scale by the new
+    # route, or an area column silently changes unit behind a stale signature.
+    st = _st(um_per_px=None, image_um_per_px=None)
+    base = recipe_from_explore_state(st, _CFG).signature()
+    st["image_um_per_px"] = 0.5109
+    assert recipe_from_explore_state(st, _CFG).signature() != base
+
+
+def test_the_cells_mode_recipe_uses_the_measurement_scale_too():
+    # Cells mode (the BF+FL dot plot) reads the same field and had the same defect.
+    st = _st(um_per_px=None, image_um_per_px=0.5109, image_um_per_px_source="image_metadata")
+    st["band_results"] = None                       # -> cells mode
+    assert recipe_from_explore_state(st, _CFG).um_per_px == pytest.approx(0.5109)

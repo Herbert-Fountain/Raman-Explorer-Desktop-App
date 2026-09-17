@@ -649,8 +649,11 @@ class GatingMixin(_Base):
             _logger.debug("blank clearance check skipped", exc_info=True)
             return
         if _cl_px < _min_px:
+            from raman.imaging.image_scale import measurement_scale as _ms_blank
             _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-            _cl_um = _cl_px * float(self._state.get("um_per_px")) / float(_fac)
+            # Same scale _blank_min_clearance used to derive _min_px — they must agree, or the
+            # message quotes a distance in different microns from the threshold it just failed.
+            _cl_um = _cl_px * float(_ms_blank(self._state)[0]) / float(_fac)
             self._log(f"That blank is only {_cl_um:.1f} µm from the nearest cell "
                       f"(target ≥ {_min_um:.0f} µm) — it may measure cell rather than bare "
                       f"substrate. Kept; move it if you have a clearer spot.", color="orange")
@@ -699,15 +702,18 @@ class GatingMixin(_Base):
         if _min_um > 0 and not _min_px:
             # The configured hard filter was SKIPPED. Without this the only signal was the
             # ABSENCE of the "each ≥ 30 µm" phrase above — an operator cannot notice a missing
-            # clause, so the constraint lapsed invisibly on any well whose landmarks are not
-            # yet registered (um_per_px is set only by that fit). 5 of the 10 blanks in the one
-            # real acquisition landed on cells or debris, which is exactly what this filter is
-            # for, so its silent absence has to become a visible one.
+            # clause, so the constraint lapsed invisibly on any well with no µm/px scale at all.
+            # 5 of the 10 blanks in the one real acquisition landed on cells or debris, which is
+            # exactly what this filter is for, so its silent absence has to become a visible one.
+            # This now fires far less often: since the SCALE was split from the REGISTRATION, a
+            # file carrying its own embedded µm/px (or an objective pick) satisfies the constraint
+            # with no landmarks placed, so the message must not tell the operator that landmark
+            # registration is the only way out of it — it would send them the long way round.
             self._log(f"…but the ≥ {_min_um:.0f} µm minimum clearance from cells was NOT "
-                      f"enforced: it needs a µm-per-pixel scale, which comes from landmark "
-                      f"registration, and this well has none yet. These spots avoid cell "
-                      f"outlines only. Register landmarks and re-run auto-pick, or check each "
-                      f"spot by eye before exporting.", color="orange")
+                      f"enforced: it needs a µm-per-pixel scale, and this well has none from any "
+                      f"source. These spots avoid cell outlines only. Pick the imaging objective, "
+                      f"load an image that carries its own scale, or fit landmarks, then re-run "
+                      f"auto-pick — or check each spot by eye before exporting.", color="orange")
         if _min_px and len(bpx) < n:
             # Never silently substitute a closer spot: an under-cleared blank measures cell,
             # not substrate, and the operator can only fix it (widen the ROI, lower the
@@ -719,8 +725,11 @@ class GatingMixin(_Base):
     def _blank_min_clearance(self):
         """``(min_um, min_px)`` for a blank's distance to the nearest cell — the configured
         ``targeting.blank_min_distance_um`` converted into the BF-pixel space that ``blank_px``
-        and ``labels`` live in. ``min_px`` is None when the well is not calibrated yet (no
-        ``um_per_px``), in which case the constraint is simply not applied rather than guessed.
+        and ``labels`` live in. ``min_px`` is None when NO scale is known at all (no landmark fit, no
+        embedded file scale, no objective pick), in which case the constraint is simply not applied
+        rather than guessed. It asks :func:`image_scale.measurement_scale`, not ``um_per_px``: how far
+        a blank sits from a cell is a distance on the image, and a file that carries its own micron
+        scale can answer it without any landmarks.
 
         ``um_per_px`` is µm per OVERVIEW pixel while ``blank_px``/``labels`` are in
         overview*``overview_factor`` pixels, so the factor multiplies in."""
@@ -729,7 +738,8 @@ class GatingMixin(_Base):
                 "blank_min_distance_um", 0.0) or 0.0)
         except Exception:
             _um = 0.0
-        _upp = self._state.get("um_per_px")
+        from raman.imaging.image_scale import measurement_scale as _ms_clear
+        _upp = _ms_clear(self._state)[0]
         if _um <= 0 or not _upp:
             return _um, None
         _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1

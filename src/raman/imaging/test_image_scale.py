@@ -49,3 +49,64 @@ def test_keyence_table_and_modifiers():
     assert abs(isc.keyence_um_per_px(20, downsample=4.51) - 0.37744 * 4.51) < 1e-3
     with pytest.raises(ValueError):
         isc.keyence_um_per_px(0)
+
+
+# --- measurement_scale: which µm/px a MEASUREMENT may use, and where it came from -------------------
+#
+# The split these pin: `um_per_px` is the REGISTRATION scale (paired landmarks) and four export
+# interlocks read it as "is this mount registered"; `image_um_per_px` is the image's OWN scale (file
+# metadata or the objective pick), which a re-mount does not invalidate because unmounting a slide does
+# not change how big a pixel is. measurement_scale is the only thing that may merge them, and only for
+# quantities that need a scale rather than a stage position.
+
+def test_measurement_scale_is_absent_when_nothing_supplied_one():
+    # (None, None) is what makes a cell area report honest px² instead of µm² at a guessed scale.
+    assert isc.measurement_scale({}) == (None, None)
+    assert isc.measurement_scale({"um_per_px": None, "image_um_per_px": None}) == (None, None)
+    assert isc.measurement_scale(None) == (None, None)
+
+
+def test_measurement_scale_uses_the_images_own_metadata_without_any_landmarks():
+    # The whole point of the change: a file that knows its own micron scale can measure a cell area
+    # even though nothing has been registered to the stage.
+    v, src = isc.measurement_scale({"image_um_per_px": 0.5109,
+                                    "image_um_per_px_source": isc.SCALE_SOURCE_METADATA})
+    assert v == pytest.approx(0.5109) and src == "image_metadata"
+
+
+def test_measurement_scale_uses_the_objective_pick():
+    v, src = isc.measurement_scale({"image_um_per_px": isc.keyence_um_per_px(20),
+                                    "image_um_per_px_source": isc.SCALE_SOURCE_OBJECTIVE})
+    assert v == pytest.approx(0.37744, abs=1e-4) and src == "objective"
+
+
+def test_the_landmark_fit_wins_over_the_images_own_scale():
+    # Not because a fit is the more accurate scale (it may not be) but because it is the operator's
+    # in-place measurement, and silently overriding it would substitute this code's assumption.
+    v, src = isc.measurement_scale({"um_per_px": 0.62, "image_um_per_px": 0.5109,
+                                    "image_um_per_px_source": isc.SCALE_SOURCE_METADATA})
+    assert v == pytest.approx(0.62) and src == "landmark_fit"
+
+
+def test_measurement_scale_refuses_a_non_positive_or_unparseable_scale():
+    # A zero/negative/NaN scale must read as ABSENT, not propagate into an area (÷0, or a NaN µm²
+    # column that silently poisons every downstream statistic).
+    for bad in (0.0, -1.0, float("nan"), "twenty", None, object()):
+        assert isc.measurement_scale({"image_um_per_px": bad}) == (None, None), bad
+    # A junk FIT does not mask a good image scale — falling through is better than reporting px².
+    assert isc.measurement_scale({"um_per_px": 0.0, "image_um_per_px": 0.5})[0] == pytest.approx(0.5)
+
+
+def test_an_unrecorded_provenance_is_reported_as_unknown_not_invented():
+    # Naming an unrecorded origin "image_metadata" because that is the usual one would manufacture
+    # exactly the provenance this split exists to protect. A value with source None is still
+    # unambiguous: (None, None) is the only "no scale" answer.
+    assert isc.measurement_scale({"image_um_per_px": 0.5}) == (0.5, None)
+
+
+def test_the_shipped_default_is_not_a_source():
+    # 0.363 is a placeholder (a scale bar drawn from it was withdrawn on 2026-07-29). It must never
+    # appear as a provenance tag, or a measurement could claim it as evidence.
+    assert isc.PIXEL_SIZE_DEFAULT_UM not in (
+        isc.SCALE_SOURCE_FIT, isc.SCALE_SOURCE_METADATA, isc.SCALE_SOURCE_OBJECTIVE)
+    assert isc.measurement_scale({}) == (None, None)   # never falls back to the default

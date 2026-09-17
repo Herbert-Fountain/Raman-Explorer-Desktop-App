@@ -631,3 +631,79 @@ def test_the_per_band_export_writes_blank_names_the_importer_can_classify(tmp_pa
     names = [ln.split(",")[0] for ln in open(written).read().splitlines() if ln.strip()]
     blanks = [n for n in names if parse_point_name(n).kind == "blank"]
     assert sorted(parse_point_name(b).cell_id for b in blanks) == [6, 41]
+
+
+# --- the re-acquisition interlock must not be satisfiable by a SCALE (measured 2026-09-07) ----------
+#
+# These are the regression guard for the hazard that shaped the scale/registration split. A reopened
+# committed well invalidates its day-0 calibration (apply_reopen_safe_state → um_per_px None) so the
+# coordinate export stays blocked until the operator re-registers the re-mounted slide. But
+# `_restore_acquisition_sessions` calls `_refresh_fit_accuracy()` on the very next line, and
+# `_apply_bf_loaded` / the objective picker both know a µm/px that owes nothing to landmarks. Had any
+# of those routes written that number into `um_per_px`, reopen_export_block_reason would have returned
+# None and the operator could have driven the laser using the PREVIOUS mount's pixel→stage map.
+#
+# What makes these tests meaningful is that measurement_scale DOES return a value in exactly this
+# state — they assert the interlock refuses anyway, i.e. that it asks about registration, not scale.
+
+def _committed_reopen_state(**scale):
+    """A real AppState for a reopened well with one committed round (never a dict stand-in: um_per_px
+    and image_um_per_px are ROUTED, so they are always present and cannot be popped — a dict misses
+    that, and the safe state's whole mechanism is a set-to-None)."""
+    from raman.core.app_state import AppState
+    st = AppState()
+    st["acquisition_sessions"] = [{"session_id": "r1", "acq_date": "2026-08-01"}]
+    st["landmarks"] = [{"label": "A", "pixel": [10.0, 20.0], "stage": [1.0, 2.0]},
+                       {"label": "B", "pixel": [90.0, 20.0], "stage": [9.0, 2.0]},
+                       {"label": "C", "pixel": [90.0, 80.0], "stage": [9.0, 8.0]}]
+    st["um_per_px"] = 0.62                      # the day-0 landmark fit
+    for k, v in scale.items():
+        st[k] = v
+    return st
+
+
+def test_the_images_own_metadata_scale_does_not_reopen_a_committed_wells_export():
+    from raman.imaging.image_scale import measurement_scale, SCALE_SOURCE_METADATA
+    from raman.targeting.targeting_export import apply_reopen_safe_state, reopen_export_block_reason
+    st = _committed_reopen_state(image_um_per_px=0.5109,
+                                 image_um_per_px_source=SCALE_SOURCE_METADATA)
+    assert apply_reopen_safe_state(st) is True
+    assert st["um_per_px"] is None, "control: the safe state must invalidate the day-0 registration"
+    # The SCALE survives the re-mount, and should: unmounting a slide does not change how big a pixel
+    # is. This is precisely the state in which the interlock must still refuse.
+    assert measurement_scale(st)[0] == pytest.approx(0.5109)
+    reason = reopen_export_block_reason(st)
+    assert reason is not None, (
+        "a re-mounted committed well became exportable because its bright field carries its own "
+        "µm/px. That scale says how big a pixel is, not where the slide sits on the stage — the "
+        "exported coordinates would come from the PREVIOUS mount's landmark fit, with no warning. "
+        "reopen_export_block_reason must read state['um_per_px'] (the registration), never "
+        "image_scale.measurement_scale (which deliberately answers in exactly this case).")
+    assert "re-register" in reason.lower()
+
+
+def test_the_objective_pick_does_not_reopen_a_committed_wells_export():
+    # The same hole by the other route: before the split, _on_imaging_scale_changed wrote um_per_px
+    # directly, so choosing an objective from a dropdown silently re-armed the export.
+    from raman.imaging.image_scale import measurement_scale, keyence_um_per_px, SCALE_SOURCE_OBJECTIVE
+    from raman.targeting.targeting_export import apply_reopen_safe_state, reopen_export_block_reason
+    st = _committed_reopen_state()
+    apply_reopen_safe_state(st)
+    st["image_um_per_px"] = keyence_um_per_px(20)          # operator picks "20x" after reopening
+    st["image_um_per_px_source"] = SCALE_SOURCE_OBJECTIVE
+    assert measurement_scale(st)[0] == pytest.approx(0.37744, abs=1e-4)
+    assert reopen_export_block_reason(st) is not None, (
+        "picking an imaging objective from a combo box re-armed the coordinate export on a "
+        "re-mounted slide — a registration claimed from a dropdown")
+
+
+def test_a_fresh_re_registration_still_reopens_the_export():
+    # The complement, so the guard above cannot be satisfied by blocking export forever: a real
+    # landmark fit (the ONLY thing that writes um_per_px) must still clear the block.
+    from raman.targeting.targeting_export import apply_reopen_safe_state, reopen_export_block_reason
+    st = _committed_reopen_state()
+    apply_reopen_safe_state(st)
+    assert reopen_export_block_reason(st) is not None      # control: blocked right after reopen
+    st["um_per_px"] = 0.61                                  # _refresh_fit_accuracy on a fresh fit
+    assert reopen_export_block_reason(st) is None, (
+        "a fresh landmark fit must re-establish the registration and unblock the export")

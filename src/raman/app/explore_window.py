@@ -1624,7 +1624,11 @@ class ExploreWindow:
         xs = _np.array([self._as_float(c.get("x")) for c in cells])
         ys = _np.array([self._as_float(c.get("y")) for c in cells])
         area_px = _np.array([self._as_float(c.get("area_px")) for c in cells])
-        umpp = st.get("um_per_px")
+        # The MEASUREMENT scale (landmark fit, else the image's own metadata / objective), so the
+        # axis matches what analysis_ingest reports rather than falling to px² on an unregistered
+        # image that knows its own micron scale. See raman.imaging.image_scale.
+        from raman.imaging.image_scale import measurement_scale as _ms_area
+        umpp = _ms_area(st)[0]
         if umpp:
             self._art["area"] = area_px * float(umpp) ** 2
             self._art["area_label"] = "Cell Area (µm²)"

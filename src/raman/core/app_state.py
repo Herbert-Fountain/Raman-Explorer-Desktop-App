@@ -323,7 +323,22 @@ class ImageState:
     bf_path: object = None           # str path
     bf_orig_name: object = None      # original filename for display
     bf_base_levels: object = None    # (lo, hi) contrast levels computed at load
-    um_per_px: object = None         # microns per pixel (from the scan / calibration)
+    # THE REGISTRATION SCALE: microns per pixel as measured by the WITec landmark fit
+    # (abs(cal.transform.a)), or None when no fit stands. It is NOT "the best known pixel size" —
+    # four safety interlocks read `um_per_px is None` to mean "this mount is not registered, block
+    # the export" (targeting_export.reopen_export_block_reason / apply_reopen_safe_state,
+    # targeting_acquisition round-append, targeting_session._restore_acquisition_sessions). A scale
+    # that did not come from landmarks must therefore NEVER be written here: it would unblock the
+    # laser on a re-mounted slide. Put it in `image_um_per_px` below and read it back through
+    # image_scale.measurement_scale().
+    um_per_px: object = None
+    # THE IMAGE'S OWN SCALE: microns per pixel that is a property of the OPTICS and the FILE, not of
+    # the mount — the tiff's embedded metadata (BioTek ImageWidthMicrons / pixel width) or the
+    # operator's objective pick. Survives a re-mount, because nothing about unmounting a slide
+    # changes how big a pixel is. Legitimate for MEASUREMENTS (cell area in µm², µm gating, the
+    # laser-spot overlay); never for a stage coordinate, which needs the registration above.
+    image_um_per_px: object = None
+    image_um_per_px_source: object = None   # image_scale.SCALE_SOURCE_* naming that origin, or None
     bf_overview_ds: object = 1       # A4c-i: overview downsample factor; read as .get(..., 1) -> 1 default
     stitch: object = None            # A4c-i: stitch-montage config (overview_factor/plan/tiles); .get-read
 
@@ -570,6 +585,9 @@ class AppState(MutableMapping):
             "background_spectrum")},
         **{k: "image" for k in (
             "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px",
+            # Well-scoped for free (well_scoped_keys derives from _ROUTED): carrying image A's
+            # microns-per-pixel into image B is exactly the corruption 7769bbf fixed for um_per_px.
+            "image_um_per_px", "image_um_per_px_source",
             # A4c-i: bf_overview_ds (default 1) + stitch (default None). Runtime BF-derived — ImageState has no
             # to_dict, so stitch persists via the ad-hoc save's `.get` read, not here. Route-safe: reads are
             # `.get(k[, 1])`/`.get(k) or {}`, writes are `_state[k]=`, no del/pop; the "stitch not in _state"

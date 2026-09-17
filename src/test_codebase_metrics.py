@@ -207,7 +207,8 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 438       # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
+MAX_SUBSCRIPTS = 441       # 438→441 on 2026-09-17: merging the µm/px scale split (below).
+                           # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
                            # the mixin reads/writes `_state["slide_regions"]` where it previously
                            # handed the whole job to a modal dialog, and `_apply_bf_loaded` clears it
                            # (image-specific: parent-pixel boxes must never carry to another slide).
@@ -224,6 +225,14 @@ MAX_SUBSCRIPTS = 438       # 435→438 on 2026-09-07: the coverslip boxes moved 
                            # the established idiom for it (app_state.py notes ~50 such accesses), so there is
                            # no typed accessor to migrate to. Harness-only; no production path added one.
                            # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
+                           # 432→435 on 2026-09-07: splitting the µm/px SCALE off the REGISTRATION
+                           # scale. state["um_per_px"] is read by four export interlocks as "is this
+                           # mount registered", so a scale from file metadata or the objective picker
+                           # cannot live there — it would unblock the coordinate export on a
+                           # re-mounted slide. The image's own scale + its provenance therefore need
+                           # two more keys (image_um_per_px, image_um_per_px_source), written at the
+                           # two sites that know a scale without knowing a registration:
+                           # _apply_bf_loaded (+2) and _on_imaging_scale_changed (+1).
                            # is written into session state as `um_per_px`, from the TWO paths that can set it
                            # — the Keyence objective picker (_on_imaging_scale_changed) and the on-load
                            # metadata read (_apply_bf_loaded) — so the scale bar, segmentation cell diameter,

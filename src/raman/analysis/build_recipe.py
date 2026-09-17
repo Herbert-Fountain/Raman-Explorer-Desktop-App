@@ -274,6 +274,15 @@ def recipe_from_explore_state(st, cfg):
     Qt-free (st/cfg are plain dicts); safe to call on the main thread from both the ingest setter and
     the autobuild comparer. Memoizes the two expensive hashes on ``st`` (see the *_cached helpers)."""
     st = st or {}
+    # The MEASUREMENT scale, not st["um_per_px"]. This value decides whether every cell area in the
+    # analysis is reported in µm² or px² (analysis_ingest), so it must be the best scale the image
+    # actually has — a landmark fit when one stands, else the file's own embedded metadata or the
+    # operator's objective pick. Reading the raw um_per_px here reported px² for images carrying a
+    # real, downsample-proof micron scale of their own; and because px² areas are not comparable
+    # across images at different scales (0.349 vs 0.698 µm/px on this project's own data is a 4x area
+    # difference), pooling them across a plate was silently wrong. See raman.imaging.image_scale.
+    from raman.imaging.image_scale import measurement_scale as _measurement_scale
+    _umpp_measured = _measurement_scale(st)[0]
     res = st.get("band_results")
     mcells = st.get("mosaic_cells") or []
     if res is not None:
@@ -294,7 +303,7 @@ def recipe_from_explore_state(st, cfg):
             mode="band",
             cell_ids=res.cell_ids, wavenumbers=res.wavenumbers, spectra=res.spectra,
             point_spectra=res.point_spectra, groups=res.groups,
-            labels=st.get("labels"), preprocessor=pre, um_per_px=st.get("um_per_px"),
+            labels=st.get("labels"), preprocessor=pre, um_per_px=_umpp_measured,
             background_on=bool(st.get("subtract_background")),
             excluded_ids=excluded, fl_by_id=fl_by_id, round_of_cell=roc, committed=bool(acq),
             fl_round=None, sessions=None, experiment_id=None, well_id=None,
@@ -310,4 +319,4 @@ def recipe_from_explore_state(st, cfg):
                  for c in cells if c.get("id") is not None)
     fl_by_id = {int(c["id"]): dict(c.get("fl") or {}) for c in cells
                 if c.get("id") is not None and c.get("fl")}
-    return BuildRecipe(mode="cells", cells=geom, fl_by_id=fl_by_id, um_per_px=st.get("um_per_px"))
+    return BuildRecipe(mode="cells", cells=geom, fl_by_id=fl_by_id, um_per_px=_umpp_measured)
