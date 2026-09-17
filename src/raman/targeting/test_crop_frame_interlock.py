@@ -150,12 +150,55 @@ def test_loading_a_new_bright_field_clears_a_prior_wells_crop_origin(_app):
     assert tw._state.get("crop_origin") is None
 
 
-def test_the_ordinary_save_carries_the_crop_origin_so_a_resave_does_not_lose_the_frame():
+def test_the_ordinary_save_carries_the_crop_origin_so_a_resave_does_not_lose_the_frame(_app, tmp_path,
+                                                                                      monkeypatch):
     """A slide well reopened and saved through the ordinary save path must keep its origin, or the
-    next reopen would apply the geometric check to landmarks that legitimately sit outside its crop."""
-    import ast
-    import os
-    src = open(os.path.join(os.path.dirname(__file__), "targeting_session.py"),
-               encoding="utf-8").read()
-    assert '"crop_origin": self._state.get("crop_origin") or None,' in src
-    ast.parse(src)
+    next reopen would apply the geometric check to landmarks that legitimately sit outside its crop.
+
+    Asserted on the manifest the REAL ``_save_session`` assembles, and then round-tripped through JSON
+    and the real restore, rather than on the source text. A source match is still satisfied by a
+    commented-out line, which is exactly the shape the regression would take; and the value has to
+    survive JSON as well as be written, since the manifest is serialised into the bundle.
+    """
+    import json
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    from raman.core import app_state as _app_state, qt_worker as _qw
+    from raman.targeting.targeting_session import SessionMixin
+
+    bf = tmp_path / "A2_bright_field.png"
+    bf.write_bytes(b"")          # only its existence is checked here: the byte-level read is the
+                                 # worker's job, and the worker is stubbed out below.
+    ns = MagicMock()
+    ns._state = _app_state.AppState()
+    ns._state["bf_img"] = np.zeros((120, 100), dtype=float)
+    ns._state["bf_path"] = str(bf)
+    ns._state["session_path"] = str(tmp_path / "A2.zip")   # already named, so no Save-As dialog opens
+    ns._state["crop_origin"] = (45.0, 5.0)                 # what the slide split recorded for this well
+    # The zip write is the one part of a save that leaves this process. Running it inline against the
+    # stub is what lets the assertion read the manifest the main-thread half actually built; the
+    # completion half runs too, because it is what clears the "already saving" flag for the re-save
+    # this test performs at the end.
+    monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
+
+    SessionMixin._save_session(ns)
+    manifest = ns._write_session_zip.call_args[0][0]["manifest"]
+    assert manifest["crop_origin"] == (45.0, 5.0), "the ordinary save dropped the well's frame"
+
+    # ...and back in again. JSON has no tuples, so the restore is what re-establishes the one
+    # representation; without the hop this would pass on a value that cannot reach a bundle at all.
+    serialised = json.loads(json.dumps({"crop_origin": manifest["crop_origin"]}))
+    assert serialised["crop_origin"] == [45.0, 5.0], "JSON turns the tuple into a list, as expected"
+    reopened = MagicMock()
+    reopened._state = _app_state.AppState()
+    SessionMixin._restore_landmarks(reopened, {}, serialised, set(), str(tmp_path / "A2.zip"))
+    assert reopened._state.get("crop_origin") == (45.0, 5.0)
+
+    # The control, for the `or None` in that entry: a plain session states no origin rather than an
+    # empty one, which is what keeps the geometric check ON for an image that never had a crop.
+    ns._write_session_zip.reset_mock()
+    ns._state["crop_origin"] = None
+    SessionMixin._save_session(ns)
+    assert ns._write_session_zip.call_args[0][0]["manifest"]["crop_origin"] is None

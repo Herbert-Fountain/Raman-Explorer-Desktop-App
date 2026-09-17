@@ -789,3 +789,55 @@ def test_a_session_restore_puts_its_saved_pixel_size_back_after_the_bf_load_clea
     SessionMixin._apply_session(ns, _bundle(manifest=manifest, bf=_bf_res()))
     assert ns._pxsz_spin.value() == pytest.approx(0.62), (
         "the session's saved pixel size did not survive the bright-field load's clear")
+
+
+# --- the CROP ORIGIN of a reopened slide well (2026-09-17) ---------------------------------------
+#
+# The same clear-then-restore pairing as the pixel scale above, and the same reason for pinning it at
+# the orchestrator rather than at the leaf: `_apply_bf_loaded` clears `crop_origin` for a new image
+# (a stale origin would switch `targeting_export.landmark_frame_block_reason` off for an image that
+# never had a crop), and `_restore_landmarks` puts the bundle's origin back. So the SESSION path
+# depends on `_restore_bf` running before `_restore_landmarks`. Swap those two lines and every
+# reopened slide well comes back with no origin, the geometric frame check switches ON for landmarks
+# that legitimately sit outside that well's crop, and the export is refused with a message blaming
+# the landmarks. The equivalent invariant on the well-swap and slide-split paths is already pinned;
+# this is the third one.
+#
+# Only the ORDER is pinned here. The complement — a plain session coming back with no origin — is
+# covered twice over at the leaf (`test_crop_frame_interlock` pins the unconditional restore and the
+# bare-BF clear separately), and an end-to-end repeat of it was measured to survive either of those
+# two statements being mutated, precisely because each covers for the other. It would read as a guard
+# while guarding nothing, so it is deliberately not written.
+
+_CROP_A = (11.0, 12.0)        # previously-open well's crop origin, in the parent capture's pixels
+_CROP_B = (45.0, 5.0)         # the incoming well's, deliberately elsewhere
+
+
+def _crop_ns(**seed):
+    """`_bf_scale_ns` with the three methods this invariant spans bound for REAL: the orchestrator's
+    two steps AND `_apply_bf_loaded` underneath `_restore_bf`, which is where the clear actually
+    happens. Binding only the two `_restore_*` leaves the clear mocked out, and the test then passes
+    with the order swapped — measured, not assumed."""
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns(**seed)
+    ns._apply_bf_loaded = types.MethodType(DisplayMixin._apply_bf_loaded, ns)
+    for _m in ("_restore_bf", "_restore_landmarks"):
+        setattr(ns, _m, types.MethodType(getattr(SessionMixin, _m), ns))
+    return ns
+
+
+def test_a_reopened_slide_wells_crop_origin_survives_the_bright_field_loads_clear(_app, monkeypatch):
+    """`_restore_bf` and `_restore_landmarks` run for REAL here; the rest stay no-op mocks. The
+    previously-open well's origin is seeded as a DISTINCT value, so the assertion cannot be satisfied
+    by a leftover that merely happens to be non-None."""
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = _crop_ns(crop_origin=_CROP_A)
+    manifest = {"bright_field": {"stored_as": "bf.tif", "filename": "A2_bf.tif"},
+                # A JSON list, as a real manifest carries it, restored to the one tuple representation.
+                "crop_origin": [45.0, 5.0],
+                "landmarks": [{"label": "A", "pixel": [5.0, 7.0], "stage": [1.0, 2.0], "z": None}]}
+    SessionMixin._apply_session(ns, _bundle(manifest=manifest, bf=_bf_res()))
+    assert ns._state["crop_origin"] == _CROP_B, (
+        "the reopened well lost the frame its landmark PIXELS are measured in — the export interlock "
+        "would refuse it for landmarks that legitimately sit outside this well's crop")
