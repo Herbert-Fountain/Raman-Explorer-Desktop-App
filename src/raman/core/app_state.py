@@ -42,7 +42,11 @@ SAVABLE_KEYS = frozenset({
                        # slide it belongs to, and therefore the frame its `landmarks` PIXELS are in.
                        # ONE name for that fact across both writers (the crop swap in well_swap and
                        # the slide split in capture_split.write_slide_wells), a tuple of floats on
-                       # both. Savable because nothing else in a well carries it — a crop's shape says
+                       # both — and because the key is SAVED, whatever reads it back out of a bundle
+                       # must coerce the list JSON hands it to a tuple again: (45.0, 5.0) does not
+                       # equal [45.0, 5.0], so a freshly cut well and the same well reopened would
+                       # otherwise hold values that compare unequal.
+                       # Savable because nothing else in a well carries it — a crop's shape says
                        # how big the well is, never where it came from — and being savable is also
                        # what puts it in `well_scoped_keys()`, so the well reset clears it: carrying
                        # one well's origin into the next would offset every stage coordinate exported

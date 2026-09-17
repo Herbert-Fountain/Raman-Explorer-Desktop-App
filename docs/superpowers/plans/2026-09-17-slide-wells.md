@@ -516,7 +516,10 @@ def test_restoring_a_session_always_sets_the_crop_origin_it_knows_about(_app):
     crop = {"landmarks": [{"label": "A", "pixel": [5.0, 7.0], "stage": [1.0, 2.0], "z": None}],
             "crop_origin": [45.0, 5.0]}
     ns._restore_landmarks({}, crop, set(), "/x/A2.zip")
-    assert ns._state.get("crop_origin") == [45.0, 5.0]
+    # A TUPLE, although the manifest carried a JSON list: crop_origin has one representation across the
+    # crop swap, the slide split and the restore, and (45.0, 5.0) == [45.0, 5.0] is False, so a well
+    # reopened here would otherwise compare unequal to the same well the moment it was cut.
+    assert ns._state.get("crop_origin") == (45.0, 5.0)
     ns._restore_landmarks({}, dict(crop, crop_origin=None), set(), "/x/plain.zip")
     assert ns._state.get("crop_origin") is None, "the previous session's origin carried over"
     ns._restore_landmarks({}, dict(crop, crop_origin="nonsense"), set(), "/x/junk.zip")
@@ -640,11 +643,19 @@ and add the tiny coercion to `src/raman/core/landmarks.py`, after `landmarks_shi
 
 ```python
 def crop_origin_or_none(raw):
-    """``[x, y]`` floats for a bundle's recorded crop origin, or ``None`` when it is absent or
-    malformed. Reuses :func:`_coerce_pt`, so a junk value read out of an old manifest is "unknown"
-    rather than an exception in the middle of a session restore. ``[0.0, 0.0]`` is a REAL origin (a
-    well at the parent's top-left corner) and is distinct from ``None``: test with ``is not None``."""
-    return _coerce_pt(raw)
+    """``(x, y)`` floats for a bundle's recorded crop origin, or ``None`` when it is absent or
+    malformed. Reuses :func:`_coerce_pt` for the coercion, so a junk value read out of an old manifest
+    is "unknown" rather than an exception in the middle of a session restore.
+
+    Returns a TUPLE, unlike every other coordinate pair in this module, because this value is not a
+    landmark field: it is ``state["crop_origin"]``, which both writers (the crop swap in
+    ``well_swap``, the slide split in ``capture_split.write_slide_wells``) write as a tuple of floats.
+    ``(45.0, 5.0) == [45.0, 5.0]`` is False, so a restore that handed back the manifest's JSON list
+    would make a freshly cut well and the same well reopened hold values that compare unequal — and
+    the one representation is what lets a caller compare them at all. ``(0.0, 0.0)`` is a REAL origin
+    (a well at the parent's top-left corner) and is distinct from ``None``: test with ``is not None``."""
+    pt = _coerce_pt(raw)
+    return None if pt is None else (pt[0], pt[1])
 ```
 
 (b) `src/raman/targeting/targeting_display.py`, in `_apply_bf_loaded`, next to the existing new-image clears — immediately after `self._state["stitch"] = None` (`:1490`):
@@ -708,7 +719,7 @@ PYTHONPATH=src QT_QPA_PLATFORM=offscreen C:/Python314/python.exe -m pytest src/r
 
 Red: `test_a_landmark_off_the_image_refuses_the_export_and_says_by_how_much` fails at `assert reason is not None`, and `test_the_export_gate_refuses_a_frame_mismatch_before_it_writes_anything` fails at `assert "different frame" in (win._export_block(prev) or "")` with the actual value `''`. Restore the statement.
 
-- [ ] **Step 9: Mutation-prove the two state writes, one at a time.** Delete only `self._state["crop_origin"] = None` from `_apply_bf_loaded` → `test_loading_a_new_bright_field_clears_a_prior_wells_crop_origin` fails with `assert (45.0, 5.0) is None`. Restore. Then delete only the `self._state["crop_origin"] = _lmk_frame.crop_origin_or_none(...)` line in `_restore_landmarks` → `test_restoring_a_session_always_sets_the_crop_origin_it_knows_about` fails at the first assertion with `assert None == [45.0, 5.0]`. Restore. Then delete only the `"crop_origin": self._state.get("crop_origin") or None,` manifest entry → `test_the_ordinary_save_carries_the_crop_origin_so_a_resave_does_not_lose_the_frame` fails on the `in src` assertion. Restore.
+- [ ] **Step 9: Mutation-prove the two state writes, one at a time.** Delete only `self._state["crop_origin"] = None` from `_apply_bf_loaded` → `test_loading_a_new_bright_field_clears_a_prior_wells_crop_origin` fails with `assert (45.0, 5.0) is None`. Restore. Then delete only the `self._state["crop_origin"] = _lmk_frame.crop_origin_or_none(...)` line in `_restore_landmarks` → `test_restoring_a_session_always_sets_the_crop_origin_it_knows_about` fails at the first assertion with `assert None == (45.0, 5.0)`. Restore. Then delete only the `"crop_origin": self._state.get("crop_origin") or None,` manifest entry → `test_the_ordinary_save_carries_the_crop_origin_so_a_resave_does_not_lose_the_frame` fails on the `in src` assertion. Restore.
 
 - [ ] **Step 10: Run every static guard this change can trip.** Two new `self._state[` writes are added (`_apply_bf_loaded`, `_restore_landmarks`): measured total at HEAD is 405 against `MAX_SUBSCRIPTS = 441`, so 407 is fine. `_apply_bf_loaded` grows from 192 to 195 lines and `_restore_landmarks` from 24 to 30, both far under `MAX_FN_LINES = 803`. `_restore_landmarks`'s new assignment is unconditional and precedes its if/else, so `test_no_conditional_state_restore` stays green (the spec notes that guard was red at the previous HEAD because of the `um_per_px` restore; the merge already in this branch cleared it, so a new red there is ours).
 

@@ -436,40 +436,13 @@ def test_plan_slide_regions_propagates_an_overlap_refusal():
 # pixel->stage fit's translation, so it never shows up as residual) while every stage coordinate
 # exported from the well is off by that origin.
 
-def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibration():
-    state = {}
-    saved = {}
-
-    def _materialize(well_id):
-        state["landmarks"] = []          # what reset_well_state does when it materializes a crop
-        state["mosaic_cells"] = []
-
-    def _save(well_id):
-        saved[well_id] = {
-            "cells": [dict(c) for c in state["mosaic_cells"]],
-            "landmarks": [dict(lm) for lm in state["landmarks"]],
-            "um_per_px": state.get("um_per_px"),
-            "seg_params": dict(state.get("seg_params") or {}),
-        }
-
-    slide_lms = [{"pixel": [1, 1], "stage": [2, 2]}, {"pixel": [3, 3], "stage": [4, 4]}]
-    regions = {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
-    parent = [_seg_cell(1, 15, 27), _seg_cell(2, 550, 40), _seg_cell(9, 300, 300)]   # A2, A4, gap
-    report = write_slide_wells(
-        state, regions=regions, parent_cells=parent, seg_params={"diameter_px": 30},
-        landmarks=slide_lms, um_per_px=0.5,
-        materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
-    # cells arrive translated into each well's own frame
-    assert (saved["A2"]["cells"][0]["x"], saved["A2"]["cells"][0]["y"]) == (5.0, 7.0)
-    assert saved["A4"]["cells"][0]["x"] == 50.0
-    # the slide fit is carried onto each well AFTER the materialize reset cleared it
-    assert len(saved["A2"]["landmarks"]) == 2 and len(saved["A4"]["landmarks"]) == 2
-    assert saved["A2"]["um_per_px"] == 0.5 and saved["A2"]["seg_params"]["diameter_px"] == 30
-    assert report["by_well"] == {"A2": 1, "A4": 1} and report["unassigned"] == 1
-
-
-#: Two wells with DIFFERENT origins, so no single shared landmark list can satisfy both of them.
-_SLIDE_REGIONS = {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
+def _slide_regions():
+    """The slide's two coverslip regions, ``{well_id: (x, y, w, h)}`` in parent px, with DIFFERENT
+    origins so that no single shared landmark list can satisfy both wells. A fresh dict per call for
+    the same reason as :func:`_slide_lms`: ``write_slide_wells`` only reads its ``regions`` today, but a
+    module-level mutable shared by every test in this section is one refactor away from letting one
+    test's leftover mutation decide the next test's answer."""
+    return {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
 
 
 def _slide_lms():
@@ -479,26 +452,50 @@ def _slide_lms():
             {"label": "L2", "pixel": [550.0, 40.0], "stage": [333.0, 444.0], "z": None}]
 
 
-def _split_one_slide(parent_cells, landmarks) -> dict:
-    """Run ``write_slide_wells`` over :data:`_SLIDE_REGIONS` and return, per well, what that well was
-    saved holding. The injected callbacks mirror the live call site: ``materialize`` is what
-    ``reset_well_state`` leaves behind when it cuts a crop in, ``save_well`` snapshots the state at
-    the moment the bundle is written."""
+def _split_one_slide(parent_cells, landmarks, seg_params=None):
+    """Run ``write_slide_wells`` over :func:`_slide_regions` and return ``(saved, report)``: per well,
+    what that well was holding at the moment it was written, plus the function's own summary.
+
+    The injected callbacks mirror the live call site. ``materialize`` leaves behind exactly what
+    ``app_state.reset_well_state`` leaves behind when the app cuts a well's crop in: the two routed
+    well-scoped carriers back at their ``[]`` field default, AND ``crop_origin`` deleted, because it is
+    a non-routed savable key and the reset removes those outright. That last clear is what makes the
+    ORDER of the writes testable — a ``state["crop_origin"] = (ox, oy)`` hoisted above the
+    ``materialize(well_id)`` call would be wiped again for every well in production, and a stub that
+    never touched the key would stay green through it. ``save_well`` snapshots the state as written.
+    """
     state, saved = {}, {}
 
     def _materialize(well_id):
         state["landmarks"] = []          # what reset_well_state does when it materializes a crop
         state["mosaic_cells"] = []
+        state.pop("crop_origin", None)   # a non-routed savable key: absent IS its pristine state
 
     def _save(well_id):
         saved[well_id] = {"landmarks": [dict(lm) for lm in state["landmarks"]],
                           "cells": [dict(c) for c in state["mosaic_cells"]],
-                          "crop_origin": state.get("crop_origin")}
+                          "crop_origin": state.get("crop_origin"),
+                          "um_per_px": state.get("um_per_px"),
+                          "seg_params": dict(state.get("seg_params") or {})}
 
-    write_slide_wells(state, regions=_SLIDE_REGIONS, parent_cells=parent_cells,
-                      seg_params={}, landmarks=landmarks, um_per_px=0.5,
-                      materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
-    return saved
+    report = write_slide_wells(
+        state, regions=_slide_regions(), parent_cells=parent_cells, seg_params=dict(seg_params or {}),
+        landmarks=landmarks, um_per_px=0.5,
+        materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
+    return saved, report
+
+
+def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibration():
+    slide_lms = [{"pixel": [1, 1], "stage": [2, 2]}, {"pixel": [3, 3], "stage": [4, 4]}]
+    parent = [_seg_cell(1, 15, 27), _seg_cell(2, 550, 40), _seg_cell(9, 300, 300)]   # A2, A4, gap
+    saved, report = _split_one_slide(parent, slide_lms, seg_params={"diameter_px": 30})
+    # cells arrive translated into each well's own frame
+    assert (saved["A2"]["cells"][0]["x"], saved["A2"]["cells"][0]["y"]) == (5.0, 7.0)
+    assert saved["A4"]["cells"][0]["x"] == 50.0
+    # the slide fit is carried onto each well AFTER the materialize reset cleared it
+    assert len(saved["A2"]["landmarks"]) == 2 and len(saved["A4"]["landmarks"]) == 2
+    assert saved["A2"]["um_per_px"] == 0.5 and saved["A2"]["seg_params"]["diameter_px"] == 30
+    assert report["by_well"] == {"A2": 1, "A4": 1} and report["unassigned"] == 1
 
 
 def test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame():
@@ -515,7 +512,7 @@ def test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame(
     # The cell sits on NEITHER landmark, and its local x differs from its local y: every number this
     # test expects of a cell is distinct from every number it expects of a landmark, so an
     # implementation that wrote a centroid where a pixel belongs cannot coincide with the right answer.
-    saved = _split_one_slide([_seg_cell(1, 70, 95)], slide_lms)
+    saved, _ = _split_one_slide([_seg_cell(1, 70, 95)], slide_lms)
     # A2's origin is (10, 20): its cell moved by it (70,95)->(60,75), so its landmarks must move by it too.
     assert saved["A2"]["cells"][0]["x"] == 60.0 and saved["A2"]["cells"][0]["y"] == 75.0   # control
     assert [lm["pixel"] for lm in saved["A2"]["landmarks"]] == [[5.0, 7.0], [540.0, 20.0]]
@@ -536,11 +533,13 @@ def test_write_slide_wells_records_the_origin_each_wells_landmark_pixels_are_rel
     Nothing else in a saved well carries it: the crop's shape says how big the well is, never where in
     the parent it was cut from. Without the field a reopened well cannot tell a pixel in its own frame
     from a pixel in the slide's, so it can neither check its landmarks against its own image nor map
-    them back onto the parent. Pinned as a tuple of FLOATS because the restore side rebuilds this from
-    JSON and ``(45.0, 5.0) == [45.0, 5.0]`` is False: if either writer skipped the normalisation, a
-    freshly cut well and the same well reopened would hold values that compare unequal.
+    them back onto the parent. Pinned as a tuple of FLOATS because that is the one representation of
+    this field: the crop swap in well_swap writes a tuple, this split writes a tuple, and the restore
+    coerces the manifest's JSON list back to a tuple (``landmarks.crop_origin_or_none``). It has to be
+    ONE type on all three paths, because ``(45.0, 5.0) == [45.0, 5.0]`` is False — were any of them to
+    skip the normalisation, a freshly cut well and the same well reopened would compare unequal.
     """
-    saved = _split_one_slide([_seg_cell(1, 70, 95)], _slide_lms())
+    saved, _ = _split_one_slide([_seg_cell(1, 70, 95)], _slide_lms())
     assert saved["A2"]["crop_origin"] == (10.0, 20.0)
     assert saved["A4"]["crop_origin"] == (500.0, 0.0)
     for well in ("A2", "A4"):

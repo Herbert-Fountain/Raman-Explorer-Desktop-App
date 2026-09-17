@@ -526,8 +526,11 @@ which is worse than not correcting.
 capture before cropping and returns it as `capture_field`; `_read_bf_arrays(path, roi=None)` crops
 after the grayscale conversion so the overview and contrast percentiles are computed over the well
 rather than the plate (otherwise a bright neighbouring well sets this well's contrast). The driver
-stores `fl_capture_field` and `well_origin` on the state; the readout call site passes the field
-through and logs which scope was used.
+keeps each colour's capture-scoped model in that colour's own channel record — deliberately NOT under a
+well-independent state key, which is how one crop well's model used to reach the next well's readouts
+(`well_swap._build_fresh`) — and stores the well's parent-frame origin on the state as `crop_origin`
+(one name shared with `capture_split.write_slide_wells`; it was `well_origin` until 2026-09-17). The
+readout call site passes the field through and logs which scope was used.
 
 **Rotation is refused for a crop.** Per-well regions are recorded in the capture's own frame, so
 rotating before cropping would take the wrong pixels. `_read_fl_arrays` raises rather than silently
