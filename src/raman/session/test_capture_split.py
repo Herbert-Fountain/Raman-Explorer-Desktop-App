@@ -456,13 +456,17 @@ def _split_one_slide(parent_cells, landmarks, seg_params=None):
     """Run ``write_slide_wells`` over :func:`_slide_regions` and return ``(saved, report)``: per well,
     what that well was holding at the moment it was written, plus the function's own summary.
 
-    The injected callbacks mirror the live call site. ``materialize`` leaves behind exactly what
-    ``app_state.reset_well_state`` leaves behind when the app cuts a well's crop in: the two routed
-    well-scoped carriers back at their ``[]`` field default, AND ``crop_origin`` deleted, because it is
-    a non-routed savable key and the reset removes those outright. That last clear is what makes the
-    ORDER of the writes testable — a ``state["crop_origin"] = (ox, oy)`` hoisted above the
-    ``materialize(well_id)`` call would be wiped again for every well in production, and a stub that
-    never touched the key would stay green through it. ``save_well`` snapshots the state as written.
+    The injected callbacks mirror the SHAPE of the live call site — a plain dict plus the three
+    closures, as ``napari_explorer.save_slide_wells`` builds them — and ``materialize`` is deliberately
+    STRICTER than the live one. The live slide-split closure only puts ``landmarks`` and the cropped
+    images back; it never touches ``crop_origin``. This stub deletes ``crop_origin`` as well, which is
+    what ``app_state.reset_well_state`` does to a non-routed savable key (pinned by
+    ``test_app_state.py``) and therefore what the app's OTHER crop path, the ``well_swap`` well swap,
+    leaves behind. Over-clearing is what makes the ORDER of ``write_slide_wells``' own writes testable:
+    a ``state["crop_origin"] = (ox, oy)`` hoisted above the ``materialize(well_id)`` call goes red here,
+    and would be wiped for every well under any materialize that resets the state that way — so the
+    order is pinned before some future materialize starts doing so, not after. ``save_well`` snapshots
+    the state as written.
     """
     state, saved = {}, {}
 

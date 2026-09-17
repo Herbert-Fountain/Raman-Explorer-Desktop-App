@@ -190,7 +190,9 @@ def landmarks_pixels_only(landmarks):
 
 def landmarks_shifted(landmarks, ox, oy):
     """Return COPIES of ``landmarks`` with every PIXEL coordinate moved into the frame whose origin is
-    ``(ox, oy)`` (``pixel = [x - ox, y - oy]``), and ``label``, ``stage`` and ``z`` untouched.
+    ``(ox, oy)`` (``pixel = [x - ox, y - oy]``), and ``label``, ``stage`` and ``z`` untouched. The
+    nested ``pixel`` and ``stage`` lists are rebuilt too, not aliased, so a well's copy can be edited
+    in place without moving the slide's own fiducial.
 
     The landmark sibling of ``raman.session.capture_split._translated_cell``. When one image's
     segmentation is cut into per-crop frames, the landmarks that calibrate it must be cut the same way:
@@ -208,8 +210,15 @@ def landmarks_shifted(landmarks, ox, oy):
     out = []
     for lm in (landmarks or []):
         px = lm.get("pixel")
-        out.append({**lm, "pixel": ([float(px[0]) - float(ox), float(px[1]) - float(oy)]
-                                    if px else None)})
+        shifted = {**lm, "pixel": ([float(px[0]) - float(ox), float(px[1]) - float(oy)]
+                                   if px else None)}
+        # The stage list is rebuilt as well, because ONE slide's landmark list is shifted into EVERY
+        # well: sharing the list object would let a later in-place edit in one well move the slide's
+        # own fiducial and every other well's copy of it. Rebuilt only when it is there, so a landmark
+        # that arrived without a stage key keeps exactly the keys it arrived with.
+        if shifted.get("stage"):
+            shifted["stage"] = list(shifted["stage"])
+        out.append(shifted)
     return out
 
 

@@ -404,6 +404,54 @@ def test_save_slide_wells_writes_each_wells_landmarks_in_its_own_frame(tmp_path,
     assert slide_lms[0]["pixel"] == [12.0, 8.0], "the live slide landmarks must not be mutated"
 
 
+def test_save_slide_wells_records_the_origin_the_split_wrote_not_the_region_box(tmp_path, monkeypatch):
+    """Both writers per well must read the origin ``write_slide_wells`` RECORDED beside the landmark
+    pixels it shifted by it, never re-derive it from the region box — equal values would hide a wrong
+    binding, so the split is stubbed to record a DISTINCT origin that is neither well's box (A1 is
+    (0, 0), A2 is (45, 5)). Only a read of the recorded value can produce (7, 9) for both wells."""
+    import json
+    import zipfile
+    from raman.session import capture_split as _cs
+    from raman.session.well_view import read_view_record
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+
+    def _fake_split(work, *, regions, materialize, save_well, **_kw):
+        for well in sorted(regions):
+            materialize(well)
+            work["crop_origin"] = (7.0, 9.0)      # neither region box: only a READ of this can match
+            save_well(well)
+        return {"by_well": {w: 0 for w in regions}, "unassigned": 0}
+
+    monkeypatch.setattr(_cs, "write_slide_wells", _fake_split)
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    for well in _SLIDE_REGIONS:
+        with zipfile.ZipFile(str(tmp_path / "E.rexp" / "wells" / f"{well}.zip")) as zf:
+            man = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert man["crop_origin"] == [7.0, 9.0], f"{well}: the bundle must record what was written"
+        rec = read_view_record(str(tmp_path / "E.rexp" / "views" / f"{well}.npz"))
+        assert [int(v) for v in rec["origin"]] == [7, 9], f"{well}: so must the comparison record"
+
+
+def test_save_slide_wells_refuses_to_guess_an_unrecorded_crop_origin(tmp_path, monkeypatch):
+    """A well written without its crop origin recorded is a bundle whose landmark pixels state no
+    frame, which is the one thing a later reopen cannot recover. It fails loudly here rather than
+    substituting a second source for the same fact."""
+    from raman.session import capture_split as _cs
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+
+    def _split_without_the_origin(work, *, regions, materialize, save_well, **_kw):
+        for well in sorted(regions):
+            materialize(well)
+            save_well(well)          # the origin was never recorded: no silent fallback may cover it
+        return {"by_well": {w: 0 for w in regions}, "unassigned": 0}
+
+    monkeypatch.setattr(_cs, "write_slide_wells", _split_without_the_origin)
+    with pytest.raises(KeyError, match="crop_origin"):
+        ctrl.save_slide_wells()
+
+
 def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
     """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
     cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""

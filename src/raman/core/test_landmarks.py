@@ -208,6 +208,19 @@ def test_landmarks_shifted_keeps_a_pixel_that_falls_outside_the_crop():
     assert lm.n_complete(out) == 1, "an out-of-crop landmark still counts toward the fit"
 
 
+def test_landmarks_shifted_does_not_share_the_stage_list_with_the_caller():
+    """The docstring promises COPIES, and one slide's landmark list is shifted into EVERY well, so an
+    aliased nested ``stage`` list would let one well's in-place edit move the slide's own fiducial and
+    every other well's copy of it — a silent recalibration of the whole slide. Distinct shifts, so the
+    control (the input) and the case (the other well) are separable."""
+    lms = [{"label": "A", "pixel": [15.0, 27.0], "stage": [111.0, 222.0], "z": 3.0}]
+    a2 = lm.landmarks_shifted(lms, 10, 20)
+    a4 = lm.landmarks_shifted(lms, 500, 0)
+    a2[0]["stage"][0] = -1.0
+    assert lms[0]["stage"] == [111.0, 222.0], "the caller's slide landmark must not move"
+    assert a4[0]["stage"] == [111.0, 222.0], "nor another well's copy of it"
+
+
 def test_landmark_pixel_z_arrays_returns_pixel_not_stage():
     import numpy as np
     lms = [

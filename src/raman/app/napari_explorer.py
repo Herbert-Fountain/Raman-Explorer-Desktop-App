@@ -1699,12 +1699,17 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             work["labels"] = (_apply_roi(parent_labels, (x, y, ww, hh))
                               if parent_labels is not None else None)
             work["landmarks"] = []
-            work["_origin"] = (x, y)
 
         def save_well(well):
+            # write_slide_wells records this beside the landmark pixels it shifted by it, and BOTH
+            # writers below read that one name for it, so the pixels and the origin they are relative
+            # to can never disagree. Deliberately not a .get() with a fallback: a second source for the
+            # same number would make a well written without its frame stated silently plausible, and
+            # would make the origin unverifiable. A missing record is a loud KeyError instead.
+            origin = work["crop_origin"]
             # (1) the lightweight comparison record the Experiment window reads.
             _wv.write_view_record(work, _store.view_path_for(exp, well), well_id=well,
-                                  capture_id=cap, origin=work["_origin"])
+                                  capture_id=cap, origin=origin)
             exp.ensure_well(well).view_path = _store.view_path_for(exp, well)
             # (2) the FULL, standalone session bundle: the coverslip's own openable well, with its
             # segmentation, its cells, every colour's capture file and the slide's landmarks so its
@@ -1716,9 +1721,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                         bpath, bf_path=cap_bf, crop_hw=work["bf_img"].shape[:2],
                         labels=work.get("labels"), cells=work.get("mosaic_cells") or [],
                         landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
-                        # write_slide_wells sets this beside the shifted landmarks, so the bundle's
-                        # pixels and the origin they are relative to can never disagree.
-                        crop_origin=work.get("crop_origin") or work["_origin"],
+                        crop_origin=origin,
                         seg_params=work.get("seg_params"), fl_channels=fl_channels,
                         readout_flatfield=readout_ff)
                     _h = exp.ensure_well(well)
