@@ -293,7 +293,7 @@ def run(objs, workdir):
         ctl.on_open_well("C1")
         assert state.get("bf_img") is not None, "no brightfield after opening the crop"
         assert state["bf_img"].shape[:2] == (200, 380), state["bf_img"].shape
-        assert tuple(state.get("well_origin") or ()) == (60, 60), state.get("well_origin")
+        assert tuple(state.get("crop_origin") or ()) == (60.0, 60.0), state.get("crop_origin")
         # The capture-scoped illumination model lives only in its colour's channel record. The capture
         # names one legacy fluorescence file, so it is the Blue row's, read by the legacy max-merge.
         from raman.imaging import fl_slots

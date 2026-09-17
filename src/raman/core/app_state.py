@@ -38,6 +38,15 @@ SAVABLE_KEYS = frozenset({
     "slide_regions",   # {well_id: (x, y, w, h)} in PARENT px — the multi-coverslip split. Saved
                        # because Raman acquisition spans sittings: without it, reopening a session
                        # loses the coverslip boxes and re-locks per-coverslip segmentation.
+    "crop_origin",     # (x, y) in PARENT px: where this session's image was cut out of the capture or
+                       # slide it belongs to, and therefore the frame its `landmarks` PIXELS are in.
+                       # ONE name for that fact across both writers (the crop swap in well_swap and
+                       # the slide split in capture_split.write_slide_wells), a tuple of floats on
+                       # both. Savable because nothing else in a well carries it — a crop's shape says
+                       # how big the well is, never where it came from — and being savable is also
+                       # what puts it in `well_scoped_keys()`, so the well reset clears it: carrying
+                       # one well's origin into the next would offset every stage coordinate exported
+                       # from that next well by the difference between the two.
 })
 
 

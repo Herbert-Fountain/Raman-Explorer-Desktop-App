@@ -430,7 +430,11 @@ def test_plan_slide_regions_propagates_an_overlap_refusal():
 #
 # The whole slide is segmented once; those cells are split by coverslip and written per well. The
 # materialize step resets well-scoped state (landmarks, cells) to pristine, so the slide's calibration
-# has to be RE-INJECTED onto each well or view_repair._calibration_ran reports no calibration.
+# has to be RE-INJECTED onto each well or view_repair._calibration_ran reports no calibration — and
+# RE-INJECTED SHIFTED INTO THAT WELL'S FRAME, because the cells were translated by the region origin.
+# Landmark pixels that were not are invisible to every gate (a constant pixel offset is absorbed by the
+# pixel->stage fit's translation, so it never shows up as residual) while every stage coordinate
+# exported from the well is off by that origin.
 
 def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibration():
     state = {}
@@ -464,16 +468,22 @@ def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibr
     assert report["by_well"] == {"A2": 1, "A4": 1} and report["unassigned"] == 1
 
 
-def test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame():
-    """A well's cells are stored in the well's OWN frame, so its landmark pixels must be too.
+#: Two wells with DIFFERENT origins, so no single shared landmark list can satisfy both of them.
+_SLIDE_REGIONS = {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
 
-    Re-injecting the SLIDE's pixels beside well-local cells leaves the fit perfectly self-consistent —
-    a constant pixel offset is absorbed by the fit's translation, not shown as residual — while every
-    exported stage coordinate is wrong by the well's crop origin. Measured through the app's own
-    planner on the real 18-well slide: well A1 0.95 mm off, well C6 43.7 mm off, fit RMS 0.000 µm,
-    max leave-one-out 0, nothing dropped by the hull. The STAGE coordinate is a physical stage
-    position and a crop does not move the stage, so it must NOT change; nor may the label or focus Z.
-    """
+
+def _slide_lms():
+    """The slide's two landmarks, a FRESH nested copy per call so one test cannot leave a mutation
+    behind for the next: L1 was clicked inside well A2, L2 inside well A4."""
+    return [{"label": "L1", "pixel": [15.0, 27.0], "stage": [111.0, 222.0], "z": 3.0},
+            {"label": "L2", "pixel": [550.0, 40.0], "stage": [333.0, 444.0], "z": None}]
+
+
+def _split_one_slide(parent_cells, landmarks) -> dict:
+    """Run ``write_slide_wells`` over :data:`_SLIDE_REGIONS` and return, per well, what that well was
+    saved holding. The injected callbacks mirror the live call site: ``materialize`` is what
+    ``reset_well_state`` leaves behind when it cuts a crop in, ``save_well`` snapshots the state at
+    the moment the bundle is written."""
     state, saved = {}, {}
 
     def _materialize(well_id):
@@ -485,14 +495,29 @@ def test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame(
                           "cells": [dict(c) for c in state["mosaic_cells"]],
                           "crop_origin": state.get("crop_origin")}
 
-    slide_lms = [{"label": "L1", "pixel": [15.0, 27.0], "stage": [111.0, 222.0], "z": 3.0},
-                 {"label": "L2", "pixel": [550.0, 40.0], "stage": [333.0, 444.0], "z": None}]
-    regions = {"A2": (10, 20, 100, 100), "A4": (500, 0, 100, 100)}
-    write_slide_wells(state, regions=regions, parent_cells=[_seg_cell(1, 15, 27)],
-                      seg_params={}, landmarks=slide_lms, um_per_px=0.5,
+    write_slide_wells(state, regions=_SLIDE_REGIONS, parent_cells=parent_cells,
+                      seg_params={}, landmarks=landmarks, um_per_px=0.5,
                       materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
-    # A2's origin is (10, 20): its cell moved by it (15,27)->(5,7), so its landmarks must move by it too.
-    assert saved["A2"]["cells"][0]["x"] == 5.0 and saved["A2"]["cells"][0]["y"] == 7.0   # control
+    return saved
+
+
+def test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame():
+    """A well's cells are stored in the well's OWN frame, so its landmark pixels must be too.
+
+    Re-injecting the SLIDE's pixels beside well-local cells leaves the fit perfectly self-consistent —
+    a constant pixel offset is absorbed by the fit's translation, not shown as residual — while every
+    exported stage coordinate is wrong by the well's crop origin. Measured through the app's own
+    planner on the real 18-well slide: well A1 0.95 mm off, well C6 43.7 mm off, fit RMS 0.000 µm,
+    max leave-one-out 0, nothing dropped by the hull. The STAGE coordinate is a physical stage
+    position and a crop does not move the stage, so it must NOT change; nor may the label or focus Z.
+    """
+    slide_lms = _slide_lms()
+    # The cell sits on NEITHER landmark, and its local x differs from its local y: every number this
+    # test expects of a cell is distinct from every number it expects of a landmark, so an
+    # implementation that wrote a centroid where a pixel belongs cannot coincide with the right answer.
+    saved = _split_one_slide([_seg_cell(1, 70, 95)], slide_lms)
+    # A2's origin is (10, 20): its cell moved by it (70,95)->(60,75), so its landmarks must move by it too.
+    assert saved["A2"]["cells"][0]["x"] == 60.0 and saved["A2"]["cells"][0]["y"] == 75.0   # control
     assert [lm["pixel"] for lm in saved["A2"]["landmarks"]] == [[5.0, 7.0], [540.0, 20.0]]
     # A4's origin is (500, 0) — a DIFFERENT shift, so one shared list cannot satisfy both wells. L1 was
     # clicked in A2's area, so in A4's frame it is legitimately negative: a valid constraint, kept.
@@ -501,10 +526,27 @@ def test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame(
         assert [lm["stage"] for lm in saved[well]["landmarks"]] == [[111.0, 222.0], [333.0, 444.0]]
         assert [lm["label"] for lm in saved[well]["landmarks"]] == ["L1", "L2"]
         assert [lm["z"] for lm in saved[well]["landmarks"]] == [3.0, None]
-    # The origin those pixels are now relative to is RECORDED, not implied by the caller remembering it.
+    assert slide_lms[0]["pixel"] == [15.0, 27.0], "the caller's slide landmarks must not be mutated"
+
+
+def test_write_slide_wells_records_the_origin_each_wells_landmark_pixels_are_relative_to():
+    """The origin those shifted pixels are relative to is RECORDED on the state, not left implied by
+    whoever still happens to hold the caller's regions.
+
+    Nothing else in a saved well carries it: the crop's shape says how big the well is, never where in
+    the parent it was cut from. Without the field a reopened well cannot tell a pixel in its own frame
+    from a pixel in the slide's, so it can neither check its landmarks against its own image nor map
+    them back onto the parent. Pinned as a tuple of FLOATS because the restore side rebuilds this from
+    JSON and ``(45.0, 5.0) == [45.0, 5.0]`` is False: if either writer skipped the normalisation, a
+    freshly cut well and the same well reopened would hold values that compare unequal.
+    """
+    saved = _split_one_slide([_seg_cell(1, 70, 95)], _slide_lms())
     assert saved["A2"]["crop_origin"] == (10.0, 20.0)
     assert saved["A4"]["crop_origin"] == (500.0, 0.0)
-    assert slide_lms[0]["pixel"] == [15.0, 27.0], "the caller's slide landmarks must not be mutated"
+    for well in ("A2", "A4"):
+        origin = saved[well]["crop_origin"]
+        assert isinstance(origin, tuple), f"{well}: a tuple, not the list the JSON side would give"
+        assert all(isinstance(v, float) for v in origin), f"{well}: floats, not the ints regions carry"
 
 
 def test_write_slide_wells_computes_readouts_on_the_wells_cells_before_saving():

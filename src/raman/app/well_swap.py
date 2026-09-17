@@ -325,7 +325,11 @@ class WellSwapDriver:
             else self._tw._read_bf_arrays(src.bf_path)
         reads = self._read_fl_colours(state, src, tuple(int(n) for n in bf["img"].shape[:2]))
         self._tw._apply_bf_loaded(bf)
-        state["well_origin"] = tuple(src.origin)           # (0, 0) unless this well is a crop
+        # Where this well was cut out of the shared capture, and therefore the frame its landmark
+        # pixels are in. Spelled `crop_origin` — the same name capture_split.write_slide_wells records
+        # it under — and normalised to floats, so the crop-swap path, the slide-split path and the value
+        # a session restore rebuilds from JSON all compare equal. (0.0, 0.0) unless this well is a crop.
+        state["crop_origin"] = tuple(float(v) for v in src.origin)
         for cid, path, res in reads:
             # The per-colour applier returns True or raises (Section 2a); a False would be a contract
             # break and fails the swap loudly. An exception it raises propagates with its own reason.

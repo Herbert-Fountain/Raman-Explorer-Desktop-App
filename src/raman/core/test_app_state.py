@@ -730,6 +730,22 @@ def test_reset_well_state_clears_the_calibration_which_is_not_even_savable():
     assert s.get("um_per_px") is None
 
 
+def test_reset_well_state_clears_the_crop_origin_the_landmark_pixels_are_relative_to():
+    """A well cut out of a capture or a slide records the origin its landmark PIXELS are measured from.
+    Left resident, that origin describes the PREVIOUS well's frame while the new well's pixels are on
+    screen, and every stage coordinate exported from the new well is off by the difference between the
+    two crops — which on Herb's slide layout is up to tens of millimetres.
+
+    `crop_origin` is a non-routed `_extra` key, so membership in SAVABLE_KEYS is the only thing that
+    puts it in `well_scoped_keys()` and hence in the reset. Asserted here, not just in the reset, so
+    dropping it from the savable set fails on the reason rather than only on the symptom."""
+    s = _seeded_state()
+    s["crop_origin"] = (10.0, 20.0)
+    assert "crop_origin" in app_state.SAVABLE_KEYS
+    app_state.reset_well_state(s)
+    assert s.get("crop_origin") is None
+
+
 def test_reset_well_state_restores_list_defaults_not_none():
     """mosaic_cells is a routed list whose default is [] — code does setdefault(...).append(...) on it,
     and a routed key is always present, so setdefault returns the field rather than inserting. None

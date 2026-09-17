@@ -326,7 +326,7 @@ def test_materialize_of_a_crop_reads_the_parent_region_and_carries_the_origin():
 
     bf_calls = [c for c in log if c[0] == "read_bf"]
     assert bf_calls and bf_calls[0][1] == "/img/plate_BF.tif", "must read the CAPTURE, not the well"
-    assert tw._state["well_origin"] == (1100, 0), tw._state.get("well_origin")
+    assert tw._state["crop_origin"] == (1100.0, 0.0), tw._state.get("crop_origin")
 
 
 def test_materialize_of_a_crop_stores_each_colours_own_capture_model_in_its_channel_record():
