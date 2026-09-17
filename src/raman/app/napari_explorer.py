@@ -1716,6 +1716,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                         bpath, bf_path=cap_bf, crop_hw=work["bf_img"].shape[:2],
                         labels=work.get("labels"), cells=work.get("mosaic_cells") or [],
                         landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
+                        # write_slide_wells sets this beside the shifted landmarks, so the bundle's
+                        # pixels and the origin they are relative to can never disagree.
+                        crop_origin=work.get("crop_origin") or work["_origin"],
                         seg_params=work.get("seg_params"), fl_channels=fl_channels,
                         readout_flatfield=readout_ff)
                     _h = exp.ensure_well(well)

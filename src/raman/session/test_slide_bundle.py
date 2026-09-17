@@ -62,7 +62,8 @@ def test_write_well_bundle_is_reopenable_with_the_crop_shape_and_the_wells_cells
     labels[30:40, 30:40] = 2
     out = tmp_path / "A2.zip"
     sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=labels, cells=_cells(),
-                         landmarks=_LMS, um_per_px=0.42, seg_params={"diameter_px": 30},
+                         landmarks=_LMS, crop_origin=(0, 0), um_per_px=0.42,
+                         seg_params={"diameter_px": 30},
                          fl_channels=sb.slide_fl_channels(fl))
     man, members = _manifest_and_members(out)
     assert {"bright_field.tif", "fluorescence_blue.tif", "fluorescence_green.tif",
@@ -79,7 +80,8 @@ def test_each_colour_is_embedded_from_its_own_file_under_its_own_name(tmp_path):
     bf, fl = _capture(tmp_path)
     out = tmp_path / "A2.zip"
     sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[],
-                         landmarks=_LMS, um_per_px=0.42, fl_channels=sb.slide_fl_channels(fl))
+                         landmarks=_LMS, crop_origin=(0, 0), um_per_px=0.42,
+                         fl_channels=sb.slide_fl_channels(fl))
     with zipfile.ZipFile(str(out)) as zf:
         man = json.loads(zf.read("manifest.json").decode("utf-8"))
         stored = {e["cid"]: zf.read(e["stored_as"]) for e in man["fluorescence_channels"]}
@@ -105,8 +107,8 @@ def test_each_colour_carries_its_own_flatfield_provenance(tmp_path):
             "2": {"applied": True, "method": "local", "scope": "capture"}}
     out = tmp_path / "A2.zip"
     sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[],
-                         landmarks=_LMS, um_per_px=0.42, fl_channels=sb.slide_fl_channels(fl),
-                         readout_flatfield=prov)
+                         landmarks=_LMS, crop_origin=(0, 0), um_per_px=0.42,
+                         fl_channels=sb.slide_fl_channels(fl), readout_flatfield=prov)
     man, _members = _manifest_and_members(out)
     by_cid = {e["cid"]: e for e in man["fluorescence_channels"]}
     assert by_cid["0"]["readout_flatfield"] == prov["0"]
@@ -123,7 +125,8 @@ def test_a_colour_without_its_file_is_recorded_but_not_embedded(tmp_path):
     green["file_missing"] = True
     out = tmp_path / "A2.zip"
     sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[],
-                         landmarks=_LMS, um_per_px=0.42, fl_channels=sb.slide_fl_channels(fl))
+                         landmarks=_LMS, crop_origin=(0, 0), um_per_px=0.42,
+                         fl_channels=sb.slide_fl_channels(fl))
     man, members = _manifest_and_members(out)
     by_cid = {e["cid"]: e for e in man["fluorescence_channels"]}
     assert by_cid["1"]["stored_as"] is None and by_cid["1"]["name"] == "Stain Green"
@@ -151,6 +154,7 @@ def test_write_well_bundle_carries_per_cell_fluorescence_into_the_table(tmp_path
     out = tmp_path / "A6.zip"
     sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120),
                          labels=np.zeros((100, 120), np.int32), cells=cells, landmarks=_LMS,
+                         crop_origin=(0, 0),
                          um_per_px=0.42, fl_channels=sb.slide_fl_channels(fl))
     rc = vr.bundle_cells(str(out))
     assert rc[0]["fl"] == {"0": 1234.0, "2": 77.0} and rc[0]["fl_raw"] == {"0": 1300.0, "2": 80.0}
@@ -198,7 +202,8 @@ def test_reopening_a_coverslip_bundle_restores_its_colours_metadata_only_never_r
     bf, fl = _capture(tmp_path)
     out = tmp_path / "A2.zip"
     sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[],
-                         landmarks=_LMS, um_per_px=0.42, fl_channels=sb.slide_fl_channels(fl))
+                         landmarks=_LMS, crop_origin=(0, 0), um_per_px=0.42,
+                         fl_channels=sb.slide_fl_channels(fl))
     max_reads = []
     bundle = session_io.read_session(
         str(out),

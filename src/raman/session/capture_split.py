@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import uuid as _uuid
 
+from raman.core import landmarks as _lmk
 from raman.session.experiment import plate_well_ids, well_status
 from raman.session.well_source import normalize_fl_channels, normalize_fl_collapse
 
@@ -325,7 +326,8 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
     For each region well, in sorted order (deterministic): ``materialize(well_id)`` cuts its crop into
     ``state`` — which resets the well-scoped keys, INCLUDING ``landmarks`` and ``mosaic_cells``, to
     pristine — then this overlays the well's cells translated into its own frame
-    (:func:`split_cells_by_region`), RE-INJECTS the slide's landmarks, scale and segmentation settings
+    (:func:`split_cells_by_region`), RE-INJECTS the slide's landmarks SHIFTED into the well's frame
+    (:func:`raman.core.landmarks.landmarks_shifted`), its scale and its segmentation settings
     that the reset cleared, calls ``compute_readouts()`` (the crop carries the capture-scoped
     illumination model, so the readouts are comparable across wells), and ``save_well(well_id)``.
     Returns ``{"by_well": {well_id: n_cells}, "unassigned": n}``.
@@ -335,15 +337,24 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
     the capture-scoped readout maps them back to parent pixels through the well origin and lands on the
     right illumination. And the landmark RE-INJECTION recovers the calibration the materialize reset
     wiped: without it, ``view_repair._calibration_ran`` would report NO calibration for a well that has
-    a genuine one, and the honest pixel size (``um_per_px = abs(cal.transform.a)``) would be lost.
+    a genuine one, and the honest pixel size (``um_per_px = abs(cal.transform.a)``) would be lost. The
+    SHIFT is what makes that re-injection usable: without it ``view_repair._calibration_ran`` reports a
+    calibration that exists and is wrong by the crop origin, which no export gate can see.
     """
     split = split_cells_by_region(parent_cells, regions)
     by_well = {}
     for well_id in sorted(regions):
         materialize(well_id)
+        ox, oy = float(regions[well_id][0]), float(regions[well_id][1])
         cells = split["by_well"][well_id]
         state["mosaic_cells"] = cells
-        state["landmarks"] = [dict(lm) for lm in landmarks]     # reset cleared them; carry the fit on
+        # The reset cleared the fit; carry it on — SHIFTED into this well's frame, the same frame and
+        # the same origin the cells were just translated into. Re-injecting the slide's pixels verbatim
+        # beside well-local cells is invisible to every gate (a constant offset is absorbed by the
+        # fit's translation) and shifts every exported target by this origin: measured 0.95 mm for the
+        # first well of the real 18-well slide, 43.7 mm for the last, at fit RMS 0.000 µm.
+        state["landmarks"] = _lmk.landmarks_shifted(landmarks, ox, oy)
+        state["crop_origin"] = (ox, oy)          # what those pixels are relative to, recorded not implied
         state["seg_params"] = dict(seg_params)
         state["um_per_px"] = um_per_px
         compute_readouts()

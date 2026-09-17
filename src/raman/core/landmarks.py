@@ -188,6 +188,31 @@ def landmarks_pixels_only(landmarks):
     return [{**lm, "stage": None, "z": None} for lm in (landmarks or [])]
 
 
+def landmarks_shifted(landmarks, ox, oy):
+    """Return COPIES of ``landmarks`` with every PIXEL coordinate moved into the frame whose origin is
+    ``(ox, oy)`` (``pixel = [x - ox, y - oy]``), and ``label``, ``stage`` and ``z`` untouched.
+
+    The landmark sibling of ``raman.session.capture_split._translated_cell``. When one image's
+    segmentation is cut into per-crop frames, the landmarks that calibrate it must be cut the same way:
+    the fit maps pixel -> stage, and a constant offset between the landmarks and the cells is absorbed
+    by the fit's TRANSLATION instead of appearing as residual, so a mismatched frame shifts every
+    exported coordinate while the fit RMS stays 0.
+
+    ``stage`` is a physical stage position and a crop does not move the stage, so it must not change;
+    ``z`` is a focus height, likewise. A landmark with no placed pixel keeps ``None``.
+
+    A pixel that falls OUTSIDE the crop is kept, negative or past the far edge. One slide's landmarks
+    are shifted into every well's frame, so a landmark clicked in a neighbouring well is still a
+    correctly placed constraint on the same global fit; dropping it would leave every well that holds
+    no fiducial of its own with too few landmarks to fit at all."""
+    out = []
+    for lm in (landmarks or []):
+        px = lm.get("pixel")
+        out.append({**lm, "pixel": ([float(px[0]) - float(ox), float(px[1]) - float(oy)]
+                                    if px else None)})
+    return out
+
+
 def landmark_pixel_z_arrays(landmarks):
     """``(xy_pixel (N,2), z (N,))`` float arrays over the Z-complete landmarks, in order — the BF-PIXEL
     frame sibling of :func:`landmark_xyz_arrays`. Feed to ``height_map.HeightMap.fit_pixel_frame`` so

@@ -380,6 +380,30 @@ def test_save_slide_wells_refuses_a_rotated_colour_and_commits_nothing(tmp_path,
     assert ctrl.get_experiment().captures == {}
 
 
+def test_save_slide_wells_writes_each_wells_landmarks_in_its_own_frame(tmp_path, monkeypatch):
+    """End to end through the real controller: the bundle an operator later reopens and exports from
+    must hold WELL-LOCAL landmark pixels plus the origin they are relative to. A1's origin is (0, 0)
+    and A2's is (45, 5), so a single shared list cannot satisfy both — the control and the case."""
+    import json
+    import zipfile
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    slide_lms = [{"label": "L1", "pixel": [12.0, 8.0], "stage": [1012.0, 2008.0], "z": 4.5},
+                 {"label": "L2", "pixel": [60.0, 25.0], "stage": [1060.0, 2025.0], "z": None}]
+    state["landmarks"] = slide_lms
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    for well, (ox, oy, _w, _h) in _SLIDE_REGIONS.items():
+        with zipfile.ZipFile(str(tmp_path / "E.rexp" / "wells" / f"{well}.zip")) as zf:
+            man = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert man["crop_origin"] == [float(ox), float(oy)], well
+        assert [lm["pixel"] for lm in man["landmarks"]] == \
+            [[12.0 - ox, 8.0 - oy], [60.0 - ox, 25.0 - oy]], well
+        assert [lm["stage"] for lm in man["landmarks"]] == \
+            [[1012.0, 2008.0], [1060.0, 2025.0]], f"{well}: a crop does not move the stage"
+        assert [lm["z"] for lm in man["landmarks"]] == [4.5, None], well
+    assert slide_lms[0]["pixel"] == [12.0, 8.0], "the live slide landmarks must not be mutated"
+
+
 def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
     """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
     cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""

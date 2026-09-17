@@ -11,8 +11,10 @@ Two things make it a CROP well's bundle rather than a file well's, and both matc
 * **It embeds the whole capture's bright field and EACH fluorescence colour's FILE**, not the crop — a
   crop well re-embeds the capture it was cut from, one member per colour (``fluorescence_<colour><ext>``,
   session schema 4), and the manifest records the CROP's shape so the loader knows what window to take.
-  The crop's origin and the shared capture id live in the experiment index (the well's ``source``), set
-  by :func:`raman.session.capture_split.assign_regions`, not in the manifest.
+  It also records the crop's ORIGIN, because the landmark pixels beside it are in the crop's own frame
+  and nothing else in a bundle says which frame that is. The shared capture id is not here: it lives in
+  the experiment index (the well's ``source``), set by
+  :func:`raman.session.capture_split.assign_regions`.
 * **It records the slide's landmarks and fitted pixel size**, so ``view_repair._calibration_ran``
   accepts the well's scale honestly — this is the first path that gives a slide-cut well a real
   calibration, and the guard exists because a bare ``pixel_size_um`` cannot be trusted without the
@@ -102,8 +104,8 @@ def crop_fl_state(fl, roi) -> dict:
     return fl_state_from_planes(planes, names=names, readout_flatfield=fl.get("readout_flatfield"))
 
 
-def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, seg_params=None,
-                               fl_channels=(), readout_flatfield=None) -> dict:
+def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, crop_origin=None,
+                               seg_params=None, fl_channels=(), readout_flatfield=None) -> dict:
     """The manifest for a slide-cut well's bundle (session schema 4). ``crop_hw`` is the well's own
     ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right window out of the
     embedded capture; the landmarks and ``pixel_size_um`` are the slide's, so the calibration is the
@@ -116,6 +118,14 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, se
     and provenance whether or not its file decodes. No legacy ``fluorescence`` block is written.
     ``sha256`` is filled per colour by ``write_session_zip``.
     """
+    if any((lm or {}).get("pixel") for lm in (landmarks or ())) and crop_origin is None:
+        raise ValueError(
+            "a well bundle that records landmark PIXELS needs crop_origin: a well cut from a slide "
+            "stores its landmarks in its OWN frame, so the origin they are relative to has to be "
+            "written beside them or a later reopen cannot tell that frame from the parent's. Pass "
+            "crop_origin=(x, y) — the well's roi origin in the capture, which "
+            "capture_split.write_slide_wells leaves in state['crop_origin'] — or crop_origin=(0, 0) "
+            "for a bundle whose image IS the parent.")
     h, w = int(crop_hw[0]), int(crop_hw[1])
     prov = readout_flatfield or {}
     entries = [{
@@ -137,6 +147,12 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, se
                        "stage": (list(lm["stage"]) if lm.get("stage") else None),
                        "z": lm.get("z")} for lm in (landmarks or [])],
         "pixel_size_um": (float(um_per_px) if um_per_px is not None else None),
+        # The origin the landmark PIXELS above are relative to, in the capture's full-resolution frame.
+        # Not derivable from anything else in the bundle: bright_field.shape is the crop's SIZE, and the
+        # roi origin lives in the experiment index (capture_split.assign_regions) and in the comparison
+        # record (well_view.write_view_record), neither of which travels with a bundle.
+        "crop_origin": ([float(crop_origin[0]), float(crop_origin[1])]
+                        if crop_origin is not None else None),
         "blanks": 0, "points_per_cell": 1, "laser_power_mw": 0.0,
         "acq_objective": "", "acq_integration_s": 0.0, "acq_accumulations": 1,
         "focal_tile_um": 0, "output_csv": "", "avg_cell_diam_px": None,
@@ -153,7 +169,8 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, se
 
 
 def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, um_per_px,
-                      seg_params=None, fl_channels=(), readout_flatfield=None) -> str:
+                      crop_origin=None, seg_params=None, fl_channels=(),
+                      readout_flatfield=None) -> str:
     """Write one coverslip's full session bundle to ``zip_path`` and return the path.
 
     ``bf_path`` is the CAPTURE's bright field (the whole slide), and each ``fl_channels`` descriptor
@@ -161,7 +178,9 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
     crop well's bundle does, each colour as its own member ``fluorescence_<colour><ext>`` keeping the
     file's own extension. ``labels`` is the segmentation mask cropped to this well (region-local,
     carrying the well's cell ids). ``cells`` are the well's cells translated into its own frame.
-    ``readout_flatfield`` is the slide's per-colour provenance ``{cid: prov}``.
+    ``readout_flatfield`` is the slide's per-colour provenance ``{cid: prov}``. ``crop_origin`` is the
+    well's roi origin in the capture — the frame its ``landmarks`` pixels are relative to; it is refused
+    as missing when the landmarks carry pixels.
     """
     from raman.session.session_io import write_session_zip
     channels = []
@@ -173,7 +192,7 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
         channels.append(entry)
     manifest = build_well_bundle_manifest(
         bf_filename=_os.path.basename(str(bf_path)), crop_hw=crop_hw, landmarks=landmarks,
-        um_per_px=um_per_px, seg_params=seg_params, fl_channels=channels,
+        um_per_px=um_per_px, crop_origin=crop_origin, seg_params=seg_params, fl_channels=channels,
         readout_flatfield=readout_flatfield)
     data = {
         "zip_path": str(zip_path), "manifest": manifest,
