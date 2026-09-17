@@ -334,6 +334,57 @@ def apply_reopen_safe_state(state):
     return True
 
 
+#: How far outside its own image a landmark's pixel may sit before the export is refused.
+#: ``targeting_registration.RegistrationMixin._click_landmark`` already refuses a click at
+#: ``not (0 <= x < W and 0 <= y < H)``, and it is the only writer of a landmark's pixel, so a landmark
+#: placed on the image it belongs to can at most round a fraction of a pixel past the last row or
+#: column. The failure guarded is off by a CROP ORIGIN — about a thousand pixels for the first well of
+#: the real 18-well slide and ~47,000 for the last (0.95 mm and 43.7 mm at 0.93 µm/px) — so this never
+#: has to be tuned against the defect.
+LANDMARK_FRAME_TOL_PX = 2.0
+
+
+def landmark_frame_block_reason(landmarks, image_shape, *, crop_origin=None,
+                                tol_px: float = LANDMARK_FRAME_TOL_PX):
+    """Why the export must be BLOCKED because the landmark PIXELS are not in the loaded image's frame,
+    or None.
+
+    A landmark's pixel and a cell's centroid have to be measured in the same frame: the fit maps
+    pixel -> stage, and a constant offset between the two is absorbed by the fit's TRANSLATION instead
+    of appearing as residual. Every other gate here therefore stays green — the fit RMS, the
+    leave-one-out check, the hull clip — while every exported coordinate is shifted by that offset.
+    Nothing else in this module looks at where a landmark IS.
+
+    ``image_shape`` is the loaded bright field's ``(h, w)``; ``None`` returns None and leaves the
+    calibration gate to speak first.
+
+    ``crop_origin`` is the origin of the window this session's image was cut out of its parent at, when
+    the bundle declares one (``slide_bundle.build_well_bundle_manifest``). For a slide-cut well the
+    geometric test is deliberately NOT applied: one slide's landmarks are shifted into EVERY well's
+    frame (:func:`raman.core.landmarks.landmarks_shifted`), so a landmark clicked in a neighbouring
+    well legitimately lands outside this crop and is still a correctly placed constraint. Refusing on
+    that would block every well holding no fiducial of its own, which is exactly the case
+    ``capture_split.landmark_coverage`` decided to warn about rather than block. A crop well is kept
+    honest by ``capture_split.write_slide_wells`` and its regression test, not here.
+    """
+    if image_shape is None or crop_origin is not None:
+        return None
+    shape = tuple(image_shape)
+    if len(shape) < 2:
+        return None
+    h, w = float(shape[0]), float(shape[1])
+    for lm in _lmk.complete_landmarks(landmarks):
+        x, y = float(lm["pixel"][0]), float(lm["pixel"][1])
+        over = max(-x, x - (w - 1.0), -y, y - (h - 1.0))
+        if over > float(tol_px):
+            return (f"Landmark {str(lm.get('label') or '?')} sits at pixel ({x:.0f}, {y:.0f}), "
+                    f"{over:.0f} px outside this {int(w)}x{int(h)} image — those pixel coordinates "
+                    f"belong to a different frame, so every exported stage coordinate would be "
+                    f"shifted by that offset while the fit RMS stays clean. Re-place the landmarks "
+                    f"on this image before exporting.")
+    return None
+
+
 def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
                         loo_ok: bool = True, loo_max_um=None):
     """Why the export must be BLOCKED (a string), or None if it may proceed.

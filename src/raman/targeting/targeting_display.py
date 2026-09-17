@@ -1488,6 +1488,9 @@ class DisplayMixin(_Base):
         # A plain BF load clears any stitched-mosaic level-of-detail state;
         # the stitch handler re-sets _state["stitch"] AFTER the BF load.
         self._state["stitch"] = None
+        # A new bright field is a new frame: the previous well's crop origin would tell
+        # targeting_export.landmark_frame_block_reason that out-of-image landmarks are expected here.
+        self._state["crop_origin"] = None
         # A new BF invalidates any drawn gate polygons (they're image-specific).
         # Clear them + their curves so a later restore/recompute can never gate
         # the new cells against a previous image's polygons. A session restore

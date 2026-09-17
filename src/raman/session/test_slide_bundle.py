@@ -13,6 +13,7 @@ import json
 import zipfile
 
 import numpy as np
+import pytest
 import tifffile
 
 from raman.imaging import fl_slots
@@ -221,3 +222,18 @@ def test_reopening_a_coverslip_bundle_restores_its_colours_metadata_only_never_r
         err = it["error"] or ""
         assert "brightfield" in err and f"{_H}x{_W}" in err and "100x120" in err, (slot.label, err)
         assert it["meta"]["name"] == f"Stain {slot.label}", "the colour's metadata still restores"
+
+
+def test_a_bundle_with_landmark_pixels_refuses_to_be_written_without_its_frame(tmp_path):
+    """The frame a bundle's landmark pixels are in cannot be inferred later: bright_field.shape is the
+    crop's SIZE, and the roi origin lives in the experiment index and the comparison record, neither
+    of which travels with a bundle. So a caller that stores pixels must state the origin."""
+    bf, fl = _capture(tmp_path)
+    out = tmp_path / "A2.zip"
+    with pytest.raises(ValueError, match="crop_origin"):
+        sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[],
+                             landmarks=_LMS, um_per_px=0.42)
+    assert not out.exists(), "the refusal must come before anything is written"
+    sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[],
+                         landmarks=[], um_per_px=0.42)          # no pixels stored: nothing to state
+    assert out.exists()

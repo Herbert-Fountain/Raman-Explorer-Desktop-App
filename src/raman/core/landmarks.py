@@ -222,6 +222,22 @@ def landmarks_shifted(landmarks, ox, oy):
     return out
 
 
+def crop_origin_or_none(raw):
+    """``(x, y)`` floats for a bundle's recorded crop origin, or ``None`` when it is absent or
+    malformed. Reuses :func:`_coerce_pt` for the coercion, so a junk value read out of an old manifest
+    is "unknown" rather than an exception in the middle of a session restore.
+
+    Returns a TUPLE, unlike every other coordinate pair in this module, because this value is not a
+    landmark field: it is ``state["crop_origin"]``, which both writers (the crop swap in
+    ``well_swap``, the slide split in ``capture_split.write_slide_wells``) write as a tuple of floats.
+    ``(45.0, 5.0) == [45.0, 5.0]`` is False, so a restore that handed back the manifest's JSON list
+    would make a freshly cut well and the same well reopened hold values that compare unequal — and
+    the one representation is what lets a caller compare them at all. ``(0.0, 0.0)`` is a REAL origin
+    (a well at the parent's top-left corner) and is distinct from ``None``: test with ``is not None``."""
+    pt = _coerce_pt(raw)
+    return None if pt is None else (pt[0], pt[1])
+
+
 def landmark_pixel_z_arrays(landmarks):
     """``(xy_pixel (N,2), z (N,))`` float arrays over the Z-complete landmarks, in order — the BF-PIXEL
     frame sibling of :func:`landmark_xyz_arrays`. Feed to ``height_map.HeightMap.fit_pixel_frame`` so

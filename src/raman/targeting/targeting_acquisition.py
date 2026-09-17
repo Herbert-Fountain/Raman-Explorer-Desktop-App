@@ -1437,8 +1437,8 @@ class AcquisitionMixin(_Base):
         self._refresh_round_ui()
 
     def _export_block(self, prev):
-        """The reason the export is blocked (a string) or None — the pure
-        calibration/RMS/empty checks plus the band-selection gate."""
+        """The reason the export is blocked (a string) or None — the reopen guard, the landmark FRAME,
+        then the pure calibration/RMS/empty checks plus the band-selection gate."""
         from raman.targeting import targeting_export as _tex
         # Cross-session re-acquisition (P1-1): a reopened committed well is blocked FIRST (before the
         # ordinary calibration/RMS gate) until the re-mounted slide is re-registered — with a message
@@ -1446,6 +1446,13 @@ class AcquisitionMixin(_Base):
         _reopen = _tex.reopen_export_block_reason(self._state)
         if _reopen is not None:
             return _reopen
+        # The frame the landmark PIXELS are in. Checked here rather than beside the RMS because no
+        # residual-based gate can see it: a constant pixel offset is absorbed by the fit's translation.
+        _frame = _tex.landmark_frame_block_reason(
+            self._state.get("landmarks"), getattr(self._state.get("bf_img"), "shape", None),
+            crop_origin=self._state.get("crop_origin"))
+        if _frame is not None:
+            return _frame
         _eb = prev.get("_empty_band")
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."

@@ -1,0 +1,130 @@
+"""The export interlock on the landmark FRAME, and the state that feeds it.
+
+A landmark's pixel and a cell's centroid have to be measured in the same frame. A constant offset
+between them is absorbed by the pixel->stage fit's TRANSLATION rather than appearing as residual, so
+the fit RMS, the leave-one-out gate and the hull clip all stay perfectly green while every exported
+stage coordinate is shifted by that offset. Measured through the app's own planner on the real
+18-well slide: 0.95 mm for the first well, 43.7 mm for the last, at fit RMS 0.000 um.
+
+Nothing in the export gate looked at where a landmark IS. This is that check, plus the two pieces of
+state it reads: the crop origin a bundle records, and its clearing when a new image is loaded (a
+stale origin would silently switch the check off for the next image).
+"""
+import pytest
+from qtpy.QtWidgets import QApplication
+
+from raman.targeting.targeting_export import LANDMARK_FRAME_TOL_PX, landmark_frame_block_reason
+
+
+@pytest.fixture(scope="module")
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def _lms(*pixels):
+    return [{"label": f"L{i + 1}", "pixel": [float(px), float(py)],
+             "stage": [2.0 * px + 1000.0, 2.0 * py + 2000.0], "z": None}
+            for i, (px, py) in enumerate(pixels)]
+
+
+def test_landmarks_on_the_image_are_not_refused():
+    """The control: a normally placed set, including one on the very last row and column, passes."""
+    assert landmark_frame_block_reason(_lms((0, 0), (255.4, 191.4), (10, 10)), (192, 256)) is None
+
+
+def test_a_landmark_off_the_image_refuses_the_export_and_says_by_how_much():
+    reason = landmark_frame_block_reason(_lms((10, 10), (7388.0, 4180.0)), (6560, 6560))
+    assert reason is not None
+    assert "L2" in reason and "829" in reason          # 7388 - (6560 - 1) px past the far edge
+    assert "6560" in reason and "fit RMS" in reason.lower() or "rms" in reason.lower()
+
+
+def test_a_negative_landmark_pixel_is_refused_too():
+    assert landmark_frame_block_reason(_lms((-490.0, 10.0)), (192, 256)) is not None
+
+
+def test_the_tolerance_absorbs_edge_rounding_only():
+    """_click_landmark already refuses a click outside the image, so a landmark can only round a
+    fraction of a pixel past the last row/column. The failure guarded is off by a CROP ORIGIN —
+    roughly a thousand to 47,000 px on the real slide — so the tolerance never has to be tuned."""
+    last_col = 256.0 - 1.0          # the last valid column INDEX of a 256-wide image, which is what
+                                    # the tolerance is measured from: a click is refused at x >= W, so
+                                    # the most a real landmark can be past is a rounding fraction.
+    assert landmark_frame_block_reason(_lms((last_col + LANDMARK_FRAME_TOL_PX, 10)),
+                                      (192, 256)) is None
+    assert landmark_frame_block_reason(_lms((last_col + LANDMARK_FRAME_TOL_PX + 1.0, 10)),
+                                      (192, 256)) is not None
+
+
+def test_an_incomplete_landmark_and_a_missing_image_are_not_the_frame_gates_business():
+    assert landmark_frame_block_reason([{"label": "A", "pixel": [9999.0, 9999.0], "stage": None}],
+                                       (192, 256)) is None
+    assert landmark_frame_block_reason(_lms((9999.0, 9999.0)), None) is None
+
+
+def test_a_crop_well_that_declares_its_origin_is_not_geometrically_refused():
+    """One slide's landmarks are shifted into EVERY well's frame, so a landmark clicked in a
+    neighbouring well legitimately lands outside this well's crop. Refusing on that would block every
+    well holding no fiducial of its own, which contradicts capture_split.landmark_coverage's
+    documented decision to warn rather than block. What keeps a crop well honest is the writer."""
+    assert landmark_frame_block_reason(_lms((-490.0, 10.0), (9999.0, 10.0)), (192, 256),
+                                       crop_origin=(45.0, 5.0)) is None
+
+
+def test_the_export_gate_refuses_a_frame_mismatch_before_it_writes_anything():
+    """Through the REAL _export_block, the one choke point both the button-enable and the writer use."""
+    from raman.targeting.test_export_unification import _StubWindow, _state
+    win = _StubWindow(_state(), "unused.csv")
+    prev = win._preview_plan()
+    assert win._export_block(prev) is None                     # control: exportable as it stands
+    win._state["landmarks"] = _lms((10.0, 10.0), (90.0, 15.0), (85.0, 92.0), (900.0, 900.0))
+    assert "different frame" in (win._export_block(prev) or "")
+    win._state["crop_origin"] = (45.0, 5.0)                    # a declared crop: geometry stands down
+    assert win._export_block(prev) is None
+
+
+def test_restoring_a_session_always_sets_the_crop_origin_it_knows_about(_app):
+    """_extra is ONE dict for the whole run, so a restore that only assigns when the manifest happens
+    to carry the key keeps the PREVIOUS session's origin — which would switch the frame check off for
+    an image that never had a crop. Assigned on every path."""
+    import types
+    from unittest.mock import MagicMock
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_session import SessionMixin
+    ns = MagicMock()
+    ns._state = AppState()
+    ns._restore_landmarks = types.MethodType(SessionMixin._restore_landmarks, ns)
+    crop = {"landmarks": [{"label": "A", "pixel": [5.0, 7.0], "stage": [1.0, 2.0], "z": None}],
+            "crop_origin": [45.0, 5.0]}
+    ns._restore_landmarks({}, crop, set(), "/x/A2.zip")
+    # A TUPLE, although the manifest carried a JSON list: crop_origin has one representation across the
+    # crop swap, the slide split and the restore, and (45.0, 5.0) == [45.0, 5.0] is False, so a well
+    # reopened here would otherwise compare unequal to the same well the moment it was cut.
+    assert ns._state.get("crop_origin") == (45.0, 5.0)
+    ns._restore_landmarks({}, dict(crop, crop_origin=None), set(), "/x/plain.zip")
+    assert ns._state.get("crop_origin") is None, "the previous session's origin carried over"
+    ns._restore_landmarks({}, dict(crop, crop_origin="nonsense"), set(), "/x/junk.zip")
+    assert ns._state.get("crop_origin") is None, "a junk origin must read as unknown, not crash"
+
+
+def test_loading_a_new_bright_field_clears_a_prior_wells_crop_origin(_app):
+    """A bare 'Load Bright Field Image' has nothing running after it, so a stale origin left by a
+    previously open slide well would switch the frame check off for the new image."""
+    from raman.targeting.test_layer_show_checkboxes import _bf
+    from raman.targeting.test_targeting_window import _mk
+    tw, *_ = _mk()
+    tw.open()
+    tw._state["crop_origin"] = (45.0, 5.0)                     # what a slide well left behind
+    tw._apply_bf_loaded(_bf())
+    assert tw._state.get("crop_origin") is None
+
+
+def test_the_ordinary_save_carries_the_crop_origin_so_a_resave_does_not_lose_the_frame():
+    """A slide well reopened and saved through the ordinary save path must keep its origin, or the
+    next reopen would apply the geometric check to landmarks that legitimately sit outside its crop."""
+    import ast
+    import os
+    src = open(os.path.join(os.path.dirname(__file__), "targeting_session.py"),
+               encoding="utf-8").read()
+    assert '"crop_origin": self._state.get("crop_origin") or None,' in src
+    ast.parse(src)

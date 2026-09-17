@@ -301,6 +301,11 @@ class SessionMixin(_Base):
             # so it round-trips as lists; every consumer indexes [0..3] rather than unpacking a tuple
             # type, and capture_split coerces with int()/float() at the boundary.
             "slide_regions": self._state.get("slide_regions") or None,
+            # The origin this session's landmark PIXELS are relative to, when its image is a crop of a
+            # larger capture. Carried through the ordinary save too: a slide well reopened, edited and
+            # re-saved would otherwise come back with no origin, and the frame interlock would then
+            # apply to landmarks that legitimately sit outside its crop.
+            "crop_origin": self._state.get("crop_origin") or None,
             "roi_source": str(self._cfg.get("targeting", {}).get("roi_source", "polygon")),
             "scan": (
                 {"filename": _os.path.basename(self._state["scan_path"]),
@@ -1005,6 +1010,12 @@ class SessionMixin(_Base):
             _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
 
     def _restore_landmarks(self, bundle, manifest, names, path):
+        # The frame this session's landmark PIXELS are in, from the bundle that recorded it
+        # (slide_bundle.build_well_bundle_manifest). ALWAYS assigned: _extra is one dict for the whole
+        # run, so an assign-only-if-present would keep the PREVIOUSLY-OPEN well's origin and switch
+        # targeting_export.landmark_frame_block_reason off for an image that never had a crop.
+        from raman.core import landmarks as _lmk_frame
+        self._state["crop_origin"] = _lmk_frame.crop_origin_or_none(manifest.get("crop_origin"))
         # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
         #    legacy corner_pixel_pts + stage_coords_um for old sessions.
         #    Guarded: a malformed landmark record must NEVER abort the rest of
