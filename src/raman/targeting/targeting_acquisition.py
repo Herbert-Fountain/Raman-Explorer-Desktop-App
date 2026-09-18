@@ -1436,6 +1436,24 @@ class AcquisitionMixin(_Base):
         self._refresh_cell_edit_lock()   # the manual cell editor is frozen on the same condition
         self._refresh_round_ui()
 
+    def _landmark_frame_block(self):
+        """The ONE owner of "are these landmark pixels in the loaded image's frame?" — the reason to
+        refuse a coordinate export (a string), or None.
+
+        The three pieces of state the question needs (the landmarks, the loaded bright field's shape,
+        and the crop origin that exempts a slide-cut well) are read here rather than at each writer
+        because the app writes a WITec point list from more than one place: the gated plan through
+        :meth:`_export_block`, and the Optimal Sensor Placement grid, which builds its own pixel->stage
+        fit from the same landmarks. The first pass asked at the gated export only, and the grid export
+        then wrote 43.7 mm off with every message green — so a new writer should have exactly one thing
+        to call. All three reads use ``.get``: a session with no image or no landmarks yet is not this
+        gate's business, and the calibration gate speaks for it.
+        """
+        from raman.targeting import targeting_export as _tex
+        return _tex.landmark_frame_block_reason(
+            self._state.get("landmarks"), getattr(self._state.get("bf_img"), "shape", None),
+            crop_origin=self._state.get("crop_origin"))
+
     def _export_block(self, prev):
         """The reason the export is blocked (a string) or None — the reopen guard, the landmark FRAME,
         then the pure calibration/RMS/empty checks plus the band-selection gate."""
@@ -1448,9 +1466,7 @@ class AcquisitionMixin(_Base):
             return _reopen
         # The frame the landmark PIXELS are in. Checked here rather than beside the RMS because no
         # residual-based gate can see it: a constant pixel offset is absorbed by the fit's translation.
-        _frame = _tex.landmark_frame_block_reason(
-            self._state.get("landmarks"), getattr(self._state.get("bf_img"), "shape", None),
-            crop_origin=self._state.get("crop_origin"))
+        _frame = self._landmark_frame_block()
         if _frame is not None:
             return _frame
         _eb = prev.get("_empty_band")
@@ -1492,6 +1508,18 @@ class AcquisitionMixin(_Base):
             if _btn0 is not None:
                 _btn0.setEnabled(False)
                 _btn0.setToolTip(_reopen)
+            return
+        # The landmark FRAME, surfaced the way every other block in _export_block is. With the pixels
+        # in another frame the plan below is not merely un-exportable but meaningless — the hull its
+        # cells are clipped against is built from those same pixels — so the reason belongs in the label
+        # the operator reads, not only in the disabled button's tooltip.
+        _frame = self._landmark_frame_block()
+        if _frame is not None:
+            lbl.setText(_frame)
+            _btn_f = getattr(self, "_export_btn", None)
+            if _btn_f is not None:
+                _btn_f.setEnabled(False)
+                _btn_f.setToolTip(_frame)
             return
         prev = self._preview_plan()
         _eb = prev.get("_empty_band")

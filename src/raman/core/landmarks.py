@@ -224,8 +224,15 @@ def landmarks_shifted(landmarks, ox, oy):
 
 def crop_origin_or_none(raw):
     """``(x, y)`` floats for a bundle's recorded crop origin, or ``None`` when it is absent or
-    malformed. Reuses :func:`_coerce_pt` for the coercion, so a junk value read out of an old manifest
-    is "unknown" rather than an exception in the middle of a session restore.
+    malformed, so a junk value read out of an old manifest is "unknown" rather than an exception in
+    the middle of a session restore — the restore reads this ABOVE the try that swallows a malformed
+    landmark record, because the origin has to be assigned on every path, so anything raised here
+    would abort the cells, the gates, the flat-field and the display along with it.
+
+    The shape is checked before :func:`_coerce_pt` rather than leaning on its exception set, which
+    covers only TypeError/ValueError/IndexError: a manifest whose origin is a JSON object raises
+    KeyError instead, and a bare ``"45"`` indexes happily and would be read as the real origin
+    ``(4.0, 5.0)`` — the one value that switches the export's frame interlock off.
 
     Returns a TUPLE, unlike every other coordinate pair in this module, because this value is not a
     landmark field: it is ``state["crop_origin"]``, which both writers (the crop swap in
@@ -234,6 +241,8 @@ def crop_origin_or_none(raw):
     would make a freshly cut well and the same well reopened hold values that compare unequal — and
     the one representation is what lets a caller compare them at all. ``(0.0, 0.0)`` is a REAL origin
     (a well at the parent's top-left corner) and is distinct from ``None``: test with ``is not None``."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None
     pt = _coerce_pt(raw)
     return None if pt is None else (pt[0], pt[1])
 

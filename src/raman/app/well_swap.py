@@ -328,8 +328,17 @@ class WellSwapDriver:
         # Where this well was cut out of the shared capture, and therefore the frame its landmark
         # pixels are in. Spelled `crop_origin` — the same name capture_split.write_slide_wells records
         # it under — and normalised to floats, so the crop-swap path, the slide-split path and the value
-        # a session restore rebuilds from JSON all compare equal. (0.0, 0.0) unless this well is a crop.
-        state["crop_origin"] = tuple(float(v) for v in src.origin)
+        # a session restore rebuilds from JSON all compare equal.
+        #
+        # None for a well that owns its files. ResolvedSource.origin defaults to (0, 0) so downstream
+        # code can add it without asking which kind of source it has, but written here that default
+        # becomes a CLAIM that this image is a crop of a parent — and targeting_export's frame interlock
+        # reads the claim, standing its geometric check down for any well that declares an origin
+        # (one slide's landmarks are shifted into every well's frame, so they legitimately reach outside
+        # a single crop). A well with no parent has no such excuse, and the ordinary save would persist
+        # the exemption into every reopen of it.
+        state["crop_origin"] = (tuple(float(v) for v in src.origin)
+                                if src.roi is not None else None)
         for cid, path, res in reads:
             # The per-colour applier returns True or raises (Section 2a); a False would be a contract
             # break and fails the swap loudly. An exception it raises propagates with its own reason.
