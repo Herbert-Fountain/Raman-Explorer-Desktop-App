@@ -301,6 +301,13 @@ class SessionMixin(_Base):
             # so it round-trips as lists; every consumer indexes [0..3] rather than unpacking a tuple
             # type, and capture_split coerces with int()/float() at the boundary.
             "slide_regions": self._state.get("slide_regions") or None,
+            # Each region's SHAPE, when it has one: {well_id: {"kind": "circle", cx, cy, r, fit,
+            # detector}}. A sibling of slide_regions rather than a fifth roi number, because
+            # well_source._roi_tuple refuses a 5-element roi and assign_regions cannot unpack one.
+            # Additive: no schema bump (_SESSION_SCHEMA_VERSION is bumped only when the READER has to
+            # branch, as it does for v4's per-colour fluorescence), and a session without this key
+            # restores to {} = "every region is a rectangle".
+            "slide_region_wells": self._state.get("slide_region_wells") or None,
             # The origin this session's landmark PIXELS are relative to, when its image is a crop of a
             # larger capture. Carried through the ordinary save too: a slide well reopened, edited and
             # re-saved would otherwise come back with no origin, and the frame interlock would then
@@ -1233,7 +1240,31 @@ class SessionMixin(_Base):
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))
+        # Shapes FIRST: _restore_slide_regions ends by rebuilding the on-image items and refreshing
+        # the summary, and the summary reads the shapes (region_size_notice, landmark_coverage).
+        self._restore_slide_wells(manifest.get("slide_region_wells"))
         self._restore_slide_regions(manifest.get("slide_regions"))
+
+    def _restore_slide_wells(self, rec):
+        """Restore each region's SHAPE (the circular wells), and nothing else.
+
+        UNCONDITIONAL, like ``_restore_seg_params`` and ``_restore_slide_regions``: ``_state`` is one
+        AppState reused for the whole run, and ``session_io`` leaves a member ``None`` BOTH when it is
+        absent and when its decode raised and was swallowed. So ``if rec:`` would mean "keep the
+        PREVIOUS slide's circles" — this slide's cells judged against another slide's wells, silently.
+        A session saved before shapes existed simply has none, which is exactly ``{}`` = "every region
+        is a rectangle", the behaviour every consumer already has.
+
+        Deliberately does NOT refresh anything: ``_restore_slide_regions`` runs immediately after and
+        rebuilds the items and the summary once, with the shapes already in place. Coercion is
+        ``capture_split.normalize_well_shapes`` and happens there and nowhere else, so an unreadable
+        circle falls back to its rectangle rather than crashing the load.
+        """
+        from raman.session.capture_split import normalize_well_shapes
+        parsed = normalize_well_shapes(rec)
+        self._state["slide_region_wells"] = parsed        # UNCONDITIONAL — see the docstring
+        if parsed:
+            self._log(f"  restored {len(parsed)} circular well(s): {', '.join(sorted(parsed))}.")
 
     def _restore_slide_regions(self, rec):
         """Restore the multi-coverslip split, and refresh everything gated on it.

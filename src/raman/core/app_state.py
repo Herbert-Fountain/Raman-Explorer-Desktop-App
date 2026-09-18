@@ -38,6 +38,13 @@ SAVABLE_KEYS = frozenset({
     "slide_regions",   # {well_id: (x, y, w, h)} in PARENT px — the multi-coverslip split. Saved
                        # because Raman acquisition spans sittings: without it, reopening a session
                        # loses the coverslip boxes and re-locks per-coverslip segmentation.
+    "slide_region_wells",   # {well_id: {"kind": "circle", cx, cy, r, fit, detector}} in PARENT px —
+                            # the SHAPE of each region; absent = rectangle. Saved for the same reason
+                            # slide_regions is, and one more: the crop box is DERIVED from the circle
+                            # and clipped to the image, so a session that kept the boxes and lost the
+                            # circles would judge membership by boxes whose corners are outside every
+                            # well. Being here also puts it on the well-reset surface, which is
+                            # derived from this set (well_scoped_keys), never hand-listed.
     "crop_origin",     # (x, y) in PARENT px: where this session's image was cut out of the slide it
                        # belongs to — written ONLY when this session's `landmarks` PIXELS were measured
                        # in that parent's frame rather than in this image's own. It is therefore a

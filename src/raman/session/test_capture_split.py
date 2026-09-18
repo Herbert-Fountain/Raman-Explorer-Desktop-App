@@ -1013,3 +1013,25 @@ def test_assign_regions_judges_a_rectangle_listed_before_a_circle_by_the_disc():
     assign_regions(e, cap, {"A1": (0, 0, 20, 20), "A2": (18, 18, 20, 20)}, shapes)   # must not raise
     with pytest.raises(ValueError, match="overlap"):
         assign_regions(e, cap, {"A1": (0, 0, 22, 22), "A2": (18, 18, 20, 20)}, shapes)
+
+
+def test_assign_regions_records_the_wells_SHAPE_on_its_source():
+    """A coverslip well is rebuilt from its source record alone when its bundle is unreadable. A
+    record carrying only the clipped box would rebuild a circular well as a rectangle and re-admit
+    the corners that were never in the well."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/slide.tif")
+    shape = {"kind": "circle", "cx": 10.0, "cy": 10.0, "r": 10.0}
+    assign_regions(e, cap, {"A1": (0, 0, 20, 20)}, {"A1": shape})
+    src = e.well("A1").source
+    assert src["roi"] == [0, 0, 20, 20]
+    assert src["shape"] == shape and src["shape"] is not shape, "stored by value, never aliased"
+
+
+def test_a_rectangle_wells_source_carries_no_shape_key():
+    """Absent, not "kind": "rect" — every reader already treats a missing shape as a rectangle, and
+    an older build must keep resolving the record it has always resolved."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/slide.tif")
+    assign_regions(e, cap, {"A1": (0, 0, 20, 20)})
+    assert "shape" not in e.well("A1").source

@@ -4917,6 +4917,7 @@ def _restore_ns(state=None):
     ns._clear_region_boxes = types.MethodType(SlideRegionsMixin._clear_region_boxes, ns)
     ns._restore_region_boxes = types.MethodType(SlideRegionsMixin._restore_region_boxes, ns)
     ns._restore_slide_regions = types.MethodType(SessionMixin._restore_slide_regions, ns)
+    ns._restore_slide_wells = types.MethodType(SessionMixin._restore_slide_wells, ns)
     return ns
 
 
@@ -4941,6 +4942,78 @@ def test_an_unusable_region_record_is_dropped_not_crashed_on(_app):
     ns = _restore_ns()
     ns._restore_slide_regions({"A2": [10, 20, 100, 200], "A4": "nonsense", "A6": [1, 2]})
     assert sorted(ns._state["slide_regions"]) == ["A2"]
+
+
+# ---- Slide Wells: the circles survive a save/reload, and never carry to another slide ----
+
+_A1_CIRCLE = {"kind": "circle", "cx": 4195.8, "cy": 3785.5, "r": 3298.8,
+              "fit": {"rms_px": 16.8, "inlier_frac": 0.99, "radius_fixed": False},
+              "detector": "well_detection/1"}
+
+
+def test_the_well_circles_survive_a_save_and_reload(_app):
+    ns = _restore_ns()
+    ns._restore_slide_wells({"A1": dict(_A1_CIRCLE)})
+    got = ns._state["slide_region_wells"]
+    assert got["A1"]["cx"] == 4195.8 and got["A1"]["r"] == 3298.8
+    assert got["A1"]["fit"]["radius_fixed"] is False, "the fit cue the panel says 'check this' from"
+    assert got["A1"]["detector"] == "well_detection/1"
+
+
+def test_a_session_with_no_circles_CLEARS_the_previous_slides(_app):
+    """_state is ONE AppState reused for the whole run and session_io leaves a member None both when
+    it is absent AND when its decode raised. A conditional restore would mean "keep the LAST slide's
+    circles", which would judge this slide's cells against another slide's wells. Guarded
+    structurally by src/test_no_conditional_state_restore.py."""
+    ns = _restore_ns({"slide_region_wells": {"A1": dict(_A1_CIRCLE)}})
+    ns._restore_slide_wells(None)
+    assert ns._state["slide_region_wells"] == {}
+
+
+def test_a_rectangles_only_session_restores_to_no_circles(_app):
+    """BACK-COMPAT: every session saved before this key existed. An empty shapes map is exactly what
+    every consumer reads as "these wells are rectangles".
+
+    Driven through both restorers in the order _restore_params calls them, with a manifest that
+    simply has no ``slide_region_wells`` member — which is what every older session is."""
+    manifest = {"slide_regions": {"A2": [10, 20, 100, 200]}}
+    ns = _restore_ns()
+    ns._restore_slide_wells(manifest.get("slide_region_wells"))
+    ns._restore_slide_regions(manifest.get("slide_regions"))
+    assert ns._state["slide_region_wells"] == {}
+    assert ns._state["slide_regions"]["A2"] == (10.0, 20.0, 100.0, 200.0)
+
+
+def test_an_unreadable_circle_is_dropped_so_the_well_falls_back_to_its_rectangle(_app):
+    ns = _restore_ns()
+    ns._restore_slide_wells({"A1": dict(_A1_CIRCLE), "A2": {"kind": "circle", "cx": 1, "cy": 1},
+                             "A3": "nonsense"})
+    assert sorted(ns._state["slide_region_wells"]) == ["A1"]
+
+
+def test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them(_app):
+    """_restore_slide_regions rebuilds the on-image items and refreshes the summary as its last two
+    steps, and the summary reads the shapes (region_size_notice, landmark_coverage). Restoring the
+    shapes after it would refresh a summary that had no shapes."""
+    import ast
+    import inspect
+    from raman.targeting.targeting_session import SessionMixin
+    src = inspect.getsource(SessionMixin._restore_params)
+    body = ast.unparse(ast.parse(src.lstrip()))
+    assert body.index("_restore_slide_wells") < body.index("_restore_slide_regions"), \
+        "the shapes must be in state before the boxes and the summary are rebuilt"
+
+
+def test_a_new_bright_field_clears_the_circles_with_the_boxes(_app):
+    """The circles are in PARENT PIXELS of the slide they were fitted on. Carrying them onto a
+    different slide would hand cells to the wrong wells — the same reason slide_regions is cleared
+    in _apply_bf_loaded."""
+    import ast
+    import inspect
+    from raman.targeting.targeting_display import DisplayMixin
+    src = inspect.getsource(DisplayMixin._apply_bf_loaded)
+    assert 'self._state["slide_region_wells"] = {}' in src or \
+           "self._state['slide_region_wells'] = {}" in ast.unparse(ast.parse(src.lstrip()))
 
 
 def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):

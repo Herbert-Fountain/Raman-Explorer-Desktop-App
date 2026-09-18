@@ -788,3 +788,17 @@ def test_the_reset_surface_is_derived_from_the_routing_table_not_hand_copied():
     assert routed_data <= keys
     flag_keys = {k for k, sub in app_state.AppState._ROUTED.items() if sub == "flags"}
     assert not (flag_keys & keys), "in-flight flags must not be in the reset surface"
+
+
+def test_the_well_shapes_are_savable_and_mark_the_session_dirty():
+    """A circle is the well's TRUTH (the crop box is derived from it and clipped), so losing it on
+    reopen would leave the slide split by boxes whose corners are not in any well. Being in
+    SAVABLE_KEYS is also what arms the unsaved-changes hook and what puts the key on the
+    well-reset surface, both of which are derived from this set and never hand-copied."""
+    assert "slide_region_wells" in app_state.SAVABLE_KEYS
+    assert "slide_region_wells" in app_state.well_scoped_keys()
+    marked = []
+    s = app_state.AppState()
+    s._dirty_cb = marked.append
+    s["slide_region_wells"] = {"A1": {"kind": "circle", "cx": 1.0, "cy": 1.0, "r": 5.0}}
+    assert marked == ["slide_region_wells"]

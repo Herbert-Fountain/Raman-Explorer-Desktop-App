@@ -1504,6 +1504,10 @@ class DisplayMixin(_Base):
         # areas and hand cells to the wrong wells. Cleared unconditionally on every BF load; a
         # session restore re-adds only what it saved (_restore_slide_regions runs after this).
         self._state["slide_regions"] = {}
+        # ...and their SHAPES, for the same reason and in the same breath: a circle is fitted in this
+        # slide's parent pixels, so a circle left over from another slide would judge these cells
+        # against wells that are not on this image.
+        self._state["slide_region_wells"] = {}
         self._clear_region_boxes()
         self._bf_detail.clear()
         self._lod_detail_region["box"] = None   # stale crop must not be reused
