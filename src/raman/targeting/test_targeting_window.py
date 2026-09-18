@@ -5077,6 +5077,39 @@ def test_a_new_bright_field_clears_the_circles_with_the_boxes(_app):
            "self._state['slide_region_wells'] = {}" in ast.unparse(ast.parse(src.lstrip()))
 
 
+def test_a_new_bright_field_leaves_no_circle_behind_when_it_actually_runs(_app):
+    """The behavioural half of the source-text test above, which two realistic regressions pass: a
+    commented-out clear still matches the raw source, and a clear wrapped in
+    ``if self._state.get("slide_regions"):`` never runs because the boxes are emptied on the line
+    before it. Either would leave the previous slide's circle resident, and the new slide's cells
+    would then be judged against wells that are not on this image.
+
+    So this drives the REAL ``_apply_bf_loaded`` over a REAL AppState (``slide_region_wells`` is a
+    savable key, which a plain-dict stand-in would not route the same way) and reads what is left.
+    The previous slide's box and circle are seeded together, as a well slide leaves them."""
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = MagicMock()
+    ns._state = AppState()
+    ns._state["slide_regions"] = {"A1": (896.0, 486.0, 6600.0, 6600.0)}
+    ns._state["slide_region_wells"] = {"A1": dict(_A1_CIRCLE)}
+    ns._bc_vals = {}
+    ns._bc_target = MagicMock(return_value="not-bf")   # skip the slider-reset branch
+    ns._lod_detail_region = {}
+    ns._cell_fill_items = {}                           # empty, so the QPainterPath loop does nothing
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    # The control, run first: the seed must really be resident, or an empty map afterwards proves
+    # nothing about the clear.
+    assert ns._state["slide_region_wells"] == {"A1": _A1_CIRCLE}
+    res = _bf_res()
+    DisplayMixin._apply_bf_loaded(ns, res)
+    assert ns._state["bf_path"] == res["path"], "the load itself must have run"
+    assert ns._state["slide_regions"] == {}
+    assert ns._state["slide_region_wells"] == {}, (
+        "the previous slide's circle survived a new bright field; this slide's cells would be "
+        "assigned to wells fitted on another image")
+
+
 def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):
     """The checkbox's comment claimed it was "enabled only once regions exist" — there was no such
     code. Ticking it with no regions made Segment Cells abort with only a line in the status box."""

@@ -1025,7 +1025,9 @@ def test_assign_regions_records_the_wells_SHAPE_on_its_source():
     assign_regions(e, cap, {"A1": (0, 0, 20, 20)}, {"A1": shape})
     src = e.well("A1").source
     assert src["roi"] == [0, 0, 20, 20]
-    assert src["shape"] == shape and src["shape"] is not shape, "stored by value, never aliased"
+    assert src["shape"] == shape and src["shape"] is not shape, (
+        "stored by value, never aliased (normalize_well_shapes already hands back a fresh dict, so "
+        "this passes without the dict(shape) copy in assign_regions too)")
 
 
 def test_a_rectangle_wells_source_carries_no_shape_key():
