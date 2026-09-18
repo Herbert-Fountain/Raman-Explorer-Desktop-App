@@ -241,8 +241,10 @@ def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = No
     rectangle. A well it does not name — or names with an entry :func:`normalize_well_shapes` cannot
     read — is judged by its box.
 
-    A named well's shape is also recorded on its source (``source["shape"]``), so a well rebuilt from
-    that record alone is still circular. A rectangle's source carries no ``shape`` key at all.
+    A named well's shape is also recorded on its source (``source["shape"]``), so that a well rebuilt
+    from that record alone CAN be restored as a circle. Nothing reads it yet: a rebuild resolves the
+    source through ``well_source.resolve_source``, which ignores the key, so a rebuilt well is its
+    rectangular crop today. A rectangle's source carries no ``shape`` key at all.
     """
     shapes = normalize_well_shapes(shapes)
     if capture_id not in (exp.captures or {}):
@@ -277,9 +279,11 @@ def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = No
         shape = shapes.get(well_id)                         # already cleaned at the top
         if shape:
             # A well is rebuilt from this record alone when its bundle cannot be read, so the shape
-            # rides with the box. ABSENT for a rectangle, never "kind": "rect": every reader already
-            # treats a missing shape as a rectangle, and an older build must keep resolving the record
-            # it has always resolved (experiment_store round-trips source as an opaque dict).
+            # rides with the box, recorded so that a rebuild CAN restore the circle. No reader uses
+            # it yet (resolve_source ignores it, so a rebuilt well is its box for now). ABSENT for a
+            # rectangle, never "kind": "rect": every reader already treats a missing shape as a
+            # rectangle, and an older build must keep resolving the record it has always resolved
+            # (experiment_store round-trips source as an opaque dict).
             handle.source["shape"] = dict(shape)
         handle.status = well_status(handle)
 

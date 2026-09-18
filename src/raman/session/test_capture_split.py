@@ -1017,8 +1017,9 @@ def test_assign_regions_judges_a_rectangle_listed_before_a_circle_by_the_disc():
 
 def test_assign_regions_records_the_wells_SHAPE_on_its_source():
     """A coverslip well is rebuilt from its source record alone when its bundle is unreadable. A
-    record carrying only the clipped box would rebuild a circular well as a rectangle and re-admit
-    the corners that were never in the well."""
+    record carrying only the clipped box could only ever rebuild a circular well as a rectangle,
+    re-admitting the corners that were never in the well. This pins that the circle is RECORDED;
+    nothing reads it back yet (resolve_source ignores the key), so a rebuilt well is still its box."""
     e = _exp()
     cap = register_capture(e, bf="/img/slide.tif")
     shape = {"kind": "circle", "cx": 10.0, "cy": 10.0, "r": 10.0}

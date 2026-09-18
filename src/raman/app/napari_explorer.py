@@ -1667,11 +1667,17 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # from a schema-3 session was measured on the per-pixel max of its planes: recorded as a bare
         # path it would be re-read by its row's plane rule — other pixels, or a refused file.
         fl_rules = {ch["cid"]: ch["collapse"] for ch in fl_channels if ch["path"]}
+        # Each well's SHAPE, on a slide whose wells are circles. Both calls below need it: the commit
+        # judges overlap by the discs and records each circle on its well's source, and the split
+        # writes a well only the cells inside its disc. Without it a circular well is its clipped
+        # box, and a cell in the box's corner, which is PDMS and not sample, is counted into the well.
+        # None on a coverslip slide, which is exactly the rectangle behaviour both calls default to.
+        shapes = (st or {}).get("slide_region_wells") or None
         try:
             _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
                                fl=next(iter(fl_files.values()), None),
                                fl_channels=fl_files or None, fl_collapse=fl_rules or None,
-                               regions=regions)
+                               regions=regions, shapes=shapes)
         except ValueError as exc:                  # overlap, or a well that already holds spectra
             dialogs.warn(parent, f"Those coverslip boxes could not be assigned: {exc}")
             return None
@@ -1731,7 +1737,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                 except Exception:
                     _logger.exception("could not write the full bundle for slide well %s", well)
 
-        report = _cs.write_slide_wells(work, regions=regions, parent_cells=cells,
+        report = _cs.write_slide_wells(work, regions=regions, shapes=shapes, parent_cells=cells,
                                        seg_params=(st.get("seg_params") or {}),
                                        landmarks=(st.get("landmarks") or []),
                                        um_per_px=st.get("um_per_px"), materialize=materialize,

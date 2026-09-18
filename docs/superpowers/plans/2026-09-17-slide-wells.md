@@ -3370,7 +3370,7 @@ def test_a_rectangle_wells_source_carries_no_shape_key():
     PYTHONPATH=src C:/Python314/python.exe -m pytest src/test_no_conditional_state_restore.py -q
     ```
     fails `test_no_conditional_assignment_to_state_on_a_restore_path` with `targeting_session.py:_restore_slide_wells:<line>  self._state['slide_region_wells']  guarded by \`parsed\``. Revert. (That guard is **green at HEAD** — verified, 5 passed in 0.62s — because the prerequisite `um_per_px` merge landed, so any red there is yours.)
-  - Delete `self._state["slide_region_wells"] = {}` from `_apply_bf_loaded`. Expect RED: `test_a_new_bright_field_clears_the_circles_with_the_boxes`. Revert.
+  - Delete `self._state["slide_region_wells"] = {}` from `_apply_bf_loaded`. Expect RED: `test_a_new_bright_field_clears_the_circles_with_the_boxes`. Revert. *(As shipped, that source-text test was deleted: a commented-out clear still matched the raw source. The guard is the behavioural `test_a_new_bright_field_leaves_no_circle_behind_when_it_actually_runs`, which drives the real `_apply_bf_loaded`.)*
   - Swap the two restore calls back (regions before shapes). Expect RED: `test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them`. Revert.
   - Delete the `handle.source["shape"] = dict(shape)` line. Expect RED: `test_assign_regions_records_the_wells_SHAPE_on_its_source` — `KeyError: 'shape'`. Revert.
 
@@ -5921,6 +5921,7 @@ def membership_delta(cells, before, after) -> dict:
         ...
         uncovered = landmark_coverage(regions, (self._state or {}).get("landmarks") or [], shapes)
 ```
+  Then reword the two places that describe this wiring as still to come, since it now exists: the ordering comment above `self._restore_slide_wells(...)` in `SessionMixin._restore_params` (`src/raman/targeting/targeting_session.py`), and the docstring of `test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them` (`src/raman/targeting/test_targeting_window.py`). Both say "the summary does not pass the shapes on yet"; after this step it does.
 
 - [ ] **Step 6: Run everything again — green.**
   ```
@@ -7175,7 +7176,8 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     for wid in saved:
         src = getattr(exp.wells[wid], "source", None) or {}
         step(f"  well {wid} records its crop source and its shape",
-             src.get("kind") == "crop" and bool(src.get("roi")) and src.get("shape") == "circle",
+             src.get("kind") == "crop" and bool(src.get("roi"))
+             and (src.get("shape") or {}).get("kind") == "circle",
              f"{src}")
 
     # The statistics are read through the SAME panel the operator reads, built the way the app builds

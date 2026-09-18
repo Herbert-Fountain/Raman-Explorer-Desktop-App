@@ -5046,16 +5046,34 @@ def test_a_rectangles_only_session_restores_to_no_circles(_app):
 
 
 def test_an_unreadable_circle_is_dropped_so_the_well_falls_back_to_its_rectangle(_app):
+    """Dropped, and SAID: a dropped circle turns its well back into its clipped box, so the next split
+    re-admits the corner cells that were never in the well. The operator is told which wells, so the
+    change of rule is visible in the status box rather than only in the counts."""
     ns = _restore_ns()
+    logged = []
+    ns._log = lambda msg, color=None: logged.append((str(msg), color))
     ns._restore_slide_wells({"A1": dict(_A1_CIRCLE), "A2": {"kind": "circle", "cx": 1, "cy": 1},
                              "A3": "nonsense"})
     assert sorted(ns._state["slide_region_wells"]) == ["A1"]
+    dropped = [(m, c) for m, c in logged if "could not be read" in m]
+    assert len(dropped) == 1, f"one line naming the dropped circles was expected: {logged}"
+    msg, color = dropped[0]
+    assert "A2" in msg and "A3" in msg and "A1" not in msg, msg
+    assert "2 saved well circle" in msg, msg
+    assert color == "orange", "a well quietly changing its membership rule is a warning, not a note"
+
+    # The control: a map whose every circle is readable says nothing about dropping.
+    logged.clear()
+    ns._restore_slide_wells({"A1": dict(_A1_CIRCLE)})
+    assert not [m for m, _c in logged if "could not be read" in m], logged
 
 
 def test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them(_app):
     """_restore_slide_regions rebuilds the on-image items and refreshes the summary as its last two
-    steps, and the summary reads the shapes (region_size_notice, landmark_coverage). Restoring the
-    shapes after it would refresh a summary that had no shapes."""
+    steps. The summary does not pass the shapes to region_size_notice or landmark_coverage yet, though
+    both take them; once it does, restoring the shapes after the boxes would refresh a summary that
+    had no shapes. This pins the order ahead of that wiring, so the wiring cannot land on the wrong
+    order. Reword this when it lands."""
     import ast
     import inspect
     from raman.targeting.targeting_session import SessionMixin
@@ -5065,24 +5083,16 @@ def test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them(_app)
         "the shapes must be in state before the boxes and the summary are rebuilt"
 
 
-def test_a_new_bright_field_clears_the_circles_with_the_boxes(_app):
+def test_a_new_bright_field_leaves_no_circle_behind_when_it_actually_runs(_app):
     """The circles are in PARENT PIXELS of the slide they were fitted on. Carrying them onto a
     different slide would hand cells to the wrong wells — the same reason slide_regions is cleared
-    in _apply_bf_loaded."""
-    import ast
-    import inspect
-    from raman.targeting.targeting_display import DisplayMixin
-    src = inspect.getsource(DisplayMixin._apply_bf_loaded)
-    assert 'self._state["slide_region_wells"] = {}' in src or \
-           "self._state['slide_region_wells'] = {}" in ast.unparse(ast.parse(src.lstrip()))
+    in _apply_bf_loaded — so a new bright field must clear them with the boxes.
 
-
-def test_a_new_bright_field_leaves_no_circle_behind_when_it_actually_runs(_app):
-    """The behavioural half of the source-text test above, which two realistic regressions pass: a
-    commented-out clear still matches the raw source, and a clear wrapped in
+    This is the ONLY guard on that clear, and it is behavioural on purpose. A source-text check was
+    tried and dropped: a commented-out clear still matched the raw source, and a clear wrapped in
     ``if self._state.get("slide_regions"):`` never runs because the boxes are emptied on the line
-    before it. Either would leave the previous slide's circle resident, and the new slide's cells
-    would then be judged against wells that are not on this image.
+    before it, yet it matches any text search. Either would leave the previous slide's circle
+    resident, and the new slide's cells would then be judged against wells that are not on this image.
 
     So this drives the REAL ``_apply_bf_loaded`` over a REAL AppState (``slide_region_wells`` is a
     savable key, which a plain-dict stand-in would not route the same way) and reads what is left.

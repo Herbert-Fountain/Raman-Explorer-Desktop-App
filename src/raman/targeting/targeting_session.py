@@ -1241,7 +1241,9 @@ class SessionMixin(_Base):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))
         # Shapes FIRST: _restore_slide_regions ends by rebuilding the on-image items and refreshing
-        # the summary, and the summary reads the shapes (region_size_notice, landmark_coverage).
+        # the summary. The summary does not pass the shapes on yet, but both checks it runs take them
+        # (region_size_notice, landmark_coverage), and once it does, restoring the shapes second would
+        # refresh a summary that has none. Reword this when that wiring lands.
         self._restore_slide_wells(manifest.get("slide_region_wells"))
         self._restore_slide_regions(manifest.get("slide_regions"))
 
@@ -1258,13 +1260,20 @@ class SessionMixin(_Base):
         Deliberately does NOT refresh anything: ``_restore_slide_regions`` runs immediately after and
         rebuilds the items and the summary once, with the shapes already in place. Coercion is
         ``capture_split.normalize_well_shapes`` and happens there and nowhere else, so an unreadable
-        circle falls back to its rectangle rather than crashing the load.
+        circle falls back to its rectangle rather than crashing the load. That fallback is SAID, by
+        well: a well that lost its circle is judged by its clipped box again, so the next split counts
+        the box's corner cells into it, and without the line nothing would show that it happened.
         """
         from raman.session.capture_split import normalize_well_shapes
         parsed = normalize_well_shapes(rec)
         self._state["slide_region_wells"] = parsed        # UNCONDITIONAL — see the docstring
         if parsed:
             self._log(f"  restored {len(parsed)} circular well(s): {', '.join(sorted(parsed))}.")
+        if isinstance(rec, dict):
+            dropped = sorted(set(map(str, rec)) - set(parsed))
+            if dropped:
+                self._log(f"  {len(dropped)} saved well circle(s) could not be read and fall back to "
+                          f"their boxes: {', '.join(dropped)}.", color="orange")
 
     def _restore_slide_regions(self, rec):
         """Restore the multi-coverslip split, and refresh everything gated on it.

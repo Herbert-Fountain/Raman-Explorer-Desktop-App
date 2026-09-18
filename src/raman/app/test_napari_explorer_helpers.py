@@ -452,6 +452,57 @@ def test_save_slide_wells_refuses_to_guess_an_unrecorded_crop_origin(tmp_path, m
         ctrl.save_slide_wells()
 
 
+# A1's well as the detector records it: a disc inside A1's box (0, 0, 40, 30), with numbers distinct
+# from the box's so a source record that took the box's values instead cannot pass.
+_A1_DISC = {"kind": "circle", "cx": 20.0, "cy": 15.0, "r": 14.0,
+            "fit": {"rms_px": 0.5, "inlier_frac": 0.97, "radius_fixed": False},
+            "detector": "well_detection/1"}
+
+
+def test_save_slide_wells_records_a_circle_wells_shape_on_its_source(tmp_path, monkeypatch):
+    """Save Slide Wells is the one place the app files a slide's wells into the experiment, so it is
+    where each circular well's shape has to reach the well's source record. Driven through the real
+    controller and read back from the experiment index ON DISK, which is what the next session opens.
+    A2 stays a rectangle in the same capture, the control: its source carries no shape key."""
+    from raman.session import experiment_store as _store
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    state["slide_region_wells"] = {"A1": dict(_A1_DISC)}
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    for exp in (ctrl.get_experiment(), _store.load_experiment(str(tmp_path / "E.rexp"))):
+        a1 = exp.well("A1").source
+        assert a1["roi"] == list(_SLIDE_REGIONS["A1"]), "the crop is still the box"
+        assert (a1.get("shape") or {}).get("kind") == "circle", (
+            f"Save Slide Wells filed a circular well as a rectangle: {a1}")
+        assert a1["shape"] == _A1_DISC
+        assert "shape" not in exp.well("A2").source, "a rectangle states no shape"
+
+
+def test_save_slide_wells_leaves_a_cell_in_a_circle_wells_corner_out_of_the_well(tmp_path, monkeypatch):
+    """A circular well's box corners are PDMS, not sample. A cell there sits inside the box and
+    outside the disc, and must not be written into the well: it is kept as unassigned, and the
+    well's own bundle holds only the cell inside the disc."""
+    from raman.session import capture_split as _cs
+    from raman.session.view_repair import bundle_cells
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    state["mosaic_cells"] = [
+        {"id": 1, "x": 21.0, "y": 16.0, "area_px": 5},   # near A1's centre: in its box AND its disc
+        {"id": 2, "x": 2.0, "y": 2.0, "area_px": 5},     # A1's top-left box corner, off its disc
+        {"id": 3, "x": 60.0, "y": 20.0, "area_px": 5},   # in A2, a rectangle
+    ]
+    # The control, run first: judged by the box alone the corner cell IS in A1, so the split below
+    # has to be reading the disc to leave it out.
+    assert _cs.region_of_point(_SLIDE_REGIONS, 2.0, 2.0) == "A1"
+    state["slide_region_wells"] = {"A1": dict(_A1_DISC)}
+    report = ctrl.save_slide_wells()
+    assert not warned, warned
+    assert report == {"by_well": {"A1": 1, "A2": 1}, "unassigned": 1}, (
+        f"the cell in A1's box corner was counted into the well: {report}")
+    a1_ids = [int(c["id"]) for c in bundle_cells(str(tmp_path / "E.rexp" / "wells" / "A1.zip"))]
+    assert a1_ids == [1], f"A1's bundle holds a cell from outside the well: {a1_ids}"
+
+
 def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
     """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
     cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""
