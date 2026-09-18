@@ -27,4 +27,13 @@ decimal places; nothing here is synthetic.
 `fiber_or_scratch` (together: 145 junk), `cell_fragment` (124 — a piece of a real cell, so it
 is neither a clean keep nor a clean removal and is excluded from both counts) and `uncertain`
 (9). The tests assert the two counts the science rests on: the rule removes 101 of the 145 junk
-objects, and its darkness arm removes 0 of the 88 cells.
+objects, and its darkness arm removes 0 of the 88 cells. The minimum-area arm removes 5 of those
+88 cells, at 214, 251, 324, 467 and 499 px² — all below the 517 px² cutoff by design, asserted
+separately so neither count can hide behind the other.
+
+**If you ever check this file by size or digest, the platform matters.** `.gitattributes` has
+`* text=auto` and no `*.csv` entry, so Git stores this table normalised to LF and checks it out
+native: it is 20,343 bytes on Windows (sha256 `1160f6e6…`) and 19,976 bytes on Linux
+(sha256 `bb102b11…`, which is also the digest of the committed blob and therefore the form to
+quote if anything ever pins the fixture by hash). No test asserts either digest today, and
+`csv.DictReader` is line-ending agnostic, so the 366 rows parse identically on both.

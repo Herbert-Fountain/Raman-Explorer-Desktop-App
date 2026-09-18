@@ -170,12 +170,20 @@ def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, d
     return out
 
 
-def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, remove_dark=True, um_per_px=None) -> dict:
+def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
+           large_area_px=LARGE_AREA_PX, large_dark_frac=LARGE_DARK_FRAC, remove_dark=True,
+           um_per_px=None) -> dict:
     """The record stored beside every debris decision, so a later scale change re-derives rather than
-    silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known."""
+    silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known.
+
+    Every threshold :func:`classify` will accept as an override is an override here too, and the caller
+    is meant to build ONE settings dict and hand it to both. A record that quotes a module default while
+    the verdict came from an override is a false record, and re-deriving from a false record re-labels.
+    ``DARK_PIXEL_RATIO`` is quoted from the module because ``object_features`` reads it from there too.
+    """
     return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
-            "dark_wall_margin_px": float(DARK_WALL_MARGIN_PX),
-            "large_area_px": int(LARGE_AREA_PX), "large_dark_frac": float(LARGE_DARK_FRAC),
+            "dark_wall_margin_px": float(wall_margin_px),
+            "large_area_px": int(large_area_px), "large_dark_frac": float(large_dark_frac),
             "dark_pixel_ratio": float(DARK_PIXEL_RATIO), "remove_dark": bool(remove_dark),
             "validated_um_per_px": float(VALIDATED_UM_PER_PX),
             "um_per_px": None if um_per_px is None else float(um_per_px)}

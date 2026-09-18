@@ -12,8 +12,9 @@ import numpy as np
 import pytest
 
 from raman.imaging.debris_filter import (
-    DARK_P05, DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC, MIN_AREA_PX, RULE_ID,
-    VALIDATED_UM_PER_PX, area_um2, classify, object_features, policy, wall_distance_px,
+    DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC,
+    MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX, area_um2, classify,
+    object_features, policy, wall_distance_px,
 )
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "testdata", "debris_labelled_366.csv")
@@ -83,6 +84,23 @@ def test_the_minimum_area_threshold_is_in_pixels_not_square_microns(labelled):
     assert int((as_um2_by_mistake[junk] != "kept").sum()) == 95
 
 
+def test_the_large_object_threshold_is_in_pixels_not_square_microns(labelled):
+    """2000 is the µm^2 number; 2298 px^2 is what 2000 µm^2 IS at 0.933 µm/px. It is pinned by value and
+    by that conversion because the 366-object set CANNOT see this constant move: the only four objects in
+    it that are large, dark by p05 and far from the wall are 65-94% dark, all four labelled debris, so
+    every threshold from 600 to 100,000 px^2 reproduces the same 101 of 145 and 0 of 88. The behavioural
+    half of the guard is test_a_large_object_needs_a_dark_fraction_not_just_a_dark_fifth_percentile, which
+    is written relative to the constant on purpose; these two equalities are what stop the µm^2 number
+    being pasted in as a pixel count."""
+    assert LARGE_AREA_PX == 2298
+    assert abs(area_um2(LARGE_AREA_PX, VALIDATED_UM_PER_PX) - 2000.0) < 1.0
+    large_dark_far = ((labelled["area_px"] >= LARGE_AREA_PX) & (labelled["p05_d"] < DARK_P05)
+                      & (labelled["d_wall_px"] >= DARK_WALL_MARGIN_PX))
+    assert int(large_dark_far.sum()) == 4, "why this set cannot pin the threshold behaviourally"
+    assert labelled["dark_frac_d"][large_dark_far].min() > 0.65 > LARGE_DARK_FRAC, (
+        "all four sit far above the rider, so the rider never decides a verdict in this set")
+
+
 def test_size_wins_over_darkness_so_the_two_counters_never_double_count(labelled):
     out = _labels(labelled)
     both = ((labelled["area_px"] < MIN_AREA_PX) & (labelled["p05_d"] < DARK_P05)
@@ -135,6 +153,21 @@ def test_policy_records_the_thresholds_and_both_scales():
     assert rec["rule"] == RULE_ID == "debris/1"
     assert rec["min_area_px"] == 517 and rec["dark_p05"] == 0.70
     assert rec["validated_um_per_px"] == 0.933 and rec["um_per_px"] == 1.11
+
+
+def test_policy_records_every_threshold_classify_was_actually_given():
+    """The record exists so a later scale change can RE-DERIVE a verdict rather than silently re-label it,
+    which it can only do if it quotes the thresholds that produced that verdict. So every override
+    classify honours has to be an override policy honours too: one settings dict, passed to both."""
+    settings = {"min_area_px": 400, "dark_p05": 0.50, "wall_margin_px": 10.0,
+                "large_area_px": 1000, "large_dark_frac": 0.40, "remove_dark": True}
+    assert classify([900.0], [0.30], [50.0], [0.10])[0] == "kept", (
+        "the control: at the shipped thresholds this object is well inside the wall margin")
+    assert classify([900.0], [0.30], [50.0], [0.10], **settings)[0] == "dark"
+    rec = policy(**settings, um_per_px=0.933)
+    assert rec["min_area_px"] == 400 and rec["dark_p05"] == 0.50
+    assert rec["dark_wall_margin_px"] == 10.0
+    assert rec["large_area_px"] == 1000 and rec["large_dark_frac"] == 0.40
 
 
 # ------------------------------------------------------------ the background surface, against a gradient
@@ -191,6 +224,15 @@ def test_features_of_a_black_crumb_are_dark_all_the_way_through():
     assert feat["mean_d"] == pytest.approx(0.30, abs=0.01)
     assert feat["dark_frac_d"] == 1.0
 
+    # DARK_PIXEL_RATIO is what "a dark pixel" means, and dark_frac_d is the only thing standing between
+    # the rule and a big spread cell with a crumb resting on it. A crumb at 0.30 of its background is
+    # dark under any plausible threshold, so it cannot pin the value; an object at exactly half its
+    # background can, because it is dark at 0.60 and not dark at 0.45.
+    assert DARK_PIXEL_RATIO == 0.60
+    dim = np.full((200, 200), 20000.0)
+    dim[obj] = 20000.0 * 0.50
+    assert object_features(dim, obj)["dark_frac_d"] == 1.0
+
 
 def test_a_bright_neighbour_must_be_excluded_from_the_background():
     img = np.full((240, 240), 20000.0)
@@ -223,3 +265,12 @@ def test_object_features_returns_none_when_it_cannot_measure():
     assert object_features(img, np.ones((60, 60), bool)) is None       # no background left
     with pytest.raises(ValueError, match="does not match"):
         object_features(img, np.ones((30, 30), bool))
+
+    # The floor itself, not only the zero case. The surface has six coefficients, so a handful of empty
+    # pixels would still "fit" one and hand back a ratio that means nothing; 40 free pixels is plenty for
+    # lstsq and far too few to be believed, so such an object must read as UNMEASURED and be kept.
+    assert MIN_BACKGROUND_SAMPLES == 60
+    barely = np.ones((60, 60), bool)
+    barely[0, :40] = False
+    assert int((~barely).sum()) == 40 < MIN_BACKGROUND_SAMPLES
+    assert object_features(img, barely) is None

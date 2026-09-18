@@ -1943,7 +1943,7 @@ EOF
 **Files:**
 - Create `src/raman/imaging/debris_filter.py`
 - Create `src/raman/imaging/test_debris_filter.py`
-- Create `src/raman/imaging/testdata/debris_labelled_366.csv` (20,343 bytes, sha256 `1160f6e6f21cae5adb82ee26e5df793a2887e1e9608126de1e2d0e4297bf5fba`)
+- Create `src/raman/imaging/testdata/debris_labelled_366.csv` (**two digests, see Step 1**: 20,343 bytes / sha256 `1160f6e6…` as checked out on Windows, 19,976 bytes / sha256 `bb102b11…` as stored in Git)
 - Create `src/raman/imaging/testdata/README.md`
 - Read only: `src/raman/imaging/contrast.py:1` (docstring precedent), `src/raman/session/testdata/pointlist_sample.csv` + `data/targeting/fixtures/README.md:1` (the two committed-fixture precedents this follows: a small real subset next to its test, with a README recording provenance).
 
@@ -1967,7 +1967,19 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
   ```
   C:\Python314\python.exe -c "import hashlib;print(hashlib.sha256(open(r'src/raman/imaging/testdata/debris_labelled_366.csv','rb').read()).hexdigest())"
   ```
-  must print `1160f6e6f21cae5adb82ee26e5df793a2887e1e9608126de1e2d0e4297bf5fba`.
+
+  **Which digest you should get depends on the checkout, and both are correct.** `.gitattributes` sets
+  `* text=auto` with no entry for `*.csv`, so Git stores this file normalised to LF and checks it out
+  native. The command above therefore prints
+  `1160f6e6f21cae5adb82ee26e5df793a2887e1e9608126de1e2d0e4297bf5fba` (20,343 bytes, 367 CRLFs) on a
+  **Windows** worktree and
+  `bb102b1139e463708600f67b9e71820c19416c8e0c158a9cd55c41a1bb6f36ae` (19,976 bytes) on a **Linux** one
+  (GitHub Actions, the AWS golden box). The second is the digest of the committed blob itself
+  (`git cat-file blob HEAD:src/raman/imaging/testdata/debris_labelled_366.csv | sha256sum`), so it is the
+  form to quote if anything ever pins this fixture by hash. Nothing does today: no test asserts either
+  digest, and `csv.DictReader` is line-ending agnostic, so behaviour is identical on both. Adding
+  `*.csv -text` to `.gitattributes` would collapse the two, but that file belongs to no task here and a
+  blanket CSV rule would touch every other committed table, so it is deliberately left alone.
 
   **If that scratch directory is gone, regenerate it** with this script, run from the directory holding `labelled_with_intensity2.json`, `heldout_labels.json` and the `cpw_default/` run folder (`intensity2.csv` + `w01.json`..`w18.json`):
 
@@ -3760,7 +3772,13 @@ WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933
    `_show_mosaic_cells` (`targeting_segmentation.py:434`) builds `exc` for `"manual"` (`:469-470`) and `exr` for `("region", "outside_include")` (`:471-472`); anything else is in no list. **`"no_nucleus"` has the same bug today** — fix both in the one line.
 2. **`_recompute_spatial_gates` CLEARS an unknown reason.** `targeting_gating.py:60-75`: `manual` is `continue`d, `no_nucleus` is `continue`d while the cell still has no nucleus, and every other reason falls through to the `else: c["excluded"] = False; c.pop("excl_reason", None)` at `:74`. It is called from `_apply_segmentation_result` (`:137`), `_toggle_cell_exclusion` (`:349`) and every gate change, so a debris exclusion would silently evaporate on the operator's next click.
 
-**Dependency, stated plainly:** the classification rule lives in `raman/imaging/debris_filter.py` (spec §5.2), built by the debris-rule task — it **does not exist yet**. This task does not duplicate it. The rule is **injected** at the single call site, the repo's own idiom (`plan_slide_regions`'s `split`, `write_slide_wells`'s `materialize`), and every test here injects a fake. Everything in this task therefore lands and passes on its own; only `_on_remove_debris`, which imports `debris_filter` inside its worker closure, needs the other task — and it fails through the existing `on_error` path with a readable line rather than crashing. **Do not stub `debris_filter`** — that would hide its absence.
+**The three names in `debris_filter`, settled before this task calls any of them.** Task 6 has landed, and it defines `classify(area_px, p05_d, d_wall_px, dark_frac, *, …) -> array of "kept"/"small"/"dark"` — the validated array-level rule that all seven fixture tests reproduce. **Do not redefine `classify`.** The earlier draft of this task called its pixel-walking driver `classify` too, which would have overwritten the validated rule and taken its tests with it. So:
+
+- **`classify`** — Task 6's array-level rule. Untouched.
+- **`is_debris(cell, *, policy=None) -> bool | None`** — the per-cell predicate this task injects as `_decide`. New name, no collision; add it in Step 3 as a thin wrapper that reads the cell's stored metrics, calls `classify` on one-element arrays and returns `None` when a metric it needs is absent (so `redecide` can report "cannot be recomputed" rather than guess).
+- **`classify_cells(snapshot, bf, *, shapes=None, progress=None) -> {"verdicts": …, "policy": …}`** — the driver that walks the pixels of every detection, calls `object_features` then `classify`, and returns the verdicts plus the `policy()` record. This is the name Step 6's worker closure and Step 7's monkeypatch use below; the steps have been updated accordingly.
+
+**Dependency, stated plainly:** the classification rule lives in `raman/imaging/debris_filter.py` (spec §5.2), built by the debris-rule task — Task 6 has landed `classify`, `object_features`, `policy`, `wall_distance_px` and `area_um2`, but **neither `is_debris` nor `classify_cells` exists yet**. This task does not duplicate the rule. The rule is **injected** at the single call site, the repo's own idiom (`plan_slide_regions`'s `split`, `write_slide_wells`'s `materialize`), and every test here injects a fake. Everything in this task therefore lands and passes on its own; only `_on_remove_debris`, which imports `debris_filter` inside its worker closure, needs the other task — and it fails through the existing `on_error` path with a readable line rather than crashing. **Do not stub `debris_filter`** — that would hide its absence.
 
 **Precedent to copy, and the trap to avoid:**
 - **Copy** `src/raman/analysis/shape_clusters_panel.py:458-501`: a `_compute(task=None)` closure that imports the pure numpy/scipy module *inside itself*, reports progress via `task.report`, and hands the result to `_done` on the main thread, dispatched with `qt_worker.run_task(fn, on_done=…, on_error=…, on_progress=…, group=…, name=…, busy=(widget, label, message))` (`src/raman/core/qt_worker.py:349`). `group=` auto-cancels a prior in-flight run in the same group.
@@ -4141,8 +4159,8 @@ def restore(cells) -> list:
 
         def _compute(task=None):
             from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
-            return _dbf.classify(snapshot, bf, shapes=shapes,
-                                 progress=(task.report if task is not None else None))
+            return _dbf.classify_cells(snapshot, bf, shapes=shapes,
+                                       progress=(task.report if task is not None else None))
 
         def _done(res):
             from raman.imaging import debris_exclusion as _dbx
@@ -4216,7 +4234,7 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it():
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
 
     import raman.imaging.debris_filter as _dbf_mod  # noqa: F401 - must exist for the real handler
-    _dbf_mod.classify = lambda snap, img, shapes=None, progress=None: {
+    _dbf_mod.classify_cells = lambda snap, img, shapes=None, progress=None: {
         "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)}
     _orig = _qw.run_task
     _qw.run_task = _fake_run_task
@@ -7174,7 +7192,13 @@ The entry quotes what these print. Do not copy a threshold out of the spec: the 
 **### Methodological decisions (these touch the quantitative data)** — at minimum, each with its evidence:
 
 1. **Cell diameter 90 px, and how it was judged.** Blind: two judges, 93% agreement, on 69 verified misses from the default run. At diameter 90, **59%** of those misses were captured whole against **9%** at the default, and cells already captured improved from 85% to 90%. Cost: 7.5 min against 26 min for 18 wells, and 9,088 detections against 9,547. State plainly that this was judged on ONE slide, and that whether 90 px generalises — or whether the app should estimate it per slide — is open (spec §9.3).
-2. **The debris thresholds as shipped**, in pixels with the scale they were validated at, quoted from Step 1's output: minimum cell area 517 px² (= 450 µm² at 0.933 µm/px), dark `p05` < 0.70 of a **quadratic background surface fitted to the empty pixels around the object**, a wall margin of 200 px, and the large-object rider (≥ 2000 µm² additionally needs ≥ 20% of its pixels below 0.6 × background). Validation, blind and double-labelled over 366 objects: removes 101/145 debris, wall marks and fibres, and **0 of 88 real cells**; the dark test alone flagged 32 objects, all 32 debris. Give the per-run removal counts with their run named (default: 177 small + 18 dark of 9,547; diameter 90: 16 small + 13 dark of ~9,100), and note the adjudicated read of the diameter-90 flags: 26 debris/wall, 1 cell fragment, 2 unclear, 0 real cells.
+2. **The debris thresholds as shipped**, in pixels with the scale they were validated at, quoted from Step 1's output: minimum cell area **517 px²** (= 450 µm² at 0.933 µm/px), dark `p05` < **0.70** of a **quadratic background surface fitted to the empty pixels around the object**, a wall margin of **200 px**, and the large-object rider — an object of **2,298 px² or more** (= 2000 µm² at 0.933 µm/px; the spec gives only the µm² figure, so the pixel value was derived and is pinned by a test) additionally needs **≥ 20%** of its pixels below **0.60 ×** its own fitted background.
+
+   **State the validation the way Task 6 recomputed it from the labels, because the spec's wording conflates the two arms.** Blind, double-labelled, 366 objects: the whole rule removes **101 of the 145** objects labelled debris, wall-or-PDMS or fibre-or-scratch; the **darkness arm removes 0 of the 88** objects labelled cell or rounded cell — that "0 of 88" is the darkness arm's claim and not the whole rule's. The **minimum-area arm removes 5** of those 88, at **214, 251, 324, 467 and 499 px²** (186–434 µm²), every one below the 517 px² cutoff by design rather than by mistake. Write both sentences; do not let either hide behind the other.
+
+   On this set the darkness arm flags **14** objects and all 14 are labelled `debris`. An earlier draft of this step said "the dark test alone flagged 32 objects, all 32 debris" — the committed fixture does not reproduce 32, so either name the run and set that 32 came from or drop the figure; do not quote it unsourced beside a number a test now pins.
+
+   Then give the per-run removal counts with their run named (default: 177 small + 18 dark of 9,547; diameter 90: 16 small + 13 dark of ~9,100), and the adjudicated read of the diameter-90 flags: 26 debris/wall, 1 cell fragment, 2 unclear, 0 real cells.
 3. **All thresholds ship in PIXELS, displayed in µm through the current scale.** The objective formula gives 0.755 µm/px here (Keyence 10×, K/mag = 7.54884/10) against the 0.933 µm/px the measured well diameters imply — 19% low, which is 35% in area. A µm-valued threshold would therefore move by a third when the scale is re-derived from a Raman calibration. Each stored per-cell debris metric carries the policy that produced it, including `validated_um_per_px`, so a later scale change re-derives rather than silently re-labels.
 4. **Two scale fields, and what an area in µm² is allowed to come from.** `um_per_px` is the landmark FIT and nothing else (four export interlocks read it as "is this mount registered"); `image_um_per_px` is the file's or the objective's scale; `measurement_scale()` prefers the fit. The per-well view record now stores both plus the source name, and a well with neither reports **no** area rather than px² in a µm² column.
 5. **The circle is the truth; the crop box is derived and clipped.** `apply_roi` refuses an off-image window and five wells extend past the frame, so membership is decided on the circle and never re-derives the circle from the box.
