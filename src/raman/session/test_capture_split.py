@@ -774,8 +774,10 @@ def test_two_circles_that_only_touch_are_not_an_overlap():
 
 
 def test_two_circles_whose_BOXES_overlap_but_whose_discs_do_not_are_legal():
-    """The real slide's wells sit on a rotated, non-rigid grid, so diagonal neighbours' BOXES touch
-    while the discs are 900 px apart. Refusing them on the box rule would refuse the real slide."""
+    """A circle well's box corners are PDMS, not sample, so boxes that overlap only there share no
+    sample area. Centres less than a diameter apart on each axis but more than one overall (a tight or
+    staggered pitch) are legal. The real slide never reaches this case: none of its 153 well pairs has
+    overlapping boxes, and the nearest two boxes are 1475 px apart."""
     a = {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 10.0}
     b = {"kind": "circle", "cx": 18.0, "cy": 18.0, "r": 10.0}
     assert _rectangles_overlap((-10, -10, 20, 20), (8, 8, 20, 20)) is True, "control: boxes DO overlap"
@@ -810,7 +812,7 @@ def test_circle_box_rounds_outward_and_clip_box_trims_to_the_frame():
 
 
 def test_region_size_notice_is_quiet_about_circles_within_the_fit_tolerance():
-    """It fires on a 1 px difference today, which is meaningless for a FITTED circle: the real
+    """The rectangle rule fired on a 1 px difference, which is meaningless for a FITTED circle: the real
     slide's 18 wells have diameter CV 0.83%. Each circle sits INSIDE its box (box = circle_box), so
     the frame-clipped-well clause has nothing to say and only the size rule is under test."""
     shapes = {"A1": {"kind": "circle", "cx": 3280.0, "cy": 3280.0, "r": 3280.0},
@@ -892,6 +894,29 @@ def test_region_size_notice_names_a_genuinely_different_well_among_the_real_ones
     note = region_size_notice(regions, shapes)
     assert note and "different sizes" in note
     assert [w for w in shapes if w in note] == ["B3"]
+
+
+def test_region_size_notice_forgives_a_circle_a_pixel_off_its_box():
+    """The crop clause compares the stored box with the disc, so rounding drift between the two must
+    not trip it: a box one pixel off its circle, or a radius a float round-trip larger, still holds
+    the well. Each well here lies wholly inside any frame, so a notice would be a false statement."""
+    box = (1000, 1000, 100, 100)
+    one_px = {"A1": {"kind": "circle", "cx": 1049.0, "cy": 1050.0, "r": 50.0}}
+    assert region_size_notice({"A1": box}, one_px) is None
+    round_trip = {"A1": {"kind": "circle", "cx": 1050.0, "cy": 1050.0, "r": 50.0 + 1e-7}}
+    assert region_size_notice({"A1": box}, round_trip) is None
+    three_px = {"A1": {"kind": "circle", "cx": 1047.0, "cy": 1050.0, "r": 50.0}}
+    assert region_size_notice({"A1": box}, three_px) is not None, \
+        "control: a box three pixels off its circle cuts the well, and is still named"
+
+
+def test_region_size_notice_says_only_what_it_tested_about_a_box_that_cuts_the_well():
+    """The clause never sees the image — only the box and the disc. A redrawn box that cuts a well
+    lying wholly inside the frame must be named for what was tested, not as a well past the edge."""
+    shapes = {"A1": {"kind": "circle", "cx": 1050.0, "cy": 1050.0, "r": 50.0}}
+    note = region_size_notice({"A1": (1000, 1000, 60, 100)}, shapes)
+    assert note and "A1" in note and "does not hold the whole well" in note
+    assert "edge of the image" not in note
 
 
 def test_the_circle_size_rule_is_per_well_not_the_slides_range():

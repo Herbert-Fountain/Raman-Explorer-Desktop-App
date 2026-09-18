@@ -142,9 +142,11 @@ def region_size_notice(regions: dict, shapes: dict | None = None) -> str | None:
     is called a different size only when ITS fitted diameter is more than
     :data:`_CIRCLE_SIZE_TOL_FRAC` from the median — a per-well test, so the notice names the odd well
     out. A mix of circles and rectangles is itself reported. And a circle whose box does not hold its
-    whole disc — a well running past the edge of the image, as 5 of the 18 real wells do — is named:
-    its crop, its cell count and its imaged area cover only part of the well, which is exactly the
-    per-area caveat the rectangle rule exists to raise, and a size rule on the discs cannot see it.
+    whole disc (:func:`_box_holds_circle`) is named: its crop, its cell count and its area cover only
+    part of the well, which is exactly the per-area caveat the rectangle rule exists to raise, and a
+    size rule on the discs cannot see it. The usual cause is a well running past the edge of the
+    image, as 5 of the 18 real wells do, but the notice does not say so: it never sees the image, and
+    a redrawn box that cuts a well wholly inside the frame fails the same test.
     """
     shapes = normalize_well_shapes(shapes)
     circles = [wid for wid in regions if wid in shapes]
@@ -158,13 +160,13 @@ def region_size_notice(regions: dict, shapes: dict | None = None) -> str | None:
             size = _circle_size_note({wid: 2.0 * shapes[wid]["r"] for wid in circles})
             if size:
                 notes.append(size)
-        clipped = sorted(wid for wid in circles if not _box_holds_circle(regions[wid], shapes[wid]))
-        if clipped:
-            one = len(clipped) == 1
-            notes.append(f"{', '.join(clipped)} run{'s' if one else ''} past the edge of the image, so "
-                         f"{'its crop holds' if one else 'their crops hold'} only part of the well. "
-                         f"That is allowed — but a cell count or an area there covers the imaged part "
-                         f"only, and a per-area comparison has to use that imaged area, not the disc.")
+        cut = sorted(wid for wid in circles if not _box_holds_circle(regions[wid], shapes[wid]))
+        if cut:
+            one = len(cut) == 1
+            notes.append(f"The crop{'' if one else 's'} of {', '.join(cut)} "
+                         f"{'does' if one else 'do'} not hold the whole well. That is allowed — but a "
+                         f"cell count or an area there covers the part inside the crop only, and a "
+                         f"per-area comparison has to use that cropped area, not the disc.")
         return "  ".join(notes) or None
     sizes = {(int(r[2]), int(r[3])) for r in regions.values()}
     if len(sizes) < 2:
@@ -193,13 +195,26 @@ def _circle_size_note(diams: dict) -> str | None:
             f"of {med:.0f} px. That is allowed — but a per-area comparison has to account for it.")
 
 
+#: How far, in parent pixels, a circle may reach past its stored box and still count as held by it.
+#: The box is integer and the circle is a float fit, so a box one pixel off its circle, or a radius a
+#: float round-trip larger, would otherwise be named as a crop that cuts the well. A one-pixel sliver
+#: is ~3e-6 of a real well's disc (r ~3275 px), so forgiving it cannot hide a crop that matters.
+_BOX_HOLDS_CIRCLE_TOL_PX = 1.0
+
+
 def _box_holds_circle(roi, shape) -> bool:
-    """Does the well's box hold its whole disc? False for a well running past the image, whose box
-    was clipped to the frame (``well_source.apply_roi`` refuses an off-image window). A box derived
-    as ``circle_box`` rounds outward, so an unclipped well always passes."""
+    """Does the well's box hold its whole disc, to within :data:`_BOX_HOLDS_CIRCLE_TOL_PX`?
+
+    False for a well running past the image, whose box was clipped to the frame
+    (``well_source.apply_roi`` refuses an off-image window) — but equally for a redrawn or drifted
+    box around a well wholly inside the frame. This compares the box with the disc and never sees the
+    image, so a caller may say only that the crop does not hold the whole well, not why. A box
+    derived as ``circle_box`` rounds outward, so an unclipped well always passes."""
     rx, ry, rw, rh = (float(v) for v in roi)
     cx, cy, r = shape["cx"], shape["cy"], shape["r"]
-    return rx <= cx - r and ry <= cy - r and cx + r <= rx + rw and cy + r <= ry + rh
+    tol = _BOX_HOLDS_CIRCLE_TOL_PX
+    return (rx <= cx - r + tol and ry <= cy - r + tol
+            and cx + r - tol <= rx + rw and cy + r - tol <= ry + rh)
 
 
 def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = None) -> None:
@@ -219,9 +234,12 @@ def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = No
 
     ``regions`` holds each well's box, which is what is stored. ``shapes`` is the optional
     ``{well_id: circle}`` sibling map (``slide_region_wells``): a well it names is judged for overlap
-    by its DISC (:func:`_regions_overlap`), because the real slide's diagonal neighbours have boxes
-    that overlap while their discs are far apart. A well it does not name — or names with an entry
-    :func:`normalize_well_shapes` cannot read — is judged by its box.
+    by its DISC (:func:`_regions_overlap`), because a circle well's box corners are PDMS, not sample —
+    two boxes that overlap only there share no area a cell can be counted from. On the real slide the
+    box and disc rules agree (no two of its 18 wells' boxes overlap; the nearest are 1475 px apart);
+    the disc rule matters for a tighter or staggered well pitch, and for a circle beside a coverslip
+    rectangle. A well it does not name — or names with an entry :func:`normalize_well_shapes` cannot
+    read — is judged by its box.
     """
     shapes = normalize_well_shapes(shapes)
     if capture_id not in (exp.captures or {}):
@@ -294,7 +312,7 @@ def _rectangles_overlap(a, b) -> bool:
 #: is the 0.918% CV of the 15 free fits. The largest well is +2.18% from the median (6692.6 px), 2.4
 #: sigma — ordinary for the largest of 18 draws, whose expected deviation from the median is ~2.1
 #: sigma. 4% is ~4.4 sigma: simulated with normal scatter at 0.918%, one or more of 18 wells crosses
-#: it on ~1 slide in 3,000 (~1 in 2,200 for a full 24-well plate), while 3% would fire on ~1 slide in
+#: it on ~1 slide in 2,600 (~1 in 2,200 for a full 24-well plate), while 3% would fire on ~1 slide in
 #: 40 and sit only 0.8 points above the real slide's largest well. A different punch clears it by a
 #: wide margin — a 5 mm well among 6 mm ones is 17% smaller.
 #:
@@ -398,9 +416,15 @@ def _regions_overlap(a, b, shape_a=None, shape_b=None) -> bool:
     rectangle's closest point to the centre is inside the circle. Strict ``<`` throughout, so wells
     that merely touch stay legal.
 
-    This is not a refinement for its own sake: the real slide's grid is rotated ~1 deg and offset by
-    up to ~0.9 mm, so diagonal neighbours' bounding BOXES overlap while the discs are far apart.
-    Judging circles by their boxes would refuse the real slide at Save Slide Wells.
+    Why the disc and not the box: a circle well's box corners are PDMS, not sample, so two boxes that
+    overlap only there share no sample area — and since a well's region is its box AND its disc, no
+    cell in a box corner is counted into that well at all. The two rules differ only where two
+    circles' centres are less than a diameter apart along EACH axis but more than a diameter apart
+    overall (the box rule then refuses a legal pair), and for a circle beside a coverslip rectangle
+    that sits in the circle's box corner without touching the disc. On the real slide they agree:
+    MEASURED 2026-09-18 on ``test_well_detection.REAL_FITS``, none of its 153 well pairs has
+    overlapping boxes, clipped to the 50000 x 24933 frame or not, and the smallest gap between two
+    boxes is 1475 px (C1-C2). The disc rule is for tighter or staggered well pitches, not this slide.
 
     ``shape_a`` and ``shape_b`` are CLEANED entries (:func:`normalize_well_shapes`) or ``None``. A
     well's region is its box AND its disc (:func:`_region_contains`), which lies inside the disc, so
