@@ -74,6 +74,30 @@ def _at(wells, row, col):
     return hit[0] if hit else None
 
 
+def _warnings_from(fn):
+    """Run ``fn`` and return the WARNING records this module emitted, joined.
+
+    A handler attached straight to ``raman.wells`` rather than ``caplog``: the application configures its
+    own logging with ``propagate = False``, so a fixture hanging off the root logger captures nothing here
+    and a "it warned" test would pass against a warning that was never emitted.
+    """
+    import logging
+    records = []
+
+    class _Sink(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("raman.wells")
+    sink = _Sink(level=logging.WARNING)
+    logger.addHandler(sink)
+    try:
+        fn()
+    finally:
+        logger.removeHandler(sink)
+    return " ".join(records)
+
+
 # ------------------------------------------------------------------------------- the overview reader
 def test_stride_for_brings_the_longest_side_to_about_the_target():
     assert stride_for((24933, 50000), 2800) == 18          # the real slide
@@ -109,6 +133,38 @@ def test_read_overview_matches_a_plain_stride_for_every_tiff_layout(tmp_path, la
     else:
         want = stack[:, ::5, ::5].mean(axis=0)
     assert np.allclose(ov.image, want, atol=1e-3)
+
+
+# -------------------------------------------------------------------------------- the matched filter
+def test_masked_mean_averages_only_the_part_of_the_kernel_that_was_in_frame():
+    """A kernel hanging off the frame must average the pixels it actually covered, nothing else.
+
+    ``fftconvolve`` pads with zeros, so dividing by the whole kernel's weight would read that padding as
+    real (and very low) texture and deflate the disc mean of a border-clipped well. This is guarded here
+    rather than end to end because no synthetic scene discriminates it: the normalisation scales the disc
+    and the annulus term together, so a clipped well's score falls by roughly its in-frame fraction and
+    stays above the candidate threshold at every clip the ``fin >= 0.5`` mask admits. The five clipped
+    wells of the real slide are the end-to-end evidence, and they live behind the skipped real-slide test.
+    """
+    from raman.imaging.well_detection import _disc, _masked_mean
+    img = np.full((80, 80), 7.0, np.float32)
+    mean, frac = _masked_mean(img, _disc(0.0, 10.0))
+    assert mean[40, 40] == pytest.approx(7.0, abs=1e-3), "a kernel wholly in frame averages the image"
+    assert frac[40, 40] == pytest.approx(1.0, abs=1e-3)
+    assert mean[0, 40] == pytest.approx(7.0, abs=1e-3), "a kernel half off the top STILL averages 7"
+    assert 0.45 < frac[0, 40] < 0.60, "and reports that about half of it was in frame"
+
+
+def test_matched_score_refuses_a_centre_whose_disc_is_mostly_out_of_frame():
+    """The limit the in-frame masking sets, so the panel's operator is not surprised by it: a well clipped
+    by more than half its area (``fin < 0.5``) is never a candidate, because less than half a disc of flat
+    texture cannot be told from the smooth patches between the real wells."""
+    from raman.imaging.well_detection import _matched_score
+    rng = np.random.default_rng(0)
+    logsd = rng.normal(8.0, 0.1, (140, 240)).astype(np.float32)
+    score = _matched_score(logsd, 30.0)
+    assert not np.isfinite(score[0, 0]), "a corner centre holds about a quarter of its disc"
+    assert np.isfinite(score[70, 120]), "a centre in the middle of the frame must score"
 
 
 # ------------------------------------------------------------------------------------- the detector
@@ -180,6 +236,47 @@ def test_expected_drops_the_weakest_extras_but_never_invents_a_well():
     assert len(find_wells(img, stride=STRIDE, expected=9)) == 3
 
 
+def test_expected_zero_lets_the_detector_decide_and_a_negative_count_is_refused():
+    """``0`` is the spec's "let the detector decide". A negative is a typo, and it used to be TRUTHY:
+    ``len(acc) > -1`` held for every scene, so the detector silently returned one well fewer than it
+    found. Silent data loss on a bad input must be a refusal instead."""
+    img = _three_in_a_row()
+    assert len(find_wells(img, stride=STRIDE, expected=0)) == 3
+    with pytest.raises(ValueError, match="expected"):
+        find_wells(img, stride=STRIDE, expected=-1)
+
+
+def test_the_diameter_bounds_steer_the_candidate_scan_and_do_not_clamp_the_fitted_radius():
+    """What the two public bounds actually do, so the panel does not label them as a size constraint.
+
+    They bound the radius the matched filter SCANS for candidate centres. The answer comes from the rim
+    fit afterwards, so a bound range that excludes the true well still returns the true radius — loudly,
+    because a fitted diameter outside an explicitly requested range is warned about rather than clamped
+    (clamping would mis-size a well, and dropping it would throw away a well that is really there).
+    """
+    img = _three_in_a_row()
+    true_r = R_OV * STRIDE
+    inside = []
+    quiet = _warnings_from(lambda: inside.extend(find_wells(
+        img, stride=STRIDE, min_diameter_px=1.6 * true_r, max_diameter_px=2.4 * true_r)))
+    assert len(inside) == 3                                  # the control: bounds that DO hold the wells
+    assert all(abs(w.r - true_r) < 0.02 * true_r for w in inside)
+    assert "outside the requested" not in quiet, "a range that holds the wells must say nothing"
+    wrong = []
+    said = _warnings_from(lambda: wrong.extend(find_wells(
+        img, stride=STRIDE, min_diameter_px=3000.0, max_diameter_px=5000.0)))
+    assert len(wrong) == 3, "the scan bounds must not be able to lose a well that is there"
+    assert all(abs(w.r - true_r) < 0.02 * true_r for w in wrong), "the fitted radius is not clamped"
+    assert "outside the requested" in said, "and the mismatch must be said out loud"
+
+
+def test_find_wells_refuses_diameter_bounds_that_cross_over():
+    """Inverted bounds used to return an empty list, which reads as "no wells on this slide"."""
+    img = _slide([(80.0, 110.0, R_OV)], shape=(240, 240))
+    with pytest.raises(ValueError, match="min_diameter_px"):
+        find_wells(img, stride=STRIDE, min_diameter_px=5000.0, max_diameter_px=1000.0)
+
+
 def test_a_well_clipped_by_the_frame_keeps_its_true_circle_and_a_clipped_box():
     """5 of the real slide's 18 wells extend past the frame. The circle is the truth; only the box clips."""
     img = _slide([(120.0, 0.95 * R_OV, R_OV), (300.0, 150.0, R_OV)], shape=(250, 440))
@@ -233,6 +330,8 @@ def test_well_to_state_round_trips_through_circle_from_state():
     {"kind": "rect", "cx": 1.0, "cy": 1.0, "r": 1.0},
     {"kind": "circle", "cx": 1.0, "cy": 1.0, "r": 0.0},
     {"kind": "circle", "cx": 1.0, "cy": 1.0, "r": float("nan")},
+    {"kind": "circle", "cx": 1.0, "cy": 1.0},                 # truncated: no radius at all
+    {"kind": "circle", "cx": 1.0, "cy": 1.0, "r": None},       # present but not a number
     "not a dict",
 ])
 def test_circle_from_state_refuses_a_record_it_cannot_trust(bad):

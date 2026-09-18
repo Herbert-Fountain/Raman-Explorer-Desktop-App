@@ -15,7 +15,10 @@ the onset of PDMS texture.
 Pipeline
   1. texture map = log local standard deviation (:func:`_log_local_sd`);
   2. candidate centres = a disc-vs-annulus matched filter on that map, scanned over radius and
-     normalised by the in-frame fraction of each kernel so a well cut by the image border still scores;
+     normalised by the in-frame fraction of each kernel, so the texture under a kernel that hangs off the
+     image border is the mean of the part it covered rather than of the zero padding beyond it; a centre
+     holding less than half of its disc (or under a quarter of its annulus) in frame scores -inf, which
+     also sets the limit: a well clipped by more than half its area is never a candidate;
   3. per candidate, cast rays and take the first sharp dark->bright rise after a dark dip, falling back
      to the texture onset; fit a circle with iterative MAD rejection;
   4. the clearly-good fits set a consensus radius; every other candidate is re-fitted with the radius
@@ -27,9 +30,19 @@ Pipeline
 Deliberately NOT a Hough transform: plain Hough missed the two rim-less wells at every setting tried,
 or invented circles on the smooth patches between wells.
 
-Measured on the real slide through this module: 18/18 wells, 3 x 6, mean diameter 6556.6 px, diameter
-CV 0.834%, the three rim-less wells recovered by the fixed-radius refit, 1.4 s to read the overview and
-8.6 s to detect, 250 MB peak RSS.
+Measured on the real slide through this module while it was ported off cv2 (2026-09-17): 18/18 wells,
+3 x 6, mean diameter 6556.6 px, diameter CV 0.834%, the three rim-less wells recovered by the
+fixed-radius refit, 1.4 s to read the overview and 8.6 s to detect, 250 MB peak RSS. Read those figures
+as the provenance they have: that slide lives on an external drive, so
+``test_detects_all_eighteen_wells_of_the_real_slide`` SKIPS whenever the drive is absent and the numbers
+above are NOT re-checked on an ordinary test run. Re-run that test with the drive mounted before quoting
+any of them, and correct them here if the detector has moved.
+
+The in-frame normalisation of step 2 is in the same position: it is unit-tested directly
+(:func:`_masked_mean`), because no synthetic scene discriminates it end to end — the normalisation scales
+the disc and the annulus term together, so a clipped well's score falls by roughly its in-frame fraction
+and stays above the candidate threshold at every clip the -inf mask admits. The five frame-clipped wells
+of the real slide are the only end-to-end evidence, and they sit behind that skipped test.
 
 Everything is deterministic: same array in, same Wells out.
 """
@@ -185,8 +198,10 @@ def _disc(r0: float, r1: float):
 def _masked_mean(img, kernel):
     """(mean of ``img`` under ``kernel``, fraction of the kernel that was in frame) at every pixel.
 
-    The second return is what lets a border-clipped well score at all: without it the zero padding
-    outside the frame is averaged in as real signal.
+    Dividing by ``den`` rather than by the kernel's own weight is what keeps a border-clipped well's
+    texture comparable to an unclipped one's: ``fftconvolve`` pads with zeros, and the kernel weight would
+    average that padding in as real (and very low) texture. The second return is how much of the kernel
+    was actually in frame, which :func:`_matched_score` masks on.
     """
     num = fftconvolve(img, kernel, mode="same")
     den = fftconvolve(np.ones_like(img), kernel, mode="same")
@@ -359,10 +374,12 @@ def _refine(img, cx, cy, r, n_rays=RAYS, rounds=3, fixed_r=None):
     """Re-sample the rim around the current circle and re-fit, ``rounds`` times. None if it never fit."""
     info = None
     for _ in range(rounds):
-        pts, n_frame, _level = _rim_points(img, cx, cy, fixed_r or r, n_rays=n_rays)
+        # `is not None`, not truthiness: a pinned radius is an optional argument, and a truthiness test
+        # would let a zero radius fall back to a free fit and come back unflagged.
+        pts, n_frame, _level = _rim_points(img, cx, cy, r if fixed_r is None else fixed_r, n_rays=n_rays)
         if len(pts) < MIN_RIM_POINTS:
             return info
-        if fixed_r:
+        if fixed_r is not None:
             ncx, ncy, nr, keep, res = _fixed_r_fit(pts, fixed_r)
         else:
             ncx, ncy, nr, keep, res = _robust_fit(pts)
@@ -374,7 +391,7 @@ def _refine(img, cx, cy, r, n_rays=RAYS, rounds=3, fixed_r=None):
                 "inlier_frac": float(keep.sum() / max(n_frame, 1)),
                 "ang_coverage": float(len(bins) / 36),
                 "texture_cue_frac": float(pts[keep, 3].mean()),
-                "radius_fixed": bool(fixed_r)}
+                "radius_fixed": fixed_r is not None}
     return info
 
 
@@ -396,8 +413,17 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
 
     ``stride`` is the overview's decimation factor (see :class:`Overview`). ``expected`` is a HINT: when
     more wells are accepted than expected, the weakest-scoring extras are dropped; when fewer are found
-    nothing is invented — the caller gets what was there and a warning is logged.
-    ``min_diameter_px``/``max_diameter_px`` bound the radius search in PARENT pixels.
+    nothing is invented — the caller gets what was there and a warning is logged. ``0`` (and ``None``)
+    means "let the detector decide"; a negative count is refused, because it used to be truthy and so
+    silently dropped a well that had been found.
+
+    ``min_diameter_px``/``max_diameter_px`` bound the radius the matched filter SCANS, in PARENT pixels.
+    They are a search range and NOT a constraint on the answer: the radius returned comes from the rim fit
+    and the consensus gate, so a range that excludes the real wells still returns their true radius and
+    logs a warning. That is the deliberate choice — clamping the fit would mis-size a well and gating the
+    acceptance on the range would discard a well that is really there, and being told the range was wrong
+    is better than either. A caller wiring these to an operator control must therefore label them as a
+    search range, not as a well size. Bounds that cross over are refused.
 
     Raises ``ValueError`` when the clustered grid is larger than ``MAX_GRID_ROWS`` x ``MAX_GRID_COLS``,
     because a well id outside A1..D6 silently routes returned spectra to the None bucket.
@@ -408,6 +434,13 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     s = float(stride)
     if not s >= 1:
         raise ValueError(f"stride must be >= 1, got {stride!r}")
+    if expected is not None and int(expected) < 0:
+        raise ValueError(f"expected must be a well count, or 0 to let the detector decide, "
+                         f"got {expected!r}")
+    want = int(expected) if expected else None        # 0 and None both mean "let the detector decide"
+    if min_diameter_px and max_diameter_px and float(min_diameter_px) >= float(max_diameter_px):
+        raise ValueError(f"min_diameter_px ({min_diameter_px}) must be below max_diameter_px "
+                         f"({max_diameter_px})")
     oh, ow = ov.shape
     cd = CANDIDATE_DOWNSAMPLE
     logsd = _log_local_sd(ov)
@@ -448,13 +481,13 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
               and f["rms"] < ACCEPT_RMS_FRAC * f["r"])
         if ok and not any(math.hypot(f["cx"] - g["cx"], f["cy"] - g["cy"]) < f["r"] for g in acc):
             acc.append(f)
-    if expected and len(acc) > int(expected):
+    if want is not None and len(acc) > want:
         _logger.warning("well detection accepted %d circles but %d were expected — dropping the %d "
-                        "weakest", len(acc), int(expected), len(acc) - int(expected))
-        acc = sorted(acc, key=lambda f: -f["score"])[:int(expected)]
-    if expected and len(acc) < int(expected):
+                        "weakest", len(acc), want, len(acc) - want)
+        acc = sorted(acc, key=lambda f: -f["score"])[:want]
+    if want is not None and len(acc) < want:
         _logger.warning("well detection found only %d of the %d expected wells — add the rest by hand",
-                        len(acc), int(expected))
+                        len(acc), want)
     if not acc:
         return []
     ys = np.array([f["cy"] for f in acc])
@@ -476,6 +509,15 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
                         radius_fixed=bool(f["radius_fixed"]), score=float(f["score"])))
     _logger.info("well detection: %d wells, %d rows x %d cols, mean diameter %.0f parent px",
                  len(out), len(rows), len(cols), float(np.mean([2 * w.r for w in out])))
+    if min_diameter_px or max_diameter_px:
+        lo_d = float(min_diameter_px) if min_diameter_px else 0.0
+        hi_d = float(max_diameter_px) if max_diameter_px else float("inf")
+        stray = [2 * w.r for w in out if not lo_d <= 2 * w.r <= hi_d]
+        if stray:
+            _logger.warning("%d of %d wells fitted a diameter outside the requested search range of "
+                            "%.0f to %.0f parent px (%.0f to %.0f found) — the range steers the candidate "
+                            "scan only, so these are the measured fits, not clamped values",
+                            len(stray), len(out), lo_d, hi_d, min(stray), max(stray))
     return out
 
 
@@ -531,7 +573,12 @@ def circle_from_state(record):
     """
     if not isinstance(record, dict) or record.get("kind") != "circle":
         raise ValueError(f"not a circular well record: {record!r}")
-    cx, cy, r = float(record["cx"]), float(record["cy"]), float(record["r"])
+    try:
+        cx, cy, r = float(record["cx"]), float(record["cy"]), float(record["r"])
+    except (KeyError, TypeError) as exc:
+        # A truncated or hand-edited record must fail the same way a malformed one does, or the restore
+        # path's `except ValueError` lets a KeyError through and the session fails to open at all.
+        raise ValueError(f"circular well record is missing a geometry field: {record!r}") from exc
     if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(r)) or r <= 0:
         raise ValueError(f"circular well record has a bad geometry: cx={cx}, cy={cy}, r={r}")
     return cx, cy, r
