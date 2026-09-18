@@ -12,9 +12,9 @@ import numpy as np
 import pytest
 
 from raman.imaging.debris_filter import (
-    DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC,
-    MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX, area_um2, classify,
-    object_features, policy, wall_distance_px,
+    BACKGROUND_PAD_PX, DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX, LARGE_AREA_PX,
+    LARGE_DARK_FRAC, MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX,
+    area_um2, classify, object_features, policy, wall_distance_px,
 )
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "testdata", "debris_labelled_366.csv")
@@ -193,9 +193,14 @@ def test_the_quadratic_background_beats_a_median_background_on_a_gradient():
     assert feat["grad"] > 1.0, "and it must report the ramp it removed"
     assert classify([feat["area_px"]], [feat["p05_d"]], [5000.0], [feat["dark_frac_d"]])[0] == "kept"
 
-    rr, cc = np.nonzero(obj)                              # the median background this replaced
-    r0, r1 = max(0, rr.min() - 40), min(img.shape[0], rr.max() + 41)
-    c0, c1 = max(0, cc.min() - 40), min(img.shape[1], cc.max() + 41)
+    # The median background this replaced, over the SAME window object_features used — hence the constant
+    # rather than a literal 40, so the two halves of the comparison cannot drift apart if the pad changes.
+    # The comparison is genuinely tied to the ring's width, which is why it must follow it: the further out
+    # the median is taken on a ramp the more wrong it is, so a narrower ring would understate how badly the
+    # median rule fails and this half would go red rather than silently weaken.
+    rr, cc = np.nonzero(obj)
+    r0, r1 = max(0, rr.min() - BACKGROUND_PAD_PX), min(img.shape[0], rr.max() + BACKGROUND_PAD_PX + 1)
+    c0, c1 = max(0, cc.min() - BACKGROUND_PAD_PX), min(img.shape[1], cc.max() + BACKGROUND_PAD_PX + 1)
     win, empty = img[r0:r1, c0:c1], ~obj[r0:r1, c0:c1]
     median_ratio = img[rr, cc] / float(np.median(win[empty]))
     median_p05 = float(np.percentile(median_ratio, 5))
@@ -247,6 +252,34 @@ def test_a_bright_neighbour_must_be_excluded_from_the_background():
     assert contaminated["p05_d"] < DARK_P05
     assert classify([900.0], [contaminated["p05_d"]], [5000.0], [contaminated["dark_frac_d"]])[0] == "dark"
     assert classify([900.0], [clean["p05_d"]], [5000.0], [clean["dark_frac_d"]])[0] == "kept"
+
+
+def test_the_background_ring_has_to_reach_past_a_touching_neighbour():
+    """Why the ring is BACKGROUND_PAD_PX wide. The features themselves barely see this number: on the ramp
+    scene above p05_d reads 0.90 for every pad from 3 to 80 px, so no measurement of a LONE object can pin
+    it, and the equality below is the pin. What the width does decide is whether a CROWDED object gets
+    measured at all. Detections in these wells touch, every other detection is excluded from the background
+    (see the test above), so a ring narrower than the neighbour is entirely occupied and no surface can be
+    fitted — and an unmeasured object is KEPT. A ring that cannot reach clear background therefore does not
+    just lose precision, it silently readmits the debris the rule exists to remove. At the validated
+    0.933 µm/px, 40 px is 37 µm, about one cell width, so the ring steps over one touching neighbour and
+    lands on clear background; 30 px does not (on this scene the floor is 31 px)."""
+    assert BACKGROUND_PAD_PX == 40
+    img = np.full((260, 260), 20000.0)
+    crumb = np.zeros((260, 260), bool)
+    crumb[115:145, 115:145] = True
+    neighbour = np.zeros((260, 260), bool)        # one cell width of neighbour, all the way round the crumb
+    neighbour[85:175, 85:175] = True
+    neighbour[crumb] = False
+    img[neighbour] = 20000.0 * 0.85               # an ordinary cell, a little darker than its background
+    img[crumb] = 20000.0 * 0.30                   # the crumb the darkness arm is supposed to catch
+    assert object_features(img, crumb, occupied=neighbour, pad_px=30) is None
+    feat = object_features(img, crumb, occupied=neighbour)
+    assert feat is not None, "the shipped ring has to reach clear background past that neighbour"
+    assert feat["dark_frac_d"] == 1.0
+    assert classify([float(feat["area_px"])], [feat["p05_d"]], [5000.0], [feat["dark_frac_d"]])[0] == "dark"
+    assert classify([900.0], [float("nan")], [5000.0], [float("nan")])[0] == "kept", (
+        "what the narrow ring hands the rule instead: unmeasured, and therefore kept")
 
 
 def test_object_features_is_deterministic_even_when_the_background_is_subsampled():

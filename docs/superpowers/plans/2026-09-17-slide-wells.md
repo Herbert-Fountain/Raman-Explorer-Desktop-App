@@ -1945,6 +1945,7 @@ EOF
 - Create `src/raman/imaging/test_debris_filter.py`
 - Create `src/raman/imaging/testdata/debris_labelled_366.csv` (**two digests, see Step 1**: 20,343 bytes / sha256 `1160f6e6…` as checked out on Windows, 19,976 bytes / sha256 `bb102b11…` as stored in Git)
 - Create `src/raman/imaging/testdata/README.md`
+- Modify **this plan file** — the follow-up commits that guard the module's constants keep Steps 2, 4, 5, 7 and 8 in step with what actually shipped, and one of them renamed Task 10's driver to `classify_cells`. Those edits are disclosed in their commit messages; the code blocks below are verified to rebuild the two shipped files byte for byte.
 - Read only: `src/raman/imaging/contrast.py:1` (docstring precedent), `src/raman/session/testdata/pointlist_sample.csv` + `data/targeting/fixtures/README.md:1` (the two committed-fixture precedents this follows: a small real subset next to its test, with a README recording provenance).
 
 **Two corrections to carry forward.** Both were found by recomputing the rule from the labels rather than trusting the write-up:
@@ -1954,7 +1955,7 @@ EOF
 
 Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaulted a missing dark fraction to `np.ones(...)`, i.e. a **large object with no dark measurement was flagged**. `dark_frac` is now required, because `object_features` always measures it; the fixture carries the real value for all 366 objects, so the counts are unchanged.
 
-**Verified before being written down:** 19 tests, `0.19 s`, `ruff --select F,W605` clean, longest function `object_features` = 53 lines, 0 prints, 0 dangling globals, 0 `_state[`/`art[`.
+**Verified before being written down:** 22 tests, `0.20 s`, `ruff --select F,W605` clean, longest function `object_features` = 53 lines, 0 prints, 0 dangling globals, 0 `_state[`/`art[`. (Written at 19; the constant-guard follow-up added two tests and the `BACKGROUND_PAD_PX` guard a third. The step-by-step counts below are the current ones.)
 
 ---
 
@@ -2142,12 +2143,30 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 
   def test_the_minimum_area_threshold_is_in_pixels_not_square_microns(labelled):
       """450 is the µm^2 number; 517 px^2 is what 450 µm^2 IS at 0.933 µm/px. Using 450 as a pixel count
-      leaves 14 objects in, 6 of them junk, and the validated outcome no longer holds."""
+      leaves 13 of the 14 objects between 450 and 517 px^2 in (the fourteenth is still caught by the
+      darkness arm), 6 of those 13 junk, and the validated outcome no longer holds."""
       assert MIN_AREA_PX == 517
       assert abs(area_um2(MIN_AREA_PX, VALIDATED_UM_PER_PX) - 450.0) < 1.0
       junk = np.isin(labelled["label"], sorted(JUNK_LABELS))
       as_um2_by_mistake = _labels(labelled, min_area_px=450)
       assert int((as_um2_by_mistake[junk] != "kept").sum()) == 95
+
+
+  def test_the_large_object_threshold_is_in_pixels_not_square_microns(labelled):
+      """2000 is the µm^2 number; 2298 px^2 is what 2000 µm^2 IS at 0.933 µm/px. It is pinned by value and
+      by that conversion because the 366-object set CANNOT see this constant move: the only four objects in
+      it that are large, dark by p05 and far from the wall are 65-94% dark, all four labelled debris, so
+      every threshold from 600 to 100,000 px^2 reproduces the same 101 of 145 and 0 of 88. The behavioural
+      half of the guard is test_a_large_object_needs_a_dark_fraction_not_just_a_dark_fifth_percentile, which
+      is written relative to the constant on purpose; these two equalities are what stop the µm^2 number
+      being pasted in as a pixel count."""
+      assert LARGE_AREA_PX == 2298
+      assert abs(area_um2(LARGE_AREA_PX, VALIDATED_UM_PER_PX) - 2000.0) < 1.0
+      large_dark_far = ((labelled["area_px"] >= LARGE_AREA_PX) & (labelled["p05_d"] < DARK_P05)
+                        & (labelled["d_wall_px"] >= DARK_WALL_MARGIN_PX))
+      assert int(large_dark_far.sum()) == 4, "why this set cannot pin the threshold behaviourally"
+      assert labelled["dark_frac_d"][large_dark_far].min() > 0.65 > LARGE_DARK_FRAC, (
+          "all four sit far above the rider, so the rider never decides a verdict in this set")
 
 
   def test_size_wins_over_darkness_so_the_two_counters_never_double_count(labelled):
@@ -2202,6 +2221,21 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       assert rec["rule"] == RULE_ID == "debris/1"
       assert rec["min_area_px"] == 517 and rec["dark_p05"] == 0.70
       assert rec["validated_um_per_px"] == 0.933 and rec["um_per_px"] == 1.11
+
+
+  def test_policy_records_every_threshold_classify_was_actually_given():
+      """The record exists so a later scale change can RE-DERIVE a verdict rather than silently re-label it,
+      which it can only do if it quotes the thresholds that produced that verdict. So every override
+      classify honours has to be an override policy honours too: one settings dict, passed to both."""
+      settings = {"min_area_px": 400, "dark_p05": 0.50, "wall_margin_px": 10.0,
+                  "large_area_px": 1000, "large_dark_frac": 0.40, "remove_dark": True}
+      assert classify([900.0], [0.30], [50.0], [0.10])[0] == "kept", (
+          "the control: at the shipped thresholds this object is well inside the wall margin")
+      assert classify([900.0], [0.30], [50.0], [0.10], **settings)[0] == "dark"
+      rec = policy(**settings, um_per_px=0.933)
+      assert rec["min_area_px"] == 400 and rec["dark_p05"] == 0.50
+      assert rec["dark_wall_margin_px"] == 10.0
+      assert rec["large_area_px"] == 1000 and rec["large_dark_frac"] == 0.40
   ```
 
 - [ ] **Step 3: run it and watch it fail for the right reason**
@@ -2332,12 +2366,20 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       return out
 
 
-  def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, remove_dark=True, um_per_px=None) -> dict:
+  def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
+             large_area_px=LARGE_AREA_PX, large_dark_frac=LARGE_DARK_FRAC, remove_dark=True,
+             um_per_px=None) -> dict:
       """The record stored beside every debris decision, so a later scale change re-derives rather than
-      silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known."""
+      silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known.
+
+      Every threshold :func:`classify` will accept as an override is an override here too, and the caller
+      is meant to build ONE settings dict and hand it to both. A record that quotes a module default while
+      the verdict came from an override is a false record, and re-deriving from a false record re-labels.
+      ``DARK_PIXEL_RATIO`` is quoted from the module because ``object_features`` reads it from there too.
+      """
       return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
-              "dark_wall_margin_px": float(DARK_WALL_MARGIN_PX),
-              "large_area_px": int(LARGE_AREA_PX), "large_dark_frac": float(LARGE_DARK_FRAC),
+              "dark_wall_margin_px": float(wall_margin_px),
+              "large_area_px": int(large_area_px), "large_dark_frac": float(large_dark_frac),
               "dark_pixel_ratio": float(DARK_PIXEL_RATIO), "remove_dark": bool(remove_dark),
               "validated_um_per_px": float(VALIDATED_UM_PER_PX),
               "um_per_px": None if um_per_px is None else float(um_per_px)}
@@ -2348,7 +2390,7 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       return np.asarray(area_px, dtype=float) * float(um_per_px) ** 2
   ```
 
-  Run — expect `13 passed`.
+  Run — expect `15 passed`.
 
 - [ ] **Step 5: append the failing `object_features` tests**
 
@@ -2356,8 +2398,9 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 
   ```python
   from raman.imaging.debris_filter import (
-      DARK_P05, DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC, MIN_AREA_PX, RULE_ID,
-      VALIDATED_UM_PER_PX, area_um2, classify, object_features, policy, wall_distance_px,
+      BACKGROUND_PAD_PX, DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX, LARGE_AREA_PX,
+      LARGE_DARK_FRAC, MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX,
+      area_um2, classify, object_features, policy, wall_distance_px,
   )
   ```
 
@@ -2387,9 +2430,14 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       assert feat["grad"] > 1.0, "and it must report the ramp it removed"
       assert classify([feat["area_px"]], [feat["p05_d"]], [5000.0], [feat["dark_frac_d"]])[0] == "kept"
 
-      rr, cc = np.nonzero(obj)                              # the median background this replaced
-      r0, r1 = max(0, rr.min() - 40), min(img.shape[0], rr.max() + 41)
-      c0, c1 = max(0, cc.min() - 40), min(img.shape[1], cc.max() + 41)
+      # The median background this replaced, over the SAME window object_features used — hence the constant
+      # rather than a literal 40, so the two halves of the comparison cannot drift apart if the pad changes.
+      # The comparison is genuinely tied to the ring's width, which is why it must follow it: the further out
+      # the median is taken on a ramp the more wrong it is, so a narrower ring would understate how badly the
+      # median rule fails and this half would go red rather than silently weaken.
+      rr, cc = np.nonzero(obj)
+      r0, r1 = max(0, rr.min() - BACKGROUND_PAD_PX), min(img.shape[0], rr.max() + BACKGROUND_PAD_PX + 1)
+      c0, c1 = max(0, cc.min() - BACKGROUND_PAD_PX), min(img.shape[1], cc.max() + BACKGROUND_PAD_PX + 1)
       win, empty = img[r0:r1, c0:c1], ~obj[r0:r1, c0:c1]
       median_ratio = img[rr, cc] / float(np.median(win[empty]))
       median_p05 = float(np.percentile(median_ratio, 5))
@@ -2418,6 +2466,15 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       assert feat["mean_d"] == pytest.approx(0.30, abs=0.01)
       assert feat["dark_frac_d"] == 1.0
 
+      # DARK_PIXEL_RATIO is what "a dark pixel" means, and dark_frac_d is the only thing standing between
+      # the rule and a big spread cell with a crumb resting on it. A crumb at 0.30 of its background is
+      # dark under any plausible threshold, so it cannot pin the value; an object at exactly half its
+      # background can, because it is dark at 0.60 and not dark at 0.45.
+      assert DARK_PIXEL_RATIO == 0.60
+      dim = np.full((200, 200), 20000.0)
+      dim[obj] = 20000.0 * 0.50
+      assert object_features(dim, obj)["dark_frac_d"] == 1.0
+
 
   def test_a_bright_neighbour_must_be_excluded_from_the_background():
       img = np.full((240, 240), 20000.0)
@@ -2432,6 +2489,34 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       assert contaminated["p05_d"] < DARK_P05
       assert classify([900.0], [contaminated["p05_d"]], [5000.0], [contaminated["dark_frac_d"]])[0] == "dark"
       assert classify([900.0], [clean["p05_d"]], [5000.0], [clean["dark_frac_d"]])[0] == "kept"
+
+
+  def test_the_background_ring_has_to_reach_past_a_touching_neighbour():
+      """Why the ring is BACKGROUND_PAD_PX wide. The features themselves barely see this number: on the ramp
+      scene above p05_d reads 0.90 for every pad from 3 to 80 px, so no measurement of a LONE object can pin
+      it, and the equality below is the pin. What the width does decide is whether a CROWDED object gets
+      measured at all. Detections in these wells touch, every other detection is excluded from the background
+      (see the test above), so a ring narrower than the neighbour is entirely occupied and no surface can be
+      fitted — and an unmeasured object is KEPT. A ring that cannot reach clear background therefore does not
+      just lose precision, it silently readmits the debris the rule exists to remove. At the validated
+      0.933 µm/px, 40 px is 37 µm, about one cell width, so the ring steps over one touching neighbour and
+      lands on clear background; 30 px does not (on this scene the floor is 31 px)."""
+      assert BACKGROUND_PAD_PX == 40
+      img = np.full((260, 260), 20000.0)
+      crumb = np.zeros((260, 260), bool)
+      crumb[115:145, 115:145] = True
+      neighbour = np.zeros((260, 260), bool)        # one cell width of neighbour, all the way round the crumb
+      neighbour[85:175, 85:175] = True
+      neighbour[crumb] = False
+      img[neighbour] = 20000.0 * 0.85               # an ordinary cell, a little darker than its background
+      img[crumb] = 20000.0 * 0.30                   # the crumb the darkness arm is supposed to catch
+      assert object_features(img, crumb, occupied=neighbour, pad_px=30) is None
+      feat = object_features(img, crumb, occupied=neighbour)
+      assert feat is not None, "the shipped ring has to reach clear background past that neighbour"
+      assert feat["dark_frac_d"] == 1.0
+      assert classify([float(feat["area_px"])], [feat["p05_d"]], [5000.0], [feat["dark_frac_d"]])[0] == "dark"
+      assert classify([900.0], [float("nan")], [5000.0], [float("nan")])[0] == "kept", (
+          "what the narrow ring hands the rule instead: unmeasured, and therefore kept")
 
 
   def test_object_features_is_deterministic_even_when_the_background_is_subsampled():
@@ -2450,6 +2535,15 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       assert object_features(img, np.ones((60, 60), bool)) is None       # no background left
       with pytest.raises(ValueError, match="does not match"):
           object_features(img, np.ones((30, 30), bool))
+
+      # The floor itself, not only the zero case. The surface has six coefficients, so a handful of empty
+      # pixels would still "fit" one and hand back a ratio that means nothing; 40 free pixels is plenty for
+      # lstsq and far too few to be believed, so such an object must read as UNMEASURED and be kept.
+      assert MIN_BACKGROUND_SAMPLES == 60
+      barely = np.ones((60, 60), bool)
+      barely[0, :40] = False
+      assert int((~barely).sum()) == 40 < MIN_BACKGROUND_SAMPLES
+      assert object_features(img, barely) is None
   ```
 
   Run — expected failure: `E   ImportError: cannot import name 'object_features' from 'raman.imaging.debris_filter'`.
@@ -2520,9 +2614,9 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
               "n_background": int(by.size)}
   ```
 
-  Run — expect `19 passed in 0.19s`.
+  Run — expect `22 passed in 0.20s`.
 
-- [ ] **Step 7: mutation-prove the five `classify` guards**
+- [ ] **Step 7: mutation-prove the `classify` and `policy` guards**
 
   Apply one edit, run the named tests, confirm the red, revert. Every red below was produced.
 
@@ -2534,14 +2628,19 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
   | size precedence | move `out[area < min_area_px] = "small"` **above** the `if remove_dark:` block | `test_size_wins_over_darkness_so_the_two_counters_never_double_count` | `assert {'dark'} == {'small'}` — 18 objects change bucket |
   | NaN-safe comparison | `(p05 < dark_p05)` → `(~(p05 >= dark_p05))` | `test_an_unmeasurable_object_is_kept_not_dropped` | `AssertionError: assert 'dark' == 'kept'` |
   | shape check | replace the `if not (area.shape == ...): raise ValueError(...)` block with `pass` | `test_classify_refuses_arrays_of_different_lengths` | `Failed: DID NOT RAISE <class 'ValueError'>` (it silently broadcasts a 1-element feature across 2 objects) |
+| `LARGE_AREA_PX` is in pixels | `LARGE_AREA_PX = 2298` → `LARGE_AREA_PX = 2000` (the µm² number pasted in as a pixel count) | `test_the_large_object_threshold_is_in_pixels_not_square_microns` | `assert 2000 == 2298`. **Blind the two equalities and the same mutation stays green (22 passed)** — that is the finding, not a gap: the 366-object set cannot see this constant move, so the equality *is* the guard, and the test says so in its docstring |
+| `policy` quotes the thresholds the verdict was actually made with | in `policy`, `"dark_wall_margin_px": float(wall_margin_px)` and the `large_area_px` / `large_dark_frac` entries → read `DARK_WALL_MARGIN_PX` / `LARGE_AREA_PX` / `LARGE_DARK_FRAC` from the module instead | `test_policy_records_every_threshold_classify_was_actually_given` | `assert 200.0 == 10.0` — the record claims the shipped wall margin for a verdict an override produced, and re-deriving from that record re-labels |
 
-- [ ] **Step 8: mutation-prove the three `object_features` guards**
+- [ ] **Step 8: mutation-prove the `object_features` guards**
 
   | Guard | Revert this single statement | Test | The red |
   |---|---|---|---|
   | the quadratic surface | in `_design`, `return np.column_stack([np.ones_like(u), u, v, u * u, u * v, v * v])` → `return np.column_stack([np.ones_like(u)])` (a constant background, i.e. the median rule this replaced) | `test_the_quadratic_background_beats_a_median_background_on_a_gradient` | `AssertionError: the fitted surface should read this cell near 1.0, got 0.5162268588773596` / `assert 0.5162268588773596 > 0.85` |
   | neighbour exclusion | `taken = obj if occupied is None else (np.asarray(occupied, dtype=bool) \| obj)` → `taken = obj` | `test_a_bright_neighbour_must_be_excluded_from_the_background` | `assert 0.6619196482595122 == 1.0 ± 0.01` — and that object is then classified `"dark"` |
   | seeded sub-sample | `np.random.default_rng(BACKGROUND_SAMPLE_SEED)` → `np.random.default_rng()` | `test_object_features_is_deterministic_even_when_the_background_is_subsampled` | `assert {'area_px': 9...} == {'area_px': 9...}` with `grad`, `mean_d` and `p05_d` differing between two calls on the same array |
+| `DARK_PIXEL_RATIO` — what "a dark pixel" means | `DARK_PIXEL_RATIO = 0.60` → `0.45` | `test_features_of_a_black_crumb_are_dark_all_the_way_through` | `assert 0.45 == 0.6`; with that equality blinded, `assert 0.0 == 1.0` — the object at exactly half its background stops counting as dark, and with it every large-object verdict |
+| `MIN_BACKGROUND_SAMPLES` — the floor under the fit | `MIN_BACKGROUND_SAMPLES = 60` → `3` | `test_object_features_returns_none_when_it_cannot_measure` | `assert 3 == 60`, then `assert 40 < 3`; with both blinded, `assert {…'mean_d': 2.722991531127929…} is None` — six coefficients fitted to 40 pixels, handing the rule a ratio of 2.72 instead of UNMEASURED |
+| `BACKGROUND_PAD_PX` — how far the ring reaches | `BACKGROUND_PAD_PX = 40` → `20` | `test_the_background_ring_has_to_reach_past_a_touching_neighbour` (and `test_the_quadratic_background_beats_a_median_background_on_a_gradient`) | `assert 20 == 40`; with that equality blinded, `assert None is not None` — the ring no longer clears a touching neighbour, so a crowded crumb comes back UNMEASURED and is therefore kept. The gradient test reds too, because its median-background comparison is taken over the same ring on purpose |
 
 - [ ] **Step 9: run the static guards this change can trip**
 
@@ -2593,7 +2692,8 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 - `well_detection.circle_contains` is the membership predicate spec §5.3 asks for; the task that edits `src/raman/session/capture_split.py:214` `region_of_point(regions: dict, x, y) -> str | None` must **call** it rather than write a second copy of the test.
 - `well_to_state` / `circle_from_state` are the `state["slide_region_wells"]` record from spec §4. This task only makes and validates the record; adding the key to `SAVABLE_KEYS`, the session manifest and the unconditional restore path belongs to the state task, which should call these two functions. Note the record deliberately has **no** `row`/`col` — the well id carries those.
 - `find_wells` raises `ValueError` on a grid above 4 × 6; the panel must catch it and surface the message, since spec §7 requires refusing such a grid at Find Wells.
-- Both tasks together add **42 tests / ~2.9 s** to the fast suite when `E:` is absent, ~12 s with the real slide mounted.
+- Both tasks together add **69 tests / ~5.6 s** to the fast suite when `E:` is absent (68 run, 1 skipped for the unmounted slide), more with the real slide mounted. The figure first written here was 42; Task 5's rim-cue and consensus follow-ups and Task 6's constant guards account for the rest, so re-measure rather than quoting this if either grows again.
+- **Task 10 and Task 16: re-extract your section from HEAD**, not from a copy taken earlier. Task 6's follow-up commits changed both — Task 10's driver is now `classify_cells` (calling it `classify` would overwrite the validated array-level rule and take all seven fixture tests with it), its `classify_cells` bullet now carries a measured requirement to hand `object_features` a window rather than the whole well crop, and Task 16's second methodological decision now carries both of this task's corrections in the form they were recomputed.
 - For the notebook entry (spec §8): the two Task-6 corrections above, the cv2→scipy port and its measured equivalence on the real file, and the refutation that is now pinned by a test — a median background is not a cheaper substitute for the fitted surface.
 
 ---
@@ -3777,6 +3877,10 @@ WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933
 - **`classify`** — Task 6's array-level rule. Untouched.
 - **`is_debris(cell, *, policy=None) -> bool | None`** — the per-cell predicate this task injects as `_decide`. New name, no collision; add it in Step 3 as a thin wrapper that reads the cell's stored metrics, calls `classify` on one-element arrays and returns `None` when a metric it needs is absent (so `redecide` can report "cannot be recomputed" rather than guess).
 - **`classify_cells(snapshot, bf, *, shapes=None, progress=None) -> {"verdicts": …, "policy": …}`** — the driver that walks the pixels of every detection, calls `object_features` then `classify`, and returns the verdicts plus the `policy()` record. This is the name Step 6's worker closure and Step 7's monkeypatch use below; the steps have been updated accordingly.
+
+  **`classify_cells` must hand `object_features` a WINDOW, never the whole well crop.** `object_features` is window-relative from its bounding box onward, but the two lines above that box — `np.asarray(image, dtype=np.float32)` and `np.nonzero(object_mask)` — are O(whole array), so passing the full crop makes every single detection pay for all of it. Measured on this slide's geometry (a 6600 × 6600 crop, spec §5.1's fitted r ≈ 3299 px, one 30 × 30 object): **126 ms** per object from `uint16`, **74 ms** from `float32`, against **0.5 ms** for the same object measured over a pre-cut `bbox ± BACKGROUND_PAD_PX` window. Over the diameter-90 run's ~9,100 detections that is 11–19 minutes of pure overhead behind an operator-facing "Remove debris" button. The features are **bit-identical** either way — verified, all six keys, because the padded window is clipped identically inside the function and the background sub-sample is seeded — so this is waste, not a trade-off.
+
+  So slice `bbox ± BACKGROUND_PAD_PX` out of the image, the object mask **and** `occupied`, and pass the three windows. Get the boxes from **one** `scipy.ndimage.find_objects` over the label image (measured: **67 ms** for all of them at once) or from the stored outlines — **not** from a per-object `np.nonzero` on a full-size mask, which is 62 ms each on its own and gives the whole saving straight back. If a later version does pass whole crops anyway, it must measure and record the per-well cost rather than assume it; nothing in the fast suite sees this, because every test in `test_debris_filter.py` is a 200–400 px toy array.
 
 **Dependency, stated plainly:** the classification rule lives in `raman/imaging/debris_filter.py` (spec §5.2), built by the debris-rule task — Task 6 has landed `classify`, `object_features`, `policy`, `wall_distance_px` and `area_um2`, but **neither `is_debris` nor `classify_cells` exists yet**. This task does not duplicate the rule. The rule is **injected** at the single call site, the repo's own idiom (`plan_slide_regions`'s `split`, `write_slide_wells`'s `materialize`), and every test here injects a fake. Everything in this task therefore lands and passes on its own; only `_on_remove_debris`, which imports `debris_filter` inside its worker closure, needs the other task — and it fails through the existing `on_error` path with a readable line rather than crashing. **Do not stub `debris_filter`** — that would hide its absence.
 
