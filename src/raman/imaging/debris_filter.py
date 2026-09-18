@@ -1,0 +1,186 @@
+"""debris_filter.py — tell debris from cells among the detections inside a well. Qt-free.
+
+A Cellpose run inside a PDMS well returns cells, but also dust, PDMS crumbs, fibres, scratches and marks
+on the well wall. Two measurements separate them:
+
+* **area** — most junk is small;
+* **darkness against a LOCAL QUADRATIC BACKGROUND SURFACE** — dust and crumbs are opaque, cells are not.
+
+Why the surface is load-bearing and not a detail. The earlier version of this measurement compared each
+object with the MEDIAN of the empty pixels around it. On the ramp of the wall's shadow the background
+changes two-fold or more across one cell, so a perfectly ordinary cell sitting there reads as "dark":
+that median rule flagged 13 real cells out of 33. Fitting ``z = a + bx + cy + dx^2 + exy + fy^2`` to the
+empty pixels of the window and dividing every object pixel by the surface value at ITS OWN position
+removes the ramp; the same cell then reads at 0.90 of its own background instead of 0.55.
+
+The rule as validated (2026-09-17, on the diameter-90 run over all 18 wells):
+
+    debris if area < MIN_AREA_PX
+            or (p05_d < DARK_P05 and d_wall >= DARK_WALL_MARGIN_PX
+                and (area < LARGE_AREA_PX or dark_frac >= LARGE_DARK_FRAC))
+
+Validation, blind and double-labelled with an adjudicator, 366 objects (93% agreement between labellers),
+reproduced by ``test_debris_filter.py`` from the committed feature table:
+
+* of 145 objects labelled debris / wall-or-PDMS / fibre-or-scratch, the rule removes **101**;
+* of 88 objects labelled cell or rounded cell, the **darkness arm removes 0**. The minimum-area arm
+  removes 5, all of them between 214 and 499 px^2 — below the cutoff by design, not by mistake;
+* every object the darkness arm flags in that set (14 of them) is labelled debris.
+
+WHY THE THRESHOLDS ARE IN PIXELS. This slide's file carries no scale, so the app holds two numbers: the
+objective/file default and the landmark fit (``measurement_scale()``). They differ by 19% here, which is
+35% in area. The thresholds below were validated at 0.933 µm/px (``VALIDATED_UM_PER_PX``) and ship in
+PIXELS so a later scale change cannot silently re-label anything; the interface shows the µm^2 equivalent
+through whatever scale is current, and :func:`policy` records the pair beside every decision.
+
+The wall margin exists because darkness is not trustworthy in the wall's shadow — both wall marks and
+cells on the shadow ramp live there. The large-object clause exists because a black crumb resting on a
+big spread cell darkens only a sliver of that cell's mask (measured 4%), while every large black crumb
+found was at least 65% dark.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+RULE_ID = "debris/1"
+
+#: Below this an object is debris. 517 px^2 = 450 µm^2 at 0.933 µm/px (the validated scale).
+MIN_AREA_PX = 517
+#: At or above this, darkness alone is not enough — see ``LARGE_DARK_FRAC``. 2298 px^2 = 2000 µm^2.
+LARGE_AREA_PX = 2298
+#: The darkest 5% of an object's pixels, as a fraction of its own fitted background.
+DARK_P05 = 0.70
+#: Darkness is only trusted this far inside the wall.
+DARK_WALL_MARGIN_PX = 200.0
+#: A large object must ALSO be this dark over this fraction of its mask.
+LARGE_DARK_FRAC = 0.20
+#: A pixel counts as dark below this fraction of its fitted background.
+DARK_PIXEL_RATIO = 0.60
+#: The scale the thresholds above were validated at (µm per pixel).
+VALIDATED_UM_PER_PX = 0.933
+
+#: Background ring around an object's bounding box, in pixels.
+BACKGROUND_PAD_PX = 40
+#: Cap on the background pixels the surface is fitted to (the fit is over-determined long before this).
+MAX_BACKGROUND_SAMPLES = 4000
+#: Fewer empty pixels than this and no surface is fitted — the object is left unmeasured, not guessed at.
+MIN_BACKGROUND_SAMPLES = 60
+#: Fixed seed for the sub-sample, so the same crop always yields the same features.
+BACKGROUND_SAMPLE_SEED = 0
+#: The fitted surface is floored at this fraction of the background median, so a ratio cannot blow up.
+BACKGROUND_FLOOR_FRAC = 0.05
+
+LABELS = ("kept", "small", "dark")
+
+
+def wall_distance_px(x, y, *, cx, cy, r):
+    """Distance from a point INWARD from the well wall: ``r - hypot(x - cx, y - cy)``.
+
+    Negative outside the circle, so a detection outside the well is never treated as far from the wall.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    return float(r) - np.hypot(x - float(cx), y - float(cy))
+
+
+def _design(yy, xx, sy, sx):
+    """Quadratic design matrix ``[1, u, v, u^2, uv, v^2]`` in window coordinates scaled to about +-1."""
+    u, v = (xx - sx) / sx, (yy - sy) / sy
+    return np.column_stack([np.ones_like(u), u, v, u * u, u * v, v * v])
+
+
+def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_PX):
+    """Darkness features for one detection, measured against its own fitted background.
+
+    Parameters
+    ----------
+    image : (H, W) — the well crop, in the RAW grey levels the camera wrote. Never a display-stretched
+        copy: every ratio below is a ratio of real intensities.
+    object_mask : (H, W) bool — this detection's pixels.
+    occupied : (H, W) bool, optional — every OTHER detection's pixels in the same crop. They are excluded
+        from the background, because a bright neighbour inside the pad ring tilts the fitted surface up
+        and makes an ordinary object read as dark (measured: p05 0.75 instead of 1.00, and with a
+        brighter neighbour the object is classified "dark" outright).
+    pad_px : the background ring around the object's bounding box.
+
+    Returns
+    -------
+    dict with ``area_px``, ``mean_d``, ``p05_d``, ``dark_frac_d``, ``grad`` (background range across the
+    window over its median — how steep the ramp was) and ``n_background``; or **None** when the object is
+    empty or has too few empty pixels around it to fit a surface. None means UNMEASURED, and
+    :func:`classify` keeps an unmeasured object rather than dropping it.
+    """
+    img = np.asarray(image, dtype=np.float32)
+    obj = np.asarray(object_mask, dtype=bool)
+    if obj.shape != img.shape:
+        raise ValueError(f"object_mask shape {obj.shape} does not match image shape {img.shape}")
+    rr, cc = np.nonzero(obj)
+    if rr.size == 0:
+        return None
+    h, w = img.shape
+    r0, r1 = max(0, int(rr.min()) - pad_px), min(h, int(rr.max()) + pad_px + 1)
+    c0, c1 = max(0, int(cc.min()) - pad_px), min(w, int(cc.max()) + pad_px + 1)
+    taken = obj if occupied is None else (np.asarray(occupied, dtype=bool) | obj)
+    by, bx = np.nonzero(~taken[r0:r1, c0:c1])
+    if by.size < MIN_BACKGROUND_SAMPLES:
+        return None
+    if by.size > MAX_BACKGROUND_SAMPLES:
+        sel = np.random.default_rng(BACKGROUND_SAMPLE_SEED).choice(
+            by.size, MAX_BACKGROUND_SAMPLES, replace=False)
+        by, bx = by[sel], bx[sel]
+    sy, sx = (r1 - r0) / 2.0, (c1 - c0) / 2.0
+    background = img[r0:r1, c0:c1][by, bx].astype(np.float64)
+    design = _design(by.astype(float), bx.astype(float), sy, sx)
+    coef, *_ = np.linalg.lstsq(design, background, rcond=None)
+    median = max(float(np.median(background)), 1.0)
+    surface = _design((rr - r0).astype(float), (cc - c0).astype(float), sy, sx) @ coef
+    surface = np.maximum(surface, BACKGROUND_FLOOR_FRAC * median)
+    ratio = img[rr, cc].astype(np.float64) / surface
+    fitted = design @ coef
+    return {"area_px": int(rr.size), "mean_d": float(ratio.mean()),
+            "p05_d": float(np.percentile(ratio, 5)),
+            "dark_frac_d": float((ratio < DARK_PIXEL_RATIO).mean()),
+            "grad": float((fitted.max() - fitted.min()) / median),
+            "n_background": int(by.size)}
+
+
+def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05,
+             wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
+             large_dark_frac=LARGE_DARK_FRAC, remove_dark=True):
+    """Label each detection ``"kept"``, ``"small"`` or ``"dark"``. All four inputs must be the same shape.
+
+    ``"small"`` wins when both apply, so the interface's two counters never double-count one object.
+    A NaN feature is never enough to remove something: every comparison against NaN is False, so an
+    object whose background could not be fitted (``object_features`` returned None, and the caller passed
+    NaN) is KEPT.
+    """
+    area = np.asarray(area_px, dtype=float)
+    p05 = np.asarray(p05_d, dtype=float)
+    d_wall = np.asarray(d_wall_px, dtype=float)
+    dark = np.asarray(dark_frac, dtype=float)
+    if not (area.shape == p05.shape == d_wall.shape == dark.shape):
+        raise ValueError(f"classify needs four arrays of the same shape, got area {area.shape}, "
+                         f"p05_d {p05.shape}, d_wall_px {d_wall.shape}, dark_frac {dark.shape}")
+    out = np.full(area.shape, "kept", dtype=object)
+    if remove_dark:
+        is_dark = ((p05 < dark_p05) & (d_wall >= wall_margin_px)
+                   & ((area < large_area_px) | (dark >= large_dark_frac)))
+        out[is_dark] = "dark"
+    out[area < min_area_px] = "small"
+    return out
+
+
+def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, remove_dark=True, um_per_px=None) -> dict:
+    """The record stored beside every debris decision, so a later scale change re-derives rather than
+    silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known."""
+    return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
+            "dark_wall_margin_px": float(DARK_WALL_MARGIN_PX),
+            "large_area_px": int(LARGE_AREA_PX), "large_dark_frac": float(LARGE_DARK_FRAC),
+            "dark_pixel_ratio": float(DARK_PIXEL_RATIO), "remove_dark": bool(remove_dark),
+            "validated_um_per_px": float(VALIDATED_UM_PER_PX),
+            "um_per_px": None if um_per_px is None else float(um_per_px)}
+
+
+def area_um2(area_px, um_per_px):
+    """``area_px`` in µm^2 at ``um_per_px`` — for DISPLAY only. The rule itself never leaves pixels."""
+    return np.asarray(area_px, dtype=float) * float(um_per_px) ** 2
