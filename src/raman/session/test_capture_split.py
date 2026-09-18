@@ -811,9 +811,10 @@ def test_circle_box_rounds_outward_and_clip_box_trims_to_the_frame():
 
 def test_region_size_notice_is_quiet_about_circles_within_the_fit_tolerance():
     """It fires on a 1 px difference today, which is meaningless for a FITTED circle: the real
-    slide's 18 wells have diameter CV 0.83%."""
-    shapes = {"A1": {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 3280.0},
-              "A2": {"kind": "circle", "cx": 9000.0, "cy": 0.0, "r": 3285.0}}
+    slide's 18 wells have diameter CV 0.83%. Each circle sits INSIDE its box (box = circle_box), so
+    the frame-clipped-well clause has nothing to say and only the size rule is under test."""
+    shapes = {"A1": {"kind": "circle", "cx": 3280.0, "cy": 3280.0, "r": 3280.0},
+              "A2": {"kind": "circle", "cx": 12285.0, "cy": 3285.0, "r": 3285.0}}
     regions = {"A1": (0, 0, 6560, 6560), "A2": (9000, 0, 6570, 6570)}
     assert region_size_notice(regions, shapes) is None
     assert region_size_notice(regions) is not None, "control: the RECTANGLE rule still fires on 10 px"
@@ -843,3 +844,147 @@ def test_write_slide_wells_splits_by_the_circle():
         save_well=lambda w: written.__setitem__(w, list(st["mosaic_cells"])))
     assert report == {"by_well": {"A1": 1}, "unassigned": 1}
     assert [c["id"] for c in written["A1"]] == [1]
+
+
+# --- review fixes: the size rule on the REAL fits, one cleaned shape map, box AND circle ------------
+
+from raman.imaging.test_well_detection import REAL_FITS        # noqa: E402 - the measured 18 wells
+
+_REAL_FRAME_WH = (50000, 24933)                                  # the real slide's width x height
+
+
+def _real_slide_wells(clip=True):
+    """The real slide's 18 fitted wells (``REAL_FITS``) as the panel stores them: each circle, and
+    its box ``clip_box(circle_box(circle))`` against the real frame (``clip=False`` keeps the
+    unclipped box, so the frame-clipped-well clause has nothing to report)."""
+    shapes, regions = {}, {}
+    for (row, col), (cx, cy, r) in REAL_FITS.items():
+        wid = f"{'ABCD'[row]}{col + 1}"
+        shapes[wid] = {"kind": "circle", "cx": cx, "cy": cy, "r": r}
+        box = circle_box(shapes[wid])
+        regions[wid] = clip_box(box, *_REAL_FRAME_WH) if clip else box
+    return regions, shapes
+
+
+def test_region_size_notice_is_quiet_about_the_real_slides_eighteen_fitted_wells():
+    """THE SLIDE THE RULE WAS WRITTEN FOR. Its 18 diameters run 6455.8-6692.6 px: a RANGE of 3.6%
+    of the median, which a range-against-2% rule reported as 'different sizes' on every real slide.
+    The largest single well is +2.18% from the median, ordinary scatter for the largest of 18 fits."""
+    regions, shapes = _real_slide_wells(clip=False)
+    assert region_size_notice(regions, shapes) is None
+
+
+def test_region_size_notice_on_the_real_slide_names_only_its_five_frame_clipped_wells():
+    """Five real wells run past the frame, so their crops hold only part of the well. That is the
+    per-area caveat the rectangle rule exists to raise — and it is NOT a size difference."""
+    regions, shapes = _real_slide_wells(clip=True)
+    note = region_size_notice(regions, shapes)
+    assert note and "different sizes" not in note
+    assert sorted(w for w in shapes if w in note) == ["A4", "A5", "B6", "C4", "C6"]
+
+
+def test_region_size_notice_names_a_genuinely_different_well_among_the_real_ones():
+    """The positive control ON the real fits: one well 5% larger than the median is named, and none
+    of the seventeen real ones beside it is."""
+    regions, shapes = _real_slide_wells(clip=False)
+    shapes["B3"] = dict(shapes["B3"], r=0.5 * 1.05 * 6549.8)
+    regions["B3"] = circle_box(shapes["B3"])
+    note = region_size_notice(regions, shapes)
+    assert note and "different sizes" in note
+    assert [w for w in shapes if w in note] == ["B3"]
+
+
+def test_the_circle_size_rule_is_per_well_not_the_slides_range():
+    """Three wells at -3%, 0 and +3% span a 6% RANGE, but no single well is 4% from the median. A
+    range rule grows with the well count; a per-well rule does not."""
+    shapes = {w: {"kind": "circle", "cx": 10000.0 * i + 4000.0, "cy": 4000.0, "r": 0.5 * d}
+              for i, (w, d) in enumerate([("A1", 6360.0), ("A2", 6560.0), ("A3", 6760.0)])}
+    regions = {w: circle_box(s) for w, s in shapes.items()}
+    assert region_size_notice(regions, shapes) is None
+
+
+_UNREADABLE_SHAPES = [
+    {"kind": "circle", "cx": 50, "cy": 50, "r": 0},
+    {"kind": "circle", "cx": 50, "cy": 50, "r": float("nan")},
+    {"kind": "square", "cx": 50, "cy": 50, "r": 40},
+    {"kind": "circle"},
+    {"kind": "circle", "cx": None, "cy": 50, "r": 40},
+    "nonsense",
+]
+
+
+@pytest.mark.parametrize("bad", _UNREADABLE_SHAPES)
+def test_an_unreadable_shape_falls_back_to_the_rectangle_for_membership(bad):
+    """normalize_well_shapes' promise is that an unreadable entry means RECTANGLE. Every reader must
+    keep it — a reader that took the raw entry as a circle holding nothing moved every cell of the
+    well to 'unassigned', silently."""
+    regions = {"A1": (0, 0, 100, 100)}
+    shapes = {"A1": bad}
+    cells = [_cell(1, 10, 10), _cell(2, 20, 80), _cell(3, 90, 30)]         # well inside the box
+    assert region_of_point(regions, 10, 10, shapes) == "A1"
+    out = assign_cells_to_regions(cells, regions, shapes)
+    assert [c["id"] for c in out["by_well"]["A1"]] == [1, 2, 3] and out["unassigned"] == []
+    assert [c["id"] for c in split_cells_by_region(cells, regions, shapes)["by_well"]["A1"]] == [1, 2, 3]
+    assert [c["well"] for c in stamp_wells(cells, regions, shapes)] == ["A1", "A1", "A1"]
+    assert landmark_coverage(regions, [{"pixel": (10, 10), "stage": None}], shapes) == []
+
+
+@pytest.mark.parametrize("bad", _UNREADABLE_SHAPES)
+def test_an_unreadable_shape_falls_back_to_the_rectangle_for_overlap(bad):
+    e = _exp()
+    cap = register_capture(e, bf="/img/slide.tif")
+    with pytest.raises(ValueError, match="overlap"):
+        assign_regions(e, cap, {"A1": (0, 0, 20, 20), "A2": (18, 18, 20, 20)}, {"A1": bad, "A2": bad})
+    assign_regions(e, cap, {"A1": (0, 0, 20, 20), "A2": (40, 0, 20, 20)}, {"A1": bad, "A2": bad})
+    assert e.well("A2").source["roi"] == [40, 0, 20, 20]
+
+
+def test_commit_capture_with_a_malformed_shape_leaves_no_capture_behind():
+    """A truncated shape used to raise KeyError out of the overlap check, which the rollback (it
+    catches the ValueError of a refusal) let through — leaving an ORPHAN capture record."""
+    e = _exp()
+    with pytest.raises(ValueError, match="overlap"):
+        commit_capture(e, bf="/img/slide.tif", regions={"A1": (0, 0, 20, 20), "A2": (18, 18, 20, 20)},
+                       shapes={"A1": {"kind": "circle"}})
+    assert e.captures == {}, "a refused assignment must leave nothing behind"
+    cap = commit_capture(e, bf="/img/slide.tif", regions={"A1": (0, 0, 20, 20), "A2": (40, 0, 20, 20)},
+                         shapes={"A1": {"kind": "circle"}})
+    assert list(e.captures) == [cap]
+    assert {e.well(w).source["capture"] for w in ("A1", "A2")} == {cap}
+
+
+@pytest.mark.parametrize("raw", [["A1"], "A1", 7, ("A1", {"kind": "circle"})])
+def test_a_shape_map_that_is_not_a_mapping_reads_as_no_shapes(raw):
+    """A restore reads this from a manifest; a malformed top level must mean 'no circles', not an
+    AttributeError that stops the session opening."""
+    assert normalize_well_shapes(raw) == {}
+    assert region_of_point({"A1": (0, 0, 100, 100)}, 10, 10, raw) == "A1"
+
+
+def test_a_cell_inside_the_circle_but_outside_its_box_is_not_assigned():
+    """Membership is box AND circle. With box = clip(circle_box) the two agree; when they drift
+    apart (a redrawn box, stale shapes), a cell outside the box would be shifted to coordinates
+    outside its own crop. Unassigned is the safe outcome — the cell is kept, not dropped."""
+    regions = {"A1": (0, 0, 100, 100)}
+    circle = {"kind": "circle", "cx": 100.0, "cy": 100.0, "r": 50.0}
+    assert _region_contains(regions["A1"], 130.0, 130.0, circle) is False
+    out = split_cells_by_region([_cell(1, 90, 90), _cell(2, 130, 130)], regions, {"A1": circle})
+    assert [(c["id"], c["x"], c["y"]) for c in out["by_well"]["A1"]] == [(1, 90.0, 90.0)]
+    assert [c["id"] for c in out["unassigned"]] == [2]
+
+
+def test_a_rectangle_and_a_circle_overlap_the_same_way_in_either_order():
+    circle = {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 10.0}
+    assert _regions_overlap((5, 5, 20, 20), (-10, -10, 20, 20), None, circle) is True
+    assert _regions_overlap((8, 8, 20, 20), (-10, -10, 20, 20), None, circle) is False
+
+
+def test_assign_regions_judges_a_rectangle_listed_before_a_circle_by_the_disc():
+    """The mixed coverslip-plus-well case, with the rectangle FIRST in dict order: the rectangle must
+    be judged against the disc, not the circle against its own box (which always overlaps)."""
+    e = _exp()
+    cap = register_capture(e, bf="/img/slide.tif")
+    shapes = {"A2": {"kind": "circle", "cx": 28.0, "cy": 28.0, "r": 10.0}}
+    assign_regions(e, cap, {"A1": (0, 0, 20, 20), "A2": (18, 18, 20, 20)}, shapes)   # must not raise
+    with pytest.raises(ValueError, match="overlap"):
+        assign_regions(e, cap, {"A1": (0, 0, 22, 22), "A2": (18, 18, 20, 20)}, shapes)

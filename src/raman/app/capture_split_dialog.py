@@ -34,7 +34,7 @@ from qtpy.QtWidgets import (
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session.capture_split import (
-    _rectangles_overlap,      # the ONE overlap rule; assign_regions refuses on the same predicate
+    _rectangles_overlap,      # the rectangle rule assign_regions applies when no shapes are recorded
     display_to_parent,
     region_size_notice,
 )

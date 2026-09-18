@@ -88,6 +88,7 @@ from scipy import ndimage as ndi
 from scipy.signal import fftconvolve
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.session.capture_split import circle_box, circle_geometry, clip_box, in_circle
 from raman.session.experiment import PLATE_COLS, PLATE_ROWS
 
 _logger = _get_logger("wells")
@@ -771,24 +772,24 @@ def crop_box(well, frame_hw):
     The circle is the truth and the box is derived: ``apply_roi`` refuses an off-image window, so the box
     must be clipped — but the circle must NOT be, or a frame-clipped well's centre and radius would be
     silently wrong and membership would re-derive a smaller well.
+
+    The rounding and the clamp are ``capture_split.circle_box`` and ``clip_box`` — the ONE statement of
+    the box a circular well is cut by, so the detector and the region code cannot disagree about it.
     """
     h, w = int(frame_hw[0]), int(frame_hw[1])
-    x0 = max(0, int(math.floor(well.cx - well.r)))
-    y0 = max(0, int(math.floor(well.cy - well.r)))
-    x1 = min(w, int(math.ceil(well.cx + well.r)))
-    y1 = min(h, int(math.ceil(well.cy + well.r)))
-    if x1 <= x0 or y1 <= y0:
+    box = clip_box(circle_box({"cx": well.cx, "cy": well.cy, "r": well.r}), w, h)
+    if box is None:
         raise ValueError(f"well at ({well.cx:.1f}, {well.cy:.1f}) r={well.r:.1f} lies entirely outside "
                          f"the {h}x{w} frame")
-    return (x0, y0, x1 - x0, y1 - y0)
+    return box
 
 
 def circle_contains(cx, cy, r, x, y) -> bool:
-    """Is the point inside the circle? Membership for a circular well (a non-finite point is outside)."""
-    try:
-        return bool((float(x) - float(cx)) ** 2 + (float(y) - float(cy)) ** 2 <= float(r) ** 2)
-    except (TypeError, ValueError):
-        return False
+    """Is the point inside the circle? Membership for a circular well (a non-finite point is outside).
+
+    Delegates to ``capture_split.in_circle``, the membership rule the region code applies, so there is
+    one statement of it rather than two that could drift."""
+    return in_circle({"cx": cx, "cy": cy, "r": r}, x, y)
 
 
 def well_to_state(well) -> dict:
@@ -806,15 +807,8 @@ def circle_from_state(record):
 
     Reading ``r`` back is deliberate: ``CircleROI.setSize`` accepts a non-square size, so a restore that
     trusted the widget's width and height could bring a well back as an ellipse.
+
+    The validation is ``capture_split.circle_geometry``, the same one ``normalize_well_shapes`` drops
+    by, so a record this refuses is exactly a record membership reads as a rectangle.
     """
-    if not isinstance(record, dict) or record.get("kind") != "circle":
-        raise ValueError(f"not a circular well record: {record!r}")
-    try:
-        cx, cy, r = float(record["cx"]), float(record["cy"]), float(record["r"])
-    except (KeyError, TypeError) as exc:
-        # A truncated or hand-edited record must fail the same way a malformed one does, or the restore
-        # path's `except ValueError` lets a KeyError through and the session fails to open at all.
-        raise ValueError(f"circular well record is missing a geometry field: {record!r}") from exc
-    if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(r)) or r <= 0:
-        raise ValueError(f"circular well record has a bad geometry: cx={cx}, cy={cy}, r={r}")
-    return cx, cy, r
+    return circle_geometry(record)

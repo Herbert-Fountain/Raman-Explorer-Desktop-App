@@ -18,6 +18,7 @@ Two invariants keep the comparability claim true, and everything here exists to 
 from __future__ import annotations
 
 import math
+import statistics
 import uuid as _uuid
 
 from raman.core import landmarks as _lmk
@@ -74,6 +75,12 @@ def commit_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict | N
     :func:`register_capture` before anything is registered. Both entry points share this: the
     Experiment panel's Add-Multi-Well route and Targeting Setup's Slide Regions panel, so the
     register/assign/rollback rule lives and is tested in one place.
+
+    ``shapes`` is the optional ``{well_id: circle}`` sibling map (``slide_region_wells``), handed to
+    :func:`assign_regions` so a well slide's wells are judged for overlap by their discs. An entry that
+    cannot be read is cleaned to a rectangle there, so a malformed shape is judged by its box and can
+    only be refused with a ``ValueError`` — which this rollback catches — never escape as a
+    ``KeyError`` that would leave the capture behind.
     """
     cap_id = register_capture(exp, bf=bf, fl=fl, fl_channels=fl_channels, fl_collapse=fl_collapse)
     try:
@@ -130,28 +137,35 @@ def region_size_notice(regions: dict, shapes: dict | None = None) -> str | None:
     unequal crops are not directly stackable, and any per-area normalisation then has to be explicit —
     so the operator is told, not stopped.
 
-    ``shapes`` is the optional ``{well_id: circle}`` sibling map (``slide_region_wells``). Circle wells
-    are compared by fitted diameter within :data:`_CIRCLE_SIZE_TOL_FRAC`; a mix of circles and
-    rectangles is itself reported.
+    ``shapes`` is the optional ``{well_id: circle}`` sibling map (``slide_region_wells``), cleaned by
+    :func:`normalize_well_shapes` like every other reader here. When every region is a circle, a well
+    is called a different size only when ITS fitted diameter is more than
+    :data:`_CIRCLE_SIZE_TOL_FRAC` from the median — a per-well test, so the notice names the odd well
+    out. A mix of circles and rectangles is itself reported. And a circle whose box does not hold its
+    whole disc — a well running past the edge of the image, as 5 of the 18 real wells do — is named:
+    its crop, its cell count and its imaged area cover only part of the well, which is exactly the
+    per-area caveat the rectangle rule exists to raise, and a size rule on the discs cannot see it.
     """
-    shapes = normalize_well_shapes(shapes) if shapes else {}
-    if shapes:
-        circles = [wid for wid in regions if wid in shapes]
-        if circles and len(circles) != len(regions):
-            return ("Some of these wells are circles and some are rectangles. That is allowed — "
-                    "but they are not directly stackable for a side-by-side view, and any "
-                    "per-area comparison has to account for it.")
-        if circles:
-            # A FITTED circle is a measurement, not a drawn intention: the real slide's 18 wells
-            # have diameter CV 0.83%, so the exact-equality rule below would fire on every real
-            # slide and say nothing. Compare diameters against the fit's own scatter instead.
-            diams = sorted(2.0 * float(shapes[wid]["r"]) for wid in circles)
-            med = diams[len(diams) // 2]
-            if med <= 0 or (diams[-1] - diams[0]) <= _CIRCLE_SIZE_TOL_FRAC * med:
-                return None
-            return (f"These wells are different sizes ({diams[0]:.0f}–{diams[-1]:.0f} px "
-                    f"across, more than {_CIRCLE_SIZE_TOL_FRAC:.0%} apart). That is allowed — "
-                    f"but a per-area comparison has to account for it.")
+    shapes = normalize_well_shapes(shapes)
+    circles = [wid for wid in regions if wid in shapes]
+    if circles:
+        notes = []
+        if len(circles) != len(regions):
+            notes.append("Some of these wells are circles and some are rectangles. That is allowed — "
+                         "but they are not directly stackable for a side-by-side view, and any "
+                         "per-area comparison has to account for it.")
+        else:
+            size = _circle_size_note({wid: 2.0 * shapes[wid]["r"] for wid in circles})
+            if size:
+                notes.append(size)
+        clipped = sorted(wid for wid in circles if not _box_holds_circle(regions[wid], shapes[wid]))
+        if clipped:
+            one = len(clipped) == 1
+            notes.append(f"{', '.join(clipped)} run{'s' if one else ''} past the edge of the image, so "
+                         f"{'its crop holds' if one else 'their crops hold'} only part of the well. "
+                         f"That is allowed — but a cell count or an area there covers the imaged part "
+                         f"only, and a per-area comparison has to use that imaged area, not the disc.")
+        return "  ".join(notes) or None
     sizes = {(int(r[2]), int(r[3])) for r in regions.values()}
     if len(sizes) < 2:
         return None
@@ -161,8 +175,35 @@ def region_size_notice(regions: dict, shapes: dict | None = None) -> str | None:
             f"for it.")
 
 
+def _circle_size_note(diams: dict) -> str | None:
+    """The size clause for an all-circle capture: ``diams`` is ``{well_id: fitted diameter}``.
+
+    Each well is tested ON ITS OWN against the median diameter, because :data:`_CIRCLE_SIZE_TOL_FRAC`
+    is calibrated as a limit for one well's deviation. A range (largest minus smallest) would be the
+    wrong statistic for it: the range of n fits grows with n, so the same limit fires more often the
+    more wells a slide holds, whatever the wells are.
+    """
+    med = statistics.median(diams.values())
+    odd = sorted(wid for wid, d in diams.items() if abs(d - med) > _CIRCLE_SIZE_TOL_FRAC * med)
+    if not odd:
+        return None
+    lo, hi = min(diams.values()), max(diams.values())
+    return (f"These wells are different sizes ({lo:.0f}–{hi:.0f} px across): {', '.join(odd)} "
+            f"{'is' if len(odd) == 1 else 'are'} more than {_CIRCLE_SIZE_TOL_FRAC:.0%} from the median "
+            f"of {med:.0f} px. That is allowed — but a per-area comparison has to account for it.")
+
+
+def _box_holds_circle(roi, shape) -> bool:
+    """Does the well's box hold its whole disc? False for a well running past the image, whose box
+    was clipped to the frame (``well_source.apply_roi`` refuses an off-image window). A box derived
+    as ``circle_box`` rounds outward, so an unclipped well always passes."""
+    rx, ry, rw, rh = (float(v) for v in roi)
+    cx, cy, r = shape["cx"], shape["cy"], shape["r"]
+    return rx <= cx - r and ry <= cy - r and cx + r <= rx + rw and cy + r <= ry + rh
+
+
 def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = None) -> None:
-    """Point each well in ``regions`` at its rectangle of ``capture_id``.
+    """Point each well in ``regions`` at its region of ``capture_id``.
 
     **All or nothing.** Every well and region is validated before anything is written: a partial
     assignment would leave some wells cut from the capture and others not, with no record of which
@@ -171,11 +212,18 @@ def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = No
     A well that already holds measurements is REFUSED — re-pointing it at a raw region would orphan
     its segmentation and spectra behind an image source that knows nothing about them.
 
-    Two rectangles that share AREA are also refused. A cell whose centroid falls in the overlap could
+    Two regions that share AREA are also refused. A cell whose centroid falls in the overlap could
     be counted into two wells, which would put the same spectrum in two samples; :func:`region_of_point`
     only resolves a shared *edge* (zero area), where the tie is broken deterministically. Adjacent
     regions that merely touch along a line are therefore fine and stay allowed.
+
+    ``regions`` holds each well's box, which is what is stored. ``shapes`` is the optional
+    ``{well_id: circle}`` sibling map (``slide_region_wells``): a well it names is judged for overlap
+    by its DISC (:func:`_regions_overlap`), because the real slide's diagonal neighbours have boxes
+    that overlap while their discs are far apart. A well it does not name — or names with an entry
+    :func:`normalize_well_shapes` cannot read — is judged by its box.
     """
+    shapes = normalize_well_shapes(shapes)
     if capture_id not in (exp.captures or {}):
         raise ValueError(f"unknown capture {capture_id!r}")
     valid = set(plate_well_ids())
@@ -197,7 +245,7 @@ def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = No
     for i in range(len(items)):
         for j in range(i + 1, len(items)):
             (well_i, roi_i), (well_j, roi_j) = items[i], items[j]
-            if _regions_overlap(roi_i, roi_j, (shapes or {}).get(well_i), (shapes or {}).get(well_j)):
+            if _regions_overlap(roi_i, roi_j, shapes.get(well_i), shapes.get(well_j)):
                 raise ValueError(
                     f"regions for {well_i} and {well_j} overlap — a cell in the shared area would be "
                     f"counted into two wells")
@@ -235,32 +283,67 @@ def _rectangles_overlap(a, b) -> bool:
     return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
 
 
-#: A circle well's diameter may differ from its neighbours' by this FRACTION before the panel calls
-#: the wells different sizes. MEASURED 2026-09-17 on the real slide: 18 fitted wells, diameter
-#: ~6,560 px, CV 0.83%. 2% is therefore ~2.4 sigma of the FIT's own scatter — past it the wells
-#: really are different sizes, inside it the notice would be reporting the fit, not the slide. The
-#: rectangle rule stays exact (a drawn box is a stated intention, not a measurement).
-_CIRCLE_SIZE_TOL_FRAC = 0.02
+#: A circle well is called a different size when ITS fitted diameter is more than this FRACTION from
+#: the median diameter of the capture's circle wells. The statistic is each well's own deviation
+#: (:func:`_circle_size_note`), not the slide's range: the range of n fits grows with n, so a fixed
+#: limit on it fires more often the more wells a slide holds, whatever the wells are.
+#:
+#: MEASURED 2026-09-17 on the real slide (``test_well_detection.REAL_FITS``): 18 wells, median
+#: diameter 6549.8 px. Their CV is 0.834%, but 3 of those radii were pinned to the slide consensus by
+#: the fixed-radius refit and sit at the median by construction; the scatter of an independent fit
+#: is the 0.918% CV of the 15 free fits. The largest well is +2.18% from the median (6692.6 px), 2.4
+#: sigma — ordinary for the largest of 18 draws, whose expected deviation from the median is ~2.1
+#: sigma. 4% is ~4.4 sigma: simulated with normal scatter at 0.918%, one or more of 18 wells crosses
+#: it on ~1 slide in 3,000 (~1 in 2,200 for a full 24-well plate), while 3% would fire on ~1 slide in
+#: 40 and sit only 0.8 points above the real slide's largest well. A different punch clears it by a
+#: wide margin — a 5 mm well among 6 mm ones is 17% smaller.
+#:
+#: The rule this replaces compared the RANGE against 2% of the median, justified as "~2.4 sigma",
+#: which is a limit for ONE well. The expected range of 18 fits is ~3.6 sigma (~3.0-3.3%), so it fired
+#: on the real slide itself (6456-6693 px, 3.6% apart). The rectangle rule stays exact (a drawn box is
+#: a stated intention, not a measurement).
+_CIRCLE_SIZE_TOL_FRAC = 0.04
+
+
+def circle_geometry(record) -> tuple:
+    """``(cx, cy, r)`` from a circular-well record, validated. Raises ``ValueError`` on anything else.
+
+    The ONE statement of what a readable circle is — a ``"circle"`` kind, three numeric fields, a
+    finite centre and a finite positive radius. :func:`normalize_well_shapes` drops what this refuses,
+    and ``well_detection.circle_from_state`` raises it, so the two cannot drift into disagreeing about
+    which saved record is a well.
+    """
+    if not isinstance(record, dict) or record.get("kind") != "circle":
+        raise ValueError(f"not a circular well record: {record!r}")
+    try:
+        cx, cy, r = float(record["cx"]), float(record["cy"]), float(record["r"])
+    except (KeyError, TypeError) as exc:
+        # A truncated or hand-edited record must fail the same way a malformed one does, or the restore
+        # path's `except ValueError` lets a KeyError through and the session fails to open at all.
+        raise ValueError(f"circular well record is missing a geometry field: {record!r}") from exc
+    if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(r)) or r <= 0:
+        raise ValueError(f"circular well record has a bad geometry: cx={cx}, cy={cy}, r={r}")
+    return cx, cy, r
 
 
 def normalize_well_shapes(raw) -> dict:
     """Coerce a stored ``slide_region_wells`` map to its canonical shape, dropping what cannot be read.
 
     ``{well_id: {"kind": "circle", "cx": float, "cy": float, "r": float, "fit": dict,
-    "detector": str}}``. A non-circle kind, a missing/non-positive radius, a non-numeric or
-    non-finite centre are DROPPED rather than guessed — an absent entry means "this well is a
-    rectangle" everywhere else here, which is the safe fallback, while a guessed circle would drop
-    real cells out of a real well. Coerced in ONE place so no consumer has to.
+    "detector": str}}``. An entry :func:`circle_geometry` refuses — a non-circle kind, a
+    missing/non-positive radius, a non-numeric or non-finite centre — is DROPPED rather than guessed:
+    an absent entry means "this well is a rectangle" everywhere here, which is the safe fallback, while
+    a guessed circle would drop real cells out of a real well. A top level that is not a dict at all
+    reads as no shapes, for the same reason. Every public reader in this module cleans its ``shapes``
+    argument through here once per call, so they all agree on what an unreadable entry means.
     """
+    if not isinstance(raw, dict):
+        return {}
     out: dict = {}
-    for well_id, rec in (raw or {}).items():
-        if not isinstance(rec, dict) or rec.get("kind") != "circle":
-            continue
+    for well_id, rec in raw.items():
         try:
-            cx, cy, r = float(rec["cx"]), float(rec["cy"]), float(rec["r"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if not (r > 0 and math.isfinite(cx) and math.isfinite(cy) and math.isfinite(r)):
+            cx, cy, r = circle_geometry(rec)
+        except ValueError:
             continue
         shape = {"kind": "circle", "cx": cx, "cy": cy, "r": r}
         if isinstance(rec.get("fit"), dict):
@@ -289,17 +372,22 @@ def in_circle(shape, x, y) -> bool:
 
 
 def _region_contains(roi, x: float, y: float, shape=None) -> bool:
-    """Is ``(x, y)`` inside this well — its CIRCLE when one is recorded, else its rectangle?
+    """Is ``(x, y)`` inside this well — its box AND its CIRCLE when one is recorded, else its box?
 
     The circle is the truth for a well slide and the box is derived from it and CLIPPED to the image
     (``apply_roi`` refuses an off-image window, and 5 of the 18 real wells run past the frame), so
-    membership must never fall back to the box: a detection in the clipped-off corner of the box is
-    outside the well. ``shape=None`` is the rectangle case — old sessions and coverslips — and is
-    byte-for-byte the previous behaviour.
+    membership must never fall back to the box alone: a detection in the corner of the box is outside
+    the well. It is still intersected WITH the box, because a cell is later stored relative to the
+    box's origin (:func:`split_cells_by_region`): a cell inside the circle but outside a box that has
+    drifted from it (a redrawn box, shapes left from an earlier detection) would land outside its own
+    crop. With box = clip(circle_box) the intersection is exactly the in-image part of the disc, so it
+    changes nothing; with a drifted box the cell becomes unassigned, and is kept. ``shape=None`` is the
+    rectangle case — old sessions and coverslips — and is byte-for-byte the previous behaviour.
+    ``shape`` is a CLEANED entry (:func:`normalize_well_shapes`).
     """
     if shape is None:
         return _rect_contains(roi, x, y)
-    return in_circle(shape, x, y)
+    return _rect_contains(roi, x, y) and in_circle(shape, x, y)
 
 
 def _regions_overlap(a, b, shape_a=None, shape_b=None) -> bool:
@@ -313,6 +401,10 @@ def _regions_overlap(a, b, shape_a=None, shape_b=None) -> bool:
     This is not a refinement for its own sake: the real slide's grid is rotated ~1 deg and offset by
     up to ~0.9 mm, so diagonal neighbours' bounding BOXES overlap while the discs are far apart.
     Judging circles by their boxes would refuse the real slide at Save Slide Wells.
+
+    ``shape_a`` and ``shape_b`` are CLEANED entries (:func:`normalize_well_shapes`) or ``None``. A
+    well's region is its box AND its disc (:func:`_region_contains`), which lies inside the disc, so
+    judging by the disc can refuse a pair whose regions do not meet but never passes one whose do.
     """
     if shape_a is None and shape_b is None:
         return _rectangles_overlap(a, b)
@@ -357,7 +449,7 @@ def clip_box(box, width, height):
 
 
 def region_of_point(regions: dict, x, y, shapes: dict | None = None) -> str | None:
-    """The well whose rectangle contains ``(x, y)`` in parent pixels, or ``None`` if no region does.
+    """The well whose region contains ``(x, y)`` in parent pixels, or ``None`` if no region does.
 
     ``regions`` is ``{well_id: (x, y, w, h)}``. A point on an edge shared by two touching coverslips is
     inside both; the tie is broken by **sorted well id**, so two runs never disagree and a boundary
@@ -367,14 +459,21 @@ def region_of_point(regions: dict, x, y, shapes: dict | None = None) -> str | No
     matches no region.
 
     ``shapes`` is the optional ``{well_id: circle}`` sibling map (``slide_region_wells``); a well it
-    does not name is a rectangle.
+    names is its box AND its disc (:func:`_region_contains`), and a well it does not name — or names
+    with an entry :func:`normalize_well_shapes` cannot read — is its rectangle.
     """
+    return _well_at(regions, x, y, normalize_well_shapes(shapes))
+
+
+def _well_at(regions: dict, x, y, shapes: dict) -> str | None:
+    """:func:`region_of_point` for a map ALREADY cleaned by :func:`normalize_well_shapes`, so a caller
+    placing many cells cleans the map once rather than once per cell."""
     try:
         x, y = float(x), float(y)
     except (TypeError, ValueError):
         return None
     hits = [well_id for well_id, roi in regions.items()
-            if _region_contains(roi, x, y, (shapes or {}).get(well_id))]
+            if _region_contains(roi, x, y, shapes.get(well_id))]
     return sorted(hits)[0] if hits else None
 
 
@@ -386,11 +485,16 @@ def assign_cells_to_regions(cells, regions: dict, shapes: dict | None = None) ->
     report ``A6: 0`` rather than omit it. Cells belonging to no region are KEPT under ``unassigned``,
     never dropped: the gap between coverslips can hold debris, and a cell there is a fact about the
     slide that the counts must keep adding up to.
+
+    ``shapes`` is the optional ``{well_id: circle}`` sibling map, read as :func:`region_of_point`
+    reads it: a cell in a circular well must sit inside its disc as well as its box, and a cell
+    outside the disc is kept under ``unassigned``.
     """
+    shapes = normalize_well_shapes(shapes)
     by_well = {well_id: [] for well_id in regions}
     unassigned = []
     for cell in cells:
-        well_id = region_of_point(regions, cell.get("x"), cell.get("y"), shapes)
+        well_id = _well_at(regions, cell.get("x"), cell.get("y"), shapes)
         if well_id is None:
             unassigned.append(cell)
         else:
@@ -424,6 +528,11 @@ def split_cells_by_region(cells, regions: dict, shapes: dict | None = None) -> d
     :func:`raman.session.view_repair._bundle_well_frame` uses to cut the well back out later, so a
     stored coordinate lines up when the well is reopened as a crop. Unassigned cells are kept as-is, in
     the parent frame — they belong to no region to translate into.
+
+    ``shapes`` is the optional ``{well_id: circle}`` sibling map, passed to
+    :func:`assign_cells_to_regions` for membership. The translation still uses the BOX origin — the
+    box is what the crop is cut by — and membership requires the box, so a translated cell always
+    lies inside its own crop.
     """
     assigned = assign_cells_to_regions(cells, regions, shapes)
     by_well = {}
@@ -462,8 +571,13 @@ def stamp_wells(cells, regions: dict, shapes: dict | None = None) -> list:
     point belongs to: the export planner turns a cell's ``well`` into a ``'{well}__'`` name prefix, and
     the returned spectra route back by that tag. A copy, never in place — the live ``mosaic_cells`` are
     the whole-slide segmentation and must not gain an export-only field.
+
+    ``shapes`` is the optional ``{well_id: circle}`` sibling map, read as :func:`region_of_point`
+    reads it, so a point outside a circular well's disc is tagged ``None`` rather than exported under
+    that well's name.
     """
-    return [dict(c, well=region_of_point(regions, c.get("x"), c.get("y"), shapes)) for c in cells]
+    shapes = normalize_well_shapes(shapes)
+    return [dict(c, well=_well_at(regions, c.get("x"), c.get("y"), shapes)) for c in cells]
 
 
 def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
@@ -488,6 +602,10 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
     a genuine one, and the honest pixel size (``um_per_px = abs(cal.transform.a)``) would be lost. The
     SHIFT is what makes that re-injection usable: without it ``view_repair._calibration_ran`` reports a
     calibration that exists and is wrong by the crop origin, which no export gate can see.
+
+    ``shapes`` is the optional ``{well_id: circle}`` sibling map, passed to
+    :func:`split_cells_by_region`: on a well slide a cell outside a well's disc is not written into
+    that well, and is counted in ``unassigned`` instead.
     """
     split = split_cells_by_region(parent_cells, regions, shapes)
     by_well = {}
@@ -519,7 +637,13 @@ def landmark_coverage(regions: dict, landmarks, shapes: dict | None = None) -> l
     A landmark counts as coverage of every region its pixel falls inside (inclusive), independent of
     the shared-edge tie: an over-warning would be a false alarm, a silent gap would not. Landmarks with
     no placed pixel do not count — they have no location on the image yet.
+
+    ``shapes`` is the optional ``{well_id: circle}`` sibling map, read as :func:`region_of_point`
+    reads it: a landmark in the corner of a circular well's box is not in the well, so it does not
+    cover it.
     """
+    shapes = normalize_well_shapes(shapes)
+
     def covered(roi, shape) -> bool:
         for lm in landmarks or []:
             px = lm.get("pixel") if isinstance(lm, dict) else None
@@ -527,4 +651,4 @@ def landmark_coverage(regions: dict, landmarks, shapes: dict | None = None) -> l
                 return True
         return False
     return sorted(well_id for well_id, roi in regions.items()
-                  if not covered(roi, (shapes or {}).get(well_id)))
+                  if not covered(roi, shapes.get(well_id)))
