@@ -661,3 +661,185 @@ def test_plan_slide_regions_threads_the_colour_map_through():
                        split=lambda bf, wells: {"A2": (0, 0, 100, 100)})
     (cap,) = e.captures.values()
     assert cap["fl_channels"] == {"2": "/img/slide_Red.tif"}
+
+
+# --- circular wells: the shape is a SIBLING of the roi, never a 5-tuple -----------------------------
+#
+# A well slide's circle is the TRUTH and its crop box is derived from it and CLIPPED to the image
+# (5 of the 18 real wells run past the frame). Membership must read the circle: a cell in the
+# clipped-off corner of the box is outside the well. `shapes=None` is the rectangle case and must
+# stay byte-for-byte what it was — old sessions and coverslips both depend on it.
+
+from raman.session.capture_split import (            # noqa: E402 - grouped with the section it tests
+    _rectangles_overlap,
+    _region_contains,
+    _regions_overlap,
+    circle_box,
+    clip_box,
+    in_circle,
+    normalize_well_shapes,
+)
+
+_CIRCLE = {"kind": "circle", "cx": 100.0, "cy": 100.0, "r": 50.0}
+
+
+def test_normalize_well_shapes_keeps_a_readable_circle_and_its_provenance():
+    out = normalize_well_shapes({"A1": {"kind": "circle", "cx": "100.5", "cy": 200, "r": 30,
+                                       "fit": {"rms_px": 16.8, "radius_fixed": False},
+                                       "detector": "well_detection/1"}})
+    assert out["A1"]["cx"] == 100.5 and out["A1"]["cy"] == 200.0 and out["A1"]["r"] == 30.0
+    assert out["A1"]["fit"]["rms_px"] == 16.8, "the fit quality is what the panel says 'check this' from"
+    assert out["A1"]["detector"] == "well_detection/1"
+
+
+@pytest.mark.parametrize("bad", [
+    None, "nonsense", {"kind": "square", "cx": 1, "cy": 1, "r": 1},
+    {"kind": "circle", "cx": 1, "cy": 1}, {"kind": "circle", "cx": 1, "cy": 1, "r": 0},
+    {"kind": "circle", "cx": 1, "cy": 1, "r": -5}, {"kind": "circle", "cx": "x", "cy": 1, "r": 5},
+    {"kind": "circle", "cx": float("nan"), "cy": 1, "r": 5},
+])
+def test_normalize_well_shapes_drops_what_it_cannot_read(bad):
+    """A shape that cannot be read must fall back to the RECTANGLE, which is what an absent entry
+    means everywhere else here — never a guessed circle, which would drop real cells."""
+    assert normalize_well_shapes({"A1": bad}) == {}
+
+
+def test_in_circle_is_inclusive_of_the_rim_and_false_for_a_bad_point():
+    assert in_circle(_CIRCLE, 150.0, 100.0) is True        # exactly on the rim
+    assert in_circle(_CIRCLE, 151.0, 100.0) is False
+    assert in_circle(_CIRCLE, None, 100.0) is False
+    assert in_circle(_CIRCLE, float("nan"), 100.0) is False
+
+
+def test_region_contains_reads_the_CIRCLE_not_the_box_when_one_is_recorded():
+    """THE POINT OF THE WHOLE TASK. The box's corner is inside the box and OUTSIDE the well."""
+    roi = (50, 50, 100, 100)                               # the circle's bounding box
+    assert _region_contains(roi, 55.0, 55.0) is True, "control: as a rectangle the corner is inside"
+    assert _region_contains(roi, 55.0, 55.0, _CIRCLE) is False, \
+        "a detection in the box's corner is outside the circular well and must not belong to it"
+    assert _region_contains(roi, 100.0, 100.0, _CIRCLE) is True
+
+
+def test_region_of_point_routes_by_circle_and_falls_back_to_rectangles():
+    # DISTINCT geometries for DISTINCT wells so a crossed shape->well mapping cannot pass.
+    regions = {"A1": (50, 50, 100, 100), "A2": (450, 50, 100, 100)}
+    shapes = {"A1": _CIRCLE, "A2": {"kind": "circle", "cx": 500.0, "cy": 100.0, "r": 50.0}}
+    assert region_of_point(regions, 100, 100, shapes) == "A1"
+    assert region_of_point(regions, 500, 100, shapes) == "A2"
+    assert region_of_point(regions, 55, 55, shapes) is None, "the box corner belongs to no well"
+    assert region_of_point(regions, 55, 55) == "A1", "with no shapes it is the old rectangle rule"
+
+
+def test_only_the_named_well_becomes_a_circle():
+    """A partial shapes map is the mixed case (a coverslip beside a well). The unnamed well must
+    keep its rectangle rather than inherit its neighbour's circle."""
+    regions = {"A1": (50, 50, 100, 100), "A2": (450, 50, 100, 100)}
+    assert region_of_point(regions, 455, 55, {"A1": _CIRCLE}) == "A2"
+
+
+def test_assign_cells_to_regions_drops_an_out_of_circle_cell_to_unassigned():
+    regions = {"A1": (50, 50, 100, 100)}
+    out = assign_cells_to_regions([_cell(1, 100, 100), _cell(2, 55, 55)], regions, {"A1": _CIRCLE})
+    assert [c["id"] for c in out["by_well"]["A1"]] == [1]
+    assert [c["id"] for c in out["unassigned"]] == [2], \
+        "a cell outside the well is a fact about the slide; it is kept, not deleted"
+
+
+def test_split_cells_by_region_and_stamp_wells_use_the_circle_too():
+    regions = {"A1": (50, 50, 100, 100)}
+    out = split_cells_by_region([{"id": 1, "x": 100.0, "y": 100.0},
+                                 {"id": 2, "x": 55.0, "y": 55.0}], regions, {"A1": _CIRCLE})
+    assert [(c["id"], c["x"], c["y"]) for c in out["by_well"]["A1"]] == [(1, 50.0, 50.0)]
+    assert [c["id"] for c in out["unassigned"]] == [2]
+    stamped = stamp_wells([{"id": 1, "x": 100.0, "y": 100.0}, {"id": 2, "x": 55.0, "y": 55.0}],
+                          regions, {"A1": _CIRCLE})
+    assert [c["well"] for c in stamped] == ["A1", None]
+
+
+def test_landmark_coverage_counts_a_landmark_by_the_circle():
+    regions = {"A1": (50, 50, 100, 100)}
+    in_box_only = [{"pixel": (55, 55), "stage": None}]
+    assert landmark_coverage(regions, in_box_only, {"A1": _CIRCLE}) == ["A1"], \
+        "a landmark in the box's corner is not in the well, so the well is still uncovered"
+    assert landmark_coverage(regions, [{"pixel": (100, 100), "stage": None}], {"A1": _CIRCLE}) == []
+
+
+def test_two_circles_that_only_touch_are_not_an_overlap():
+    """Strict `<`, the same rule adjacent coverslips rely on: touching is legal, shared AREA is not."""
+    a = {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 10.0}
+    b = {"kind": "circle", "cx": 20.0, "cy": 0.0, "r": 10.0}
+    assert _regions_overlap((-10, -10, 20, 20), (10, -10, 20, 20), a, b) is False
+    near = {"kind": "circle", "cx": 19.0, "cy": 0.0, "r": 10.0}
+    assert _regions_overlap((-10, -10, 20, 20), (9, -10, 20, 20), a, near) is True
+
+
+def test_two_circles_whose_BOXES_overlap_but_whose_discs_do_not_are_legal():
+    """The real slide's wells sit on a rotated, non-rigid grid, so diagonal neighbours' BOXES touch
+    while the discs are 900 px apart. Refusing them on the box rule would refuse the real slide."""
+    a = {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 10.0}
+    b = {"kind": "circle", "cx": 18.0, "cy": 18.0, "r": 10.0}
+    assert _rectangles_overlap((-10, -10, 20, 20), (8, 8, 20, 20)) is True, "control: boxes DO overlap"
+    assert _regions_overlap((-10, -10, 20, 20), (8, 8, 20, 20), a, b) is False
+
+
+def test_a_circle_and_a_rectangle_overlap_by_the_rectangles_closest_point():
+    circle = {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 10.0}
+    assert _regions_overlap((-10, -10, 20, 20), (5, 5, 20, 20), circle, None) is True
+    assert _regions_overlap((-10, -10, 20, 20), (8, 8, 20, 20), circle, None) is False
+
+
+def test_assign_regions_accepts_circles_whose_boxes_overlap_but_discs_do_not():
+    e = _exp()
+    cap = register_capture(e, bf="/img/slide.tif")
+    regions = {"A1": (0, 0, 20, 20), "A2": (18, 18, 20, 20)}
+    shapes = {"A1": {"kind": "circle", "cx": 10.0, "cy": 10.0, "r": 10.0},
+              "A2": {"kind": "circle", "cx": 28.0, "cy": 28.0, "r": 10.0}}
+    assign_regions(e, cap, regions, shapes)                 # must not raise
+    assert e.well("A2").source["roi"] == [18, 18, 20, 20]
+    with pytest.raises(ValueError, match="overlap"):
+        assign_regions(e, cap, {"A1": (0, 0, 20, 20), "A4": (18, 18, 20, 20)})   # no shapes -> boxes
+
+
+def test_circle_box_rounds_outward_and_clip_box_trims_to_the_frame():
+    """`well_source.apply_roi` REFUSES a window running off the image rather than clipping it, and 5
+    of the 18 real wells extend past the frame — so the stored box must already be clipped."""
+    assert circle_box({"kind": "circle", "cx": 10.5, "cy": 10.5, "r": 3.0}) == (7, 7, 7, 7)
+    assert clip_box((-5, -5, 20, 20), 100, 100) == (0, 0, 15, 15)
+    assert clip_box((90, 90, 20, 20), 100, 100) == (90, 90, 10, 10)
+    assert clip_box((200, 200, 10, 10), 100, 100) is None
+
+
+def test_region_size_notice_is_quiet_about_circles_within_the_fit_tolerance():
+    """It fires on a 1 px difference today, which is meaningless for a FITTED circle: the real
+    slide's 18 wells have diameter CV 0.83%."""
+    shapes = {"A1": {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 3280.0},
+              "A2": {"kind": "circle", "cx": 9000.0, "cy": 0.0, "r": 3285.0}}
+    regions = {"A1": (0, 0, 6560, 6560), "A2": (9000, 0, 6570, 6570)}
+    assert region_size_notice(regions, shapes) is None
+    assert region_size_notice(regions) is not None, "control: the RECTANGLE rule still fires on 10 px"
+
+
+def test_region_size_notice_still_fires_when_the_wells_really_differ():
+    shapes = {"A1": {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 3280.0},
+              "A2": {"kind": "circle", "cx": 9000.0, "cy": 0.0, "r": 2000.0}}
+    note = region_size_notice({"A1": (0, 0, 6560, 6560), "A2": (9000, 0, 4000, 4000)}, shapes)
+    assert note and "6560" in note and "4000" in note
+
+
+def test_region_size_notice_says_so_when_shapes_are_mixed():
+    note = region_size_notice({"A1": (0, 0, 100, 100), "A2": (200, 0, 100, 100)}, {"A1": _CIRCLE})
+    assert note and "circle" in note.lower()
+
+
+def test_write_slide_wells_splits_by_the_circle():
+    written = {}
+    st = {}
+    regions = {"A1": (50, 50, 100, 100)}
+    report = write_slide_wells(
+        st, regions=regions, shapes={"A1": _CIRCLE},
+        parent_cells=[{"id": 1, "x": 100.0, "y": 100.0}, {"id": 2, "x": 55.0, "y": 55.0}],
+        seg_params={}, landmarks=[], um_per_px=0.933,
+        materialize=lambda w: None, compute_readouts=lambda: None,
+        save_well=lambda w: written.__setitem__(w, list(st["mosaic_cells"])))
+    assert report == {"by_well": {"A1": 1}, "unassigned": 1}
+    assert [c["id"] for c in written["A1"]] == [1]
