@@ -22,6 +22,8 @@ spec = pickle.load(open(sys.argv[1], "rb"))
 mode = os.environ.get("FAKE_MODE", "normal")
 def emit(*p):
     sys.stdout.write("@@" + " ".join(str(x) for x in p) + "\n"); sys.stdout.flush()
+if spec.get("shapes"):
+    emit("SHAPES", ",".join(sorted(spec["shapes"])))
 if mode == "crash":
     sys.stderr.write("boom in the sidecar\n"); sys.exit(1)
 emit("PLAN", 512, 1, 0.0)
@@ -31,6 +33,7 @@ if mode == "slow":
 emit("PROGRESS", 1, 1)
 if spec.get("by_region"):
     emit("REGION", "A1", 1, 1, 2)
+    emit("DROPPED", "A1", 3)
 if mode == "error":
     out = {"ok": False, "error": "synthetic sidecar failure"}
 else:
@@ -142,3 +145,29 @@ def test_dispatch_routes_protocol_lines_and_ignores_noise():
     w._dispatch("@@PROGRESS 2 5", None, lambda d, t: seen.append((d, t)), None)
     w._dispatch("@@PLAN 256 1 3.0", lambda b, g, v: seen.append(("plan", b, g, v)), None, None)
     assert seen == [(2, 5), ("plan", 256, True, 3.0)]
+
+
+def test_the_well_shapes_cross_the_sidecar_boundary_in_the_spec(fake_worker, monkeypatch):
+    """cyto3 runs in another interpreter, so the shape has to be PICKLABLE data in the spec — a
+    closure cannot cross, exactly as the CLAHE enhancement could not and became a spec dict. Without
+    it the sidecar would keep every out-of-circle detection while the in-process path dropped them:
+    the same run producing different cells depending on the model chosen."""
+    monkeypatch.setenv("FAKE_MODE", "normal")
+    seen = []
+    shapes = {"A1": {"kind": "circle", "cx": 4.0, "cy": 4.0, "r": 3.0}}
+    w.run_cellpose3_segmentation(
+        "ignored-python", _img(), 8, 8, by_region=True, regions={"A1": (0, 0, 8, 8)},
+        shapes=shapes, diameter=90.0, knobs={}, margin=128,
+        on_region=lambda *a: None,
+        on_shapes=lambda names: seen.append(names))
+    assert seen == ["A1"], "the child never received the shapes"
+
+
+def test_the_bridge_forwards_the_per_well_dropped_count(fake_worker, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "normal")
+    dropped = []
+    w.run_cellpose3_segmentation(
+        "ignored-python", _img(), 8, 8, by_region=True, regions={"A1": (0, 0, 8, 8)},
+        diameter=0.0, knobs={}, margin=128,
+        on_dropped=lambda well, n: dropped.append((well, n)))
+    assert dropped == [("A1", 3)]

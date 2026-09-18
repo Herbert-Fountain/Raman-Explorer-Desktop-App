@@ -400,6 +400,20 @@ MODEL_DEFAULTS = {
     "cyto3": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
 }
 
+#: Cellpose diameter, in PIXELS, for a slide of circular PDMS wells. MEASURED 2026-09-17 on the real
+#: 18-well slide, against Cellpose's own auto estimate: 59% of 69 blind-verified missed cells were
+#: captured whole (auto: 9%), cells already captured went 85% -> 90%, 18 wells took 7.5 min instead
+#: of 26, and debris-sized objects fell from 177 to 16. Two blind judges, 93% agreement.
+#:
+#: In PIXELS on purpose. The objective formula gives 0.755 µm/px here while the fitted wells imply
+#: 0.933, so a µm-valued threshold would move by 35% in AREA between the two. The scale it was
+#: validated at is recorded beside it and shown to the operator; the number itself does not move.
+#: NOT yet shown to generalise — item 3 of the spec's "what must be measured before this is done".
+WELL_SLIDE_DIAMETER_PX = 90
+
+#: The µm/px the constant above was validated at (the fitted-well scale, not the objective formula).
+WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933
+
 
 def model_defaults(model):
     """The recommended (flow, cellprob, diameter) starting knobs for ``model``, falling back to
@@ -547,9 +561,9 @@ def run_segmentation_job(read_block, W, H, *, diameter, knobs, margin,
             return CANCELLED
 
 
-def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
+def run_segmentation_by_regions(image, regions, *, shapes=None, diameter, knobs, margin,
                                 enhance=None, on_start=None, on_plan=None, progress=None,
-                                on_region=None, is_cancelled=None):
+                                on_region=None, on_dropped=None, is_cancelled=None):
     """Segment each coverslip on its OWN — Cellpose is handed one region's crop at a time and never
     sees the whole slide.
 
@@ -563,10 +577,21 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
     ``image``    — the 2-D slide bright field (parent frame).
     ``regions``  — ``{well_id: (x, y, w, h)}`` from the drawn slide regions; visited in sorted well
                    order for a deterministic combined id sequence.
+    ``shapes``   — optional ``{well_id: {"kind": "circle", cx, cy, r}}`` (``slide_region_wells``).
+                   A well it names is cut from its CLIPPED box, as stored, and every detection whose
+                   centroid falls outside the CIRCLE is dropped: the box's corners are PDMS, outside
+                   the sample by construction, and a detection there would be counted, targeted and
+                   measured as a cell of that well. A well it does not name is a rectangle and every
+                   detection is kept, exactly as before. The map is cleaned through
+                   :func:`~raman.session.capture_split.normalize_well_shapes` first, like every other
+                   shape reader: an entry it cannot read is a rectangle, never a crash mid-run.
     ``enhance``  — optional per-crop transform (e.g. CLAHE) applied to each coverslip's crop BEFORE it
                    is segmented, so each coverslip's contrast is stretched within its own area.
     ``on_region(well_id, index, count, n_cells)`` — after each coverslip, its own cell count, so the
                    operator can compare per-section performance.
+    ``on_dropped(well_id, n)`` — how many the circle removed, per well. Reported rather than silent:
+                   it is the difference between the boxes and the wells, and an operator comparing
+                   counts against a whole-slide pass has to be able to see it.
 
     ``on_start``/``on_plan``/``progress``/``is_cancelled`` mirror :func:`run_segmentation_job`.
     ``on_start`` fires once, before any GPU work; ``on_plan`` reports the first coverslip's block plan;
@@ -577,7 +602,9 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
     Returns the combined slide-frame cell list (each coverslip's cells translated back by its region
     origin and the ids renumbered into one sequence), ready to install exactly like a whole-slide run.
     """
-    from raman.session.capture_split import combine_region_segmentations
+    from raman.session.capture_split import (
+        combine_region_segmentations, in_circle, normalize_well_shapes,
+    )
     from raman.session.well_source import apply_roi
 
     def _stop():
@@ -587,6 +614,9 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
             _logger.debug("cancellation check failed; continuing", exc_info=True)
             return False
 
+    # Cleaned once, so an unreadable entry (a malformed record from an old session) reads as "this
+    # well is a rectangle" instead of raising a KeyError after the earlier wells were segmented.
+    shapes = normalize_well_shapes(shapes)
     if on_start is not None:
         on_start()
     items = sorted(regions.items())
@@ -605,6 +635,17 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
             progress=progress, is_cancelled=is_cancelled)
         if cells is CANCELLED:
             return CANCELLED
+        shape = shapes.get(well_id)
+        if shape is not None:
+            # The circle in the CROP's own frame — the frame this well's cells came back in. The box
+            # is clipped and the circle is not, so the shift is the box origin, never the circle's.
+            local = {"kind": "circle", "cx": float(shape["cx"]) - float(roi[0]),
+                     "cy": float(shape["cy"]) - float(roi[1]), "r": float(shape["r"])}
+            kept = [c for c in cells if in_circle(local, c.get("x"), c.get("y"))]
+            n_dropped = len(cells) - len(kept)
+            cells = kept
+            if n_dropped and on_dropped is not None:
+                on_dropped(well_id, n_dropped)
         region_cells[well_id] = cells
         if on_region is not None:
             on_region(well_id, index, len(items), len(cells))

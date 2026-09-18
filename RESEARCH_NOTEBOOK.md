@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-370 entries across 4 months, newest first — the same order as the notebook itself.
+371 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 13 entries
+### 2026-09 — 14 entries
 
+- 2026-09-18 — [Segmenting a well slide by its circles, and starting the cell diameter at a measured 90 px](#2026-09-18--segmenting-a-well-slide-by-its-circles-and-starting-the-cell-diameter-at-a-measured-90-px)
 - 2026-09-17 — [A circle the well detector itself called unfittable was allowed to size every other well](#2026-09-17--a-circle-the-well-detector-itself-called-unfittable-was-allowed-to-size-every-other-well)
 - 2026-09-17 — [A well's reported diameter depended on how much of its dark rim had survived](#2026-09-17--a-wells-reported-diameter-depended-on-how-much-of-its-dark-rim-had-survived)
 - 2026-09-17 — [A slide-cut well kept the slide's landmark pixels, and every gate said it was fine](#2026-09-17--a-slide-cut-well-kept-the-slides-landmark-pixels-and-every-gate-said-it-was-fine)
@@ -404,6 +405,129 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-18 — Segmenting a well slide by its circles, and starting the cell diameter at a measured 90 px
+
+### Motivation
+
+The per-well segmentation driver (`segment_mosaic.run_segmentation_by_regions`) gives Cellpose one region's
+crop at a time. On a slide of circular PDMS wells that crop is the well's bounding box, clipped to the image.
+A square box around a disc has four corners that are PDMS, not sample, and until now anything Cellpose
+proposed there (wall texture, debris on the PDMS) came back as a cell of that well. It was then counted,
+offered as a Raman target and measured. The wells already carried their circles (`slide_region_wells`, from
+the detector and the session round trip in the preceding tasks), but segmentation did not read them.
+
+The second problem was the cell diameter. The app starts it at 0, which means Cellpose's own auto estimate,
+and on the real 18-well slide that estimate missed most of the cells a person could see. A measured default
+existed in the design investigation, but the app did not use it.
+
+### What was implemented
+
+- **Detections outside the circle are dropped, per well, and reported.** `run_segmentation_by_regions`
+  takes the per-well shape map. For each well that has a circle, the circle is moved into the crop's own
+  frame by subtracting the box origin. The box is clipped and the circle is not, so the shift is always the
+  box's origin and never the circle's. Every detection whose centroid falls outside the disc is then
+  removed. The number removed is reported per well through a new `on_dropped` callback and logged by the
+  app. A well with no circle is a rectangle, and every detection in it is kept exactly as before.
+- **The crop is the stored, clipped box.** `apply_roi` refuses a window that runs off the image instead of
+  clipping it, and 5 of the 18 real wells run past the frame. The driver therefore never derives a new box
+  from the circle; it uses the box as stored.
+- **The shape map is cleaned before use.** It goes through `capture_split.normalize_well_shapes`, as every
+  other shape reader does. An entry that cannot be read is treated as a rectangle. Without this, it would
+  raise a `KeyError` after the wells before it had already been segmented, and the whole run would be lost.
+- **The cyto3 sidecar receives the same shapes.** cyto3 runs in a separate cellpose-3 interpreter, so the
+  shape map travels in the pickled job spec as plain dicts of floats, the same way the CLAHE setting already
+  does. The child runs the same driver and streams a `DROPPED` line per well back to the parent.
+- **The launch passes the shapes to both engines.** `_on_segment_mosaic` reads `slide_region_wells` and
+  passes it to both the in-process and the sidecar calls.
+- **A well-slide diameter default.** Two new constants: `WELL_SLIDE_DIAMETER_PX = 90` and
+  `WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933`. `_apply_well_slide_seg_defaults` sets the pixel spin
+  box to 90. That spin box is what segmentation reads, and its signal fills the µm field at the current
+  scale. It also logs the µm equivalent, the scale the value was validated at and the evidence, and adds a
+  note to the spin box's tooltip. The call site is `_sync_seg_by_region_enabled`, the one method that
+  already runs on every change to the regions.
+
+### Methodological decisions
+
+**Membership is centroid-in-disc, rim inclusive.** A detection is kept when its centroid is inside the
+circle (`capture_split.in_circle`), which is the same rule the later assignment of cells to wells uses. A
+cell that straddles the rim is kept or dropped whole, depending on where its centroid lies. No outline is
+clipped. Per-well counts from a run segmented by well are therefore counts of cells whose centroids lie in
+the fitted circle, so the quality of the circle fit feeds directly into the counts.
+
+**Both engines drop the same detections.** The sidecar re-runs the same driver on the same shapes, so which
+model the operator chooses cannot change which detections survive the circle.
+
+**Why 90 px.** It was measured on 2026-09-17 on the real 18-well slide, in the investigation behind the
+design spec (§1.1 there), and was not re-measured for this change. Against Cellpose's auto estimate:
+
+- 59% of 69 blind-verified missed cells were captured whole, against 9% at auto;
+- cells that were already being captured went from 85% to 90%;
+- the 18 wells took 7.5 min instead of 26;
+- debris-sized objects fell from 177 to 16, and total detections went from 9,547 to 9,088.
+
+Two blind judges scored the results, with 93% agreement.
+
+**Why it ships in pixels.** The slide file carries no scale. The Keyence objective formula gives 0.755 µm/px,
+while the fitted 6 mm wells imply 0.933 µm/px. A µm-valued default would therefore become a different pixel
+diameter depending on which scale is in force, differing by a factor of (0.933/0.755)² ≈ 1.53 in pixel
+area: 35% smaller in one direction, 53% larger in the other. The diameter was validated as a pixel count
+on this image, so it ships as one, with the validating scale recorded beside it. The µm field only shows
+the equivalent at the current scale: 84 µm at 0.933 µm/px, 68 µm at 0.755.
+
+**When it applies, and when it does not.**
+
+- It applies only on a slide with detected circular wells. Rectangular coverslips are a different sample,
+  and 90 px was measured on 6 mm PDMS wells.
+- It applies only while the diameter is still 0 (auto), so it never overwrites a diameter the operator
+  entered.
+- It applies only once. The refresh that calls it runs on every box drag, and pushing 90 back at an
+  operator who deliberately returned to auto would be the same kind of defect as Find More Cells stepping
+  backwards.
+
+**Not yet shown to generalise.** Whether 90 px holds on a second slide, or whether the app should estimate
+the diameter per slide, is item 3 of the spec's "what must be measured before this is called done". It is
+still open.
+
+### Known limitations found while building this (not fixed here)
+
+- **The µm field, not the pixel field, is the anchor when the pixel size changes.** `_on_pixel_size_changed_for_diam`
+  keeps the physical size fixed and re-derives the pixel count. The pixel size changes on a new bright
+  field, on picking an objective and on session restore. So if it changes after the default was applied,
+  the 90 px moves: applied at 0.755 µm/px (68.0 µm), it becomes 73 px at 0.933. That contradicts "ships in
+  pixels" and needs a decision on which field should win on a well slide.
+- **The one-shot flag outlives the image it was set for.** `_well_slide_diam_applied` is a runtime key in
+  the state's untyped extras. Loading a new bright field or swapping wells does not clear it, so a second
+  well slide opened in the same app session does not get the default.
+
+### Verification
+
+New tests are in `imaging/test_segment_mosaic.py`, `imaging/test_cellpose3_worker.py` and the new
+`targeting/test_well_slide_segmentation.py`. They cover:
+
+- the drop, and its per-well count, in parent coordinates;
+- a control showing the coverslip path, with no shapes, keeps every detection;
+- the crop size of a clipped box;
+- an unreadable shape entry being treated as a rectangle;
+- the shapes crossing the sidecar boundary, and the dropped count coming back across it;
+- the default's value and its µm readout computed through the real µm↔px sync;
+- the evidence named in the log;
+- that the default never overwrites an operator's diameter;
+- that it never fires on a coverslip slide;
+- that it fires only once;
+- that the region sync is what applies it, driven over a real `AppState`;
+- that both engines' calls pass `shapes=_shapes`.
+
+Each guard was mutation-tested with twelve single-statement mutations, and every one turned its test red.
+The mutation testing also showed that the static launch test as first written was blind for the cyto3 call.
+It searched a 600-character text window after the call's name, which reached the in-process call's
+`shapes=_shapes` a few lines below. It was rewritten to read each call node's own keyword arguments, and the
+mutation that had passed now fails. The test's stand-in pixel-size spin box was also set to 3 decimals to
+match the real one; Qt's default of 2 stores 0.933 as 0.93.
+
+The static guards (codebase metrics, dangling globals, self-attributes, bare prints, the mypy-backed
+targeting self-surface) and `test_gui_flows` pass. No widget is constructed by this change. It was not
+exercised on the real slide file here; the end-to-end `slide_wells` flow belongs to the harness task.
 
 ## 2026-09-17 — A circle the well detector itself called unfittable was allowed to size every other well
 

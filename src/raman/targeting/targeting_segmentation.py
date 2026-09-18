@@ -384,6 +384,43 @@ class SegmentationMixin(_Base):
         if um is not None and um.value() > 0:
             self._sync_px_diam_from_um()
 
+    def _apply_well_slide_seg_defaults(self):
+        """On a slide of circular wells, start the cell diameter at the MEASURED 90 px — once.
+
+        Fires only while the diameter is still 0 (auto) and only the first time, because the panel
+        refresh that calls this runs on every box drag: pushing 90 back at an operator who
+        deliberately returned to auto would be the same defect as Find More Cells stepping backwards.
+
+        Sets the PIXEL spin, which is what segmentation reads; its valueChanged drives the µm field
+        through _sync_um_diam_from_px, so the operator sees the physical size at the CURRENT scale.
+        The log line names both that and the scale the 90 px was validated at, because the threshold
+        ships in pixels: the objective formula gives 0.755 µm/px here against the 0.933 the fitted
+        wells imply, and a µm-valued threshold would move by 35% in area between them.
+        """
+        from raman.imaging.segment_mosaic import (
+            WELL_SLIDE_DIAMETER_PX, WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX as _VAL_SCALE,
+        )
+        if not (self._state.get("slide_region_wells") or {}):
+            return                                   # coverslips: the 90 px was measured on 6 mm wells
+        spin = getattr(self, "_seg_mosaic_diam", None)
+        if spin is None or spin.value() != 0 or self._state.get("_well_slide_diam_applied"):
+            return
+        self._state["_well_slide_diam_applied"] = True      # runtime-only: not a savable key
+        spin.setValue(int(WELL_SLIDE_DIAMETER_PX))          # drives the µm field through its signal
+        px = self._seg_pixel_size_um()
+        um = f"{WELL_SLIDE_DIAMETER_PX * px:.0f} µm at {px:.3f} µm/px" if px > 0 else "µm unknown"
+        # Appended, not replaced: the existing tooltip says what the field IS, which still holds.
+        base = spin.toolTip()
+        spin.setToolTip(
+            (f"{base}\n\n" if base else "")
+            + f"{WELL_SLIDE_DIAMETER_PX} px is this app's measured default for a slide of circular "
+            f"wells (validated at {_VAL_SCALE} µm/px). Change it freely — it is set once, and never "
+            f"put back.")
+        self._log(f"Well slide: cell diameter set to {WELL_SLIDE_DIAMETER_PX} px ({um}). Measured "
+                  f"2026-09-17 at {_VAL_SCALE} µm/px — it captured 59% of 69 blind-verified missed "
+                  f"cells (Cellpose's auto estimate: 9%) and cut 18 wells from 26 min to 7.5 min. "
+                  f"Change it if your cells are a different size.")
+
     def _on_seg_model_changed(self, *_a):
         """Switching the segmentation model resets the sensitivity + diameter knobs to THAT model's
         recommended defaults. cellpose-SAM and cyto3 interpret flow/cellprob differently and cyto3 is
@@ -704,6 +741,9 @@ class SegmentationMixin(_Base):
         # slide, so block seams and per-block contrast normalisation never cross the gaps between
         # coverslips. Needs the loaded slide ARRAY (not a composited mosaic) and the regions drawn.
         _regions = self._state.get("slide_regions") or None
+        # Each region's SHAPE, when it has one. A circular well is judged by its DISC: the crop is its
+        # clipped box, but a detection in that box's corner is on the PDMS, not in the well.
+        _shapes = self._state.get("slide_region_wells") or None
         _by_region = bool(self._chk_seg_by_region.isChecked())
         # CLAHE contrast enhancement, applied to the BRIGHT-FIELD channel only (FL is already high
         # contrast) — SEGMENTATION ONLY; the raw images still drive the display and every readout.
@@ -887,22 +927,24 @@ class SegmentationMixin(_Base):
             # suppressed the callback that unlocks the UI.
             is_cancelled = cancel_ev.is_set
             on_region = lambda w, i, n, c: task.report(("region", w, i, n, c))
+            on_dropped = lambda w, n: task.report(("dropped", w, n))
             if _model == "cyto3":
                 # cyto3 can't run in this interpreter (cellpose 4) — hand the whole job to the cellpose-3
                 # sidecar process. The raw _src + the enhance SPEC cross the boundary (the closure can't);
                 # the child rebuilds the enhancement and runs the SAME segment_mosaic engine under cyto3.
                 from raman.imaging import cellpose3_worker as _cp3w
                 res = _cp3w.run_cellpose3_segmentation(
-                    _cp3_py, _src, W, H, by_region=_by_region, regions=_regions,
+                    _cp3_py, _src, W, H, by_region=_by_region, regions=_regions, shapes=_shapes,
                     diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance_spec,
                     on_start=on_start, on_plan=on_plan, progress=progress,
-                    on_region=(on_region if _by_region else None), is_cancelled=is_cancelled)
+                    on_region=(on_region if _by_region else None),
+                    on_dropped=(on_dropped if _by_region else None), is_cancelled=is_cancelled)
                 return _seg.CANCELLED if res is _cp3w.CANCELLED else res
             if _by_region:
                 return _seg.run_segmentation_by_regions(
-                    _src, _regions, diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance,
-                    on_start=on_start, on_plan=on_plan, progress=progress,
-                    on_region=on_region, is_cancelled=is_cancelled)
+                    _src, _regions, shapes=_shapes, diameter=diam, knobs=seg_knobs, margin=margin,
+                    enhance=_enhance, on_start=on_start, on_plan=on_plan, progress=progress,
+                    on_region=on_region, on_dropped=on_dropped, is_cancelled=is_cancelled)
             return _seg.run_segmentation_job(
                 read_block, W, H, diameter=diam, knobs=seg_knobs, margin=margin,
                 on_start=on_start, on_plan=on_plan, progress=progress, is_cancelled=is_cancelled)
@@ -915,6 +957,10 @@ class SegmentationMixin(_Base):
                 _, well_id, index, count, n_cells = msg
                 self._log(f"  Coverslip {well_id} ({index}/{count}): {n_cells} cell(s).")
                 dlg.setLabelText(f"Segmenting coverslip {well_id} ({index}/{count})…")
+            elif kind == "dropped":
+                _, well_id, n = msg
+                self._log(f"  {well_id}: {n} detection(s) outside the well's circle were dropped "
+                          f"(the crop is the circle's box; its corners are not in the well).")
             else:
                 _upd(int(msg[1]), int(msg[2]))
 

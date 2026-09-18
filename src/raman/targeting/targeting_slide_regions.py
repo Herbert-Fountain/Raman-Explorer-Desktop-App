@@ -418,6 +418,10 @@ class SlideRegionsMixin(_Base):
             chk.setChecked(False)            # never leave a ticked box that would refuse to run
             chk.setToolTip("Place a box over each coverslip first — “Place Boxes”, in the "
                            "Slide Regions panel under Fit Accuracy — and choose each one's well.")
+        if regions:
+            # A well slide's measured diameter default. Here because this is the one method that runs
+            # on every change to the regions, and it is idempotent + one-shot by construction.
+            self._apply_well_slide_seg_defaults()
 
     def _refresh_slide_regions_summary(self):
         """Refresh the region summary and the landmark-coverage warning from ``_state``.
