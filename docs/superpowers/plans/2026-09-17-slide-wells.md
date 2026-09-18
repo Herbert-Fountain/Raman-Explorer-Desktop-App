@@ -931,7 +931,7 @@ EOF
   - `src/raman/core/app_logging.py:57` — `def get_logger(name: str | None = None) -> logging.Logger`.
   - Layering is legal: `src/raman/imaging/register_landmarks.py:51` already does `from raman.session.raman_io import load_interim`, so `imaging → session` is an established direction.
 
-**Everything below was executed before being written down.** The module and the test file in these steps are the exact files that were run: 22 synthetic tests in **2.72 s**, the real-slide test in **10.16 s**, `ruff check --select F,W605` clean, longest function `find_wells` = **86 lines** (ceiling 803), zero `print`, zero dangling globals, zero `_state[`/`art[` subscripts. On the real slide the module reproduces the cv2 prototype: 18/18 wells, 3 × 6, mean diameter **6556.6 px**, CV **0.834%**, the three rim-less wells flagged `radius_fixed`, 1.4 s read + 8.6 s detect, **250 MB** peak RSS (prototype: 6556.68 px, 0.8337%, 252 MB).
+**Everything below was executed before being written down.** The module and the test file in these steps are the exact files that were run: 22 synthetic tests in **2.72 s**, the real-slide test in **10.16 s**, `ruff check --select F,W605` clean, longest function `find_wells` = **86 lines** (ceiling 803) — as shipped after the review round that landed with this task those first two figures are **29 synthetic tests** and `find_wells` = **111 lines**, and the real-slide test remains skipped because `E:` is absent — zero `print`, zero dangling globals, zero `_state[`/`art[` subscripts. On the real slide the module reproduces the cv2 prototype: 18/18 wells, 3 × 6, mean diameter **6556.6 px**, CV **0.834%**, the three rim-less wells flagged `radius_fixed`, 1.4 s read + 8.6 s detect, **250 MB** peak RSS (prototype: 6556.68 px, 0.8337%, 252 MB).
 
 **What is kept from `scratchpad/detect_wells.py`, and why**
 
@@ -1816,7 +1816,7 @@ EOF
       return cx, cy, r
   ```
 
-  Run — expect `22 passed in 2.72s`.
+  Run — expect `29 passed` in about 3 s. (The step text below was written when the file held 22 tests; the review round that shipped with this task added 7 more synthetic tests, all of them earlier in the file than this step, so the count at this checkpoint is 29 and not 22.)
 
 - [ ] **Step 8: append the real-slide test and run it**
 
@@ -1870,7 +1870,7 @@ EOF
   $env:PYTHONPATH="src"; C:\Python314\python.exe -m pytest src/raman/imaging/test_well_detection.py -q
   ```
 
-  Expect `23 passed in ~12s` with `E:` mounted (this ran and passed: the real-slide test alone takes 10.16 s). With `E:` absent, expect `22 passed, 1 skipped` in ~2.7 s. **If it skips, say so** — a skipped real-file test is not a passing one.
+  Expect `30 passed in ~13s` with `E:` mounted (the real-slide test alone takes 10.16 s). With `E:` absent, expect `29 passed, 1 skipped` in ~3 s. **If it skips, say so** — a skipped real-file test is not a passing one. (The counts written here were 23 and 22 when the step was drafted; the review round that shipped with this task added 7 synthetic tests.)
 
 - [ ] **Step 9: mutation-prove the four detector guards**
 
@@ -7167,7 +7167,7 @@ The entry quotes what these print. Do not copy a threshold out of the spec: the 
 
 **Heading:** `## 2026-09-17 — Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics`
 
-**### Motivation** — Herb images a slide of 18 circular 6 mm PDMS wells (3 rows × 6 columns) and needs the app to find the wells, let him correct them, segment only inside them, drop debris by a rule that has been checked, and report per-well counts and sizes. State the slide's measured facts: BigTIFF, tiled 512², 50000 × 24933 uint16, 2.52 GB; **no scale in the file** (72 dpi placeholder, no MakerNote, `scale_from_tiff` returns `None`); wells ~6,560 px across (~6.1 mm) at CV 0.83%, five of them clipped by the frame; the grid is not rigid (row offsets to ~0.9 mm, ~1° rotation).
+**### Motivation** — Herb images a slide of 18 circular 6 mm PDMS wells (3 rows × 6 columns) and needs the app to find the wells, let him correct them, segment only inside them, drop debris by a rule that has been checked, and report per-well counts and sizes. State the slide's measured facts: BigTIFF, tiled 512², 50000 × 24933 uint16, 2.52 GB; **no scale in the file** (72 dpi placeholder, no MakerNote, `scale_from_tiff` returns `None`); wells ~6,560 px across (~6.1 mm) at CV 0.83%, five of them clipped by the frame; the grid is not rigid (row offsets to ~0.9 mm, ~1° rotation). **Two caveats on that CV before it reaches a methods section.** It is 0.834% over all 18 detected radii, but three of those (the rim-less wells of column 1) were pinned to the slide consensus by the fixed-radius refit and carry no independent diameter, so it is a property of the detector's output and not a part-to-part tolerance; over the 15 freely fitted wells alone it is 0.918%. And every real-slide figure here — 18/18, 3 × 6, 6,560 px, the CV, the five clipped wells, the timings — was measured during the port and then went unexecuted, because `test_detects_all_eighteen_wells_of_the_real_slide` skips whenever `E:` is absent, which it was on every run of this branch so far. Mount the drive, run that one test, and quote what it confirms; if it cannot be run, say in the entry that these numbers are from the port and unverified since.
 
 **### What was implemented** — the detector on a strided overview; the panel (Find Wells, shape choice, expected count, per-well rows with measured diameter and fit verdict); per-well segmentation; the debris rule through the existing exclusion machinery (`excl_reason="debris"`, so it is auditable in `exclusions_log.csv`, reversible by the existing click-restore, and honoured by export and analysis); the Gate and Counts columns and the area histogram; the `slide_wells` flow.
 

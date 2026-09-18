@@ -32,8 +32,12 @@ or invented circles on the smooth patches between wells.
 
 Measured on the real slide through this module while it was ported off cv2 (2026-09-17): 18/18 wells,
 3 x 6, mean diameter 6556.6 px, diameter CV 0.834%, the three rim-less wells recovered by the
-fixed-radius refit, 1.4 s to read the overview and 8.6 s to detect, 250 MB peak RSS. Read those figures
-as the provenance they have: that slide lives on an external drive, so
+fixed-radius refit, 1.4 s to read the overview and 8.6 s to detect, 250 MB peak RSS. That CV describes
+the DETECTOR's output and not a part-to-part tolerance of the wells: three of the 18 radii are the
+rim-less wells the fixed-radius refit pinned to the slide consensus, so they carry no independent
+diameter and sit exactly at the median by construction. Over the 15 freely fitted wells alone the CV is
+0.918%, which is the figure to quote when the question is how uniform the manufactured parts are. Read
+all of these figures as the provenance they have: that slide lives on an external drive, so
 ``test_detects_all_eighteen_wells_of_the_real_slide`` SKIPS whenever the drive is absent and the numbers
 above are NOT re-checked on an ordinary test run. Re-run that test with the drive mounted before quoting
 any of them, and correct them here if the detector has moved.
@@ -372,10 +376,18 @@ def _fixed_r_fit(pts, radius, iters=10, floor_px=0.75):
 
 def _refine(img, cx, cy, r, n_rays=RAYS, rounds=3, fixed_r=None):
     """Re-sample the rim around the current circle and re-fit, ``rounds`` times. None if it never fit."""
+    # The three ``fixed_r`` tests below ask ``is not None`` rather than truthiness, because a pinned radius
+    # is an optional argument and 0.0 is a legal float. That is style hygiene and NOT a guard with evidence
+    # behind it, so it is deliberately not mutation-proved, and the claim it used to carry — that a zero
+    # would fall back to a free fit and come back unflagged — is retracted. A zero pin is unreachable to
+    # begin with: :func:`find_wells` pins to the median of the accepted free fits, or to the scanned
+    # ``r_dom``, whose search grid is floored at 2 overview px. Nor does a zero handed straight to this
+    # private helper quietly free-fit — it reaches :func:`_rim_points` as the empty band
+    # ``arange(0.70 * 0, 1.35 * 0)`` and numpy raises out of its gradient. Reaching that unflagged free fit
+    # takes reverting all three tests TOGETHER; revert any one of them alone and a zero pin still yields no
+    # well at all, so no single-statement mutation can go red on the claim.
     info = None
     for _ in range(rounds):
-        # `is not None`, not truthiness: a pinned radius is an optional argument, and a truthiness test
-        # would let a zero radius fall back to a free fit and come back unflagged.
         pts, n_frame, _level = _rim_points(img, cx, cy, r if fixed_r is None else fixed_r, n_rays=n_rays)
         if len(pts) < MIN_RIM_POINTS:
             return info

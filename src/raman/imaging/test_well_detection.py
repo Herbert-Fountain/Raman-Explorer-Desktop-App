@@ -343,7 +343,10 @@ def test_circle_from_state_refuses_a_record_it_cannot_trust(bad):
 REAL_SLIDE = Path(r"E:\Experiments & Raw Data\Keyence Images\Date 9_15_26"
                   r"\Full Slide All Wells 10x\Full Slide All Wells 10x.tif")
 
-#: (row, col) -> (cx, cy, r) in parent px, as measured on 2026-09-17.
+#: (row, col) -> (cx, cy, r) in parent px, as measured on 2026-09-17. Column 1 holds the three
+#: rim-less wells, and their r is the slide consensus the fixed-radius refit pinned them to — all
+#: three read 3274.9 exactly — so those three rows record a detector output, not an independently
+#: measured diameter.
 REAL_FITS = {
     (0, 0): (4195.8, 3785.5, 3298.8), (0, 1): (12493.3, 3913.2, 3274.9),
     (0, 2): (20824.0, 3736.6, 3263.9), (0, 3): (30033.2, 3164.8, 3283.2),
@@ -367,7 +370,11 @@ def test_detects_all_eighteen_wells_of_the_real_slide():
     assert sorted({w.col for w in wells}) == [0, 1, 2, 3, 4, 5]
     diam = np.array([2 * w.r for w in wells])
     assert abs(diam.mean() - 6556.6) < 0.02 * 6556.6
-    assert 100 * diam.std(ddof=1) / diam.mean() < 1.5, "the 18 wells are one part; CV was 0.83%"
+    # A spread bound on the DETECTOR, not on the manufactured parts: 3 of these 18 radii were pinned
+    # to the slide consensus by the fixed-radius refit, so they cannot evidence a part-to-part
+    # tolerance. Over the 15 free fits alone the CV was 0.918%, over all 18 it was 0.834%; the 1.5%
+    # bound holds under either framing, which is why it is the bound asserted here.
+    assert 100 * diam.std(ddof=1) / diam.mean() < 1.5, "the detector's 18 radii scattered by more than 1.5%"
     for (row, col), (cx, cy, r) in REAL_FITS.items():
         well = _at(wells, row, col)
         assert well is not None, f"well at row {row} col {col} missing"
