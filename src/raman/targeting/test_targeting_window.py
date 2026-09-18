@@ -4952,12 +4952,73 @@ _A1_CIRCLE = {"kind": "circle", "cx": 4195.8, "cy": 3785.5, "r": 3298.8,
 
 
 def test_the_well_circles_survive_a_save_and_reload(_app):
+    """The RESTORE half: what a saved circle record comes back as. The save half, which writes the
+    record into the manifest in the first place, is the next test."""
     ns = _restore_ns()
     ns._restore_slide_wells({"A1": dict(_A1_CIRCLE)})
     got = ns._state["slide_region_wells"]
     assert got["A1"]["cx"] == 4195.8 and got["A1"]["r"] == 3298.8
     assert got["A1"]["fit"]["radius_fixed"] is False, "the fit cue the panel says 'check this' from"
     assert got["A1"]["detector"] == "well_detection/1"
+
+
+def test_the_ordinary_save_writes_the_well_circles_into_the_manifest(_app, tmp_path, monkeypatch):
+    """The SAVE half of the round trip. Without the manifest entry a reopened well slide silently
+    loses its circles, every well reads as a rectangle again, and cells in a box's corners outside
+    the disc are handed back to that well.
+
+    Asserted on the manifest the REAL ``_save_session`` assembles, not on its source text: a source
+    match is still satisfied by a commented-out line, and ``_restore_params`` mentions the same key,
+    so a search across the class could not fail. The precedent is the crop_origin save test in
+    test_crop_frame_interlock.py. The manifest then goes through JSON and the real restore, because
+    it is serialised into the bundle and a value that cannot survive that never reaches a reopen.
+
+    The box and the circle carry DISTINCT numbers, so an entry bound to the wrong state key (the
+    boxes' ``slide_regions``, which sits on the line above) fails here instead of passing on equal
+    values.
+    """
+    import json
+
+    import numpy as np
+
+    from raman.core import app_state as _app_state, qt_worker as _qw
+    from raman.targeting.targeting_session import SessionMixin
+
+    bf = tmp_path / "slide_bright_field.png"
+    bf.write_bytes(b"")          # only its existence is checked here: the byte-level read is the
+                                 # worker's job, and the worker runs inline below.
+    ns = MagicMock()
+    ns._state = _app_state.AppState()
+    ns._state["bf_img"] = np.zeros((120, 100), dtype=float)
+    ns._state["bf_path"] = str(bf)
+    ns._state["session_path"] = str(tmp_path / "slide.zip")   # already named, so no Save-As dialog
+    ns._state["slide_regions"] = {"A1": (896.0, 486.0, 6600.0, 6600.0)}
+    ns._state["slide_region_wells"] = {"A1": dict(_A1_CIRCLE)}
+    # The zip write is the one part of a save that leaves this process. Running the worker inline
+    # against the stub lets the assertion read the manifest the main-thread half actually built, and
+    # the completion half clears the "already saving" flag for the second save below.
+    monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
+
+    SessionMixin._save_session(ns)
+    manifest = ns._write_session_zip.call_args[0][0]["manifest"]
+    assert manifest.get("slide_region_wells") == {"A1": _A1_CIRCLE}, (
+        "the ordinary save dropped the well circles, so a reopened well slide is all rectangles")
+
+    # ...and back in, through JSON and both restorers in the order _restore_params calls them.
+    serialised = json.loads(json.dumps(
+        {k: manifest[k] for k in ("slide_region_wells", "slide_regions")}))
+    reopened = _restore_ns()
+    reopened._restore_slide_wells(serialised.get("slide_region_wells"))
+    reopened._restore_slide_regions(serialised.get("slide_regions"))
+    assert reopened._state["slide_region_wells"] == {"A1": _A1_CIRCLE}
+    assert reopened._state["slide_regions"] == {"A1": (896.0, 486.0, 6600.0, 6600.0)}
+
+    # The control, for the `or None` in that entry: a rectangles-only slide states no shapes rather
+    # than an empty map, the same form every session saved before this key existed has.
+    ns._write_session_zip.reset_mock()
+    ns._state["slide_region_wells"] = {}
+    SessionMixin._save_session(ns)
+    assert ns._write_session_zip.call_args[0][0]["manifest"]["slide_region_wells"] is None
 
 
 def test_a_session_with_no_circles_CLEARS_the_previous_slides(_app):
