@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-368 entries across 4 months, newest first — the same order as the notebook itself.
+369 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 11 entries
+### 2026-09 — 12 entries
 
+- 2026-09-17 — [A well's reported diameter depended on how much of its dark rim had survived](#2026-09-17--a-wells-reported-diameter-depended-on-how-much-of-its-dark-rim-had-survived)
 - 2026-09-17 — [A slide-cut well kept the slide's landmark pixels, and every gate said it was fine](#2026-09-17--a-slide-cut-well-kept-the-slides-landmark-pixels-and-every-gate-said-it-was-fine)
 - 2026-09-15 — [Per-color fluorescence: the full suite and an adversarial review, and what they changed](#2026-09-15--per-color-fluorescence-the-full-suite-and-an-adversarial-review-and-what-they-changed)
 - 2026-09-14 — [Per-color fluorescence channels: one tiff per stain color, each its own channel](#2026-09-14--per-color-fluorescence-channels-one-tiff-per-stain-color-each-its-own-channel)
@@ -402,6 +403,153 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-17 — A well's reported diameter depended on how much of its dark rim had survived
+
+### Motivation
+
+The whole-slide well detector (`raman/imaging/well_detection.py`) fits each circular PDMS well's wall along
+720 rays, and it needs two cues to do it. Cue A is the physical wall: the first sharp dark-to-bright rise
+after a dark dip. On three of the eighteen wells of Herb's real slide the dark band has essentially worn
+away, and on those wells cue A finds nothing at all, so a second cue takes over — cue B, the onset of PDMS
+texture, read off the local standard deviation of the un-smoothed image.
+
+Both cues feed the same circle fit, and that fit's MAD rejection loop *averages* them rather than rejecting
+whichever is in the minority. So any systematic offset between where cue A thinks the wall is and where cue
+B thinks it is walks straight into the fitted radius, in proportion to how much of the rim was missing. The
+radius is not an internal quantity: doubled, it is the diameter the Slide Wells panel shows the operator,
+and it feeds the per-well size statistics. A review pass asked whether the two cues actually agree. They did
+not.
+
+### The defect, measured
+
+On synthetic rim-less wells built to the anatomy measured on the real slide, with the rim gap as the only
+thing varying, the fitted radius rose monotonically with the fraction of rim points that came from cue B:
+
+| rim missing | fitted radius (true 60 overview px) | error | `texture_cue_frac` |
+|---|---|---|---|
+| none (cue A only) | 60.198 | +0.33% | 0.00 |
+| 90 degrees | 60.397 | +0.66% | 0.23 |
+| 180 degrees | 60.572 | +0.95% | 0.47 |
+| 270 degrees | 60.866 | +1.44% | 0.76 |
+| all of it | 61.090 | +1.82% | 1.00 |
+
+Across radii 40, 60 and 90 overview pixels and three noise seeds, cue B landed +0.74 to +1.09 overview
+pixels outside cue A every time. At the real slide's stride of 18 that is up to about +32 parent pixels of
+radius, roughly 0.5% of diameter — over half of the entire 0.834% diameter CV the detector's own docstring
+quotes.
+
+Cue B thresholded the local standard deviation at a flat eight times the well floor's own local SD and then
+added a flat one pixel, on the stated reasoning that "a 3 x 3 SD rises one pixel before the step itself".
+That reasoning does not survive measurement, and the deeper problem is that the threshold was a multiple of
+the *floor* rather than a fraction of the *rise*, so where it fell depended entirely on contrast. Measured
+on rim-less wells at three contrasts: at the synthetic scenes' 23x floor-to-PDMS ratio the raw crossing sat
+on the wall and the +1 px was pure bias; at the ratio actually measured on the real slide (floor local SD
+about 450 against PDMS about 3500, only 7.8x) the threshold sat at 93% of the PDMS plateau and the crossing
+came +2.5 px outside the wall, +3.5 with the offset; and at 3.3x the threshold sat *above* the plateau, so
+cue B never fired at all and a rim-less well simply could not be found.
+
+Nothing caught any of this. The test that guards cue B asserts the recovered centre and `texture_cue_frac`
+and deliberately not the radius. End to end the bias is invisible for a structural reason worth recording:
+a rim-less well usually fails the acceptance gate and is re-fitted with its radius *pinned* to the slide
+consensus, so it reports the consensus rather than its own measurement — which is exactly what happened to
+all three rim-less wells on the real slide. That is also why the dangerous case is a slide whose rims are
+mostly gone: a cue-B fit is "strong" by the detector's own gate (inlier fraction 0.989, angular coverage
+1.00), so there cue B *sets* the consensus and every well on the slide inherits the offset.
+
+### Methodological decisions
+
+**Cue B is now calibrated rather than tuned, and the calibration is geometric.** A box window straddling an
+intensity step reads a variance of roughly `p * sd_pdms^2 + (1 - p) * sd_floor^2`, where `p` is the fraction
+of the window already past the step. So the half-rise **in variance** — not in standard deviation — sits on
+the step itself, whatever the two levels happen to be. Cue B now thresholds at
+`sqrt((sd_floor^2 + sd_pdms^2) / 2)` and interpolates the crossing between the two bracketing samples to
+sub-sample precision, the way cue A already refines its steepest rise parabolically. This was chosen over
+simply re-fitting the flat offset to a measured number: that number would have been calibrated on one
+synthetic contrast, and the contrast is precisely what the old rule was wrong about.
+
+`sd_floor` is the median local SD over the inner disc, which the function already sampled. `sd_pdms` is the
+median across rays of each ray's median over the outer fifth of its in-frame band. A quantile of the whole
+band was rejected for this: the candidate radius decides what fraction of each ray lies beyond the wall, so
+a whole-band quantile moves with the candidate and the onset drifted by half a pixel over a ±10% radius
+error, while the outer slice is past the wall for any candidate within about 20% of the truth. Taking a
+median across rays rather than per ray keeps a frame-clipped or locally smooth ray from setting the
+threshold for the whole well.
+
+**Cue B now declines below a 2.0 PDMS-to-floor SD ratio rather than guessing.** With the two levels close,
+the half-rise threshold sits inside the floor's own scatter and the "onset" is found early: measured on a
+rim-less well at 1.56x contrast, without this guard cue B produces 690 rim points at a median radius of 54.2
+against a true 60, and the free fit comes out at 50.6 — a well 16% too small, which could set the slide
+consensus. The real slide measures 7.8x, so it is unaffected; the guard exists because the old rule's
+failure at low contrast was silent and this one is not.
+
+**What the corrected detector measures.** Re-measured the same way across radii 40, 60 and 90 and three
+noise seeds, the worst disagreement between any rim gap and its intact-rim control is now 0.36% of the
+radius, with no monotone trend in `texture_cue_frac` left. The residual sub-pixel disagreement between the
+two cues (cue A sits about 0.3 overview px inside the geometric step, cue B about 0.22) is recorded rather
+than tuned away, because tuning it would again be fitting a constant to one synthetic geometry.
+
+**The real slide's numbers are not re-measured.** The slide lives on an external drive that is not mounted,
+so `test_detects_all_eighteen_wells_of_the_real_slide` skips and the docstring's 18/18 wells, 6556.6 px mean
+diameter and 0.834% CV are unchanged from before this round. The three rim-less wells there were pinned to
+the consensus, so their radii were never cue-B measurements and should not move; the centres should not move
+either, because a uniform radial offset moves a radius and not a centre. Both of those are predictions, and
+they stand until someone runs that test with the drive mounted.
+
+### Also in this round
+
+Four correctness and two duplication fixes in the same module, none of which change what a correct run
+reports:
+
+- `read_overview` asked tifffile for `series.aszarr()` with no resolution level. On a **pyramidal** tiff —
+  which is what a whole-slide export commonly is — that returns a zarr *Group*, indexing it raises, and the
+  broad `except` fell back to reading the entire frame: the exact multi-gigabyte spike the function exists to
+  avoid, on a 2.52 GB slide. It now passes `level=0`. The test could not have caught it, because the
+  whole-series fallback returns the same pixel values as the lazy path; it now writes a pyramidal layout as a
+  fourth case and asserts the *absence* of the fallback's warning.
+- `overview_from_array` returned an `Overview` whose `image` was a non-contiguous view aliasing the caller's
+  array, while its docstring claimed a 15 MB copy. On the app's path that meant the Overview pinned all
+  4.99 GB of the caller's float32 plane for as long as it was held, and a frozen dataclass would have mutated
+  under anyone who wrote to the parent. It now owns a contiguous copy.
+- The two whole-image cue maps — the smoothed image cue A reads and the 3 x 3 local SD cue B reads — were
+  rebuilt inside every rim fit although neither depends on the candidate. They are now built once per slide.
+  On an 18-well scene at the real overview size this cut detection from about 7.1 s to about 2.1 s for
+  bit-identical wells, so the docstring's 8.6 s figure for the real slide is now an upper bound.
+- `find_wells` refused a negative `expected` but not a fractional one: `0.5` is truthy and truncates to
+  `want = 0`, so every well found was dropped and the caller got an empty slide — the same silent loss the
+  negative guard was written for, by a different route. A lone negative or zero diameter bound slipped past
+  the cross-over check for the same reason. Both are now refused before conversion.
+- Two circles more than a radius apart diagonally but within a radius in both x and y land in the same
+  clustered grid cell and would be given the same well id, which the design spec names as a silent loss: the
+  duplicate rows collapse to one region and the next sync deletes the survivor's region from state. That is
+  now refused, in the same shape as the existing refusal of a grid past A1..D6. It refuses rather than
+  dropping the weaker duplicate because the gap clustering chains, so one false positive between two real
+  wells can merge two whole columns and mislabel every well in them.
+- The local-SD formula and the MAD rejection step were each written twice with no shared helper; the
+  rejection step in particular had to stay identical between the free and the pinned fit, because the pinned
+  fit's RMS is judged against the same acceptance gate. Both are now single implementations
+  (`_local_sd`, `_mad_keep`). `find_wells` was also split at its existing seams into `_scan_candidates`,
+  `_fit_candidates` and `_accept_and_grid`, taking it from 111 lines to 71.
+
+### Verification
+
+`src/raman/imaging/test_well_detection.py`: 41 passed, 1 skipped (the real slide). Twelve of those tests are
+new or rewritten in this round. Every new guard was mutation-proved by reverting one statement at a time and
+confirming it went red on the defect rather than on something incidental:
+
+- putting cue B's flat +1 px offset back fails the new cross-cue test at all three radii (1.61%, 1.18% and
+  1.26% radius movement against a 1.0% bound);
+- putting the flat 8x-floor threshold back fails it at two of three radii;
+- dropping the contrast guard makes cue B invent 690 rim points on the 1.56x scene;
+- reverting `level=0` makes the pyramidal read go red **on the fallback warning, not on the pixel values**,
+  which was the point of adding that assertion;
+- reverting the owned copy to `ascontiguousarray` fails the stride-1 aliasing assertion, which is the one
+  case the cheaper call silently passes through;
+- removing the duplicate-cell refusal turns that test into a DID NOT RAISE, with its control passing first.
+
+`ruff check --select F,W605` clean on both files. `src/test_codebase_metrics.py`,
+`src/test_no_dangling_globals.py` and `src/test_no_bare_prints.py`: 38 passed. Longest function in the module
+is now `_rim_points` at 73 lines against the 803 ceiling.
 
 ## 2026-09-17 — A slide-cut well kept the slide's landmark pixels, and every gate said it was fine
 

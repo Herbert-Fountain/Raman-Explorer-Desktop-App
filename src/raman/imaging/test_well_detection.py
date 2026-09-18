@@ -105,33 +105,70 @@ def test_stride_for_brings_the_longest_side_to_about_the_target():
 
 
 def test_overview_from_array_strides_and_records_the_full_frame_size():
+    """The overview must OWN its pixels, which is the point of the 15 MB claim in the docstring.
+
+    A strided view of a float32 plane shares the parent's buffer, so an Overview holding one costs no new
+    bytes but pins the whole 4.99 GB plane for as long as it is held — and the next task keeps the Overview
+    in a Qt panel while dropping the plane. A frozen dataclass wrapping someone else's live buffer would
+    also mutate under it, which is what "same array in, same Wells out" is supposed to rule out.
+    """
     plane = np.arange(900 * 1500, dtype=np.float32).reshape(900, 1500)
     ov = overview_from_array(plane, target_px=300)
     assert ov.stride == 5 and ov.frame_hw == (900, 1500)
     assert ov.image.shape == (180, 300) and ov.image.dtype == np.float32
     assert np.array_equal(ov.image, plane[::5, ::5])
+    assert not np.shares_memory(ov.image, plane), "the overview aliases the caller's plane"
+    assert ov.image.flags["C_CONTIGUOUS"], "and it is not contiguous, so every filter pass pays for it"
+    un_strided = overview_from_array(plane, target_px=2800)
+    assert un_strided.stride == 1 and not np.shares_memory(un_strided.image, plane), \
+        "at stride 1 the slice is already contiguous float32, which is where aliasing hides"
 
 
-@pytest.mark.parametrize("layout", ["gray", "rgb", "planar"])
-def test_read_overview_matches_a_plain_stride_for_every_tiff_layout(tmp_path, layout):
-    """Channels must be collapsed AFTER striding, and Y/X found from the series axes — a planar tiff's
-    first axis is the channel, so indexing shape[0] as the height reads 3 as the image height."""
-    rng = np.random.default_rng(0)
-    base = (rng.integers(0, 4000, (900, 1500)) + 20000).astype(np.uint16)
+def _write_layout(path, layout, base):
+    """Write ``base`` as one of the tiff layouts read_overview has to cope with, and return the array the
+    strided read should reproduce.
+
+    ``pyramid`` is the one that catches a dropped resolution level: a whole-slide export is commonly
+    pyramidal, and ``series.aszarr()`` without a ``level`` hands back a zarr *Group* for such a file, which
+    cannot be sliced at all.
+    """
+    if layout == "pyramid":
+        with tifffile.TiffWriter(str(path), bigtiff=True) as tw:
+            tw.write(base, tile=(256, 256), subifds=2)
+            tw.write(base[::2, ::2], tile=(256, 256), subfiletype=1)
+            tw.write(base[::4, ::4], tile=(256, 256), subfiletype=1)
+        return base[::5, ::5].astype(np.float32)
     stack = {"gray": base, "rgb": np.stack([base, base // 2, base // 3], -1),
              "planar": np.stack([base, base // 2, base // 3], 0)}[layout]
     kw = {"gray": {}, "rgb": {"photometric": "rgb"},
           "planar": {"photometric": "rgb", "planarconfig": "separate"}}[layout]
-    path = tmp_path / f"{layout}.tif"
     tifffile.imwrite(str(path), stack, tile=(256, 256), bigtiff=True, **kw)
-    ov = read_overview(path, target_px=300)
-    assert ov.stride == 5 and ov.frame_hw == (900, 1500) and ov.image.shape == (180, 300)
     if layout == "gray":
-        want = base[::5, ::5].astype(np.float32)
-    elif layout == "rgb":
-        want = stack[::5, ::5].mean(axis=-1)
-    else:
-        want = stack[:, ::5, ::5].mean(axis=0)
+        return base[::5, ::5].astype(np.float32)
+    if layout == "rgb":
+        return stack[::5, ::5].mean(axis=-1)
+    return stack[:, ::5, ::5].mean(axis=0)
+
+
+@pytest.mark.parametrize("layout", ["gray", "rgb", "planar", "pyramid"])
+def test_read_overview_matches_a_plain_stride_for_every_tiff_layout(tmp_path, layout):
+    """Channels must be collapsed AFTER striding, and Y/X found from the series axes — a planar tiff's
+    first axis is the channel, so indexing shape[0] as the height reads 3 as the image height.
+
+    The pixel values alone cannot fail on the one thing this function exists for, because the whole-series
+    fallback returns exactly the same numbers as the lazy path. So the absence of the fallback's warning is
+    asserted too: on the real 2.52 GB slide that fallback is a multi-gigabyte read, and on a pyramidal file
+    it is what a missing ``level=0`` silently buys.
+    """
+    rng = np.random.default_rng(0)
+    base = (rng.integers(0, 4000, (900, 1500)) + 20000).astype(np.uint16)
+    path = tmp_path / f"{layout}.tif"
+    want = _write_layout(path, layout, base)
+    got = []
+    said = _warnings_from(lambda: got.append(read_overview(path, target_px=300)))
+    ov = got[0]
+    assert "lazy strided read unavailable" not in said, "the read fell back to the whole series"
+    assert ov.stride == 5 and ov.frame_hw == (900, 1500) and ov.image.shape == (180, 300)
     assert np.allclose(ov.image, want, atol=1e-3)
 
 
@@ -190,6 +227,87 @@ def test_finds_a_well_whose_dark_rim_is_gone_using_the_texture_onset():
     assert middle.texture_cue_frac > 0.9, "its rim points must come from the texture cue, not a dip"
 
 
+def _one_well(r, gap_deg, shape_mult=6, seed=0):
+    """A single well of radius ``r`` whose dark rim is MISSING over ``gap_deg`` of its circumference, so how
+    much of the rim survives — and therefore how much of the fit rests on cue B — is the only thing varying.
+    Returns the image and the true centre."""
+    h = w = int(shape_mult * r)
+    img = _slide([(w / 2.0, h / 2.0, r)], shape=(h, w), seed=seed,
+                 rim_gaps=[(0.0, float(gap_deg))] if gap_deg > 0 else None)
+    return img, w / 2.0, h / 2.0
+
+
+@pytest.mark.parametrize("r", [40.0, 60.0, 90.0])
+def test_the_fitted_radius_does_not_depend_on_which_rim_cue_found_the_wall(r):
+    """A well's reported DIAMETER must not depend on how much of its dark rim survived.
+
+    The two rim cues are averaged by the same MAD loop, which does not reject the minority one, so any offset
+    between them walks straight into the fitted radius in proportion to ``texture_cue_frac``. It did: cue B
+    used to threshold the local SD at a flat 8x the well floor's own SD and then add a flat 1 px, which put it
+    about 1 overview px outside cue A and produced a clean monotone dose-response — +0.33% of the radius with
+    the rim intact rising to +1.82% with the rim wholly gone, ~0.5% of PARENT diameter at stride 18 on a
+    number the panel shows and the per-well size statistics consume.
+
+    This drives the FREE fit directly, because that is the only place the bias is visible. End to end it is
+    hidden exactly as it was on the real slide: a rim-less well usually fails the acceptance gate and is
+    re-fitted with its radius PINNED to the slide consensus, so it reports the consensus rather than its own
+    measurement. That is also why a slide whose rims are mostly gone is the dangerous case — there cue B
+    passes the strong gate, SETS the consensus, and every well on the slide inherits the offset.
+    """
+    from raman.imaging.well_detection import _refine, _rim_cue_maps
+    fits = {}
+    for gap in (0, 90, 180, 270, 360):
+        img, cx, cy = _one_well(r, gap)
+        fit = _refine(img, cx, cy, r, maps=_rim_cue_maps(img))
+        assert fit is not None, f"a {gap} degree rim gap lost the well entirely"
+        fits[gap] = fit
+    # The control first, and a check that the cue mix really did move — equal radii would otherwise prove
+    # nothing about the cues if both scenes had been fitted from the dark band alone.
+    assert fits[0]["texture_cue_frac"] < 0.02, "the intact rim must be fitted from the dark band"
+    assert fits[360]["texture_cue_frac"] > 0.9, "the rim-less well must be fitted from the texture onset"
+    assert 0.3 < fits[180]["texture_cue_frac"] < 0.7, "half a rim must give a genuinely MIXED fit"
+    control = fits[0]["r"]
+    for gap, fit in fits.items():
+        off = abs(fit["r"] / control - 1)
+        assert off < 0.2 * ACCEPT_RADIUS_TOL, (
+            f"a {gap} degree rim gap moved the fitted radius by {100 * off:.2f}% of it "
+            f"({fit['r']:.3f} against the intact rim's {control:.3f}), so the reported diameter depends on "
+            f"the cue; texture_cue_frac was {fit['texture_cue_frac']:.2f}")
+
+
+def test_cue_b_declines_rather_than_inventing_a_rim_when_the_pdms_is_barely_textured():
+    """Cue B places the wall at the half-rise between the well floor's local SD and the PDMS plateau's, so it
+    needs those two to be genuinely different. When they are not, the half-rise threshold sits inside the
+    floor's own scatter, so the "onset" is found early and the rim comes back at the wrong radius: measured
+    on a rim-less well at 1.56x contrast, dropping this guard gives 690 cue-B rim points at a median radius
+    of 54.2 against a true 60 and a free fit of 50.6 — a well 16% too small, and one that could set the
+    slide consensus. Declining is the only safe answer.
+
+    The control is the same scene at 2.22x, where cue B must still fire and still be right: a guard that
+    simply switched cue B off would pass the first half of this test.
+    """
+    from raman.imaging.well_detection import _rim_cue_maps, _rim_points
+
+    def rim_less(pdms_sd):
+        rng = np.random.default_rng(0)
+        h = w = 360
+        cx = cy = 180.0
+        yy, xx = np.mgrid[0:h, 0:w]
+        img = FLOOR_LEVEL + rng.normal(0, pdms_sd, (h, w))
+        inside = np.hypot(xx - cx, yy - cy) <= R_OV
+        img[inside] = FLOOR_LEVEL + rng.normal(0, 450.0, int(inside.sum()))   # the real slide's floor SD
+        return np.clip(img, 0, 65535).astype(np.float32), cx, cy
+
+    img, cx, cy = rim_less(700.0)                    # 1.56x: no plateau worth the name
+    pts, _n, _level = _rim_points(img, cx, cy, R_OV, maps=_rim_cue_maps(img))
+    assert pts.size == 0 or pts[:, 3].sum() == 0, "cue B invented a rim out of the floor's own scatter"
+    img, cx, cy = rim_less(1000.0)                   # 2.22x: above the guard, and it must still work
+    pts, _n, _level = _rim_points(img, cx, cy, R_OV, maps=_rim_cue_maps(img))
+    assert pts.size and pts[:, 3].sum() > 0.9 * len(pts), "the control lost cue B altogether"
+    found = np.hypot(pts[:, 1] - cx, pts[:, 2] - cy)
+    assert abs(float(np.median(found)) - R_OV) < 0.02 * R_OV, "and the rim it found must be the wall"
+
+
 def test_recovers_a_well_whose_free_fit_is_rejected_by_pinning_the_radius():
     """A broad shadow inside the wall over half the circumference drags a free fit to a radius 6-7% small
     with 3-4% RMS — outside the acceptance gate. Re-fitting with the radius pinned to the slide consensus
@@ -208,6 +326,37 @@ def test_a_smooth_patch_on_the_pdms_is_not_a_well():
     wells = find_wells(img, stride=STRIDE)
     assert len(wells) == 2, "a textureless patch with no wall was accepted as a well"
     assert all(abs(w.cx - 218.0 * STRIDE) > R_OV * STRIDE for w in wells)
+
+
+def _fit(cx, cy, r=60.0, score=1.0):
+    """One entry of the dict list ``_accept_and_grid`` consumes, good enough to pass the acceptance gate."""
+    return {"cx": cx, "cy": cy, "r": r, "rms": 0.4, "inlier_frac": 0.99, "ang_coverage": 1.0,
+            "texture_cue_frac": 0.0, "radius_fixed": False, "score": score, "cand": (cx, cy)}
+
+
+def test_refuses_two_wells_that_cluster_into_the_same_grid_cell():
+    """Two accepted circles can share a (row, col) and so share a well id, which the spec names as a silent
+    loss: the duplicate rows collapse to one region, the acquired well vanishes from the combo, and the next
+    sync deletes its region from state. This is the function that mints those ids, and it already refuses the
+    other well-id hazard from the same spec bullet (a grid past 4 x 6) three lines earlier.
+
+    Driven at the seam rather than through ``find_wells``, and deliberately so: the candidate stage suppresses
+    peaks closer than 1.6 radii while a grid cell's diagonal is only about 1.41 radii, so no synthetic scene
+    puts two candidates in one cell. It is reachable all the same, because the rim fit MOVES a centre after
+    the candidates are chosen — two candidates 1.6 radii apart whose fits drift together end up past the
+    overlap test at 1.05 radii but inside one cell — and it becomes reachable by construction the moment
+    either of those two constants is retuned. So the guard is held here, where it can actually be exercised.
+    """
+    from raman.imaging.well_detection import _accept_and_grid
+    # The control first: the same pair, far enough apart in x to be two columns, must be named normally. Its y
+    # offset of 48 px is under the 60 px gap, so this is one row of two wells — the rotated-grid case.
+    acc, row_of, col_of, rows, cols = _accept_and_grid([_fit(100.0, 100.0), _fit(240.0, 148.0)], 60.0)
+    assert len(acc) == 2 and (rows, cols) == (1, 2)
+    assert sorted((row_of[i], col_of[i]) for i in range(2)) == [(0, 0), (0, 1)]
+    # Now diagonally inside one cell: 48 px apart in both x and y (under the 60 px gap, so one row group and
+    # one column group), but 67.9 px apart overall, so the overlap test keeps both.
+    with pytest.raises(ValueError, match="same grid cell"):
+        _accept_and_grid([_fit(100.0, 100.0), _fit(148.0, 148.0)], 60.0)
 
 
 def test_refuses_a_grid_larger_than_the_well_ids_can_name():
@@ -236,14 +385,33 @@ def test_expected_drops_the_weakest_extras_but_never_invents_a_well():
     assert len(find_wells(img, stride=STRIDE, expected=9)) == 3
 
 
-def test_expected_zero_lets_the_detector_decide_and_a_negative_count_is_refused():
-    """``0`` is the spec's "let the detector decide". A negative is a typo, and it used to be TRUTHY:
-    ``len(acc) > -1`` held for every scene, so the detector silently returned one well fewer than it
-    found. Silent data loss on a bad input must be a refusal instead."""
+@pytest.mark.parametrize("bad", [-1, 0.5, 2.5])
+def test_expected_zero_lets_the_detector_decide_and_a_bad_count_is_refused(bad):
+    """``0`` is the spec's "let the detector decide". Anything that is not a whole count is a typo, and
+    every such value used to cause the SAME silent data loss by a different route: ``-1`` was truthy, so
+    ``len(acc) > -1`` held for every scene and one well was dropped without a word; ``0.5`` is truthy too
+    and truncates to ``want = 0``, so EVERY well found was dropped and the caller got an empty slide.
+    Silent loss on a bad input must be a refusal instead."""
     img = _three_in_a_row()
     assert len(find_wells(img, stride=STRIDE, expected=0)) == 3
+    assert len(find_wells(img, stride=STRIDE, expected=3.0)) == 3, "a whole count as a float is fine"
     with pytest.raises(ValueError, match="expected"):
-        find_wells(img, stride=STRIDE, expected=-1)
+        find_wells(img, stride=STRIDE, expected=bad)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"min_diameter_px": -100.0},          # each bound has to be refused on its own: the cross-over check
+    {"max_diameter_px": -100.0},          # needs BOTH to be given, so alone these used to slip past it
+    {"min_diameter_px": 0.0},
+    {"max_diameter_px": 0.0},
+])
+def test_find_wells_refuses_a_diameter_bound_that_is_not_a_positive_size(kwargs):
+    """A negative or zero bound is never a search range. On its own it does not even fail loudly: it
+    collapses the radius scan onto its 2-overview-pixel floor, so no candidate is ever found and the
+    caller reads the empty list as "no wells on this slide"."""
+    img = _slide([(80.0, 110.0, R_OV)], shape=(240, 240))
+    with pytest.raises(ValueError, match="diameter_px"):
+        find_wells(img, stride=STRIDE, **kwargs)
 
 
 def test_the_diameter_bounds_steer_the_candidate_scan_and_do_not_clamp_the_fitted_radius():

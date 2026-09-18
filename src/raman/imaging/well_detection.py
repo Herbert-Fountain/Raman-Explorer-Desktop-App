@@ -19,8 +19,8 @@ Pipeline
      image border is the mean of the part it covered rather than of the zero padding beyond it; a centre
      holding less than half of its disc (or under a quarter of its annulus) in frame scores -inf, which
      also sets the limit: a well clipped by more than half its area is never a candidate;
-  3. per candidate, cast rays and take the first sharp dark->bright rise after a dark dip, falling back
-     to the texture onset; fit a circle with iterative MAD rejection;
+  3. per candidate, cast rays and take the first sharp dark->bright rise after a dark dip (cue A), falling
+     back to the onset of PDMS texture (cue B); fit a circle with iterative MAD rejection;
   4. the clearly-good fits set a consensus radius; every other candidate is re-fitted with the radius
      PINNED to that consensus and marked ``radius_fixed`` so the panel can say "check this fit";
   5. accept on radius agreement, rim support, angular coverage and fit RMS; cluster the accepted centres
@@ -30,9 +30,35 @@ Pipeline
 Deliberately NOT a Hough transform: plain Hough missed the two rim-less wells at every setting tried,
 or invented circles on the smooth patches between wells.
 
+The two cues are CALIBRATED against each other, because nothing downstream separates them: the MAD loop
+averages a well's cue-A and cue-B rim points rather than rejecting the minority cue, so any systematic
+offset between them lands in the fitted radius in proportion to ``texture_cue_frac`` — and the radius is a
+diameter the panel shows the operator and the per-well size statistics consume. It did land there. Cue B
+used to threshold the local SD at a flat 8x the well floor's own SD and then add a flat 1 px, and on
+synthetic rim-less wells that put it about 1 overview px outside cue A: a well fitted with its rim intact
+came out +0.33% of its radius, the same well with 90 degrees of rim missing +0.66%, with 180 gone +0.95%,
+270 +1.44% and the rim wholly gone +1.82% — a clean monotone dose-response in ``texture_cue_frac``, worth
+up to ~0.5% of PARENT diameter at stride 18, which is over half the whole diameter CV quoted below. Cue B
+now thresholds at the half-rise IN VARIANCE between the floor's local SD and the PDMS plateau's, which is
+where a box window straddling a step actually sits (:func:`_rim_points` derives it), and interpolates the
+crossing to sub-sample. Re-measured the same way across radii 40, 60 and 90 and three noise seeds, the
+worst disagreement between any rim gap and its intact-rim control is 0.36% of the radius, with no
+monotone trend left; ``test_the_fitted_radius_does_not_depend_on_which_rim_cue_found_the_wall`` holds the
+result at a fifth of ``ACCEPT_RADIUS_TOL``. Why this matters beyond tidiness: the old threshold was a
+multiple of the FLOOR rather than a fraction of the rise, so where it fell depended on contrast, and at
+the contrast actually measured on the real slide (floor local SD ~450 against PDMS ~3500, only 7.8x) it
+sat at 93% of the PDMS plateau — cue B was one bad slide away from not firing at all, and at 3.3x it
+already did not.
+
 Measured on the real slide through this module while it was ported off cv2 (2026-09-17): 18/18 wells,
 3 x 6, mean diameter 6556.6 px, diameter CV 0.834%, the three rim-less wells recovered by the
-fixed-radius refit, 1.4 s to read the overview and 8.6 s to detect, 250 MB peak RSS. That CV describes
+fixed-radius refit, 1.4 s to read the overview and 8.6 s to detect, 250 MB peak RSS. Read that 8.6 s as
+an upper bound now: it was measured while every rim fit rebuilt the two whole-image cue maps for itself,
+and they are now built once per slide (:func:`_rim_cue_maps`). On an 18-well scene at the real overview
+size the hoist cut detection from about 7.1 s to about 2.1 s for bit-identical wells, so the real slide
+should now detect in appreciably under 8.6 s — but that is an inference from a synthetic scene, and the
+figure is
+not re-measured until someone runs the real-slide test with the drive mounted. That CV describes
 the DETECTOR's output and not a part-to-part tolerance of the wells: three of the 18 radii are the
 rim-less wells the fixed-radius refit pinned to the slide consensus, so they carry no independent
 diameter and sit exactly at the median by construction. Over the 15 freely fitted wells alone the CV is
@@ -73,6 +99,9 @@ MAX_GRID_COLS = len(list(PLATE_COLS))    # 6
 
 DEFAULT_OVERVIEW_TARGET_PX = 2800        # longest overview side; 2800 gives stride 18 on the real slide
 TEXTURE_WINDOW_PX = 9                    # local-SD window on the overview
+RIM_SMOOTH_SIGMA = 1.0                   # cue A reads the image at this much Gaussian smoothing
+RIM_TEXTURE_WINDOW_PX = 3                # cue B reads the local SD in this window, un-smoothed
+CUE_B_MIN_CONTRAST = 2.0                 # cue B declines below this PDMS/floor local-SD ratio (real: 7.8)
 CANDIDATE_DOWNSAMPLE = 4                 # the matched filter runs on a further 4x-reduced texture map
 CANDIDATE_SCORE_FRAC = 0.25              # keep candidates scoring >= this fraction of the best
 STRONG_INLIER_FRAC = 0.80                # a "clearly good" free fit: these set the consensus radius
@@ -132,11 +161,21 @@ def stride_for(frame_hw, target_px: int = DEFAULT_OVERVIEW_TARGET_PX) -> int:
 
 
 def _collapse(sub, iy: int, ix: int):
-    """Move the Y/X axes last and average every other axis away — AFTER striding, never before."""
+    """Move the Y/X axes last and average every other axis away — AFTER striding, never before.
+
+    The result is an OWNED, contiguous array rather than a view. On the app's in-memory path the input is a
+    stride of a float32 plane of the whole slide, and a view of that would cost no new bytes but keep the
+    parent's ~5 GB alive for as long as the :class:`Overview` is held, and would silently change if the
+    parent were written to. Owning the 15 MB is also what lets the scipy filters below run on contiguous
+    memory instead of a strided view.
+    """
     a = np.moveaxis(np.asarray(sub), (iy, ix), (-2, -1))
     while a.ndim > 2:
         a = a.mean(axis=0)
-    return np.asarray(a, dtype=np.float32)
+    # ``np.array`` and not ``ascontiguousarray``: at stride 1 the strided slice is already contiguous
+    # float32, so ascontiguousarray would hand back the caller's own buffer and the guarantee above would
+    # hold at every stride but that one.
+    return np.array(a, dtype=np.float32, order="C")
 
 
 def overview_from_array(plane, *, target_px: int = DEFAULT_OVERVIEW_TARGET_PX) -> Overview:
@@ -175,7 +214,10 @@ def read_overview(path, *, target_px: int = DEFAULT_OVERVIEW_TARGET_PX) -> Overv
                    for k in range(len(series.shape)))
         try:
             import zarr
-            sub = np.asarray(zarr.open(series.aszarr(), mode="r")[sl])
+            # ``level=0`` is load-bearing, not decoration: on a PYRAMIDAL tiff — which is what a
+            # whole-slide export commonly is — ``aszarr()`` with no level hands back a zarr *Group* of the
+            # resolution levels, indexing it raises, and the fallback below then reads the entire frame.
+            sub = np.asarray(zarr.open(series.aszarr(level=0), mode="r")[sl])
         except Exception:
             _logger.warning("lazy strided read unavailable for %s — reading the whole series, which on a "
                             "whole-slide file costs gigabytes", path, exc_info=True)
@@ -184,12 +226,21 @@ def read_overview(path, *, target_px: int = DEFAULT_OVERVIEW_TARGET_PX) -> Overv
 
 
 # ------------------------------------------------------------------------------------ candidate centres
-def _log_local_sd(img, win: int = TEXTURE_WINDOW_PX):
-    """log(1 + local standard deviation) — high on the machined PDMS, low on a well's glass floor."""
+def _local_sd(img, win: int):
+    """Standard deviation of ``img`` in a ``win`` x ``win`` window, everywhere.
+
+    One implementation for both texture cues — the wide window the matched filter scores on and the 3 x 3
+    window the rim fit's texture onset reads — so the two cannot drift apart.
+    """
     a = np.asarray(img, dtype=np.float32)
     m = ndi.uniform_filter(a, win, mode="reflect")
     m2 = ndi.uniform_filter(a * a, win, mode="reflect")
-    return np.log(np.sqrt(np.maximum(m2 - m * m, 0.0)) + 1.0).astype(np.float32)
+    return np.sqrt(np.maximum(m2 - m * m, 0.0))
+
+
+def _log_local_sd(img, win: int = TEXTURE_WINDOW_PX):
+    """log(1 + local standard deviation) — high on the machined PDMS, low on a well's glass floor."""
+    return np.log(_local_sd(img, win) + 1.0).astype(np.float32)
 
 
 def _disc(r0: float, r1: float):
@@ -267,11 +318,46 @@ def _first_rise(prof, deriv, valid, level, dip_len, rise_frac=0.12, dip_frac=0.7
     return None
 
 
-def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, smooth=1.0):
+def _plateau_sd(tex, inside, outer_frac: float = 0.80):
+    """The PDMS local-SD plateau a band of rays sees: the median over rays of each ray's median over the
+    OUTER ``1 - outer_frac`` of its in-frame samples.
+
+    Cue B needs the high end of the texture rise to place the wall (see :func:`_rim_points`), and this is the
+    estimate that does not depend on how the band happens to be composed. A quantile of the whole band moves
+    with the candidate radius, because the radius decides what fraction of each ray lies beyond the wall; the
+    outer slice is past the wall for any candidate within about 20% of the truth, and taking a median across
+    rays rather than per ray keeps a frame-clipped or locally smooth ray from setting the threshold. Rays with
+    no in-frame outer samples are skipped; ``nan`` if none is left, which makes cue B decline.
+    """
+    cut = max(1, int(outer_frac * tex.shape[1]))
+    out_tex, out_ok = tex[:, cut:], inside[:, cut:]
+    usable = out_ok.any(axis=1)
+    if not usable.any():
+        return float("nan")
+    per_ray = np.nanmedian(np.where(out_ok[usable], out_tex[usable], np.nan), axis=1)
+    return float(np.median(per_ray))
+
+
+def _rim_cue_maps(img):
+    """The two whole-image maps the rim fit reads: ``(smoothed image for cue A, 3 x 3 local SD for cue B)``.
+
+    Neither depends on the candidate being fitted, so :func:`find_wells` builds them ONCE and hands them to
+    every :func:`_refine`. At real overview size (1385 x 2778 float32) these four filter passes cost 0.092 s
+    and about 75 MB of transient allocation, and an 18-well slide asks for 54 or more rim fits.
+    """
+    return (ndi.gaussian_filter(np.asarray(img, np.float32), RIM_SMOOTH_SIGMA),
+            _local_sd(img, RIM_TEXTURE_WINDOW_PX))
+
+
+def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, maps=None):
     """Rim samples ``(angle, x, y, from_texture_cue)``, the number of rays that were in frame, and the
-    well's floor level. Rays that leave the frame are DROPPED, not extrapolated."""
+    well's floor level. Rays that leave the frame are DROPPED, not extrapolated.
+
+    ``maps`` is the :func:`_rim_cue_maps` pair for ``img``; passing it in is what keeps the whole-image
+    filters out of the per-candidate loop. Left None it is computed here, so this helper stays usable alone.
+    """
     H, W = img.shape
-    sm = ndi.gaussian_filter(img, smooth) if smooth > 0 else np.asarray(img, np.float32)
+    sm, sd3 = _rim_cue_maps(img) if maps is None else maps
     yy, xx = np.mgrid[-1:1:41j, -1:1:41j]
     keep = xx * xx + yy * yy <= 1
     px, py = cx + 0.6 * r * xx[keep], cy + 0.6 * r * yy[keep]
@@ -288,12 +374,28 @@ def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, smooth
     prof = ndi.map_coordinates(sm, [Y.ravel(), X.ravel()], order=1, mode="nearest").reshape(X.shape)
     deriv = np.gradient(prof, step, axis=1)
     dip_len = max(4, int(round(0.10 * r / step)))
-    a32 = np.asarray(img, np.float32)               # cue B on the UN-smoothed image
-    m1 = ndi.uniform_filter(a32, 3)
-    m2 = ndi.uniform_filter(a32 * a32, 3)
-    sd3 = np.sqrt(np.maximum(m2 - m1 * m1, 0.0))
+    # Cue B reads the UN-smoothed image's local SD (``sd3``), which is why the pair is built together.
     tex = ndi.map_coordinates(sd3, [Y.ravel(), X.ravel()], order=1, mode="nearest").reshape(X.shape)
-    t_hi = max(8.0 * float(np.median(ndi.map_coordinates(sd3, [py[ok], px[ok]], order=1))), 0.06 * level)
+    sd_floor = float(np.median(ndi.map_coordinates(sd3, [py[ok], px[ok]], order=1)))
+    sd_pdms = _plateau_sd(tex, inside)
+    # Cue B's threshold, and it is CALIBRATED rather than guessed. A box window straddling a step reads
+    #     sd^2(u) ~= p(u) * sd_pdms^2 + (1 - p(u)) * sd_floor^2
+    # with p the fraction of the window already past the step, so the half-rise IN VARIANCE — not in SD —
+    # sits on the step itself whatever the two levels happen to be. Measured on synthetic rim-less wells,
+    # this lands the onset 0.24 to 0.32 overview px inside the true wall at floor/PDMS local SDs of
+    # 150/3500, 450/3500 and 450/1500 and at radii 40, 60 and 182, which is where cue A puts it too.
+    # What this replaced was a threshold at a flat 8x the floor SD plus a flat +1 px, on the reasoning that
+    # "a 3x3 SD rises one pixel before the step". That reasoning does not survive measurement: because the
+    # threshold was a multiple of the FLOOR rather than a fraction of the rise, where it fell depended on
+    # the contrast. At the test scenes' 23x contrast it put cue B +0.5 px out; at the contrast actually
+    # measured on the real slide (floor ~450 against PDMS ~3500, only 7.8x) +3.0 px out; and at 3.3x it
+    # never fired at all, because the threshold sat above the PDMS plateau. Since the MAD loop averages the
+    # two cues rather than rejecting the minority one, that offset went straight into the reported
+    # diameter in proportion to ``texture_cue_frac``.
+    t_half = math.sqrt(0.5 * (sd_floor ** 2 + sd_pdms ** 2))
+    # Below this contrast the "plateau" is the floor's own noise and an onset would be meaningless, so cue B
+    # declines rather than inventing rim points. The real slide measures 7.8x.
+    cue_b_usable = math.isfinite(t_half) and sd_pdms >= CUE_B_MIN_CONTRAST * sd_floor
     sus = max(4, int(round(0.02 * r / step)))
     tex_med = ndi.median_filter(tex, size=(1, sus), origin=(0, -(sus // 2)))   # median of the NEXT `sus`
     pts, n_in_frame = [], 0
@@ -304,15 +406,34 @@ def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, smooth
         n_in_frame += 1
         k = _first_rise(prof[i], deriv[i], valid, level, dip_len)
         cue = 0
-        if k is None:                               # cue B: the onset of PDMS texture, sustained
-            hit = np.nonzero((tex[i] > t_hi) & (tex_med[i] > 0.5 * t_hi) & valid)[0]
-            if hit.size == 0:
+        if k is None and cue_b_usable:              # cue B: the onset of PDMS texture, sustained
+            hit = np.nonzero((tex[i] > t_half) & (tex_med[i] > t_half) & valid)[0]
+            # A crossing at the very first sample has nothing to interpolate against, and it means the
+            # texture was already up at 0.70 r — which is not a well floor, so that ray is dropped.
+            if hit.size == 0 or hit[0] == 0:
                 continue
-            k = hit[0] + 1.0 / step                 # a 3x3 SD rises one pixel before the step itself
+            j = int(hit[0])
+            lo_t, hi_t = tex[i][j - 1], tex[i][j]
+            frac = 0.0 if hi_t == lo_t else float(np.clip((t_half - lo_t) / (hi_t - lo_t), 0.0, 1.0))
+            k = (j - 1) + frac                      # sub-sample crossing, in index units like cue A's
             cue = 1
+        if k is None:
+            continue
         rr = radii[0] + k * step
         pts.append((ang[i], cx + rr * math.cos(ang[i]), cy + rr * math.sin(ang[i]), cue))
     return np.array(pts, dtype=np.float64).reshape(-1, 4), n_in_frame, level
+
+
+def _mad_keep(res, keep, floor_px):
+    """The rejection step both fits share: which residuals survive one MAD pass.
+
+    The scale is a MAD of the CURRENT inliers, rescaled to a standard deviation by 1.4826, and the window is
+    never narrower than ``floor_px`` so an almost-perfect fit does not reject its own rim. One
+    implementation because the free and the pinned fit must stay comparable: the pinned fit's RMS is judged
+    against the same ``ACCEPT_RMS_FRAC`` gate as the free one's.
+    """
+    s = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
+    return np.abs(res) <= max(3.0 * s, floor_px)
 
 
 def _robust_fit(pts, iters=8, floor_px=0.75):
@@ -324,9 +445,7 @@ def _robust_fit(pts, iters=8, floor_px=0.75):
         if keep.sum() < MIN_INLIERS:
             break
         cx, cy, r = _fit_circle(x[keep], y[keep])
-        res = np.hypot(x - cx, y - cy) - r
-        s = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
-        new = np.abs(res) <= max(3.0 * s, floor_px)
+        new = _mad_keep(np.hypot(x - cx, y - cy) - r, keep, floor_px)
         if (new == keep).all():
             break
         keep = new
@@ -365,17 +484,19 @@ def _fixed_r_fit(pts, radius, iters=10, floor_px=0.75):
             jac = np.column_stack([-dx / d, -dy / d])
             shift, *_ = np.linalg.lstsq(jac, -(d - radius), rcond=None)
             cx, cy = cx + shift[0], cy + shift[1]
-        res = np.hypot(x - cx, y - cy) - radius
-        s = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
-        new = np.abs(res) <= max(3.0 * s, floor_px)
+        new = _mad_keep(np.hypot(x - cx, y - cy) - radius, keep, floor_px)
         if (new == keep).all():
             break
         keep = new
     return cx, cy, radius, keep, np.hypot(x - cx, y - cy) - radius
 
 
-def _refine(img, cx, cy, r, n_rays=RAYS, rounds=3, fixed_r=None):
-    """Re-sample the rim around the current circle and re-fit, ``rounds`` times. None if it never fit."""
+def _refine(img, cx, cy, r, n_rays=RAYS, rounds=3, fixed_r=None, maps=None):
+    """Re-sample the rim around the current circle and re-fit, ``rounds`` times. None if it never fit.
+
+    ``maps`` is the :func:`_rim_cue_maps` pair, passed straight through so the whole-image filters are built
+    once per slide rather than once per round per candidate.
+    """
     # The three ``fixed_r`` tests below ask ``is not None`` rather than truthiness, because a pinned radius
     # is an optional argument and 0.0 is a legal float. That is style hygiene and NOT a guard with evidence
     # behind it, so it is deliberately not mutation-proved, and the claim it used to carry — that a zero
@@ -388,7 +509,8 @@ def _refine(img, cx, cy, r, n_rays=RAYS, rounds=3, fixed_r=None):
     # well at all, so no single-statement mutation can go red on the claim.
     info = None
     for _ in range(rounds):
-        pts, n_frame, _level = _rim_points(img, cx, cy, r if fixed_r is None else fixed_r, n_rays=n_rays)
+        pts, n_frame, _level = _rim_points(img, cx, cy, r if fixed_r is None else fixed_r,
+                                           n_rays=n_rays, maps=maps)
         if len(pts) < MIN_RIM_POINTS:
             return info
         if fixed_r is not None:
@@ -420,39 +542,13 @@ def _split_1d(vals, gap):
     return groups
 
 
-def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_diameter_px=None):
-    """Detect circular wells in a strided overview; return :class:`Well`s in PARENT pixels, row-major.
+def _scan_candidates(ov, s, min_diameter_px, max_diameter_px):
+    """Scan radius with the matched filter and return ``(r_dom, [(x, y, score)])`` in OVERVIEW pixels.
 
-    ``stride`` is the overview's decimation factor (see :class:`Overview`). ``expected`` is a HINT: when
-    more wells are accepted than expected, the weakest-scoring extras are dropped; when fewer are found
-    nothing is invented — the caller gets what was there and a warning is logged. ``0`` (and ``None``)
-    means "let the detector decide"; a negative count is refused, because it used to be truthy and so
-    silently dropped a well that had been found.
-
-    ``min_diameter_px``/``max_diameter_px`` bound the radius the matched filter SCANS, in PARENT pixels.
-    They are a search range and NOT a constraint on the answer: the radius returned comes from the rim fit
-    and the consensus gate, so a range that excludes the real wells still returns their true radius and
-    logs a warning. That is the deliberate choice — clamping the fit would mis-size a well and gating the
-    acceptance on the range would discard a well that is really there, and being told the range was wrong
-    is better than either. A caller wiring these to an operator control must therefore label them as a
-    search range, not as a well size. Bounds that cross over are refused.
-
-    Raises ``ValueError`` when the clustered grid is larger than ``MAX_GRID_ROWS`` x ``MAX_GRID_COLS``,
-    because a well id outside A1..D6 silently routes returned spectra to the None bucket.
+    ``r_dom`` is the radius whose response was strongest over the whole image, which is what every rim fit
+    starts from; the candidates are its local maxima, thinned to those scoring at least
+    ``CANDIDATE_SCORE_FRAC`` of the best. The two diameter bounds are PARENT pixels and steer this scan only.
     """
-    ov = np.asarray(overview, dtype=np.float32)
-    if ov.ndim != 2:
-        raise ValueError(f"overview must be 2-D, got shape {ov.shape}")
-    s = float(stride)
-    if not s >= 1:
-        raise ValueError(f"stride must be >= 1, got {stride!r}")
-    if expected is not None and int(expected) < 0:
-        raise ValueError(f"expected must be a well count, or 0 to let the detector decide, "
-                         f"got {expected!r}")
-    want = int(expected) if expected else None        # 0 and None both mean "let the detector decide"
-    if min_diameter_px and max_diameter_px and float(min_diameter_px) >= float(max_diameter_px):
-        raise ValueError(f"min_diameter_px ({min_diameter_px}) must be below max_diameter_px "
-                         f"({max_diameter_px})")
     oh, ow = ov.shape
     cd = CANDIDATE_DOWNSAMPLE
     logsd = _log_local_sd(ov)
@@ -468,13 +564,25 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     top = max([p[2] for p in cands], default=0.0)
     cands = [(x * cd + (cd - 1) / 2, y * cd + (cd - 1) / 2, sc)
              for x, y, sc in cands if sc >= CANDIDATE_SCORE_FRAC * top]
-    r_dom *= cd
+    return r_dom * cd, cands
 
+
+def _fit_candidates(ov, cands, r_dom):
+    """Fit every candidate's rim and return ``(fits, consensus)``, both in OVERVIEW pixels.
+
+    Each candidate gets a free fit first. The clearly-good free fits set the consensus radius; every other
+    candidate is then re-fitted with its radius PINNED to that consensus and comes back flagged
+    ``radius_fixed``, which is what recovers a well whose rim survives over too little of its circumference
+    to size itself. With no strong fit at all the consensus falls back to the scanned ``r_dom``.
+    """
+    # Built once for the whole slide: neither map depends on the candidate, and recomputing them per rim
+    # fit cost 0.092 s and ~75 MB of transient on every one of the 54-plus fits an 18-well slide asks for.
+    maps = _rim_cue_maps(ov)
     fits = []
     for x, y, sc in cands:
-        f = _refine(ov, x, y, r_dom) or {"cx": x, "cy": y, "r": float("nan"), "rms": float("nan"),
-                                         "inlier_frac": 0.0, "ang_coverage": 0.0,
-                                         "texture_cue_frac": 0.0, "radius_fixed": False}
+        f = _refine(ov, x, y, r_dom, maps=maps) or {
+            "cx": x, "cy": y, "r": float("nan"), "rms": float("nan"), "inlier_frac": 0.0,
+            "ang_coverage": 0.0, "texture_cue_frac": 0.0, "radius_fixed": False}
         fits.append(dict(f, score=sc, cand=(x, y)))
     strong = {i for i, f in enumerate(fits)
               if f["inlier_frac"] >= STRONG_INLIER_FRAC and f["ang_coverage"] >= STRONG_ANG_COVERAGE}
@@ -483,9 +591,25 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
         if i in strong and abs(f["r"] / consensus - 1) < STRONG_RADIUS_TOL:
             continue
         sx, sy = (f["cx"], f["cy"]) if np.isfinite(f["r"]) else f["cand"]
-        pinned = _refine(ov, sx, sy, consensus, fixed_r=consensus)
+        pinned = _refine(ov, sx, sy, consensus, fixed_r=consensus, maps=maps)
         if pinned:
             fits[i] = dict(pinned, score=f["score"], cand=f["cand"])
+    return fits, consensus
+
+
+def _accept_and_grid(fits, consensus, want=None):
+    """Gate the fits, then name what survives: ``(accepted fits, row_of, col_of, n_rows, n_cols)``.
+
+    Acceptance is radius agreement with the consensus, rim support, angular coverage and fit RMS, taking the
+    best-supported fits first so a weaker circle overlapping one already accepted is dropped. Rows and
+    columns then come from 1-D gap clustering rather than a lattice fit, because the real grid is not rigid.
+
+    Raises ``ValueError`` when the grid cannot be named: larger than ``MAX_GRID_ROWS`` x ``MAX_GRID_COLS``,
+    or with two accepted circles in one cell. Both are refusals rather than quiet repairs, and the second
+    refuses rather than dropping the duplicate because a degenerate clustering discredits the OTHER wells'
+    labels too: the gap clustering chains, so one false positive sitting between two real wells can merge
+    two whole columns into one and mislabel every well in them.
+    """
     acc = []
     for f in sorted(fits, key=lambda f: -f["inlier_frac"]):
         ok = (np.isfinite(f["r"]) and abs(f["r"] / consensus - 1) < ACCEPT_RADIUS_TOL
@@ -501,7 +625,7 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
         _logger.warning("well detection found only %d of the %d expected wells — add the rest by hand",
                         len(acc), want)
     if not acc:
-        return []
+        return [], {}, {}, 0, 0
     ys = np.array([f["cy"] for f in acc])
     xs = np.array([f["cx"] for f in acc])
     rows = sorted(_split_1d(ys, consensus), key=lambda g: ys[g].mean())
@@ -511,6 +635,66 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
                          f"{MAX_GRID_ROWS}x{MAX_GRID_COLS} (A1..D6)")
     row_of = {i: ri for ri, g in enumerate(rows) for i in g}
     col_of = {i: ci for ci, g in enumerate(cols) for i in g}
+    cells = [(row_of[i], col_of[i]) for i in range(len(acc))]
+    if len(set(cells)) != len(cells):
+        clashed = sorted(c for c in set(cells) if cells.count(c) > 1)
+        raise ValueError(f"two or more detected wells clustered into the same grid cell(s) {clashed} of a "
+                         f"{len(rows)}x{len(cols)} grid, so they would be given the same well id and one "
+                         f"would silently replace the other")
+    return acc, row_of, col_of, len(rows), len(cols)
+
+
+def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_diameter_px=None):
+    """Detect circular wells in a strided overview; return :class:`Well`s in PARENT pixels, row-major.
+
+    ``stride`` is the overview's decimation factor (see :class:`Overview`). ``expected`` is a HINT: when
+    more wells are accepted than expected, the weakest-scoring extras are dropped; when fewer are found
+    nothing is invented — the caller gets what was there and a warning is logged. ``0`` (and ``None``)
+    means "let the detector decide"; anything that is not a whole count is refused, because a negative and
+    a fraction were both truthy and each silently dropped wells that had been found.
+
+    ``min_diameter_px``/``max_diameter_px`` bound the radius the matched filter SCANS, in PARENT pixels.
+    They are a search range and NOT a constraint on the answer: the radius returned comes from the rim fit
+    and the consensus gate, so a range that excludes the real wells still returns their true radius and
+    logs a warning. That is the deliberate choice — clamping the fit would mis-size a well and gating the
+    acceptance on the range would discard a well that is really there, and being told the range was wrong
+    is better than either. A caller wiring these to an operator control must therefore label them as a
+    search range, not as a well size. A bound that is not a positive size is refused, as are bounds that
+    cross over.
+
+    Raises ``ValueError`` when the clustered grid cannot be named — larger than ``MAX_GRID_ROWS`` x
+    ``MAX_GRID_COLS``, or with two wells landing in one cell — because a well id outside A1..D6 silently
+    routes returned spectra to the None bucket, and a repeated id silently loses a well.
+    """
+    ov = np.asarray(overview, dtype=np.float32)
+    if ov.ndim != 2:
+        raise ValueError(f"overview must be 2-D, got shape {ov.shape}")
+    s = float(stride)
+    if not s >= 1:
+        raise ValueError(f"stride must be >= 1, got {stride!r}")
+    # Validate BEFORE converting: `int()` is what made every bad count silent. A negative was truthy, so
+    # `len(acc) > -1` dropped a well; a fraction is truthy too and truncates to 0, so `len(acc) > 0` dropped
+    # every well that was found and handed back an empty slide.
+    if expected is not None and (int(expected) != expected or int(expected) < 0):
+        raise ValueError(f"expected must be a whole well count, or 0 to let the detector decide, "
+                         f"got {expected!r}")
+    want = int(expected) if expected else None        # 0 and None both mean "let the detector decide"
+    # Each bound is checked on its own, because the cross-over refusal below needs BOTH to be given: a lone
+    # negative or zero bound slipped past it and silently collapsed the radius scan onto its 2-pixel floor,
+    # so nothing was found at all and the caller read that as an empty slide.
+    for _name, _val in (("min_diameter_px", min_diameter_px), ("max_diameter_px", max_diameter_px)):
+        if _val is not None and not float(_val) > 0:
+            raise ValueError(f"{_name} must be a positive diameter in parent pixels, or None for the "
+                             f"detector's own range, got {_val!r}")
+    if min_diameter_px and max_diameter_px and float(min_diameter_px) >= float(max_diameter_px):
+        raise ValueError(f"min_diameter_px ({min_diameter_px}) must be below max_diameter_px "
+                         f"({max_diameter_px})")
+
+    r_dom, cands = _scan_candidates(ov, s, min_diameter_px, max_diameter_px)
+    fits, consensus = _fit_candidates(ov, cands, r_dom)
+    acc, row_of, col_of, n_rows, n_cols = _accept_and_grid(fits, consensus, want)
+    if not acc:
+        return []
     out = []
     for i in sorted(range(len(acc)), key=lambda i: (row_of[i], col_of[i])):
         f = acc[i]
@@ -520,7 +704,7 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
                         texture_cue_frac=float(f["texture_cue_frac"]),
                         radius_fixed=bool(f["radius_fixed"]), score=float(f["score"])))
     _logger.info("well detection: %d wells, %d rows x %d cols, mean diameter %.0f parent px",
-                 len(out), len(rows), len(cols), float(np.mean([2 * w.r for w in out])))
+                 len(out), n_rows, n_cols, float(np.mean([2 * w.r for w in out])))
     if min_diameter_px or max_diameter_px:
         lo_d = float(min_diameter_px) if min_diameter_px else 0.0
         hi_d = float(max_diameter_px) if max_diameter_px else float("inf")
