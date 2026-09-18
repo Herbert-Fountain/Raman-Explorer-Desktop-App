@@ -358,14 +358,22 @@ def landmark_frame_block_reason(landmarks, image_shape, *, crop_origin=None,
     ``image_shape`` is the loaded bright field's ``(h, w)``; ``None`` returns None and leaves the
     calibration gate to speak first.
 
-    ``crop_origin`` is the origin of the window this session's image was cut out of its parent at, when
-    the bundle declares one (``slide_bundle.build_well_bundle_manifest``). For a slide-cut well the
-    geometric test is deliberately NOT applied: one slide's landmarks are shifted into EVERY well's
-    frame (:func:`raman.core.landmarks.landmarks_shifted`), so a landmark clicked in a neighbouring
-    well legitimately lands outside this crop and is still a correctly placed constraint. Refusing on
-    that would block every well holding no fiducial of its own, which is exactly the case
-    ``capture_split.landmark_coverage`` decided to warn about rather than block. A crop well is kept
-    honest by ``capture_split.write_slide_wells`` and its regression test, not here.
+    ``crop_origin`` is narrower than "this image is a crop": it is the claim that the landmark PIXELS
+    were measured in the PARENT's frame, and exactly one producer makes it —
+    ``capture_split.write_slide_wells``, which re-injects one slide's landmarks SHIFTED into every
+    well's frame (:func:`raman.core.landmarks.landmarks_shifted`), records the origin in the bundle
+    manifest (``slide_bundle.build_well_bundle_manifest``), and has
+    ``targeting_session._restore_landmarks`` re-establish it on every session open. Only for such a
+    well is the geometric test stood down, and deliberately: a landmark clicked in a NEIGHBOURING well
+    legitimately lands outside this one's crop and is still a correctly placed constraint, so refusing
+    on it would block every well holding no fiducial of its own — exactly the case
+    ``capture_split.landmark_coverage`` decided to warn about rather than block. What keeps such a well
+    honest instead is that producer's shift and its regression test, not this function.
+
+    Every other way a crop reaches the app keeps the geometric test, because there the landmarks are in
+    the crop's own frame: the crop swap in ``well_swap`` clears the landmarks with the well reset and
+    the operator then clicks them on the crop itself, where ``_click_landmark`` refuses a click outside
+    the image, so it declares no origin.
     """
     if image_shape is None or crop_origin is not None:
         return None

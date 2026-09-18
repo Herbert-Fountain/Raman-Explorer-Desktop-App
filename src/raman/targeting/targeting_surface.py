@@ -296,9 +296,7 @@ class _TargetingSurface(Protocol):
     def _refresh_rounds_table(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the per-round include table
     def _round_ids_included(self, *args: Any, **kwargs: Any) -> Any: ...          # AcquisitionMixin (staticmethod)
     def _locked_scale_note(self, *args: Any, **kwargs: Any) -> Any: ...           # AcquisitionMixin
-    def _landmark_frame_block(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the ONE
-    #                                    reader of the state the export's frame interlock needs, so every
-    #                                    writer of a coordinate file asks the same question (SensorPlacement)
+    def _landmark_frame_block(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the one reader of the export frame interlock's state (SensorPlacement calls it)
     _RT_COLUMNS: tuple                  # rounds-table column spec (name, width), set in the panel build
     _rounds_hdr: "QWidget"             # rounds-table header row
     _rounds_table: "QWidget"          # rounds-table body container

@@ -38,15 +38,21 @@ SAVABLE_KEYS = frozenset({
     "slide_regions",   # {well_id: (x, y, w, h)} in PARENT px — the multi-coverslip split. Saved
                        # because Raman acquisition spans sittings: without it, reopening a session
                        # loses the coverslip boxes and re-locks per-coverslip segmentation.
-    "crop_origin",     # (x, y) in PARENT px: where this session's image was cut out of the capture or
-                       # slide it belongs to, and therefore the frame its `landmarks` PIXELS are in.
-                       # ONE name for that fact across both writers (the crop swap in well_swap and
-                       # the slide split in capture_split.write_slide_wells), a tuple of floats on
-                       # both — or None, which is what a well that owns its own files records: the
-                       # value is a CLAIM that this image is a crop of a parent, read as such by
-                       # targeting_export's frame interlock, so (0.0, 0.0) means a well AT the
-                       # parent's top-left corner and never "no parent". Because the key is SAVED,
-                       # whatever reads it back out of a bundle
+    "crop_origin",     # (x, y) in PARENT px: where this session's image was cut out of the slide it
+                       # belongs to — written ONLY when this session's `landmarks` PIXELS were measured
+                       # in that parent's frame rather than in this image's own. It is therefore a
+                       # CLAIM about the landmarks, not a general record of where the image came from,
+                       # and targeting_export's frame interlock reads it as one: an origin stands the
+                       # geometric landmark-frame check down, so (0.0, 0.0) means a well AT the
+                       # parent's top-left corner and never "no parent".
+                       # Exactly one producer makes that claim — capture_split.write_slide_wells,
+                       # which re-injects one slide's landmarks shifted into every well's frame — and
+                       # targeting_session._restore_landmarks re-establishes it from the bundle
+                       # manifest on every session open. The crop swap in well_swap deliberately
+                       # writes nothing: its well reset clears the landmarks and the operator then
+                       # clicks them on the crop itself, so they are in THIS image's frame and the
+                       # interlock has to stay on.
+                       # Because the key is SAVED, whatever reads it back out of a bundle
                        # must coerce the list JSON hands it to a tuple again: (45.0, 5.0) does not
                        # equal [45.0, 5.0], so a freshly cut well and the same well reopened would
                        # otherwise hold values that compare unequal.

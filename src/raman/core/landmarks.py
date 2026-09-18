@@ -235,8 +235,8 @@ def crop_origin_or_none(raw):
     ``(4.0, 5.0)`` — the one value that switches the export's frame interlock off.
 
     Returns a TUPLE, unlike every other coordinate pair in this module, because this value is not a
-    landmark field: it is ``state["crop_origin"]``, which both writers (the crop swap in
-    ``well_swap``, the slide split in ``capture_split.write_slide_wells``) write as a tuple of floats.
+    landmark field: it is ``state["crop_origin"]``, which its one producer — the slide split in
+    ``capture_split.write_slide_wells`` — writes as a tuple of floats.
     ``(45.0, 5.0) == [45.0, 5.0]`` is False, so a restore that handed back the manifest's JSON list
     would make a freshly cut well and the same well reopened hold values that compare unequal — and
     the one representation is what lets a caller compare them at all. ``(0.0, 0.0)`` is a REAL origin

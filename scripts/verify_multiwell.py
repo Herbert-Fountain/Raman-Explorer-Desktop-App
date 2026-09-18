@@ -293,7 +293,13 @@ def run(objs, workdir):
         ctl.on_open_well("C1")
         assert state.get("bf_img") is not None, "no brightfield after opening the crop"
         assert state["bf_img"].shape[:2] == (200, 380), state["bf_img"].shape
-        assert tuple(state.get("crop_origin") or ()) == (60.0, 60.0), state.get("crop_origin")
+        # No `crop_origin`: opening a crop states where its pixels came from nowhere in session state.
+        # The key is read by targeting_export's frame interlock as the claim "these landmark pixels were
+        # measured in the PARENT's frame", which is true only of capture_split.write_slide_wells. Here
+        # the well reset cleared the landmarks and the operator clicks them on this crop, so the
+        # interlock has to stay on. The well's place in the capture is provenance and is kept in the
+        # comparison record (well_view.write_view_record's `origin`) and in ResolvedSource.origin.
+        assert state.get("crop_origin") is None, state.get("crop_origin")
         # The capture-scoped illumination model lives only in its colour's channel record. The capture
         # names one legacy fluorescence file, so it is the Blue row's, read by the legacy max-merge.
         from raman.imaging import fl_slots

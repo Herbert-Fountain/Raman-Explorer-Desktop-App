@@ -312,10 +312,19 @@ def test_materialize_of_a_fresh_well_does_not_mark_the_session_dirty():
     assert marked == []
 
 
-def test_materialize_of_a_crop_reads_the_parent_region_and_carries_the_origin():
-    """A crop well reads its region out of the shared capture and records where in that capture it
-    sat. The origin is not bookkeeping: it is what lets each cell be looked up at the right place in
-    the capture-wide illumination field."""
+def test_materialize_of_a_crop_reads_the_parent_region_and_claims_no_landmark_frame():
+    """A crop well reads its region out of the shared capture — and declares no ``crop_origin`` for it.
+
+    Where the well sat in its parent is provenance, and it is kept as provenance: the comparison record
+    carries it (``well_view.write_view_record``'s ``origin``, read from the handle's own source) and
+    ``ResolvedSource.origin`` re-derives it on demand. The state key means something narrower — that
+    this session's landmark PIXELS were measured in the PARENT's frame — and the export's frame
+    interlock (``targeting_export.landmark_frame_block_reason``) stands its geometric check down on it.
+    On this path that claim is false: the reset cleared the landmarks and the operator then places them
+    by clicking THIS crop, where ``_click_landmark`` refuses a click outside the image. Declaring an
+    origin here would switch the interlock off for every well opened fresh through the swap, and the
+    ordinary save would persist the exemption into every reopen of it.
+    """
     log = []
     tw = _FreshTW(log=log)
     d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
@@ -326,24 +335,8 @@ def test_materialize_of_a_crop_reads_the_parent_region_and_carries_the_origin():
 
     bf_calls = [c for c in log if c[0] == "read_bf"]
     assert bf_calls and bf_calls[0][1] == "/img/plate_BF.tif", "must read the CAPTURE, not the well"
-    assert tw._state["crop_origin"] == (1100.0, 0.0), tw._state.get("crop_origin")
-
-
-def test_materialize_of_a_well_that_owns_its_files_records_no_crop_origin():
-    """A well with no parent has no crop origin, and ``None`` is not ``(0.0, 0.0)``.
-
-    ``ResolvedSource.origin`` defaults to ``(0, 0)`` so downstream code can always add it without
-    asking which kind of source it has — but written into ``crop_origin`` that default is a CLAIM, and
-    the export's frame interlock (``targeting_export.landmark_frame_block_reason``) reads the claim:
-    any well that declares an origin has its geometric check stood down, because one slide's landmarks
-    are legitimately shifted into every well's frame and so reach outside a single well's crop. A well
-    that owns its files has no such excuse. Recording ``(0.0, 0.0)`` here would switch that check off
-    for every well opened fresh through the swap, and the ordinary save would persist the exemption
-    into every reopen of it.
-    """
-    tw = _FreshTW()
-    d = WellSwapDriver(tw, _FakeEW(), confirm=lambda *a, **k: True)
-    d.materialize(_images_only("A3"))
+    # A non-zero `src.origin` is available here and is deliberately not written, so this goes red on a
+    # re-introduced write in a way the own-files case (origin (0, 0)) could not.
     assert tw._state.get("crop_origin") is None, tw._state.get("crop_origin")
 
 

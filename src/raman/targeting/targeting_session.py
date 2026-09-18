@@ -1010,18 +1010,18 @@ class SessionMixin(_Base):
             _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
 
     def _restore_landmarks(self, bundle, manifest, names, path):
+        from raman.core import landmarks as _lmk
         # The frame this session's landmark PIXELS are in, from the bundle that recorded it
-        # (slide_bundle.build_well_bundle_manifest). ALWAYS assigned: _extra is one dict for the whole
-        # run, so an assign-only-if-present would keep the PREVIOUSLY-OPEN well's origin and switch
-        # targeting_export.landmark_frame_block_reason off for an image that never had a crop.
-        from raman.core import landmarks as _lmk_frame
-        self._state["crop_origin"] = _lmk_frame.crop_origin_or_none(manifest.get("crop_origin"))
+        # (slide_bundle.build_well_bundle_manifest). The ASSIGNMENT is what has to sit up here, above
+        # the try below: _extra is one dict for the whole run, so an assign-only-if-present would keep
+        # the PREVIOUSLY-OPEN well's origin and switch targeting_export.landmark_frame_block_reason
+        # off for an image that never had a crop.
+        self._state["crop_origin"] = _lmk.crop_origin_or_none(manifest.get("crop_origin"))
         # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
         #    legacy corner_pixel_pts + stage_coords_um for old sessions.
         #    Guarded: a malformed landmark record must NEVER abort the rest of
         #    the restore (cells, gates, flat-field all come later) — mirrors
         #    the try/except every other step already has.
-        from raman.core import landmarks as _lmk
         try:
             if manifest.get("landmarks"):
                 self._state["landmarks"] = _lmk.sanitize_landmarks(

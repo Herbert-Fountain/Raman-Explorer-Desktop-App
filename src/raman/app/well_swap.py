@@ -325,20 +325,18 @@ class WellSwapDriver:
             else self._tw._read_bf_arrays(src.bf_path)
         reads = self._read_fl_colours(state, src, tuple(int(n) for n in bf["img"].shape[:2]))
         self._tw._apply_bf_loaded(bf)
-        # Where this well was cut out of the shared capture, and therefore the frame its landmark
-        # pixels are in. Spelled `crop_origin` — the same name capture_split.write_slide_wells records
-        # it under — and normalised to floats, so the crop-swap path, the slide-split path and the value
-        # a session restore rebuilds from JSON all compare equal.
-        #
-        # None for a well that owns its files. ResolvedSource.origin defaults to (0, 0) so downstream
-        # code can add it without asking which kind of source it has, but written here that default
-        # becomes a CLAIM that this image is a crop of a parent — and targeting_export's frame interlock
-        # reads the claim, standing its geometric check down for any well that declares an origin
-        # (one slide's landmarks are shifted into every well's frame, so they legitimately reach outside
-        # a single crop). A well with no parent has no such excuse, and the ordinary save would persist
-        # the exemption into every reopen of it.
-        state["crop_origin"] = (tuple(float(v) for v in src.origin)
-                                if src.roi is not None else None)
+        # `crop_origin` is deliberately NOT written here, for a crop or for any other kind of well, and
+        # the reset above has already removed whatever the previously open well left under it. The only
+        # thing that reads that key is targeting_export's frame interlock, which reads it as the claim
+        # "this session's landmark PIXELS were measured in the PARENT's frame" and stands its geometric
+        # check down on it. That claim is true of exactly one writer, capture_split.write_slide_wells,
+        # which re-injects one slide's landmarks shifted into every well's frame, where they legitimately
+        # reach outside a single crop. It is false on this path: the reset cleared the landmarks, and the
+        # operator then places them by clicking THIS crop, where _click_landmark refuses a click outside
+        # the image — so they are strictly in frame and the interlock is exactly what should stay on.
+        # Where the well sat in its parent is not lost: the comparison record keeps it as provenance
+        # (well_view.write_view_record's `origin`, read from the handle's own source), and it is
+        # re-derivable from ResolvedSource.origin whenever it is wanted.
         for cid, path, res in reads:
             # The per-colour applier returns True or raises (Section 2a); a False would be a contract
             # break and fails the swap loudly. An exception it raises propagates with its own reason.

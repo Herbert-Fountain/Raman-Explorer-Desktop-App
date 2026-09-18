@@ -8,7 +8,9 @@ stage coordinate is shifted by that offset. Measured through the app's own plann
 
 Nothing in the export gate looked at where a landmark IS. This is that check, plus the two pieces of
 state it reads: the crop origin a bundle records, and its clearing when a new image is loaded (a
-stale origin would silently switch the check off for the next image).
+stale origin would silently switch the check off for the next image). The origin is a CLAIM that the
+landmark pixels were measured in a parent's frame, so the set of code that may make it is pinned too:
+the exemption is only as narrow as its writers.
 
 Both writers of a WITec coordinate file are covered, because there are two: the gated export through
 ``_export_block``, and the Optimal Sensor Placement grid export, which builds its own pixel->stage fit
@@ -99,10 +101,13 @@ def test_an_incomplete_landmark_and_a_missing_image_are_not_the_frame_gates_busi
 
 
 def test_a_crop_well_that_declares_its_origin_is_not_geometrically_refused():
-    """One slide's landmarks are shifted into EVERY well's frame, so a landmark clicked in a
-    neighbouring well legitimately lands outside this well's crop. Refusing on that would block every
-    well holding no fiducial of its own, which contradicts capture_split.landmark_coverage's
-    documented decision to warn rather than block. What keeps a crop well honest is the writer."""
+    """``capture_split.write_slide_wells`` shifts one slide's landmarks into EVERY well's frame, so a
+    landmark clicked in a neighbouring well legitimately lands outside this well's crop. Refusing on
+    that would block every well holding no fiducial of its own, which contradicts
+    capture_split.landmark_coverage's documented decision to warn rather than block. What keeps such a
+    well honest is that shift and its own regression test, not this check — and the exemption reaches
+    no further than that one producer, which
+    test_only_the_slide_split_declares_a_landmark_frame_that_exempts_the_geometric_check pins."""
     assert landmark_frame_block_reason(_lms((-490.0, 10.0), (9999.0, 10.0)), (192, 256),
                                        crop_origin=(45.0, 5.0)) is None
 
@@ -178,6 +183,74 @@ def test_the_sensor_grid_export_consults_the_same_interlock():
     assert win._export_sensor_grid() == "ERROR: set an Output CSV path in Targeting Setup."
 
 
+#: Every function under ``src/raman`` that writes a WITec coordinate file, mapped to the gate in its own
+#: module that asks the frame interlock for it — or to ``None`` for a writer deliberately out of scope,
+#: so "not covered" is recorded here rather than being invisible.
+_COORDINATE_WRITERS = {
+    ("targeting/targeting_acquisition.py", "_write_plan"): "_export_block",
+    ("targeting/targeting_acquisition.py", "_export_one_band"): "_export_block",
+    ("targeting/targeting_sensor_placement.py", "_export_sensor_grid"): "_export_sensor_grid",
+    # A headless CLI with no session and no crop: it fits pixel->stage from a landmarks.json sidecar and
+    # segments the very bright field named on the same command line, so its landmarks and its image are
+    # one frame by construction and there is no app state for an interlock to read.
+    ("targeting/targeted_acquisition.py", "main"): None,
+    # No production caller (its only caller is test_pointlist_export). It also takes targets already in
+    # stage um, so the frame question was settled by whoever built them.
+    ("targeting/pointlist_export.py", "write_band_pointlists"): None,
+}
+
+#: Every function under ``src/raman`` that assigns ``state["crop_origin"]``, which is the one thing that
+#: stands the geometric frame check down. The exemption's rationale — one slide's landmarks are shifted
+#: into EVERY well's frame, so they legitimately reach outside a single crop — is true of the producer
+#: below and of nothing else, so the writer set IS the scope of the exemption and is pinned as such.
+_CROP_ORIGIN_WRITERS = {
+    # The one producer of the claim: it shifts one slide's landmarks into each well's frame.
+    ("session/capture_split.py", "write_slide_wells"),
+    # Re-establishes the claim from the bundle manifest, on every session open and on no other path.
+    ("targeting/targeting_session.py", "_restore_landmarks"),
+    # Clears it: a new bright field is a new frame, and a stale claim would exempt an image that never
+    # had a parent.
+    ("targeting/targeting_display.py", "_apply_bf_loaded"),
+}
+
+
+def _package_sources():
+    """``{path relative to src/raman: source text}`` for every non-test module in the package.
+
+    The whole tree, not one filename prefix: the first version of the tripwire below scanned only
+    ``targeting*.py`` inside this one package, so it would have stayed green for a coordinate writer
+    added under any other file name or anywhere in ``raman/app`` or ``raman/session`` — and
+    ``targeted_acquisition`` and ``pointlist_export``, both of which do write point lists, already sat
+    outside it.
+    """
+    import os
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = {}
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in sorted(filenames):
+            if not name.endswith(".py") or name.startswith("test_"):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            out[rel] = open(full, encoding="utf-8").read()
+    return out
+
+
+def _enclosing_function(tree, node):
+    """The name of the innermost ``def`` containing ``node``, or ``"<module>"`` for a top-level one."""
+    import ast
+
+    inner, best = "<module>", -1
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        end = getattr(fn, "end_lineno", None) or fn.lineno
+        if fn.lineno <= node.lineno <= end and fn.lineno > best:
+            inner, best = fn.name, fn.lineno
+    return inner
+
+
 def test_every_in_app_coordinate_writer_is_accounted_for_at_the_interlock():
     """A static tripwire over the writers of a WITec coordinate file, and over the ONE owner of the read.
 
@@ -188,46 +261,70 @@ def test_every_in_app_coordinate_writer_is_accounted_for_at_the_interlock():
     call. This is a tripwire and not a proof of reachability — the two behavioural proofs are
     ``test_the_export_gate_refuses_a_frame_mismatch_before_it_writes_anything`` and
     ``test_the_sensor_grid_export_consults_the_same_interlock`` — so if it goes red, route the new
-    writer through a gate that asks and name it here rather than deleting the entry.
+    writer through a gate that asks and record it in ``_COORDINATE_WRITERS`` (with ``None`` and a reason
+    if it is genuinely out of scope) rather than deleting the entry.
     """
     import ast
-    import os
 
-    pkg = os.path.dirname(os.path.abspath(__file__))
-    # Each in-app writer of a point list, and the gate in its own module that asks the interlock for it.
-    expected = {("targeting_acquisition.py", "_write_plan"): "_export_block",
-                ("targeting_acquisition.py", "_export_one_band"): "_export_block",
-                ("targeting_sensor_placement.py", "_export_sensor_grid"): "_export_sensor_grid"}
-    writers, owners, sources = {}, [], {}
-    for name in sorted(os.listdir(pkg)):
-        if not (name.startswith("targeting") and name.endswith(".py")):
-            continue
-        src = open(os.path.join(pkg, name), encoding="utf-8").read()
-        sources[name] = src
+    sources = _package_sources()
+    writers, owners = set(), []
+    for rel, src in sources.items():
         tree = ast.parse(src)
         for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             body = ast.get_source_segment(src, node) or ""
             if "write_point_list_csv" in body and node.name != "write_point_list_csv":
-                writers[(name, node.name)] = body
+                writers.add((rel, node.name))
             # ...counting only the real implementation: targeting_surface.py's same-named entry is the
             # Protocol DECLARATION that lets a sibling mixin call it, and is asserted for separately.
-            if node.name == "_landmark_frame_block" and name != "targeting_surface.py":
-                owners.append((name, node.lineno))
+            if node.name == "_landmark_frame_block" and rel != "targeting/targeting_surface.py":
+                owners.append((rel, node.lineno))
 
-    assert set(writers) == set(expected), (
+    assert writers == set(_COORDINATE_WRITERS), (
         "a WITec coordinate writer was added or moved — decide where it asks the frame interlock "
-        f"(_landmark_frame_block) and record it here: {sorted(set(writers) ^ set(expected))}")
+        f"(_landmark_frame_block) and record it: {sorted(writers ^ set(_COORDINATE_WRITERS))}")
     assert len(owners) == 1, f"the interlock read must have exactly one owner, found {owners}"
-    assert "def _landmark_frame_block(" in sources["targeting_surface.py"], (
+    assert "def _landmark_frame_block(" in sources["targeting/targeting_surface.py"], (
         "the owner is called across mixins, so it has to be declared on _TargetingSurface")
-    for (module, _writer), gate in expected.items():
+    for (module, _writer), gate in _COORDINATE_WRITERS.items():
+        if gate is None:
+            continue                  # out of scope on purpose; the reason is recorded at its entry
         gate_src = ast.get_source_segment(
             sources[module],
             next(n for n in ast.walk(ast.parse(sources[module]))
                  if isinstance(n, ast.FunctionDef) and n.name == gate)) or ""
         assert "_landmark_frame_block(" in gate_src, f"{module}:{gate} no longer asks the interlock"
+
+
+def test_only_the_slide_split_declares_a_landmark_frame_that_exempts_the_geometric_check():
+    """The exemption is only as narrow as its writer set, so the writer set is pinned here.
+
+    ``crop_origin`` does not mean "this image is a crop": it is the claim that this session's landmark
+    PIXELS were measured in the PARENT's frame, which is the only reason an out-of-image pixel is
+    legitimate under it. That is true of ``capture_split.write_slide_wells`` and of nothing else. The
+    crop swap in ``well_swap`` used to write it for every well it opened, and there the claim is false —
+    the well reset clears the landmarks and the operator then clicks them on the crop itself, where
+    ``_click_landmark`` refuses a click outside the image — so the only effect the key had on that path
+    was to switch this interlock off for every freshly opened well, with the ordinary save then
+    persisting the exemption into every reopen of it.
+
+    A new writer is therefore a new hole. If this goes red, say in the entry why that writer's landmarks
+    are in a parent's frame, or record the origin somewhere that is not read as this claim.
+    """
+    import ast
+
+    found = set()
+    for rel, src in _package_sources().items():
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign):
+                continue
+            for tgt in node.targets:
+                if (isinstance(tgt, ast.Subscript) and isinstance(tgt.slice, ast.Constant)
+                        and tgt.slice.value == "crop_origin"):
+                    found.add((rel, _enclosing_function(tree, node)))
+    assert found == _CROP_ORIGIN_WRITERS, sorted(found ^ _CROP_ORIGIN_WRITERS)
 
 
 def test_restoring_a_session_always_sets_the_crop_origin_it_knows_about(_app):
