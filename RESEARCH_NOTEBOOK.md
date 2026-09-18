@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-371 entries across 4 months, newest first — the same order as the notebook itself.
+372 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 14 entries
+### 2026-09 — 15 entries
 
+- 2026-09-18 — [The debris rule guessed "dark" where its background could not be fitted; it now leaves such an object unmeasured](#2026-09-18--the-debris-rule-guessed-dark-where-its-background-could-not-be-fitted-it-now-leaves-such-an-object-unmeasured)
 - 2026-09-18 — [Segmenting a well slide by its circles, and starting the cell diameter at a measured 90 px](#2026-09-18--segmenting-a-well-slide-by-its-circles-and-starting-the-cell-diameter-at-a-measured-90-px)
 - 2026-09-17 — [A circle the well detector itself called unfittable was allowed to size every other well](#2026-09-17--a-circle-the-well-detector-itself-called-unfittable-was-allowed-to-size-every-other-well)
 - 2026-09-17 — [A well's reported diameter depended on how much of its dark rim had survived](#2026-09-17--a-wells-reported-diameter-depended-on-how-much-of-its-dark-rim-had-survived)
@@ -405,6 +406,97 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-18 — The debris rule guessed "dark" where its background could not be fitted; it now leaves such an object unmeasured
+
+### Motivation
+
+The well-slide debris rule (`raman/imaging/debris_filter.py`, built on this branch; its own full entry comes
+with the slide-wells write-up) calls an object dark by dividing each of its pixels by a quadratic background
+surface fitted to the empty pixels around it. Every other detection is excluded from that fit, because a bright
+neighbour in the ring tilts the surface. A code-quality review showed what that exclusion can do: when a
+touching neighbour fills one side of the ring, the ring is ONE-SIDED, and the quadratic has to extrapolate across
+the object to reach the far side. The code then clamped the surface at 5% of the background median
+(`BACKGROUND_FLOOR_FRAC`) and carried on, returning a feature dict indistinguishable from a good measurement.
+
+### The defect, measured
+
+On a synthetic scene — an ordinary cell at 0.92 of its own background everywhere, straddling a background step
+(1,000 to 40,000 grey levels), with a neighbour occupying the dark side of its ring — the surface fitted to the
+one-sided ring is at or below zero under 360 of the cell's 1,600 pixels (down to −13,663) and below the 5% floor
+under 440. After the clamp the cell read p05 0.04 with 75% of its pixels "dark", and the rule removed it. The
+honest answer is 0.92, or "cannot measure". The clamp was a guess, and it guessed in the removal direction — the
+opposite of the module's own principle that an object it cannot measure is kept. No fixture test could see
+this, because the 366-object validation fixture is a table of already-computed features, and the floor constant
+itself was unguarded: 0.05 → 0.30 and 0.05 → 0.0 each left all 22 tests green (re-verified on the prior commit).
+An earlier commit message on this branch (831144e) had called `BACKGROUND_PAD_PX` "the fifth and the last"
+constant no test could see move; the floor was a sixth.
+
+### Methodological decisions
+
+**An object whose fitted surface falls to 5% of the background median or below anywhere under it is now
+UNMEASURED** — `object_features` returns None, the caller passes NaN, and `classify` keeps it. No tolerance
+("up to k% of pixels may be clamped") was introduced, for two reasons. The surface is one six-coefficient
+function, so if it is absurd under one pixel it is extrapolating, and the pixels it has not yet driven through
+the floor are read against the same bad fit. And there is no real-data measurement to set a tolerance from, so
+any value would be a count of pixels the rule is allowed to guess.
+
+**The 5% itself is inherited, not derived.** It is the floor the validation script
+(`intensity_features2.py`, the run that produced the 366-object table) used. Two synthetic scenes now bracket it
+and say what moving it costs: a shallower step whose one-sided fit extrapolates to +2.0% of the median under an
+ordinary cell (1.8–4.2% over 40 sub-sample seeds) must be refused — a floor at zero would read that cell at
+p05 0.39 and remove it — and a crumb at the foot of a steep but exactly quadratic ramp, where the surface is
+honestly 7.6% of the median, must still be measured, because refusing it would readmit the crumb. Inside that
+2.0–7.6% bracket the value is pinned by an equality. `policy()`, the record stored beside every debris decision,
+now quotes the floor as `background_floor_frac`.
+
+**What this does and does not change about the validation.** The committed feature table was computed WITH the
+clamp, so the tests' reproduction of the published outcome (101 of 145 labelled junk removed; the darkness arm
+removes 0 of 88 labelled cells) is unchanged — it is a property of that table. Whether any of those 366 objects
+hit the clamp cannot be read back from the table, and the slide's drive was not mounted to re-measure them. The
+one proxy available points the harmless way: in the default run, every object whose mean ratio suggests a
+clamped surface (mean ratio above 2 — 15 of 10,969 measured objects) lies outside the fitted wall or within 55 px
+of it, inside the 200 px margin where the darkness arm never votes, so a change in how it is measured cannot
+change its verdict. A proxy is not a measurement; the fixture's objects should be re-measured through the
+shipped function the next time the slide is mounted.
+
+### Also in this round (performance, no change to any value)
+
+`object_features` used to convert the whole image it was handed to float32 and OR full-size masks before
+cutting its window. Handed a whole 6600 × 6600 well crop (this slide's geometry), that cost 218 MB of transient
+allocation and ~123 ms per object; both now happen on the window only (0.65 MB, ~62 ms). The ~62 ms left is
+`np.nonzero` on the full object mask, which only the caller can remove, so the docstring now says to pass a
+`bbox ± pad` window and never the whole crop — at ~9,100 detections per slide the difference is minutes behind
+one button. The features are bit-identical either way, and a test pins that; an `occupied` mask of the wrong
+shape is now refused rather than silently sliced.
+
+### Known limitations found while doing this (not fixed here)
+
+- **A quadratic cannot represent a step, whichever way the ring falls.** On the same scene with a shallower step,
+  the fitted surface stays well above the floor and the ordinary cell still reads dark: a 40,000 / 20,000 step
+  gives p05 0.60 with a one-sided ring and 0.64 with a full one, and both are classified dark; at 40,000 / 26,000
+  and shallower it is kept. The floor only catches fits that extrapolate through it. Far from the wall a well
+  floor is flat glass, so a two-fold step there is not expected, and near the wall darkness is not trusted anyway
+  — but that is an argument, not a measurement on the slide.
+- **`DARK_WALL_MARGIN_PX` is bracketed, not pinned.** A one-step sweep of every module constant after this change
+  found it can move anywhere from 160.4 to 288.6 px with all 27 tests green: the fixture's nearest dark objects
+  sit 160.3 and 288.7 px from the wall, and the synthetic test brackets it at 150–5000. Every other constant that
+  shapes a feature or a verdict now turns a test red when moved by one step. `BACKGROUND_SAMPLE_SEED` is also
+  invisible, correctly — only its being fixed matters, and that is tested.
+
+### Verification
+
+`src/raman/imaging/test_debris_filter.py`: 27 passed (22 before). Each new test was written first and seen red
+on the prior code — the step scene returned a measured, "dark" dict; the policy record lacked the floor; the
+whole-crop call allocated 45.6 MB against a 2.25 MB bound; a wrong-shape `occupied` raised numpy's broadcasting
+error instead of the refusal. Each guard was then mutation-proved one statement at a time: restoring the clamp;
+the floor at 0.30, 0.10 and 0.0 (each also with the equality blinded, so the scenes carry their own weight);
+dropping the floor from `policy()`; converting the whole image; OR-ing whole masks; removing the `occupied` shape
+check; and scaling the design by the whole array rather than the window (red on the bit-identity test). The
+existing guards (quadratic surface, neighbour exclusion, seeded sub-sample, `DARK_PIXEL_RATIO`,
+`MIN_BACKGROUND_SAMPLES`, `BACKGROUND_PAD_PX`) were re-proved red against the restructured function. Static
+guards (codebase metrics, dangling globals, bare prints) and `ruff --select F,W605` pass; the plan's Task 6 code
+blocks were regenerated and verified to rebuild both shipped files byte for byte.
 
 ## 2026-09-18 — Segmenting a well slide by its circles, and starting the cell diameter at a measured 90 px
 

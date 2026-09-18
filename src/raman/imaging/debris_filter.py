@@ -67,7 +67,9 @@ MAX_BACKGROUND_SAMPLES = 4000
 MIN_BACKGROUND_SAMPLES = 60
 #: Fixed seed for the sub-sample, so the same crop always yields the same features.
 BACKGROUND_SAMPLE_SEED = 0
-#: The fitted surface is floored at this fraction of the background median, so a ratio cannot blow up.
+#: A fitted surface at or below this fraction of the background median anywhere under the object is not
+#: believed, and the object is left UNMEASURED. Clamping it here instead is a guess, and it guesses dark:
+#: a one-sided ring (a touching neighbour excluded) can extrapolate the surface through zero.
 BACKGROUND_FLOOR_FRAC = 0.05
 
 LABELS = ("kept", "small", "dark")
@@ -94,34 +96,50 @@ def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_
 
     Parameters
     ----------
-    image : (H, W) — the well crop, in the RAW grey levels the camera wrote. Never a display-stretched
-        copy: every ratio below is a ratio of real intensities.
+    image : (H, W) — a WINDOW of the well crop around this one detection, at least its bounding box
+        +- ``pad_px``, in the RAW grey levels the camera wrote. Never a display-stretched copy: every ratio
+        below is a ratio of real intensities. And never the whole well crop: finding this detection's
+        pixels is a pass over every pixel of ``object_mask``, which on a 6600 x 6600 well crop is ~60 ms
+        per detection — minutes per slide at ~9,100 detections — for features bit-identical to a window's.
+        Take every box from one ``scipy.ndimage.find_objects`` over the label image, and slice ``image``,
+        ``object_mask`` and ``occupied`` with it.
     object_mask : (H, W) bool — this detection's pixels.
-    occupied : (H, W) bool, optional — every OTHER detection's pixels in the same crop. They are excluded
-        from the background, because a bright neighbour inside the pad ring tilts the fitted surface up
-        and makes an ordinary object read as dark (measured: p05 0.75 instead of 1.00, and with a
-        brighter neighbour the object is classified "dark" outright).
+    occupied : (H, W) bool, optional — every OTHER detection's pixels in the same window. They are
+        excluded from the background, because a bright neighbour inside the pad ring tilts the fitted
+        surface up and makes an ordinary object read as dark (measured: p05 0.75 instead of 1.00, and with
+        a brighter neighbour the object is classified "dark" outright).
     pad_px : the background ring around the object's bounding box.
 
     Returns
     -------
     dict with ``area_px``, ``mean_d``, ``p05_d``, ``dark_frac_d``, ``grad`` (background range across the
     window over its median — how steep the ramp was) and ``n_background``; or **None** when the object is
-    empty or has too few empty pixels around it to fit a surface. None means UNMEASURED, and
-    :func:`classify` keeps an unmeasured object rather than dropping it.
+    empty, has too few empty pixels around it to fit a surface, or the fitted surface falls to
+    ``BACKGROUND_FLOOR_FRAC`` of the background median or below anywhere under the object. None means
+    UNMEASURED, and :func:`classify` keeps an unmeasured object rather than dropping it.
     """
-    img = np.asarray(image, dtype=np.float32)
+    image = np.asarray(image)
     obj = np.asarray(object_mask, dtype=bool)
-    if obj.shape != img.shape:
-        raise ValueError(f"object_mask shape {obj.shape} does not match image shape {img.shape}")
+    if obj.shape != image.shape:
+        raise ValueError(f"object_mask shape {obj.shape} does not match image shape {image.shape}")
+    if occupied is not None:
+        occupied = np.asarray(occupied)
+        if occupied.shape != image.shape:
+            raise ValueError(f"occupied shape {occupied.shape} does not match image shape {image.shape}")
     rr, cc = np.nonzero(obj)
     if rr.size == 0:
         return None
-    h, w = img.shape
+    h, w = image.shape
     r0, r1 = max(0, int(rr.min()) - pad_px), min(h, int(rr.max()) + pad_px + 1)
     c0, c1 = max(0, int(cc.min()) - pad_px), min(w, int(cc.max()) + pad_px + 1)
-    taken = obj if occupied is None else (np.asarray(occupied, dtype=bool) | obj)
-    by, bx = np.nonzero(~taken[r0:r1, c0:c1])
+    # Everything from here on touches the window only — converting or OR-ing the whole array would cost
+    # O(H x W) per detection. Object indices become window-relative.
+    img = np.asarray(image[r0:r1, c0:c1], dtype=np.float32)
+    taken = obj[r0:r1, c0:c1]
+    if occupied is not None:
+        taken = np.asarray(occupied[r0:r1, c0:c1], dtype=bool) | taken
+    rr, cc = rr - r0, cc - c0
+    by, bx = np.nonzero(~taken)
     if by.size < MIN_BACKGROUND_SAMPLES:
         return None
     if by.size > MAX_BACKGROUND_SAMPLES:
@@ -129,12 +147,13 @@ def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_
             by.size, MAX_BACKGROUND_SAMPLES, replace=False)
         by, bx = by[sel], bx[sel]
     sy, sx = (r1 - r0) / 2.0, (c1 - c0) / 2.0
-    background = img[r0:r1, c0:c1][by, bx].astype(np.float64)
+    background = img[by, bx].astype(np.float64)
     design = _design(by.astype(float), bx.astype(float), sy, sx)
     coef, *_ = np.linalg.lstsq(design, background, rcond=None)
     median = max(float(np.median(background)), 1.0)
-    surface = _design((rr - r0).astype(float), (cc - c0).astype(float), sy, sx) @ coef
-    surface = np.maximum(surface, BACKGROUND_FLOOR_FRAC * median)
+    surface = _design(rr.astype(float), cc.astype(float), sy, sx) @ coef
+    if np.any(surface <= BACKGROUND_FLOOR_FRAC * median):
+        return None
     ratio = img[rr, cc].astype(np.float64) / surface
     fitted = design @ coef
     return {"area_px": int(rr.size), "mean_d": float(ratio.mean()),
@@ -179,12 +198,14 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
     Every threshold :func:`classify` will accept as an override is an override here too, and the caller
     is meant to build ONE settings dict and hand it to both. A record that quotes a module default while
     the verdict came from an override is a false record, and re-deriving from a false record re-labels.
-    ``DARK_PIXEL_RATIO`` is quoted from the module because ``object_features`` reads it from there too.
+    ``DARK_PIXEL_RATIO`` and ``BACKGROUND_FLOOR_FRAC`` are quoted from the module because
+    ``object_features`` reads them from there too.
     """
     return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
             "dark_wall_margin_px": float(wall_margin_px),
             "large_area_px": int(large_area_px), "large_dark_frac": float(large_dark_frac),
-            "dark_pixel_ratio": float(DARK_PIXEL_RATIO), "remove_dark": bool(remove_dark),
+            "dark_pixel_ratio": float(DARK_PIXEL_RATIO),
+            "background_floor_frac": float(BACKGROUND_FLOOR_FRAC), "remove_dark": bool(remove_dark),
             "validated_um_per_px": float(VALIDATED_UM_PER_PX),
             "um_per_px": None if um_per_px is None else float(um_per_px)}
 

@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 
 from raman.imaging.debris_filter import (
-    BACKGROUND_PAD_PX, DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX, LARGE_AREA_PX,
-    LARGE_DARK_FRAC, MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX,
+    BACKGROUND_FLOOR_FRAC, BACKGROUND_PAD_PX, DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX,
+    LARGE_AREA_PX, LARGE_DARK_FRAC, MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX,
     area_um2, classify, object_features, policy, wall_distance_px,
 )
 
@@ -307,3 +307,135 @@ def test_object_features_returns_none_when_it_cannot_measure():
     barely[0, :40] = False
     assert int((~barely).sum()) == 40 < MIN_BACKGROUND_SAMPLES
     assert object_features(img, barely) is None
+
+
+# ----------------------------------------------- a surface too low to divide by: UNMEASURED, not a guess
+def _cell_straddling_a_step_beside_a_neighbour(low=1000.0, high=40000.0):
+    """An ordinary cell at 0.92 of its OWN background everywhere, straddling a background step at column
+    150, with a touching neighbour filling the left third of its ring. Excluding that neighbour — which
+    object_features must do, see test_a_bright_neighbour_must_be_excluded_from_the_background — leaves a
+    ONE-SIDED ring, and the quadratic fitted to it has to extrapolate across the cell to reach the dark
+    side of the step."""
+    h = w = 260
+    bg = np.full((h, w), low)
+    bg[:, 150:] = high
+    img = bg.copy()
+    cell = np.zeros((h, w), bool)
+    cell[130:170, 120:160] = True
+    img[cell] = 0.92 * bg[cell]
+    neighbour = np.zeros((h, w), bool)
+    neighbour[90:210, 80:120] = True
+    return img, cell, neighbour
+
+
+def test_a_surface_extrapolated_through_the_floor_leaves_the_object_unmeasured():
+    """Measured on this scene: the surface fitted to the one-sided ring is at or below zero under 360 of
+    the cell's 1,600 pixels (down to -13,663) and below 5% of the background median under 440. The code
+    used to clamp it there and carry on, which read this cell at p05 0.04 with 75% of it "dark", and
+    classify removed it. The clamp was a guess, made in the removal direction. The honest answer is that
+    this fit cannot measure this object — and an unmeasured object is kept."""
+    img, cell, neighbour = _cell_straddling_a_step_beside_a_neighbour()
+    assert object_features(img, cell, occupied=neighbour) is None
+    assert classify([float(cell.sum())], [float("nan")], [5000.0], [float("nan")])[0] == "kept"
+
+
+def _crumb_at_the_foot_of_a_steep_ramp():
+    """A crumb at 0.30 of its own background, sitting at the dark foot of a steep ramp that is EXACTLY
+    quadratic, so the fitted surface is the true background and the crumb's ratio is exactly 0.30. Under
+    the crumb that background is 600 grey levels, 7.6% of the ring's median."""
+    h = w = 260
+    _, xx = np.mgrid[0:h, 0:w]
+    bg = 600.0 + 40000.0 * ((xx - 115) / 70.0) ** 2
+    img = bg.copy()
+    crumb = np.zeros((h, w), bool)
+    crumb[115:145, 115:145] = True
+    img[crumb] = 0.30 * bg[crumb]
+    return img, crumb
+
+
+def test_the_background_floor_sits_between_an_extrapolated_surface_and_a_steep_real_one():
+    """BACKGROUND_FLOOR_FRAC is where a fitted surface stops being believed: at or below this fraction of
+    the background median anywhere under the object, the object is UNMEASURED. The 0.05 came with the
+    validation run (the script that measured the 366 objects floored its surface at the same 5%, though it
+    clamped rather than refusing). These two scenes do not derive it; they bracket it at 2.0-7.6% and say
+    what moving it costs, and the equality is the pin inside that bracket."""
+    assert BACKGROUND_FLOOR_FRAC == 0.05
+    assert policy()["background_floor_frac"] == BACKGROUND_FLOOR_FRAC, (
+        "a feature-shaping threshold the decision record does not quote cannot be re-derived from it")
+
+    # Too low a floor. The same step, shallower: the one-sided fit now extrapolates to +2.0% of the median
+    # under the cell (1.8-4.2% over 40 sub-sample seeds, so this does not hang on the seed) — positive, so a
+    # floor at zero lets it through, and the cell (0.92 of its own background) is read at p05 0.39 and
+    # removed as dark.
+    img, cell, neighbour = _cell_straddling_a_step_beside_a_neighbour(low=11500.0)
+    assert object_features(img, cell, occupied=neighbour) is None
+
+    # Too high a floor. Here the surface under the crumb is honestly 7.6% of the median — the fit is exact
+    # — so this is a measurement, and refusing it would hand the rule UNMEASURED and readmit the crumb.
+    img, crumb = _crumb_at_the_foot_of_a_steep_ramp()
+    feat = object_features(img, crumb)
+    assert feat is not None, "a steep but well-fitted background must still be measured"
+    assert feat["p05_d"] == pytest.approx(0.30, abs=0.01)
+    assert classify([float(feat["area_px"])], [feat["p05_d"]], [5000.0], [feat["dark_frac_d"]])[0] == "dark"
+
+
+# ------------------------------------------------------ the caller's window, and what the function costs
+def test_a_window_around_the_object_gives_bit_identical_features_to_the_whole_crop():
+    """object_features is meant to be handed a window of bbox +- pad_px, not the whole well crop (see its
+    docstring for why). That is only safe if the window changes nothing, so this pins that it changes
+    nothing — every key, compared exactly, on a ramp and on a crowded scene."""
+    h = w = 320
+    yy, xx = np.mgrid[0:h, 0:w]
+    bg = 3000.0 + 33000.0 * (xx / (w - 1)) ** 2                  # the shadow ramp, clear of every edge
+    img = (bg + np.random.default_rng(3).normal(0, 50, bg.shape)).astype(np.uint16)
+    obj = ((yy - 160) ** 2 + (xx - 150) ** 2) <= 30 ** 2
+    img[obj] = (bg[obj] * 0.92).astype(np.uint16)
+    neighbour = np.zeros((h, w), bool)
+    neighbour[100:140, 120:190] = True                              # touching it from above
+    for occupied in (None, neighbour):
+        whole = object_features(img, obj, occupied=occupied)
+        rr, cc = np.nonzero(obj)
+        r0, r1 = rr.min() - BACKGROUND_PAD_PX, rr.max() + BACKGROUND_PAD_PX + 1
+        c0, c1 = cc.min() - BACKGROUND_PAD_PX, cc.max() + BACKGROUND_PAD_PX + 1
+        assert r0 >= 0 and c0 >= 0, "the object must sit clear of the edge, or the whole crop clips its ring"
+        window = (slice(r0, r1), slice(c0, c1))
+        windowed = object_features(img[window], obj[window],
+                                   occupied=None if occupied is None else occupied[window])
+        assert whole is not None and windowed == whole
+
+
+def test_object_features_allocates_its_window_not_the_whole_crop():
+    """Measured on this slide's geometry (a 6600 x 6600 uint16 well crop, one 30 x 30 object): handed the
+    whole crop, object_features used to allocate 218 MB and take ~123 ms per object, for features identical
+    to a window's, because it converted the whole image to float32 and OR-ed full-size masks. Both are now
+    done on the window only (0.65 MB, ~62 ms). np.nonzero on the full mask is the one whole-array pass
+    left — that ~62 ms — and only the caller can remove it, by passing a window."""
+    import tracemalloc
+    n = 3000
+    img = np.full((n, n), 20000, dtype=np.uint16)
+    obj = np.zeros((n, n), bool)
+    obj[1500:1530, 1500:1530] = True
+    neighbour = np.zeros((n, n), bool)
+    neighbour[1460:1495, 1500:1530] = True
+    object_features(img, obj, occupied=neighbour)      # a first call pays ~2 MB of one-off lazy set-up
+    tracemalloc.start()
+    try:
+        feat = object_features(img, obj, occupied=neighbour)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert feat is not None
+    # Measured 0.65 MB, whatever the crop size. The bound is a quarter of ONE full-size boolean mask, so a
+    # whole-crop float32 copy (4 bytes a pixel) or a whole-crop OR (1 byte a pixel) cannot fit under it.
+    assert peak < obj.nbytes // 4, (
+        f"{peak / 1e6:.1f} MB allocated for one 30 x 30 object — something is converting the whole crop")
+
+
+def test_object_features_refuses_an_occupied_mask_of_another_shape():
+    """The function slices `occupied` with the object's box, and slicing a larger array does not complain,
+    so an occupied mask from the wrong crop would silently exclude the wrong pixels. It is refused."""
+    img = np.full((200, 200), 20000.0)
+    obj = np.zeros((200, 200), bool)
+    obj[90:120, 90:120] = True
+    with pytest.raises(ValueError, match="does not match"):
+        object_features(img, obj, occupied=np.zeros((260, 260), bool))

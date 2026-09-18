@@ -1946,6 +1946,7 @@ EOF
 - Create `src/raman/imaging/testdata/debris_labelled_366.csv` (**two digests, see Step 1**: 20,343 bytes / sha256 `1160f6e6…` as checked out on Windows, 19,976 bytes / sha256 `bb102b11…` as stored in Git)
 - Create `src/raman/imaging/testdata/README.md`
 - Modify **this plan file** — the follow-up commits that guard the module's constants keep Steps 2, 4, 5, 7 and 8 in step with what actually shipped, and one of them renamed Task 10's driver to `classify_cells`. Those edits are disclosed in their commit messages; the code blocks below are verified to rebuild the two shipped files byte for byte.
+- Modify `RESEARCH_NOTEBOOK.md` — the code-quality follow-up changed how an object is measured (an unfittable background is now UNMEASURED rather than clamped), so it carries its own dated entry rather than waiting for Task 16's.
 - Read only: `src/raman/imaging/contrast.py:1` (docstring precedent), `src/raman/session/testdata/pointlist_sample.csv` + `data/targeting/fixtures/README.md:1` (the two committed-fixture precedents this follows: a small real subset next to its test, with a README recording provenance).
 
 **Two corrections to carry forward.** Both were found by recomputing the rule from the labels rather than trusting the write-up:
@@ -1955,7 +1956,13 @@ EOF
 
 Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaulted a missing dark fraction to `np.ones(...)`, i.e. a **large object with no dark measurement was flagged**. `dark_frac` is now required, because `object_features` always measures it; the fixture carries the real value for all 366 objects, so the counts are unchanged.
 
-**Verified before being written down:** 22 tests, `0.20 s`, `ruff --select F,W605` clean, longest function `object_features` = 53 lines, 0 prints, 0 dangling globals, 0 `_state[`/`art[`. (Written at 19; the constant-guard follow-up added two tests and the `BACKGROUND_PAD_PX` guard a third. The step-by-step counts below are the current ones.)
+**Verified before being written down:** 27 tests, `0.27 s`, `ruff --select F,W605` clean, longest function `object_features` = 70 lines, 0 prints, 0 dangling globals, 0 `_state[`/`art[`. (Written at 19; the constant-guard follow-up added two tests, the `BACKGROUND_PAD_PX` guard a third, and the code-quality follow-up below five more. The step-by-step counts below are the current ones.)
+
+**The code-quality follow-up, and what it changed in the measurement.** Three findings, all fixed with a failing test first:
+
+1. **An unfittable background is now UNMEASURED, not guessed.** `object_features` used to clamp the fitted surface to `BACKGROUND_FLOOR_FRAC` (5%) of the background median and carry on. When the quadratic extrapolates across the object — which a ONE-SIDED ring does, and excluding a touching neighbour is exactly what makes a ring one-sided — the clamp decided the answer, and it decided it in the removal direction: an ordinary cell at 0.92 of its own background, straddling a background step, came back at p05 0.04 with 75% of it "dark" and was classified `dark`. The unclamped surface there is at or below zero under 360 of the cell's 1,600 pixels (down to −13,663) and below the floor under 440. The function now returns **None** — and so the object is kept — whenever the fitted surface is at or below the floor anywhere under the object, because the surface is ONE six-coefficient function: if it is absurd under one pixel it is extrapolating, and the pixels it has not yet driven through the floor are read against the same bad fit. No tolerance fraction was introduced: there is no real-data measurement to set one from, and any tolerance would be a count of pixels allowed to be guessed. `policy()` now quotes the floor beside every decision. **Consequence for the validation, stated so a methods section does not over-claim:** the 366-object feature table was computed by `scratchpad/intensity_features2.py`, which clamped at the same 5%, so the committed fixture is unchanged and the tests' 101/145 and 0/88 still hold for it — but whether any of those 366 objects hit the clamp cannot be read back from the table, and the slide (`E:`) was not mounted to recompute. The only proxy available points the harmless way: every object in the default run whose mean ratio suggests a clamped surface (mean_d > 2, 15 of 10,969) lies outside or within 55 px of the wall, inside the 200 px margin where the darkness arm never votes. A proxy is not a measurement; re-run the fixture's objects through the shipped `object_features` when the slide is next mounted.
+2. **`BACKGROUND_FLOOR_FRAC` is now guarded.** 831144e's message called `BACKGROUND_PAD_PX` "the fifth and the last" shipped number no test could see move. **It was not the last:** `BACKGROUND_FLOOR_FRAC` was a sixth — 0.05 → 0.30 and 0.05 → 0.0 each left all 22 tests green — and it is now pinned by an equality, by `policy()`, and by two scenes that bracket it at 2.0–7.6% (Step 8). A one-step sweep of every module constant after this follow-up shows what is still NOT pinned, so the same claim is not made twice: **`DARK_WALL_MARGIN_PX` can move anywhere from 160.4 to 288.6 px with all 27 tests green** (the fixture's nearest dark objects sit at 160.3 and 288.7 px from the wall, and the synthetic test only brackets it at 150–5000). That is out of this follow-up's scope and is left as a gap to close, not a claim. `BACKGROUND_SAMPLE_SEED` is also invisible (1, 7 and 12345 all leave 27 green), and correctly so: only its being fixed matters, which the determinism test guards. `LABELS` is an unused tuple of the verdict names.
+3. **`object_features` converts and ORs only its window.** Handed a whole 6600 × 6600 `uint16` well crop it used to allocate 218 MB and take ~123 ms per object, because it converted the whole image to `float32` and OR-ed full-size masks before cutting its window; both now happen on the window (0.65 MB). The one whole-array pass left is `np.nonzero` on the object mask (~62 ms at that size), which only the caller can remove — so the docstring now says to pass a `bbox ± pad_px` window and never the whole crop. The features are bit-identical either way (pinned), an `occupied` mask of the wrong shape is now refused rather than silently sliced, and a `tracemalloc` bound pins the in-function saving.
 
 ---
 
@@ -2324,7 +2331,9 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
   MIN_BACKGROUND_SAMPLES = 60
   #: Fixed seed for the sub-sample, so the same crop always yields the same features.
   BACKGROUND_SAMPLE_SEED = 0
-  #: The fitted surface is floored at this fraction of the background median, so a ratio cannot blow up.
+  #: A fitted surface at or below this fraction of the background median anywhere under the object is not
+  #: believed, and the object is left UNMEASURED. Clamping it here instead is a guess, and it guesses dark:
+  #: a one-sided ring (a touching neighbour excluded) can extrapolate the surface through zero.
   BACKGROUND_FLOOR_FRAC = 0.05
 
   LABELS = ("kept", "small", "dark")
@@ -2375,12 +2384,14 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       Every threshold :func:`classify` will accept as an override is an override here too, and the caller
       is meant to build ONE settings dict and hand it to both. A record that quotes a module default while
       the verdict came from an override is a false record, and re-deriving from a false record re-labels.
-      ``DARK_PIXEL_RATIO`` is quoted from the module because ``object_features`` reads it from there too.
+      ``DARK_PIXEL_RATIO`` and ``BACKGROUND_FLOOR_FRAC`` are quoted from the module because
+      ``object_features`` reads them from there too.
       """
       return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
               "dark_wall_margin_px": float(wall_margin_px),
               "large_area_px": int(large_area_px), "large_dark_frac": float(large_dark_frac),
-              "dark_pixel_ratio": float(DARK_PIXEL_RATIO), "remove_dark": bool(remove_dark),
+              "dark_pixel_ratio": float(DARK_PIXEL_RATIO),
+              "background_floor_frac": float(BACKGROUND_FLOOR_FRAC), "remove_dark": bool(remove_dark),
               "validated_um_per_px": float(VALIDATED_UM_PER_PX),
               "um_per_px": None if um_per_px is None else float(um_per_px)}
 
@@ -2398,8 +2409,8 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 
   ```python
   from raman.imaging.debris_filter import (
-      BACKGROUND_PAD_PX, DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX, LARGE_AREA_PX,
-      LARGE_DARK_FRAC, MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX,
+      BACKGROUND_FLOOR_FRAC, BACKGROUND_PAD_PX, DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX,
+      LARGE_AREA_PX, LARGE_DARK_FRAC, MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX,
       area_um2, classify, object_features, policy, wall_distance_px,
   )
   ```
@@ -2544,6 +2555,138 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
       barely[0, :40] = False
       assert int((~barely).sum()) == 40 < MIN_BACKGROUND_SAMPLES
       assert object_features(img, barely) is None
+
+
+  # ----------------------------------------------- a surface too low to divide by: UNMEASURED, not a guess
+  def _cell_straddling_a_step_beside_a_neighbour(low=1000.0, high=40000.0):
+      """An ordinary cell at 0.92 of its OWN background everywhere, straddling a background step at column
+      150, with a touching neighbour filling the left third of its ring. Excluding that neighbour — which
+      object_features must do, see test_a_bright_neighbour_must_be_excluded_from_the_background — leaves a
+      ONE-SIDED ring, and the quadratic fitted to it has to extrapolate across the cell to reach the dark
+      side of the step."""
+      h = w = 260
+      bg = np.full((h, w), low)
+      bg[:, 150:] = high
+      img = bg.copy()
+      cell = np.zeros((h, w), bool)
+      cell[130:170, 120:160] = True
+      img[cell] = 0.92 * bg[cell]
+      neighbour = np.zeros((h, w), bool)
+      neighbour[90:210, 80:120] = True
+      return img, cell, neighbour
+
+
+  def test_a_surface_extrapolated_through_the_floor_leaves_the_object_unmeasured():
+      """Measured on this scene: the surface fitted to the one-sided ring is at or below zero under 360 of
+      the cell's 1,600 pixels (down to -13,663) and below 5% of the background median under 440. The code
+      used to clamp it there and carry on, which read this cell at p05 0.04 with 75% of it "dark", and
+      classify removed it. The clamp was a guess, made in the removal direction. The honest answer is that
+      this fit cannot measure this object — and an unmeasured object is kept."""
+      img, cell, neighbour = _cell_straddling_a_step_beside_a_neighbour()
+      assert object_features(img, cell, occupied=neighbour) is None
+      assert classify([float(cell.sum())], [float("nan")], [5000.0], [float("nan")])[0] == "kept"
+
+
+  def _crumb_at_the_foot_of_a_steep_ramp():
+      """A crumb at 0.30 of its own background, sitting at the dark foot of a steep ramp that is EXACTLY
+      quadratic, so the fitted surface is the true background and the crumb's ratio is exactly 0.30. Under
+      the crumb that background is 600 grey levels, 7.6% of the ring's median."""
+      h = w = 260
+      _, xx = np.mgrid[0:h, 0:w]
+      bg = 600.0 + 40000.0 * ((xx - 115) / 70.0) ** 2
+      img = bg.copy()
+      crumb = np.zeros((h, w), bool)
+      crumb[115:145, 115:145] = True
+      img[crumb] = 0.30 * bg[crumb]
+      return img, crumb
+
+
+  def test_the_background_floor_sits_between_an_extrapolated_surface_and_a_steep_real_one():
+      """BACKGROUND_FLOOR_FRAC is where a fitted surface stops being believed: at or below this fraction of
+      the background median anywhere under the object, the object is UNMEASURED. The 0.05 came with the
+      validation run (the script that measured the 366 objects floored its surface at the same 5%, though it
+      clamped rather than refusing). These two scenes do not derive it; they bracket it at 2.0-7.6% and say
+      what moving it costs, and the equality is the pin inside that bracket."""
+      assert BACKGROUND_FLOOR_FRAC == 0.05
+      assert policy()["background_floor_frac"] == BACKGROUND_FLOOR_FRAC, (
+          "a feature-shaping threshold the decision record does not quote cannot be re-derived from it")
+
+      # Too low a floor. The same step, shallower: the one-sided fit now extrapolates to +2.0% of the median
+      # under the cell (1.8-4.2% over 40 sub-sample seeds, so this does not hang on the seed) — positive, so a
+      # floor at zero lets it through, and the cell (0.92 of its own background) is read at p05 0.39 and
+      # removed as dark.
+      img, cell, neighbour = _cell_straddling_a_step_beside_a_neighbour(low=11500.0)
+      assert object_features(img, cell, occupied=neighbour) is None
+
+      # Too high a floor. Here the surface under the crumb is honestly 7.6% of the median — the fit is exact
+      # — so this is a measurement, and refusing it would hand the rule UNMEASURED and readmit the crumb.
+      img, crumb = _crumb_at_the_foot_of_a_steep_ramp()
+      feat = object_features(img, crumb)
+      assert feat is not None, "a steep but well-fitted background must still be measured"
+      assert feat["p05_d"] == pytest.approx(0.30, abs=0.01)
+      assert classify([float(feat["area_px"])], [feat["p05_d"]], [5000.0], [feat["dark_frac_d"]])[0] == "dark"
+
+
+  # ------------------------------------------------------ the caller's window, and what the function costs
+  def test_a_window_around_the_object_gives_bit_identical_features_to_the_whole_crop():
+      """object_features is meant to be handed a window of bbox +- pad_px, not the whole well crop (see its
+      docstring for why). That is only safe if the window changes nothing, so this pins that it changes
+      nothing — every key, compared exactly, on a ramp and on a crowded scene."""
+      h = w = 320
+      yy, xx = np.mgrid[0:h, 0:w]
+      bg = 3000.0 + 33000.0 * (xx / (w - 1)) ** 2                  # the shadow ramp, clear of every edge
+      img = (bg + np.random.default_rng(3).normal(0, 50, bg.shape)).astype(np.uint16)
+      obj = ((yy - 160) ** 2 + (xx - 150) ** 2) <= 30 ** 2
+      img[obj] = (bg[obj] * 0.92).astype(np.uint16)
+      neighbour = np.zeros((h, w), bool)
+      neighbour[100:140, 120:190] = True                              # touching it from above
+      for occupied in (None, neighbour):
+          whole = object_features(img, obj, occupied=occupied)
+          rr, cc = np.nonzero(obj)
+          r0, r1 = rr.min() - BACKGROUND_PAD_PX, rr.max() + BACKGROUND_PAD_PX + 1
+          c0, c1 = cc.min() - BACKGROUND_PAD_PX, cc.max() + BACKGROUND_PAD_PX + 1
+          assert r0 >= 0 and c0 >= 0, "the object must sit clear of the edge, or the whole crop clips its ring"
+          window = (slice(r0, r1), slice(c0, c1))
+          windowed = object_features(img[window], obj[window],
+                                     occupied=None if occupied is None else occupied[window])
+          assert whole is not None and windowed == whole
+
+
+  def test_object_features_allocates_its_window_not_the_whole_crop():
+      """Measured on this slide's geometry (a 6600 x 6600 uint16 well crop, one 30 x 30 object): handed the
+      whole crop, object_features used to allocate 218 MB and take ~123 ms per object, for features identical
+      to a window's, because it converted the whole image to float32 and OR-ed full-size masks. Both are now
+      done on the window only (0.65 MB, ~62 ms). np.nonzero on the full mask is the one whole-array pass
+      left — that ~62 ms — and only the caller can remove it, by passing a window."""
+      import tracemalloc
+      n = 3000
+      img = np.full((n, n), 20000, dtype=np.uint16)
+      obj = np.zeros((n, n), bool)
+      obj[1500:1530, 1500:1530] = True
+      neighbour = np.zeros((n, n), bool)
+      neighbour[1460:1495, 1500:1530] = True
+      object_features(img, obj, occupied=neighbour)      # a first call pays ~2 MB of one-off lazy set-up
+      tracemalloc.start()
+      try:
+          feat = object_features(img, obj, occupied=neighbour)
+          _, peak = tracemalloc.get_traced_memory()
+      finally:
+          tracemalloc.stop()
+      assert feat is not None
+      # Measured 0.65 MB, whatever the crop size. The bound is a quarter of ONE full-size boolean mask, so a
+      # whole-crop float32 copy (4 bytes a pixel) or a whole-crop OR (1 byte a pixel) cannot fit under it.
+      assert peak < obj.nbytes // 4, (
+          f"{peak / 1e6:.1f} MB allocated for one 30 x 30 object — something is converting the whole crop")
+
+
+  def test_object_features_refuses_an_occupied_mask_of_another_shape():
+      """The function slices `occupied` with the object's box, and slicing a larger array does not complain,
+      so an occupied mask from the wrong crop would silently exclude the wrong pixels. It is refused."""
+      img = np.full((200, 200), 20000.0)
+      obj = np.zeros((200, 200), bool)
+      obj[90:120, 90:120] = True
+      with pytest.raises(ValueError, match="does not match"):
+          object_features(img, obj, occupied=np.zeros((260, 260), bool))
   ```
 
   Run — expected failure: `E   ImportError: cannot import name 'object_features' from 'raman.imaging.debris_filter'`.
@@ -2564,34 +2707,50 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 
       Parameters
       ----------
-      image : (H, W) — the well crop, in the RAW grey levels the camera wrote. Never a display-stretched
-          copy: every ratio below is a ratio of real intensities.
+      image : (H, W) — a WINDOW of the well crop around this one detection, at least its bounding box
+          +- ``pad_px``, in the RAW grey levels the camera wrote. Never a display-stretched copy: every ratio
+          below is a ratio of real intensities. And never the whole well crop: finding this detection's
+          pixels is a pass over every pixel of ``object_mask``, which on a 6600 x 6600 well crop is ~60 ms
+          per detection — minutes per slide at ~9,100 detections — for features bit-identical to a window's.
+          Take every box from one ``scipy.ndimage.find_objects`` over the label image, and slice ``image``,
+          ``object_mask`` and ``occupied`` with it.
       object_mask : (H, W) bool — this detection's pixels.
-      occupied : (H, W) bool, optional — every OTHER detection's pixels in the same crop. They are excluded
-          from the background, because a bright neighbour inside the pad ring tilts the fitted surface up
-          and makes an ordinary object read as dark (measured: p05 0.75 instead of 1.00, and with a
-          brighter neighbour the object is classified "dark" outright).
+      occupied : (H, W) bool, optional — every OTHER detection's pixels in the same window. They are
+          excluded from the background, because a bright neighbour inside the pad ring tilts the fitted
+          surface up and makes an ordinary object read as dark (measured: p05 0.75 instead of 1.00, and with
+          a brighter neighbour the object is classified "dark" outright).
       pad_px : the background ring around the object's bounding box.
 
       Returns
       -------
       dict with ``area_px``, ``mean_d``, ``p05_d``, ``dark_frac_d``, ``grad`` (background range across the
       window over its median — how steep the ramp was) and ``n_background``; or **None** when the object is
-      empty or has too few empty pixels around it to fit a surface. None means UNMEASURED, and
-      :func:`classify` keeps an unmeasured object rather than dropping it.
+      empty, has too few empty pixels around it to fit a surface, or the fitted surface falls to
+      ``BACKGROUND_FLOOR_FRAC`` of the background median or below anywhere under the object. None means
+      UNMEASURED, and :func:`classify` keeps an unmeasured object rather than dropping it.
       """
-      img = np.asarray(image, dtype=np.float32)
+      image = np.asarray(image)
       obj = np.asarray(object_mask, dtype=bool)
-      if obj.shape != img.shape:
-          raise ValueError(f"object_mask shape {obj.shape} does not match image shape {img.shape}")
+      if obj.shape != image.shape:
+          raise ValueError(f"object_mask shape {obj.shape} does not match image shape {image.shape}")
+      if occupied is not None:
+          occupied = np.asarray(occupied)
+          if occupied.shape != image.shape:
+              raise ValueError(f"occupied shape {occupied.shape} does not match image shape {image.shape}")
       rr, cc = np.nonzero(obj)
       if rr.size == 0:
           return None
-      h, w = img.shape
+      h, w = image.shape
       r0, r1 = max(0, int(rr.min()) - pad_px), min(h, int(rr.max()) + pad_px + 1)
       c0, c1 = max(0, int(cc.min()) - pad_px), min(w, int(cc.max()) + pad_px + 1)
-      taken = obj if occupied is None else (np.asarray(occupied, dtype=bool) | obj)
-      by, bx = np.nonzero(~taken[r0:r1, c0:c1])
+      # Everything from here on touches the window only — converting or OR-ing the whole array would cost
+      # O(H x W) per detection. Object indices become window-relative.
+      img = np.asarray(image[r0:r1, c0:c1], dtype=np.float32)
+      taken = obj[r0:r1, c0:c1]
+      if occupied is not None:
+          taken = np.asarray(occupied[r0:r1, c0:c1], dtype=bool) | taken
+      rr, cc = rr - r0, cc - c0
+      by, bx = np.nonzero(~taken)
       if by.size < MIN_BACKGROUND_SAMPLES:
           return None
       if by.size > MAX_BACKGROUND_SAMPLES:
@@ -2599,12 +2758,13 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
               by.size, MAX_BACKGROUND_SAMPLES, replace=False)
           by, bx = by[sel], bx[sel]
       sy, sx = (r1 - r0) / 2.0, (c1 - c0) / 2.0
-      background = img[r0:r1, c0:c1][by, bx].astype(np.float64)
+      background = img[by, bx].astype(np.float64)
       design = _design(by.astype(float), bx.astype(float), sy, sx)
       coef, *_ = np.linalg.lstsq(design, background, rcond=None)
       median = max(float(np.median(background)), 1.0)
-      surface = _design((rr - r0).astype(float), (cc - c0).astype(float), sy, sx) @ coef
-      surface = np.maximum(surface, BACKGROUND_FLOOR_FRAC * median)
+      surface = _design(rr.astype(float), cc.astype(float), sy, sx) @ coef
+      if np.any(surface <= BACKGROUND_FLOOR_FRAC * median):
+          return None
       ratio = img[rr, cc].astype(np.float64) / surface
       fitted = design @ coef
       return {"area_px": int(rr.size), "mean_d": float(ratio.mean()),
@@ -2614,7 +2774,7 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
               "n_background": int(by.size)}
   ```
 
-  Run — expect `22 passed in 0.20s`.
+  Run — expect `27 passed in 0.27s`.
 
 - [ ] **Step 7: mutation-prove the `classify` and `policy` guards**
 
@@ -2636,11 +2796,18 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
   | Guard | Revert this single statement | Test | The red |
   |---|---|---|---|
   | the quadratic surface | in `_design`, `return np.column_stack([np.ones_like(u), u, v, u * u, u * v, v * v])` → `return np.column_stack([np.ones_like(u)])` (a constant background, i.e. the median rule this replaced) | `test_the_quadratic_background_beats_a_median_background_on_a_gradient` | `AssertionError: the fitted surface should read this cell near 1.0, got 0.5162268588773596` / `assert 0.5162268588773596 > 0.85` |
-  | neighbour exclusion | `taken = obj if occupied is None else (np.asarray(occupied, dtype=bool) \| obj)` → `taken = obj` | `test_a_bright_neighbour_must_be_excluded_from_the_background` | `assert 0.6619196482595122 == 1.0 ± 0.01` — and that object is then classified `"dark"` |
+  | neighbour exclusion | `taken = np.asarray(occupied[r0:r1, c0:c1], dtype=bool) \| taken` → `pass` (before the windowing follow-up the statement was `taken = obj if occupied is None else (np.asarray(occupied, dtype=bool) \| obj)` → `taken = obj`, with the same red) | `test_a_bright_neighbour_must_be_excluded_from_the_background` (and `test_the_background_ring_has_to_reach_past_a_touching_neighbour`) | `assert 0.6619196482595122 == 1.0 ± 0.01` — and that object is then classified `"dark"` |
   | seeded sub-sample | `np.random.default_rng(BACKGROUND_SAMPLE_SEED)` → `np.random.default_rng()` | `test_object_features_is_deterministic_even_when_the_background_is_subsampled` | `assert {'area_px': 9...} == {'area_px': 9...}` with `grad`, `mean_d` and `p05_d` differing between two calls on the same array |
 | `DARK_PIXEL_RATIO` — what "a dark pixel" means | `DARK_PIXEL_RATIO = 0.60` → `0.45` | `test_features_of_a_black_crumb_are_dark_all_the_way_through` | `assert 0.45 == 0.6`; with that equality blinded, `assert 0.0 == 1.0` — the object at exactly half its background stops counting as dark, and with it every large-object verdict |
 | `MIN_BACKGROUND_SAMPLES` — the floor under the fit | `MIN_BACKGROUND_SAMPLES = 60` → `3` | `test_object_features_returns_none_when_it_cannot_measure` | `assert 3 == 60`, then `assert 40 < 3`; with both blinded, `assert {…'mean_d': 2.722991531127929…} is None` — six coefficients fitted to 40 pixels, handing the rule a ratio of 2.72 instead of UNMEASURED |
 | `BACKGROUND_PAD_PX` — how far the ring reaches | `BACKGROUND_PAD_PX = 40` → `20` | `test_the_background_ring_has_to_reach_past_a_touching_neighbour` (and `test_the_quadratic_background_beats_a_median_background_on_a_gradient`) | `assert 20 == 40`; with that equality blinded, `assert None is not None` — the ring no longer clears a touching neighbour, so a crowded crumb comes back UNMEASURED and is therefore kept. The gradient test reds too, because its median-background comparison is taken over the same ring on purpose |
+| an unfittable surface is UNMEASURED, not clamped | `if np.any(surface <= BACKGROUND_FLOOR_FRAC * median): return None` → `surface = np.maximum(surface, BACKGROUND_FLOOR_FRAC * median)` (the clamp this replaced) | `test_a_surface_extrapolated_through_the_floor_leaves_the_object_unmeasured`, `test_the_background_floor_sits_between_an_extrapolated_surface_and_a_steep_real_one` | `assert {'area_px': 1600, 'dark_frac_d': 0.75, …} is None` — the ordinary cell on the step is measured against a clamped surface and would be removed as dark; the shallower step gives `dark_frac_d` 0.35 |
+| `BACKGROUND_FLOOR_FRAC` — where a surface stops being believed | `BACKGROUND_FLOOR_FRAC = 0.05` → `0.30`, and separately → `0.0` | `test_the_background_floor_sits_between_an_extrapolated_surface_and_a_steep_real_one` | `assert 0.3 == 0.05` / `assert 0.0 == 0.05`. With the equality blinded: at 0.30 (and at 0.10) `AssertionError: a steep but well-fitted background must still be measured` / `assert None is not None` — a crumb honestly measured at 0.30 is readmitted; at 0.0 `assert {…'dark_frac_d': 0.35…} is None` — the cell on the shallower step is measured through a surface at 2.0% of the median. The two scenes bracket the value at 2.0–7.6%, so a move to 0.03 is caught by the equality alone. The reviewer's own scene (`test_a_surface_extrapolated_…`) stays green at 0.0, correctly: its surface goes below zero, which any floor refuses |
+| `policy()` quotes the floor | drop `"background_floor_frac": float(BACKGROUND_FLOOR_FRAC)` from the record | `test_the_background_floor_sits_between_an_extrapolated_surface_and_a_steep_real_one` | `KeyError: 'background_floor_frac'` |
+| the image is converted on the window only | `img = np.asarray(image[r0:r1, c0:c1], dtype=np.float32)` → `img = np.asarray(image, dtype=np.float32)[r0:r1, c0:c1]` | `test_object_features_allocates_its_window_not_the_whole_crop` | `36.6 MB allocated for one 30 x 30 object` / `assert 36605492 < (9000000 // 4)` |
+| the masks are OR-ed on the window only | `taken = np.asarray(occupied[r0:r1, c0:c1], dtype=bool) \| taken` → `taken = (np.asarray(occupied, dtype=bool) \| obj)[r0:r1, c0:c1]` | `test_object_features_allocates_its_window_not_the_whole_crop` | `9.6 MB allocated for one 30 x 30 object` / `assert 9641792 < (9000000 // 4)` |
+| a wrong-shape `occupied` is refused | `if occupied.shape != image.shape:` → `if False:` | `test_object_features_refuses_an_occupied_mask_of_another_shape` | `Failed: DID NOT RAISE <class 'ValueError'>` — the larger mask is sliced silently |
+| a window gives the same features as the whole crop | `sy, sx = (r1 - r0) / 2.0, (c1 - c0) / 2.0` → `sy, sx = h / 2.0, w / 2.0` (a window-dependent scaling, the kind of slip windowing invites) | `test_a_window_around_the_object_gives_bit_identical_features_to_the_whole_crop` | `assert {…} == {…}` with `grad`, `mean_d` and `p05_d` differing between the window and the whole crop. The test passes on the pre-windowing code too, by design: it pins that windowing changed nothing |
 
 - [ ] **Step 9: run the static guards this change can trip**
 
@@ -2650,7 +2817,7 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
   git check-ignore -v src/raman/imaging/testdata/debris_labelled_366.csv
   ```
 
-  All pass, verified: longest function `object_features` = **53 lines** against `MAX_FN_LINES = 803`; **0** `_state[`/`art[` subscripts so `MAX_SUBSCRIPTS = 441` is untouched; **0** dangling globals; **0** `print`. The last command must print nothing (exit 1) — the fixture is **not** gitignored; `.gitignore:13` only covers `/data/*`. As in Task 5, no widget, `AppState` key or flow is added, so the Qt-side guards (`test_ui_titlecase`, `test_targeting_surface`, `test_self_attrs_exist`, `test_no_conditional_state_restore`, `test_save_state`, panel-placement fixtures, `src/raman/app/test_gui_flows.py`'s `FLOWS` key set) are not in play. Do **not** run the full suite.
+  All pass, verified: longest function `object_features` = **70 lines** (53 before the code-quality follow-up) against `MAX_FN_LINES = 803`; **0** `_state[`/`art[` subscripts so `MAX_SUBSCRIPTS = 441` is untouched; **0** dangling globals; **0** `print`. The last command must print nothing (exit 1) — the fixture is **not** gitignored; `.gitignore:13` only covers `/data/*`. As in Task 5, no widget, `AppState` key or flow is added, so the Qt-side guards (`test_ui_titlecase`, `test_targeting_surface`, `test_self_attrs_exist`, `test_no_conditional_state_restore`, `test_save_state`, panel-placement fixtures, `src/raman/app/test_gui_flows.py`'s `FLOWS` key set) are not in play. Do **not** run the full suite.
 
 - [ ] **Step 10: commit**
 
@@ -2692,9 +2859,9 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 - `well_detection.circle_contains` is the membership predicate spec §5.3 asks for; the task that edits `src/raman/session/capture_split.py:214` `region_of_point(regions: dict, x, y) -> str | None` must **call** it rather than write a second copy of the test.
 - `well_to_state` / `circle_from_state` are the `state["slide_region_wells"]` record from spec §4. This task only makes and validates the record; adding the key to `SAVABLE_KEYS`, the session manifest and the unconditional restore path belongs to the state task, which should call these two functions. Note the record deliberately has **no** `row`/`col` — the well id carries those.
 - `find_wells` raises `ValueError` on a grid above 4 × 6; the panel must catch it and surface the message, since spec §7 requires refusing such a grid at Find Wells.
-- Both tasks together add **69 tests / ~5.6 s** to the fast suite when `E:` is absent (68 run, 1 skipped for the unmounted slide), more with the real slide mounted. The figure first written here was 42; Task 5's rim-cue and consensus follow-ups and Task 6's constant guards account for the rest, so re-measure rather than quoting this if either grows again.
+- Both tasks together add **74 tests** to the fast suite when `E:` is absent (73 run, 1 skipped for the unmounted slide), more with the real slide mounted. The figure first written here was 42; Task 5's rim-cue and consensus follow-ups and Task 6's constant guards and code-quality follow-up account for the rest. The ~5.6 s last quoted was measured at 69; Task 6's file has since gone from 0.20 s to 0.27 s, so re-measure rather than quoting either if they grow again.
 - **Task 10 and Task 16: re-extract your section from HEAD**, not from a copy taken earlier. Task 6's follow-up commits changed both — Task 10's driver is now `classify_cells` (calling it `classify` would overwrite the validated array-level rule and take all seven fixture tests with it), its `classify_cells` bullet now carries a measured requirement to hand `object_features` a window rather than the whole well crop, and Task 16's second methodological decision now carries both of this task's corrections in the form they were recomputed.
-- For the notebook entry (spec §8): the two Task-6 corrections above, the cv2→scipy port and its measured equivalence on the real file, and the refutation that is now pinned by a test — a median background is not a cheaper substitute for the fitted surface.
+- For the notebook entry (spec §8): the two Task-6 corrections above, the cv2→scipy port and its measured equivalence on the real file, the refutation that is now pinned by a test — a median background is not a cheaper substitute for the fitted surface — and the code-quality follow-up's change to the measurement: an object whose fitted surface falls to 5% of the background median or below anywhere under it is now UNMEASURED and kept, where the validation run clamped the surface there and measured anyway (see the paragraph under "Verified before being written down" for why, and for what that does and does not change about the 366-object validation).
 
 ---
 
@@ -3878,9 +4045,9 @@ WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933
 - **`is_debris(cell, *, policy=None) -> bool | None`** — the per-cell predicate this task injects as `_decide`. New name, no collision; add it in Step 3 as a thin wrapper that reads the cell's stored metrics, calls `classify` on one-element arrays and returns `None` when a metric it needs is absent (so `redecide` can report "cannot be recomputed" rather than guess).
 - **`classify_cells(snapshot, bf, *, shapes=None, progress=None) -> {"verdicts": …, "policy": …}`** — the driver that walks the pixels of every detection, calls `object_features` then `classify`, and returns the verdicts plus the `policy()` record. This is the name Step 6's worker closure and Step 7's monkeypatch use below; the steps have been updated accordingly.
 
-  **`classify_cells` must hand `object_features` a WINDOW, never the whole well crop.** `object_features` is window-relative from its bounding box onward, but the two lines above that box — `np.asarray(image, dtype=np.float32)` and `np.nonzero(object_mask)` — are O(whole array), so passing the full crop makes every single detection pay for all of it. Measured on this slide's geometry (a 6600 × 6600 crop, spec §5.1's fitted r ≈ 3299 px, one 30 × 30 object): **126 ms** per object from `uint16`, **74 ms** from `float32`, against **0.5 ms** for the same object measured over a pre-cut `bbox ± BACKGROUND_PAD_PX` window. Over the diameter-90 run's ~9,100 detections that is 11–19 minutes of pure overhead behind an operator-facing "Remove debris" button. The features are **bit-identical** either way — verified, all six keys, because the padded window is clipped identically inside the function and the background sub-sample is seeded — so this is waste, not a trade-off.
+  **`classify_cells` must hand `object_features` a WINDOW, never the whole well crop** — its docstring now says so. Task 6's code-quality follow-up made `object_features` convert and OR only its own window, which halved the whole-crop cost, but one O(whole array) pass is left and only the caller can remove it: `np.nonzero(object_mask)`, which finds the object's box. Measured on this slide's geometry (a 6600 × 6600 `uint16` crop, spec §5.1's fitted r ≈ 3299 px, one 30 × 30 object): **~62 ms** per object handed the whole crop (it was **126 ms** before that follow-up, with a 218 MB transient allocation), against **~0.8 ms** for the same object measured over a pre-cut `bbox ± BACKGROUND_PAD_PX` window. Over the diameter-90 run's ~9,100 detections that is still about 9 minutes of pure overhead behind an operator-facing "Remove debris" button. The features are **bit-identical** either way — pinned by `test_a_window_around_the_object_gives_bit_identical_features_to_the_whole_crop`, because the padded window is clipped identically inside the function and the background sub-sample is seeded — so this is waste, not a trade-off.
 
-  So slice `bbox ± BACKGROUND_PAD_PX` out of the image, the object mask **and** `occupied`, and pass the three windows. Get the boxes from **one** `scipy.ndimage.find_objects` over the label image (measured: **67 ms** for all of them at once) or from the stored outlines — **not** from a per-object `np.nonzero` on a full-size mask, which is 62 ms each on its own and gives the whole saving straight back. If a later version does pass whole crops anyway, it must measure and record the per-well cost rather than assume it; nothing in the fast suite sees this, because every test in `test_debris_filter.py` is a 200–400 px toy array.
+  So slice `bbox ± BACKGROUND_PAD_PX` out of the image, the object mask **and** `occupied`, and pass the three windows (a wrong-shape `occupied` is now refused with a `ValueError`). Get the boxes from **one** `scipy.ndimage.find_objects` over the label image (measured: **67 ms** for all of them at once) or from the stored outlines — **not** from a per-object `np.nonzero` on a full-size mask, which is 62 ms each on its own and gives the whole saving straight back. If a later version does pass whole crops anyway, it must measure and record the per-well cost rather than assume it; the fast suite pins only the in-function half (`test_object_features_allocates_its_window_not_the_whole_crop`), not what the caller passes. And `object_features` now has a third reason to return **None**: a fitted surface at or below `BACKGROUND_FLOOR_FRAC` of the background median anywhere under the object. `classify_cells` must pass NaN for every None, whatever its cause, so the object is kept.
 
 **Dependency, stated plainly:** the classification rule lives in `raman/imaging/debris_filter.py` (spec §5.2), built by the debris-rule task — Task 6 has landed `classify`, `object_features`, `policy`, `wall_distance_px` and `area_um2`, but **neither `is_debris` nor `classify_cells` exists yet**. This task does not duplicate the rule. The rule is **injected** at the single call site, the repo's own idiom (`plan_slide_regions`'s `split`, `write_slide_wells`'s `materialize`), and every test here injects a fake. Everything in this task therefore lands and passes on its own; only `_on_remove_debris`, which imports `debris_filter` inside its worker closure, needs the other task — and it fails through the existing `on_error` path with a readable line rather than crashing. **Do not stub `debris_filter`** — that would hide its absence.
 
@@ -7299,6 +7466,8 @@ The entry quotes what these print. Do not copy a threshold out of the spec: the 
 
 1. **Cell diameter 90 px, and how it was judged.** Blind: two judges, 93% agreement, on 69 verified misses from the default run. At diameter 90, **59%** of those misses were captured whole against **9%** at the default, and cells already captured improved from 85% to 90%. Cost: 7.5 min against 26 min for 18 wells, and 9,088 detections against 9,547. State plainly that this was judged on ONE slide, and that whether 90 px generalises — or whether the app should estimate it per slide — is open (spec §9.3).
 2. **The debris thresholds as shipped**, in pixels with the scale they were validated at, quoted from Step 1's output: minimum cell area **517 px²** (= 450 µm² at 0.933 µm/px), dark `p05` < **0.70** of a **quadratic background surface fitted to the empty pixels around the object**, a wall margin of **200 px**, and the large-object rider — an object of **2,298 px² or more** (= 2000 µm² at 0.933 µm/px; the spec gives only the µm² figure, so the pixel value was derived and is pinned by a test) additionally needs **≥ 20%** of its pixels below **0.60 ×** its own fitted background.
+
+   **Also state when an object is NOT measured, because it changed after the validation.** An object is left unmeasured — and therefore kept — when fewer than **60** empty pixels surround it, or when the fitted surface falls to **5%** of the background median or below anywhere under it (a one-sided ring, left when a touching neighbour is excluded, can extrapolate the quadratic through zero). The validation run clamped the surface at that 5% and measured anyway; the shipped code refuses, because the clamp guessed and guessed dark. Quote Task 6's paragraph on what that does and does not change about the 366-object validation — the fixture's counts still hold, but whether any of those objects hit the clamp is unverified unless the slide was mounted and they were re-measured.
 
    **State the validation the way Task 6 recomputed it from the labels, because the spec's wording conflates the two arms.** Blind, double-labelled, 366 objects: the whole rule removes **101 of the 145** objects labelled debris, wall-or-PDMS or fibre-or-scratch; the **darkness arm removes 0 of the 88** objects labelled cell or rounded cell — that "0 of 88" is the darkness arm's claim and not the whole rule's. The **minimum-area arm removes 5** of those 88, at **214, 251, 324, 467 and 499 px²** (186–434 µm²), every one below the 517 px² cutoff by design rather than by mistake. Write both sentences; do not let either hide behind the other.
 
