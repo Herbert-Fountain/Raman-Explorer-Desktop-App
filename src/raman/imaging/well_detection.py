@@ -57,13 +57,15 @@ an upper bound now: it was measured while every rim fit rebuilt the two whole-im
 and they are now built once per slide (:func:`_rim_cue_maps`). On an 18-well scene at the real overview
 size the hoist cut detection from about 7.1 s to about 2.1 s for bit-identical wells, so the real slide
 should now detect in appreciably under 8.6 s — but that is an inference from a synthetic scene, and the
-figure is
-not re-measured until someone runs the real-slide test with the drive mounted. That CV describes
-the DETECTOR's output and not a part-to-part tolerance of the wells: three of the 18 radii are the
-rim-less wells the fixed-radius refit pinned to the slide consensus, so they carry no independent
-diameter and sit exactly at the median by construction. Over the 15 freely fitted wells alone the CV is
-0.918%, which is the figure to quote when the question is how uniform the manufactured parts are. Read
-all of these figures as the provenance they have: that slide lives on an external drive, so
+figure is not re-measured until someone runs the real-slide test with the drive mounted.
+
+The 0.834% diameter CV describes the DETECTOR's output and not a part-to-part tolerance of the wells:
+three of the 18 radii are the rim-less wells the fixed-radius refit pinned to the slide consensus, so they
+carry no independent diameter and sit exactly at the median by construction. Over the 15 freely fitted
+wells alone the CV is 0.918%, which is the figure to quote when the question is how uniform the
+manufactured parts are.
+
+Read all of these figures as the provenance they have: that slide lives on an external drive, so
 ``test_detects_all_eighteen_wells_of_the_real_slide`` SKIPS whenever the drive is absent and the numbers
 above are NOT re-checked on an ordinary test run. Re-run that test with the drive mounted before quoting
 any of them, and correct them here if the detector has moved.
@@ -179,14 +181,25 @@ def _collapse(sub, iy: int, ix: int):
 
 
 def overview_from_array(plane, *, target_px: int = DEFAULT_OVERVIEW_TARGET_PX) -> Overview:
-    """An :class:`Overview` from a plane the caller ALREADY holds in memory.
+    """An :class:`Overview` from a plane the caller ALREADY holds in memory, shaped (H, W) or (H, W, C).
 
     This is the app's path: it is holding a float32 copy of the slide (4.99 GB for the real one), so
     striding that copy costs one 15 MB array and no second read of a 2.5 GB file.
+
+    Unlike :func:`read_overview`, which locates Y and X from the tiff series' own ``axes`` string, a bare
+    array carries no layout at all, so axes 0 and 1 have to be TAKEN as Y and X. A channel-FIRST plane is
+    therefore refused rather than mis-read: a ``(3, H, W)`` array used to come back as ``frame_hw=(3, 900)``
+    and a ``(1, 300)`` image, and :func:`find_wells` then died on that with "not enough values to unpack"
+    from deep inside the candidate scan, with nothing naming the real cause.
     """
     a = np.asarray(plane)
     if a.ndim < 2:
         raise ValueError(f"plane must be at least 2-D, got shape {a.shape}")
+    if a.ndim > 2 and a.shape[-1] > 4:
+        raise ValueError(f"plane must be (H, W) or (H, W, C) with at most 4 channels, got shape {a.shape}: "
+                         f"axes 0 and 1 are read as Y and X, so this looks channel-first and would be "
+                         f"strided as a {int(a.shape[0])}-pixel-tall image. Move the channel axis last, or "
+                         f"read the file with read_overview, which finds Y/X in the tiff's own axes string")
     hw = (int(a.shape[0]), int(a.shape[1]))
     s = stride_for(hw, target_px)
     return Overview(image=_collapse(a[::s, ::s], 0, 1), stride=s, frame_hw=hw)
@@ -231,6 +244,14 @@ def _local_sd(img, win: int):
 
     One implementation for both texture cues — the wide window the matched filter scores on and the 3 x 3
     window the rim fit's texture onset reads — so the two cannot drift apart.
+
+    Deliberately NOT shared with `raman/imaging/cut_out_roi.py`, which computes the same
+    ``sqrt(E[X^2] - E[X]^2)`` on the same ``mode="reflect"`` edges (scipy's default, which that copy leaves
+    implicit): there it is three statements inlined in the middle of ``detect_cut_out_roi`` rather than a
+    helper that module exports, so importing it would mean either publishing a new name out of a module this
+    one otherwise only takes its style from, or reaching into a private. The numbers are interchangeable;
+    only the packaging is not. Written down here so the next reader does not have to make the comparison
+    again.
     """
     a = np.asarray(img, dtype=np.float32)
     m = ndi.uniform_filter(a, win, mode="reflect")
@@ -350,8 +371,8 @@ def _rim_cue_maps(img):
 
 
 def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, maps=None):
-    """Rim samples ``(angle, x, y, from_texture_cue)``, the number of rays that were in frame, and the
-    well's floor level. Rays that leave the frame are DROPPED, not extrapolated.
+    """Rim samples ``(angle, x, y, from_texture_cue)`` and the number of rays that were in frame. Rays
+    that leave the frame are DROPPED, not extrapolated.
 
     ``maps`` is the :func:`_rim_cue_maps` pair for ``img``; passing it in is what keeps the whole-image
     filters out of the per-candidate loop. Left None it is computed here, so this helper stays usable alone.
@@ -363,7 +384,7 @@ def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, maps=N
     px, py = cx + 0.6 * r * xx[keep], cy + 0.6 * r * yy[keep]
     ok = (px >= 0) & (px < W - 1) & (py >= 0) & (py < H - 1)
     if ok.sum() < 50:                               # centre too far outside the frame to sample a floor
-        return np.zeros((0, 4)), 0, float("nan")
+        return np.zeros((0, 4)), 0
     floor = ndi.map_coordinates(sm, [py[ok], px[ok]], order=1)
     level = float(np.median(floor))
     radii = np.arange(band[0] * r, band[1] * r, step)
@@ -421,7 +442,7 @@ def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, maps=N
             continue
         rr = radii[0] + k * step
         pts.append((ang[i], cx + rr * math.cos(ang[i]), cy + rr * math.sin(ang[i]), cue))
-    return np.array(pts, dtype=np.float64).reshape(-1, 4), n_in_frame, level
+    return np.array(pts, dtype=np.float64).reshape(-1, 4), n_in_frame
 
 
 def _mad_keep(res, keep, floor_px):
@@ -509,8 +530,8 @@ def _refine(img, cx, cy, r, n_rays=RAYS, rounds=3, fixed_r=None, maps=None):
     # well at all, so no single-statement mutation can go red on the claim.
     info = None
     for _ in range(rounds):
-        pts, n_frame, _level = _rim_points(img, cx, cy, r if fixed_r is None else fixed_r,
-                                           n_rays=n_rays, maps=maps)
+        pts, n_frame = _rim_points(img, cx, cy, r if fixed_r is None else fixed_r,
+                                   n_rays=n_rays, maps=maps)
         if len(pts) < MIN_RIM_POINTS:
             return info
         if fixed_r is not None:
@@ -574,6 +595,13 @@ def _fit_candidates(ov, cands, r_dom):
     candidate is then re-fitted with its radius PINNED to that consensus and comes back flagged
     ``radius_fixed``, which is what recovers a well whose rim survives over too little of its circumference
     to size itself. With no strong fit at all the consensus falls back to the scanned ``r_dom``.
+
+    "Clearly good" means the same thing here as at the acceptance gate, ``ACCEPT_RMS_FRAC`` included, and
+    deliberately so: the consensus is the diameter every ``radius_fixed`` well REPORTS, so a circle this
+    detector is about to refuse as unfittable must not get a vote on it. Support and angular coverage alone
+    were not enough — the smooth patch between the wells free-fits 98.9% of its rays as inliers over all 36
+    angular bins while landing 17.6% under the true radius at an RMS of 6.3% of it, and on a frame holding
+    only one real well the median cannot outvote that.
     """
     # Built once for the whole slide: neither map depends on the candidate, and recomputing them per rim
     # fit cost 0.092 s and ~75 MB of transient on every one of the 54-plus fits an 18-well slide asks for.
@@ -585,7 +613,8 @@ def _fit_candidates(ov, cands, r_dom):
             "ang_coverage": 0.0, "texture_cue_frac": 0.0, "radius_fixed": False}
         fits.append(dict(f, score=sc, cand=(x, y)))
     strong = {i for i, f in enumerate(fits)
-              if f["inlier_frac"] >= STRONG_INLIER_FRAC and f["ang_coverage"] >= STRONG_ANG_COVERAGE}
+              if f["inlier_frac"] >= STRONG_INLIER_FRAC and f["ang_coverage"] >= STRONG_ANG_COVERAGE
+              and np.isfinite(f["r"]) and f["rms"] < ACCEPT_RMS_FRAC * f["r"]}
     consensus = float(np.median([fits[i]["r"] for i in strong])) if strong else r_dom
     for i, f in enumerate(fits):
         if i in strong and abs(f["r"] / consensus - 1) < STRONG_RADIUS_TOL:
@@ -601,7 +630,12 @@ def _accept_and_grid(fits, consensus, want=None):
     """Gate the fits, then name what survives: ``(accepted fits, row_of, col_of, n_rows, n_cols)``.
 
     Acceptance is radius agreement with the consensus, rim support, angular coverage and fit RMS, taking the
-    best-supported fits first so a weaker circle overlapping one already accepted is dropped. Rows and
+    best-supported fits first so a weaker circle overlapping one already accepted is dropped. When more
+    circles survive than ``want`` expects, the extras dropped are the worst FITS on that same ranking — rim
+    support, with relative RMS as the tie-break because support saturates near 1 on every good fit — and NOT
+    the faintest candidates. The matched filter's candidate response measures a different thing and
+    disagrees with fit quality in general: a bright smooth patch between the wells scores well and fits
+    badly, so trimming on the response could drop a real well in favour of a false positive. Rows and
     columns then come from 1-D gap clustering rather than a lattice fit, because the real grid is not rigid.
 
     Raises ``ValueError`` when the grid cannot be named: larger than ``MAX_GRID_ROWS`` x ``MAX_GRID_COLS``,
@@ -620,7 +654,7 @@ def _accept_and_grid(fits, consensus, want=None):
     if want is not None and len(acc) > want:
         _logger.warning("well detection accepted %d circles but %d were expected — dropping the %d "
                         "weakest", len(acc), want, len(acc) - want)
-        acc = sorted(acc, key=lambda f: -f["score"])[:want]
+        acc = sorted(acc, key=lambda f: (-f["inlier_frac"], f["rms"] / f["r"]))[:want]
     if want is not None and len(acc) < want:
         _logger.warning("well detection found only %d of the %d expected wells — add the rest by hand",
                         len(acc), want)
@@ -648,10 +682,12 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     """Detect circular wells in a strided overview; return :class:`Well`s in PARENT pixels, row-major.
 
     ``stride`` is the overview's decimation factor (see :class:`Overview`). ``expected`` is a HINT: when
-    more wells are accepted than expected, the weakest-scoring extras are dropped; when fewer are found
+    more wells are accepted than expected, the worst-FITTING extras are dropped; when fewer are found
     nothing is invented — the caller gets what was there and a warning is logged. ``0`` (and ``None``)
     means "let the detector decide"; anything that is not a whole count is refused, because a negative and
-    a fraction were both truthy and each silently dropped wells that had been found.
+    a fraction were both truthy and each silently dropped wells that had been found. That refusal is always
+    a ``ValueError`` naming ``expected``, including for a non-finite value, which is why finiteness is
+    tested before the conversion rather than left to it.
 
     ``min_diameter_px``/``max_diameter_px`` bound the radius the matched filter SCANS, in PARENT pixels.
     They are a search range and NOT a constraint on the answer: the radius returned comes from the rim fit
@@ -675,7 +711,11 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     # Validate BEFORE converting: `int()` is what made every bad count silent. A negative was truthy, so
     # `len(acc) > -1` dropped a well; a fraction is truthy too and truncates to 0, so `len(acc) > 0` dropped
     # every well that was found and handed back an empty slide.
-    if expected is not None and (int(expected) != expected or int(expected) < 0):
+    # Finiteness FIRST, and not left to the conversion: `int(float("inf"))` raises `OverflowError`, which a
+    # caller guarding a restored or spin-box-derived count with `except ValueError` does not catch at all,
+    # and `int(float("nan"))` raises CPython's own ValueError, whose message never mentions `expected`.
+    if expected is not None and (not math.isfinite(float(expected)) or int(expected) != expected
+                                 or int(expected) < 0):
         raise ValueError(f"expected must be a whole well count, or 0 to let the detector decide, "
                          f"got {expected!r}")
     want = int(expected) if expected else None        # 0 and None both mean "let the detector decide"

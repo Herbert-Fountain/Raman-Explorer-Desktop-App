@@ -124,6 +124,22 @@ def test_overview_from_array_strides_and_records_the_full_frame_size():
         "at stride 1 the slice is already contiguous float32, which is where aliasing hides"
 
 
+def test_overview_from_array_refuses_a_channel_first_plane():
+    """An array handed over in memory carries no layout, so axes 0 and 1 are taken as Y and X — which is
+    exactly the assumption ``read_overview`` refuses to make, locating Y/X from the tiff series' ``axes``
+    string instead. A planar (3, H, W) plane must therefore be REFUSED rather than mis-read: it used to come
+    back as ``frame_hw=(3, 900)`` and a (1, 300) image, and ``find_wells`` then died with "not enough values
+    to unpack" from inside the candidate scan, with nothing pointing at the layout.
+    """
+    with pytest.raises(ValueError, match="channel-first"):
+        overview_from_array(np.zeros((3, 900, 1500), np.uint16), target_px=300)
+    # The control: channel-LAST is the layout this entry point does support, and it must still collapse.
+    rgb = np.stack([np.full((900, 1500), 7.0, np.float32)] * 3, axis=-1)
+    ov = overview_from_array(rgb, target_px=300)
+    assert ov.frame_hw == (900, 1500) and ov.image.shape == (180, 300)
+    assert np.allclose(ov.image, 7.0)
+
+
 def _write_layout(path, layout, base):
     """Write ``base`` as one of the tiff layouts read_overview has to cope with, and return the array the
     strided read should reproduce.
@@ -299,10 +315,10 @@ def test_cue_b_declines_rather_than_inventing_a_rim_when_the_pdms_is_barely_text
         return np.clip(img, 0, 65535).astype(np.float32), cx, cy
 
     img, cx, cy = rim_less(700.0)                    # 1.56x: no plateau worth the name
-    pts, _n, _level = _rim_points(img, cx, cy, R_OV, maps=_rim_cue_maps(img))
+    pts, _n = _rim_points(img, cx, cy, R_OV, maps=_rim_cue_maps(img))
     assert pts.size == 0 or pts[:, 3].sum() == 0, "cue B invented a rim out of the floor's own scatter"
     img, cx, cy = rim_less(1000.0)                   # 2.22x: above the guard, and it must still work
-    pts, _n, _level = _rim_points(img, cx, cy, R_OV, maps=_rim_cue_maps(img))
+    pts, _n = _rim_points(img, cx, cy, R_OV, maps=_rim_cue_maps(img))
     assert pts.size and pts[:, 3].sum() > 0.9 * len(pts), "the control lost cue B altogether"
     found = np.hypot(pts[:, 1] - cx, pts[:, 2] - cy)
     assert abs(float(np.median(found)) - R_OV) < 0.02 * R_OV, "and the rim it found must be the wall"
@@ -326,6 +342,53 @@ def test_a_smooth_patch_on_the_pdms_is_not_a_well():
     wells = find_wells(img, stride=STRIDE)
     assert len(wells) == 2, "a textureless patch with no wall was accepted as a well"
     assert all(abs(w.cx - 218.0 * STRIDE) > R_OV * STRIDE for w in wells)
+
+
+def test_a_circle_the_detector_calls_unfittable_does_not_set_the_slide_consensus():
+    """The consensus radius is what every ``radius_fixed`` well REPORTS as its diameter, so only a circle
+    the detector would itself accept may vote on it.
+
+    The smooth patch is the case that separates the two gates. It is support-rich and fully covered — 98.9%
+    of its rays end up inliers, over all 36 angular bins — while fitting terribly: r = 49.42 overview px at
+    an RMS of 6.3% of that radius, three times the 2% (``ACCEPT_RMS_FRAC``) the acceptance gate allows. A
+    strong set that asked only for support and coverage therefore let a circle the detector was about to
+    refuse into the vote that sizes every other well.
+
+    With three real wells the median hides that, and every other scene in this file has at least two, which
+    is why this went unseen. With ONE real well it does not hide: the consensus came out at the median of
+    60.21 and 49.42, so the single genuine well was re-fitted with its radius pinned to 54.81 — 8.6% under
+    the true radius, and 9.0% under its own excellent free fit of 60.21 — and handed back flagged
+    ``radius_fixed``, as though its rim had been inferred rather than measured.
+    """
+    from raman.imaging.well_detection import (
+        ACCEPT_RMS_FRAC, STRONG_ANG_COVERAGE, STRONG_INLIER_FRAC, _fit_candidates, _refine, _rim_cue_maps,
+        _scan_candidates)
+    ov = _smooth_patch(_slide([(80.0, 110.0, R_OV)], shape=(240, 440)), 218.0, 112.0, R_OV)
+    r_dom, cands = _scan_candidates(ov, float(STRIDE), None, None)
+    # The control first, at the seam and from the candidate the scan really produced: the patch has to be
+    # support-strong AND fit badly, or this scene stops exercising the gate and the test would pass for the
+    # wrong reason (the patch dropping out as a candidate, or failing to fit at all).
+    maps = _rim_cue_maps(ov)
+    patch = [_refine(ov, x, y, r_dom, maps=maps)
+             for x, y, _sc in cands if math.hypot(x - 218.0, y - 112.0) < 5.0]
+    assert patch and patch[0] is not None, "the smooth patch is no longer a candidate that fits at all"
+    assert (patch[0]["inlier_frac"] >= STRONG_INLIER_FRAC
+            and patch[0]["ang_coverage"] >= STRONG_ANG_COVERAGE), \
+        "the patch is no longer support-strong, so this scene no longer reaches the consensus gate"
+    assert patch[0]["rms"] >= ACCEPT_RMS_FRAC * patch[0]["r"], \
+        "and the detector must still consider this circle unfittable"
+    _fits, consensus = _fit_candidates(ov, cands, r_dom)
+    assert abs(consensus - R_OV) < 0.02 * R_OV, (
+        f"the slide consensus came out at {consensus:.2f} overview px against a true {R_OV}, so a circle "
+        f"the acceptance gate refuses was allowed to vote on the diameter every pinned well reports")
+    wells = find_wells(ov, stride=STRIDE)
+    assert len(wells) == 1, "the smooth patch was accepted as a well"
+    assert abs(wells[0].cx - 80.0 * STRIDE) < 2 * STRIDE, "the surviving circle is the real well"
+    assert abs(wells[0].r - R_OV * STRIDE) < 0.02 * R_OV * STRIDE, (
+        f"the one real well reported a radius of {wells[0].r / STRIDE:.2f} overview px against a true "
+        f"{R_OV}, having been pinned to a consensus an unfittable circle helped set")
+    assert wells[0].radius_fixed is False, \
+        "a well whose own free fit is good must not come back flagged as inferred"
 
 
 def _fit(cx, cy, r=60.0, score=1.0):
@@ -359,6 +422,26 @@ def test_refuses_two_wells_that_cluster_into_the_same_grid_cell():
         _accept_and_grid([_fit(100.0, 100.0), _fit(148.0, 148.0)], 60.0)
 
 
+def test_the_expected_trim_drops_the_worst_fit_and_not_the_dimmest_candidate():
+    """When more circles are accepted than expected, the one dropped must be the worst FIT.
+
+    Acceptance walks the fits best-supported first, so ranking the trim by the matched filter's candidate
+    response instead put two different orderings of "weakest" in one function. The two disagree in general —
+    a bright smooth patch scores well and fits badly — so the trim could keep a false positive in preference
+    to a real well. Driven at the seam because no synthetic scene produces a high-scoring bad fit alongside
+    a low-scoring good one on purpose.
+    """
+    from raman.imaging.well_detection import _accept_and_grid
+    bright_but_ragged = {**_fit(100.0, 100.0, score=5.0), "inlier_frac": 0.30, "rms": 1.1}
+    dim_but_clean = {**_fit(240.0, 100.0, score=1.0), "inlier_frac": 0.99, "rms": 0.2}
+    # The control first: with nothing to trim, both of these pass the acceptance gate.
+    both, _r, _c, _nr, _nc = _accept_and_grid([bright_but_ragged, dim_but_clean], 60.0)
+    assert len(both) == 2
+    kept, _r, _c, _nr, _nc = _accept_and_grid([bright_but_ragged, dim_but_clean], 60.0, want=1)
+    assert len(kept) == 1
+    assert kept[0]["cx"] == 240.0, "the trim kept the brighter candidate over the better fit"
+
+
 def test_refuses_a_grid_larger_than_the_well_ids_can_name():
     img = _slide([(60.0, 55.0 + i * 98.0, 40.0) for i in range(5)], shape=(510, 130))
     with pytest.raises(ValueError, match="A1..D6"):
@@ -366,8 +449,14 @@ def test_refuses_a_grid_larger_than_the_well_ids_can_name():
 
 
 def test_two_runs_on_the_same_overview_return_identical_wells():
+    """The first result's CONTENT is asserted before the two are compared, because a determinism test that
+    only compares two calls to each other holds just as well on ``[] == []`` — it would stay green if the
+    detector stopped finding the wells in this scene altogether."""
     img = _slide([(80.0, 110.0, R_OV), (218.0, 112.0, R_OV)], shape=(240, 320))
-    assert find_wells(img, stride=STRIDE) == find_wells(img, stride=STRIDE)
+    first = find_wells(img, stride=STRIDE)
+    assert len(first) == 2, "there is nothing to be deterministic about"
+    assert all(abs(w.r - R_OV * STRIDE) < 0.02 * R_OV * STRIDE for w in first)
+    assert first == find_wells(img, stride=STRIDE)
 
 
 def test_well_geometry_is_plain_python_floats():
@@ -385,13 +474,18 @@ def test_expected_drops_the_weakest_extras_but_never_invents_a_well():
     assert len(find_wells(img, stride=STRIDE, expected=9)) == 3
 
 
-@pytest.mark.parametrize("bad", [-1, 0.5, 2.5])
+@pytest.mark.parametrize("bad", [-1, 0.5, 2.5, float("inf"), float("nan")])
 def test_expected_zero_lets_the_detector_decide_and_a_bad_count_is_refused(bad):
     """``0`` is the spec's "let the detector decide". Anything that is not a whole count is a typo, and
     every such value used to cause the SAME silent data loss by a different route: ``-1`` was truthy, so
     ``len(acc) > -1`` held for every scene and one well was dropped without a word; ``0.5`` is truthy too
     and truncates to ``want = 0``, so EVERY well found was dropped and the caller got an empty slide.
-    Silent loss on a bad input must be a refusal instead."""
+    Silent loss on a bad input must be a refusal instead.
+
+    The two non-finite values are here because the refusal has to be the documented one, whatever the route:
+    an infinity raised ``OverflowError`` out of ``int()``, which a caller guarding a restored or spin-box
+    value with ``except ValueError`` does not catch at all, and a NaN raised CPython's own ValueError, whose
+    message never mentions ``expected``."""
     img = _three_in_a_row()
     assert len(find_wells(img, stride=STRIDE, expected=0)) == 3
     assert len(find_wells(img, stride=STRIDE, expected=3.0)) == 3, "a whole count as a float is fine"

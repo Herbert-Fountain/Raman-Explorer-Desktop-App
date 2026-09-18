@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-369 entries across 4 months, newest first — the same order as the notebook itself.
+370 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 12 entries
+### 2026-09 — 13 entries
 
+- 2026-09-17 — [A circle the well detector itself called unfittable was allowed to size every other well](#2026-09-17--a-circle-the-well-detector-itself-called-unfittable-was-allowed-to-size-every-other-well)
 - 2026-09-17 — [A well's reported diameter depended on how much of its dark rim had survived](#2026-09-17--a-wells-reported-diameter-depended-on-how-much-of-its-dark-rim-had-survived)
 - 2026-09-17 — [A slide-cut well kept the slide's landmark pixels, and every gate said it was fine](#2026-09-17--a-slide-cut-well-kept-the-slides-landmark-pixels-and-every-gate-said-it-was-fine)
 - 2026-09-15 — [Per-color fluorescence: the full suite and an adversarial review, and what they changed](#2026-09-15--per-color-fluorescence-the-full-suite-and-an-adversarial-review-and-what-they-changed)
@@ -403,6 +404,130 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-17 — A circle the well detector itself called unfittable was allowed to size every other well
+
+### Motivation
+
+A code-quality review of the whole-slide well detector (`raman/imaging/well_detection.py`) asked a narrow
+question about one set comprehension. The "clearly good" free fits that set the slide's consensus radius are
+gated on rim support and angular coverage — but not on fit RMS, although the acceptance gate three lines
+later refuses any fit whose RMS reaches 2% of its radius (`ACCEPT_RMS_FRAC`). The previous entry in this
+notebook had already named the hazard from the other direction — "a cue-B fit is *strong* by the detector's
+own gate (inlier fraction 0.989, angular coverage 1.00)" — without noticing that the gate it was describing
+left out the one test that would have excluded such a fit.
+
+### The defect, measured
+
+The consensus radius is not a diagnostic quantity. Every well whose own rim fit is rejected is re-fitted with
+its radius **pinned** to the consensus, and the consensus is then what that well *reports* as its diameter;
+three of the real slide's eighteen wells are in exactly that position. So whatever is allowed to vote on the
+consensus sizes those wells, and doubled, that number is what the Slide Wells panel shows the operator and
+what the per-well size statistics consume.
+
+The module's own synthetic smooth patch votes. That scene is a low-texture disc on the PDMS with no wall at
+all — the shape plain Hough used to turn into a circle, and the reason the acceptance gate exists. Free-fitted
+from the candidate the scan really produces, it comes back with 98.9% of its rays as inliers spread over all
+36 angular bins, clearing both strong gates comfortably, while missing the radius by 17.6% (r = 49.42 against
+a true 60.00) at an RMS of 6.3% of that radius — three times what acceptance allows. The detector refuses it
+as a well and then lets it set the diameter scale.
+
+With three or more real wells on the frame the median outvotes it, which is why no existing test saw this:
+every scene in the file had at least two real wells. On a scene with **one** real well and that patch, the
+consensus came out as the median of the two fits, 54.81 overview px. The single genuine well — whose own free
+fit was excellent, r = 60.21 at an RMS of 0.38% of it — then failed radius agreement against that consensus,
+was re-fitted pinned to it, and was handed back 8.6% undersized and flagged `radius_fixed`, which in the
+interface means "check this fit" rather than "this diameter is wrong".
+
+### Methodological decision
+
+**"Clearly good" now means the same thing at both gates.** The strong set carries the acceptance gate's own
+quality test, `np.isfinite(r) and rms < ACCEPT_RMS_FRAC * r`, so a circle the detector is about to refuse as
+unfittable gets no vote on the diameter every pinned well reports. This was chosen over widening the strong
+set's support or coverage thresholds, which would not have helped: the offending fit is support-rich, and it
+is the fit *residual* that distinguishes a wall from a fade. It was also chosen over trimming the consensus
+to a more robust statistic than the median, because that hides a bad voter instead of excluding it and the
+count of real wells on a frame is not something the detector controls.
+
+**On the real slide the consensus should not move.** The three rim-less wells' free fits came out 4.6% small
+with 12% RMS and only 35–56% ray support, so they failed the support gate already and were never in the
+strong set; the fifteen freely fitted wells all pass the new test. The slide lives on an unmounted external
+drive, so `test_detects_all_eighteen_wells_of_the_real_slide` skips and the docstring's 18/18 wells, 6556.6 px
+mean diameter and 0.834% CV are unchanged from before this round. That is a prediction, and it stands until
+someone runs that test with the drive mounted.
+
+**The regression guard is a scene with one real well and one smooth patch** — deliberately fewer real wells
+than any other scene in the file, because the median over several wells is exactly what hid this.
+
+### Also in this round
+
+Seven smaller fixes from the same review. One of them changes behaviour and is called out as such; the rest
+do not change what a correct run reports.
+
+- **The `expected` trim ranked "weakest" differently from the acceptance loop it follows.** Acceptance walks
+  the fits best-supported first; the trim that drops extras when more circles are accepted than expected then
+  re-sorted by the matched filter's *candidate response* and truncated. Those two measure different things
+  and disagree in general — a bright smooth patch scores well and fits badly — so the trim could drop a real
+  well in favour of a false positive. It now ranks on the same rim support, with relative RMS as the
+  tie-break because support saturates near 1 on every good fit. **This changes which circle is dropped** when
+  more are accepted than `expected` asks for; it cannot change the count, and it cannot change anything on a
+  slide where the accepted count already matches.
+- **A determinism test that would have passed on an empty result.** It compared two `find_wells` calls to each
+  other and nothing else, so it held on `[] == []`. Verified directly: with the acceptance gate mutated so
+  nothing is accepted, the detector returns 0 wells and the old assertion is still `True`. It now binds the
+  first result and asserts its content — two wells, at the right radius — before comparing. This is the same
+  vacuity class the previous round set out to remove, and it is the test that would otherwise have caught the
+  consensus defect above, since a one-well variant of its scene returns silently.
+- **`overview_from_array` mis-read a channel-first plane instead of refusing it.** Its sibling
+  `read_overview` deliberately locates Y and X from the tiff series' `axes` string for exactly this reason,
+  but a bare in-memory array carries no layout, so axes 0 and 1 have to be taken as Y and X. A planar
+  `(3, H, W)` array came back as `frame_hw=(3, 900)` and a `(1, 300)` image, and `find_wells` then died with
+  "not enough values to unpack" from inside the candidate scan, with nothing naming the cause. It is now
+  refused with a message that names the layout. This matters because the next task wires the app's in-memory
+  bright field into this entry point.
+- **`expected` promised a `ValueError` and did not always give one.** An infinity raised `OverflowError` out
+  of `int()`, which a caller guarding a restored or spin-box-derived count with `except ValueError` does not
+  catch at all, and a NaN raised CPython's own `ValueError` whose message never mentions `expected`.
+  Finiteness is now tested before the conversion.
+- **`_rim_points` returned a third element no caller read** — the well's floor level, bound as `_level` at
+  every one of its three call sites while the docstring advertised it as part of the contract. Dropped rather
+  than repurposed: nothing downstream has a use for it, and putting it on the fit dict would have moved the
+  unread value rather than removed it.
+- **The module docstring's timing paragraph had a botched wrap** that left a two-word line and grafted the
+  diameter-CV sentence onto the end of it, so "That CV describes the DETECTOR's output…" had no antecedent
+  within several sentences — the nearest preceding figures were 7.1 s and 2.1 s. Since this docstring is
+  written to be reused in a methods section, and since an earlier commit exists precisely to stop that CV
+  being read as a part-to-part tolerance, it is now re-wrapped with the CV in its own paragraph naming the
+  figure it describes.
+- **`_local_sd` is a third copy of the `sqrt(E[X^2] - E[X]^2)` local-standard-deviation formula in the
+  package**, the second being three statements inlined in `cut_out_roi.detect_cut_out_roi` — the module this
+  one takes its style from. The two are interchangeable (same formula, same `mode="reflect"` edges, which the
+  other copy leaves implicit as scipy's default); only the packaging differs, since those statements are not a
+  helper that module exports. Recorded in `_local_sd`'s docstring rather than unified, because unifying it
+  would mean publishing a new name out of a read-only neighbour, and left undocumented the next reader has to
+  make the comparison again.
+
+### Verification
+
+`src/raman/imaging/test_well_detection.py`: **46 passed, 1 skipped** (the real slide, drive absent), from 41
+passed before this round — three new tests and two new parametrised cases. Every new guard was mutation-proved
+by reverting one statement at a time and confirming the test went red on that defect and not on something
+incidental, with each test's own control asserted first:
+
+- dropping the fit-quality test from the strong set puts the consensus back at 54.81 against a true 60.00,
+  after the control has confirmed the patch is still support-strong *and* still unfittable — so the test
+  cannot pass because the patch stopped being a candidate;
+- reverting the trim to the candidate response keeps the bright ragged fit (cx 100) over the clean one
+  (cx 240), after the control has confirmed both pass acceptance when there is nothing to trim;
+- removing the channel-first refusal turns that test into a DID NOT RAISE, with the channel-last control
+  passing first;
+- removing the finiteness test fails the infinity case with an uncaught `OverflowError` and the NaN case on
+  the message not naming `expected`;
+- mutating the acceptance gate so nothing is accepted fails the determinism test on its new content
+  assertion, where the old form returned `True`.
+
+`src/test_codebase_metrics.py`, `src/test_no_dangling_globals.py` and `src/test_no_bare_prints.py`:
+38 passed, unchanged. The full suite was not run (~15 minutes; concurrent runs stall the phase).
 
 ## 2026-09-17 — A well's reported diameter depended on how much of its dark rim had survived
 
