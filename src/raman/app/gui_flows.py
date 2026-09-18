@@ -673,6 +673,9 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
     at least once per change, because a real whole-slide image is three orders of magnitude larger
     than any fixture and has already produced two failures no fixture reproduced. ``save_wells``
     additionally runs "Save Slide Wells", which re-reads the bright field to cut each coverslip out.
+    It also places landmarks and reads each written bundle's manifest back, because a well whose
+    landmark pixels stayed in the slide's frame exports every target shifted by its crop origin
+    with a perfect fit RMS.
     """
     import time
 
@@ -877,6 +880,50 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
              src.get("kind") == "crop" and bool(src.get("roi")), f"{src}")
         bundle = getattr(exp.wells[wid], "bundle_path", None)
         step(f"  well {wid} has a saved bundle", bool(bundle), f"{bundle}")
+
+    # --- the landmark FRAME, end to end through the real button -----------------------------------
+    # The slide's landmark pixels used to be re-injected verbatim into every well beside WELL-LOCAL
+    # cells. That shifts every exported target by the well's crop origin while the fit RMS stays
+    # 0.000 um and nothing is dropped by the hull, so no unit test and no export gate could see it
+    # (measured 0.95 mm for the first well of the real 18-well slide, 43.7 mm for the last). Place
+    # landmarks, press the real button, and read the frame back out of the bundles the app wrote.
+    import json as _json
+    import zipfile as _zipfile
+    slide_lms = []
+    for i, (_wid, (rx, ry, rw, rh)) in enumerate(sorted(regions.items())):
+        for k, (fx, fy) in enumerate(((0.2, 0.3), (0.8, 0.7))):
+            px, py = float(rx) + rw * fx, float(ry) + rh * fy
+            slide_lms.append({"label": f"L{2 * i + k + 1}", "pixel": [px, py],
+                              "stage": [2.0 * px + 1000.0, 2.0 * py + 2000.0], "z": None})
+    tw._state["landmarks"] = slide_lms
+    step("landmarks placed across the coverslips", len(slide_lms) == 2 * len(regions),
+         f"{len(slide_lms)} landmarks over {len(regions)} coverslips")
+    with DialogRecorder() as rec5:
+        click(root, "Save Slide Wells")
+        gui_probe.settle(1500)
+    step("Save Slide Wells runs with landmarks placed", not rec5.errors and not rec5.texts,
+         f"errors={rec5.errors} messages={rec5.texts}")
+    exp2 = objs["experiment_controller"].get_experiment()
+    for wid in sorted(regions):
+        ox, oy = float(regions[wid][0]), float(regions[wid][1])
+        bundle = getattr((getattr(exp2, "wells", {}) or {}).get(wid), "bundle_path", None)
+        if not bundle:
+            step(f"  well {wid} has a bundle to read the frame out of", False, "no bundle_path")
+            continue
+        with _zipfile.ZipFile(str(bundle)) as zf:
+            man = _json.loads(zf.read("manifest.json").decode("utf-8"))
+        got = [[round(float(lm["pixel"][0]), 3), round(float(lm["pixel"][1]), 3)]
+               for lm in man["landmarks"]]
+        want = [[round(float(lm["pixel"][0]) - ox, 3), round(float(lm["pixel"][1]) - oy, 3)]
+                for lm in slide_lms]
+        step(f"  well {wid} stores its landmark PIXELS in its own frame", got == want,
+             f"origin=({ox:.0f},{oy:.0f}) first {got[0] if got else None} "
+             f"expected {want[0] if want else None}")
+        step(f"  well {wid} records the crop origin those pixels are relative to",
+             man.get("crop_origin") == [ox, oy], f"{man.get('crop_origin')} vs [{ox}, {oy}]")
+        step(f"  well {wid} leaves the STAGE coordinates alone",
+             [lm["stage"] for lm in man["landmarks"]] == [list(lm["stage"]) for lm in slide_lms],
+             f"{[lm['stage'] for lm in man['landmarks']][:1]}")
 
 
 # --- the per-color fluorescence flow -----------------------------------------------------------

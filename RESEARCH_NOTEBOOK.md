@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-367 entries across 4 months, newest first — the same order as the notebook itself.
+368 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 10 entries
+### 2026-09 — 11 entries
 
+- 2026-09-17 — [A slide-cut well kept the slide's landmark pixels, and every gate said it was fine](#2026-09-17--a-slide-cut-well-kept-the-slides-landmark-pixels-and-every-gate-said-it-was-fine)
 - 2026-09-15 — [Per-color fluorescence: the full suite and an adversarial review, and what they changed](#2026-09-15--per-color-fluorescence-the-full-suite-and-an-adversarial-review-and-what-they-changed)
 - 2026-09-14 — [Per-color fluorescence channels: one tiff per stain color, each its own channel](#2026-09-14--per-color-fluorescence-channels-one-tiff-per-stain-color-each-its-own-channel)
 - 2026-09-07 — [Defining the wells is setup, not a reward for segmenting first](#2026-09-07--defining-the-wells-is-setup-not-a-reward-for-segmenting-first)
@@ -401,6 +402,159 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-17 — A slide-cut well kept the slide's landmark pixels, and every gate said it was fine
+
+### Motivation
+
+One slide carries several coverslips. It is imaged once, segmented once and calibrated once, and the
+operator then presses "Save Slide Wells" to cut it into per-well sessions:
+`capture_split.write_slide_wells` translates each coverslip's cells into that coverslip's own pixel frame
+and writes a standalone bundle per well. The step before it, `materialize`, resets the well-scoped state to
+pristine, which clears the landmarks, so the slide's calibration has to be put back onto every well or a
+reopened coverslip reports no calibration at all. It was put back verbatim — the slide's landmark pixels,
+in the slide's frame, beside cells that had just been moved into the well's frame.
+
+That is a constant pixel offset between the landmarks and the cells, equal to the well's crop origin. The
+fit the export runs maps pixel to stage, and a constant offset between the two point sets is absorbed
+entirely by that fit's **translation** rather than appearing as residual. So every quantity the export
+already checks stays perfect while every coordinate it writes is wrong by the crop origin.
+
+### The defect, and why nothing caught it
+
+Reproduced through the application's own code path — `write_slide_wells` followed by
+`targeting_export.plan_gated_targets` — on the geometry measured from Herb's real 18-well slide
+(50,000 × 24,933 px, 0.93 µm/px), with the slide's landmarks placed as rim brackets in the four corner
+coverslips and one cell at the centre of each well:
+
+| well | crop origin (parent px) | fit RMS | max leave-one-out | dropped by hull | exported target |
+|---|---|---|---|---|---|
+| A1 | (897, 486) | 0.000 µm | 0 | 0 | **0.95 mm off** |
+| C6 | (43660, 17404) | 0.000 µm | 0 | 0 | **43.7 mm off** |
+
+Every guard was green. Not one of them looks at *where* a landmark is: the fit RMS and the held-out
+leave-one-out check both measure self-consistency of the landmark set against itself, and the convex-hull
+clip is built from the same out-of-frame pixels it is used to clip against, so it moves with the error and
+drops nothing. The error scales with distance from the slide origin, so the coverslip the operator would
+most likely inspect first (A1, 0.95 mm) is also the one least likely to look obviously wrong, while the
+last well on the slide is off by more than the width of a coverslip. At 0.93 µm/px a 43.7 mm offset is
+about 47,000 px: the laser would be parked on bare glass, or off the sample entirely, for every point of
+every cell.
+
+Roughly 4,270 passing tests covered this path. The one test over `write_slide_wells` that mentioned
+landmarks asserted `len(saved["A2"]["landmarks"]) == 2 and len(saved["A4"]["landmarks"]) == 2` — that the
+re-injection happened at all, which is equally true of the bug and of the fix.
+
+### What was implemented
+
+**The shift.** `write_slide_wells` now moves the landmark pixels by the same region origin it translates
+the cells by (`raman.core.landmarks.landmarks_shifted`, `pixel = [x - ox, y - oy]`), and leaves that origin
+in `state["crop_origin"]`. Cells and landmarks are therefore always in one frame, and the fit that was
+self-consistent-but-shifted is now self-consistent and correct.
+
+**The recorded origin.** The bundle manifest records `crop_origin`, because nothing else in a bundle
+carries it: `bright_field.shape` is the crop's *size*, and the roi origin lives only in the experiment
+index and in the comparison record, neither of which travels with a bundle.
+`slide_bundle.build_well_bundle_manifest` now refuses landmarks that carry pixels with no `crop_origin`, so
+a writer cannot store a frame it has not stated. The name is one name on all three paths (the slide split,
+the crop swap and the JSON restore), normalised to a tuple of floats, and it is in `SAVABLE_KEYS`, which is
+also what makes the well reset clear it.
+
+**The interlock.** `targeting_export.landmark_frame_block_reason` refuses an export when a complete
+landmark sits more than 2 px outside the loaded bright field, and both in-app coordinate writers — the
+main export and the Optimal Sensor Placement grid export — consult it through one owner, with a static
+tripwire listing every `write_point_list_csv` caller against the gate so a third writer cannot be added
+silently.
+
+### Methodological decisions
+
+**Stage micrometres and focus Z are not touched.** A crop moves the *pixel* frame; it does not move the
+stage. The stage coordinate of a landmark is a physical position read off the instrument, and the focus Z
+is a measured height, so both are carried through unchanged. Only `pixel` is shifted. The nested `stage`
+list is rebuilt rather than aliased, because one slide's landmark list is shifted into every well and a
+shared list object would let an in-place edit in one well move the slide's own fiducial and every other
+well's copy of it.
+
+**A landmark pixel that falls outside its well's crop is KEPT, negative or past the far edge.** This is a
+deliberate scientific choice, not an oversight. One slide has one global pixel-to-stage fit, and Herb's
+layout puts all eight fiducials in the four corner coverslips. A landmark clicked on a neighbouring
+coverslip is still a correctly placed constraint on that same global fit, and dropping it would leave most
+wells with too few landmarks to fit at all — which is exactly the situation
+`capture_split.landmark_coverage` already decided to *warn* about rather than block. The consequence is
+stated plainly: because such a well legitimately holds landmark pixels outside its own image, a well that
+declares a `crop_origin` is **exempt** from the geometric export interlock above. That exemption is
+narrowed to the single producer its reason describes (`write_slide_wells`); every other way a crop reaches
+the app declares no origin and keeps the geometric check, because there the operator clicks the landmarks
+on the crop itself. What keeps a slide-cut well honest instead is the shift, its unit regression test, and
+the operator flow described below — not the interlock.
+
+**The limit of the new interlock, stated plainly.** It is a geometric test, so it can only catch a frame
+mismatch large enough to push a landmark off the image. It cannot catch a *near* well. Well A1's crop
+origin is (897, 486) and its crop is 6,597 px square (measured from the same slide geometry), so its own
+two un-shifted parent-frame rim brackets — (897, 3786) and (4196, 487) — both land comfortably inside it:
+a pre-fix A1 bundle holding only its own fiducials would pass the interlock while exporting 0.95 mm off.
+What the interlock does cover is an ordinary (non-crop) session whose landmarks arrived from another frame,
+and a pre-fix bundle's far wells, where the parent pixels are tens of thousands of pixels outside the crop.
+
+**Owed follow-on.** Bundles written before this build carry neither a shifted pixel nor a recorded origin
+nor any declaration of which frame their pixels are in, and they are exempt from nothing because they
+record no origin — so their far wells will now be refused an export, with the message blaming the
+landmarks. A repair pass over existing experiments is still owed: subtract each well's recorded
+`source["roi"]` origin from its landmark pixels and write that origin into the manifest. One caveat for
+whoever writes it, measured in this build's operator run: `slide_regions` holds fractional box origins
+(e.g. 115.333, 105.700) and the split shifts cells and landmarks by that float, while the experiment
+index's `source["roi"]` and the image crop itself are integer-truncated (115, 105). Cells and landmarks
+agree with each other, so exports are correct, but a repair driven from `source["roi"]` would be up to 1 px
+(≤ 1 µm at this scale) out, and the cropped *image* is already up to 1 px out of register with the cells
+drawn on it. That sub-pixel disagreement is recorded here rather than fixed; which of the three should
+round is a separate decision.
+
+### Verification
+
+*Unit tests.* `src/raman/session/test_capture_split.py` — 57 passed. The old counting test keeps its job
+(a regression that drops the re-injection altogether still fails there) but now also pins *where* the
+landmarks are, so it can no longer read as a blessing of the wrong frame; the frame itself is bound by a
+dedicated case that checks pixel, stage, label and Z separately, with a control cell whose every expected
+number differs from every expected landmark number, so an implementation that wrote a centroid where a
+pixel belongs cannot coincide with the right answer. `src/raman/core/test_landmarks.py`,
+`src/raman/session/test_slide_bundle.py`, `src/raman/core/test_app_state.py` and
+`src/raman/app/test_napari_explorer_helpers.py` cover the helper, the manifest refusal, the savable key and
+the end-to-end wiring; `src/raman/app/test_gui_flows.py` — 27 passed.
+
+*Mutation proofs.* Each new guard was shown to go red on the bug it guards, reverting one statement at a
+time. Reverting `state["landmarks"] = _lmk.landmarks_shifted(landmarks, ox, oy)` to
+`[dict(lm) for lm in landmarks]` in `capture_split.write_slide_wells` reds both the dedicated frame test
+and the retired counting test (`assert [1, 1] == [-9.0, -19.0]`), which is what proves the retired pin now
+binds; the statement was then restored and the file verified byte-identical. Earlier in the build:
+commenting `crop_origin` out of `SAVABLE_KEYS` reds the membership assertion and, with that assertion also
+disabled, reds the reset; hoisting `state["crop_origin"] = (ox, oy)` above the `materialize` call reds the
+ordering test; deleting the manifest entry and commenting it out both red the save guard; re-introducing
+the `well_swap` origin write trips the writer-set tripwire; a rogue coordinate writer added under
+`raman/app` trips the coordinate-writer tripwire.
+
+*Static guards.* `src/test_codebase_metrics.py` — the longest-function and `_state[`/`art[` subscript
+ratchets are unchanged by this build: the flow addition takes the harness function to 259 lines
+against a ceiling of 803, and the subscript total to 408 of 441.
+
+*The operator flow — the check that could actually have caught this.* No unit test could have: the defect
+is invisible to every gate the export runs, so the only honest place for the check is the harness that
+clicks the real application. `raman.app.gui_flows.flow_slide_regions` now places landmarks across the
+coverslips, presses the real "Save Slide Wells" button, and reads each bundle the app wrote back out of its
+zip, asserting three things per well: the landmark pixels are in that well's own frame, the manifest
+records the origin they are relative to, and the stage coordinates are untouched.
+`python -m raman.app.gui_flows --flow slide_regions --save-wells` passed **38 of 38 steps, exit code 0**,
+on the real app booted headless, with a screenshot captured. For the first coverslip, whose box the flow
+deliberately nudges off the origin, the run printed `origin=(115,106) first [144.533, 229.68] expected
+[144.533, 229.68]` and a recorded `crop_origin` of `[115.333..., 105.7]`; the last coverslip stores a
+legitimately negative pixel, `[-1637.133, 239.68]` at origin (1897, 96), which is precisely the out-of-crop
+landmark the decision above keeps. All three per-well steps would have been red before this build.
+
+*Re-running the reproduction.* The reproduction script that produced the table above was re-run unchanged
+against the fixed code. Both figures collapsed to **0.00 mm** (A1 and C6), with the fit RMS still 0.000
+µm and nothing dropped by the hull — the fit was always self-consistent; it is now also in the right
+frame. The script's per-well frame labels are literal text and still read "PARENT"; the pixel values beside
+them are the shifted, well-local ones ([0, 3300] for A1 at origin (897, 486) and [-42763, -13618] for C6 at
+origin (43660, 17404)), and the offset figures are the computed result.
 
 ## 2026-09-15 — Per-color fluorescence: the full suite and an adversarial review, and what they changed
 

@@ -496,8 +496,15 @@ def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibr
     # cells arrive translated into each well's own frame
     assert (saved["A2"]["cells"][0]["x"], saved["A2"]["cells"][0]["y"]) == (5.0, 7.0)
     assert saved["A4"]["cells"][0]["x"] == 50.0
-    # the slide fit is carried onto each well AFTER the materialize reset cleared it
+    # The slide fit is carried onto each well AFTER the materialize reset cleared it — and in the
+    # WELL's frame, not the slide's. Counting them was all this asserted until 2026-09-17, which is
+    # true of the bug as well as the fix: the case below,
+    # test_write_slide_wells_translates_the_landmark_pixels_into_each_wells_frame, is the one that
+    # binds the frame. Kept here so a regression that drops the re-injection altogether still fails
+    # at this line.
     assert len(saved["A2"]["landmarks"]) == 2 and len(saved["A4"]["landmarks"]) == 2
+    assert saved["A2"]["landmarks"][0]["pixel"] == [-9.0, -19.0]     # slide (1,1) - A2 origin (10,20)
+    assert saved["A4"]["landmarks"][0]["pixel"] == [-499.0, 1.0]     # slide (1,1) - A4 origin (500,0)
     assert saved["A2"]["um_per_px"] == 0.5 and saved["A2"]["seg_params"]["diameter_px"] == 30
     assert report["by_well"] == {"A2": 1, "A4": 1} and report["unassigned"] == 1
 
