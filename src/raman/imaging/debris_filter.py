@@ -50,7 +50,7 @@ MIN_AREA_PX = 517
 LARGE_AREA_PX = 2298
 #: The darkest 5% of an object's pixels, as a fraction of its own fitted background.
 DARK_P05 = 0.70
-#: Darkness is only trusted this far inside the wall.
+#: Darkness is only trusted this far inside the wall: spec §5.2's 200 px (186.6 µm at 0.933 µm/px).
 DARK_WALL_MARGIN_PX = 200.0
 #: A large object must ALSO be this dark over this fraction of its mask.
 LARGE_DARK_FRAC = 0.20
@@ -115,8 +115,10 @@ def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_
     dict with ``area_px``, ``mean_d``, ``p05_d``, ``dark_frac_d``, ``grad`` (background range across the
     window over its median — how steep the ramp was) and ``n_background``; or **None** when the object is
     empty, has too few empty pixels around it to fit a surface, or the fitted surface falls to
-    ``BACKGROUND_FLOOR_FRAC`` of the background median or below anywhere under the object. None means
-    UNMEASURED, and :func:`classify` keeps an unmeasured object rather than dropping it.
+    ``BACKGROUND_FLOOR_FRAC`` of the background median or below anywhere under the object. None means the
+    DARKNESS is unmeasured, not the object: its area is its mask's pixel count, fit or no fit. So pass
+    :func:`classify` the real area with NaN for ``p05_d`` and ``dark_frac`` only — the darkness arm then
+    never removes it and the size arm still does. A NaN area keeps a crumb the validated rule removes.
     """
     image = np.asarray(image)
     obj = np.asarray(object_mask, dtype=bool)
@@ -169,9 +171,10 @@ def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, d
     """Label each detection ``"kept"``, ``"small"`` or ``"dark"``. All four inputs must be the same shape.
 
     ``"small"`` wins when both apply, so the interface's two counters never double-count one object.
-    A NaN feature is never enough to remove something: every comparison against NaN is False, so an
-    object whose background could not be fitted (``object_features`` returned None, and the caller passed
-    NaN) is KEPT.
+    Every comparison against NaN is False, so an object whose background could not be fitted
+    (``object_features`` returned None) is never ``"dark"`` — but it is still ``"small"`` below
+    ``min_area_px``, because its area comes from its mask, not from the fit. Pass that real area and NaN
+    for ``p05_d`` and ``dark_frac`` only: a NaN area is never small either, and switches the size arm off.
     """
     area = np.asarray(area_px, dtype=float)
     p05 = np.asarray(p05_d, dtype=float)

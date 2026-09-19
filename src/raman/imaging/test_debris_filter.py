@@ -118,6 +118,13 @@ def test_turning_the_darkness_arm_off_leaves_only_the_size_arm(labelled):
 
 # ------------------------------------------------------------------------- the rule's two guard clauses
 def test_the_wall_margin_keeps_darkness_out_of_the_walls_shadow():
+    """Spec §5.2's 200 px, pinned by value because nothing here can pin it by behaviour: the scene below
+    brackets it only at 150-5000 px, and the fixture's nearest dark-by-p05 objects sit 160.3 and 288.7 px
+    from the wall, so any margin from 160.4 to 288.6 px reproduces every count. That includes 186.6 — what
+    200 px IS in µm at 0.933 µm/px, pasted back in as a pixel count, the slip the two area tests above
+    guard against. As there, the equality is the pin, and policy() must quote the same number."""
+    assert DARK_WALL_MARGIN_PX == 200.0
+    assert policy()["dark_wall_margin_px"] == 200.0
     near, far = 150.0, 5000.0
     assert classify([900.0], [0.30], [far], [0.90])[0] == "dark"
     assert classify([900.0], [0.30], [near], [0.90])[0] == "kept"
@@ -133,9 +140,19 @@ def test_a_large_object_needs_a_dark_fraction_not_just_a_dark_fifth_percentile()
 
 
 def test_an_unmeasurable_object_is_kept_not_dropped():
-    """object_features returns None when it cannot fit a background; the caller passes NaN, and absence
-    of evidence must never remove a cell."""
+    """object_features returns None when it cannot fit a background; the caller passes NaN for the two
+    darkness features, and absence of evidence must never remove a cell by darkness."""
     assert classify([900.0], [float("nan")], [5000.0], [float("nan")])[0] == "kept"
+
+
+def test_an_unmeasured_object_still_answers_to_the_size_arm():
+    """Unmeasured means the DARKNESS could not be measured, not the object. object_features returns None
+    when it has no background to fit — too few empty pixels, or a surface through the floor — which is
+    likeliest for crowded objects and objects at the wall, where the crumbs are. The area never came from
+    that fit: it is the mask's pixel count. So the caller passes the real area and NaN for p05_d and
+    dark_frac only, and a crumb below MIN_AREA_PX is still removed by the validated size arm. A NaN area
+    would keep it, because NaN compares False against the cutoff too."""
+    assert classify([300.0], [float("nan")], [5000.0], [float("nan")])[0] == "small"
 
 
 def test_classify_refuses_arrays_of_different_lengths():
@@ -260,10 +277,11 @@ def test_the_background_ring_has_to_reach_past_a_touching_neighbour():
     it, and the equality below is the pin. What the width does decide is whether a CROWDED object gets
     measured at all. Detections in these wells touch, every other detection is excluded from the background
     (see the test above), so a ring narrower than the neighbour is entirely occupied and no surface can be
-    fitted — and an unmeasured object is KEPT. A ring that cannot reach clear background therefore does not
-    just lose precision, it silently readmits the debris the rule exists to remove. At the validated
-    0.933 µm/px, 40 px is 37 µm, about one cell width, so the ring steps over one touching neighbour and
-    lands on clear background; 30 px does not (on this scene the floor is 31 px)."""
+    fitted — and an unmeasured object above the size cutoff is KEPT. A ring that cannot reach clear
+    background therefore does not just lose precision, it silently readmits the debris only the darkness
+    arm can remove. At the validated 0.933 µm/px, 40 px is 37 µm, about one cell width, so the ring steps
+    over one touching neighbour and lands on clear background; 30 px does not (on this scene the floor is
+    31 px)."""
     assert BACKGROUND_PAD_PX == 40
     img = np.full((260, 260), 20000.0)
     crumb = np.zeros((260, 260), bool)
@@ -301,7 +319,7 @@ def test_object_features_returns_none_when_it_cannot_measure():
 
     # The floor itself, not only the zero case. The surface has six coefficients, so a handful of empty
     # pixels would still "fit" one and hand back a ratio that means nothing; 40 free pixels is plenty for
-    # lstsq and far too few to be believed, so such an object must read as UNMEASURED and be kept.
+    # lstsq and far too few to be believed, so such an object must read as UNMEASURED, never as dark.
     assert MIN_BACKGROUND_SAMPLES == 60
     barely = np.ones((60, 60), bool)
     barely[0, :40] = False
@@ -333,7 +351,7 @@ def test_a_surface_extrapolated_through_the_floor_leaves_the_object_unmeasured()
     the cell's 1,600 pixels (down to -13,663) and below 5% of the background median under 440. The code
     used to clamp it there and carry on, which read this cell at p05 0.04 with 75% of it "dark", and
     classify removed it. The clamp was a guess, made in the removal direction. The honest answer is that
-    this fit cannot measure this object — and an unmeasured object is kept."""
+    this fit cannot measure this object — and an unmeasured cell this size is kept."""
     img, cell, neighbour = _cell_straddling_a_step_beside_a_neighbour()
     assert object_features(img, cell, occupied=neighbour) is None
     assert classify([float(cell.sum())], [float("nan")], [5000.0], [float("nan")])[0] == "kept"

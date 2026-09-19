@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-372 entries across 4 months, newest first — the same order as the notebook itself.
+373 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 15 entries
+### 2026-09 — 16 entries
 
+- 2026-09-18 — [An object the debris rule cannot measure for darkness still answers to its size rule, and the wall margin is pinned](#2026-09-18--an-object-the-debris-rule-cannot-measure-for-darkness-still-answers-to-its-size-rule-and-the-wall-margin-is-pinned)
 - 2026-09-18 — [The debris rule guessed "dark" where its background could not be fitted; it now leaves such an object unmeasured](#2026-09-18--the-debris-rule-guessed-dark-where-its-background-could-not-be-fitted-it-now-leaves-such-an-object-unmeasured)
 - 2026-09-18 — [Segmenting a well slide by its circles, and starting the cell diameter at a measured 90 px](#2026-09-18--segmenting-a-well-slide-by-its-circles-and-starting-the-cell-diameter-at-a-measured-90-px)
 - 2026-09-17 — [A circle the well detector itself called unfittable was allowed to size every other well](#2026-09-17--a-circle-the-well-detector-itself-called-unfittable-was-allowed-to-size-every-other-well)
@@ -407,6 +408,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-18 — An object the debris rule cannot measure for darkness still answers to its size rule, and the wall margin is pinned
+
+### Motivation
+
+A second code-quality review of the well-slide debris rule (`raman/imaging/debris_filter.py`) found two things.
+First, the entry below, and the code's own documentation, overstated what "unmeasured" means. Read literally,
+they would have switched off the validated size rule for exactly the objects most likely to be debris. Second,
+the rule's wall margin was still not guarded by any test. Neither finding changes a line of executable code, but
+the first changes what the calling code must hand the rule. That affects which objects are removed, so it is
+recorded here.
+
+### What was wrong
+
+`object_features` returns None when it cannot fit a background, for one of three reasons: the object is empty,
+fewer than 60 empty pixels surround it, or the fitted surface falls to 5% of the background median or below
+under it. The entry below says that for such an object "the caller passes NaN, and `classify` keeps it". The two
+functions' docstrings said the same, and the plan for the calling code (`classify_cells`, not yet built) said to
+pass NaN "for every None … so the object is kept". That is true of the darkness arm only. The rule's other arm is
+size, and the area it reads is the pixel count of the object's segmentation mask. The background fit never
+touches it. Given the real area, `classify` already behaves correctly: an unmeasured 300 px² object is `small`
+and removed. Given NaN for the area as well, every comparison is False and the same object is `kept`. So a caller
+that followed the documentation would have kept small crumbs whenever their background could not be fitted.
+That happens most to crowded objects and to objects near the well wall, where the crumbs are. The size arm, unlike
+the darkness arm, has no wall margin. No test pinned the correct behaviour: making a NaN darkness feature force
+"kept" left all 27 tests green.
+
+The wall margin of 200 px (spec §5.2) was recorded below as bracketed rather than pinned. Two moves left all 27
+tests green (re-verified): 186.6, which is 200 px expressed in µm at 0.933 µm/px and pasted back in as a pixel
+count, and 250. Pasting a µm value in as a pixel count is the same slip the two area thresholds are guarded
+against.
+
+### Methodological decisions
+
+**"Unmeasured" means the darkness features are missing, not the object.** For an object `object_features`
+cannot measure, the caller passes the object's real area (the pixel count of its mask or label) and NaN only for
+`p05_d` and `dark_frac`. The darkness arm then never removes it, and the size arm still does, as the validated
+rule specifies. The docstrings of both functions and the plan for `classify_cells` now say so. `classify` itself
+was already correct, so no executable code changed. `object_features` still returns None rather than a partial
+result, because the caller has the area from the label image either way.
+
+**The wall margin is pinned at 200 px by value**, and `policy()`, the record stored beside every debris decision,
+must quote the same number. No behavioural test can pin it. The 366-object fixture's nearest objects that are
+dark by p05 lie 160.3 px and 288.7 px from the wall, so every margin in between reproduces every count, and the
+synthetic test brackets it only at 150–5000 px. As with the large-object area threshold, the equality is the
+guard.
+
+### Verification
+
+`src/raman/imaging/test_debris_filter.py`: 28 passed. The new test,
+`test_an_unmeasured_object_still_answers_to_the_size_arm`, asserts that an unmeasured 300 px² object is `small`.
+It goes red, and no other test does, when a NaN darkness feature is made to force "kept". The wall-margin
+equalities go red with the margin at 186.6 and at 250, and when only `policy()`'s default is moved to 186.6. With
+the two equalities blinded, all three mutations stay green, which is why the equalities are there. After this
+change, a one-step sweep of every module constant (each moved one step up and one step down) turns at least one
+test red for every constant except `BACKGROUND_SAMPLE_SEED`. Its value correctly does not matter: only its being
+fixed does, and that is tested. The plan's Task 6 code blocks were re-verified to rebuild both shipped files
+byte for byte.
+
 ## 2026-09-18 — The debris rule guessed "dark" where its background could not be fitted; it now leaves such an object unmeasured
 
 ### Motivation
@@ -440,6 +499,10 @@ UNMEASURED** — `object_features` returns None, the caller passes NaN, and `cla
 function, so if it is absurd under one pixel it is extrapolating, and the pixels it has not yet driven through
 the floor are read against the same bad fit. And there is no real-data measurement to set a tolerance from, so
 any value would be a count of pixels the rule is allowed to guess.
+
+> **CORRECTION (2026-09-18, later the same day).** "The caller passes NaN, and `classify` keeps it" holds for
+> the darkness arm only. The caller passes the object's real area and NaN for the two darkness features, so the
+> size arm still removes a small unmeasured object. See the entry above.
 
 **The 5% itself is inherited, not derived.** It is the floor the validation script
 (`intensity_features2.py`, the run that produced the 366-object table) used. Two synthetic scenes now bracket it
@@ -482,7 +545,8 @@ shape is now refused rather than silently sliced.
   found it can move anywhere from 160.4 to 288.6 px with all 27 tests green: the fixture's nearest dark objects
   sit 160.3 and 288.7 px from the wall, and the synthetic test brackets it at 150–5000. Every other constant that
   shapes a feature or a verdict now turns a test red when moved by one step. `BACKGROUND_SAMPLE_SEED` is also
-  invisible, correctly — only its being fixed matters, and that is tested.
+  invisible, correctly — only its being fixed matters, and that is tested. *(Pinned later the same day by an
+  equality and by `policy()`; see the entry above.)*
 
 ### Verification
 
