@@ -56,10 +56,34 @@ class GatingMixin(_Base):
         # choke-point that actually frees them — keeps the provenance trail complete no matter which
         # caller triggered the recompute (nucleus edit, re-seg, or a later gate change).
         _was_no_nuc = [c for c in cells if c.get("excl_reason") == "no_nucleus"]
+        # A debris exclusion is RE-DERIVED here, from the cell's own stored metrics and policy, instead
+        # of cleared. The `else` branch below pops excl_reason for any reason it does not know, so
+        # without this a debris exclusion would evaporate on the operator's next click — a cell
+        # silently back in the point list and in every statistic. Re-derived rather than merely
+        # preserved: the exclusion stands only while the rule, run on the recorded evidence, still
+        # says debris. A record it no longer supports is freed (and audited); one it cannot read is
+        # kept and reported. A scale change alone moves nothing: metrics and thresholds are both pixels.
+        from raman.imaging import debris_exclusion as _dbx
+        _decide = getattr(self, "_debris_decide", None)
+        if _decide is None:
+            from raman.imaging import debris_filter as _dbf   # the rule; injected in tests
+            _decide = _dbf.is_debris
+        _dbg_stuck = 0
+        _dbg_freed = []
         for c in cells:
             reason = c.get("excl_reason")
             if reason == "manual":
                 continue          # a manual click-exclude always wins + persists
+            if reason == _dbx.REASON:
+                _still = _dbx.redecide(c, _decide)
+                if _still is None:
+                    _dbg_stuck += 1
+                    continue          # cannot be recomputed: keep it, and say so below
+                if _still:
+                    continue          # still debris -> the exclusion is sticky, like no_nucleus
+                _dbx.clear(c)         # no longer debris -> free it, records and all
+                _dbg_freed.append(c)
+                reason = None         # ...then let the region/include gates have their say
             if reason == "no_nucleus" and int(c.get("id", -1)) not in _has_nucleus:
                 continue          # still no nucleus -> the no-nucleus gate stays sticky
             # reason is region/outside_include/None, OR a no_nucleus cell that NOW has a nucleus
@@ -75,6 +99,12 @@ class GatingMixin(_Base):
         for c in _was_no_nuc:
             if not c.get("excluded"):
                 self._append_exclusion_log(c, "restored_no_nucleus")   # provenance for the re-inclusion
+        for c in _dbg_freed:      # the rule withdrew its verdict: audited like any re-inclusion
+            self._append_exclusion_log(c, "restored_debris_rederived")
+        if _dbg_stuck:
+            self._log(f"{_dbg_stuck} debris exclusion(s) could not be re-derived (no stored metrics "
+                      f"or an unreadable policy) and were kept as they are. Press Restore Debris "
+                      f"Exclusions and run the rule again to refresh them.", color="orange")
 
     def _fl_cid_to_name(self):
         """``{cid: current display name}`` for all three color slots: a present color's typed stain
@@ -374,6 +404,96 @@ class GatingMixin(_Base):
         _n = sum(1 for c in cells if c.get("excluded"))
         self._log(f"Cell {target.get('id')} {action} — {_n} excluded "
              f"(purple; dropped from the point list and all analysis).")
+
+    def _on_remove_debris(self):
+        """Run the debris rule over this image's cells and exclude what it flags — off the UI thread.
+
+        The metrics are per-object and fit a quadratic background surface around each one, so on a
+        9,000-cell slide this is seconds of numpy. Dispatched through ``qt_worker.run_task`` with a
+        group, exactly as the shape-clustering panel does, so a second press supersedes the first
+        rather than racing it.
+
+        WHAT STAYS ON THE MAIN THREAD, and why it is not a style choice: everything fluorescence.
+        ``_on_compute_readouts`` is main-thread ON PURPOSE — "a background-threaded version hard-
+        crashed the app: numpy + matplotlib.path + scipy running on a Qt worker thread isn't reliably
+        safe and can segfault (no catchable error)". So the worker reads the bright-field array and
+        the stored outlines only, never a readout, never ``_ensure_blank_labels``, never a widget.
+        Marking, auditing and repainting all happen in ``_done``.
+
+        A verdict is keyed by cell id, and a re-segmentation renumbers every cell from 1, so ``_done``
+        first checks that the cells are the ones the worker was given. If the operator re-segmented,
+        edited a cell or loaded another image while it ran, nothing is marked and the log says why:
+        applying the verdicts then would exclude whichever real cells now carry those ids.
+        """
+        import copy as _copy
+        from raman.core import qt_worker as _qw
+        cells = self._state.get("mosaic_cells") or []
+        bf = self._state.get("bf_img")
+        if not cells or bf is None:
+            self._log("Remove debris: load the bright field and segment the cells first.", color="red")
+            return
+        # Read on the GUI thread, before the worker starts — a widget must never be touched off it.
+        snapshot = [{"id": c.get("id"), "x": c.get("x"), "y": c.get("y"),
+                     "area_px": c.get("area_px"), "outline": c.get("outline")} for c in cells]
+        shapes = _copy.deepcopy(dict(self._state.get("slide_region_wells") or {}))
+
+        def _identity(cs):
+            return [(c.get("id"), c.get("x"), c.get("y"), c.get("area_px")) for c in cs]
+        judged = _identity(snapshot)
+
+        def _compute(task=None):
+            from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
+            return _dbf.classify_cells(snapshot, bf, shapes=shapes,
+                                       progress=(task.report if task is not None else None))
+
+        def _done(res):
+            from raman.imaging import debris_exclusion as _dbx
+            current = self._state.get("mosaic_cells") or []
+            if _identity(current) != judged:
+                self._log("Remove debris: the cells changed while the rule was running (a new "
+                          "segmentation, a cell edit or another image), so its verdicts no longer "
+                          "name the same cells. Nothing was excluded; press Remove Debris again.",
+                          color="orange")
+                return
+            marked = _dbx.mark(current, res["verdicts"], policy=res["policy"])
+            for c in marked:
+                self._append_exclusion_log(c, "excluded_debris")   # audited like every manual click
+            if marked:
+                self._mark_dirty()                                 # the saved cell set changed
+            self._invalidate_sample_pts_cache()
+            self._recompute_spatial_gates()
+            self._show_mosaic_cells()
+            self._rerender_coverage()
+            self._apply_layer_display()
+            pol = res["policy"]
+            self._log(f"Excluded {len(marked)} of {len(current)} "
+                      f"object(s) as debris (rule {pol.get('rule')}, minimum area "
+                      f"{pol.get('min_area_px')} px², darkness {pol.get('dark_p05')}, validated at "
+                      f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
+                      f"point list and from every statistic; press Restore Debris Exclusions to undo.")
+
+        def _err(exc):
+            self._log(f"The debris rule could not be run: {exc}", color="red")
+            _logger.warning("debris classification failed", exc_info=exc)
+
+        _qw.run_task(_compute, on_done=_done, on_error=_err,
+                     group="debris_filter", name="debris_filter")
+
+    def _on_restore_debris(self):
+        """Undo every debris exclusion, audited. Other reasons are untouched: a manual click and a
+        gate polygon are different decisions and Restore All is about this rule."""
+        from raman.imaging import debris_exclusion as _dbx
+        freed = _dbx.restore(self._state.get("mosaic_cells") or [])
+        for c in freed:
+            self._append_exclusion_log(c, "restored_debris")
+        if freed:
+            self._mark_dirty()
+        self._invalidate_sample_pts_cache()
+        self._recompute_spatial_gates()      # a freed cell may still be gated out by a polygon
+        self._show_mosaic_cells()
+        self._rerender_coverage()
+        self._apply_layer_display()
+        self._log(f"Restored {len(freed)} debris exclusion(s).")
 
     def _refresh_blank_overlay(self):
         """Draw the stored blank pixel positions on the Targeting Setup BF as

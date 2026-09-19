@@ -14,8 +14,8 @@ import pytest
 from raman.imaging.debris_filter import (
     BACKGROUND_FLOOR_FRAC, BACKGROUND_PAD_PX, BACKGROUND_SAMPLE_SEED, DARK_P05, DARK_PIXEL_RATIO,
     DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC, MAX_BACKGROUND_SAMPLES, MIN_AREA_PX,
-    MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX, area_um2, classify, object_features, policy,
-    wall_distance_px,
+    MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX, area_um2, classify, is_debris, object_features,
+    policy, wall_distance_px,
 )
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "testdata", "debris_labelled_366.csv")
@@ -487,3 +487,66 @@ def test_object_features_refuses_an_occupied_mask_of_another_shape():
     obj[90:120, 90:120] = True
     with pytest.raises(ValueError, match="does not match"):
         object_features(img, obj, occupied=np.zeros((260, 260), bool))
+
+
+# ------------------------------------------- is_debris: re-deriving ONE stored verdict from its own record
+def _record(labelled, i):
+    return {k: float(labelled[k][i]) for k in ("area_px", "p05_d", "d_wall_px", "dark_frac_d")}
+
+
+def test_is_debris_agrees_with_classify_on_every_labelled_object(labelled):
+    """is_debris is how a stored verdict is re-derived (debris_exclusion.redecide calls it from the gate
+    recompute). It must be the validated rule and nothing else, so it is checked against classify on all
+    366 labelled objects — not on a hand-picked few, where a transposed feature can agree by luck."""
+    expected = _labels(labelled) != "kept"
+    rec = policy(um_per_px=VALIDATED_UM_PER_PX)
+    got = np.array([is_debris(_record(labelled, i), rec) for i in range(len(expected))])
+    assert int(expected.sum()) > 0 and int((~expected).sum()) > 0, "control: both answers occur"
+    assert (got == expected).all(), f"{int((got != expected).sum())} verdicts differ from classify"
+
+
+def test_is_debris_judges_by_the_policy_STORED_with_the_verdict_not_the_module_defaults():
+    """The record exists so a verdict is re-derived by what judged it. The same object is kept at the
+    shipped thresholds and dark under an override; only the stored policy may decide which."""
+    metrics = {"area_px": 900.0, "p05_d": 0.30, "d_wall_px": 50.0, "dark_frac_d": 0.10}
+    assert is_debris(metrics, policy()) is False, "control: inside the shipped wall margin, so kept"
+    assert is_debris(metrics, policy(wall_margin_px=10.0)) is True
+
+
+def test_is_debris_holds_an_unmeasured_object_to_the_size_arm():
+    """NaN darkness is a measurement ("could not be measured"), not a missing metric: the size arm still
+    applies to it, exactly as classify does."""
+    nan = float("nan")
+    assert is_debris({"area_px": 300.0, "p05_d": nan, "d_wall_px": 5000.0, "dark_frac_d": nan},
+                     policy()) is True
+    assert is_debris({"area_px": 900.0, "p05_d": nan, "d_wall_px": 5000.0, "dark_frac_d": nan},
+                     policy()) is False
+
+
+@pytest.mark.parametrize("broken", [
+    {"drop_metric": "area_px"}, {"drop_metric": "p05_d"}, {"drop_metric": "d_wall_px"},
+    {"drop_metric": "dark_frac_d"}, {"none_metric": "p05_d"}, {"nan_area": True},
+    {"drop_policy": "min_area_px"}, {"drop_policy": "dark_p05"}, {"drop_policy": "dark_wall_margin_px"},
+    {"drop_policy": "large_area_px"}, {"drop_policy": "large_dark_frac"}, {"drop_policy": "remove_dark"},
+    {"rule": "debris/2"}, {"rule": None},
+])
+def test_is_debris_is_None_when_the_record_cannot_re_derive_the_verdict(broken):
+    """None, never False: the caller (debris_exclusion.redecide) keeps a verdict it cannot recompute and
+    says so. False would free the cell and put debris back in every statistic. A missing threshold is not
+    filled from the module, because a record that quotes a default the verdict did not use is a false
+    record; a rule id this build does not implement is not re-derived by the one it does; and a NaN area
+    switches the validated size arm off, so it is not a record the rule can be re-run on."""
+    metrics = {"area_px": 300.0, "p05_d": 0.93, "d_wall_px": 640.0, "dark_frac_d": 0.02}
+    rec = policy()
+    assert is_debris(metrics, rec) is True, "control: the intact record is re-derivable (small)"
+    if "drop_metric" in broken:
+        metrics.pop(broken["drop_metric"])
+    if "none_metric" in broken:
+        metrics[broken["none_metric"]] = None
+    if "nan_area" in broken:
+        metrics["area_px"] = float("nan")
+    if "drop_policy" in broken:
+        rec.pop(broken["drop_policy"])
+    if "rule" in broken:
+        rec["rule"] = broken["rule"]
+    assert is_debris(metrics, rec) is None

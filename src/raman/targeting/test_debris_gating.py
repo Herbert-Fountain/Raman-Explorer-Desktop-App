@@ -1,0 +1,252 @@
+"""A debris exclusion must survive the gate recompute and must be VISIBLE on the canvas.
+
+Two verified defects this file guards:
+
+  * `_recompute_spatial_gates` falls through to `c.pop("excl_reason", None)` for any reason it does
+    not know (targeting_gating.py:74), so a debris exclusion would evaporate on the operator's next
+    click — a cell silently re-admitted to the point list and to every statistic.
+  * `_show_mosaic_cells` builds its buckets from "manual" and ("region", "outside_include") only
+    (targeting_segmentation.py:469-472), so a cell excluded for any other reason is drawn in NO
+    bucket and VANISHES from the image. Measured with this harness before the fix:
+    region dots ([], []), excluded dots ([], []), included dots (only the un-excluded cell).
+    "no_nucleus" had the same defect and is fixed in the same line.
+"""
+import types
+from unittest.mock import MagicMock
+
+from raman.imaging import debris_exclusion as dbx
+from raman.targeting.targeting_gating import GatingMixin
+from raman.targeting.targeting_segmentation import SegmentationMixin
+
+_POLICY = {"rule": "debris/1", "min_area_px": 517, "dark_p05": 0.70,
+           "validated_um_per_px": 0.933}
+
+
+def _debris_cell(cid=2, area=300, **extra):
+    return dict({"id": cid, "x": 20.0, "y": 20.0, "area_px": area, "excluded": True,
+                 "excl_reason": "debris", "debris_metrics": {"area_px": area},
+                 "debris_policy": dict(_POLICY),
+                 "outline": [[19.0, 19.0], [21.0, 19.0], [21.0, 21.0]]}, **extra)
+
+
+def _gate_ns(cells, decide=None):
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": cells, "region_polys": [], "include_polys": [],
+                 "nucleus_cell_status": {}}
+    ns._debris_decide = decide or (lambda m, p: m["area_px"] < p["min_area_px"])
+    ns._recompute_spatial_gates = types.MethodType(GatingMixin._recompute_spatial_gates, ns)
+    return ns
+
+
+def test_a_debris_exclusion_survives_the_gate_recompute():
+    cells = [_debris_cell()]
+    _gate_ns(cells)._recompute_spatial_gates()
+    assert cells[0]["excluded"] is True and cells[0]["excl_reason"] == "debris"
+
+
+def test_a_debris_exclusion_is_FREED_when_the_rule_no_longer_calls_it_debris():
+    """Re-DERIVED, not preserved: when the rule, run on the stored record, no longer calls the object
+    debris, it must be re-admitted. Carry-forward that can only ever keep a label is the defect this
+    pairs against."""
+    cells = [_debris_cell()]
+    _gate_ns(cells, decide=lambda m, p: False)._recompute_spatial_gates()
+    assert cells[0].get("excluded") is False
+    assert "excl_reason" not in cells[0]
+    assert "debris_metrics" not in cells[0] and "debris_policy" not in cells[0], \
+        "freed records and all: the gates' fall-through clears the flag, but only clear() drops the verdict"
+
+
+def test_a_debris_verdict_the_recompute_withdraws_is_AUDITED():
+    """A freed cell's Raman re-enters every statistic, so the withdrawal goes in exclusions_log.csv like
+    every other re-inclusion (the no-nucleus precedent audits its frees at this same choke-point). A
+    re-derivation that frees nothing writes nothing: the control below."""
+    cells = [_debris_cell()]
+    ns = _gate_ns(cells, decide=lambda m, p: False)
+    ns._recompute_spatial_gates()
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris_rederived")
+
+    kept = [_debris_cell()]
+    ns_kept = _gate_ns(kept)
+    ns_kept._recompute_spatial_gates()
+    ns_kept._append_exclusion_log.assert_not_called()
+
+
+def test_an_un_re_derivable_debris_exclusion_is_KEPT_and_said_out_loud():
+    """Fails closed and visibly. Silently clearing would re-admit debris; silently keeping would be
+    a label nothing can check."""
+    cells = [_debris_cell()]
+    cells[0].pop("debris_metrics")
+    ns = _gate_ns(cells)
+    ns._recompute_spatial_gates()
+    assert cells[0]["excluded"] is True and cells[0]["excl_reason"] == "debris"
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "re-derive" in said or "could not" in said, f"the operator was not told: {said!r}"
+
+
+def test_a_manual_exclusion_still_wins_over_the_debris_branch():
+    cells = [dict(_debris_cell(), excl_reason="manual")]
+    _gate_ns(cells)._recompute_spatial_gates()
+    assert cells[0]["excl_reason"] == "manual"
+
+
+def test_the_app_path_re_derives_with_the_real_rule():
+    """No rule injected, which is the running app: the recompute must reach debris_filter.is_debris.
+    Every test above injects a fake, so without this one a missing or mis-named rule would pass the
+    whole file while every gate change in the app raised. Two cells judged with a real policy() record:
+    a 300 px crumb whose darkness could not be measured (the size arm still removes it) stays debris;
+    a 900 px object at its own background's brightness is freed."""
+    from raman.imaging import debris_filter as dbf
+    crumb = _debris_cell(cid=2, area=300)
+    crumb["debris_metrics"] = {"area_px": 300, "p05_d": float("nan"), "d_wall_px": 5000.0,
+                               "dark_frac_d": float("nan")}
+    crumb["debris_policy"] = dbf.policy(um_per_px=0.933)
+    cellish = _debris_cell(cid=3, area=900)
+    cellish["debris_metrics"] = {"area_px": 900, "p05_d": 0.95, "d_wall_px": 5000.0,
+                                 "dark_frac_d": 0.0}
+    cellish["debris_policy"] = dbf.policy(um_per_px=0.933)
+    ns = _gate_ns([crumb, cellish])
+    del ns._debris_decide                       # the app injects nothing
+    ns._recompute_spatial_gates()
+    assert crumb["excluded"] is True and crumb["excl_reason"] == "debris"
+    assert cellish.get("excluded") is False and "excl_reason" not in cellish
+
+
+def test_a_debris_cell_is_DRAWN_in_the_grey_automatic_exclusion_bucket():
+    """It is not merely mis-coloured: drawn in no bucket the cell disappears from the image, so
+    "Excluded as debris: 195 of 9,088" would be a number with nothing behind it."""
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [
+        {"id": 1, "x": 10.0, "y": 10.0, "outline": [[9.0, 9.0], [11.0, 9.0], [11.0, 11.0]]},
+        _debris_cell(),
+        dict(_debris_cell(cid=3), excl_reason="no_nucleus"),
+    ]}
+    ns._show_mosaic_cells = types.MethodType(SegmentationMixin._show_mosaic_cells, ns)
+    ns._show_mosaic_cells()
+    xs, _ys = ns._mosaic_region_dots_item.setData.call_args[0]
+    assert sorted(xs) == [20.0, 20.0], "the debris and no-nucleus cells are not on the canvas"
+    assert ns._mosaic_cells_item.setData.call_args[0][0] == [10.0], "control: the kept cell is green"
+
+
+# ------------------------------------------------------------------------- the two handlers
+def _handler_cells():
+    return [{"id": 1, "x": 10.0, "y": 10.0, "area_px": 900, "outline": [[9.0, 9.0]]},
+            {"id": 2, "x": 20.0, "y": 20.0, "area_px": 300, "outline": [[19.0, 19.0]]}]
+
+
+def _remove_ns(cells):
+    import numpy as np
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": cells, "bf_img": np.zeros((40, 40), np.uint16),
+                 "slide_region_wells": {}}
+    ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
+    return ns
+
+
+def _patch_rule_and_worker(monkeypatch, classify_cells, *, between=None):
+    """Replace the driver and the worker for one test. monkeypatch, not a bare assignment: the driver
+    does not exist yet (the debris-rule task adds it), and a fake left behind on the module would be
+    what every later test in the session called instead of the real one."""
+    import raman.imaging.debris_filter as dbf_mod
+    from raman.core import qt_worker as qw
+    captured = {}
+
+    def _fake_run_task(fn, *, on_done=None, on_error=None, group=None, name=None, **kw):
+        captured["group"] = group
+        try:
+            res = fn(None)                         # stand in for the worker thread...
+        except Exception as exc:                   # ...which hands a raise to on_error
+            on_error(exc)
+            return
+        if between is not None:
+            between()                              # whatever the operator did while it ran
+        on_done(res)                               # ...and the main-thread hop
+
+    monkeypatch.setattr(dbf_mod, "classify_cells", classify_cells, raising=False)
+    monkeypatch.setattr(qw, "run_task", _fake_run_task)
+    return captured
+
+
+def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
+    """The rule is seconds of numpy over thousands of objects. Two separate claims: the classify call
+    happens inside the run_task callable, and the marking/auditing/repaint happen in on_done, which
+    qt_worker delivers on the main thread."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+    captured = _patch_rule_and_worker(
+        monkeypatch, lambda snap, img, shapes=None, progress=None: {
+            "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
+    ns._on_remove_debris()
+
+    assert captured["group"] == "debris_filter", "a second press must supersede the first, not race it"
+    assert cells[1]["excl_reason"] == "debris" and cells[1]["debris_policy"] == _POLICY
+    ns._append_exclusion_log.assert_called_once_with(cells[1], "excluded_debris")
+    ns._show_mosaic_cells.assert_called_once()
+    ns._mark_dirty.assert_called_once()
+
+
+def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(monkeypatch):
+    """Verdicts are keyed by cell id, and a re-segmentation renumbers every cell from 1: id 2 after it
+    is a different object. Because the rule now runs off the UI thread, the operator can re-segment (or
+    edit, or load a new image) before its answer arrives. Marking then would exclude whichever cells
+    now carry those ids — real cells dropped from every statistic, and an audit row naming them."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+    renumbered = [{"id": 1, "x": 55.0, "y": 5.0, "area_px": 1200},
+                  {"id": 2, "x": 70.0, "y": 30.0, "area_px": 1500}]
+    _patch_rule_and_worker(
+        monkeypatch, lambda snap, img, shapes=None, progress=None: {
+            "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)},
+        between=lambda: ns._state.__setitem__("mosaic_cells", renumbered))
+    ns._on_remove_debris()
+
+    assert all(not c.get("excluded") for c in renumbered), "a verdict landed on a different cell"
+    ns._append_exclusion_log.assert_not_called()
+    ns._mark_dirty.assert_not_called()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "changed" in said, f"the operator was not told why nothing was excluded: {said!r}"
+
+
+def test_remove_debris_reports_a_failed_rule_and_excludes_nothing(monkeypatch):
+    """The worker's exception comes back through on_error as one readable red line, and no cell is
+    touched. This is also the path a missing driver takes."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+
+    def _boom(snap, img, shapes=None, progress=None):
+        raise RuntimeError("no background could be fitted anywhere")
+    _patch_rule_and_worker(monkeypatch, _boom)
+    ns._on_remove_debris()
+
+    assert all(not c.get("excluded") for c in cells)
+    ns._append_exclusion_log.assert_not_called()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "could not be run" in said and "no background could be fitted" in said, said
+
+
+def test_remove_debris_never_touches_the_fluorescence_readouts():
+    """Static, and deliberately so. _on_compute_readouts is main-thread ON PURPOSE: a background
+    version segfaulted the app with no catchable error. The debris worker must not reach it, nor
+    _ensure_blank_labels, which rasterizes every polygon.
+
+    The handler's docstring is dropped before the scan: it names both methods to say why they are
+    off-limits, and a guard that fires on its own explanation is one someone deletes."""
+    import ast
+    import inspect
+    fn = ast.parse(inspect.getsource(GatingMixin._on_remove_debris).lstrip()).body[0]
+    assert ast.get_docstring(fn), "control: the docstring this scan drops is the handler's own"
+    fn.body = fn.body[1:]
+    body = ast.unparse(fn)
+    assert "classify_cells" in body, "control: the scan reads the handler's code"
+    for forbidden in ("_on_compute_readouts", "_ensure_blank_labels", "compute_readouts_dual"):
+        assert forbidden not in body, f"the debris path reaches {forbidden}, which is main-thread only"
+
+
+def test_restore_debris_frees_only_debris_and_audits_each_one():
+    cells = [_debris_cell(), dict(_debris_cell(cid=3), excl_reason="manual")]
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": cells}
+    ns._on_restore_debris = types.MethodType(GatingMixin._on_restore_debris, ns)
+    ns._on_restore_debris()
+    assert cells[0].get("excluded") is False and "debris_metrics" not in cells[0]
+    assert cells[1]["excl_reason"] == "manual"
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris")

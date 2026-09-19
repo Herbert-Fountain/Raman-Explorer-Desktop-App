@@ -554,8 +554,14 @@ class SegmentationMixin(_Base):
                if not c.get("excluded") and int(c.get("id", -1)) not in _measured]
         exc = [c for c in shown if c.get("excluded")           # purple = manual
                and c.get("excl_reason") == "manual"]
-        exr = [c for c in shown if c.get("excluded")           # grey = region / outside-include
-               and c.get("excl_reason") in ("region", "outside_include")]
+        # Grey = every AUTOMATIC exclusion: a gate polygon, the include filter, the debris rule, or a
+        # missing nucleus. The reason must be listed here or the cell is in NO bucket and VANISHES
+        # from the image (measured: region dots ([], []), excluded dots ([], []) for a debris cell) —
+        # so a count of "195 excluded as debris" would have nothing behind it to look at. Both
+        # "debris" and "no_nucleus" were missing; cell_fill.cell_status already colours any
+        # non-manual reason 5, so the vector status fills were right and only the dots were not.
+        exr = [c for c in shown if c.get("excluded")
+               and c.get("excl_reason") in ("region", "outside_include", "debris", "no_nucleus")]
 
         def _outline_xy(subset):
             # Concatenate each cell polygon (closed) with a NaN break between

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-376 entries across 4 months, newest first — the same order as the notebook itself.
+377 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 19 entries
+### 2026-09 — 20 entries
 
+- 2026-09-18 — [A debris exclusion is re-derived from its own record, drawn on the image, audited, and computed off the interface thread](#2026-09-18--a-debris-exclusion-is-re-derived-from-its-own-record-drawn-on-the-image-audited-and-computed-off-the-interface-thread)
 - 2026-09-18 — [A well slide's 90 px diameter now holds across a scale change, is never pushed over a recorded segmentation, and "Segment each well separately" is ticked by default](#2026-09-18--a-well-slides-90-px-diameter-now-holds-across-a-scale-change-is-never-pushed-over-a-recorded-segmentation-and-segment-each-well-separately-is-ticked-by-default)
 - 2026-09-18 — [A frame whose only wells are clipped by its border came back empty, and said nothing](#2026-09-18--a-frame-whose-only-wells-are-clipped-by-its-border-came-back-empty-and-said-nothing)
 - 2026-09-18 — [The debris rule's decision record now names the background ring it measured with, and the validation table's provenance is corrected](#2026-09-18--the-debris-rules-decision-record-now-names-the-background-ring-it-measured-with-and-the-validation-tables-provenance-is-corrected)
@@ -410,6 +411,142 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-18 — A debris exclusion is re-derived from its own record, drawn on the image, audited, and computed off the interface thread
+
+### Motivation
+
+The debris rule (`raman/imaging/debris_filter.py`; the entries "The debris rule guessed 'dark' where its
+background could not be fitted…" and after) decides which detections inside a well are debris. For that
+verdict to act on the data it has to become an exclusion. An excluded cell leaves the point list, and its
+Raman is dropped from every downstream viewer and statistic at the analysis-ingest choke-point. Design spec
+§3.3 asks that debris exclusions use the existing exclusion machinery (`excl_reason="debris"`), so that
+they are auditable in `exclusions_log.csv`, reversible, and honoured by export and analysis. Spec §7 had
+already flagged, and verified, that a new exclusion reason would be mishandled in two places. This change
+builds that machinery and fixes both.
+
+### What was wrong (found and fixed in passing)
+
+- **The gate recompute cleared any reason it did not know.** `_recompute_spatial_gates` rebuilds every
+  cell's exclusion from the saved gate sources after every gate change, click-exclude and re-segmentation.
+  It kept `"manual"`, and `"no_nucleus"` while the cell still had no nucleus. Every other reason went to the
+  branch that sets `excluded = False` and removes the reason. A debris exclusion would have disappeared on
+  the operator's next click. Its cell would be back in the point list and in every statistic, with nothing
+  on screen to show it. Reproduced with the test harness before the fix: a debris-excluded cell came out of
+  one recompute with `excluded = False`.
+- **Cells excluded for `"no_nucleus"` were not drawn on the image, and `"debris"` would not have been.**
+  `_show_mosaic_cells` drew purple dots and outlines for `"manual"` and grey ones for `"region"` and
+  `"outside_include"` only. A cell excluded for any other reason was in no list and vanished from the
+  bright field. Reproduced before the fix: for a debris cell and a no-nucleus cell, both the grey and the
+  purple dot layers were empty. The status fills were already right, because `cell_fill.cell_status`
+  colours every non-manual reason the same, so only the dots and outlines were missing. So a cell excluded
+  with "Exclude cells with no nucleus" was, until this change, not drawn at all. Both reasons now go in
+  the grey automatic-exclusion layer.
+
+### What was implemented
+
+- `raman/imaging/debris_exclusion.py` (pure, no Qt, no pixels): `mark` stamps a debris verdict, `redecide`
+  re-derives it, `clear` and `restore` undo it.
+- `debris_filter.is_debris(metrics, policy)`: the validated rule for one stored verdict. It is `classify`
+  run on one-element arrays, with every threshold read from the stored record.
+- The recompute now has a debris branch. The canvas draws debris and no-nucleus cells in grey.
+- Two handlers, `_on_remove_debris` and `_on_restore_debris`. They are not yet connected to any widget: the
+  "Remove Debris" group of spec §3.3 is built by a later task.
+
+### Methodological decisions
+
+**The existing exclusion machinery is reused, and every change is audited.** A debris exclusion is
+`excluded = True` with `excl_reason = "debris"`, so export and analysis honour it with no new code. Three
+new actions go in `exclusions_log.csv`: `excluded_debris` for each cell the rule newly excludes,
+`restored_debris` when the operator restores them, and `restored_debris_rederived` when the recompute
+withdraws a verdict. The last one follows the no-nucleus precedent, where a re-inclusion is logged at the
+same choke-point that performs it.
+
+**The rule never relabels a sticky exclusion.** A cell already excluded as `"manual"` or `"no_nucleus"`
+is left alone. The recompute keeps both of those reasons only while they are written on the cell. Nothing
+re-derives them from a polygon. Relabelling a manual exclusion would lose the operator's own judgement.
+Relabelling a no-nucleus exclusion was measured to lose it outright: after Restore Debris the recompute
+re-admitted a cell whose nucleus status was still "none". A cell gated out by a region or include polygon
+*is* marked, because the recompute re-applies that gate from its polygon when the debris exclusion is
+restored.
+
+**Each exclusion carries its evidence, and it is re-derived from it.** The per-cell metrics (`area_px`,
+`p05_d`, `d_wall_px`, `dark_frac_d`) and the whole `policy()` record are stored on the cell, by value. On
+every gate recompute the rule is run again on that record. The exclusion stands only while the rule, with
+the recorded thresholds, still calls the object debris. A record the rule no longer supports frees the
+cell, and the release is audited. One point needs stating plainly, because the design notes suggest
+otherwise. Metrics and thresholds are both in pixels, so a change of scale on its own changes no verdict.
+The scale is recorded (`validated_um_per_px`, `um_per_px`) so that µm² equivalents can be reported and the
+decision audited. It is not an input to the decision. What re-deriving guarantees is that no debris
+exclusion is a bare label: each one can be checked against the evidence and thresholds that produced it.
+
+**A verdict that cannot be re-derived is kept, and the operator is told.** This happens when the metrics or
+the policy are missing, a threshold or a metric is absent, the record names a rule other than `debris/1`,
+the area is not finite, or the rule raises. The answer is then a third value, "cannot say". The recompute
+keeps the exclusion and logs the count in orange. The two alternatives each fail in one direction.
+Clearing would re-admit debris into the dataset without a trace. Keeping it silently would leave a label
+that nothing can check. Keeping it and saying so is the only option that neither changes the data nor
+hides the gap. One trap was found in the plan's code and closed. It passed the rule's answer through
+`bool()`, which turns "cannot say" into "not debris" and would have freed the cell. `redecide` now passes
+"cannot say" through unchanged.
+
+**A NaN darkness value is a measurement; a missing one is not.** When the background of an object could not
+be fitted, its darkness features are stored as NaN, meaning "unmeasured". `is_debris` judges that exactly
+as `classify` does, so the size arm still removes a small unmeasured crumb. A metric that is absent or
+null makes the verdict impossible to re-derive. So does a NaN area, because it would switch the validated
+size arm off. A missing threshold is never filled in from the module's defaults. A record that quotes a
+default the verdict did not use is a false record, and re-deriving from it would relabel. `is_debris` was
+checked against `classify` on all 366 blind-labelled objects of the validation table, not on a few
+hand-picked cases.
+
+**The rule runs off the interface thread, and its answer is discarded if the cells changed meanwhile.**
+The worker reads only the bright field and the stored outlines. It never touches a fluorescence readout or
+`_ensure_blank_labels`: `_on_compute_readouts` stays on the main thread on purpose, because a background
+version once crashed the app with no catchable error. A static test pins this. Verdicts are keyed by cell
+id, and re-segmentation renumbers every cell from 1. If the cells changed while the rule ran (a new
+segmentation, a cell edit, another image), the verdicts are dropped with an orange message, and nothing is
+excluded. The check compares each cell's id, centre and area, not object identity, because the cell list
+can be edited in place.
+
+**Effect on the data.** No stored value changes for any existing session. No session holds a debris
+exclusion yet: the driver that measures every detection (`classify_cells`) and the panel that runs it are
+not built. The no-nucleus change affects the display only.
+
+### Verification
+
+- `src/raman/imaging/test_debris_exclusion.py`: **8 passed** (new).
+- `src/raman/targeting/test_debris_gating.py`: **12 passed** (new). These tests bind the real
+  `_recompute_spatial_gates`, `_show_mosaic_cells` and both handlers to a mock window. Among them: survival
+  of a debris exclusion through a recompute; its release and audit when the rule withdraws it; keep-and-report
+  when it cannot be re-derived; a test with no rule injected, which reaches the real `debris_filter.is_debris`
+  as the running app does; the grey canvas layer; and, for Remove Debris, supersession by group, stale-result
+  discard, the error path and restore.
+- `src/raman/imaging/test_debris_filter.py`: **46 passed** (29 test functions before; 4 new, one of them
+  parametrised over 14 broken records).
+- Neighbouring suites unchanged and green: `test_exclusion_log`, `test_cell_fill`,
+  `test_resegment_invalidation`, `test_find_more_cells`, `test_stale_segmentation_guard`,
+  `test_session_carryover` and the recompute, exclusion and region tests of `test_targeting_window`
+  (48 selected).
+- Static guards green: `test_codebase_metrics`, `test_no_dangling_globals`, `test_self_attrs_exist`,
+  `test_no_bare_prints`, `test_targeting_surface`, `test_ui_titlecase`.
+- **32 single-statement mutations**, each applied alone and restored byte for byte. Every one turned its
+  guarding test red on an assertion, never on a collection error. Two of them corrected the plan. Replacing
+  the recompute's `clear()` with nothing stayed green at first, because the gate branch below it clears the
+  flag anyway. The test now also asserts that the stored verdict goes, which is what only `clear()` does.
+  And the plan's static readout test failed on the handler's own docstring, which names the forbidden
+  methods to explain why they are forbidden. It now scans the code without the docstring.
+
+### Known limitations
+
+- **The stored evidence does not survive a save.** `mosaic_cells.csv` keeps `excluded` and `excl_reason`,
+  but not `debris_metrics` or `debris_policy`. After a reopen, every debris exclusion cannot be re-derived.
+  It is kept, so the data are safe, but the orange message repeats on every gate recompute. Persisting the
+  two records belongs to the session format and is not part of this change.
+- The driver `debris_filter.classify_cells` does not exist yet. Until it lands, `_on_remove_debris` reports
+  "The debris rule could not be run" and excludes nothing.
+- A click in Exclude mode on a debris-excluded cell turns it into a manual exclusion rather than restoring
+  it, because the click toggles only `"manual"`. Spec §3.3 says the existing click-restore reverses a debris
+  exclusion. For now the way back is Restore Debris.
 
 ## 2026-09-18 — A well slide's 90 px diameter now holds across a scale change, is never pushed over a recorded segmentation, and "Segment each well separately" is ticked by default
 

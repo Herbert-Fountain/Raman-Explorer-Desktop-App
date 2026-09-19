@@ -192,6 +192,48 @@ def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, d
     return out
 
 
+#: The four per-cell metrics a stored verdict is re-derived from — :func:`classify`'s four inputs.
+VERDICT_METRICS = ("area_px", "p05_d", "d_wall_px", "dark_frac_d")
+#: The thresholds :func:`is_debris` reads from a stored :func:`policy` record: record key -> classify keyword.
+_POLICY_TO_CLASSIFY = {"min_area_px": "min_area_px", "dark_p05": "dark_p05",
+                       "dark_wall_margin_px": "wall_margin_px", "large_area_px": "large_area_px",
+                       "large_dark_frac": "large_dark_frac", "remove_dark": "remove_dark"}
+
+
+def is_debris(metrics, policy):
+    """Re-derive ONE stored verdict: ``True`` (debris), ``False`` (not debris), or ``None`` (cannot say).
+
+    This is the rule the gate recompute injects into ``debris_exclusion.redecide``: ``metrics`` is the
+    cell's stored ``debris_metrics`` and ``policy`` the :func:`policy` record stored beside it. It is
+    :func:`classify` on one-element arrays and nothing else, with every threshold taken from the STORED
+    record, because a verdict is re-derived by what judged it.
+
+    ``None`` whenever the record cannot re-derive the verdict — and ``None`` is not ``False``, since
+    ``False`` frees the cell and puts its Raman back in every statistic:
+
+    * a metric in :data:`VERDICT_METRICS` is absent or ``None``. A driver that could not MEASURE an
+      object's darkness stores NaN for ``p05_d`` and ``dark_frac_d``, which is a measurement ("unmeasured")
+      and is judged exactly as :func:`classify` judges it — the size arm still applies;
+    * the area is not finite: a NaN area switches the validated size arm off, so it is not a record;
+    * a threshold is absent. It is never filled from this module: a record that quotes a default the
+      verdict did not use is a false record, and re-deriving from it re-labels;
+    * the record's ``rule`` is not :data:`RULE_ID`: this build implements one rule, not a later one.
+    """
+    if not metrics or not policy or policy.get("rule") != RULE_ID:
+        return None
+    if any(metrics.get(k) is None for k in VERDICT_METRICS):
+        return None
+    if any(policy.get(k) is None for k in _POLICY_TO_CLASSIFY):
+        return None
+    area = float(metrics["area_px"])
+    if not np.isfinite(area):
+        return None
+    label = classify([area], [float(metrics["p05_d"])], [float(metrics["d_wall_px"])],
+                     [float(metrics["dark_frac_d"])],
+                     **{kw: policy[key] for key, kw in _POLICY_TO_CLASSIFY.items()})[0]
+    return bool(label != "kept")
+
+
 def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
            large_area_px=LARGE_AREA_PX, large_dark_frac=LARGE_DARK_FRAC, remove_dark=True,
            pad_px=BACKGROUND_PAD_PX, um_per_px=None) -> dict:
