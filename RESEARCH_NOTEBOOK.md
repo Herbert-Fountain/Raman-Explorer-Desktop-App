@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-377 entries across 4 months, newest first — the same order as the notebook itself.
+378 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 20 entries
+### 2026-09 — 21 entries
 
+- 2026-09-18 — [Pressing Remove Debris twice no longer logs the same exclusion twice](#2026-09-18--pressing-remove-debris-twice-no-longer-logs-the-same-exclusion-twice)
 - 2026-09-18 — [A debris exclusion is re-derived from its own record, drawn on the image, audited, and computed off the interface thread](#2026-09-18--a-debris-exclusion-is-re-derived-from-its-own-record-drawn-on-the-image-audited-and-computed-off-the-interface-thread)
 - 2026-09-18 — [A well slide's 90 px diameter now holds across a scale change, is never pushed over a recorded segmentation, and "Segment each well separately" is ticked by default](#2026-09-18--a-well-slides-90-px-diameter-now-holds-across-a-scale-change-is-never-pushed-over-a-recorded-segmentation-and-segment-each-well-separately-is-ticked-by-default)
 - 2026-09-18 — [A frame whose only wells are clipped by its border came back empty, and said nothing](#2026-09-18--a-frame-whose-only-wells-are-clipped-by-its-border-came-back-empty-and-said-nothing)
@@ -411,6 +412,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-18 — Pressing Remove Debris twice no longer logs the same exclusion twice
+
+### Motivation
+
+A spec-compliance review of the debris exclusion (the entry "A debris exclusion is re-derived from its own
+record…", below) found that `debris_exclusion.mark` broke its own contract. It is meant to return only the
+cells it newly marks, so that the caller writes one row in `exclusions_log.csv` per removal. A cell already
+excluded as debris was marked again and returned on every press. The reviewer drove the real
+`_on_remove_debris` handler twice, with the rule and the worker faked, and got two `excluded_debris` audit
+rows for one cell, the session marked dirty twice, and "Excluded 1 of 2 object(s) as debris" logged for both
+presses although the second removed nothing.
+
+### What changed
+
+`mark` now skips a cell that is already excluded with reason `"debris"`. It neither returns it nor touches
+it. A second press with the same verdicts therefore writes no audit row, does not mark the session dirty,
+and logs "Excluded 0 of N".
+
+### Methodological decisions
+
+**The audit trail is exact: one row per removal.** `exclusions_log.csv` is the record of who removed which
+cell and when, and a duplicate row reads as a second decision that nobody made.
+
+**The stored evidence of an existing debris exclusion is not rewritten by a later press.** Each debris
+exclusion stores the metrics and the policy record it was made under (`debris_metrics`, `debris_policy`),
+and the gate recompute re-derives it from them. A later press, possibly under different thresholds, leaves
+them as they are. If it rewrote them, the audit row from the first press would describe a record the cell
+no longer carries. A cell that should be judged again under new thresholds is freed with Restore Debris
+Exclusions first, and both steps are audited.
+
+**Effect on the data.** No stored value changes. The fix removes duplicate rows from the audit log and a
+false count from the message. Which cells are excluded is unchanged.
+
+### Verification
+
+- `src/raman/imaging/test_debris_exclusion.py`: 9 passed. New: `test_a_second_mark_with_the_same_verdicts_marks_nothing_new`.
+  A first `mark` is the control. A second `mark`, with the same cell judged under a different policy,
+  returns nothing and leaves the stored metrics and policy as the first press wrote them.
+- `src/raman/targeting/test_debris_gating.py`: 13 passed. New:
+  `test_a_second_remove_debris_press_audits_nothing_new_and_says_so` presses the real handler twice. It
+  asserts one audit row, one `_mark_dirty` call and "Excluded 0 of 2" on the second press.
+- Mutation: deleting the new skip, and nothing else, turned both new tests red on their assertions.
+  Restoring it turned them green.
 
 ## 2026-09-18 — A debris exclusion is re-derived from its own record, drawn on the image, audited, and computed off the interface thread
 

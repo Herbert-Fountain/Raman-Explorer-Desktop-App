@@ -52,6 +52,11 @@ def mark(cells, verdicts: dict, *, policy: dict) -> list:
     A cell gated out by a region or include polygon IS marked: the recompute re-applies that gate from
     its polygon, so nothing is lost when the debris exclusion is restored.
 
+    A cell ALREADY excluded as debris is not newly marked, so it is neither returned nor touched. Its
+    stored metrics and policy stay as they are: they are the evidence its audited exclusion was made
+    on, and rewriting them under a later press would leave the audit row describing a record the cell
+    no longer carries.
+
     Returns the newly-marked cells so the caller can audit-log exactly those, rather than re-logging
     a cell that was already excluded on a previous press.
     """
@@ -62,6 +67,8 @@ def mark(cells, verdicts: dict, *, policy: dict) -> list:
             continue
         if cell.get("excluded") and cell.get("excl_reason") in _STICKY_REASONS:
             continue
+        if cell.get("excluded") and cell.get("excl_reason") == REASON:
+            continue              # excluded as debris on an earlier press: nothing new to mark or log
         cell["excluded"] = True
         cell["excl_reason"] = REASON
         cell["debris_metrics"] = dict(metrics)

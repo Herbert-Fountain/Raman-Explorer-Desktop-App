@@ -61,6 +61,25 @@ def test_mark_leaves_a_no_nucleus_exclusion_alone_but_takes_over_a_polygon_gate(
     assert cells[0]["excl_reason"] == "no_nucleus" and "debris_metrics" not in cells[0]
 
 
+def test_a_second_mark_with_the_same_verdicts_marks_nothing_new():
+    """mark returns the NEWLY marked cells, and the caller writes one exclusions_log.csv row and one
+    "Excluded N" count per cell it returns. A cell already excluded as debris is not newly marked, so a
+    second press of Remove Debris must return nothing: otherwise the audit trail gains a duplicate row
+    and the log reports removals that did not happen (measured through the real handler before this
+    guard: two "excluded_debris" rows and "Excluded 1 of 2" twice for one cell).
+
+    Its stored record is left as it is, too: it is the evidence the audited exclusion was made on, so a
+    later press under another policy must not rewrite it underneath that audit row."""
+    cells = _cells()
+    first = dbx.mark(cells, {2: {"area_px": 300, "p05_d": 0.93}}, policy=_POLICY)
+    assert [c["id"] for c in first] == [2], "control: the first press marks the cell"
+    later_policy = dict(_POLICY, min_area_px=600)
+    again = dbx.mark(cells, {2: {"area_px": 300, "p05_d": 0.50}}, policy=later_policy)
+    assert again == [], "the cell was already excluded as debris: nothing is newly marked"
+    assert cells[1]["debris_metrics"] == {"area_px": 300, "p05_d": 0.93}
+    assert cells[1]["debris_policy"] == _POLICY
+
+
 def test_redecide_re_derives_from_the_cells_OWN_stored_metrics():
     cell = {"id": 2, "excluded": True, "excl_reason": "debris",
             "debris_metrics": {"area_px": 300}, "debris_policy": _POLICY}

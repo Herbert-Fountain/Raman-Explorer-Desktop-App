@@ -184,6 +184,28 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
     ns._mark_dirty.assert_called_once()
 
 
+def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch):
+    """Pressing Remove Debris again with nothing new to remove must not write a second
+    exclusions_log.csv row for a cell already excluded as debris, must not mark the session dirty
+    again, and must not report a removal that did not happen. Measured through this handler before
+    the fix: audit calls ['excluded_debris', 'excluded_debris'], _mark_dirty twice, and "Excluded 1
+    of 2 object(s) as debris" logged for both presses."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+    _patch_rule_and_worker(
+        monkeypatch, lambda snap, img, shapes=None, progress=None: {
+            "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
+    ns._on_remove_debris()
+    assert [c.args[1] for c in ns._append_exclusion_log.call_args_list] == ["excluded_debris"], \
+        "control: the first press audits the cell it excludes"
+    ns._on_remove_debris()
+
+    assert [c.args[1] for c in ns._append_exclusion_log.call_args_list] == ["excluded_debris"]
+    ns._mark_dirty.assert_called_once()
+    last = str(ns._log.call_args_list[-1])
+    assert "Excluded 0 of 2" in last, f"the second press claimed a removal: {last!r}"
+
+
 def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(monkeypatch):
     """Verdicts are keyed by cell id, and a re-segmentation renumbers every cell from 1: id 2 after it
     is a different object. Because the rule now runs off the UI thread, the operator can re-segment (or
