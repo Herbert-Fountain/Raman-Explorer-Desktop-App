@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-375 entries across 4 months, newest first — the same order as the notebook itself.
+376 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 18 entries
+### 2026-09 — 19 entries
 
+- 2026-09-18 — [A well slide's 90 px diameter now holds across a scale change, is never pushed over a recorded segmentation, and "Segment each well separately" is ticked by default](#2026-09-18--a-well-slides-90-px-diameter-now-holds-across-a-scale-change-is-never-pushed-over-a-recorded-segmentation-and-segment-each-well-separately-is-ticked-by-default)
 - 2026-09-18 — [A frame whose only wells are clipped by its border came back empty, and said nothing](#2026-09-18--a-frame-whose-only-wells-are-clipped-by-its-border-came-back-empty-and-said-nothing)
 - 2026-09-18 — [The debris rule's decision record now names the background ring it measured with, and the validation table's provenance is corrected](#2026-09-18--the-debris-rules-decision-record-now-names-the-background-ring-it-measured-with-and-the-validation-tables-provenance-is-corrected)
 - 2026-09-18 — [An object the debris rule cannot measure for darkness still answers to its size rule, and the wall margin is pinned](#2026-09-18--an-object-the-debris-rule-cannot-measure-for-darkness-still-answers-to-its-size-rule-and-the-wall-margin-is-pinned)
@@ -409,6 +410,108 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-18 — A well slide's 90 px diameter now holds across a scale change, is never pushed over a recorded segmentation, and "Segment each well separately" is ticked by default
+
+### Motivation
+
+A spec-compliance review of the per-well segmentation change (the entry "Segmenting a well slide by its
+circles, and starting the cell diameter at a measured 90 px") found three places where the app did not do
+what design spec §3.2 says. Two of them were already listed as known limitations in that entry. The spec
+says the cell diameter shows 90 px on a slide with detected wells, with only the µm equivalent changing with
+the scale (84 µm at 0.933 µm/px, 68 µm at the objective default). It also says "Segment each well
+separately" replaces "Segment each coverslip separately" and is ticked by default once wells exist.
+
+### What was wrong
+
+- **The 90 px moved when the scale changed.** The diameter's µm↔px sync treats µm as the anchor: a new
+  pixel size keeps the physical size and re-derives the pixel count. Applied to the default, that silently
+  changed the diameter the app segments with. Reproduced: applied at 0.755 µm/px it read 90 px / 68.0 µm,
+  and after the scale changed to 0.933 it read 73 px / 68.0 µm. The scale changes on an objective pick, on
+  a new bright field (its metadata scale) and on a pixel-size edit, and any of these can come after the
+  default is set. 73 px is not the diameter that was validated.
+- **The default was pushed over a recorded segmentation.** Its "applied once" flag lived for the whole app
+  process. Reopening, in a fresh process, a well-slide session whose record said `diameter_px = 0`: the
+  session restore put 0 back into the widget, then the region restore refreshed the panel and the default
+  pushed 90 and logged it, while the record still said 0. The widgets then misreported the method that made
+  those cells, and the next Segment Cells or Find More Cells run would have used 90.
+- **A second well slide in the same run never got the default**, for the same reason.
+- **"Segment each well separately" did not exist.** On a well slide the checkbox kept its coverslip label
+  and started unticked, so Segment Cells ran the whole-slide pass by default. That pass does not use the
+  per-well crops the 90 px was validated on, and it never drops a detection outside a well's circle.
+
+### Methodological decisions
+
+**While the default stands, pixels are the anchor.** A new pixel size keeps the pixel diameter and
+re-derives the µm readout, as long as the diameter still equals the value the default set and the operator
+has not typed a µm size since. So the diameter reads 90 px at every scale, 68 µm at 0.755 µm/px and 84 µm
+at 0.933, as the spec requires. Any other diameter, including one typed in pixels, follows the app's
+ordinary rule, where µm is the anchor. A µm size the operator types releases the pixel anchor explicitly,
+rather than being judged by its value, because a typed size can round to the very same 90 px (84.1 µm at
+0.933 µm/px does). That size is the operator's, and it must survive a change of objective. The anchor is not
+cleared with the image. The diameter widget carries over between images in this app, and the anchor
+describes the value in that widget. A standing 90 px default therefore stays 90 px through a new bright
+field.
+
+**The defaults are never applied over a recorded segmentation.** When `seg_params` is present, the defaults
+are skipped. That record is written when a segmentation completes and restored before the regions on a
+session open. The restore order is now pinned by a test, because the guard depends on it. One consequence
+is worth stating. A reopened well slide that was already segmented shows its recorded diameter, and its
+checkbox is not ticked for it, because whether the run was per-well is not part of that record.
+
+**The defaults are offered once per image, not once per process.** The one-shot flag is now a runtime field
+routed into the segmentation state (`_well_slide_defaults_offered`). The well reset (a well swap, Remove
+Bright Field) derives what it clears from that routing table, so it clears the flag. A new bright field
+clears it with the labels and the segmentation record. A second slide opened in the same run is offered the
+defaults again.
+
+**The checkbox follows the slide.** On a slide with circular wells it reads "Segment each well separately",
+and its tooltip says that a detection whose centre falls outside the well's circle is dropped. It is ticked
+once per image, by the same rule as the diameter, so an operator who unticks it is not overruled by the next
+box drag. A coverslip slide keeps "Segment each coverslip separately" and the whole-slide default. The label
+and tooltip are re-stated on every change to the regions. That also replaces a stale tooltip: once regions
+were drawn, the coverslip box used to go on saying "Place a box over each coverslip first".
+
+**Effect on the data.** No stored value changes. What changes is the default configuration of the next
+segmentation on a well slide: the per-well pass at 90 px, whatever order the scale and the wells arrive in.
+That is the configuration the 2026-09-17 evidence measured: 59% of 69 blind-verified missed cells captured
+against 9% at Cellpose's auto estimate, two blind judges, 93% agreement. That evidence was not re-measured
+here, and whether 90 px generalises to a second slide is still open.
+
+### Verification
+
+`src/raman/targeting/test_well_slide_segmentation.py`: **15 passed** (7 before). The new tests use the real
+`AppState`, real Qt spin boxes and the real handlers, wired through Qt signals as the window wires them:
+
+- a scale change after the default keeps 90 px and moves the µm readout (68.0 → 84.0 µm);
+- a µm size the operator types that rounds to 90 px still holds its µm across a scale change (111 px at
+  0.755);
+- a different pixel diameter the operator types follows the ordinary µm rule (124 px at 0.755);
+- a reopen drives `_restore_seg_params`, `_restore_slide_wells` and `_restore_slide_regions` in
+  `_restore_params`'s order, through the real summary refresh. It checks a control first (no record: the
+  chain reaches the default), then a record of diameter 0 over a distinct leftover of 55. The widget reads
+  0, the record still says 0, the box is not ticked and nothing is logged;
+- a static test that `_restore_params` restores the segmentation record before the regions;
+- a second slide gets the defaults again after a real `_apply_bf_loaded`, and after a real
+  `reset_well_state`, with its tooltip note appended once, not once per slide;
+- the checkbox is worded by the slide, ticked once, not re-ticked after the operator unticks it, and reverts
+  to the coverslip wording when the circles go.
+
+Each guard was mutation-proved with fifteen single-statement mutations. Each was applied alone and restored
+before the next, and every one turned its intended test red. The mutations were: the pixel-anchor branch,
+the anchor write, the value comparison, the µm release, the `seg_params` guard, the bright-field clear, the
+routing of the flag, the flag write, the restore order, the label choice, the tick, the tooltip re-statement
+and the append-once check. The two pre-existing guards (an operator's diameter, the coverslip slide) were
+re-proved the same way.
+
+Also run: `test_segment_mosaic.py`, `test_cellpose3_worker.py`, `test_targeting_window.py`,
+`test_app_state.py`, `test_session_carryover.py`, `test_find_more_cells.py` and
+`test_segmentation_records_its_input.py` (555 passed). The static guards (codebase metrics, dangling
+globals, self-attributes, bare prints, UI title case, conditional state restore, the mypy-backed targeting
+surface) and `test_gui_flows.py` (86 passed). Stringly subscripts went from 411 to 413, against a ceiling of
+441. Because the checkbox's construction changed, the real window was booted through `python -m
+raman.app.gui_flows --flow slide_regions`: 16/16 steps, and a slide of rectangles still finds "Segment each
+coverslip separately" and unlocks it.
 
 ## 2026-09-18 — A frame whose only wells are clipped by its border came back empty, and said nothing
 

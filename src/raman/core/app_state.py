@@ -392,6 +392,12 @@ class SegmentationState:
     nucleus_sel_mask: object = None    # current nucleus-edit selection mask
     nucleus_point_disp: object = None  # acquired nucleus-point display list
     nucleus_mask_disp: object = None   # nucleus-mask display layer
+    # True once THIS image's well-slide segmentation defaults (tick "Segment each well separately",
+    # 90 px) have been offered — they are offered once per image, never pushed back. Runtime-only.
+    # Routed here, rather than left in _extra, so the well reset clears it with the image it belongs
+    # to (well_scoped_keys derives from _ROUTED); _apply_bf_loaded clears it too. Kept for the whole
+    # process, a second well slide opened in the same run never got the defaults.
+    _well_slide_defaults_offered: object = None
 
 
 @dataclass
@@ -625,7 +631,8 @@ class AppState(MutableMapping):
             "bf_overview_ds", "stitch")},
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
-            "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp")},
+            "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp",
+            "_well_slide_defaults_offered")},
         # E11 display slice (view_* scalars 2026-07-12; layer_display/scale_bar dicts 2026-07-12, A1): the
         # DisplayState fields already existed with to_dict/from_dict, but the runtime accesses went to _extra
         # — a duplicate source of truth. Route them so DisplayState is the single source. Verified route-safe:

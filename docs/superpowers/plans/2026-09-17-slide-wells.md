@@ -5771,7 +5771,7 @@ Expectations and what to do:
 - `test_codebase_metrics.py::test_longest_function_does_not_grow` — the longest function at HEAD is `napari_explorer.py:main` at **796** of 803. Nothing here touches it. `_build_slide_regions_section` grows by 3 lines and is far below the ceiling.
 - `src/test_ui_titlecase.py` — `QGroupBox("Slide Wells")`, `QPushButton("Find Wells")`, `QPushButton("Add One More Well")` are all Title Case.
 - `src/test_targeting_surface.py` (mypy) — every new attribute (`_slide_wells_find_btn`, `_slide_wells_expected`, `_slide_wells_shape_circles`, `_slide_wells_shape_rects`, `_slide_wells_duplicates`) is ASSIGNED inside this mixin, so no `_TargetingSurface` declaration is needed. If you later READ one from another mixin, add it to `src/raman/targeting/targeting_surface.py` beside `_chk_seg_by_region` (line 163) and re-run this file.
-- `src/raman/app/test_gui_flows.py` — `flow_slide_regions` finds `"Place Boxes"` and `"Segment each coverslip separately"`, both unchanged by this task. If this file fails, you renamed a label the flow presses; put it back (§3.2's checkbox rename belongs to the Segment Cells task, not this one).
+- `src/raman/app/test_gui_flows.py` — `flow_slide_regions` finds `"Place Boxes"` and `"Segment each coverslip separately"`, both unchanged by this task. If this file fails, you renamed a label the flow presses; put it back. (§3.2's checkbox rename was done in Task 9: `_sync_seg_by_region_enabled` words the box "Segment each well separately" only while the slide has circular wells, and ticks it once per image, never over a recorded segmentation. A slide of rectangles, which is all this flow places, keeps "Segment each coverslip separately" and the whole-slide default.)
 
 - [ ] **Step 30: Commit.**
 

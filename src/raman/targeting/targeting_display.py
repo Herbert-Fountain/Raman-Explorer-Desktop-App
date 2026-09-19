@@ -1534,8 +1534,10 @@ class DisplayMixin(_Base):
         # behaviour only stripped each cell's FL readout and KEPT the cells, which is what produced the
         # mis-scaled stale overlay.) Cleared to the SegmentationState defaults: mosaic_cells a real
         # (mutable) empty list — the manual-draw path appends to it — and labels / seg_params None.
+        # _well_slide_defaults_offered goes with them: the well-slide defaults are offered once per
+        # IMAGE, so a new slide in the same run gets them again (_apply_well_slide_seg_defaults).
         self._state["mosaic_cells"] = []
-        for _stale_seg in ("labels", "seg_params"):
+        for _stale_seg in ("labels", "seg_params", "_well_slide_defaults_offered"):
             self._state[_stale_seg] = None
         self._invalidate_sample_pts_cache()   # id-reused preview points against the old cells are stale
         self._show_mosaic_cells()             # WIPE the overlay items (dots + outlines), not just the store

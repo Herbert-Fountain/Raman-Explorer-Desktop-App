@@ -40,10 +40,33 @@ def _ns(shapes=None, px_um=0.933, diam_px=0):
     ns._seg_mosaic_diam_um.setDecimals(1)
     for name in ("_seg_pixel_size_um", "_sync_px_diam_from_um", "_sync_um_diam_from_px",
                  "_on_seg_diam_px_changed", "_on_seg_diam_um_changed",
-                 "_apply_well_slide_seg_defaults"):
+                 "_on_pixel_size_changed_for_diam", "_apply_well_slide_seg_defaults"):
         setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
     ns._seg_mosaic_diam.valueChanged.connect(lambda *_a: ns._on_seg_diam_px_changed())
     ns._seg_mosaic_diam.setValue(diam_px)
+    return ns
+
+
+def _wire_scale_and_um(ns):
+    """Connect the pixel-size and µm spins the way the window does (targeting_window, the Segment
+    Cells section), so a scale change or a typed µm size runs the REAL handlers through Qt."""
+    ns._pxsz_spin.valueChanged.connect(lambda *_a: ns._on_pixel_size_changed_for_diam())
+    ns._seg_mosaic_diam_um.valueChanged.connect(lambda *_a: ns._on_seg_diam_um_changed())
+    return ns
+
+
+def _sync_ns(diam_px=0):
+    """``_ns`` over the REAL AppState (routed keys cannot be popped, and a savable key is routed
+    differently from a dict stand-in), with the real checkbox and the real region sync bound."""
+    from qtpy.QtWidgets import QCheckBox
+
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin
+    ns = _ns(diam_px=diam_px)
+    ns._state = AppState()
+    ns._chk_seg_by_region = QCheckBox("Segment each coverslip separately")
+    ns._sync_seg_by_region_enabled = types.MethodType(
+        SlideRegionsMixin._sync_seg_by_region_enabled, ns)
     return ns
 
 
@@ -140,3 +163,185 @@ def test_the_region_sync_is_what_applies_the_default(_app):
     SlideRegionsMixin._sync_seg_by_region_enabled(ns)
     assert ns._seg_mosaic_diam.value() == WELL_SLIDE_DIAMETER_PX
     assert len(ns.logged) == 1
+
+
+# ---- The default ships in PIXELS: a new scale moves the µm readout, never the 90 --------------------
+
+def test_a_new_pixel_size_keeps_the_well_slide_default_in_pixels(_app):
+    """Spec §3.2: 90 px at both scales, only the µm figure changing. The general rule is that µm is
+    the anchor across a scale change, and applied to the default it silently moved the diameter the
+    app segments with: applied at 0.755 µm/px (68.0 µm) it became 73 px at 0.933. The scale changes
+    on an objective pick, a new bright field and a pixel-size edit, all after the default is set."""
+    ns = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.755))
+    ns._apply_well_slide_seg_defaults()
+    # The control: the default really landed, at the objective-formula scale.
+    assert ns._seg_mosaic_diam.value() == WELL_SLIDE_DIAMETER_PX
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(67.95, abs=0.06)
+
+    ns._pxsz_spin.setValue(0.933)                 # the fitted-well scale arrives
+    assert ns._seg_mosaic_diam.value() == WELL_SLIDE_DIAMETER_PX, \
+        "the scale change moved the validated 90 px diameter"
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(83.97, abs=0.06), \
+        "the µm readout must follow the new scale: 90 px at 0.933 µm/px is 84 µm"
+
+
+def test_a_um_size_the_operator_types_takes_the_diameter_back_to_um(_app):
+    """Once the operator types a physical size, it is THEIR size and µm is the anchor again, as it is
+    everywhere else. 84.1 µm rounds to the SAME 90 px at 0.933 µm/px, which is exactly the case a
+    comparison of the pixel value alone cannot tell apart from the untouched default."""
+    ns = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.933))
+    ns._apply_well_slide_seg_defaults()
+    ns._seg_mosaic_diam_um.setValue(84.1)         # typed by the operator
+    assert ns._seg_mosaic_diam.value() == 90, "control: the typed size is still 90 px here"
+
+    ns._pxsz_spin.setValue(0.755)
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(84.1), "the operator's µm was overwritten"
+    assert ns._seg_mosaic_diam.value() == 111, "round(84.1 / 0.755): the typed µm must hold"
+
+
+def test_a_pixel_diameter_the_operator_types_follows_the_ordinary_um_rule(_app):
+    """Only the default itself is held in pixels. A different diameter the operator enters is
+    theirs, and a scale change treats it the way it treats every diameter: the µm stays."""
+    ns = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.933))
+    ns._apply_well_slide_seg_defaults()
+    ns._seg_mosaic_diam.setValue(100)             # typed by the operator: 93.3 µm at 0.933
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(93.3), "control: the µm field followed"
+
+    ns._pxsz_spin.setValue(0.755)
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(93.3)
+    assert ns._seg_mosaic_diam.value() == 124, "round(93.3 / 0.755): the operator's size must hold"
+
+
+# ---- Never over a recorded segmentation, and once per IMAGE, not once per process ------------------
+
+def _reopen(seg_params, diam_px=0):
+    """Drive the three restorers a session open runs, in the order _restore_params runs them, over
+    the REAL AppState, the real region sync and real summary labels (with the labels absent,
+    _refresh_slide_regions_summary returns before the sync, so the default would never be asked)."""
+    from qtpy.QtWidgets import QLabel
+
+    from raman.targeting.targeting_session import SessionMixin
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin
+    ns = _sync_ns(diam_px=diam_px)
+    ns._slide_regions_summary_lbl = QLabel()
+    ns._slide_regions_coverage_lbl = QLabel()
+    ns._slide_region_rows = []
+    for name in ("_refresh_slide_regions_summary", "_renumber_region_rows", "_clear_region_boxes",
+                 "_restore_region_boxes"):
+        setattr(ns, name, types.MethodType(getattr(SlideRegionsMixin, name), ns))
+    for name in ("_restore_seg_params", "_restore_slide_wells", "_restore_slide_regions"):
+        setattr(ns, name, types.MethodType(getattr(SessionMixin, name), ns))
+    ns._restore_seg_params(seg_params)
+    ns._restore_slide_wells({"A1": dict(_CIRCLE["A1"])})
+    ns._restore_slide_regions({"A1": [5, 5, 190, 190]})
+    return ns
+
+
+def test_a_reopened_well_slide_keeps_the_diameter_its_cells_were_made_with(_app):
+    """_restore_seg_params promises that the widgets read back the settings that MADE the cells.
+    The region restore runs after it and refreshes the panel, and the default used to fire there:
+    a well slide segmented at auto (diameter 0) reopened reading 90 px, with 90 logged, while the
+    record still said 0, and the next Segment or Find More Cells run used 90."""
+    control = _reopen(None)                       # nothing recorded: the chain must reach the default
+    assert control._seg_mosaic_diam.value() == WELL_SLIDE_DIAMETER_PX, \
+        "control: the restore chain never reached the default, so the case below proves nothing"
+    assert control._chk_seg_by_region.isChecked(), "control: nor the tick"
+
+    # A distinct leftover (55) proves the restore really wrote the record's 0 into the widget.
+    ns = _reopen({"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0.0}, diam_px=55)
+    assert ns._seg_mosaic_diam.value() == 0, "the default was pushed over a recorded segmentation"
+    assert ns._state["seg_params"]["diameter_px"] == 0.0
+    assert not ns._chk_seg_by_region.isChecked(), "the tick was pushed over a recorded segmentation"
+    assert not [m for m in ns.logged if "Well slide" in m], ns.logged
+
+
+def test_the_segmentation_record_is_restored_before_the_regions_that_ask_for_the_default():
+    """The guard above reads ``seg_params``, so it only holds if the record is in state before the
+    region restore refreshes the panel. Static, because _restore_params needs the whole window."""
+    import ast
+    import inspect
+
+    from raman.targeting.targeting_session import SessionMixin
+    body = ast.unparse(ast.parse(inspect.getsource(SessionMixin._restore_params).lstrip()))
+    assert body.index("_restore_seg_params(") < body.index("_restore_slide_regions(")
+
+
+def _load_new_bright_field(state):
+    """The REAL _apply_bf_loaded over ``state``: the new-image path every session open and every
+    bare bright-field load runs. Widgets it touches are mocks; the state is the real one."""
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = MagicMock()
+    ns._state = state
+    ns._bc_vals = {}
+    ns._bc_target = MagicMock(return_value="not-bf")   # skip the slider-reset branch
+    ns._lod_detail_region = {}
+    ns._cell_fill_items = {}
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    DisplayMixin._apply_bf_loaded(ns, {"path": "slide2.tif", "img": np.zeros((4, 4)),
+                                       "ov": np.zeros((4, 4)), "ds": 1, "lo": 0.0, "hi": 1.0,
+                                       "W": 4, "H": 4})
+    assert state["bf_path"] == "slide2.tif", "the load itself must have run"
+
+
+def _reset_well(state):
+    """The well swap's and Remove Bright Field's reset of every carrier of the current well."""
+    from raman.core.app_state import reset_well_state
+    reset_well_state(state)
+
+
+@pytest.mark.parametrize("new_image", [_load_new_bright_field, _reset_well],
+                         ids=["bright_field_load", "well_reset"])
+def test_a_second_well_slide_in_the_same_run_gets_the_defaults_too(_app, new_image):
+    """The one-shot belongs to an IMAGE. Kept for the whole process, a second well slide opened in
+    the same run never got the 90 px or the tick."""
+    ns = _sync_ns()
+    ns._state["slide_region_wells"] = dict(_CIRCLE)
+    ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == WELL_SLIDE_DIAMETER_PX       # slide 1: the control
+    ns._seg_mosaic_diam.setValue(0)               # the operator went back to auto on slide 1...
+    ns._chk_seg_by_region.setChecked(False)       # ...and unticked the box
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == 0, "control: one-shot within the first slide"
+
+    new_image(ns._state)                          # slide 2
+    ns._state["slide_region_wells"] = dict(_CIRCLE)
+    ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == WELL_SLIDE_DIAMETER_PX, "the second slide got no default"
+    assert ns._chk_seg_by_region.isChecked(), "the second slide's box was not ticked"
+    assert len([m for m in ns.logged if "Well slide" in m]) == 2
+    assert ns._seg_mosaic_diam.toolTip().count("measured default") == 1, \
+        "the tooltip note is appended once, not once per slide"
+
+
+# ---- "Segment each well separately" (spec §3.2) --------------------------------------------------
+
+def test_a_well_slide_names_the_checkbox_after_its_wells_and_ticks_it_once(_app):
+    """The whole-slide pass does not use the per-well crops the 90 px was validated on and never
+    drops a detection outside a circle, so on a well slide the per-well pass is the default."""
+    ns = _sync_ns()
+    chk = ns._chk_seg_by_region
+    ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}   # rectangles first: the control
+    ns._sync_seg_by_region_enabled()
+    assert chk.text() == "Segment each coverslip separately"
+    assert chk.isEnabled() and not chk.isChecked(), "a coverslip slide keeps the whole-slide default"
+
+    ns._state["slide_region_wells"] = dict(_CIRCLE)                 # the wells are found
+    ns._sync_seg_by_region_enabled()
+    assert chk.text() == "Segment each well separately"
+    assert chk.isChecked(), "a well slide must default to segmenting each well on its own"
+    assert "circle" in chk.toolTip(), chk.toolTip()
+
+    chk.setChecked(False)                         # the operator unticks it...
+    ns._sync_seg_by_region_enabled()              # ...and the next box drag refreshes the panel
+    assert not chk.isChecked(), "the tick was pushed back at an operator who removed it"
+
+    ns._state["slide_region_wells"] = {}          # back to rectangles
+    ns._sync_seg_by_region_enabled()
+    assert chk.text() == "Segment each coverslip separately"
+    assert "circle" not in chk.toolTip(), chk.toolTip()

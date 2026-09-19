@@ -1382,7 +1382,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         seg_mosaic_diam.valueChanged.connect(self._on_seg_diam_px_changed)
         seg_mosaic_diam_um.valueChanged.connect(self._on_seg_diam_um_changed)
         # A new pixel size (objective picked / metadata read) re-derives the pixel diameter from the µm
-        # anchor. _pxsz_spin is built by _build_pipeline_params_section, which open() runs before this.
+        # anchor — except while a well slide's 90 px default stands, which ships in pixels and keeps
+        # them (_on_pixel_size_changed_for_diam). _pxsz_spin is built by
+        # _build_pipeline_params_section, which open() runs before this.
         if getattr(self, "_pxsz_spin", None) is not None:
             self._pxsz_spin.valueChanged.connect(self._on_pixel_size_changed_for_diam)
 
@@ -1454,18 +1456,16 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Per-coverslip segmentation. When the slide's coverslip regions are drawn, hand Cellpose one
         # coverslip's crop at a time instead of the whole slide, so its block seams and its
         # per-block contrast normalisation are bounded by a single coverslip rather than crossing the
-        # dark gaps between them. Off by default (the whole-slide pass is the norm). Enabled only once
-        # regions exist — kept in sync by _refresh_slide_regions_summary, with the initial state set
-        # here because this section is built AFTER the Slide Regions panel — and _on_segment_mosaic
-        # checks again before it runs. (This comment used to claim the gating existed when it did not:
-        # ticking it with no regions let Segment Cells abort with only a line in the status box.)
+        # dark gaps between them. Off by default on a coverslip slide (the whole-slide pass is the norm
+        # there); on a slide of circular wells it reads "Segment each well separately" and is ticked by
+        # default, once per image (spec §3.2). Enabled only once regions exist — kept in sync by
+        # _refresh_slide_regions_summary, with the initial state set here because this section is built
+        # AFTER the Slide Regions panel — and _on_segment_mosaic checks again before it runs. (This
+        # comment used to claim the gating existed when it did not: ticking it with no regions let
+        # Segment Cells abort with only a line in the status box.) Its label and tooltip belong to
+        # _sync_seg_by_region_enabled, which re-states both on every change to the regions.
         chk_seg_by_region = QCheckBox("Segment each coverslip separately")
         self._chk_seg_by_region = chk_seg_by_region
-        chk_seg_by_region.setToolTip(
-            "Segment each drawn coverslip region on its own — Cellpose only ever sees one coverslip's "
-            "area, and tiles within it, never the whole slide at once. Draw the coverslip regions "
-            "first. The per-coverslip cell counts are reported so you can compare it against the "
-            "whole-slide result.")
         grp_seg_layout.addWidget(chk_seg_by_region)
         self._sync_seg_by_region_enabled()
 

@@ -30,6 +30,24 @@ if _TC:
 else:
     _Base = object
 
+#: The per-region checkbox's wording once regions exist, keyed by "does the slide have circular
+#: wells?" -> (label, tooltip). A slide of circular wells says "well" (spec §3.2), because its per-well
+#: pass also drops every detection outside the circle; a coverslip slide keeps "coverslip".
+#: _sync_seg_by_region_enabled owns both and re-states them on every change to the regions.
+_SEG_BY_REGION_WORDING = {
+    False: ("Segment each coverslip separately",
+            "Segment each drawn coverslip region on its own — Cellpose only ever sees one coverslip's "
+            "area, and tiles within it, never the whole slide at once. Draw the coverslip regions "
+            "first. The per-coverslip cell counts are reported so you can compare it against the "
+            "whole-slide result."),
+    True: ("Segment each well separately",
+           "Segment each well on its own — Cellpose only ever sees one well's box, and tiles within "
+           "it, never the whole slide at once. A detection whose centre falls outside the well's "
+           "circle is dropped, because the box's corners are not in the well; how many were dropped "
+           "is reported per well, with the per-well cell counts. Ticked by default on a slide of "
+           "circular wells — untick it to segment the whole slide in one pass."),
+}
+
 
 class SlideRegionsMixin(_Base):
     def _build_slide_regions_section(self, cov_layout):
@@ -402,26 +420,36 @@ class SlideRegionsMixin(_Base):
                           + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."))
 
     def _sync_seg_by_region_enabled(self):
-        """Keep "Segment each coverslip separately" enabled only while coverslip regions exist.
+        """Keep the per-region checkbox enabled only while regions exist, and worded for the slide.
 
         Step ② of this panel's own instructions is that checkbox, which lives in the Segment Cells
         group in the LEFT column. It used to be permanently enabled: ticking it with no regions drawn
         made Segment Cells abort with nothing but a line in the status box, and after regions WERE
         drawn nothing indicated the box had become the right thing to tick.
+
+        On a slide of circular wells it reads "Segment each well separately" and is ticked by default
+        (spec §3.2) — once per image and never over a recorded segmentation, by the same rule as the
+        diameter default (_apply_well_slide_seg_defaults). A coverslip slide keeps the coverslip
+        wording and the whole-slide default. Label and tooltip are re-stated on every call, so a slide
+        whose circles go away does not keep describing wells it no longer has.
         """
         chk = getattr(self, "_chk_seg_by_region", None)
         if chk is None:                      # built later than this panel, or a stubbed test panel
             return
-        regions = (self._state or {}).get("slide_regions") or {}
+        state = self._state or {}
+        regions = state.get("slide_regions") or {}
+        label, tip = _SEG_BY_REGION_WORDING[bool(state.get("slide_region_wells"))]
+        chk.setText(label)
         chk.setEnabled(bool(regions))
         if not regions:
             chk.setChecked(False)            # never leave a ticked box that would refuse to run
             chk.setToolTip("Place a box over each coverslip first — “Place Boxes”, in the "
                            "Slide Regions panel under Fit Accuracy — and choose each one's well.")
-        if regions:
-            # A well slide's measured diameter default. Here because this is the one method that runs
-            # on every change to the regions, and it is idempotent + one-shot by construction.
-            self._apply_well_slide_seg_defaults()
+            return
+        chk.setToolTip(tip)
+        # A well slide's measured defaults (this box ticked, and 90 px). Here because this is the one
+        # method that runs on every change to the regions, and it is idempotent + one-shot per image.
+        self._apply_well_slide_seg_defaults()
 
     def _refresh_slide_regions_summary(self):
         """Refresh the region summary and the landmark-coverage warning from ``_state``.

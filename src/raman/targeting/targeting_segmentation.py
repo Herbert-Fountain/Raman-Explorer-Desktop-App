@@ -348,6 +348,8 @@ class SegmentationMixin(_Base):
     # the pixel spinbox — the value Cellpose actually receives — is derived from it through the pixel
     # size. Every setter blocks the OTHER widget's signal so the two updates never ping-pong. 0 in
     # either means "auto" (let Cellpose estimate), and 0 maps to 0 so auto is preserved both ways.
+    # The one exception is a well slide's measured default, which ships in PIXELS: while it stands, a
+    # new pixel size keeps the pixels and moves the µm readout (_on_pixel_size_changed_for_diam).
     def _seg_pixel_size_um(self):
         """Current µm/px, or 0 if the pixel-size widget is not up yet."""
         spin = getattr(self, "_pxsz_spin", None)
@@ -372,54 +374,101 @@ class SegmentationMixin(_Base):
         self._seg_mosaic_diam_um.blockSignals(False)
 
     def _on_seg_diam_um_changed(self, *_a):
+        # A µm size the operator TYPES is their physical size, so a well slide's pixel-anchored default
+        # no longer stands and µm is the anchor again, as everywhere else. Only an operator edit gets
+        # here: every programmatic write to the µm field blocks its signal. Released explicitly rather
+        # than left to the value test in _on_pixel_size_changed_for_diam, because a typed size can
+        # round to the very same 90 px (84.1 µm at 0.933 µm/px does).
+        st = getattr(self, "_state", None)
+        if st is not None and st.get("_well_slide_diam_px") is not None:
+            self._state["_well_slide_diam_px"] = None
         self._sync_px_diam_from_um()
 
     def _on_seg_diam_px_changed(self, *_a):
         self._sync_um_diam_from_px()
 
     def _on_pixel_size_changed_for_diam(self, *_a):
-        """A new pixel size (objective picked / metadata read) keeps the PHYSICAL cell size fixed and
-        re-derives the pixel diameter, so a diameter chosen in µm stays correct across objectives."""
+        """A new pixel size (objective picked / metadata read / a pixel-size edit) keeps the PHYSICAL
+        cell size fixed and re-derives the pixel diameter, so a diameter chosen in µm stays correct
+        across objectives.
+
+        The exception is a well slide's measured default, which ships in PIXELS: 90 px was validated
+        as a pixel count, and the scale in force may be the objective formula's 0.755 µm/px or the
+        fitted wells' 0.933. While the diameter is still the value that default set, and the operator
+        has not typed a µm size since, the pixels stay and the µm readout moves — spec §3.2's 90 px at
+        both scales, 68 µm at one and 84 µm at the other. Left to the µm rule, it silently became 73 px.
+        """
+        spin = getattr(self, "_seg_mosaic_diam", None)
+        anchor = (getattr(self, "_state", None) or {}).get("_well_slide_diam_px")
+        if spin is not None and anchor and spin.value() == anchor:
+            self._sync_um_diam_from_px()
+            return
         um = getattr(self, "_seg_mosaic_diam_um", None)
         if um is not None and um.value() > 0:
             self._sync_px_diam_from_um()
 
     def _apply_well_slide_seg_defaults(self):
-        """On a slide of circular wells, start the cell diameter at the MEASURED 90 px — once.
+        """On a slide of circular wells, offer the MEASURED segmentation defaults — once per image.
 
-        Fires only while the diameter is still 0 (auto) and only the first time, because the panel
-        refresh that calls this runs on every box drag: pushing 90 back at an operator who
-        deliberately returned to auto would be the same defect as Find More Cells stepping backwards.
+        Two defaults (spec §3.2). "Segment each well separately" is ticked, because the whole-slide
+        pass neither uses the per-well crops the diameter was validated on nor drops a detection
+        outside a well's circle. And the cell diameter starts at 90 px, but only if it is still 0
+        (auto), so a diameter the operator entered is never overwritten.
+
+        ONCE per image, because the panel refresh that calls this runs on every box drag: pushing
+        either back at an operator who deliberately undid it would be the same defect as Find More
+        Cells stepping backwards. The one-shot is a routed state key that a new bright field and the
+        well reset both clear, so a second slide opened in the same run is offered them again.
+
+        NEVER over a recorded segmentation. ``seg_params`` records the settings that made the cells
+        on screen, and a session open puts them back into the widgets (_restore_seg_params) just
+        before the region restore refreshes this panel. Overriding them there would make the widgets
+        misreport the method, and the next Segment or Find More Cells run would use settings that
+        made none of these cells.
 
         Sets the PIXEL spin, which is what segmentation reads; its valueChanged drives the µm field
-        through _sync_um_diam_from_px, so the operator sees the physical size at the CURRENT scale.
-        The log line names both that and the scale the 90 px was validated at, because the threshold
-        ships in pixels: the objective formula gives 0.755 µm/px here against the 0.933 the fitted
-        wells imply, and a µm-valued threshold would move by 35% in area between them.
+        through _sync_um_diam_from_px, so the operator sees the physical size at the CURRENT scale,
+        and the pixels are recorded as the anchor _on_pixel_size_changed_for_diam keeps across a
+        scale change. The log line names both that and the scale the 90 px was validated at, because
+        the threshold ships in pixels: the objective formula gives 0.755 µm/px here against the 0.933
+        the fitted wells imply, and a µm-valued threshold would move by 35% in area between them.
         """
         from raman.imaging.segment_mosaic import (
             WELL_SLIDE_DIAMETER_PX, WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX as _VAL_SCALE,
         )
         if not (self._state.get("slide_region_wells") or {}):
             return                                   # coverslips: the 90 px was measured on 6 mm wells
+        if self._state.get("seg_params") is not None:
+            return                                   # a recorded segmentation: its settings stand
         spin = getattr(self, "_seg_mosaic_diam", None)
-        if spin is None or spin.value() != 0 or self._state.get("_well_slide_diam_applied"):
+        if spin is None or self._state.get("_well_slide_defaults_offered"):
             return
-        self._state["_well_slide_diam_applied"] = True      # runtime-only: not a savable key
-        spin.setValue(int(WELL_SLIDE_DIAMETER_PX))          # drives the µm field through its signal
-        px = self._seg_pixel_size_um()
-        um = f"{WELL_SLIDE_DIAMETER_PX * px:.0f} µm at {px:.3f} µm/px" if px > 0 else "µm unknown"
-        # Appended, not replaced: the existing tooltip says what the field IS, which still holds.
-        base = spin.toolTip()
-        spin.setToolTip(
-            (f"{base}\n\n" if base else "")
-            + f"{WELL_SLIDE_DIAMETER_PX} px is this app's measured default for a slide of circular "
-            f"wells (validated at {_VAL_SCALE} µm/px). Change it freely — it is set once, and never "
-            f"put back.")
-        self._log(f"Well slide: cell diameter set to {WELL_SLIDE_DIAMETER_PX} px ({um}). Measured "
-                  f"2026-09-17 at {_VAL_SCALE} µm/px — it captured 59% of 69 blind-verified missed "
-                  f"cells (Cellpose's auto estimate: 9%) and cut 18 wells from 26 min to 7.5 min. "
-                  f"Change it if your cells are a different size.")
+        self._state["_well_slide_defaults_offered"] = True   # routed: cleared with every new image
+        said = []
+        if spin.value() == 0:
+            spin.setValue(int(WELL_SLIDE_DIAMETER_PX))          # drives the µm field through its signal
+            self._state["_well_slide_diam_px"] = int(WELL_SLIDE_DIAMETER_PX)   # the PIXEL anchor
+            px = self._seg_pixel_size_um()
+            um = f"{WELL_SLIDE_DIAMETER_PX * px:.0f} µm at {px:.3f} µm/px" if px > 0 else "µm unknown"
+            # Appended, not replaced: the existing tooltip says what the field IS, which still holds.
+            # Appended once: the default is offered again on every new slide.
+            base = spin.toolTip()
+            note = (f"{WELL_SLIDE_DIAMETER_PX} px is this app's measured default for a slide of "
+                    f"circular wells (validated at {_VAL_SCALE} µm/px). Change it freely — it is set "
+                    f"once per slide, and never put back.")
+            if note not in base:
+                spin.setToolTip((f"{base}\n\n" if base else "") + note)
+            said.append(f"cell diameter set to {WELL_SLIDE_DIAMETER_PX} px ({um}). Measured "
+                        f"2026-09-17 at {_VAL_SCALE} µm/px — it captured 59% of 69 blind-verified "
+                        f"missed cells (Cellpose's auto estimate: 9%) and cut 18 wells from 26 min to "
+                        f"7.5 min. Change it if your cells are a different size.")
+        chk = getattr(self, "_chk_seg_by_region", None)
+        if chk is not None:
+            chk.setChecked(True)
+            said.append("“Segment each well separately” is ticked: each well is segmented on its own "
+                        "box, and a detection outside its circle is dropped.")
+        if said:
+            self._log("Well slide: " + " ".join(said))
 
     def _on_seg_model_changed(self, *_a):
         """Switching the segmentation model resets the sensitivity + diameter knobs to THAT model's
