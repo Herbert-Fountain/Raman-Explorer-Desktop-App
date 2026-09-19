@@ -18,10 +18,44 @@ This is reference material for one test, not a precedent for committing datasets
   kept by both the old and the new rule, labelled the same way afterwards.
 
 **Columns.** `set`, `well` (1–18), `cell_id` (the run's own id), `label`, and the four features
-the rule reads: `area_px`, `d_wall_px` (distance inward from the fitted wall; negative outside),
-`p05_d` and `dark_frac_d` (both against the local quadratic background surface —
-`debris_filter.object_features`). The features are the measured values, unrounded beyond 6
-decimal places; nothing here is synthetic.
+the rule reads: `area_px` (the segmentation's own pixel count), `d_wall_px` (distance inward from
+the fitted wall; negative outside), and `p05_d` and `dark_frac_d` (both against the local quadratic
+background surface). They are the measured values. The regeneration script (Task 6, Step 1 of
+`docs/superpowers/plans/2026-09-17-slide-wells.md`) rounds `d_wall_px` to 3 decimal places and
+`p05_d` and `dark_frac_d` to 6. Nothing here is synthetic.
+
+**`p05_d` and `dark_frac_d` were not measured by the shipped code.** They were computed by the
+validation script `scratchpad/intensity_features2.py`, and `debris_filter.object_features` was
+written from it afterwards. Both fit the same quadratic to the empty pixels of the same window (the
+object's bounding box ± 40 px, with every detection's pixels left out). Both cap the fit at 4,000
+sub-sampled pixels, refuse to fit fewer than 60, and count a pixel as dark below 0.60 of the
+surface. They differ in two ways:
+
+* **The floor.** Where the fitted surface fell to 5% of the background median or below under the
+  object, the script clamped it there and measured anyway. `object_features` returns None instead,
+  and the object's darkness is left unmeasured. Whether any of these 366 objects was clamped cannot
+  be read back from this table.
+* **The sub-sample.** Nearly every object is sub-sampled: a 30 × 30 px object's ring alone holds
+  about 11,000 empty pixels. The script drew every sub-sample from ONE random generator, seeded
+  once at module level (`np.random.default_rng(0)`) and shared by all objects in all 18 wells in
+  turn, so the pixels an object got depended on every object measured before it.
+  `object_features` reseeds (`BACKGROUND_SAMPLE_SEED`) for every object, so the same crop always
+  gives the same features. The two draws are different pixels.
+
+The script also took each object's pixels from the polygon of its Cellpose outline. On 300
+detections of well 1 that polygon's pixel count matches `area_px` to 0.1% at the median, but
+three differ by more than 10% and one by 64%. `object_features` measures whatever mask its caller
+hands it.
+
+**So re-running the shipped function over these objects reproduces `p05_d` and `dark_frac_d` only
+approximately, and never for a clamped object**, which comes back None. For the draw alone: on the
+test suite's shadow-ramp scene with its noise raised to 300 grey levels, `p05_d` spreads over 0.007
+across 40 seeds. The objects here whose `p05_d` can decide a verdict (at least 200 px inside the
+wall and at least 517 px²) sit no closer than 0.059 to the 0.70 threshold. `dark_frac_d` decides a
+verdict only for large objects, and the four large dark ones here are 65–94% dark against a 20%
+threshold. A mismatch of that size is expected and cannot move the counts below, so it is not a
+regression. What to look for is an object that can vote but comes back None, or whose `p05_d`
+moves by far more than the draw explains (a different mask would do that).
 
 **Labels.** `cell`, `rounded_cell` (together: 88 real cells), `debris`, `wall_or_pdms`,
 `fiber_or_scratch` (together: 145 junk), `cell_fragment` (124 — a piece of a real cell, so it

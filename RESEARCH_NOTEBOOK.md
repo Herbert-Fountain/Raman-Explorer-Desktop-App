@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-373 entries across 4 months, newest first — the same order as the notebook itself.
+374 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 16 entries
+### 2026-09 — 17 entries
 
+- 2026-09-18 — [The debris rule's decision record now names the background ring it measured with, and the validation table's provenance is corrected](#2026-09-18--the-debris-rules-decision-record-now-names-the-background-ring-it-measured-with-and-the-validation-tables-provenance-is-corrected)
 - 2026-09-18 — [An object the debris rule cannot measure for darkness still answers to its size rule, and the wall margin is pinned](#2026-09-18--an-object-the-debris-rule-cannot-measure-for-darkness-still-answers-to-its-size-rule-and-the-wall-margin-is-pinned)
 - 2026-09-18 — [The debris rule guessed "dark" where its background could not be fitted; it now leaves such an object unmeasured](#2026-09-18--the-debris-rule-guessed-dark-where-its-background-could-not-be-fitted-it-now-leaves-such-an-object-unmeasured)
 - 2026-09-18 — [Segmenting a well slide by its circles, and starting the cell diameter at a measured 90 px](#2026-09-18--segmenting-a-well-slide-by-its-circles-and-starting-the-cell-diameter-at-a-measured-90-px)
@@ -408,6 +409,93 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-18 — The debris rule's decision record now names the background ring it measured with, and the validation table's provenance is corrected
+
+### Motivation
+
+A third code-quality review of the well-slide debris rule (`raman/imaging/debris_filter.py`) found two gaps in
+what the rule writes down about itself. The first was in `policy()`, the record stored beside every debris
+decision so that a later change of scale re-derives a verdict rather than silently re-labelling it. It left out
+the width of the background ring, the one setting `object_features` takes as an override. An earlier commit on
+this branch (831144e) had already shown that this width decides whether a crowded object is measured at all. The
+second was in the README kept next to the 366-object validation table, which is that table's provenance record.
+It said the table's darkness features had been measured by `object_features`, and they had not. Neither finding
+changes any verdict, but both change what a reader can re-derive or re-measure, so they are recorded here.
+
+### What was wrong
+
+**The decision record.** On the test scene for the ring (a black crumb with one cell width of an ordinary
+neighbour touching it all the way round), a 30 px ring finds no empty pixels once the neighbour is excluded, so
+the crumb's darkness is unmeasured and the crumb is kept. The shipped 40 px ring reaches clear background, and
+the crumb is removed as dark. Both runs produced the same `policy()` record. The record did quote
+`DARK_PIXEL_RATIO` and `BACKGROUND_FLOOR_FRAC`, on the grounds that `object_features` reads them from the module,
+but not the other numbers it reads the same way: `MIN_BACKGROUND_SAMPLES`, which decides whether an object is
+measured, and the sub-sample's cap and seed, which decide which empty pixels the surface is fitted to.
+
+**The provenance.** The table's `p05_d` and `dark_frac_d` were computed by the validation script
+`intensity_features2.py`, and `object_features` was written from it afterwards. The two agree on the window, the
+quadratic surface, the 4,000-pixel cap, the 60-pixel minimum and the 0.60 dark-pixel ratio. They differ in two
+ways. The first is already recorded in the entry below: the script clamped the fitted surface at 5% of the
+background median where the shipped function now leaves the object unmeasured. The second was recorded nowhere.
+Most objects are sub-sampled, because a 30 × 30 px object's ring alone holds about 11,000 empty pixels against
+the cap of 4,000. The script drew every one of those sub-samples from a single random generator, seeded once and
+shared by all objects in all 18 wells in turn. The shipped function reseeds for every object, so that the same
+crop always gives the same features. The two therefore fit different pixels even when neither clamps. The script
+also took each object's pixels from the polygon of its Cellpose outline, not from a label mask. The README also
+said the features were "unrounded beyond 6 decimal places", but the regeneration script rounds `d_wall_px` to 3.
+
+### Methodological decisions
+
+**The decision record quotes everything that decides whether, and against which pixels, an object was
+measured.** `policy()` now takes `pad_px` as an override, as it already did for `classify`'s thresholds, and
+records it as `background_pad_px`. The caller hands it the same value it hands `object_features`. The record also
+quotes `min_background_samples`, `max_background_samples` and `background_sample_seed` from the module. The seed
+is quoted together with the cap because the cap sets how many empty pixels are drawn and the seed sets which,
+and a different draw moves the features (below). Quoting the seed does not make its value matter to any verdict,
+so it is still not pinned by a test. No verdict changes. The record gains four keys.
+
+**What a re-measurement of the validation table should be expected to show.** Re-running the shipped function
+over the 366 objects, when the slide is next mounted, will reproduce `p05_d` and `dark_frac_d` only
+approximately. An object the script clamped will not be reproduced at all: it will come back unmeasured. For the
+draw alone, on the test suite's shadow-ramp scene with its noise raised to 300 grey levels, `p05_d` moves over a
+range of 0.007 across 40 seeds. The objects in the table whose `p05_d` can decide a verdict (at least 200 px
+inside the wall and at least 517 px²) sit no closer than 0.059 to the 0.70 threshold. `dark_frac_d` decides a
+verdict only for large objects, and the four large dark objects are 65–94% dark against a 20% threshold. So a
+small mismatch is expected and is not a regression: it cannot move the published counts (the rule removes 101
+of 145 labelled junk objects; its darkness arm removes 0 of 88 labelled cells). What would matter is an object
+that can vote but comes back unmeasured, or a `p05_d` that moves by far more than the draw explains, which a
+different object mask would do. On 300 detections of well 1, the outline polygon's pixel count matches the
+segmentation's area to 0.1% at the median, but three differ by more than 10% and one by 64%. The README now says
+all of this, and the plan's and the entry below's re-measure notes carry the same caution.
+
+### Found while doing this (not fixed here)
+
+The README and the module's docstring say the 366 labelled objects come from the **diameter-90** Cellpose run.
+They do not. All 366 rows of the committed table match the **default (auto-diameter)** run (`cpw_default`) by
+well, id, area and `p05_d`, and none match the diameter-90 run (`cpw_d90`); the plan's own regeneration script
+reads the default run. What was checked on the diameter-90 run is the adjudicated read of its 29 flags (26
+debris or wall, 1 cell fragment, 2 unclear, 0 real cells; design spec §1.1). The README's "7.5-minute
+segmentation run" is also the diameter-90 run's time. The two validations need separating before either reaches
+a methods section. The app now starts a well slide's segmentation at diameter 90 px, so the 366-object counts
+describe the rule on a different population of detections from the one it will usually be run on.
+
+### Verification
+
+`src/raman/imaging/test_debris_filter.py`: 29 passed. The new test,
+`test_policy_records_the_background_ring_the_features_were_measured_with`, first shows its control on the
+crowded scene: the crumb is unmeasured through a 30 px ring and measured through the shipped 40 px. It then
+asserts that `policy(pad_px=30)` records 30, that the default records 40, and that the minimum, the cap and the
+seed are quoted. It was red before the change (`policy()` had no `pad_px`). It was mutation-proved one statement
+at a time, and each of eight mutations turned it red and no other test: the record reading the module's ring
+instead of the override (`assert 40 == 30`); `policy()`'s default ring moved to 30; each of the three new keys
+dropped; and each of them quoting another constant. The four values the test reads (40, 60, 4,000 and 0) are
+distinct, so a record that quotes the wrong constant cannot pass. The 0.007 spread, the 0.059 margin, the
+3-decimal rounding and the run match were recomputed from the code, the validation script's run folders and
+the committed table. Static guards (codebase metrics, dangling globals, bare prints, notebook TOC) and
+`ruff --select F,W605` pass. The plan's Task 6 code blocks were regenerated and verified to rebuild both shipped
+files byte for byte, its Step 4 intermediate state was re-run (16 passed), and its Step 1 README block is now
+the shipped README verbatim.
+
 ## 2026-09-18 — An object the debris rule cannot measure for darkness still answers to its size rule, and the wall margin is pinned
 
 ### Motivation
@@ -522,6 +610,11 @@ clamped surface (mean ratio above 2 — 15 of 10,969 measured objects) lies outs
 of it, inside the 200 px margin where the darkness arm never votes, so a change in how it is measured cannot
 change its verdict. A proxy is not a measurement; the fixture's objects should be re-measured through the
 shipped function the next time the slide is mounted.
+
+> **ADDED (2026-09-18, later the same day).** Expect close, not exact, agreement when that is done, even for an
+> object that was never clamped. The script also drew every object's background sub-sample from one random
+> stream shared by all objects in all 18 wells, while the shipped function reseeds for each object, so the two
+> fit different pixels. A small mismatch is not a regression. See the entry two above.
 
 ### Also in this round (performance, no change to any value)
 

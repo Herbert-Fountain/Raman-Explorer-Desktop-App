@@ -12,9 +12,10 @@ import numpy as np
 import pytest
 
 from raman.imaging.debris_filter import (
-    BACKGROUND_FLOOR_FRAC, BACKGROUND_PAD_PX, DARK_P05, DARK_PIXEL_RATIO, DARK_WALL_MARGIN_PX,
-    LARGE_AREA_PX, LARGE_DARK_FRAC, MIN_AREA_PX, MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX,
-    area_um2, classify, object_features, policy, wall_distance_px,
+    BACKGROUND_FLOOR_FRAC, BACKGROUND_PAD_PX, BACKGROUND_SAMPLE_SEED, DARK_P05, DARK_PIXEL_RATIO,
+    DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC, MAX_BACKGROUND_SAMPLES, MIN_AREA_PX,
+    MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX, area_um2, classify, object_features, policy,
+    wall_distance_px,
 )
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "testdata", "debris_labelled_366.csv")
@@ -271,6 +272,20 @@ def test_a_bright_neighbour_must_be_excluded_from_the_background():
     assert classify([900.0], [clean["p05_d"]], [5000.0], [clean["dark_frac_d"]])[0] == "kept"
 
 
+def _crumb_ringed_by_a_touching_neighbour():
+    """A black crumb with one cell width of an ordinary neighbour touching it all the way round — the
+    crowded case the background ring's width decides."""
+    img = np.full((260, 260), 20000.0)
+    crumb = np.zeros((260, 260), bool)
+    crumb[115:145, 115:145] = True
+    neighbour = np.zeros((260, 260), bool)        # one cell width of neighbour, all the way round the crumb
+    neighbour[85:175, 85:175] = True
+    neighbour[crumb] = False
+    img[neighbour] = 20000.0 * 0.85               # an ordinary cell, a little darker than its background
+    img[crumb] = 20000.0 * 0.30                   # the crumb the darkness arm is supposed to catch
+    return img, crumb, neighbour
+
+
 def test_the_background_ring_has_to_reach_past_a_touching_neighbour():
     """Why the ring is BACKGROUND_PAD_PX wide. The features themselves barely see this number: on the ramp
     scene above p05_d reads 0.90 for every pad from 3 to 80 px, so no measurement of a LONE object can pin
@@ -283,14 +298,7 @@ def test_the_background_ring_has_to_reach_past_a_touching_neighbour():
     over one touching neighbour and lands on clear background; 30 px does not (on this scene the floor is
     31 px)."""
     assert BACKGROUND_PAD_PX == 40
-    img = np.full((260, 260), 20000.0)
-    crumb = np.zeros((260, 260), bool)
-    crumb[115:145, 115:145] = True
-    neighbour = np.zeros((260, 260), bool)        # one cell width of neighbour, all the way round the crumb
-    neighbour[85:175, 85:175] = True
-    neighbour[crumb] = False
-    img[neighbour] = 20000.0 * 0.85               # an ordinary cell, a little darker than its background
-    img[crumb] = 20000.0 * 0.30                   # the crumb the darkness arm is supposed to catch
+    img, crumb, neighbour = _crumb_ringed_by_a_touching_neighbour()
     assert object_features(img, crumb, occupied=neighbour, pad_px=30) is None
     feat = object_features(img, crumb, occupied=neighbour)
     assert feat is not None, "the shipped ring has to reach clear background past that neighbour"
@@ -298,6 +306,28 @@ def test_the_background_ring_has_to_reach_past_a_touching_neighbour():
     assert classify([float(feat["area_px"])], [feat["p05_d"]], [5000.0], [feat["dark_frac_d"]])[0] == "dark"
     assert classify([900.0], [float("nan")], [5000.0], [float("nan")])[0] == "kept", (
         "what the narrow ring hands the rule instead: unmeasured, and therefore kept")
+
+
+def test_policy_records_the_background_ring_the_features_were_measured_with():
+    """The ring's width is the one setting object_features takes as an override, and the test above shows
+    what it decides: on that scene a 30 px ring leaves the crumb UNMEASURED, so it is kept, while the
+    shipped 40 px measures it and it is removed as dark. Two decisions that different must not leave the
+    same record, so policy() takes pad_px as well — the caller hands it whatever object_features was given
+    — and quotes it. The other numbers object_features reads that decide WHETHER an object is measured and
+    against WHICH empty pixels are module constants, and are quoted from the module: the minimum number of
+    empty pixels, the cap on the sub-sample, and the seed that draws it (a different draw moves p05_d; see
+    the fixture's README). Their values are distinct, so a record that quotes the wrong one goes red."""
+    img, crumb, neighbour = _crumb_ringed_by_a_touching_neighbour()
+    narrow = 30
+    assert object_features(img, crumb, occupied=neighbour, pad_px=narrow) is None, (
+        "the control: this crumb is unmeasured through a 30 px ring")
+    assert object_features(img, crumb, occupied=neighbour, pad_px=BACKGROUND_PAD_PX) is not None
+    assert policy(pad_px=narrow)["background_pad_px"] == narrow
+    rec = policy()
+    assert rec["background_pad_px"] == BACKGROUND_PAD_PX
+    assert rec["min_background_samples"] == MIN_BACKGROUND_SAMPLES
+    assert rec["max_background_samples"] == MAX_BACKGROUND_SAMPLES
+    assert rec["background_sample_seed"] == BACKGROUND_SAMPLE_SEED
 
 
 def test_object_features_is_deterministic_even_when_the_background_is_subsampled():

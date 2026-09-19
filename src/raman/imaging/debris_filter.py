@@ -194,21 +194,28 @@ def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, d
 
 def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
            large_area_px=LARGE_AREA_PX, large_dark_frac=LARGE_DARK_FRAC, remove_dark=True,
-           um_per_px=None) -> dict:
+           pad_px=BACKGROUND_PAD_PX, um_per_px=None) -> dict:
     """The record stored beside every debris decision, so a later scale change re-derives rather than
     silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known.
 
-    Every threshold :func:`classify` will accept as an override is an override here too, and the caller
-    is meant to build ONE settings dict and hand it to both. A record that quotes a module default while
-    the verdict came from an override is a false record, and re-deriving from a false record re-labels.
-    ``DARK_PIXEL_RATIO`` and ``BACKGROUND_FLOOR_FRAC`` are quoted from the module because
-    ``object_features`` reads them from there too.
+    Every override either function takes is an override here too: every threshold :func:`classify`
+    accepts, and ``pad_px``, the background ring :func:`object_features` accepts. The caller is meant to
+    build ONE settings dict, hand each function the values it uses, and hand this function all of them. A
+    record that quotes a module default while the verdict came from an override is a false record, and
+    re-deriving from a false record re-labels. The ring is not a detail: it decides whether a crowded
+    object is measured at all. ``DARK_PIXEL_RATIO``, ``BACKGROUND_FLOOR_FRAC``, ``MIN_BACKGROUND_SAMPLES``,
+    ``MAX_BACKGROUND_SAMPLES`` and ``BACKGROUND_SAMPLE_SEED`` are quoted from the module because
+    ``object_features`` reads them from there too; the last two choose which empty pixels the surface is
+    fitted to, and a different choice moves the features.
     """
     return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
             "dark_wall_margin_px": float(wall_margin_px),
             "large_area_px": int(large_area_px), "large_dark_frac": float(large_dark_frac),
             "dark_pixel_ratio": float(DARK_PIXEL_RATIO),
-            "background_floor_frac": float(BACKGROUND_FLOOR_FRAC), "remove_dark": bool(remove_dark),
+            "background_floor_frac": float(BACKGROUND_FLOOR_FRAC), "background_pad_px": int(pad_px),
+            "min_background_samples": int(MIN_BACKGROUND_SAMPLES),
+            "max_background_samples": int(MAX_BACKGROUND_SAMPLES),
+            "background_sample_seed": int(BACKGROUND_SAMPLE_SEED), "remove_dark": bool(remove_dark),
             "validated_um_per_px": float(VALIDATED_UM_PER_PX),
             "um_per_px": None if um_per_px is None else float(um_per_px)}
 
