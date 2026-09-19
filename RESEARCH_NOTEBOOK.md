@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-374 entries across 4 months, newest first — the same order as the notebook itself.
+375 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 17 entries
+### 2026-09 — 18 entries
 
+- 2026-09-18 — [A frame whose only wells are clipped by its border came back empty, and said nothing](#2026-09-18--a-frame-whose-only-wells-are-clipped-by-its-border-came-back-empty-and-said-nothing)
 - 2026-09-18 — [The debris rule's decision record now names the background ring it measured with, and the validation table's provenance is corrected](#2026-09-18--the-debris-rules-decision-record-now-names-the-background-ring-it-measured-with-and-the-validation-tables-provenance-is-corrected)
 - 2026-09-18 — [An object the debris rule cannot measure for darkness still answers to its size rule, and the wall margin is pinned](#2026-09-18--an-object-the-debris-rule-cannot-measure-for-darkness-still-answers-to-its-size-rule-and-the-wall-margin-is-pinned)
 - 2026-09-18 — [The debris rule guessed "dark" where its background could not be fitted; it now leaves such an object unmeasured](#2026-09-18--the-debris-rule-guessed-dark-where-its-background-could-not-be-fitted-it-now-leaves-such-an-object-unmeasured)
@@ -408,6 +409,89 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-18 — A frame whose only wells are clipped by its border came back empty, and said nothing
+
+### Motivation
+
+A code-quality review of the whole-slide well detector (`raman/imaging/well_detection.py`) followed the
+consensus radius into the one branch no scene in the test file reached: the frame on which no free fit is
+"clearly good". The consensus is the radius every well whose own fit is rejected gets re-fitted to, and it is
+also what every accepted well must agree with to within 5% (`ACCEPT_RADIUS_TOL`). With no strong fit on the
+frame, it fell back to `r_dom` — the radius of the matched-filter kernel that responded best during the
+candidate scan. The docstring presented that as a working path. It is not.
+
+### The defect, measured
+
+`r_dom` is a kernel size, not a measurement of a wall. The matched filter compares the texture of a disc of
+0.9 r with an annulus from 1.08 r to 1.3 r, and on a well with a dark rim its best response comes at a kernel
+well inside the wall. Measured on the module's own synthetic wells: 50.99 overview px against a true 60 (−15.0%;
+−12.9% on a second noise seed), 33.27 against 40 (−16.8%) and 76.48 against 90 (−15.0%). On rim-less wells the
+bias is smaller (−0.5% to −6.5%). A 13–17% error is about three times the acceptance tolerance, so against that
+consensus no free fit can agree, and the refit pinned to it fails as well.
+
+The frame that reaches this branch is not exotic. The strong gate asks for 85% angular coverage, and a well
+the border cuts off loses exactly that. One well hanging 40% of its radius off the top of a frame free-fits
+to r = 60.17 at an RMS of 0.40% of it, with 0.89 of its rays on the wall — every arm of the acceptance gate
+passes — but its coverage is 0.72. So it could not vote, the consensus fell to `r_dom` = 52.30, and the well
+was refused. Two clipped wells and nothing else, one shadowed well alone, and one clipped plus one shadowed
+all came back empty the same way. Re-run on the detector as it stood before the previous round (the parent
+of commit `ebe463c`), both clipped-only frames come back empty too, so this was not a regression; the branch
+had simply never been exercised.
+
+The loss was also silent. `find_wells` returned `[]` before its informational log line, and with no
+`expected` count the "found only N of M" warning never fires, so the caller — the Slide Wells panel, next —
+would have read an empty list as an empty slide.
+
+### Methodological decision
+
+**With no strong fit, the free fits the acceptance gate would take on their own merits set the consensus.**
+"On their own merits" means the gate's quality arms exactly — finite radius, rim support ≥ 0.25, angular
+coverage ≥ 0.40, RMS below 2% of the radius — with only the radius-agreement arm left out, since that arm is
+relative to the consensus being chosen. The arms now live in one function, `_passes_fit_quality`, which the
+acceptance gate also calls, so the fallback cannot drift from the gate it borrows from. A fit that votes and
+lands within 3% (`STRONG_RADIUS_TOL`) of the resulting consensus keeps its own free fit, just as a strong fit
+does. That is why the clipped well comes back with `radius_fixed` False: its radius was measured from its own
+rim, over 72% of the circle, and calling it "inferred" would put a false "check this fit" on the panel.
+
+This was chosen over lowering the strong gate's coverage threshold, which would have changed the consensus on
+slides that already have strong fits — including the real slide — and over correcting `r_dom` for its bias.
+The bias depends on whether a rim is present (−15% walled, about −3% rim-less at r = 60), so no single
+correction factor is honest.
+
+**The consensus cannot move on any frame that has a strong fit**, because the new set is consulted only when
+the strong set is empty. That covers the real slide (fifteen freely fitted wells) and every scene the test file
+held before this round, all of which pass unchanged.
+
+**What is still refused, and now said out loud.** When no free fit passes the quality arms either, the
+consensus still falls back to `r_dom`, and a well that could only have been sized by it — a shadowed well
+alone on a frame, whose free fit comes out 7% small at 3.5% RMS — is still refused. That is the honest
+outcome, since nothing on such a frame measured the radius. But the fallback now logs a warning that names
+it, and `find_wells` logs a warning whenever it returns no wells, with or without `expected`.
+
+### Verification
+
+`src/raman/imaging/test_well_detection.py`: **48 passed, 1 skipped** (the real slide, drive absent), from 46
+passed before this round. Two new tests, each asserting its own control at the seam first:
+
+- `test_a_frame_with_no_strong_fit_is_sized_by_the_free_fits_the_gate_would_accept` — the single clipped well.
+  Its control confirms, from the candidates the scan really produces, that no free fit is strong, that exactly
+  one passes every acceptance arm, and that `r_dom` is more than 5% from it (so the old fallback really would
+  have failed). It then requires the well back at its free radius within 2%, at the true radius within 2%, at
+  the right centre, and not flagged `radius_fixed`.
+- `test_a_frame_nothing_can_size_warns_instead_of_returning_an_empty_slide_silently` — the lone shadowed well.
+  Its control confirms that no free fit passes the quality arms. It then requires an empty result and both
+  warnings.
+
+Every new statement was mutation-proved by reverting it alone and confirming red on the intended assertion:
+reverting the fallback to the strong set alone refuses the clipped well (`assert 0 == 1`, "could not agree
+with a consensus of r_dom = 52.30"); keeping the new consensus but exempting only strong fits from the refit
+returns the well flagged `radius_fixed` True; silencing each warning in turn fails its own assertion while the
+other warning is still present. Re-probing the review's other scenes after the fix: two clipped wells come
+back at 60.17 and 60.21, both free; one clipped plus one shadowed come back as the clipped well free at 60.17
+and the shadowed one pinned to it and flagged, as intended; the lone shadowed well returns empty with both
+warnings. The real-slide figures in the module docstring are not re-measured, because the drive is absent;
+the real slide has strong fits, so this change is not expected to move them.
 
 ## 2026-09-18 — The debris rule's decision record now names the background ring it measured with, and the validation table's provenance is corrected
 

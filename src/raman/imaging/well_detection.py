@@ -21,7 +21,8 @@ Pipeline
      also sets the limit: a well clipped by more than half its area is never a candidate;
   3. per candidate, cast rays and take the first sharp dark->bright rise after a dark dip (cue A), falling
      back to the onset of PDMS texture (cue B); fit a circle with iterative MAD rejection;
-  4. the clearly-good fits set a consensus radius; every other candidate is re-fitted with the radius
+  4. the clearly-good fits set a consensus radius (with none, the fits the acceptance gate would take on
+     quality alone, such as wells clipped by the frame); every other candidate is re-fitted with the radius
      PINNED to that consensus and marked ``radius_fixed`` so the panel can say "check this fit";
   5. accept on radius agreement, rim support, angular coverage and fit RMS; cluster the accepted centres
      into rows and columns (the real grid is NOT rigid — row offsets reach ~0.9 mm and it is rotated ~1
@@ -589,13 +590,26 @@ def _scan_candidates(ov, s, min_diameter_px, max_diameter_px):
     return r_dom * cd, cands
 
 
+def _passes_fit_quality(f) -> bool:
+    """The acceptance gate's QUALITY arms — a finite radius, rim support, angular coverage and fit RMS —
+    without its radius-agreement arm.
+
+    One statement, because two gates read it: :func:`_accept_and_grid` adds radius agreement with the
+    consensus, and :func:`_fit_candidates` falls back to the free fits that pass it when no fit is strong
+    enough to set the consensus. "Would the detector accept this fit on its own merits" must mean the same
+    thing in both places.
+    """
+    return bool(np.isfinite(f["r"]) and f["inlier_frac"] >= ACCEPT_INLIER_FRAC
+                and f["ang_coverage"] >= ACCEPT_ANG_COVERAGE and f["rms"] < ACCEPT_RMS_FRAC * f["r"])
+
+
 def _fit_candidates(ov, cands, r_dom):
     """Fit every candidate's rim and return ``(fits, consensus)``, both in OVERVIEW pixels.
 
     Each candidate gets a free fit first. The clearly-good free fits set the consensus radius; every other
     candidate is then re-fitted with its radius PINNED to that consensus and comes back flagged
     ``radius_fixed``, which is what recovers a well whose rim survives over too little of its circumference
-    to size itself. With no strong fit at all the consensus falls back to the scanned ``r_dom``.
+    to size itself. A voter within ``STRONG_RADIUS_TOL`` of the consensus keeps its own free fit.
 
     "Clearly good" means the same thing here as at the acceptance gate, ``ACCEPT_RMS_FRAC`` included, and
     deliberately so: the consensus is the diameter every ``radius_fixed`` well REPORTS, so a circle this
@@ -603,6 +617,15 @@ def _fit_candidates(ov, cands, r_dom):
     were not enough — the smooth patch between the wells free-fits 98.9% of its rays as inliers over all 36
     angular bins while landing 17.6% under the true radius at an RMS of 6.3% of it, and on a frame holding
     only one real well the median cannot outvote that.
+
+    With no strong fit, the voters are the free fits that pass the acceptance gate's quality arms
+    (:func:`_passes_fit_quality`) — typically wells clipped by the frame, whose rim is measured well but
+    over too little of the circle for the strong gate's 0.85 coverage. Only when there are none either does
+    the consensus fall back to the scanned ``r_dom``, and that fallback is a warning and NOT a working path:
+    ``r_dom`` is the matched filter's best kernel radius, not a rim measurement, and on this module's
+    synthetic walled wells it runs 13-17% small (50.99 against a true 60, 33.27 against 40, 76.48 against
+    90) — about three times ``ACCEPT_RADIUS_TOL``, so a free fit cannot agree with it and a refit pinned to
+    it fails too. A frame that reaches it will normally return no wells.
     """
     # Built once for the whole slide: neither map depends on the candidate, and recomputing them per rim
     # fit cost 0.092 s and ~75 MB of transient on every one of the 54-plus fits an 18-well slide asks for.
@@ -616,9 +639,17 @@ def _fit_candidates(ov, cands, r_dom):
     strong = {i for i, f in enumerate(fits)
               if f["inlier_frac"] >= STRONG_INLIER_FRAC and f["ang_coverage"] >= STRONG_ANG_COVERAGE
               and np.isfinite(f["r"]) and f["rms"] < ACCEPT_RMS_FRAC * f["r"]}
-    consensus = float(np.median([fits[i]["r"] for i in strong])) if strong else r_dom
+    voters = strong or {i for i, f in enumerate(fits) if _passes_fit_quality(f)}
+    if voters:
+        consensus = float(np.median([fits[i]["r"] for i in voters]))
+    else:
+        consensus = r_dom
+        _logger.warning("well detection: none of the %d candidate circle(s) fitted well enough to set the "
+                        "slide's consensus radius, so it falls back to the matched filter's scanned radius "
+                        "(%.1f overview px), which runs well under the true radius on a walled well — "
+                        "wells that have to be sized by it will most likely be refused", len(fits), r_dom)
     for i, f in enumerate(fits):
-        if i in strong and abs(f["r"] / consensus - 1) < STRONG_RADIUS_TOL:
+        if i in voters and abs(f["r"] / consensus - 1) < STRONG_RADIUS_TOL:
             continue
         sx, sy = (f["cx"], f["cy"]) if np.isfinite(f["r"]) else f["cand"]
         pinned = _refine(ov, sx, sy, consensus, fixed_r=consensus, maps=maps)
@@ -647,9 +678,7 @@ def _accept_and_grid(fits, consensus, want=None):
     """
     acc = []
     for f in sorted(fits, key=lambda f: -f["inlier_frac"]):
-        ok = (np.isfinite(f["r"]) and abs(f["r"] / consensus - 1) < ACCEPT_RADIUS_TOL
-              and f["inlier_frac"] >= ACCEPT_INLIER_FRAC and f["ang_coverage"] >= ACCEPT_ANG_COVERAGE
-              and f["rms"] < ACCEPT_RMS_FRAC * f["r"])
+        ok = _passes_fit_quality(f) and abs(f["r"] / consensus - 1) < ACCEPT_RADIUS_TOL
         if ok and not any(math.hypot(f["cx"] - g["cx"], f["cy"] - g["cy"]) < f["r"] for g in acc):
             acc.append(f)
     if want is not None and len(acc) > want:
@@ -735,6 +764,9 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     fits, consensus = _fit_candidates(ov, cands, r_dom)
     acc, row_of, col_of, n_rows, n_cols = _accept_and_grid(fits, consensus, want)
     if not acc:
+        # Said out loud even without ``expected``: an empty list otherwise reads as an empty slide.
+        _logger.warning("well detection found no wells: %d candidate circle(s), none accepted at a consensus "
+                        "radius of %.0f parent px — place the wells by hand", len(cands), consensus * s)
         return []
     out = []
     for i in sorted(range(len(acc)), key=lambda i: (row_of[i], col_of[i])):

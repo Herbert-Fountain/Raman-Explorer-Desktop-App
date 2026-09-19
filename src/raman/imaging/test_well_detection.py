@@ -391,6 +391,77 @@ def test_a_circle_the_detector_calls_unfittable_does_not_set_the_slide_consensus
         "a well whose own free fit is good must not come back flagged as inferred"
 
 
+def test_a_frame_with_no_strong_fit_is_sized_by_the_free_fits_the_gate_would_accept():
+    """With no "clearly good" fit on the frame, the consensus used to fall back to the matched filter's
+    scanned radius ``r_dom`` — and that radius is not a measurement. Measured on this file's own scenes it
+    runs 13-17% small on a well with a dark rim (50.99 against a true 60, 33.27 against 40, 76.48 against
+    90), which is three times ``ACCEPT_RADIUS_TOL``: no free fit can agree with it, and the refit pinned to it
+    fails too. So a frame whose only wells are clipped by its border came back EMPTY, even when a well's own
+    free fit was excellent, and nothing said so.
+
+    This scene is the smallest such frame: one well hanging 40% of its radius off the top. Its free fit
+    comes back at r = 60.17 with an RMS of 0.40% of it, which passes every arm of the acceptance gate, but
+    its angular coverage of 0.72 is under the strong gate's 0.85 because the frame cut the rest of its rim
+    away — so it could not set the consensus, the consensus fell to r_dom = 52.30, and the well was refused.
+    """
+    from raman.imaging.well_detection import (
+        ACCEPT_ANG_COVERAGE, ACCEPT_INLIER_FRAC, ACCEPT_RMS_FRAC, STRONG_ANG_COVERAGE, STRONG_INLIER_FRAC,
+        _refine, _rim_cue_maps, _scan_candidates)
+    ov = _slide([(120.0, 0.6 * R_OV, R_OV)], shape=(240, 240))
+    r_dom, cands = _scan_candidates(ov, float(STRIDE), None, None)
+    # The control first, at the seam and from the candidates the scan really produced: no free fit may be
+    # strong (or this scene never reaches the fallback), one must pass every acceptance arm (or there is
+    # nothing it could be sized by), and r_dom must be too far off to accept that fit (or the old fallback
+    # would have worked and this test would pass for the wrong reason).
+    maps = _rim_cue_maps(ov)
+    free = [f for f in (_refine(ov, x, y, r_dom, maps=maps) for x, y, _sc in cands) if f is not None]
+
+    def good(f):
+        return math.isfinite(f["r"]) and f["rms"] < ACCEPT_RMS_FRAC * f["r"]
+
+    assert free and not any(good(f) and f["inlier_frac"] >= STRONG_INLIER_FRAC
+                            and f["ang_coverage"] >= STRONG_ANG_COVERAGE for f in free), \
+        "a free fit on this frame is strong, so the scene no longer exercises the fallback"
+    passing = [f for f in free if good(f) and f["inlier_frac"] >= ACCEPT_INLIER_FRAC
+               and f["ang_coverage"] >= ACCEPT_ANG_COVERAGE]
+    assert len(passing) == 1, "the clipped well's free fit no longer passes the acceptance arms"
+    assert abs(r_dom / passing[0]["r"] - 1) >= ACCEPT_RADIUS_TOL, \
+        "r_dom is close enough to the truth here that the old fallback would have accepted the well"
+    wells = find_wells(ov, stride=STRIDE)
+    assert len(wells) == 1, (f"the frame-clipped well was refused: its free fit of r = "
+                             f"{passing[0]['r']:.2f} could not agree with a consensus of r_dom = {r_dom:.2f}")
+    well = wells[0]
+    assert abs(well.r / STRIDE - passing[0]["r"]) < 0.02 * passing[0]["r"], "it is sized by its own fit"
+    assert abs(well.r - R_OV * STRIDE) < 0.02 * R_OV * STRIDE
+    assert abs(well.cx - 120.0 * STRIDE) < 2 * STRIDE and abs(well.cy - 0.6 * R_OV * STRIDE) < 2 * STRIDE
+    assert well.radius_fixed is False, "a radius measured from the well's own rim is not an inferred one"
+
+
+def test_a_frame_nothing_can_size_warns_instead_of_returning_an_empty_slide_silently():
+    """One well whose free fit is refused (a broad shadow drags it 7% small at 3.5% RMS) and nothing else on
+    the frame to size it by: the consensus can only be the scanned ``r_dom``, which is biased small, and the
+    detector returns no wells. That outcome is honest — nothing here measured the radius — but it used to be
+    SILENT when no ``expected`` count was given, so the caller read an empty list as an empty slide. Both
+    halves must now be said: that the consensus fell back to the scanned radius, and that nothing was found.
+    """
+    from raman.imaging.well_detection import (
+        ACCEPT_ANG_COVERAGE, ACCEPT_INLIER_FRAC, ACCEPT_RMS_FRAC, _refine, _rim_cue_maps, _scan_candidates)
+    ov = _slide([(120.0, 120.0, R_OV)], shape=(240, 240), shadow_arcs=[(0.0, 180.0)])
+    r_dom, cands = _scan_candidates(ov, float(STRIDE), None, None)
+    # The control: the scene really has a candidate, and no free fit the acceptance gate would take.
+    maps = _rim_cue_maps(ov)
+    free = [f for f in (_refine(ov, x, y, r_dom, maps=maps) for x, y, _sc in cands) if f is not None]
+    assert free, "the shadowed well is no longer a candidate that fits at all"
+    assert not any(math.isfinite(f["r"]) and f["rms"] < ACCEPT_RMS_FRAC * f["r"]
+                   and f["inlier_frac"] >= ACCEPT_INLIER_FRAC and f["ang_coverage"] >= ACCEPT_ANG_COVERAGE
+                   for f in free), "a free fit now passes the gate, so this scene no longer reaches r_dom"
+    found = []
+    said = _warnings_from(lambda: found.extend(find_wells(ov, stride=STRIDE)))
+    assert found == []
+    assert "scanned radius" in said, "the consensus fell back to r_dom without a word"
+    assert "found no wells" in said, "an empty result was handed back as though the slide were empty"
+
+
 def _fit(cx, cy, r=60.0, score=1.0):
     """One entry of the dict list ``_accept_and_grid`` consumes, good enough to pass the acceptance gate."""
     return {"cx": cx, "cy": cy, "r": r, "rms": 0.4, "inlier_frac": 0.99, "ang_coverage": 1.0,
