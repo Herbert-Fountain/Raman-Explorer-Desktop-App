@@ -493,6 +493,25 @@ and the shadowed one pinned to it and flagged, as intended; the lone shadowed we
 warnings. The real-slide figures in the module docstring are not re-measured, because the drive is absent;
 the real slide has strong fits, so this change is not expected to move them.
 
+### Also in this round: the Slide Wells panel reuses the detector's overview path instead of copying it
+
+The same review found that the plan's Task 11 (the Slide Wells panel, not yet built) would have added a third
+copy of the overview reader in a new `raman/imaging/slide_overview.py`. That copy brought back both reader
+bugs this module had already found and guarded: an `aszarr()` with no resolution level, which on a pyramidal
+whole-slide tiff falls back to a multi-gigabyte full read, and a stride computed from `shape[:2]`, which on a
+planar tiff reads the channel count as the image height. Its fallback also logged at debug level, so that
+multi-gigabyte read would have happened silently. The plan also rebuilt the stored well record by hand, which
+dropped two fit fields and hard-coded the detector id.
+
+The plan is amended rather than the code: Task 11's Steps 7–11 are withdrawn. Find Wells now strides the plane
+the canvas shows through this module's `overview_from_array`, calls `find_wells(ov.image, stride=ov.stride)`,
+and files each well through `well_to_state`. The plane was chosen over re-reading the file at `bf_path` for a
+data-integrity reason. When a slide-cut well is open, `bf_img` is a crop of that file (`well_swap` reads it with
+`roi=`), so circles found in the file would land displaced by the crop origin. That is the same class of
+frame-offset error this plan's first four tasks exist to remove. `overview_from_array`'s docstring now records
+that reason. The panel's planned test probes this wiring with values that do not occur by default (stride 7, a
+distinct detector id and cue fraction), so a hard-coded constant or a hand-built record cannot pass it.
+
 ## 2026-09-18 — The debris rule's decision record now names the background ring it measured with, and the validation table's provenance is corrected
 
 ### Motivation

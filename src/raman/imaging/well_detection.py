@@ -185,8 +185,11 @@ def _collapse(sub, iy: int, ix: int):
 def overview_from_array(plane, *, target_px: int = DEFAULT_OVERVIEW_TARGET_PX) -> Overview:
     """An :class:`Overview` from a plane the caller ALREADY holds in memory, shaped (H, W) or (H, W, C).
 
-    This is the app's path: it is holding a float32 copy of the slide (4.99 GB for the real one), so
-    striding that copy costs one 15 MB array and no second read of a 2.5 GB file.
+    This is the app's path — the Slide Wells panel's Find Wells strides ``state["bf_img"]`` through it
+    (plan Task 11). The app is holding a float32 copy of the slide (4.99 GB for the real one), so striding
+    that copy costs one 15 MB array and no second read of a 2.5 GB file; and it is the frame the canvas
+    shows, which a re-read of ``bf_path`` is not when a slide-cut well is open (that ``bf_img`` is a crop
+    of the file, so circles found in the file would land displaced by the crop origin).
 
     Unlike :func:`read_overview`, which locates Y and X from the tiff series' own ``axes`` string, a bare
     array carries no layout at all, so axes 0 and 1 have to be TAKEN as Y and X. A channel-FIRST plane is

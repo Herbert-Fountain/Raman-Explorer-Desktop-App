@@ -4730,15 +4730,15 @@ def test_restore_debris_frees_only_debris_and_audits_each_one():
 
 - `raman.imaging.well_detection.find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_diameter_px=None) -> list[Well]` (spec §5.1). Every test in this task **monkeypatches** it, so this task is completable and green before the detector exists. Step 12 is the one step that needs the real detector.
 - `state["slide_region_wells"]` in `SAVABLE_KEYS` + the unconditional restore path (spec §4). This task WRITES the key; the persistence task makes it survive a save.
+- Task 5's overview entry point and state record, both already shipped in `src/raman/imaging/well_detection.py`: `overview_from_array(plane, *, target_px=DEFAULT_OVERVIEW_TARGET_PX) -> Overview` (`.image`, `.stride`, `.frame_hw`), and `well_to_state(well) -> dict`. This task REUSES them and adds no overview reader of its own — see the withdrawn Steps 7–11 for why.
 
 **Files:**
 
-- Create `src/raman/imaging/slide_overview.py`
-- Create `src/raman/imaging/test_slide_overview.py`
 - Create `src/raman/targeting/test_slide_wells_panel.py`
 - Modify `src/raman/targeting/targeting_slide_regions.py` — `:42` (group title), `:236` `_add_region_box`, `:294` `_slide_region_wells`, `:345` `_sync_slide_regions_from_boxes`, `:363` `_restore_region_boxes`, `:422` `_refresh_slide_regions_summary`
 - Modify `src/raman/targeting/test_targeting_window.py:4885` and `:4967` (two asserts naming the group title `"Slide Regions"`)
-- Test: `src/raman/targeting/test_slide_wells_panel.py`, `src/raman/imaging/test_slide_overview.py`, `src/raman/targeting/test_targeting_window.py`
+- Read only: `src/raman/imaging/well_detection.py` — `overview_from_array`, `find_wells`, `well_to_state`, `Well`, `Overview` (Task 5)
+- Test: `src/raman/targeting/test_slide_wells_panel.py`, `src/raman/targeting/test_targeting_window.py`
 
 Shell for every command below (PowerShell, from the repo root):
 
@@ -4956,160 +4956,19 @@ git commit -m "Add the Slide Wells panel's pure rules: duplicate refusal, drag b
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
 
-- [ ] **Step 7: Write the failing test for the strided overview reader.** Create `src/raman/imaging/test_slide_overview.py`:
+**Steps 7–11 — WITHDRAWN: do not create `src/raman/imaging/slide_overview.py` or its test.** (Kept as a numbered gap so every later step keeps its number.)
 
-```python
-"""The overview a detector is allowed to see: strided off disk, never the full frame.
+These steps used to add a third copy of `read_overview` / `stride_for` / `_collapse`, with a different signature (`(ov, stride)` and a `target_long_edge` keyword), and that copy re-introduced both reader bugs Task 5 had already found and guarded:
 
-The app already holds a 4.99 GB float32 copy of the real slide and makes a second one at Segment.
-Reading 50000 x 24933 again to find eighteen circles is not an option, so detection gets a strided
-read through tifffile's zarr view (measured 4.3 s, 0.70 GB) and the stride is reported with it.
-"""
-import numpy as np
-import tifffile
+- it called `series.aszarr()` with no `level`. On a PYRAMIDAL tiff — what a whole-slide export commonly is — that returns a zarr *Group*, the strided read raises, and the fallback reads the whole multi-gigabyte frame (Task 5's `read_overview` passes `level=0`; `test_read_overview_matches_a_plain_stride_for_every_tiff_layout[pyramid]` holds it);
+- it took the stride from `series.shape[:2]`, which on a planar SYX tiff is (channels, height), so the "height" was 3 (Task 5 finds Y/X from the series' `axes` string; the `[planar]` case holds it);
+- and its fallback logged at `debug`, so a multi-gigabyte read would have happened in silence (Task 5's logs a warning, and its test asserts the warning's absence).
 
-from raman.imaging.slide_overview import read_overview, stride_for
+Task 5 already ships the one overview path, so this task calls it and nothing else:
 
-
-def test_the_stride_is_whatever_brings_the_long_edge_under_the_target():
-    assert stride_for((24933, 50000), target_long_edge=2800) == 18      # ceil(50000 / 2800)
-    assert stride_for((957, 2710), target_long_edge=2800) == 1          # already small enough
-    assert stride_for((2800, 2800), target_long_edge=2800) == 1
-
-
-def test_the_overview_is_strided_and_reports_the_stride_it_used(tmp_path):
-    img = (np.arange(400 * 900, dtype=np.uint16) % 5000).reshape(400, 900)
-    path = tmp_path / "slide.tif"
-    tifffile.imwrite(str(path), img, tile=(128, 128))
-    ov, stride = read_overview(str(path), target_long_edge=300)
-    assert stride == 3                                                  # ceil(900 / 300)
-    assert ov.shape == (400 // 3 + (1 if 400 % 3 else 0), 300)
-    assert ov.dtype == np.float32
-    # Every surviving pixel is an ORIGINAL measured value, not a blend of its neighbours.
-    assert ov[0, 0] == float(img[0, 0]) and ov[1, 1] == float(img[3, 3])
-
-
-def test_a_colour_slide_is_collapsed_AFTER_striding_not_before(tmp_path):
-    """Collapsing first allocates a float copy of the whole frame, which is the 3.6 GB spike that made
-    the rectangles' preview appear to do nothing at all on a real whole-slide export."""
-    rgb = np.zeros((200, 600, 3), dtype=np.uint16)
-    rgb[..., 0] = 10
-    rgb[..., 1] = 20
-    rgb[..., 2] = 30
-    path = tmp_path / "colour.tif"
-    tifffile.imwrite(str(path), rgb, tile=(128, 128))
-    ov, stride = read_overview(str(path), target_long_edge=200)
-    assert stride == 3 and ov.ndim == 2 and ov.shape == (67, 200)
-    assert ov[0, 0] == 20.0                                             # mean of 10, 20, 30
-```
-
-- [ ] **Step 8: Run it and see it fail on the missing module.**
-
-```powershell
-C:\Python314\python.exe -m pytest src/raman/imaging/test_slide_overview.py -q
-```
-
-Expected: collection error — `ModuleNotFoundError: No module named 'raman.imaging.slide_overview'`.
-
-- [ ] **Step 9: Create `src/raman/imaging/slide_overview.py`.**
-
-```python
-"""slide_overview.py — read a STRIDED overview of a huge stitched slide, without decoding the frame.
-
-Well detection works on an overview, never on the full image, and that is a memory decision rather
-than a speed one: the running app already holds a 4.99 GB float32 copy of the real 50000 x 24933
-slide and makes a second one at Segment. A strided read through tifffile's zarr view fetches only the
-tiles the stride touches — measured 4.3 s and 0.70 GB against 3.9 s / 4.99 GB for the whole plane.
-
-Striding, NOT interpolation: every surviving pixel is an original measured value, and the texture cue
-the detector keys on (well floors are ~8x less textured than the PDMS — median local SD ~450 against
-~3,500, measured) survives decimation while a resampling filter would smooth it away.
-
-Channels are collapsed AFTER striding. Collapsing first is what made the coverslip preview appear to
-do nothing at all on a real whole-slide export: ``.mean(axis=-1)`` on a 1.56 GB frame allocates a
-further 2.07 GB before anything is strided down. Same rule, same reason, as
-``raman.app.capture_split_dialog._read_strided``; this module is the Qt-free public form of it, so
-imaging code need not import an app module's private name.
-
-Pure: numpy, plus tifffile/zarr lazily, with skimage as the last-resort fallback.
-"""
-from __future__ import annotations
-
-import math
-
-import numpy as np
-
-from raman.core.app_logging import get_logger as _get_logger
-
-_logger = _get_logger("slide_overview")
-
-#: Long edge of the overview a detector sees. 2,800 px puts the real slide's 6,560 px wells at ~367 px
-#: across, which is what the prototype detector found 18 of 18 on.
-TARGET_LONG_EDGE = 2800
-
-
-def stride_for(shape, target_long_edge: int = TARGET_LONG_EDGE) -> int:
-    """The smallest stride that brings ``shape``'s long edge to ``target_long_edge`` or below."""
-    long_edge = max(int(shape[0]), int(shape[1]))
-    return max(1, int(math.ceil(long_edge / float(target_long_edge))))
-
-
-def read_overview(path, target_long_edge: int = TARGET_LONG_EDGE):
-    """``(overview, stride)`` — a float32 2-D overview of ``path`` and the stride it was read at.
-
-    Multiply an overview coordinate by ``stride`` to get a full-resolution parent pixel. The stride is
-    returned rather than inferred by the caller, because a fallback read can only honour it exactly.
-    """
-    try:
-        import tifffile
-        import zarr
-        with tifffile.TiffFile(str(path)) as tf:
-            series = tf.series[0]
-            stride = stride_for(series.shape[:2], target_long_edge)
-            z = zarr.open(series.aszarr(), mode="r")
-            arr = np.asarray(z[::stride, ::stride])
-            return _collapse(arr), stride
-    except Exception:
-        _logger.debug("strided tiff read unavailable, falling back to a full read: %s", path,
-                      exc_info=True)
-    from skimage.io import imread
-    full = np.asarray(imread(str(path)))
-    stride = stride_for(full.shape[:2], target_long_edge)
-    return _collapse(full[::stride, ::stride]), stride
-
-
-def _collapse(arr):
-    """A strided block reduced to one float32 plane. Channels are averaged; nothing is rescaled."""
-    arr = np.asarray(arr)
-    if arr.ndim == 3:
-        arr = arr.mean(axis=-1) if arr.shape[-1] in (3, 4) else arr.mean(axis=0)
-    return np.ascontiguousarray(arr).astype(np.float32, copy=False)
-```
-
-- [ ] **Step 10: Run it again — green, and mutation-prove the two decisions.**
-
-```powershell
-C:\Python314\python.exe -m pytest src/raman/imaging/test_slide_overview.py -q
-```
-
-Expected: `3 passed`. Then prove each guard:
-
-| Revert | Test that goes red | The red |
-|---|---|---|
-| `_collapse(arr)` called on the full array before striding — i.e. in `read_overview`, `arr = np.asarray(z[::stride, ::stride])` → `arr = _collapse(np.asarray(z[:]))[::stride, ::stride]` | `test_a_colour_slide_is_collapsed_AFTER_striding_not_before` — still passes numerically, so instead assert on the read: temporarily add `assert z.shape[0] // stride == arr.shape[0]`. Use this row only as a REVIEW note, not a claimed guard. | — |
-| `math.ceil` → `int` in `stride_for` | `test_the_stride_is_whatever_brings_the_long_edge_under_the_target` | `assert 17 == 18` |
-| `max(1, ...)` → drop it in `stride_for` | same test | `assert 0 == 1` for the `(2800, 2800)` case, and `z[::0]` would raise |
-
-Note in the commit body that the "collapse after striding" ordering is pinned by the VALUE test (`ov[0,0] == 20.0` only holds for a mean over the channel axis of a strided block) and by review, not by a memory assertion — a memory budget belongs in `gui_flows`, where Step 19 puts it.
-
-- [ ] **Step 11: Commit the reader.**
-
-```powershell
-git add src/raman/imaging/slide_overview.py src/raman/imaging/test_slide_overview.py
-git commit -m "Read a strided overview of a stitched slide instead of its 50000x24933 frame
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
-```
+- **Find Wells strides the plane the canvas shows:** `well_detection.overview_from_array(state["bf_img"])`, then `find_wells(ov.image, stride=ov.stride, ...)` (Step 15). It does NOT re-read `bf_path`. When a slide-cut well is open, `bf_img` is a CROP of the file at `bf_path` — `raman/app/well_swap.py` reads it with `_read_bf_arrays(src.bf_path, roi=src.roi)` — so circles found by re-reading the file would be in the parent frame and would be drawn displaced by the crop origin, the same class of bug Tasks 1–4 exist to fix. Striding the resident plane also costs one ~15 MB owned copy and no I/O (a re-read of the real slide is 1.4 s / 152 MB), and it works for a bright field that is not a tiff. `read_overview(path)` stays Task 5's entry point for a file that is not loaded (the real-slide test uses it).
+- **Each record is `well_detection.well_to_state(well)`** plus `row`/`col` and `overview_stride` (Step 15's `_well_record`), so the whole fit (`ang_coverage` and `texture_cue_frac` included) and the detector id the `Well` itself reports ride along, rather than a hand-built copy of the record that drops two fit fields and hard-codes the id.
+- Step 12's tests monkeypatch `raman.imaging.well_detection.find_wells` only, and the stub returns real `Well` objects, so the panel's call into `overview_from_array` and its use of `well_to_state` are exercised rather than bypassed.
 
 - [ ] **Step 12: Write the failing test for the panel's new controls and its placement.** Append to `src/raman/targeting/test_slide_wells_panel.py`:
 
@@ -5164,16 +5023,29 @@ _WELLS = [{"cx": 4195.8, "cy": 3785.5, "r": 3298.8,
            "fit": {"rms_px": 41.2, "inlier_frac": 0.62, "radius_fixed": True}, "row": 0, "col": 1}]
 
 
+def _as_well(rec):
+    """A fixture record as the detector's own ``Well``, so a stubbed ``find_wells`` returns what the real
+    one does and the panel's adapter (``well_to_state``) runs rather than being bypassed."""
+    from raman.imaging.well_detection import Well
+    fit = rec.get("fit") or {}
+    return Well(cx=float(rec["cx"]), cy=float(rec["cy"]), r=float(rec["r"]),
+                row=int(rec.get("row", 0)), col=int(rec.get("col", 0)),
+                rms_px=float(fit.get("rms_px", 0.0)), inlier_frac=float(fit.get("inlier_frac", 0.0)),
+                ang_coverage=float(fit.get("ang_coverage", 1.0)),
+                texture_cue_frac=float(fit.get("texture_cue_frac", 0.0)),
+                radius_fixed=bool(fit.get("radius_fixed", False)), score=1.0)
+
+
 def _find_wells(app, monkeypatch, wells=None, expected=18):
-    """Press Find Wells with the detector stubbed and the worker running inline."""
+    """Press Find Wells with the detector stubbed and the worker running inline.
+
+    Only ``find_wells`` is stubbed: the overview is Task 5's real ``overview_from_array`` over a small
+    stand-in plane, and the stub hands back real ``Well`` objects."""
     from raman.core import qt_worker
-    from raman.imaging import slide_overview
     import numpy as np
-    f, cov, host = _panel({"bf_path": "slide.tif"})
-    monkeypatch.setattr(slide_overview, "read_overview",
-                        lambda path, target_long_edge=2800: (np.zeros((1386, 2778), np.float32), 18))
+    f, cov, host = _panel({"bf_img": np.zeros((300, 600), np.float32)})
     monkeypatch.setattr("raman.imaging.well_detection.find_wells",
-                        lambda ov, **kw: list(wells if wells is not None else _WELLS))
+                        lambda image, **kw: [_as_well(w) for w in (wells if wells is not None else _WELLS)])
     monkeypatch.setattr(qt_worker, "_SYNC", True)      # the worker runs inline; no event loop needed
     f._slide_wells_expected.setValue(expected)
     f._slide_wells_shape_circles.setChecked(True)
@@ -5196,28 +5068,57 @@ def test_find_wells_with_no_slide_loaded_explains_itself(_app, monkeypatch):
     from raman.app import dialogs
     said = []
     monkeypatch.setattr(dialogs, "warn", lambda _parent, msg: said.append(msg))
-    f, _cov, _host = _panel()                       # no bf_path
+    f, _cov, _host = _panel()                       # no bf_img
     f._on_find_wells()
     assert said and "bright field" in said[0].lower()
 
 
-def test_find_wells_reads_a_strided_overview_and_never_the_full_frame(_app, monkeypatch):
+def test_find_wells_strides_the_canvas_plane_through_task_5s_reader(_app, monkeypatch):
+    """Detection runs on Task 5's ``overview_from_array`` over ``state["bf_img"]`` — the plane the canvas
+    shows — hands ``find_wells`` that overview's own image and stride, and files each well through Task 5's
+    ``well_to_state``.
+
+    Not a re-read of ``bf_path``: when a slide-cut well is open, ``bf_img`` is a CROP of that file, so the
+    circles would come back in the parent frame and be drawn displaced by the crop origin. Probed with
+    DISTINCT values — a stride of 7 (the default target gives 1 or 18), and a detector id and a
+    ``texture_cue_frac`` no default carries — so a wiring that passed a constant, re-derived the stride, or
+    hand-built the record cannot pass by coincidence.
+    """
+    import dataclasses
     import numpy as np
     from raman.core import qt_worker
-    from raman.imaging import slide_overview
+    from raman.imaging import well_detection
+    plane = np.arange(700 * 2100, dtype=np.float32).reshape(700, 2100)
     seen = {}
-    f, _cov, _host = _panel({"bf_path": "slide.tif", "bf_img": np.zeros((4, 4), np.float32)})
+    f, _cov, _host = _panel({"bf_path": "slide.tif", "bf_img": plane})
+    real = well_detection.overview_from_array
 
-    def _read(path, target_long_edge=2800):
-        seen["path"], seen["target"] = path, target_long_edge
-        return np.zeros((1386, 2778), np.float32), 18
+    def _spy(p, **_kw):
+        seen["plane"], seen["ov"] = p, real(p, target_px=300)     # 2100 / 300 -> stride 7
+        return seen["ov"]
 
-    monkeypatch.setattr(slide_overview, "read_overview", _read)
-    monkeypatch.setattr("raman.imaging.well_detection.find_wells", lambda ov, **kw: list(_WELLS))
+    def _never(*_a, **_k):
+        raise AssertionError("Find Wells re-read the file instead of striding the canvas's plane")
+
+    def _detect(image, **kw):
+        seen["image"], seen["stride"] = image, kw.get("stride")
+        return [dataclasses.replace(_as_well(w), detector="well_detection/probe", texture_cue_frac=0.37)
+                for w in _WELLS]
+
+    monkeypatch.setattr(well_detection, "overview_from_array", _spy)
+    monkeypatch.setattr(well_detection, "read_overview", _never)
+    monkeypatch.setattr(well_detection, "find_wells", _detect)
     monkeypatch.setattr(qt_worker, "_SYNC", True)
     f._on_find_wells()
-    assert seen["path"] == "slide.tif", "detection must read the FILE, never state['bf_img']"
-    assert seen["target"] == slide_overview.TARGET_LONG_EDGE
+    assert seen["plane"] is plane, "detection must stride the plane the canvas shows"
+    assert seen["ov"].stride == 7, "the control: the spy really produced a non-default stride"
+    assert seen["image"] is seen["ov"].image and seen["stride"] == 7, \
+        "find_wells must get the overview's own image and the stride it was made at"
+    rec = f._slide_region_rows[0][2]._well_circle
+    assert rec["detector"] == "well_detection/probe", "the id must be read from the Well, not hard-coded"
+    assert rec["fit"]["texture_cue_frac"] == 0.37 and rec["fit"]["ang_coverage"] == 1.0, \
+        "the whole fit must ride along, as well_to_state writes it"
+    assert rec["overview_stride"] == 7
 
 
 def test_find_wells_puts_one_circle_per_well_on_the_image(_app, monkeypatch):
@@ -5358,14 +5259,21 @@ Then add the builder as a new method on the mixin, immediately after `_build_sli
     def _on_find_wells(self):
         """Find the wells on the loaded slide, on a worker thread, from a strided overview.
 
-        The detection itself is seconds, but the READ is not free and the app is already holding a
-        multi-gigabyte copy of this slide, so it goes through ``qt_worker.run_task``: a UI thread that
-        stops for four seconds is the failure this workflow has already shipped twice.
+        The overview is Task 5's ``well_detection.overview_from_array`` over ``state["bf_img"]`` — the
+        plane the canvas shows — and NOT a re-read of ``bf_path``: when a slide-cut well is open,
+        ``bf_img`` is a CROP of that file (``well_swap`` reads it with ``roi=``), so circles found in the
+        file would be drawn displaced by the crop origin. Striding the resident plane is also one ~15 MB
+        owned copy and no I/O. This panel deliberately has no reader of its own: ``well_detection`` owns
+        the one overview path, with the pyramid-level and planar-axes guards a copy would have to re-find.
+
+        Detection itself is seconds, so it goes through ``qt_worker.run_task``: a UI thread that stops
+        for several seconds is the failure this workflow has already shipped twice. ``plane`` is taken
+        here, on the UI thread, so a bright field loaded mid-detection cannot change what is detected.
         """
         from raman.app import dialogs
         from raman.core import qt_worker
-        path = (self._state or {}).get("bf_path")
-        if not path:
+        plane = (self._state or {}).get("bf_img")
+        if plane is None:
             dialogs.warn(self, "Load the slide's bright field first, then press Find Wells.")
             return
         want = int(self._slide_wells_expected.value())
@@ -5374,11 +5282,9 @@ Then add the builder as a new method on the mixin, immediately after `_build_sli
 
         def _work(task=None):
             from raman.imaging import well_detection
-            from raman.imaging.slide_overview import read_overview
-            overview, stride = read_overview(str(path))
-            found = well_detection.find_wells(overview, stride=stride,
-                                              expected=(want or None))
-            return [self._well_record(w, stride) for w in found]
+            ov = well_detection.overview_from_array(plane)
+            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None))
+            return [self._well_record(w, ov.stride) for w in found]
 
         qt_worker.run_task(_work, on_done=self._apply_found_wells,
                            on_error=self._find_wells_failed,
@@ -5386,20 +5292,18 @@ Then add the builder as a new method on the mixin, immediately after `_build_sli
 
     @staticmethod
     def _well_record(well, stride):
-        """One detected well as a plain dict in FULL-RESOLUTION parent pixels.
+        """One detected ``Well`` as the panel's record, in FULL-RESOLUTION parent pixels.
 
-        The ONE adapter between the detector's own result type and this panel. ``find_wells`` already
-        returns full-resolution coordinates (design §5.1), so ``stride`` is carried only as provenance
-        — if a future detector reports overview pixels, this is the single place that changes.
+        The body is Task 5's ``well_detection.well_to_state`` — the ONE statement of the
+        ``slide_region_wells`` record, carrying the whole fit (``ang_coverage`` and ``texture_cue_frac``
+        included) and the detector id the ``Well`` itself reports — plus what only this panel needs:
+        ``row``/``col``, by which ``_apply_found_wells`` refuses a grid it cannot name, and
+        ``overview_stride`` as provenance. ``_circle_state`` keeps only the geometry, the fit and the
+        detector, so neither extra is saved.
         """
-        get = (well.get if isinstance(well, dict) else (lambda k, d=None: getattr(well, k, d)))
-        fit = get("fit", None)
-        if fit is None:
-            fit = {"rms_px": get("rms_px"), "inlier_frac": get("inlier_frac"),
-                   "radius_fixed": bool(get("radius_fixed", False))}
-        return {"kind": "circle", "cx": float(get("cx")), "cy": float(get("cy")),
-                "r": float(get("r")), "fit": dict(fit),
-                "detector": "well_detection/1", "overview_stride": int(stride)}
+        from raman.imaging.well_detection import well_to_state
+        return {**well_to_state(well), "row": int(well.row), "col": int(well.col),
+                "overview_stride": int(stride)}
 
     def _find_wells_failed(self, exc):
         from raman.app import dialogs
@@ -5528,7 +5432,9 @@ Expected: `13 passed`. If `test_a_row_shows_its_measured_diameter_and_whether_to
 | in `_add_region_box`, `bounds = QRectF(*circle_bounds(extent, d))` → `QRectF(0.0, 0.0, *extent)` | `test_a_frame_clipped_circle_can_still_be_dragged_into_place` | `assert 0.0 == approx(-3198.8)` — the drag was clamped to the frame |
 | in `_apply_found_wells`, delete the `if refusal:` block | `test_a_grid_bigger_than_the_plate_is_refused_at_find_wells` | `assert [] and 'A1 to D6' in said[0]` → `assert []` is falsy |
 | in `_add_region_box`, `[d, d]` → `[d, d * 1.5]` | `test_find_wells_puts_one_circle_per_well_on_the_image` | `assert (6597.6, 9896.4) == (6597.6, 6597.6)` |
-| in `_on_find_wells`, `read_overview(str(path))` → read `self._state["bf_img"]` | `test_find_wells_reads_a_strided_overview_and_never_the_full_frame` | `KeyError: 'path'` in `seen` |
+| in `_work`, `well_detection.overview_from_array(plane)` → `well_detection.read_overview(str(self._state.get("bf_path")))` | `test_find_wells_strides_the_canvas_plane_through_task_5s_reader` | `AssertionError: Find Wells re-read the file instead of striding the canvas's plane` |
+| in `_work`, `stride=ov.stride` → `stride=18` | same test | `assert 18 == 7` on `seen["stride"]` |
+| in `_well_record`, `**well_to_state(well)` → a hand-built record with `"detector": "well_detection/1"` | same test | `assert 'well_detection/1' == 'well_detection/probe'` |
 
 - [ ] **Step 20: Write the failing test for the two silent data-loss bugs.** Append to `src/raman/targeting/test_slide_wells_panel.py`:
 
@@ -5873,12 +5779,13 @@ Expectations and what to do:
 git add src/raman/targeting/targeting_slide_regions.py src/raman/targeting/test_slide_wells_panel.py src/raman/targeting/test_targeting_window.py
 git commit -m "Find the wells automatically, and stop losing one to a combo or a clipped box
 
-Find Wells runs detection on a worker thread over a strided overview of the file, never the
-resident frame. Circles are CircleROIs whose bounds allow a centre outside the image, so a
-frame-clipped well can be dragged onto its wall; a restore reads the radius from state rather
-than from the crop box, which is clipped. A well named by two rows is refused by name instead
-of collapsing into one region, and an acquired well stays in its own row's combo so the next
-sync cannot delete its region.
+Find Wells runs detection on a worker thread over a strided overview of the bright field the
+canvas shows, through well_detection's own overview_from_array and well_to_state rather than a
+second reader, so a slide-cut well is detected in its own frame. Circles are CircleROIs whose
+bounds allow a centre outside the image, so a frame-clipped well can be dragged onto its wall;
+a restore reads the radius from state rather than from the crop box, which is clipped. A well
+named by two rows is refused by name instead of collapsing into one region, and an acquired
+well stays in its own row's combo so the next sync cannot delete its region.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
