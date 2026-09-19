@@ -1024,9 +1024,10 @@ def test_run_segmentation_by_regions_checks_cancel_before_each_coverslip(monkeyp
 
 
 def _circle_slide():
-    """A 200x600 slide with two CIRCLE wells whose boxes are clipped by the frame, and a bright mark
-    in each box's CORNER — inside the box, outside the disc. Mirrors the real slide, where 5 of the
-    18 wells run past the edge."""
+    """A 200x600 slide with two CIRCLE wells lying wholly inside the frame, so each stored box is
+    exactly its circle's bounding box, and a bright mark in A1's box CORNER — inside the box, outside
+    the disc. NOT clipped: box origin and circle origin coincide here, so a driver that shifted by
+    the wrong one would pass. :func:`_clipped_circle_slide` is the clipped case."""
     img = np.zeros((200, 600), np.uint16)
     img[5:10, 5:10] = 111                                   # A1's box corner, outside A1's circle
     shapes = {"A1": {"kind": "circle", "cx": 100.0, "cy": 100.0, "r": 95.0},
@@ -1069,17 +1070,59 @@ def test_run_segmentation_by_regions_with_no_shapes_keeps_every_detection(monkey
     assert len(out) == 4
 
 
+def _clipped_circle_slide():
+    """A 200x600 slide with two CIRCLE wells that run OFF the frame, each stored box clipped to it —
+    as 5 of the 18 wells on the real slide are. A1 runs off the LEFT edge, A2 off the TOP, so the box
+    origin differs from the circle's own origin (cx - r, cy - r) on each axis in turn:
+
+        A1  circle (60, 100) r 95  ->  bounding box (-35, 5, 190, 190)  ->  stored (0, 5, 155, 190)
+        A2  circle (400, 60) r 95  ->  bounding box (305, -35, 190, 190) ->  stored (305, 0, 190, 155)
+
+    Each well's crop carries a distinct tag (111 / 222) inside its disc, so a stub segmenter can tell
+    which well it was handed. Per well, two detections in PARENT coordinates: one inside the disc
+    near the clipped edge, and one in the box corner, outside the disc. Both are placed so that a
+    circle shifted by its own origin instead of the box's reverses the verdict: the near-edge cell
+    falls outside that wrong circle and the corner cell inside it."""
+    img = np.zeros((200, 600), np.uint16)
+    img[95:100, 55:60] = 111                                 # inside A1's disc
+    img[55:60, 395:400] = 222                                # inside A2's disc
+    shapes = {"A1": {"kind": "circle", "cx": 60.0, "cy": 100.0, "r": 95.0},
+              "A2": {"kind": "circle", "cx": 400.0, "cy": 60.0, "r": 95.0}}
+    regions = {"A1": (0, 5, 155, 190), "A2": (305, 0, 190, 155)}
+    # parent (x, y): true-disc distance / wrong-circle distance, r = 95
+    near_edge = {"A1": (5.0, 55.0),                          # 71.1 in  / 100.6 out
+                 "A2": (345.0, 5.0)}                         # 77.8 in  / 105.5 out
+    corner = {"A1": (150.0, 150.0),                          # 102.96 out / 74.3 in
+              "A2": (330.0, 150.0)}                          # 114.0 out  / 89.0 in
+    return img, regions, shapes, near_edge, corner
+
+
 def test_run_segmentation_by_regions_crops_the_CLIPPED_box(monkeypatch):
     """apply_roi REFUSES a window running off the image rather than clipping it, so an unclipped
     box would raise instead of segmenting. The stored box is already clipped; prove the driver
-    reads it as given and never re-derives an unclipped one from the circle."""
+    crops it as given, and judges each detection against the circle placed in THAT crop's frame —
+    shifted by the box origin, never the circle's own. On a clipped well the two differ, and the
+    wrong one keeps PDMS-corner detections and drops real cells along the clipped edge."""
     from raman.imaging import segment_mosaic as sm
-    img, regions, shapes = _circle_slide()
-    sizes = []
-    monkeypatch.setattr(sm, "run_segmentation_job",
-                        lambda read_block, W, H, **kw: sizes.append((W, H)) or [])
-    sm.run_segmentation_by_regions(img, regions, shapes=shapes, diameter=90, knobs={}, margin=128)
-    assert sizes == [(190, 190), (190, 190)]
+    img, regions, shapes, near_edge, corner = _clipped_circle_slide()
+    sizes = {}
+
+    def fake_job(read_block, W, H, **kw):
+        tag = int(read_block(0, 0, W, H).max())
+        well = {111: "A1", 222: "A2"}[tag]
+        sizes[well] = (W, H)
+        ox, oy = regions[well][0], regions[well][1]
+        return [{"id": i, "x": px - ox, "y": py - oy, "area_px": 50, "outline": [[px - ox, py - oy]]}
+                for i, (px, py) in enumerate((near_edge[well], corner[well]), start=1)]
+
+    monkeypatch.setattr(sm, "run_segmentation_job", fake_job)
+    dropped = []
+    out = sm.run_segmentation_by_regions(img, regions, shapes=shapes, diameter=90, knobs={},
+                                         margin=128, on_dropped=lambda w, n: dropped.append((w, n)))
+    assert sizes == {"A1": (155, 190), "A2": (190, 155)}, "each crop is the CLIPPED box, as stored"
+    assert [(c["x"], c["y"]) for c in out] == [near_edge["A1"], near_edge["A2"]], \
+        "the in-disc cell by each clipped edge is kept and each box-corner detection dropped"
+    assert dropped == [("A1", 1), ("A2", 1)]
 
 
 def test_the_well_slide_diameter_default_is_a_named_measured_constant():
