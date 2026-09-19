@@ -17,6 +17,8 @@ from qtpy.QtWidgets import QApplication, QDoubleSpinBox, QSpinBox   # noqa: E402
 
 from raman.imaging.segment_mosaic import WELL_SLIDE_DIAMETER_PX     # noqa: E402
 from raman.targeting.targeting_segmentation import SegmentationMixin  # noqa: E402
+# The real-window launch harness: the job, its completion and its progress handler are captured.
+from raman.targeting.test_segmentation_records_its_input import _bf, _launch  # noqa: E402,F401  (fixture)
 
 
 @pytest.fixture(scope="module")
@@ -139,6 +141,58 @@ def test_the_segmentation_launch_hands_the_shapes_to_both_engines():
             given.setdefault(name, []).append(isinstance(shapes, ast.Name) and shapes.id == "_shapes")
     assert given == {"run_cellpose3_segmentation": [True], "run_segmentation_by_regions": [True]}, \
         f"each engine's call must be given shapes=_shapes: {given}"
+
+
+# Distinct in every field and per well, so only the stored map itself can match.
+_WELLS = {"A1": {"kind": "circle", "cx": 14.5, "cy": 20.5, "r": 13.25},
+          "A2": {"kind": "circle", "cx": 47.5, "cy": 22.5, "r": 11.75}}
+_BOXES = {"A1": (1, 7, 27, 27), "A2": (35, 10, 25, 25)}
+
+
+@pytest.mark.parametrize("model", ["cpsam", "cyto3"])
+def test_the_segmentation_launch_hands_the_stored_circles_to_the_engine(_app, _launch, monkeypatch,
+                                                                        model):
+    """The static test above sees only the keyword's NAME. Here the REAL _on_segment_mosaic runs on a
+    real window, its captured job runs against a stub engine, and the engine must receive the stored
+    circle map itself and a live ``on_dropped``, whose report must then reach the operator's log.
+
+    Each engine on its own: the cyto3 arm keeping detections the in-process arm drops would make the
+    cell list depend on the model chosen, and a dropped count that never reaches the log would hide
+    the difference between the boxes and the wells from an operator comparing counts."""
+    from raman.imaging import cellpose3_env, cellpose3_worker, segment_mosaic
+    from raman.targeting.test_targeting_window import _mk
+
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf())
+    tw._state["slide_regions"] = dict(_BOXES)
+    tw._state["slide_region_wells"] = {k: dict(v) for k, v in _WELLS.items()}
+    tw._chk_seg_by_region.setChecked(True)
+    tw._seg_model_combo.setCurrentIndex(tw._seg_model_combo.findData(model))
+    got = {}
+
+    def engine(*_a, **kw):
+        got.update(kw)
+        return []
+
+    monkeypatch.setattr(segment_mosaic, "run_segmentation_by_regions", engine)
+    monkeypatch.setattr(cellpose3_worker, "run_cellpose3_segmentation", engine)
+    monkeypatch.setattr(cellpose3_env, "cellpose3_python", lambda *a, **k: "sidecar-python")
+    monkeypatch.setattr(segment_mosaic, "run_segmentation_job",
+                        lambda *a, **k: pytest.fail("the whole-slide pass ran, not the per-well one"))
+
+    seen = _launch(tw)
+    reports = []
+    seen["work"](types.SimpleNamespace(report=reports.append))
+    assert got.get("shapes") == _WELLS, f"the {model} engine was not handed the stored circles"
+    assert got.get("on_dropped") is not None, f"the {model} engine cannot report what it dropped"
+
+    got["on_dropped"]("A1", 3)                    # the engine drops three in A1...
+    assert reports == [("dropped", "A1", 3)]
+    seen["on_progress"](reports[-1])              # ...and the GUI thread receives the report
+    log = tw._status_box.toPlainText()
+    assert "A1: 3 detection(s) outside the well's circle were dropped" in log, log
+    seen["on_done"](segment_mosaic.CANCELLED)     # release the run's lock and dialog
 
 
 def test_the_region_sync_is_what_applies_the_default(_app):

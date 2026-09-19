@@ -74,9 +74,12 @@ def _window(mode, cid):
 
 @pytest.fixture
 def _launch(monkeypatch):
-    """Capture the worker launch and the array handed to Cellpose instead of running it."""
+    """Capture the worker launch and the array handed to Cellpose instead of running it. The job itself
+    (``work``) and its progress handler are captured too, so a test can run the job against a stub
+    engine and feed the handler what that engine reports."""
     seen = {}
-    monkeypatch.setattr(qt_worker, "run_task", lambda work, on_done=None, **kw: seen.update(on_done=on_done))
+    monkeypatch.setattr(qt_worker, "run_task", lambda work, on_done=None, **kw: seen.update(
+        work=work, on_done=on_done, on_progress=kw.get("on_progress")))
     monkeypatch.setattr(dialogs, "make_progress", lambda *a, **k: MagicMock())
     real_reader = segment_mosaic.make_array_reader
     monkeypatch.setattr(segment_mosaic, "make_array_reader",
