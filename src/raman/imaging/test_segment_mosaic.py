@@ -1128,8 +1128,13 @@ def test_run_segmentation_by_regions_crops_the_CLIPPED_box(monkeypatch):
 def test_the_well_slide_diameter_default_is_a_named_measured_constant():
     """90 px is a MEASURED decision, not a tuning knob: on the real slide it recovered 59% of 69
     blind-verified missed cells (against 9% at auto) and cut the run from 26 min to 7.5 min."""
-    from raman.imaging.segment_mosaic import WELL_SLIDE_DIAMETER_PX
+    from raman.imaging.segment_mosaic import (
+        WELL_SLIDE_DIAMETER_PX, WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX,
+    )
     assert WELL_SLIDE_DIAMETER_PX == 90
+    # The scale it was validated at is part of the decision (spec decision 2): the fitted-well scale,
+    # not the objective formula's 0.755, at which 90 px would be a 35% smaller cell in area.
+    assert WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX == 0.933
 
 
 def test_run_segmentation_by_regions_reads_an_unreadable_shape_as_a_rectangle(monkeypatch):

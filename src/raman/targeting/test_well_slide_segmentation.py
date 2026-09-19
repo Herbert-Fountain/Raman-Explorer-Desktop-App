@@ -84,11 +84,16 @@ def test_a_well_slide_defaults_the_diameter_to_90_px_and_shows_the_um(_app):
 
 
 def test_the_default_names_its_evidence_in_the_log(_app):
-    ns = _ns(shapes=_CIRCLE)
+    """Run at the objective formula's 0.755 µm/px, DISTINCT from the 0.933 the 90 px was validated
+    at: at 0.933 the current-scale readout alone prints '0.933', so a log that had lost the validated
+    scale would still pass."""
+    ns = _ns(shapes=_CIRCLE, px_um=0.755)
     ns._apply_well_slide_seg_defaults()
     said = " ".join(ns.logged)
     assert "90" in said and "59%" in said, f"the evidence for the default is not stated: {said!r}"
-    assert "0.933" in said, "the scale the 90 px was VALIDATED at must be named; thresholds ship in px"
+    assert "0.755" in said, f"the CURRENT scale the µm readout is computed at is not named: {said!r}"
+    assert "0.933" in said, \
+        f"the scale the 90 px was VALIDATED at must be named; thresholds ship in px: {said!r}"
 
 
 def test_the_default_never_overwrites_a_diameter_the_operator_set(_app):
