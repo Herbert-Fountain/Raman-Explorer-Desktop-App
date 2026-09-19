@@ -298,6 +298,59 @@ def test_export_names_round_trip_through_coverage_and_remaining(tmp_path):
     assert {int(plr.parse_point_name(r[0]).cell_id) for r in remaining} == {2}
 
 
+# --- a circle-well slide: the export tags a cell by its well's DISC, not its box --------------- #
+#
+# The export tags each cell with the well it sits in, and the returned spectra route back by that
+# '{well}__' tag. On a slide of circular PDMS wells the box is only the circle's bounding square, so
+# its corners are PDMS, not sample. Save Slide Wells files a corner cell as unassigned; the export
+# has to agree, or a returned spectrum names a well whose bundle does not hold the cell. Both tests
+# drive the REAL _export_gated_targets and read the tags back off the WRITTEN point list.
+
+def _exported_wells(out):
+    """``{cell_id: well}`` exactly as the returned spectra would route, parsed off the CSV."""
+    return {int(p.cell_id): p.well for p in (plr.parse_point_name(r[0]) for r in _rows(out))}
+
+
+def _run_slide(tmp_path, sub, cells, regions, shapes=None):
+    st = _state(cells=cells)
+    st["slide_regions"] = dict(regions)
+    if shapes is not None:
+        st["slide_region_wells"] = dict(shapes)
+    d = tmp_path / sub
+    d.mkdir()
+    _, out, msg = _run_gated(d, state=st)
+    assert not str(msg).startswith("ERROR"), msg
+    return _exported_wells(out)
+
+
+def test_export_leaves_a_cell_in_a_circle_wells_box_corner_untagged(tmp_path):
+    # A1's disc inside A1's box, with numbers distinct from the box's; everything is in the hull.
+    regions = {"A1": (20.0, 20.0, 60.0, 60.0)}
+    shapes = {"A1": {"kind": "circle", "cx": 50.0, "cy": 50.0, "r": 30.0}}
+    cells = [{"id": 1, "x": 52.0, "y": 47.0},     # near A1's centre: in its box AND its disc
+             {"id": 2, "x": 23.0, "y": 24.0}]     # A1's top-left box corner, 37.5 px off centre
+    # The control, run first: with no circles recorded the corner cell IS exported as A1, so the
+    # result below has to come from the export reading the disc.
+    assert _run_slide(tmp_path, "boxes", cells, regions) == {1: "A1", 2: "A1"}
+    assert _run_slide(tmp_path, "discs", cells, regions, shapes) == {1: "A1", 2: None}, (
+        "the export tagged a cell outside A1's disc as A1; Save Slide Wells files it as unassigned")
+
+
+def test_export_tags_a_cell_in_one_wells_box_corner_by_the_disc_it_is_really_in(tmp_path):
+    """At a tight pitch two wells' boxes overlap while their discs do not (the case the disc overlap
+    rule exists for). A cell in A2's disc that is also in A1's box corner must be exported as A2:
+    by the boxes it is in both, and the sorted tie-break would send its spectra to A1's sample."""
+    regions = {"A1": (15.0, 15.0, 40.0, 40.0), "A2": (45.0, 45.0, 40.0, 40.0)}
+    shapes = {"A1": {"kind": "circle", "cx": 35.0, "cy": 35.0, "r": 20.0},
+              "A2": {"kind": "circle", "cx": 65.0, "cy": 65.0, "r": 20.0}}
+    cells = [{"id": 1, "x": 35.0, "y": 36.0},     # A1's disc
+             {"id": 2, "x": 66.0, "y": 64.0},     # A2's disc
+             {"id": 3, "x": 52.0, "y": 52.0}]     # both boxes; A2's disc (18.4 px), off A1's (24.0 px)
+    assert _run_slide(tmp_path, "boxes", cells, regions) == {1: "A1", 2: "A2", 3: "A1"}, \
+        "control: judged by the boxes alone the tie-break sends cell 3 to A1"
+    assert _run_slide(tmp_path, "discs", cells, regions, shapes) == {1: "A1", 2: "A2", 3: "A2"}
+
+
 # --- Stage 2: hard RMS abort ------------------------------------------------ #
 
 def test_export_aborts_when_fit_rms_is_too_high(tmp_path):

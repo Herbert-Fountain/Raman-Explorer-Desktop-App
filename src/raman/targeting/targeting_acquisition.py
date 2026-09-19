@@ -673,10 +673,14 @@ class AcquisitionMixin(_Base):
         # point list carries which sample each point belongs to (the planner turns 'well' into a
         # '{well}__' name prefix, and the returned spectra route back by it). Cells in the gaps between
         # coverslips carry no well and export untagged. No slide regions -> a single well -> unchanged.
+        # On a slide of circular wells a cell must also sit inside its well's DISC: the box corners are
+        # PDMS, so a cell there exports untagged, and where two wells' boxes overlap a cell goes to the
+        # disc it is in, not the first box by name. Save Slide Wells files by the same shapes, so a
+        # returned spectrum never names a well whose bundle lacks the cell. None = rectangles.
         _regions = self._state.get("slide_regions")
         if _regions:
             from raman.session.capture_split import stamp_wells as _stamp
-            cells_all = _stamp(cells_all, _regions)
+            cells_all = _stamp(cells_all, _regions, self._state.get("slide_region_wells") or None)
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
