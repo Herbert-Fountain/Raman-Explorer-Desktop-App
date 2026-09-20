@@ -350,6 +350,41 @@ def _paste(dst, win, mask, box) -> None:
         dst[r0 - wr0:r1 - wr0, c0 - wc0:c1 - wc0] |= mask[r0 - y0:r1 - y0, c0 - x0:c1 - x0]
 
 
+def _paste_clipped(dst, win, poly, box, raster) -> None:
+    """:func:`_paste` for a box too big to hold whole: rasterize ONLY the part of it ``win`` reaches.
+
+    ``box`` is clipped to the IMAGE, never to the window that reads it, so a detection following a
+    scratch or a wall mark across a well has a box the size of the image, and a full-box bool mask of one
+    is 5.5 MB at 2400 x 2400 and ~243 MB at the slide's 27583 x 9248. Such a detection is REFUSED as too
+    large to measure — but its pixels are still real pixels that have to be kept out of an ordinary
+    neighbour's background fit, so it is pasted into that neighbour's window, and pasting it through
+    :func:`_paste` meant building (and caching) that whole-box mask after all. Measured before this:
+    0.01 MB for one refused scratch alone, 0.61 MB for one ordinary cell alone, 6.07 MB for the two
+    together. Rasterizing the intersection keeps the allocation inside the window, which is what
+    :data:`MAX_WINDOW_PX` bounds; it costs a raster per window instead of one per detection, which is
+    why only an over-ceiling box is pasted this way (measured: 2.43 s against 1.81 s over 2,500 crowded
+    detections when EVERY neighbour went through here).
+
+    Restricting the raster to a sub-box gives the same pixels as rasterizing the whole box and slicing
+    it: ``skimage.draw.polygon`` tests each pixel centre against the shifted polygon independently, and
+    the shift is by whole pixels. That is the assumption the saving rests on, so it is measured rather
+    than argued — ``test_a_neighbour_is_rasterized_over_the_WINDOW_only_and_its_pixels_are_unchanged``
+    compares this against an independent whole-image raster.
+    """
+    wr0, wr1, wc0, wc1 = win
+    y0, y1, x0, x1 = box
+    r0, r1, c0, c1 = max(wr0, y0), min(wr1, y1 + 1), max(wc0, x0), min(wc1, x1 + 1)
+    if r1 > r0 and c1 > c0:
+        dst[r0 - wr0:r1 - wr0, c0 - wc0:c1 - wc0] |= _box_mask(poly, (r0, r1 - 1, c0, c1 - 1), raster)
+
+
+def _window(box, h, w, pad_px):
+    """The window :func:`object_features` is handed for ``box``: the box plus ``pad_px`` of background
+    ring, clipped to the ``h`` x ``w`` image. ``(r0, r1, c0, c1)``, half-open."""
+    y0, y1, x0, x1 = box
+    return (max(0, y0 - pad_px), min(h, y1 + pad_px + 1), max(0, x0 - pad_px), min(w, x1 + pad_px + 1))
+
+
 def _wall_distances(xs, ys, circles):
     """Each detection's distance inward from the wall of the circle it is IN — the largest over the
     circles, which is its own well's for a centroid inside one and negative for a centroid outside every
@@ -452,10 +487,30 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
     masks: dict = {}
     refused: list = []
 
+    def _window_px(box):
+        r0, r1, c0, c1 = _window(box, h, w, pad_px)
+        return (r1 - r0) * (c1 - c0)
+
+    # A rasterized outline is cached across the windows that read it — every detection is a neighbour of
+    # several — but only while the driver would MEASURE that detection at all. A window over
+    # `max_window_px` is refused below, and holding such a box whole is exactly the cost the ceiling
+    # exists to refuse: 5.5 MB of bool at 2400 x 2400, ~243 MB at the slide's 27583 x 9248, and the
+    # eviction further down can never drop one whose box spans the image's height. So those are pasted
+    # through `_paste_clipped`, over the window intersection only, and nothing cached here exceeds what
+    # one measured detection may cost.
+    _over_ceiling = {j for j in range(n)
+                     if shapes_[j] is not None and _window_px(shapes_[j][1]) > max_window_px}
+
     def _mask_of(j):
         if j not in masks:
             masks[j] = _box_mask(shapes_[j][0], shapes_[j][1], raster)
         return masks[j]
+
+    def _paste_detection(dst, win, j):
+        if j in _over_ceiling:
+            _paste_clipped(dst, win, shapes_[j][0], shapes_[j][1], raster)
+        else:
+            _paste(dst, win, _mask_of(j), shapes_[j][1])
 
     # Top to bottom, so a rasterized outline can be dropped once every later window starts below it.
     order = sorted((i for i in range(n) if shapes_[i] is not None), key=lambda i: shapes_[i][1][0])
@@ -465,8 +520,8 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
         if cancelled is not None and cancelled():
             stopped = True          # asked once per detection: cheap beside one surface fit, and the
             break                   # granularity a superseded 73 s run needs to give up its CPU
-        y0, y1, x0, x1 = box = shapes_[i][1]
-        win = (max(0, y0 - pad_px), min(h, y1 + pad_px + 1), max(0, x0 - pad_px), min(w, x1 + pad_px + 1))
+        box = shapes_[i][1]
+        win = _window(box, h, w, pad_px)
         size = (win[1] - win[0], win[3] - win[2])
         window_px = int(size[0]) * int(size[1])
         if window_px > max_window_px:
@@ -476,7 +531,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
                             "object_px": None, "over": "window"})
         else:
             obj, occupied = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool)
-            _paste(obj, win, _mask_of(i), box)
+            _paste_detection(obj, win, i)
             object_px = int(obj.sum())
             if not np.isfinite(area[i]) and object_px:
                 area[i] = float(object_px)          # before the next check: a refusal keeps its real area
@@ -490,7 +545,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
                                     (win[3] - 1) // _NEIGHBOUR_TILE_PX + 1):
                         near.update(grid.get((ty, tx), ()))
                 for j in sorted(near - {i}):
-                    _paste(occupied, win, _mask_of(j), shapes_[j][1])
+                    _paste_detection(occupied, win, j)
                 feat = object_features(np.asarray(image[win[0]:win[1], win[2]:win[3]]), obj,
                                        occupied=occupied, pad_px=pad_px)
                 if feat is not None:

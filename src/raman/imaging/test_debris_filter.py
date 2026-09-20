@@ -811,27 +811,91 @@ def test_the_refusal_is_what_bounds_the_bytes_one_detection_can_cost():
     diagonal strip whose bounding box is the whole image, the shape a Cellpose detection that follows a
     scratch or a wall mark actually has — through the same driver with the ceiling lifted and with it in
     force. Lifted, this one object costs 118.2 MB of transients for its 5.76 Mpx window (measured here);
-    capped, 0.0 MB — the driver never allocates the window at all."""
+    capped, 0.0 MB — the driver never allocates the window at all.
+
+    And capped as a NEIGHBOUR, which is the harder half and was not bounded at all. A refused detection
+    is still real pixels that have to be kept out of an ordinary cell's background fit, so it is pasted
+    into that cell's window — and pasting it used to rasterize its whole clipped box first, 5.5 MB here
+    and ~243 MB on the real slide's 27583 x 9248, cached for as long as the sweep ran because the
+    eviction only drops a box whose BOTTOM is above the current window. Measured before the fix: 0.01 MB
+    for the refused detection alone (one detection has no neighbours, which is why the scene above
+    missed it), 0.61 MB for the ordinary cell alone, and 6.07 MB for the two together."""
     import tracemalloc
     n = 2400
     img = np.full((n, n), 20000.0, dtype=np.float32)
     mark = {"id": 1, "x": n / 2.0, "y": n / 2.0, "area_px": 48000,
             "outline": [[20.5, 20.5], [n - 20.5, n - 40.5], [n - 20.5, n - 20.5], [20.5, 40.5]]}
+    neighbour = _square(2, 1185, 1185, 30)           # an ordinary cell the scratch's box runs through
     shapes = {"A1": _circle(n / 2.0, n / 2.0, n / 2.0)}
 
-    def peak_mb(**kw):
+    def peak_mb(cells, **kw):
         tracemalloc.start()
         tracemalloc.reset_peak()
         base = tracemalloc.get_traced_memory()[0]
-        dbf.classify_cells([mark], img, shapes=shapes, **kw)
+        dbf.classify_cells(cells, img, shapes=shapes, **kw)
         peak = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
         return (peak - base) / 2 ** 20
 
-    lifted = peak_mb(max_window_px=10 ** 9, max_object_px=10 ** 9)
+    lifted = peak_mb([mark], max_window_px=10 ** 9, max_object_px=10 ** 9)
     assert lifted > 50, f"control: unbounded, this one detection cost {lifted:.1f} MB"
-    capped = peak_mb()
+    capped = peak_mb([mark])
     assert capped < 0.2 * lifted, f"the ceiling saved nothing: {capped:.1f} MB against {lifted:.1f} MB"
+
+    alone = peak_mb([neighbour])
+    assert alone < 0.2 * lifted, f"control: the ordinary cell on its own cost {alone:.1f} MB"
+    together = peak_mb([mark, neighbour])
+    assert together < alone + 1.0, (
+        f"the refused detection cost {together - alone:.1f} MB as a neighbour ({together:.1f} MB for "
+        f"the pair against {alone:.1f} MB for the cell alone): its whole box was rasterized after all")
+
+
+def test_a_neighbour_is_rasterized_over_the_WINDOW_only_and_its_pixels_are_unchanged():
+    """A neighbour's box is clipped to the IMAGE, never to the window that reads it, so rasterizing it
+    whole allocates its whole box: 5.5 MB for the scratch below, ~243 MB on the real slide's
+    27583 x 9248, and allocated even for a detection the driver REFUSED to measure
+    (test_the_refusal_is_what_bounds_the_bytes_one_detection_can_cost measures that). Only the part of a
+    neighbour that lies inside the window is ever read, so only that part is rasterized.
+
+    The pixels must be exactly the ones a whole-box raster would give, sliced — skimage.draw.polygon
+    tests each pixel centre against the shifted polygon independently and the shift is by whole pixels,
+    but that is the assumption this whole change rests on, so it is measured here against an independent
+    whole-image raster rather than argued.
+    """
+    from skimage.draw import polygon as raster
+    n = 2400
+    img = np.full((n, n), 20000.0, dtype=np.float32)
+    cell = _square(1, 1185, 1185, 30)
+    scratch = {"id": 2, "x": n / 2.0, "y": n / 2.0, "area_px": 48000,
+               "outline": [[20.5, 20.5], [n - 20.5, n - 40.5], [n - 20.5, n - 20.5], [20.5, 40.5]]}
+    shapes = {"A1": _circle(n / 2.0, n / 2.0, n / 2.0)}
+    seen = []
+    real = dbf.object_features
+
+    def _spy(image, mask, *, occupied=None, **kw):
+        seen.append((np.shape(image), np.array(occupied)))
+        return real(image, mask, occupied=occupied, **kw)
+
+    import unittest.mock as _mock
+    with _mock.patch.object(dbf, "object_features", _spy):
+        res = dbf.classify_cells([cell, scratch], img, shapes=shapes)
+    assert [r["id"] for r in res["refused"]] == [2], "control: the scratch is refused, not measured"
+    assert len(seen) == 1, f"only the ordinary cell may be measured: {len(seen)} calls"
+
+    whole = np.zeros((n, n), bool)
+    poly = np.asarray(scratch["outline"])
+    rr, cc = raster(poly[:, 1], poly[:, 0], (n, n))
+    whole[rr, cc] = True
+    y0, y1, x0, x1 = dbf._outline_box(cell["outline"], n, n)[1]
+    win = (y0 - BACKGROUND_PAD_PX, y1 + BACKGROUND_PAD_PX + 1,
+           x0 - BACKGROUND_PAD_PX, x1 + BACKGROUND_PAD_PX + 1)
+    shape, occupied = seen[0]
+    assert shape == (win[1] - win[0], win[3] - win[2]), "control: the window is the box plus the ring"
+    expected = whole[win[0]:win[1], win[2]:win[3]]
+    assert expected.any(), "control: the scratch really does run through this cell's window"
+    assert np.array_equal(occupied, expected), (
+        f"the clipped raster is not the whole raster's pixels: {int(occupied.sum())} against "
+        f"{int(expected.sum())}")
 
 
 def test_classify_cells_passes_every_threshold_it_is_given_to_the_rule_and_the_record():
