@@ -2526,6 +2526,15 @@ design spec (§1.1 there), and was not re-measured for this change. Against Cell
 
 Two blind judges scored the results, with 93% agreement.
 
+[Corrected on 2026-09-20 — two things in the last item above are wrong. First, the diameter-90 run's own
+per-well records give 9,104 in-well detections, not 9,088; the design spec's 9,088 does not reproduce, and it
+is short by exactly the 16 sub-cutoff objects the same row reports removing. Second, none of the item's
+figures are totals: the 9,547 and the corrected 9,104 count only objects whose centroids lie inside a fitted
+well, and the 177 and the 16 are the in-well objects below the 517 px² cutoff. Counting every detection of
+the 18 crops instead gives 10,976 for the default run and 9,707 for the diameter-90 one. All of these were
+recounted from the two runs' own per-well records. See that day's entry "The debris rule's 366 labelled
+objects came from the default segmentation run, not the diameter-90 one".]
+
 **Why it ships in pixels.** The slide file carries no scale. The Keyence objective formula gives 0.755 µm/px,
 while the fitted 6 mm wells imply 0.933 µm/px. A µm-valued default would therefore become a different pixel
 diameter depending on which scale is in force, differing by a factor of (0.933/0.755)² ≈ 1.53 in pixel
