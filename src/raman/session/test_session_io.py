@@ -652,7 +652,7 @@ def test_array_hashes_keep_the_historical_digest_without_copying_the_array():
     pixel for an int32 mask, measured as a 2,075 MB transient on a 9569 x 27100 slide at every save and
     every reopen (2026-09-15)."""
     import hashlib
-    import tracemalloc
+    from raman.core.mem_probe import traced_peak
     from raman.session.session_io import labels_sha256
     cases = [np.array([[3, 0, 5], [5, 2, 0]], dtype=np.int32), np.zeros((0, 4), dtype=np.int32),
              np.arange(24, dtype=np.uint16).reshape(4, 6)[:, ::2],          # not contiguous
@@ -663,14 +663,15 @@ def test_array_hashes_keep_the_historical_digest_without_copying_the_array():
         want = hashlib.sha256(c.tobytes() + repr(c.shape).encode() + repr(c.dtype).encode()).hexdigest()
         assert labels_sha256(a) == want, (a.dtype, a.shape)
     big = np.arange(10_000_000, dtype=np.int32).reshape(2000, 5000)          # 40 MB, contiguous
-    tracemalloc.start()
-    try:
-        tracemalloc.reset_peak()
+    # Through ``traced_peak``, because tracemalloc's peak is per PROCESS. This test used to call
+    # ``reset_peak()`` and then read the ABSOLUTE peak, which LOOKS like it is already corrected and
+    # is not: reset_peak sets peak := current, and current already carries whatever another owner
+    # still holds. It reported "hashing a 40 MB mask allocated 115 MB" against this 10 MB bound
+    # whenever anything else in the process had tracing on. See raman.core.mem_probe.
+    with traced_peak() as probe:
         labels_sha256(big)
-        _current, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert peak < big.nbytes // 4, f"hashing a {big.nbytes / 1e6:.0f} MB mask allocated {peak / 1e6:.0f} MB"
+    assert probe.peak < big.nbytes // 4, (
+        f"hashing a {big.nbytes / 1e6:.0f} MB mask allocated {probe.peak / 1e6:.0f} MB")
 
 
 def test_legacy_session_without_new_members_loads_defaults(tmp_path):

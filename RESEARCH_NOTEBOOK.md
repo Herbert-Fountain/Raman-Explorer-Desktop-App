@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-388 entries across 4 months, newest first — the same order as the notebook itself.
+389 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 31 entries
+### 2026-09 — 32 entries
 
+- 2026-09-20 — [The tracemalloc order dependence was in four tests, not one, and the leak that triggers it was the one left unfixed](#2026-09-20--the-tracemalloc-order-dependence-was-in-four-tests-not-one-and-the-leak-that-triggers-it-was-the-one-left-unfixed)
 - 2026-09-20 — [A full-suite-only debris failure was a mutation caught mid-proof, not an order dependence — and the real order dependence it uncovered](#2026-09-20--a-full-suite-only-debris-failure-was-a-mutation-caught-mid-proof-not-an-order-dependence--and-the-real-order-dependence-it-uncovered)
 - 2026-09-20 — [Cancelling a debris run no longer tears down the indicator a multi-gigabyte image decode was using](#2026-09-20--cancelling-a-debris-run-no-longer-tears-down-the-indicator-a-multi-gigabyte-image-decode-was-using)
 - 2026-09-20 — [Which routes can actually swap a well out from under a Remove Debris pass — a corrected justification, and the second layer the correction exposed](#2026-09-20--which-routes-can-actually-swap-a-well-out-from-under-a-remove-debris-pass--a-corrected-justification-and-the-second-layer-the-correction-exposed)
@@ -422,6 +423,129 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The tracemalloc order dependence was in four tests, not one, and the leak that triggers it was the one left unfixed
+
+### Motivation
+
+The entry below fixed `test_object_features_allocates_its_window_not_the_whole_crop` and pointed at
+`peak_mb`, in the same file, as the recipe already done right. Review of that change found the diagnosis
+correct and the scope wrong in both directions: **three more sites have the same defect**, and the one held
+up as the model is the only thing in the repository that actually triggers it.
+
+That matters more than a tidy-up, because of what the failure looks like. None of these tests fails by
+saying "tracemalloc was left on". They fail by reporting a **memory regression in production code** — a
+number, in MB, in a message written to be believed. A developer who sees "hashing a 40 MB mask allocated
+167 MB" or "a full (H, W, C) float32 intermediate was materialised (that is ~10 GB on the real 828 Mpx
+mosaic)" reads it as a real regression in `labels_sha256` or the bright-field loader, and starts looking for
+a leak in code that has none. The previous entry demonstrated this with a synthetic pytest plugin, because
+at the time no real leaker had been named. One existed, in the audited file.
+
+### What was diagnosed
+
+**The recipe has three parts and every site had a different subset of them.** `tracemalloc` is one
+interpreter-wide tracer: the peak is per PROCESS, `start()` is a no-op while tracing is already on, and
+`stop()` is not a no-op — it ends tracing whoever started it.
+
+| site | baseline subtraction | `reset_peak()` | `stop()` guarded | `try/finally` |
+| --- | --- | --- | --- | --- |
+| `test_debris_filter.py::peak_mb` | yes | yes | yes | **no** |
+| `test_debris_filter.py` — `…allocates_its_window…` | yes (as of the entry below) | yes | yes | yes |
+| `test_session_io.py` — `…historical_digest_without_copying…` | **no** | yes | **no** | yes |
+| `test_targeting_display.py` — `…only_one_hw_float32_buffer` | **no** | **no** | **no** | yes |
+
+**`reset_peak()` without a baseline is the trap, because it looks like the fix.** `reset_peak()` sets
+peak := *current*, and current already includes whatever another owner still holds. The session test has the
+`reset_peak()` and reads the absolute peak, so it is corrected for nothing. The two are not interchangeable
+either — they cover different neighbours. Memory another owner still **holds** is in current, so a baseline
+removes it and `reset_peak()` alone cannot. Memory another owner has already **freed** is not in current at
+all, surviving only in the historic peak, so `reset_peak()` removes it and no baseline can. Both are needed,
+and `test_mem_probe.py` now has a test for each.
+
+**Measured under plain `PYTHONTRACEMALLOC=1` — no synthetic plugin, just the environment variable a
+developer sets to look at memory.** Each file run alone, at the parent commit:
+
+* `src/raman/targeting/test_targeting_display.py` — **1 failed, 11 passed**: "peaked at 75.88x one (H, W)
+  float32 buffer" (127,473,519 bytes against the 2,520,000-byte bound). This is the tightest memory bound in
+  the repository, 1.5 x one 1.68 MB buffer, so it has the least room to absorb anyone else's allocation.
+* `src/raman/session/test_session_io.py` — **1 failed, 43 passed**: "hashing a 40 MB mask allocated 167 MB"
+  (167,335,669 against 10,000,000).
+
+**And one masks the other, which is why this was never seen in a suite.** The three files run together under
+the same variable give **1 failed, 115 passed** — only the session one. `raman/session` collects before
+`raman/targeting`, and the session test's **unguarded `stop()` switches tracing off** before the targeting
+test runs, so the tightest bound in the repo is protected from the bug by a second instance of the same bug.
+(The review that found this had the masking the other way round; the collection order settles it.)
+
+### The leaker: `peak_mb`, in the file the previous entry audited
+
+`peak_mb` had the baseline and the guarded `stop()` and **no `try/finally`**, so an exception out of
+`dbf.classify_cells` skipped the `stop()` entirely and left tracing on for the rest of the process.
+Reproduced directly rather than argued — `dbf.classify_cells` patched to raise, the real test function
+called, and `tracemalloc.is_tracing()` read after it unwinds: **`True`** at the parent commit, **`False`**
+now.
+
+This closes the loop the previous entry left open. A debris-driver change that makes `classify_cells` raise
+is the ordinary way that test goes red — and because `raman/imaging` collects before `raman/session` and
+`raman/targeting`, that **one** red turned into **three**, the two extra ones accusing `labels_sha256` and
+the bright-field loader of memory regressions that do not exist. The misdiagnosis the previous entry was
+written to prevent was reachable from inside the file it audited.
+
+### What was implemented
+
+`src/raman/core/mem_probe.py` — one context manager, `traced_peak()`, holding the whole recipe: start if
+nothing else is tracing, `reset_peak()`, record a baseline, and report the peak **above** that baseline;
+freeze the number in a `finally` (before stopping, since a stopped tracer reports 0) and `stop()` only when
+this block is what started it. It hands back a `TracedPeak` whose `.peak` (bytes) and `.peak_mb` (MiB) can be
+read inside the block or after it. It lives beside `qt_wait` for the same reason that module does: test
+support whose subtlety is the point, and which had been got wrong independently in four files.
+
+All four sites now call it, so there is one implementation to keep right and no site can drift back. Each one
+keeps its own bound and its own message — those are unchanged — and each docstring now records which part of
+the recipe it was missing and what it used to report.
+
+**No quantitative or production behaviour changed.** `mem_probe.py` is imported by nothing in the app.
+`debris_filter.py`, `session_io.py` and `targeting_display.py` are untouched; every threshold, digest, verdict
+and pixel is as before. What changed is what four memory bounds are measured **against**. The bounds
+themselves — a quarter of one boolean mask, a quarter of the array being hashed, 1.5 x one `(H, W)` float32
+buffer, 0.2 x the unbounded control — are all unchanged.
+
+### Verification
+
+* Each of the four files **alone** under `PYTHONTRACEMALLOC=1`: **6 / 60 / 44 / 12 passed**, against
+  **1 failed** in two of them at the parent commit. All four together under it: **122 passed**. Without it:
+  **122 passed**.
+* The leak probe above: `is_tracing()` after a raising `classify_cells` is `False`, was `True`.
+* **Mutation proof, one statement at a time, all five reverted and restored** (`mem_probe.py` confirmed
+  byte-identical afterwards; the control run green before each):
+  * drop `- probe._base` — `test_the_peak_excludes_memory_another_owner_already_holds` RED (68.2 MB reported).
+  * drop `reset_peak()` — `test_the_peak_is_reset_so_an_earlier_transient_does_not_carry_over` RED.
+  * `ours = True`, i.e. stop tracing we did not own — **3** RED, including the nested-probe case.
+  * drop the `try/finally` — `test_it_stops_tracing_it_started_even_when_the_block_raises` RED, and the run
+    then reports `1 failed, 4 passed, 1 skipped`, the skip being the next test finding tracing still on: the
+    cascade, in miniature, inside the test file written for it.
+  * `.peak` recomputed live instead of frozen — **2** RED (0 reported after the probe stops tracing).
+* `src/test_codebase_metrics.py` — **2 passed**.
+* The full suite was not re-run (~19 min).
+
+### The practice this changes
+
+**A test that measures process-wide state has to be run against that state turned on.** Every one of these
+four sites was written with a correct local argument, reviewed, and wrong; what separates the two that were
+caught from the two that were not is nothing about the code — it is that `raman/session` happens to collect
+before `raman/targeting`. The one-line check that finds all of them is to run the file under
+`PYTHONTRACEMALLOC=1`, which is also the check for the second half of the bug: the file must leave tracing
+**on** afterwards, because a developer asked for it.
+
+That check earned its place immediately, on this change. `test_mem_probe.py` — the test file for the fix —
+was written with an unconditional `tracemalloc.stop()` in the two tests that set up an "other owner". Under
+`PYTHONTRACEMALLOC=1` it reported **6 passed** where it should report **4 passed, 2 skipped**: its own early
+tests had switched the developer's tracing off, so the two tests guarding the start-and-stop path stopped
+skipping and ran a scenario they were not testing. **The test file for this bug had this bug, and silently
+disarmed a third of itself.** It now uses an explicit ours-guarded helper — spelled out by hand rather than
+delegated to `traced_peak`, since setting up the scenario with the code under test would let a broken
+`traced_peak` hide its own defect — and leaves tracing on: `4 passed, 2 skipped`, `is_tracing() == True`
+after the whole file.
 
 ## 2026-09-20 — A full-suite-only debris failure was a mutation caught mid-proof, not an order dependence — and the real order dependence it uncovered
 

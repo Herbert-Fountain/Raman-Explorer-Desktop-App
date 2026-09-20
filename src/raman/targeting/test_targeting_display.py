@@ -12,11 +12,11 @@ BIT-identical, allocates no full-size float32 intermediate, and does not silentl
 These guards pin all three.
 """
 import os
-import tracemalloc
 
 import numpy as np
 import pytest
 
+from raman.core.mem_probe import traced_peak
 from raman.targeting.targeting_display import _bf_gray_f32
 
 _HERE = os.path.dirname(__file__)
@@ -172,19 +172,20 @@ def test_bf_gray_f32_allocates_only_one_hw_float32_buffer():
     which on the real 828 Mpx RGB mosaic is ~10 GB. numpy registers its data allocations with
     tracemalloc, so peak traced memory measures this directly: the chained form peaks at 1.00x one
     output buffer (each uint8 channel is cast through the ufunc's small internal buffer), while the
-    astype-first form peaks at 4.01x. A 1.5x ceiling separates them with a wide margin."""
+    astype-first form peaks at 4.01x. A 1.5x ceiling separates them with a wide margin.
+
+    Measured through ``traced_peak``, not a bare ``tracemalloc.start()``, because the peak is per
+    PROCESS: read absolutely, this — the tightest memory bound in the repo, 1.5 x 1.68 MB — failed
+    on any run where something else was tracing, and blamed production code for it ("peaked at
+    46.13x one (H, W) float32 buffer" with 64 MB outstanding elsewhere). See raman.core.mem_probe."""
     a = np.zeros((600, 700, 3), dtype=np.uint8)
     one_buffer = 600 * 700 * 4                       # one (H, W) float32
-    tracemalloc.start()
-    try:
+    with traced_peak() as probe:
         out = _bf_gray_f32(a)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
     assert out.nbytes == one_buffer
-    assert peak < 1.5 * one_buffer, (
-        f"peaked at {peak / one_buffer:.2f}x one (H, W) float32 buffer — a full (H, W, C) float32 "
-        f"intermediate was materialised (that is ~10 GB on the real 828 Mpx mosaic)")
+    assert probe.peak < 1.5 * one_buffer, (
+        f"peaked at {probe.peak / one_buffer:.2f}x one (H, W) float32 buffer — a full (H, W, C) "
+        f"float32 intermediate was materialised (that is ~10 GB on the real 828 Mpx mosaic)")
 
 
 # --- generality: C is not hardcoded to 3 --------------------------------------------------------

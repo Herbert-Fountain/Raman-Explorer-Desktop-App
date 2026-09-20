@@ -459,7 +459,7 @@ def test_object_features_allocates_its_window_not_the_whole_crop():
     to a window's, because it converted the whole image to float32 and OR-ed full-size masks. Both are now
     done on the window only (0.65 MB, ~62 ms). np.nonzero on the full mask is the one whole-array pass
     left — that ~62 ms — and only the caller can remove it, by passing a window."""
-    import tracemalloc
+    from raman.core.mem_probe import traced_peak
     n = 3000
     img = np.full((n, n), 20000, dtype=np.uint16)
     obj = np.zeros((n, n), bool)
@@ -471,18 +471,11 @@ def test_object_features_allocates_its_window_not_the_whole_crop():
     # tracing. Read straight from `get_traced_memory()` after a bare `start()`, this measured whatever the
     # rest of the suite had allocated if anything earlier had left tracing on, and then blamed
     # object_features for it: measured 108.0 MB "allocated for one 30 x 30 object" on a call that allocates
-    # 0.65 MB. So the peak is taken ABOVE a baseline reset here — the way `peak_mb` further down already
-    # does it — and tracing is stopped only when this test is what started it, never another test's.
-    ours = not tracemalloc.is_tracing()
-    tracemalloc.start()
-    try:
-        tracemalloc.reset_peak()
-        base = tracemalloc.get_traced_memory()[0]
+    # 0.65 MB. `traced_peak` is that recipe — peak above a baseline reset here, and tracing stopped only
+    # when this block is what started it — kept in one place for the four tests that need it.
+    with traced_peak() as probe:
         feat = object_features(img, obj, occupied=neighbour)
-        peak = tracemalloc.get_traced_memory()[1] - base
-    finally:
-        if ours:
-            tracemalloc.stop()
+    peak = probe.peak
     assert feat is not None
     # Measured 0.65 MB, whatever the crop size. The bound is a quarter of ONE full-size boolean mask, so a
     # whole-crop float32 copy (4 bytes a pixel) or a whole-crop OR (1 byte a pixel) cannot fit under it.
@@ -830,7 +823,7 @@ def test_the_refusal_is_what_bounds_the_bytes_one_detection_can_cost():
     eviction only drops a box whose BOTTOM is above the current window. Measured before the fix: 0.01 MB
     for the refused detection alone (one detection has no neighbours, which is why the scene above
     missed it), 0.61 MB for the ordinary cell alone, and 6.07 MB for the two together."""
-    import tracemalloc
+    from raman.core.mem_probe import traced_peak
     n = 2400
     img = np.full((n, n), 20000.0, dtype=np.float32)
     mark = {"id": 1, "x": n / 2.0, "y": n / 2.0, "area_px": 48000,
@@ -839,15 +832,15 @@ def test_the_refusal_is_what_bounds_the_bytes_one_detection_can_cost():
     shapes = {"A1": _circle(n / 2.0, n / 2.0, n / 2.0)}
 
     def peak_mb(cells, **kw):
-        ours = not tracemalloc.is_tracing()          # never stop tracing this test did not start
-        tracemalloc.start()
-        tracemalloc.reset_peak()
-        base = tracemalloc.get_traced_memory()[0]
-        dbf.classify_cells(cells, img, shapes=shapes, **kw)
-        peak = tracemalloc.get_traced_memory()[1]
-        if ours:
-            tracemalloc.stop()
-        return (peak - base) / 2 ** 20
+        # `traced_peak` stops tracing in a `finally`, which matters here specifically: this helper had
+        # the baseline and the ours-guard right and no try/finally, so a classify_cells that RAISED —
+        # the ordinary way this test goes red while the driver is being changed — left tracemalloc
+        # running for the rest of the process. raman/imaging sorts before raman/session and
+        # raman/targeting, so that one red turned into two more that accused labels_sha256 and the
+        # bright-field loader of a memory regression. It was the only in-repo trigger for it.
+        with traced_peak() as probe:
+            dbf.classify_cells(cells, img, shapes=shapes, **kw)
+        return probe.peak_mb
 
     lifted = peak_mb([mark], max_window_px=10 ** 9, max_object_px=10 ** 9)
     assert lifted > 50, f"control: unbounded, this one detection cost {lifted:.1f} MB"
