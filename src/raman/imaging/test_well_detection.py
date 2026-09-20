@@ -793,14 +793,44 @@ REAL_SLIDE = next((p for p in REAL_SLIDE_PATHS if p.exists()), REAL_SLIDE_PATHS[
 #: What it replaced was the 2026-09-17 record of the cv2 prototype this module was ported from, and the
 #: fifteen wells whose rim is intact barely moved: their centres agree with that record to a median of 2.6
 #: and a maximum of 36.2 parent px. The three that moved materially are the ones whose dark rim is gone,
-#: where the centre rests on the texture cue alone — r0c1 by 53.7 px, r1c1 by 72.7, r2c1 by 36.2 — and none
-#: of those three is a regression. Four estimates of each of those centres exist: this detector, the
-#: prototype, a cue-free one that slides a circle of the consensus radius to enclose as little texture as
-#: it can, and a refit of the rim at stride 4 on the full-resolution file. They disagree among THEMSELVES
-#: by 158 parent px at r0c1 (2.4% of its diameter), 73 at r1c1 and 38 at r2c1. At r0c1 this detector sits
-#: closer to both independent estimates than the prototype did (63 and 105 px against 116 and 158); at r1c1
-#: it sits further from both (69 and 65 against 15 and 8). Both come back flagged ``radius_fixed``, which
-#: is the interface saying "check this fit", and this is the case that flag exists for.
+#: where the centre rests on the texture cue alone — r0c1 by 53.7 px, r1c1 by 72.7, r2c1 by 36.2. Two of
+#: those three are an improvement and one is a regression. An earlier version of this comment claimed
+#: "none of those three is a regression"; that was wrong, and it was wrong because it read the 73 px spread
+#: at r1c1 as four estimates disagreeing when 65 of those 73 px are this detector's own offset.
+#:
+#: Four estimates of each of those centres exist: this detector, the prototype, a cue-free arbiter that
+#: slides a circle of the consensus radius over the overview to enclose as little log-texture as it can,
+#: and the prototype's recorded fixed-radius refit of the rim at stride 4 on the full-resolution file.
+#: Every pair, re-measured 2026-09-20, in parent px (det = this detector, pro = prototype, arb = arbiter,
+#: s4 = stride-4 refit):
+#:
+#:     r0c1   det-pro  53.7   det-arb  53.4   det-s4  104.9   pro-arb 107.0   pro-s4 158.2   arb-s4 51.6
+#:     r1c1   det-pro  72.7   det-arb  64.8   det-s4   65.2   pro-arb   8.9   pro-s4   8.0   arb-s4  6.5
+#:     r2c1   det-pro  36.2   det-arb  36.3   det-s4   31.8   pro-arb  40.3   pro-s4  16.1   arb-s4 24.3
+#:
+#: At r0c1 the three references genuinely disagree — by up to 158 px, 4.8% of r — and this detector is the
+#: closest to both of the two it was not recorded from: 53 px from the arbiter where the prototype is 107,
+#: 105 px from the stride-4 refit where the prototype is 158. At r2c1 all four sit inside 40 px and nothing
+#: moved materially in either direction (closer to the arbiter, 36 against 40; further from the refit, 32
+#: against 16). r1c1 is the exception and the open item: there the three references agree with EACH OTHER
+#: to 8.9 px, and this detector sits 65–73 px from all three — 2.0% of r, about 60 um at 6 mm / 6557 px.
+#: Its centre moved 56 px further from the arbiter and 57 px further from the stride-4 refit than the
+#: prototype's centre was. That is a centre-accuracy regression at this one well, not an ill-determined
+#: centre, and it is why r1c1 comes back flagged ``radius_fixed``: the flag is the interface saying "check
+#: this fit", and this is the case it exists for.
+#:
+#: The direction is evidenced, the true centre is not settled, because neither reference is clean. The
+#: arbiter is evaluated on the overview grid, so its resolution is one overview px = 18 parent px, and it
+#: was searched within ±252 px of THIS detector's centre — biased toward this detector if anything, and it
+#: still moved 65 px toward the prototype. The stride-4 refit was seeded at the prototype's centre and held
+#: at the consensus radius, and at r1c1 it kept only 42.8% inlier rim support with 58.6% of that coming
+#: from the texture cue, so little pulled it off its seed; its 8 px agreement with the prototype is partly
+#: by construction. What is NOT the explanation is the smooth patch that broke cue B: measured, the
+#: arbiter's 65 px displacement points 113° away from the centre of r1c1's smooth sector, not into it.
+#:
+#: The 25 px centre tolerance asserted below therefore pins r1c1 at THIS value. An improvement back toward
+#: the other three estimates will fail this test until the record is re-cut — the intended cost of keeping
+#: a regression record, and the reason it is written down here rather than left for the next reader.
 REAL_FITS = {
     (0, 0): (4194.9, 3785.1, 3298.3),    (0, 1): (12547.0, 3912.7, 3279.9),
     (0, 2): (20832.2, 3729.5, 3259.3),   (0, 3): (30033.1, 3164.8, 3283.3),

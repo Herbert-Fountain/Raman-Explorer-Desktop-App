@@ -597,13 +597,43 @@ acceptance gate's radius arm refuses rather than reporting.
 **The recorded fits were re-recorded, and what that costs is on the record.** `REAL_FITS` in the test file is now
 this detector's own output (2026-09-20), not the cv2 prototype's (2026-09-17). The fifteen wells whose rim is
 intact moved by a median of **2.6** and at most **36.2** parent px. The three rim-less ones moved by 53.7
-(r0c1), 72.7 (r1c1) and 36.2 (r2c1), and none of those is a regression so much as a statement that those
-centres are not well determined by anything. Four estimates of each exist — this detector, the prototype, a
-cue-free one that slides a circle of the consensus radius to enclose as little texture as it can, and a refit of
-the rim at stride 4 on the full-resolution file — and they disagree **among themselves** by 158 parent px at
-r0c1 (2.4% of its diameter), 73 at r1c1 and 38 at r2c1. At r0c1 this detector sits closer to both independent
-estimates than the prototype did (63 and 105 px against 116 and 158); at r1c1 it sits further from both (69 and
-65 against 15 and 8). Both come back flagged `radius_fixed`, which is the interface saying "check this fit".
+(r0c1), 72.7 (r1c1) and 36.2 (r2c1).
+
+The first version of this paragraph, written the same day, said that "none of those is a regression so much as a
+statement that those centres are not well determined by anything", and read the spread at r1c1 as the four
+available estimates disagreeing among themselves. **Review caught that, and it is false at r1c1**, so the
+measurement was redone from the real file: four estimates of each rim-less centre exist — this detector, the
+prototype, a cue-free arbiter that slides a circle of the consensus radius over the overview to enclose as
+little log-texture as it can, and the prototype's recorded fixed-radius refit of the rim at stride 4 on the
+full-resolution file — and every pair of them, in parent px, is
+
+| well | det–pro | det–arb | det–s4 | pro–arb | pro–s4 | arb–s4 |
+| --- | --- | --- | --- | --- | --- | --- |
+| r0c1 | 53.7 | 53.4 | 104.9 | 107.0 | 158.2 | 51.6 |
+| r1c1 | 72.7 | 64.8 | 65.2 | **8.9** | **8.0** | **6.5** |
+| r2c1 | 36.2 | 36.3 | 31.8 | 40.3 | 16.1 | 24.3 |
+
+At **r0c1** the references do disagree among themselves, by up to 158 px (4.8% of the radius), and this detector
+is the closest to both of the two it was not recorded from — 53 px from the arbiter against the prototype's 107,
+105 px from the stride-4 refit against the prototype's 158. At **r2c1** all four sit inside 40 px and nothing
+moved materially either way. At **r1c1** the three reference estimates agree with *each other* to **8.9 px**,
+and this detector sits **65–73 px from all three** — 2.0% of the radius, about **60 µm** at 6 mm / 6557 px. Its
+centre moved 56 px further from the arbiter and 57 px further from the stride-4 refit than the prototype's
+centre was. That is a **centre-accuracy regression at r1c1**, not an ill-determined centre, and it is exactly
+why r1c1 comes back flagged `radius_fixed`: the flag is the interface saying "check this fit".
+
+r1c1's centre is therefore the **open item** of this entry. The direction is evidenced; the true centre is not
+settled, because neither reference is clean. The arbiter is evaluated on the overview grid, so one overview
+pixel is 18 parent px of resolution, and it was searched within ±252 px of *this detector's* centre — biased
+toward this detector if anything, and it still moved 65 px toward the prototype. The stride-4 refit was seeded
+at the prototype's centre and held at the consensus radius, and at r1c1 it kept only 42.8% inlier rim support
+with 58.6% of that coming from the texture cue, so little pulled it off its seed; its 8 px agreement with the
+prototype is partly by construction. One candidate explanation was checked and does **not** hold: the smooth
+PDMS patch that broke cue B is not what drags the arbiter, because the arbiter's 65 px displacement points 113°
+away from the centre of r1c1's smooth sector rather than into it. Note also what the record now costs — the
+25 px centre tolerance in `REAL_FITS` pins r1c1 at this detector's present value, so an improvement back toward
+the other three estimates will fail `test_detects_all_eighteen_wells_of_the_real_slide` until the record is
+re-cut. That is the intended behaviour of a regression record, but it is a trap if nobody wrote it down.
 
 **Three claims that were simply false are corrected rather than quietly dropped.** The wells the fixed-radius
 refit sizes are **r0c1, r1c1 and r1c2** — not "the three rim-less wells of column 1". r2c1's rim survives over

@@ -955,6 +955,16 @@ EOF
 > `REAL_FITS` in the test file has been re-recorded from this run; the fifteen intact-rim wells moved by a
 > median of 2.6 and at most 36.2 parent px from the prototype's 2026-09-17 record.
 >
+> **And one thing this notice first got wrong, corrected after review on the same date:** re-recording
+> `REAL_FITS` is not free at r1c1. Of the three rim-less wells, r0c1 and r2c1 improved or held, but at r1c1
+> the cue-free arbiter and the prototype's own stride-4 fixed-radius refit agree with the 2026-09-17 record
+> to 8.9 and 8.0 parent px while this detector sits 65–73 px from all three — 2.0% of the radius, about
+> 60 µm. That is a centre-accuracy regression at that one well, not an ill-determined centre, and it is why
+> r1c1 is flagged `radius_fixed`. The direction is evidenced but not settled (both references are seeded or
+> coarse; see the REAL_FITS comment in `src/raman/imaging/test_well_detection.py` for the full pairwise
+> matrix and the caveats), and the 25 px centre tolerance now pins r1c1 at this value, so an improvement
+> back toward the other three estimates fails the real-slide test until the record is re-cut.
+>
 > The figures in the rest of this section are left as they were written, as the record of what Task 5
 > actually ran. Read them with this notice.
 
