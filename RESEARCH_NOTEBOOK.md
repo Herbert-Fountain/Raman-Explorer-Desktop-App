@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-380 entries across 4 months, newest first — the same order as the notebook itself.
+381 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 23 entries
+### 2026-09 — 24 entries
 
+- 2026-09-20 — [Well detection found 16 of the real slide's 18 wells: a smooth PDMS patch was dragging cue B's threshold onto the cells inside the well](#2026-09-20--well-detection-found-16-of-the-real-slides-18-wells-a-smooth-pdms-patch-was-dragging-cue-bs-threshold-onto-the-cells-inside-the-well)
 - 2026-09-20 — [Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual exclusion](#2026-09-20--clicking-a-debris-excluded-cell-now-restores-it-instead-of-quietly-turning-it-into-a-manual-exclusion)
 - 2026-09-20 — [The debris rule now runs over every detection of a slide, measured on the real 18 wells](#2026-09-20--the-debris-rule-now-runs-over-every-detection-of-a-slide-measured-on-the-real-18-wells)
 - 2026-09-18 — [Pressing Remove Debris twice no longer logs the same exclusion twice](#2026-09-18--pressing-remove-debris-twice-no-longer-logs-the-same-exclusion-twice)
@@ -414,6 +415,142 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — Well detection found 16 of the real slide's 18 wells: a smooth PDMS patch was dragging cue B's threshold onto the cells inside the well
+
+### Motivation
+
+`test_detects_all_eighteen_wells_of_the_real_slide` skips when the slide is not mounted, and the slide lives on
+an external drive that was unplugged for every run of the `feat/slide-wells` branch. When the lead finally ran
+the full suite with the drive attached, the test failed:
+
+```
+AssertionError: assert 16 == 18
+WARNING [raman.wells] well detection found only 16 of the 18 expected wells - add the rest by hand
+```
+
+The module docstring, the test's recorded fits and the commit messages all said 18/18. That claim was made
+during the port off cv2 and never re-executed, so what they recorded was the cv2 prototype's result, not this
+module's. The two missing wells are the ones at column 1 of rows 0 and 1 — two of the three whose dark rim is
+gone, the wells the texture cue exists for.
+
+### What was diagnosed
+
+Running the pipeline stage by stage on the real overview located the loss precisely, and it is **not** in the
+candidate search, the radius consensus or the grid clustering. The matched filter proposes exactly 18
+candidates, one on each well; the consensus radius comes out at 182.2 overview px from 15 strong fits, within
+0.15% of the prototype's. Both missing wells are fitted, pinned to that consensus, and then refused by the
+acceptance gate — r0c1 on fit RMS (2.56% of its radius against the 2% limit) and r1c1 on rim support (0.233
+against 0.25). The rim points handed to those fits were wrong.
+
+Cue B — the texture-onset cue that finds a wall with no dark band — thresholds the 3 px local standard
+deviation at the half-rise **in variance** between the well floor's level and the PDMS plateau's. The plateau
+was estimated as a plain median over the 720 rays of each ray's median over the outer fifth of its band. That
+estimator is what broke. Part of the annulus around each of those two wells is one of the smooth, textureless
+PDMS patches between the wells, so the per-ray outer levels around r1c1 run **386** at the 10th percentile to
+**4769** at the 90th; their plain median, **2303**, sits far below the machined level and puts cue B's
+threshold at **1642**.
+
+That threshold is below the local SD of the **cells lying on the well's own glass floor**. Dumping the radial
+texture profiles ray by ray showed the mechanism directly: rays cross 1642 on a cell at 0.70–0.95 r and stop
+there. **56%** of the rays stopped before 0.95 r, and the rim points landed a median **18.2 overview px inside**
+a 182 px radius — 3.3% of the radius, on a well the fit then has to place from those points alone.
+
+Why the cv2 prototype did not have this: its cue B thresholded at a flat 8× the floor's own SD, which happens
+to be **2336** on this slide — above the cells and, on most of these wells, above the plateau itself. It worked
+because the wells that need cue B are the three with the most texture around them. The port replaced that with
+the contrast-independent half-rise, which is the right rule and was calibrated against cue A for exactly the
+right reason (see the entry of 2026-09-17), and inherited a plateau estimate that is not robust to a dark tail.
+
+### What was implemented
+
+`_plateau_sd` (`src/raman/imaging/well_detection.py`) now drops the dark tail before taking the median: a ray
+whose outer band is dimmer than `PLATEAU_DARK_RAY_FRAC` (0.5) of the plain median is not looking at machined
+PDMS, and does not get to lower the threshold for the rays that are. One pass, not a loop — iterating re-derives
+the cut from the lifted median and keeps climbing on a broad continuum (over 30 rounds the well at r0c0 walked
+from 2516 to 4350 and was still moving), which would make the answer depend on an arbitrary iteration count
+rather than on the image.
+
+On r1c1 it keeps 497 of 720 rays and gives **2957**, a threshold of **2102**, at which 35% of rays stop early
+instead of 56% and the median rim point lands 3.7 px inside rather than 18.2.
+
+### Methodological decisions
+
+**The estimator is a no-op where there is no dark tail, and that is the point.** Where every ray is within a
+factor of two of the median, nothing is dropped and the answer is *exactly* the plain median — bit for bit on a
+uniform synthetic field. This matters because cue B's placement is calibrated against cue A's, and that
+calibration is the thing standing between the reported well diameter and a systematic error proportional to
+`texture_cue_frac`. A fixed high quantile would have been simpler and was tried: a 75th percentile lifts a
+*uniform* field's plateau by 9.6% on sampling noise alone, which walks straight into that calibration. Measured
+after the fix, across radii 40/60/90 and three noise seeds, the worst disagreement between any rim-gap scene and
+its intact-rim control is **0.35%** of the radius, unchanged.
+
+**The honest limit is stated and tested.** The estimator is robust to a *minority* of dark rays and not to a
+majority: with most of the annulus smooth, the plain median is itself the dark level and almost nothing is
+dropped. `test_the_plateau_ignores_the_rays_in_its_dark_tail_and_is_the_plain_median_without_one` asserts that
+case as well as the two it handles. It fails the safe way — too low a threshold gives too small a rim, which the
+acceptance gate's radius arm refuses rather than reporting.
+
+**The recorded fits were re-recorded, and what that costs is on the record.** `REAL_FITS` in the test file is now
+this detector's own output (2026-09-20), not the cv2 prototype's (2026-09-17). The fifteen wells whose rim is
+intact moved by a median of **2.6** and at most **36.2** parent px. The three rim-less ones moved by 53.7
+(r0c1), 72.7 (r1c1) and 36.2 (r2c1), and none of those is a regression so much as a statement that those
+centres are not well determined by anything. Four estimates of each exist — this detector, the prototype, a
+cue-free one that slides a circle of the consensus radius to enclose as little texture as it can, and a refit of
+the rim at stride 4 on the full-resolution file — and they disagree **among themselves** by 158 parent px at
+r0c1 (2.4% of its diameter), 73 at r1c1 and 38 at r2c1. At r0c1 this detector sits closer to both independent
+estimates than the prototype did (63 and 105 px against 116 and 158); at r1c1 it sits further from both (69 and
+65 against 15 and 8). Both come back flagged `radius_fixed`, which is the interface saying "check this fit".
+
+**Three claims that were simply false are corrected rather than quietly dropped.** The wells the fixed-radius
+refit sizes are **r0c1, r1c1 and r1c2** — not "the three rim-less wells of column 1". r2c1's rim survives over
+enough of its circumference to free-fit (37% of its inlier rim points come from the texture cue, against 95% and
+99% for the other two), and r1c2, which has a rim, is the one that fails the *strong* gate on RMS. The rim-less
+wells' free fits no longer "come out 4.6% small with 12% RMS and fail the acceptance gate" either: they land
+within 1.9% of the consensus at 1.0–1.8% RMS and fail only the strong gate, on support. And the contrast cue B
+actually sees is far lower than the "7.8×" the module claimed: measured in its own 3 px window, the 18 wells run
+**3.4× to 14×**, median **4.9**, so the worst well clears the `CUE_B_MIN_CONTRAST` gate by 1.7× and not by 3.9×.
+
+**Downstream numbers that move with the fits were re-derived, not left.** `capture_split.py`'s circle-size rule
+is justified by a simulated false-alarm rate computed from the real slide's diameter CV, and that CV moved from
+0.918% to 0.974% over the free fits. Re-simulating with the same method: a 4% limit now fires on ~1 slide in 900
+(18 wells) or ~1 in 800 (24), against ~1 in 2,500 before — still the right limit, since the alternative it is
+being weighed against, 3%, would fire on ~1 slide in 23. The median diameter (6559.8 px), the largest well
+(+2.13%) and the smallest gap between two well boxes (1493 px, C1–C2) were re-measured off the new fits.
+
+### How it was verified
+
+- **The real slide, both directions.** `test_detects_all_eighteen_wells_of_the_real_slide` passes: 18 wells,
+  3 × 6, mean diameter 6557.0 parent px, CV 0.884% (0.974% over the 15 free fits), five wells clipped by the
+  frame and every crop box inside it. A new `test_the_real_slide_yields_eighteen_wells_and_not_one_circle_more`
+  proves the other direction, because a detector could have been loosened into finding 18 by taking a smooth
+  patch and losing a real well: the candidate scan returns exactly 18 candidates, each within 328 parent px
+  (0.10 r) of an accepted well; the smooth zones between columns 2 and 3 of rows 1 and 2 score **−0.118** and
+  **−0.494** against a candidate cut of 0.645, so they are never even proposed; no two accepted circles overlap
+  (the closest pair is 1.228 × the summed radii apart); and the circles running past the frame are exactly the
+  five that genuinely do.
+- **A synthetic scene that reproduces the mechanism**, with both controls:
+  `test_a_smooth_patch_beside_a_well_must_not_drag_cue_b_onto_the_cells_on_its_floor` builds a rim-less well
+  with cells on its floor and PDMS whose texture sweeps from machined to smooth around it. Without the guard
+  cue B puts the rim at 75.5 against a true 90 — 16% small — and the well is lost outright; with it the rim is
+  within 2% and the pinned refit lands on the well. The same scene without the patch, and without the cells,
+  must both still be fitted right, so a "guard" that merely raised the threshold everywhere would not pass.
+- **Mutation-proved.** Reverting the one statement `lit = per_ray >= PLATEAU_DARK_RAY_FRAC * median(per_ray)` to
+  keep every ray reproduces the reported failure exactly — `assert 16 == 18`, with the same warning — and turns
+  both new synthetic tests red. The three new real-slide assertions were each mutation-proved for vacuity too
+  (tighten the smooth-zone cut to −1.0, the overlap bound to 1.3, the candidate-proximity bound to 0.05 r: each
+  goes red on real data). A fourth guard written alongside this one, a floor on how few rays the trim may leave,
+  could not be made to go red by any mutation — at least half of any sample sits at or above its own median, so
+  it can never bind — and was **removed** rather than left standing as decoration.
+- **52 tests in `src/raman/imaging/test_well_detection.py`** pass with the slide present (~16 s), and
+  `src/raman/session/test_capture_split.py`'s 110 pass against the re-recorded fits it imports.
+- **Timings and memory re-measured on the real file**, since the figures in the docstring were stale by more
+  than the fix: 1.33 s to read the overview and 3.33 s to detect, 223 MB peak RSS against 115 MB at rest. The
+  8.6 s previously recorded predates the `_rim_cue_maps` hoist, and the "appreciably under 8.6 s" that replaced
+  it was an inference from a synthetic scene; it is now a measurement.
+- **`REAL_SLIDE` now accepts either location** — the external drive or the copy beside the repo — because the
+  reason this reached a commit at all is that a skipped test reads like a passing one.
+
 
 ## 2026-09-20 — Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual exclusion
 

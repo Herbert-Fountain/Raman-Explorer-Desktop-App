@@ -919,6 +919,45 @@ EOF
 
 ### Task 5: `raman/imaging/well_detection.py` — find the circular PDMS wells on a whole-slide bright field
 
+> **CORRECTION, 2026-09-20 — Task 5 as written below found 16 of the 18 wells, not 18.** Everything in this
+> section that says the ported module "reproduces the cv2 prototype" on the real slide, and every figure
+> attached to that claim, was measured during the port and then never re-executed: the real-slide test skips
+> when `E:` is absent, and `E:` was absent on every run of this branch. When the lead ran the full suite with
+> the drive mounted, `test_detects_all_eighteen_wells_of_the_real_slide` failed with `assert 16 == 18`.
+>
+> **Cause.** The port changed how cue B's threshold is set. Cue B thresholds the 3 px local SD at the
+> half-rise in variance between the well floor and the PDMS plateau, and the plateau was estimated as a plain
+> median over rays. Around the wells of column 1, rows 0 and 1, part of the annulus is one of the smooth,
+> textureless PDMS patches between the wells, so the per-ray outer levels run 386 (10th percentile) to 4769
+> (90th) and their median, 2303, sits far below the machined level. That put the threshold at 1642 — under
+> the local SD of the CELLS lying on those wells' own glass floors — so 56% of the rays stopped at a cell
+> before 0.95 r and the rim points landed a median 18.2 overview px inside a 182 px radius. Neither well then
+> passed the acceptance gate: r0c1 on fit RMS (2.56% of its radius against a 2% limit) and r1c1 on rim
+> support (0.233 against 0.25). Nothing about the candidate search, the radius consensus or the gate was
+> wrong; the rim points fed to them were.
+>
+> **Fix.** `_plateau_sd` now drops the rays in the dark tail — those dimmer than half the plain median, which
+> are looking at a smooth patch and not at machined PDMS — and takes the median of the rest. It is a no-op
+> where every ray agrees, so the cue-A/cue-B calibration this task established is untouched, and it is
+> mutation-proved: reverting that one statement reproduces `assert 16 == 18` exactly.
+>
+> **Re-measured on the real slide, 2026-09-20, through the shipped module:** 18/18 wells, 3 × 6, mean
+> diameter **6557.0 parent px**, CV **0.884%** over all 18 and **0.974%** over the 15 free fits, **1.33 s**
+> to read the overview and **3.33 s** to detect, **223 MB** peak RSS (155 MB of it reached by the read; 115
+> MB at rest). The 8.6 s below predates the `_rim_cue_maps` hoist; the "appreciably under 8.6 s" that
+> replaced it was an inference from a synthetic scene and is now a measurement.
+>
+> **Also false below, and corrected in the code:** the three wells the fixed-radius refit sizes are
+> **r0c1, r1c1 and r1c2**, not the three rim-less wells of column 1 — r2c1's rim survives over enough of its
+> circumference to free-fit (37% texture cue), and r1c2 fails the STRONG gate on RMS and is pinned instead.
+> The rim-less wells' free fits no longer come out "4.6% small with 12% RMS and fail the acceptance gate"
+> either: they land within 1.9% of the consensus at 1.0–1.8% RMS and fail only the STRONG gate, on support.
+> `REAL_FITS` in the test file has been re-recorded from this run; the fifteen intact-rim wells moved by a
+> median of 2.6 and at most 36.2 parent px from the prototype's 2026-09-17 record.
+>
+> The figures in the rest of this section are left as they were written, as the record of what Task 5
+> actually ran. Read them with this notice.
+
 **Files:**
 - Create `src/raman/imaging/well_detection.py`
 - Create `src/raman/imaging/test_well_detection.py`
@@ -931,7 +970,7 @@ EOF
   - `src/raman/core/app_logging.py:57` — `def get_logger(name: str | None = None) -> logging.Logger`.
   - Layering is legal: `src/raman/imaging/register_landmarks.py:51` already does `from raman.session.raman_io import load_interim`, so `imaging → session` is an established direction.
 
-**Everything below was executed before being written down.** The module and the test file in these steps are the exact files that were run: 22 synthetic tests in **2.72 s**, the real-slide test in **10.16 s**, `ruff check --select F,W605` clean, longest function `find_wells` = **86 lines** (ceiling 803) — as shipped after the review round that landed with this task those first two figures are **29 synthetic tests** and `find_wells` = **111 lines**, and the real-slide test remains skipped because `E:` is absent — zero `print`, zero dangling globals, zero `_state[`/`art[` subscripts. On the real slide the module reproduces the cv2 prototype: 18/18 wells, 3 × 6, mean diameter **6556.6 px**, CV **0.834%**, the three rim-less wells flagged `radius_fixed`, 1.4 s read + 8.6 s detect, **250 MB** peak RSS (prototype: 6556.68 px, 0.8337%, 252 MB).
+**Everything below was executed before being written down** — except on the real slide, where it was not; see the correction above. The module and the test file in these steps are the exact files that were run: 22 synthetic tests in **2.72 s**, the real-slide test in **10.16 s**, `ruff check --select F,W605` clean, longest function `find_wells` = **86 lines** (ceiling 803) — as shipped after the review round that landed with this task those first two figures are **29 synthetic tests** and `find_wells` = **111 lines**, and the real-slide test remains skipped because `E:` is absent — zero `print`, zero dangling globals, zero `_state[`/`art[` subscripts. On the real slide the module reproduces the cv2 prototype: 18/18 wells, 3 × 6, mean diameter **6556.6 px**, CV **0.834%**, the three rim-less wells flagged `radius_fixed`, 1.4 s read + 8.6 s detect, **250 MB** peak RSS (prototype: 6556.68 px, 0.8337%, 252 MB).
 
 **What is kept from `scratchpad/detect_wells.py`, and why**
 
@@ -1127,6 +1166,8 @@ EOF
   Measured on the real slide through this module: 18/18 wells, 3 x 6, mean diameter 6556.6 px, diameter
   CV 0.834%, the three rim-less wells recovered by the fixed-radius refit, 1.4 s to read the overview and
   8.6 s to detect, 250 MB peak RSS.
+  [CORRECTED 2026-09-20: this module as shipped found 16/18 — see the notice at the head of Task 5. The
+  shipped docstring now reads 18/18, 6557.0 px, CV 0.884%, 1.33 s + 3.33 s, 223 MB.]
 
   Everything is deterministic: same array in, same Wells out.
   """
@@ -1872,6 +1913,13 @@ EOF
 
   Expect `30 passed in ~13s` with `E:` mounted (the real-slide test alone takes 10.16 s). With `E:` absent, expect `29 passed, 1 skipped` in ~3 s. **If it skips, say so** — a skipped real-file test is not a passing one. (The counts written here were 23 and 22 when the step was drafted; the review round that shipped with this task added 7 synthetic tests.)
 
+  [CORRECTED 2026-09-20: this step's `REAL_FITS` and its `radius_fixed == {(0, 1), (1, 1), (2, 1)}` are both
+  wrong for the shipped module — see the notice at the head of Task 5. The file now holds 52 tests (~16 s
+  with the slide present), `REAL_FITS` is re-recorded from the fixed detector, `REAL_RADIUS_FIXED` is
+  `{(0, 1), (1, 1), (1, 2)}`, and a second real-slide test proves the other direction: no false wells. And
+  the advice "if it skips, say so" is exactly what was not followed — which is why `REAL_SLIDE` now also
+  accepts the copy beside the repo, so an unplugged drive is no longer the only place the real file lives.]
+
 - [ ] **Step 9: mutation-prove the four detector guards**
 
   For each row: apply the single edit, run the one test, confirm the red, then revert. Every red below was produced.
@@ -1928,6 +1976,8 @@ EOF
   CV 0.834%, the three rim-less wells recovered by the pinned refit, 1.4 s to read
   the overview and 8.6 s to detect, 250 MB peak RSS — the same result the cv2
   prototype gave, to under a pixel.
+  [CORRECTED 2026-09-20: this commit message was false. The ported module found
+  16/18 on the real slide; see the notice at the head of Task 5.]
 
   read_overview() reads the strided plane through tifffile's zarr view, locating
   the Y/X axes from the series so grey, interleaved and planar tiffs all work, and

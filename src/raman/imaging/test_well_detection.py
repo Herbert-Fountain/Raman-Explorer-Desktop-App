@@ -4,11 +4,13 @@ The synthetic slides are built to the anatomy MEASURED on the real 18-well slide
 glass floor inside each well, machined PDMS around it with ~8x the local standard deviation, and a dark
 band just inside the wall. Three scenes reproduce the three things that actually broke detection there:
 
-* ``rim_gaps`` — a well whose dark rim is gone (the real wells at column 1 of every row: their inlier rim
-  points came 100%, 99% and 38% from the texture-onset cue). Guards that cue.
+* ``rim_gaps`` — a well whose dark rim is gone (the real wells at column 1 of every row: 95%, 99% and 37%
+  of their inlier rim points come from the texture-onset cue). Guards that cue.
 * ``shadow_arcs`` — a broad dark shadow band well inside the wall over part of the circumference, so the
-  first rise on those rays is at 0.86r and a FREE circle fit compromises between two radii. On the real
-  slide that free fit came out 4.6% small with 12% RMS and was rejected. Guards the fixed-radius refit.
+  first rise on those rays is at 0.86r and a FREE circle fit compromises between two radii, coming out 6-7%
+  small at 3-4% RMS and failing the acceptance gate. Guards the fixed-radius refit.
+* ``_rim_less_well_beside_smooth_pdms`` — a rim-less well with cells on its floor and a smooth PDMS patch
+  beside it, the anatomy that cost the real slide two of its eighteen wells. Guards cue B's plateau.
 * ``_smooth_patch`` — a low-texture patch on the PDMS with no wall at all, like the smooth zone between
   the real wells that plain Hough turned into a circle. Guards the acceptance gate.
 """
@@ -322,6 +324,106 @@ def test_cue_b_declines_rather_than_inventing_a_rim_when_the_pdms_is_barely_text
     assert pts.size and pts[:, 3].sum() > 0.9 * len(pts), "the control lost cue B altogether"
     found = np.hypot(pts[:, 1] - cx, pts[:, 2] - cy)
     assert abs(float(np.median(found)) - R_OV) < 0.02 * R_OV, "and the rim it found must be the wall"
+
+
+def _rim_less_well_beside_smooth_pdms(*, patch=True, cells=True, seed=0):
+    """One rim-less well with cells on its glass floor, and PDMS whose texture sweeps from machined to
+    smooth around it — the anatomy measured at the real slide's column 1, rows 0 and 1.
+
+    ``patch`` and ``cells`` switch the two halves of that anatomy off, which is what makes the control
+    arms of the test below possible. Returns the image and the true centre.
+    """
+    rng = np.random.default_rng(seed)
+    r = 90.0
+    h = w = int(3.0 * r)
+    cx = cy = w / 2.0
+    yy, xx = np.mgrid[0:h, 0:w]
+    ang = np.arctan2(yy - cy, xx - cx)
+    # log-linear sweep from machined PDMS to a smooth patch, so the per-ray outer levels are a CONTINUUM
+    # with a dark tail rather than two clean populations: that is what the real slide shows (the per-ray
+    # outer local SD around its r1c1 runs 386 at the 10th percentile to 4769 at the 90th).
+    smooth = (1 - np.cos(ang)) / 2.0 if patch else np.zeros_like(ang)
+    img = (FLOOR_LEVEL + rng.normal(0, 1.0, (h, w)) * (PDMS_SD * (420.0 / PDMS_SD) ** smooth))
+    inside = np.hypot(xx - cx, yy - cy) <= r
+    img[inside] = FLOOR_LEVEL + rng.normal(0, 450.0, int(inside.sum()))      # NO dark rim anywhere
+    if cells:
+        for _ in range(90):                                                  # cells on the glass floor
+            a, rr = rng.uniform(0, 2 * np.pi), rng.uniform(0.72, 0.95) * r
+            blob = np.hypot(xx - (cx + rr * math.cos(a)), yy - (cy + rr * math.sin(a))) <= 2.0
+            img[blob] = FLOOR_LEVEL + rng.normal(0, 1500.0, int(blob.sum()))
+    return np.clip(img, 0, 65535).astype(np.float32), cx, cy, r
+
+
+def test_a_smooth_patch_beside_a_well_must_not_drag_cue_b_onto_the_cells_on_its_floor():
+    """Cue B's threshold is the half-rise between the well floor's local SD and the PDMS plateau's, so the
+    PLATEAU has to be the level the machined PDMS reaches — not the level a smooth patch beside the well
+    drags the average down to. Where it is, the threshold falls below the local SD of the cells lying on the
+    well's own glass floor, cue B stops at the first cell it meets, and the rim comes back several per cent
+    small.
+
+    This is the real slide's failure, and it cost two of its eighteen wells. Around its well at row 1,
+    column 1 the per-ray outer local SD runs from 386 (10th percentile, on the smooth patch) to 4769 (90th,
+    on machined PDMS); the plain median of those rays is 2303, which puts the threshold at 1642, and at that
+    threshold 56% of the rays stop before 0.95 r — on cells, not on the wall — and the rim points land a
+    median 18.2 overview px inside a 182 px radius. Dropping the dark tail first gives 2957, a threshold of
+    2102, and 35% of rays stopping early instead of 56%.
+
+    On this synthetic copy of that anatomy, dropping the guard gives a median rim radius of 75.5 against a
+    true 90 — 16% small — and a free fit the acceptance gate refuses, so the well is lost outright. The two
+    controls are what stop this passing for the wrong reason: the same scene without the patch, and without
+    the cells, must both still be fitted right, so a "guard" that merely raised the threshold everywhere
+    would not pass.
+    """
+    from raman.imaging.well_detection import _rim_cue_maps, _passes_fit_quality, _refine, _rim_points
+
+    def rim_radius(**kw):
+        img, cx, cy, r = _rim_less_well_beside_smooth_pdms(**kw)
+        maps = _rim_cue_maps(img)
+        pts, _n = _rim_points(img, cx, cy, r, maps=maps)
+        assert pts.size and pts[:, 3].mean() > 0.9, "the scene must be fitted from the texture cue"
+        found = float(np.median(np.hypot(pts[:, 1] - cx, pts[:, 2] - cy)))
+        return found, r, (cx, cy), _refine(img, cx, cy, r, fixed_r=r, maps=maps)
+
+    found, r, (cx, cy), pinned = rim_radius()
+    assert abs(found - r) < 0.02 * r, (
+        f"cue B put the rim at {found:.2f} against a true {r:.1f} — it stopped on the cells inside the "
+        f"well, because the smooth patch beside it dragged the plateau, and so the threshold, down")
+    # This well is recovered the way the real slide's two were: the radius pinned to the slide consensus,
+    # the centre solved from the rim points. That only works if the rim points are ON the wall.
+    assert pinned is not None and _passes_fit_quality(pinned), "the pinned refit must survive the gate"
+    assert math.hypot(pinned["cx"] - cx, pinned["cy"] - cy) < 0.02 * r, "and land on the well"
+    for control in ({"patch": False}, {"cells": False}):
+        found, r, _c, _fit = rim_radius(**control)
+        assert abs(found - r) < 0.02 * r, (
+            f"the control scene ({control}) came back at {found:.2f} against a true {r:.1f}: the guard "
+            f"must not move cue B on a well that never had this problem")
+
+
+def test_the_plateau_ignores_the_rays_in_its_dark_tail_and_is_the_plain_median_without_one():
+    """The estimator itself, away from any image: it is the median of the rays whose outer band is at least
+    half the plain median — so a minority of dark rays cannot pull it down, and on rays that all agree it is
+    EXACTLY the plain median, which is what keeps it from moving the calibrated cue-B threshold on an
+    ordinary well. The last arm states the limit rather than leaving it in prose: a MAJORITY of dark rays
+    defeats it, because then the plain median is itself the dark level.
+    """
+    from raman.imaging.well_detection import _plateau_sd
+
+    def plateau(values):
+        tex = np.repeat(np.asarray(values, float)[:, None], 10, axis=1)
+        return _plateau_sd(tex, np.ones_like(tex, bool), outer_frac=0.0)
+
+    machined = np.linspace(2500.0, 5000.0, 40)          # unevenly machined PDMS, as the real slide is
+    assert plateau(machined) == pytest.approx(float(np.median(machined))), "no dark tail: it must not move"
+    with_tail = np.concatenate([machined, np.linspace(300.0, 1200.0, 24)])    # 38% of rays on a patch
+    assert plateau(with_tail) == pytest.approx(float(np.median(machined)), rel=1e-9), (
+        "the dark rays must be dropped, not averaged in")
+    assert float(np.median(with_tail)) < 0.85 * plateau(with_tail), (
+        "and the plain median really would have been dragged down — otherwise this proves nothing")
+    # the honest limit, stated as a test rather than only in prose: a MAJORITY of dark rays defeats it
+    mostly_dark = np.concatenate([machined, np.linspace(300.0, 1200.0, 60)])
+    assert plateau(mostly_dark) < 0.5 * float(np.median(machined)), (
+        "with most of the annulus smooth the plain median is itself the dark level, so almost nothing is "
+        "dropped and the estimate stays down there — this is the limit, not a bug to paper over")
 
 
 def test_recovers_a_well_whose_free_fit_is_rejected_by_pinning_the_radius():
@@ -673,24 +775,51 @@ def test_circle_from_state_refuses_a_record_it_cannot_trust(bad):
 
 
 # ------------------------------------------------------------------------------------ the real slide
-REAL_SLIDE = Path(r"E:\Experiments & Raw Data\Keyence Images\Date 9_15_26"
-                  r"\Full Slide All Wells 10x\Full Slide All Wells 10x.tif")
+#: The whole-slide bright field this detector was built against. It lives on an external drive; a copy is
+#: kept next to the repo, and either will do, so a run with the drive unplugged is not automatically a run
+#: that skipped this test — which is how the 16-of-18 regression this file now guards reached a commit.
+REAL_SLIDE_PATHS = (
+    Path(r"E:\Experiments & Raw Data\Keyence Images\Date 9_15_26"
+         r"\Full Slide All Wells 10x\Full Slide All Wells 10x.tif"),
+    Path(__file__).resolve().parents[3] / "data" / "slide_wells_real" / "Full Slide All Wells 10x.tif",
+)
+REAL_SLIDE = next((p for p in REAL_SLIDE_PATHS if p.exists()), REAL_SLIDE_PATHS[0])
 
-#: (row, col) -> (cx, cy, r) in parent px, as measured on 2026-09-17. Column 1 holds the three
-#: rim-less wells, and their r is the slide consensus the fixed-radius refit pinned them to — all
-#: three read 3274.9 exactly — so those three rows record a detector output, not an independently
-#: measured diameter.
+#: (row, col) -> (cx, cy, r) in parent px: THIS detector's own output on the real slide, re-recorded on
+#: 2026-09-20 when the cue-B plateau was fixed (``_plateau_sd``). It is a regression record and not an
+#: independent survey of the slide — the detector is deterministic, so what the tolerances below are for is
+#: failing on a change nobody meant to make.
+#:
+#: What it replaced was the 2026-09-17 record of the cv2 prototype this module was ported from, and the
+#: fifteen wells whose rim is intact barely moved: their centres agree with that record to a median of 2.6
+#: and a maximum of 36.2 parent px. The three that moved materially are the ones whose dark rim is gone,
+#: where the centre rests on the texture cue alone — r0c1 by 53.7 px, r1c1 by 72.7, r2c1 by 36.2 — and none
+#: of those three is a regression. Four estimates of each of those centres exist: this detector, the
+#: prototype, a cue-free one that slides a circle of the consensus radius to enclose as little texture as
+#: it can, and a refit of the rim at stride 4 on the full-resolution file. They disagree among THEMSELVES
+#: by 158 parent px at r0c1 (2.4% of its diameter), 73 at r1c1 and 38 at r2c1. At r0c1 this detector sits
+#: closer to both independent estimates than the prototype did (63 and 105 px against 116 and 158); at r1c1
+#: it sits further from both (69 and 65 against 15 and 8). Both come back flagged ``radius_fixed``, which
+#: is the interface saying "check this fit", and this is the case that flag exists for.
 REAL_FITS = {
-    (0, 0): (4195.8, 3785.5, 3298.8), (0, 1): (12493.3, 3913.2, 3274.9),
-    (0, 2): (20824.0, 3736.6, 3263.9), (0, 3): (30033.2, 3164.8, 3283.2),
-    (0, 4): (38200.5, 3069.6, 3258.1), (0, 5): (46552.9, 3400.1, 3227.9),
-    (1, 0): (4180.0, 12755.2, 3283.1), (1, 1): (12323.7, 12768.5, 3274.9),
-    (1, 2): (21018.8, 12281.1, 3263.2), (1, 3): (29653.4, 11913.3, 3308.9),
-    (1, 4): (38078.5, 12038.8, 3251.1), (1, 5): (46917.2, 11734.6, 3244.3),
-    (2, 0): (4526.4, 21483.5, 3309.0), (2, 1): (12586.5, 21340.0, 3274.9),
-    (2, 2): (20997.7, 20753.2, 3280.4), (2, 3): (29996.3, 21678.6, 3346.3),
-    (2, 4): (38694.4, 21238.6, 3269.3), (2, 5): (46957.8, 20701.4, 3297.0),
+    (0, 0): (4194.9, 3785.1, 3298.3),    (0, 1): (12547.0, 3912.7, 3279.9),
+    (0, 2): (20832.2, 3729.5, 3259.3),   (0, 3): (30033.1, 3164.8, 3283.3),
+    (0, 4): (38200.6, 3068.8, 3258.6),   (0, 5): (46553.1, 3400.3, 3228.0),
+    (1, 0): (4185.8, 12753.7, 3279.9),   (1, 1): (12391.9, 12743.0, 3279.9),
+    (1, 2): (21016.3, 12274.9, 3279.9),  (1, 3): (29652.0, 11912.5, 3309.7),
+    (1, 4): (38078.5, 12038.8, 3251.1),  (1, 5): (46917.7, 11733.8, 3245.0),
+    (2, 0): (4526.4, 21483.5, 3309.0),   (2, 1): (12571.4, 21374.0, 3241.9),
+    (2, 2): (21001.1, 20754.2, 3278.6),  (2, 3): (29996.6, 21685.1, 3349.7),
+    (2, 4): (38669.4, 21227.6, 3284.0),  (2, 5): (46957.8, 20701.4, 3297.0),
 }
+
+#: The wells the fixed-radius refit had to size, and so the wells the panel flags. It is NOT the three
+#: rim-less wells of column 1, which is what this test asserted until 2026-09-20: r2c1's rim survives over
+#: enough of its circumference to free-fit (37% of its inlier rim points come from the texture cue, against
+#: 95% and 99% for the other two), and r1c2 — which has a rim, and whose free fit is fine on support and
+#: coverage — is the one that fails the strong gate on RMS and gets pinned instead. Which wells land here
+#: is a property of this detector's gates, not a fact about the slide.
+REAL_RADIUS_FIXED = {(0, 1), (1, 1), (1, 2)}
 
 
 @pytest.mark.skipif(not REAL_SLIDE.exists(), reason="the real 18-well slide is not mounted")
@@ -702,10 +831,10 @@ def test_detects_all_eighteen_wells_of_the_real_slide():
     assert sorted({w.row for w in wells}) == [0, 1, 2]
     assert sorted({w.col for w in wells}) == [0, 1, 2, 3, 4, 5]
     diam = np.array([2 * w.r for w in wells])
-    assert abs(diam.mean() - 6556.6) < 0.02 * 6556.6
+    assert abs(diam.mean() - 6557.0) < 0.02 * 6557.0
     # A spread bound on the DETECTOR, not on the manufactured parts: 3 of these 18 radii were pinned
     # to the slide consensus by the fixed-radius refit, so they cannot evidence a part-to-part
-    # tolerance. Over the 15 free fits alone the CV was 0.918%, over all 18 it was 0.834%; the 1.5%
+    # tolerance. Over the 15 free fits alone the CV is 0.974%, over all 18 it is 0.884%; the 1.5%
     # bound holds under either framing, which is why it is the bound asserted here.
     assert 100 * diam.std(ddof=1) / diam.mean() < 1.5, "the detector's 18 radii scattered by more than 1.5%"
     for (row, col), (cx, cy, r) in REAL_FITS.items():
@@ -713,10 +842,54 @@ def test_detects_all_eighteen_wells_of_the_real_slide():
         assert well is not None, f"well at row {row} col {col} missing"
         assert math.hypot(well.cx - cx, well.cy - cy) < 25.0
         assert abs(well.r - r) < ACCEPT_RADIUS_TOL * r
-    # the three wells whose dark rim is gone are the ones the panel must flag
-    assert {(w.row, w.col) for w in wells if w.radius_fixed} == {(0, 1), (1, 1), (2, 1)}
+    assert {(w.row, w.col) for w in wells if w.radius_fixed} == REAL_RADIUS_FIXED
     # 5 wells extend past the frame; every crop box is still inside it
     assert sum(clipped_by_frame(w, ov.frame_hw) for w in wells) == 5
     for well in wells:
         x, y, w_, h_ = crop_box(well, ov.frame_hw)
         assert x >= 0 and y >= 0 and x + w_ <= 50000 and y + h_ <= 24933
+
+
+@pytest.mark.skipif(not REAL_SLIDE.exists(), reason="the real 18-well slide is not mounted")
+def test_the_real_slide_yields_eighteen_wells_and_not_one_circle_more():
+    """The other direction, which counting to 18 does not prove: nothing that is not a well is accepted.
+
+    A detector recovered from finding 16 of 18 could have been loosened into finding 18 by taking a smooth
+    patch and losing a real well somewhere else, and the count would read the same. So this asserts what a
+    false positive would have to break: the candidate scan never proposes a circle away from a well, the
+    smooth zones between the wells score BELOW the candidate threshold rather than merely losing to the
+    wells, no two accepted circles overlap, and the only circles running past the frame are the five that
+    genuinely do.
+    """
+    from raman.imaging.well_detection import (
+        CANDIDATE_DOWNSAMPLE, CANDIDATE_SCORE_FRAC, _log_local_sd, _matched_score, _scan_candidates)
+    ov = read_overview(REAL_SLIDE)
+    wells = find_wells(ov.image, stride=ov.stride, expected=18)
+    assert len(wells) == 18
+    r_dom, cands = _scan_candidates(ov.image, float(ov.stride), None, None)
+    assert len(cands) == 18, "the matched filter proposed something that is not one of the 18 wells"
+    for x, y, _sc in cands:
+        near = min(math.hypot(x * ov.stride - w.cx, y * ov.stride - w.cy) for w in wells)
+        assert near < 0.25 * min(w.r for w in wells), (
+            f"candidate at ({x * ov.stride:.0f},{y * ov.stride:.0f}) is {near:.0f} parent px from any "
+            f"accepted well")                                  # measured: the worst is 328 px, 0.10 r
+    # the smooth, textureless patches between the wells: what plain Hough turned into circles
+    oh, ow = ov.image.shape
+    cd = CANDIDATE_DOWNSAMPLE
+    logsd = _log_local_sd(ov.image)
+    small = logsd[:oh // cd * cd, :ow // cd * cd].reshape(oh // cd, cd, ow // cd, cd).mean(axis=(1, 3))
+    score = _matched_score(small, r_dom / cd)
+    cut = CANDIDATE_SCORE_FRAC * max(sc for _x, _y, sc in cands)
+    for (ra, ca), (rb, cb) in (((1, 2), (1, 3)), ((2, 2), (2, 3))):
+        a, b = _at(wells, ra, ca), _at(wells, rb, cb)
+        mx, my = 0.5 * (a.cx + b.cx) / ov.stride, 0.5 * (a.cy + b.cy) / ov.stride
+        here = float(score[int(round(my / cd)), int(round(mx / cd))])
+        assert here < cut, (f"the smooth zone between r{ra}c{ca} and r{rb}c{cb} scores {here:.3f}, at or "
+                            f"above the candidate cut of {cut:.3f}")   # measured: -0.118 and -0.494
+    for i, a in enumerate(wells):
+        for b in wells[i + 1:]:
+            gap = math.hypot(a.cx - b.cx, a.cy - b.cy) / (a.r + b.r)
+            assert gap > 1.0, (f"r{a.row}c{a.col} and r{b.row}c{b.col} overlap ({gap:.3f} of the summed "
+                               f"radii apart)")                        # measured: the closest is 1.228
+    assert {(w.row, w.col) for w in wells if clipped_by_frame(w, ov.frame_hw)} == {
+        (0, 3), (0, 4), (1, 5), (2, 3), (2, 5)}

@@ -236,7 +236,7 @@ def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = No
     ``{well_id: circle}`` sibling map (``slide_region_wells``): a well it names is judged for overlap
     by its DISC (:func:`_regions_overlap`), because a circle well's box corners are PDMS, not sample —
     two boxes that overlap only there share no area a cell can be counted from. On the real slide the
-    box and disc rules agree (no two of its 18 wells' boxes overlap; the nearest are 1475 px apart);
+    box and disc rules agree (no two of its 18 wells' boxes overlap; the nearest are 1493 px apart);
     the disc rule matters for a tighter or staggered well pitch, and for a circle beside a coverslip
     rectangle. A well it does not name — or names with an entry :func:`normalize_well_shapes` cannot
     read — is judged by its box.
@@ -320,19 +320,24 @@ def _rectangles_overlap(a, b) -> bool:
 #: (:func:`_circle_size_note`), not the slide's range: the range of n fits grows with n, so a fixed
 #: limit on it fires more often the more wells a slide holds, whatever the wells are.
 #:
-#: MEASURED 2026-09-17 on the real slide (``test_well_detection.REAL_FITS``): 18 wells, median
-#: diameter 6549.8 px. Their CV is 0.834%, but 3 of those radii were pinned to the slide consensus by
-#: the fixed-radius refit and sit at the median by construction; the scatter of an independent fit
-#: is the 0.918% CV of the 15 free fits. The largest well is +2.18% from the median (6692.6 px), 2.4
-#: sigma — ordinary for the largest of 18 draws, whose expected deviation from the median is ~2.1
-#: sigma. 4% is ~4.4 sigma: simulated with normal scatter at 0.918%, one or more of 18 wells crosses
-#: it on ~1 slide in 2,600 (~1 in 2,200 for a full 24-well plate), while 3% would fire on ~1 slide in
-#: 40 and sit only 0.8 points above the real slide's largest well. A different punch clears it by a
-#: wide margin — a 5 mm well among 6 mm ones is 17% smaller.
+#: MEASURED on the real slide (``test_well_detection.REAL_FITS``), re-measured 2026-09-20 when the
+#: detector's cue-B plateau was fixed and those fits were re-recorded: 18 wells, median diameter
+#: 6559.8 px. Their CV is 0.885%, but 3 of those radii were pinned to the slide consensus by the
+#: fixed-radius refit and sit at the median by construction; the scatter of an independent fit is the
+#: 0.974% CV of the 15 free fits. The largest well is +2.13% from the median (6699.4 px), 2.2 sigma —
+#: ordinary for the largest of 18 draws, whose expected deviation from the median is ~2.1 sigma. 4% is
+#: ~4.1 sigma: simulated with normal scatter at 0.974%, one or more of 18 wells crosses it on ~1 slide
+#: in 900 (~1 in 800 for a full 24-well plate), while 3% would fire on ~1 slide in 23 and sit only 0.9
+#: points above the real slide's largest well. A different punch clears it by a wide margin — a 5 mm
+#: well among 6 mm ones is 17% smaller.
+#:
+#: Those rates were ~1 in 2,500 and ~1 in 42 against the 0.918% CV recorded before the detector fix,
+#: so the fix cost this rule a factor of ~3 in false-alarm rate and 4% is still the right limit: the
+#: alternative the rate argument is weighing it against, 3%, would now fire on ~1 slide in 23.
 #:
 #: The rule this replaces compared the RANGE against 2% of the median, justified as "~2.4 sigma",
-#: which is a limit for ONE well. The expected range of 18 fits is ~3.6 sigma (~3.0-3.3%), so it fired
-#: on the real slide itself (6456-6693 px, 3.6% apart). The rectangle rule stays exact (a drawn box is
+#: which is a limit for ONE well. The expected range of 18 fits is ~3.6 sigma (~3.2-3.5%), so it fired
+#: on the real slide itself (6456-6699 px, 3.7% apart). The rectangle rule stays exact (a drawn box is
 #: a stated intention, not a measurement).
 _CIRCLE_SIZE_TOL_FRAC = 0.04
 
@@ -436,9 +441,9 @@ def _regions_overlap(a, b, shape_a=None, shape_b=None) -> bool:
     circles' centres are less than a diameter apart along EACH axis but more than a diameter apart
     overall (the box rule then refuses a legal pair), and for a circle beside a coverslip rectangle
     that sits in the circle's box corner without touching the disc. On the real slide they agree:
-    MEASURED 2026-09-18 on ``test_well_detection.REAL_FITS``, none of its 153 well pairs has
-    overlapping boxes, clipped to the 50000 x 24933 frame or not, and the smallest gap between two
-    boxes is 1475 px (C1-C2). The disc rule is for tighter or staggered well pitches, not this slide.
+    MEASURED on ``test_well_detection.REAL_FITS`` (2026-09-18, re-measured 2026-09-20 against the
+    re-recorded fits), none of its 153 well pairs has overlapping boxes, clipped to the 50000 x 24933
+    frame or not, and the smallest gap between two boxes is 1493 px (C1-C2). The disc rule is for tighter or staggered well pitches, not this slide.
 
     ``shape_a`` and ``shape_b`` are CLEANED entries (:func:`normalize_well_shapes`) or ``None``. A
     well's region is its box AND its disc (:func:`_region_contains`), which lies inside the disc, so

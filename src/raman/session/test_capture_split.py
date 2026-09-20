@@ -777,7 +777,7 @@ def test_two_circles_whose_BOXES_overlap_but_whose_discs_do_not_are_legal():
     """A circle well's box corners are PDMS, not sample, so boxes that overlap only there share no
     sample area. Centres less than a diameter apart on each axis but more than one overall (a tight or
     staggered pitch) are legal. The real slide never reaches this case: none of its 153 well pairs has
-    overlapping boxes, and the nearest two boxes are 1475 px apart."""
+    overlapping boxes, and the nearest two boxes are 1493 px apart."""
     a = {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 10.0}
     b = {"kind": "circle", "cx": 18.0, "cy": 18.0, "r": 10.0}
     assert _rectangles_overlap((-10, -10, 20, 20), (8, 8, 20, 20)) is True, "control: boxes DO overlap"
@@ -869,9 +869,9 @@ def _real_slide_wells(clip=True):
 
 
 def test_region_size_notice_is_quiet_about_the_real_slides_eighteen_fitted_wells():
-    """THE SLIDE THE RULE WAS WRITTEN FOR. Its 18 diameters run 6455.8-6692.6 px: a RANGE of 3.6%
+    """THE SLIDE THE RULE WAS WRITTEN FOR. Its 18 diameters run 6456.0-6699.4 px: a RANGE of 3.7%
     of the median, which a range-against-2% rule reported as 'different sizes' on every real slide.
-    The largest single well is +2.18% from the median, ordinary scatter for the largest of 18 fits."""
+    The largest single well is +2.13% from the median, ordinary scatter for the largest of 18 fits."""
     regions, shapes = _real_slide_wells(clip=False)
     assert region_size_notice(regions, shapes) is None
 
@@ -889,7 +889,7 @@ def test_region_size_notice_names_a_genuinely_different_well_among_the_real_ones
     """The positive control ON the real fits: one well 5% larger than the median is named, and none
     of the seventeen real ones beside it is."""
     regions, shapes = _real_slide_wells(clip=False)
-    shapes["B3"] = dict(shapes["B3"], r=0.5 * 1.05 * 6549.8)
+    shapes["B3"] = dict(shapes["B3"], r=0.5 * 1.05 * 6559.8)      # 5% over the median diameter
     regions["B3"] = circle_box(shapes["B3"])
     note = region_size_notice(regions, shapes)
     assert note and "different sizes" in note

@@ -5,12 +5,14 @@ slide this was built against) and needs the app to find them so Cellpose runs on
 the counts split per well. The frame is a 2.52 GB BigTIFF, 50000 x 24933 uint16, with NO scale in the
 file, so everything here is in PIXELS and the caller converts for display.
 
-Anatomy, measured on that slide (2026-09-17): the well floor is flat glass and the surrounding PDMS is
-machined, so the local standard deviation inside a well is ~8x lower (median ~450 vs ~3,500). Radially,
-a ray leaving the centre crosses a flat floor (~31.7k), then a dark band — either a thin ring or a broad
-on-glass shadow that still contains cells — then a sharp rise onto the PDMS. That sharp rise is the
-physical wall. Three of the 18 wells have essentially no dark band left, so a second cue is needed:
-the onset of PDMS texture.
+Anatomy, measured on that slide (2026-09-17, contrasts re-measured 2026-09-20): the well floor is flat
+glass and the surrounding PDMS is machined, so the local standard deviation inside a well is several times
+lower — in the 9 px window the candidate scan reads, a median of 447 against 3657 over the 18 wells, 7.2x.
+Radially, a ray leaving the centre crosses a flat floor (~31.7k), then a dark band — either a thin ring or
+a broad on-glass shadow that still contains cells — then a sharp rise onto the PDMS. That sharp rise is
+the physical wall. Two of the 18 wells have essentially no dark band left and a third has one over only
+part of its rim (95%, 99% and 37% of their inlier rim points come from the texture cue), so a second cue
+is needed: the onset of PDMS texture.
 
 Pipeline
   1. texture map = log local standard deviation (:func:`_log_local_sd`);
@@ -43,33 +45,41 @@ up to ~0.5% of PARENT diameter at stride 18, which is over half the whole diamet
 now thresholds at the half-rise IN VARIANCE between the floor's local SD and the PDMS plateau's, which is
 where a box window straddling a step actually sits (:func:`_rim_points` derives it), and interpolates the
 crossing to sub-sample. Re-measured the same way across radii 40, 60 and 90 and three noise seeds, the
-worst disagreement between any rim gap and its intact-rim control is 0.36% of the radius, with no
+worst disagreement between any rim gap and its intact-rim control is 0.35% of the radius, with no
 monotone trend left; ``test_the_fitted_radius_does_not_depend_on_which_rim_cue_found_the_wall`` holds the
 result at a fifth of ``ACCEPT_RADIUS_TOL``. Why this matters beyond tidiness: the old threshold was a
-multiple of the FLOOR rather than a fraction of the rise, so where it fell depended on contrast, and at
-the contrast actually measured on the real slide (floor local SD ~450 against PDMS ~3500, only 7.8x) it
-sat at 93% of the PDMS plateau — cue B was one bad slide away from not firing at all, and at 3.3x it
-already did not.
+multiple of the FLOOR rather than a fraction of the rise, so where it fell depended on contrast — and the
+contrast cue B actually sees on the real slide is much lower than the figure above, because cue B reads a
+3 px window rather than a 9 px one. Measured there over the 18 wells: floors 267 to 333 (median 292),
+plateaus 1014 to 4156 (median 1399), a contrast of 3.4x to 14x. A threshold of 8x the floor is 2336, which
+is 167% of the median well's plateau: cue B would not have fired at all over most of that slide. It worked
+only because the wells that NEEDED it are the three with the most texture around them (2866 to 4156).
 
-Measured on the real slide through this module while it was ported off cv2 (2026-09-17): 18/18 wells,
-3 x 6, mean diameter 6556.6 px, diameter CV 0.834%, the three rim-less wells recovered by the
-fixed-radius refit, 1.4 s to read the overview and 8.6 s to detect, 250 MB peak RSS. Read that 8.6 s as
-an upper bound now: it was measured while every rim fit rebuilt the two whole-image cue maps for itself,
-and they are now built once per slide (:func:`_rim_cue_maps`). On an 18-well scene at the real overview
-size the hoist cut detection from about 7.1 s to about 2.1 s for bit-identical wells, so the real slide
-should now detect in appreciably under 8.6 s — but that is an inference from a synthetic scene, and the
-figure is not re-measured until someone runs the real-slide test with the drive mounted.
+Measured on the real slide through this module, re-measured 2026-09-20 after the cue-B plateau fix
+below: 18/18 wells, 3 x 6, mean diameter 6557.0 parent px, diameter CV 0.884%, three wells sized by the
+fixed-radius refit, 1.33 s to read the overview and 3.33 s to detect, 223 MB peak RSS against 115 MB at
+rest (155 MB of that peak is reached by the read alone). The 3.33 s replaces an 8.6 s measured before the
+two whole-image cue maps were hoisted out of the per-candidate loop (:func:`_rim_cue_maps`), and the
+"appreciably under 8.6 s" that stood here in its place was an inference from a synthetic scene; it is now
+a measurement.
 
-The 0.834% diameter CV describes the DETECTOR's output and not a part-to-part tolerance of the wells:
-three of the 18 radii are the rim-less wells the fixed-radius refit pinned to the slide consensus, so they
-carry no independent diameter and sit exactly at the median by construction. Over the 15 freely fitted
-wells alone the CV is 0.918%, which is the figure to quote when the question is how uniform the
-manufactured parts are.
+Between 2026-09-17 and 2026-09-20 this module found 16 of those 18. The port off cv2 changed how cue B's
+threshold is set, and a plain median over rays let the smooth patches beside the wells at column 1 drag it
+under the local SD of the cells lying on those wells' own glass floors, so cue B measured a cell instead of
+the wall. :func:`_plateau_sd` carries the measurement and the repair. The docstrings, the recorded fits in
+the test and the commit messages all said 18/18 throughout, which is why they now say where each figure
+came from and when.
 
-Read all of these figures as the provenance they have: that slide lives on an external drive, so
-``test_detects_all_eighteen_wells_of_the_real_slide`` SKIPS whenever the drive is absent and the numbers
-above are NOT re-checked on an ordinary test run. Re-run that test with the drive mounted before quoting
-any of them, and correct them here if the detector has moved.
+The 0.884% diameter CV describes the DETECTOR's output and not a part-to-part tolerance of the wells:
+three of the 18 radii are the ones the fixed-radius refit pinned to the slide consensus, so they carry no
+independent diameter and sit exactly at the median by construction. Over the 15 freely fitted wells alone
+the CV is 0.974%, which is the figure to quote when the question is how uniform the manufactured parts
+are.
+
+Read all of these figures as the provenance they have: that slide lives on an external drive (with a copy
+beside the repo — ``test_detects_all_eighteen_wells_of_the_real_slide`` takes either), and it SKIPS when
+neither is there, so the numbers above are not re-checked on a machine that has no copy. Re-run that test
+against the real file before quoting any of them, and correct them here if the detector has moved.
 
 The in-frame normalisation of step 2 is in the same position: it is unit-tested directly
 (:func:`_masked_mean`), because no synthetic scene discriminates it end to end — the normalisation scales
@@ -105,7 +115,11 @@ DEFAULT_OVERVIEW_TARGET_PX = 2800        # longest overview side; 2800 gives str
 TEXTURE_WINDOW_PX = 9                    # local-SD window on the overview
 RIM_SMOOTH_SIGMA = 1.0                   # cue A reads the image at this much Gaussian smoothing
 RIM_TEXTURE_WINDOW_PX = 3                # cue B reads the local SD in this window, un-smoothed
-CUE_B_MIN_CONTRAST = 2.0                 # cue B declines below this PDMS/floor local-SD ratio (real: 7.8)
+CUE_B_MIN_CONTRAST = 2.0                 # cue B declines below this PDMS/floor local-SD ratio (the real
+                                         # slide runs 3.4x to 14x, median 4.9 — see _rim_points)
+PLATEAU_DARK_RAY_FRAC = 0.5              # a ray dimmer than this much of the median outer level is on a
+                                         # smooth patch, not on machined PDMS, and does not get to lower
+                                         # cue B's threshold (:func:`_plateau_sd`)
 CANDIDATE_DOWNSAMPLE = 4                 # the matched filter runs on a further 4x-reduced texture map
 CANDIDATE_SCORE_FRAC = 0.25              # keep candidates scoring >= this fraction of the best
 STRONG_INLIER_FRAC = 0.80                # a "clearly good" free fit: these set the consensus radius
@@ -345,15 +359,45 @@ def _first_rise(prof, deriv, valid, level, dip_len, rise_frac=0.12, dip_frac=0.7
 
 
 def _plateau_sd(tex, inside, outer_frac: float = 0.80):
-    """The PDMS local-SD plateau a band of rays sees: the median over rays of each ray's median over the
-    OUTER ``1 - outer_frac`` of its in-frame samples.
+    """The PDMS local-SD plateau a band of rays sees: over the rays that are NOT in the dark tail, the
+    median of each ray's median over the OUTER ``1 - outer_frac`` of its in-frame samples.
 
-    Cue B needs the high end of the texture rise to place the wall (see :func:`_rim_points`), and this is the
-    estimate that does not depend on how the band happens to be composed. A quantile of the whole band moves
-    with the candidate radius, because the radius decides what fraction of each ray lies beyond the wall; the
-    outer slice is past the wall for any candidate within about 20% of the truth, and taking a median across
-    rays rather than per ray keeps a frame-clipped or locally smooth ray from setting the threshold. Rays with
-    no in-frame outer samples are skipped; ``nan`` if none is left, which makes cue B decline.
+    Cue B needs the high end of the texture rise to place the wall (see :func:`_rim_points`), and the per-ray
+    outer slice is the estimate that does not depend on how the band happens to be composed. A quantile of
+    the whole band moves with the candidate radius, because the radius decides what fraction of each ray lies
+    beyond the wall; the outer slice is past the wall for any candidate within about 20% of the truth, and
+    combining across rays rather than taking each ray's own keeps a frame-clipped or locally smooth ray from
+    setting its own threshold. Rays with no in-frame outer samples are skipped; ``nan`` if none is left,
+    which makes cue B decline.
+
+    What combining across rays must NOT do is let the smooth places take the threshold down with them, and a
+    plain median across rays did. The PDMS is machined unevenly: around the real slide's well at row 1,
+    column 1 the per-ray outer local SD runs 386 at the 10th percentile to 4769 at the 90th, because part of
+    that annulus is one of the smooth, textureless patches between the wells. The plain median of that
+    spread is 2303, putting cue B's threshold at 1642 — under the local SD of the CELLS lying on the well's
+    own glass floor, so 56% of the rays stopped at a cell before 0.95 r and the rim points landed a median
+    18.2 overview px inside a 182 px radius. That is the whole of why the shipped detector found 16 of the
+    18 wells rather than 18 (2026-09-20).
+
+    So the dark tail is dropped first: rays dimmer than ``PLATEAU_DARK_RAY_FRAC`` of the plain median are
+    not looking at machined PDMS, and the estimate is the median of the rest. On that well it keeps 497 of
+    720 rays and gives 2957, a threshold of 2102, at which 35% of rays stop early instead of 56% and the
+    median rim point lands 3.7 px inside rather than 18.2. One pass and not a loop: iterating re-derives the
+    cut from the lifted median and keeps climbing on a broad continuum — over 30 rounds the well at row 0,
+    column 0 walked from 2516 to 4350 and was still moving — which would make the answer depend on an
+    arbitrary iteration count rather than on the image.
+
+    The property that matters as much as the lift is what it does where there is no dark tail: nothing at
+    all. Where every ray is within a factor of two of the median none is dropped and the answer is EXACTLY
+    the plain median, so the cue-A/cue-B calibration this module guards is untouched on an ordinary well —
+    which is also why the fixed fraction here is not a quantile. A 75th percentile would have lifted a
+    uniform synthetic field's plateau by 9.6% on sampling noise alone and walked straight into that
+    calibration.
+
+    It is robust to a MINORITY of dark rays and not to a majority: with most of the annulus smooth the plain
+    median is itself the smooth level and almost nothing is dropped. That is the honest limit, and it fails
+    the safe way — a threshold that is too low gives a rim that is too small, which the acceptance gate's
+    radius arm refuses rather than reporting.
     """
     cut = max(1, int(outer_frac * tex.shape[1]))
     out_tex, out_ok = tex[:, cut:], inside[:, cut:]
@@ -361,14 +405,19 @@ def _plateau_sd(tex, inside, outer_frac: float = 0.80):
     if not usable.any():
         return float("nan")
     per_ray = np.nanmedian(np.where(out_ok[usable], out_tex[usable], np.nan), axis=1)
-    return float(np.median(per_ray))
+    # ``lit`` can never come back empty, so there is no emptiness guard here to go stale: a local SD is
+    # non-negative and at least half of any sample sits at or above its own median, so at least half the
+    # rays clear half of it. A guard for that case was written, could not be made to go red by any
+    # mutation, and was removed rather than left standing as decoration.
+    lit = per_ray >= PLATEAU_DARK_RAY_FRAC * float(np.median(per_ray))
+    return float(np.median(per_ray[lit]))
 
 
 def _rim_cue_maps(img):
     """The two whole-image maps the rim fit reads: ``(smoothed image for cue A, 3 x 3 local SD for cue B)``.
 
     Neither depends on the candidate being fitted, so :func:`find_wells` builds them ONCE and hands them to
-    every :func:`_refine`. At real overview size (1385 x 2778 float32) these four filter passes cost 0.092 s
+    every :func:`_refine`. At real overview size (1386 x 2778 float32) these four filter passes cost 0.092 s
     and about 75 MB of transient allocation, and an 18-well slide asks for 54 or more rim fits.
     """
     return (ndi.gaussian_filter(np.asarray(img, np.float32), RIM_SMOOTH_SIGMA),
@@ -413,14 +462,17 @@ def _rim_points(img, cx, cy, r, n_rays=RAYS, band=(0.70, 1.35), step=0.5, maps=N
     # What this replaced was a threshold at a flat 8x the floor SD plus a flat +1 px, on the reasoning that
     # "a 3x3 SD rises one pixel before the step". That reasoning does not survive measurement: because the
     # threshold was a multiple of the FLOOR rather than a fraction of the rise, where it fell depended on
-    # the contrast. At the test scenes' 23x contrast it put cue B +0.5 px out; at the contrast actually
-    # measured on the real slide (floor ~450 against PDMS ~3500, only 7.8x) +3.0 px out; and at 3.3x it
-    # never fired at all, because the threshold sat above the PDMS plateau. Since the MAD loop averages the
-    # two cues rather than rejecting the minority one, that offset went straight into the reported
-    # diameter in proportion to ``texture_cue_frac``.
+    # the contrast. At the test scenes' 23x contrast it put cue B +0.5 px out; at 7.8x +3.0 px out; and at
+    # 3.3x it never fired at all, because the threshold sat above the PDMS plateau — which on the real slide
+    # is not a hypothetical: measured in this 3 px window its wells run 3.4x to 14x, median 4.9, so a flat
+    # 8x the floor sat at 167% of the median well's plateau. Since the MAD loop averages the two cues rather
+    # than rejecting the minority one, the offset went straight into the reported diameter in proportion to
+    # ``texture_cue_frac``.
     t_half = math.sqrt(0.5 * (sd_floor ** 2 + sd_pdms ** 2))
     # Below this contrast the "plateau" is the floor's own noise and an onset would be meaningless, so cue B
-    # declines rather than inventing rim points. The real slide measures 7.8x.
+    # declines rather than inventing rim points. The margin here is thinner than it looks: the real slide's
+    # 18 wells measure 3.4x to 14x (median 4.9) in this window, so its worst well clears the gate by 1.7x,
+    # not by the 3.9x an earlier reading of "7.8x" here implied.
     cue_b_usable = math.isfinite(t_half) and sd_pdms >= CUE_B_MIN_CONTRAST * sd_floor
     sus = max(4, int(round(0.02 * r / step)))
     tex_med = ndi.median_filter(tex, size=(1, sus), origin=(0, -(sus // 2)))   # median of the NEXT `sus`
@@ -483,9 +535,18 @@ def _fixed_r_fit(pts, radius, iters=10, floor_px=0.75):
 
     The start is a Hough vote — every rim point votes on a circle of ``radius`` around itself — so a bad
     candidate centre is discarded rather than refined; then trimmed Gauss-Newton on the centre. This is
-    what recovers a well whose rim survives over too little of its circumference for a free fit: on the
-    real slide the free fits of the three rim-less wells came out 4.6% small with 12% RMS, or with only
-    35-56% ray support, and all three failed the acceptance gate.
+    what recovers a well whose rim survives over too little of its circumference for a free fit, and what
+    keeps a well the free fit sized badly from reporting that size. The synthetic ``shadow_arcs`` scene is
+    the clean case: a broad dark band inside the wall over half the circumference drags a free fit 6-7%
+    small at 3-4% RMS, outside the acceptance gate, and the pinned refit recovers it.
+
+    On the real slide it is subtler, and the claim that stood here — that the three rim-less wells free-fit
+    4.6% small at 12% RMS and all three failed the gate — was measured before the cue-B plateau was fixed
+    (:func:`_plateau_sd`) and is no longer true of any of them. Their free fits now land within 1.9% of the
+    consensus at 1.0-1.8% RMS and would pass the acceptance gate on their own; what they do not pass is the
+    STRONG gate, on support (51-73% against 80%), so they do not vote on the consensus and are re-fitted
+    against it. That is the path this branch is really exercised by: not "the free fit was unusable" but
+    "the free fit was not good enough to size the slide".
     """
     x, y = pts[:, 1], pts[:, 2]
     x0, y0 = x.min() - radius - 2, y.min() - radius - 2
