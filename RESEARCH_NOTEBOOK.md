@@ -519,16 +519,49 @@ features are bit-identical to the whole image's and every other detection as `oc
 reads dark if its bright neighbour is left in the background); the real area with NaN darkness for an
 unmeasured detection and for one with no outline; the ring and the thresholds quoted by the record being the
 ones measured with; the progress fractions; and no matplotlib import.
-`src/raman/targeting/test_debris_gating.py`: **13 passed**, including a new test that drives the real handler
-with the real driver and only the worker made inline — the other handler tests fake the driver, so without it
-a missing or mis-named driver passes the whole file, which is how this gap shipped.
+`src/raman/targeting/test_debris_gating.py`: **14 passed** (13 before; 1 new), including a new test that
+drives the real handler with the real driver and only the worker made inline — the other handler tests fake
+the driver, so without it a missing or mis-named driver passes the whole file, which is how this gap shipped.
+The two files together are **68 passed**.
 
-**Mutations.** Nine single-statement mutations, each applied alone and restored byte for byte, each turning
-its guarding test red on an assertion: the whole image instead of a window; the neighbours not handed over;
+**Mutations.** Nine single-statement mutations, each applied alone and restored, each turning its guarding
+test red on an assertion: the whole image instead of a window; the neighbours not handed over;
 `object_features` given the module's ring instead of the one asked for; the record quoting the module's ring
 instead of the one used; an unmeasured detection's area blanked to NaN as well; the wall measured from the
 first circle instead of the one the detection is in; no circle read as infinitely far from the wall; the
-segmentation's own area overwritten by the outline's raster; progress never reaching 1.0.
+segmentation's own area overwritten by the outline's raster; progress never reaching 1.0. **One of those nine
+was not restored before it was committed — see the correction below.**
+
+**Correction to the record: `ae6a8d0` is a red commit, and its message overstates its verification.**
+This work reached the repository in two commits. The first, `ae6a8d0` ("Give the debris rule a driver that
+measures each detection in its own window"), captured `debris_filter.py` while the neighbour mutation above
+was still applied: at that commit `classify_cells` reads `for j in sorted(near - {i}): pass` where the
+statement should be `_paste(occupied, win, _mask_of(j), shapes_[j][1])`. No neighbour was therefore handed to
+`object_features` as `occupied`, so every detection's background ring was contaminated by its touching
+neighbours — the exact failure `test_a_bright_neighbour_must_be_excluded_from_the_background` documents, in
+which an ordinary object surrounded by a bright ring reads p05 0.75 instead of 1.00 and is classified "dark".
+The second commit, `6a8cce7`, restored the statement and disclosed the slip in its own message, so **HEAD is
+correct and this correction changes no code.** Anyone reading `ae6a8d0` in isolation — bisecting, or citing
+it as where the driver landed — must not treat its measurements as the shipped behaviour.
+
+`ae6a8d0`'s message claims that "its tests were run before committing (68 passed) and nothing else was in the
+tree". That cannot describe the tree it committed. Re-applying the single `pass` at HEAD reproduces
+`ae6a8d0`'s `debris_filter.py` byte for byte (both blobs `2558240`), and the two test files are byte-identical
+between `ae6a8d0` and HEAD (`test_debris_filter.py` is blob `19cd74e` at both), so `ae6a8d0`'s exact bytes
+give **3 failed, 65 passed**, not 68 passed: red on
+`test_classify_cells_hands_object_features_a_window_and_the_neighbours_to_leave_out`,
+`test_an_unmeasured_detection_is_judged_on_its_real_area_with_NaN_darkness` and
+`test_classify_cells_records_the_ring_it_measured_with`. Restoring the statement returns the pair to 68
+passed. The "68 passed" was real, but it was measured on a tree with the statement in place — that is, the
+mutation proof for the neighbour paste was run against an already-committed tree rather than against the
+bytes being committed, which is how a green count and a red commit came to sit in the same message.
+
+**The practice this changes.** A mutation proof and a commit must never overlap. From here on, the named
+tests are re-run on the **exact bytes staged for the commit** — stash or stage-and-diff first
+(`git stash --keep-index`, or review `git diff --cached` for a reverted statement) and read the count from
+that run — so a mutation can no longer be captured by a commit, and a message's test count is a fact about
+the tree it names. The same applies to the counts quoted in this notebook: they are the numbers the committed
+tree produces.
 
 Static guards green: `test_codebase_metrics`, `test_no_dangling_globals`, `test_no_bare_prints`,
 `test_self_attrs_exist`.
