@@ -2003,10 +2003,10 @@ EOF
 **Files:**
 - Create `src/raman/imaging/debris_filter.py`
 - Create `src/raman/imaging/test_debris_filter.py`
-- Create `src/raman/imaging/testdata/debris_labelled_366.csv` (**two digests, see Step 1**: 20,343 bytes / sha256 `1160f6e6…` as checked out on Windows, 19,976 bytes / sha256 `bb102b11…` as stored in Git)
+- Create `src/raman/imaging/testdata/debris_labelled_366.csv` (**two digests, see Step 1**: 35,726 bytes / sha256 `79101676…` as checked out on Windows, 35,359 bytes / sha256 `d50cf7a0…` as stored in Git — the fourth round below added the `source_run` column, which is what moved these from 20,343 / `1160f6e6…` and 19,976 / `bb102b11…`)
 - Create `src/raman/imaging/testdata/README.md` (Step 1's block is the shipped README verbatim)
 - Modify **this plan file** — the follow-up commits that guard the module's constants keep Steps 2, 4, 5, 7 and 8 in step with what actually shipped, and one of them renamed Task 10's driver to `classify_cells`. Those edits are disclosed in their commit messages; the code blocks below are verified to rebuild the two shipped files byte for byte.
-- Modify `RESEARCH_NOTEBOOK.md` — the code-quality follow-up changed how an object is measured (an unfittable background is now UNMEASURED rather than clamped), so it carries its own dated entry rather than waiting for Task 16's. Its second round corrected what "unmeasured" costs (the darkness arm only, never the size arm) and carries a second entry. Its third round made the decision record quote the background ring and corrected the fixture's provenance, and carries a third.
+- Modify `RESEARCH_NOTEBOOK.md` — the code-quality follow-up changed how an object is measured (an unfittable background is now UNMEASURED rather than clamped), so it carries its own dated entry rather than waiting for Task 16's. Its second round corrected what "unmeasured" costs (the darkness arm only, never the size arm) and carries a second entry. Its third round made the decision record quote the background ring and corrected the fixture's provenance, and carries a third. Its **fourth** round corrected which segmentation run the 366 objects came from — a false provenance claim in the module docstring and the fixture README — and carries a fourth.
 - Read only: `src/raman/imaging/contrast.py:1` (docstring precedent), `src/raman/session/testdata/pointlist_sample.csv` + `data/targeting/fixtures/README.md:1` (the two committed-fixture precedents this follows: a small real subset next to its test, with a README recording provenance).
 
 **Two corrections to carry forward.** Both were found by recomputing the rule from the labels rather than trusting the write-up:
@@ -2034,7 +2034,12 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 1. **`policy()` now quotes the background ring and the sub-sample.** It left out `pad_px`, the one override `object_features` takes, although `test_the_background_ring_has_to_reach_past_a_touching_neighbour` shows that width decides whether a crowded object is measured at all: through a 30 px ring its crumb is unmeasured and kept, through the shipped 40 px it is removed as dark, and both runs used to leave identical records. `policy()` now takes `pad_px=BACKGROUND_PAD_PX` and records `background_pad_px`, and it quotes `min_background_samples`, `max_background_samples` and `background_sample_seed` from the module beside `dark_pixel_ratio` and `background_floor_frac`. The seed is quoted with the cap because together they choose which empty pixels the surface is fitted to, and a different choice moves `p05_d` (item 2); quoting it does not make its value matter, so it is still not pinned. Pinned by `test_policy_records_the_background_ring_the_features_were_measured_with` (Step 5), which shows the 30 px / 40 px control first; its scene is now a helper, `_crumb_ringed_by_a_touching_neighbour`, that the ring test builds from too. Red before the fix (`TypeError: policy() got an unexpected keyword argument 'pad_px'`) and mutation-proved in Step 8. No verdict changes. Task 10's `classify_cells` must hand `policy()` the `pad_px` it hands `object_features`.
 2. **The fixture README said `object_features` measured the features. It did not.** `p05_d` and `dark_frac_d` come from `scratchpad/intensity_features2.py`, which differs from the shipped function in two ways. It clamped the surface at 5% of the median where `object_features` returns None (first round, item 1). And, disclosed nowhere until now, it drew every 4,000-pixel background sub-sample from ONE `np.random.default_rng(0)` created at module level and shared by every object in all 18 wells (its lines 22 and 52), where `object_features` reseeds `BACKGROUND_SAMPLE_SEED` for each object. Nearly every object is sub-sampled (a 30 × 30 object's ring alone has about 11,000 empty pixels), so re-running the shipped function reproduces the table only approximately, and never for a clamped object. For the draw alone, `p05_d` spreads 0.007 over 40 seeds on the shadow-ramp scene with its noise raised to 300 grey levels; the nearest objects that can vote (d_wall ≥ 200 px, area ≥ 517 px²) sit 0.059 above and 0.062 below 0.70, and the four large dark ones are 65–94% dark against the 20% rider, so a mismatch of that size cannot move 101/145 or 0/88. The README now says so, says `d_wall_px` is rounded to 3 decimal places (it claimed 6 for every feature), and adds that the script took each object's pixels from its Cellpose outline polygon (on 300 detections of well 1 the polygon's pixel count matches `area_px` to 0.1% at the median, but three differ by more than 10% and one by 64%). Step 1's README block had drifted from the shipped README since fa5dfbc and is now the shipped README verbatim. The first round's re-measure note, Task 16's notebook brief and the first round's notebook entry each carry the matching caution.
 
-   **Found while doing this, not fixed (out of this round's scope):** the README's "Provenance" paragraph and the module docstring say the 366 objects come from the **diameter-90** run. They do not. All 366 rows match the `cpw_default` (auto-diameter) run by well, id, `area_px` and `p05_d`, none match `cpw_d90`, and Step 1's regeneration script itself reads `cpw_default/`. The README's "7.5-minute segmentation run" is the diameter-90 run's time. What was checked on the diameter-90 run is spec §1.1's adjudication of its 29 flags. The two need separating before either reaches a methods section.
+   **Found while doing this, not fixed until the fourth round below:** the README's "Provenance" paragraph and the module docstring say the 366 objects come from the **diameter-90** run. They do not. All 366 rows match the `cpw_default` (auto-diameter) run by well, id, `area_px` and `p05_d`, none match `cpw_d90`, and Step 1's regeneration script itself reads `cpw_default/`. The README's "7.5-minute segmentation run" is the diameter-90 run's time. What was checked on the diameter-90 run is spec §1.1's adjudication of its 29 flags. The two need separating before either reaches a methods section.
+
+**The fourth round: the false provenance claim, corrected and then pinned.** The finding above, fixed. The recomputation was repeated from the two runs' own outputs before anything was rewritten, so the correction rests on a measurement and not on the note: all 366 rows match `cpw_default`'s per-object `area_px`, `d_wall` **and** `p05_d`; **none** matches `cpw_d90`; **41** of the 366 `(well, cell_id)` pairs do not exist in `cpw_d90` at all, and of the 325 that do, not one has the same `area_px`.
+
+1. **Each claim now names the run it came from.** The module docstring gives the two checks as two numbered items — the 366 blind double-labelled objects of the DEFAULT run (101/145 removed, darkness arm 0/88), and the 29 flags adjudicated on the DIAMETER-90 run (26 debris or wall, 1 cell fragment, 2 unclear, 0 real cells, spec §1.1, no test) — and states plainly that the app now starts a well slide at `WELL_SLIDE_DIAMETER_PX` = 90, so the 366-object counts describe a different population of detections from the one the rule will usually see. **Those comparison figures were recounted from the two runs' own records, and one did not reproduce:** 9,547 in-well detections and 177 below the cutoff for the default run (`features.csv`, 10,976 in all), against **9,104** and 16 for the diameter-90 run (per-well JSON, membership re-derived from each well's fitted circle, agreeing with the runs' own `n_inside`). Spec §1.1 says **9,088** for that run — 16 fewer, exactly the sub-cutoff count in the same row. Unresolved, so the shipped text quotes 9,104 and says where it was counted; this is a third spec number now known to be inconsistent with the measurement outputs (see Task 16's note on §3.3's "195 of 9,088"). The README's Provenance paragraph says the same and records that its earlier version was wrong. The "7.5-minute segmentation run" it used to name is the diameter-90 run's time; these objects came out of the 26-minute default run.
+2. **The fixture carries its own provenance, and a digest a label cannot outrun.** `debris_labelled_366.csv` gains a ninth column, `source_run` = `cellpose_default_auto_diameter_2026-09-17`, written by Step 1's regeneration script (updated below; the eight existing columns are byte-identical to the previous file, verified row by row). `test_every_row_of_the_fixture_names_the_cellpose_run_it_was_detected_in` asserts all 366 rows name that run — red before the column existed (`this table says [None]`). Because a regeneration could write that label onto another run's objects, `test_the_fixture_still_holds_the_objects_that_run_detected` pins a sha256 over the object identities (`well,cell_id,area_px` per row, sorted, LF-joined — line-ending agnostic, unlike the file's own digest), `128991d1…`, **recomputed from `cpw_default/features.csv` itself** rather than from the table. Mutation-proved one statement at a time: flipping one row's `source_run` turns the first test red and only it; moving one row's `area_px` by 1 px turns the second red and only it (no other test can see a 1 px change); and each reference constant, moved, turns its own test red. 62 tests pass.
 
 ---
 
@@ -2050,14 +2055,16 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 
   **Which digest you should get depends on the checkout, and both are correct.** `.gitattributes` sets
   `* text=auto` with no entry for `*.csv`, so Git stores this file normalised to LF and checks it out
-  native. The command above therefore prints
-  `1160f6e6f21cae5adb82ee26e5df793a2887e1e9608126de1e2d0e4297bf5fba` (20,343 bytes, 367 CRLFs) on a
+  native. With the fourth round's `source_run` column the command above therefore prints
+  `79101676b2cb0e324fc3db8f53fc519d96d8b704461130944adfd28c20a2fc19` (35,726 bytes, 367 CRLFs) on a
   **Windows** worktree and
-  `bb102b1139e463708600f67b9e71820c19416c8e0c158a9cd55c41a1bb6f36ae` (19,976 bytes) on a **Linux** one
+  `d50cf7a0158c9c7e4e8545c8e33109d52de8fa5ba728aae1a0303f118c3f9835` (35,359 bytes) on a **Linux** one
   (GitHub Actions, the AWS golden box). The second is the digest of the committed blob itself
-  (`git cat-file blob HEAD:src/raman/imaging/testdata/debris_labelled_366.csv | sha256sum`), so it is the
-  form to quote if anything ever pins this fixture by hash. Nothing does today: no test asserts either
-  digest, and `csv.DictReader` is line-ending agnostic, so behaviour is identical on both. Adding
+  (`git cat-file blob HEAD:src/raman/imaging/testdata/debris_labelled_366.csv | sha256sum`). Before that
+  column the same two were `1160f6e6…` (20,343 bytes) and `bb102b11…` (19,976). **No test asserts a
+  whole-file digest**, and that is the reason: the provenance guard hashes the PARSED identity columns
+  instead (`test_the_fixture_still_holds_the_objects_that_run_detected`), which gives one number on both
+  platforms. `csv.DictReader` is line-ending agnostic, so behaviour is identical on both. Adding
   `*.csv -text` to `.gitattributes` would collapse the two, but that file belongs to no task here and a
   blanket CSV rule would touch every other committed table, so it is deliberately left alone.
 
@@ -2071,6 +2078,10 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 
   HERE = Path(__file__).parent
   RUN = HERE / "cpw_default"
+  # The run these objects were detected in, carried in every row so that the rule's counts can never be
+  # re-attributed to another run by accident. This is the DEFAULT pass, where Cellpose estimated the
+  # diameter itself -- not the diameter-90 pass the app now starts a well slide with.
+  SOURCE_RUN = "cellpose_default_auto_diameter_2026-09-17"
 
   # p05_d is a unique key into the run's per-object intensity table: verified 1:1 for all 366 labels,
   # which is how the held-out rows (which carry no well/cell id) recover their well, id and dark fraction.
@@ -2095,13 +2106,14 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
           out.append({"set": name, "well": well, "cell_id": cid, "label": rec["label"],
                       "area_px": area_px[(well, cid)], "d_wall_px": round(d_wall[(well, cid)], 3),
                       "p05_d": round(float(match[0]["p05_d"]), 6),
-                      "dark_frac_d": round(float(match[0]["dark_frac_d"]), 6)})
+                      "dark_frac_d": round(float(match[0]["dark_frac_d"]), 6),
+                      "source_run": SOURCE_RUN})
 
   assert len({(r["well"], r["cell_id"]) for r in out}) == len(out) == 366, len(out)
   out.sort(key=lambda r: (r["set"], r["well"], r["cell_id"]))
   with open(HERE / "debris_labelled_366.csv", "w", newline="") as fh:
       writer = csv.DictWriter(fh, fieldnames=["set", "well", "cell_id", "label", "area_px",
-                                              "d_wall_px", "p05_d", "dark_frac_d"])
+                                              "d_wall_px", "p05_d", "dark_frac_d", "source_run"])
       writer.writeheader()
       writer.writerows(out)
   ```
@@ -2115,25 +2127,56 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 
   **What it is.** One row per object for the 366 Cellpose detections that were blind
   double-labelled on 2026-09-17 to validate `raman/imaging/debris_filter.py`. It is a table of
-  NUMBERS — 20 KB, no pixels, no images — and it exists so `test_debris_filter.py` can reproduce
-  the published outcome of the rule without the 2.52 GB slide and the 7.5-minute segmentation run.
-  This is reference material for one test, not a precedent for committing datasets (see
-  `CLAUDE.md` on the three documented data exceptions).
+  NUMBERS — 35 KB, no pixels, no images — and it exists so `test_debris_filter.py` can reproduce
+  the published outcome of the rule without the 2.52 GB slide and the 26-minute segmentation run
+  these objects came from. This is reference material for one test, not a precedent for committing
+  datasets (see `CLAUDE.md` on the three documented data exceptions).
 
-  **Provenance.** The objects come from the diameter-90 Cellpose run over all 18 wells of
-  `E:\…\Date 9_15_26\Full Slide All Wells 10x\Full Slide All Wells 10x.tif`. Two sets:
+  **Provenance.** The objects come from the **DEFAULT Cellpose run** over all 18 wells of
+  `E:\…\Date 9_15_26\Full Slide All Wells 10x\Full Slide All Wells 10x.tif` — the run where Cellpose
+  estimated the cell diameter itself (9,547 in-well detections, 26 min; 10,976 detections in all).
+  Every row carries that run in its `source_run` column, and two tests hold the table to it.
+  **They are NOT the diameter-90 run's objects**, and the two checks behind the rule must not be
+  merged into one sentence:
+
+  * **this table** is the 366-object blind double-labelling — the check the tests reproduce;
+  * the **diameter-90** run carries a separate, much smaller check: the 29 objects the rule flagged
+    there, adjudicated the same way (26 debris or wall, 1 cell fragment, 2 unclear, 0 real cells;
+    design spec §1.1). Its feature table is not committed, and no test reproduces it.
+
+  Measured on this branch, from the two runs' own outputs: all 366 rows match the default run's
+  per-object `area_px`, `d_wall` and `p05_d`; **none** matches the diameter-90 run's. 41 of these 366
+  `(well, cell_id)` pairs do not exist in that run at all, and of the 325 that do, not one has the same
+  `area_px`. (Earlier versions of this paragraph and of the module docstring said the diameter-90 run,
+  and attributed that run's 7.5-minute segmentation time to this table. Both were wrong.)
+
+  Since the app now starts a well slide's segmentation at diameter 90 px, **this table describes the
+  rule on a different population of detections from the one it will usually see** — that run finds
+  fewer, larger objects: 9,104 in-well detections against 9,547, and objects below the 517 px² cutoff
+  fell from 177 to 16. (Those four figures were recounted here from the two runs' own per-well records.
+  The design spec's §1.1 table says 9,088 for the diameter-90 run; the run's records give 9,104, which
+  is 16 more — exactly the number of sub-cutoff objects that row reports. The discrepancy is not
+  resolved, so quote 9,104 and say where it was counted.) The two sets inside the table are:
 
   * `calibration` (260) — 30 objects sampled from each of 8 area bins plus 20 from 0–100 µm²,
     labelled independently by two blind labellers with an adjudicator (93% agreement).
   * `heldout` (106) — objects the candidate rule flagged, objects it rescued, and a control group
     kept by both the old and the new rule, labelled the same way afterwards.
 
-  **Columns.** `set`, `well` (1–18), `cell_id` (the run's own id), `label`, and the four features
-  the rule reads: `area_px` (the segmentation's own pixel count), `d_wall_px` (distance inward from
+  **Columns.** `set`, `well` (1–18), `cell_id` (the run's own id), `label`, the four features
+  the rule reads — `area_px` (the segmentation's own pixel count), `d_wall_px` (distance inward from
   the fitted wall; negative outside), and `p05_d` and `dark_frac_d` (both against the local quadratic
-  background surface). They are the measured values. The regeneration script (Task 6, Step 1 of
+  background surface) — and `source_run`, the run above, the same value in all 366 rows. The features
+  are the measured values. The regeneration script (Task 6, Step 1 of
   `docs/superpowers/plans/2026-09-17-slide-wells.md`) rounds `d_wall_px` to 3 decimal places and
   `p05_d` and `dark_frac_d` to 6. Nothing here is synthetic.
+
+  **What stops the provenance drifting again.** `test_debris_filter.py` asserts that every row names
+  `cellpose_default_auto_diameter_2026-09-17`, and pins a sha256 over the objects' identities
+  (`well,cell_id,area_px` per row, sorted and LF-joined, so it does not move between checkouts:
+  `128991d1…`, recomputed from the default run's own `features.csv`). The label alone could be written
+  onto another run's objects; the digest could not. If the table is ever regenerated, re-derive the
+  101/145 and 0/88 counts on whatever run it came from before changing either.
 
   **`p05_d` and `dark_frac_d` were not measured by the shipped code.** They were computed by the
   validation script `scratchpad/intensity_features2.py`, and `debris_filter.object_features` was
@@ -2176,12 +2219,14 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
   88 cells, at 214, 251, 324, 467 and 499 px² — all below the 517 px² cutoff by design, asserted
   separately so neither count can hide behind the other.
 
-  **If you ever check this file by size or digest, the platform matters.** `.gitattributes` has
-  `* text=auto` and no `*.csv` entry, so Git stores this table normalised to LF and checks it out
-  native: it is 20,343 bytes on Windows (sha256 `1160f6e6…`) and 19,976 bytes on Linux
-  (sha256 `bb102b11…`, which is also the digest of the committed blob and therefore the form to
-  quote if anything ever pins the fixture by hash). No test asserts either digest today, and
-  `csv.DictReader` is line-ending agnostic, so the 366 rows parse identically on both.
+  **If you ever check this file by size or whole-file digest, the platform matters.** `.gitattributes`
+  has `* text=auto` and no `*.csv` entry, so Git stores this table normalised to LF and checks it out
+  native: with the `source_run` column it is 35,726 bytes on Windows (sha256 `79101676…`) and 35,359
+  bytes on Linux (sha256 `d50cf7a0…`, which is also the digest of the committed blob). Before that
+  column it was 20,343 / 19,976 bytes (`1160f6e6…` / `bb102b11…`). This is exactly why the test's
+  provenance digest is taken over the PARSED identity columns instead: it is the same number on both
+  platforms. No test asserts a whole-file digest, and `csv.DictReader` is line-ending agnostic, so the
+  366 rows parse identically on both.
   ```
 
 - [ ] **Step 2: write the failing test file — `classify` and the rule's clauses**
@@ -2409,20 +2454,34 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
   empty pixels of the window and dividing every object pixel by the surface value at ITS OWN position
   removes the ramp; the same cell then reads at 0.90 of its own background instead of 0.55.
 
-  The rule as validated (2026-09-17, on the diameter-90 run over all 18 wells):
+  The rule as validated (2026-09-17, on one slide of 18 wells):
 
       debris if area < MIN_AREA_PX
               or (p05_d < DARK_P05 and d_wall >= DARK_WALL_MARGIN_PX
                   and (area < LARGE_AREA_PX or dark_frac >= LARGE_DARK_FRAC))
 
-  Validation, blind and double-labelled with an adjudicator, 366 objects (93% agreement between labellers),
-  reproduced by ``test_debris_filter.py`` from the committed feature table:
+  TWO SEPARATE CHECKS SUPPORT IT, ON TWO DIFFERENT SEGMENTATION RUNS. They must not be merged into one
+  sentence: they are different populations of detections, of very different size.
 
-  * of 145 objects labelled debris / wall-or-PDMS / fibre-or-scratch, the rule removes **101**;
-  * of 88 objects labelled cell or rounded cell, the **darkness arm removes 0**. The minimum-area arm
-    removes 5, all of them between 214 and 499 px^2 — below the cutoff by design, not by mistake;
-  * every object the darkness arm flags in that set (14 of them) is labelled debris.
+  1. **366 objects, blind and double-labelled with an adjudicator** (93% agreement between labellers), all
+     of them detections of the DEFAULT run, where Cellpose estimated the diameter itself. This is the check
+     reproduced by ``test_debris_filter.py`` from the committed feature table
+     (``testdata/debris_labelled_366.csv``, whose ``source_run`` column records that run):
 
+     * of 145 objects labelled debris / wall-or-PDMS / fibre-or-scratch, the rule removes **101**;
+     * of 88 objects labelled cell or rounded cell, the **darkness arm removes 0**. The minimum-area arm
+       removes 5, all of them between 214 and 499 px^2 — below the cutoff by design, not by mistake;
+     * every object the darkness arm flags in that set (14 of them) is labelled debris.
+
+  2. **29 objects on the DIAMETER-90 run** — everything the rule flagged there, adjudicated the same way:
+     26 debris or wall, 1 cell fragment, 2 unclear, **0 real cells** (design spec 1.1). A smaller check, and
+     the only one made on that run. No test reproduces it: its feature table is not committed.
+
+  The app now starts a well slide's segmentation at diameter 90 px (``segment_mosaic``'s
+  ``WELL_SLIDE_DIAMETER_PX``, chosen because it captures 59% of otherwise-missed cells against 9%), so the
+  366-object counts above describe the rule on a DIFFERENT population of detections from the one it will
+  usually be run on — that run finds fewer, larger objects: 9,104 in-well detections against 9,547, and
+  objects below MIN_AREA_PX fell from 177 to 16 (all four figures recounted from the two runs' own records).
   WHY THE THRESHOLDS ARE IN PIXELS. This slide's file carries no scale, so the app holds two numbers: the
   objective/file default and the landmark fit (``measurement_scale()``). They differ by 19% here, which is
   35% in area. The thresholds below were validated at 0.933 µm/px (``VALIDATED_UM_PER_PX``) and ship in
@@ -2965,6 +3024,8 @@ Also dropped from `scratchpad/debris_rule.py`: `classify(dark_frac=None)` defaul
 | `policy` quotes the thresholds the verdict was actually made with | in `policy`, `"dark_wall_margin_px": float(wall_margin_px)` and the `large_area_px` / `large_dark_frac` entries → read `DARK_WALL_MARGIN_PX` / `LARGE_AREA_PX` / `LARGE_DARK_FRAC` from the module instead | `test_policy_records_every_threshold_classify_was_actually_given` | `assert 200.0 == 10.0` — the record claims the shipped wall margin for a verdict an override produced, and re-deriving from that record re-labels |
 | an unmeasured object still answers to the size arm | in `classify`, add `out[np.isnan(p05) \| np.isnan(dark)] = "kept"` after the `"small"` line (a NaN darkness feature forcing `"kept"`, which is what the first round's docstrings described) | `test_an_unmeasured_object_still_answers_to_the_size_arm` | `assert 'kept' == 'small'`, and no other test goes red. That was the gap: before this test, the same mutation left all 27 green |
 | `DARK_WALL_MARGIN_PX` is in pixels | `DARK_WALL_MARGIN_PX = 200.0` → `186.6` (200 px in µm, pasted in as a pixel count), and separately → `250.0`; and, separately, `policy`'s default `wall_margin_px=DARK_WALL_MARGIN_PX` → `wall_margin_px=186.6` | `test_the_wall_margin_keeps_darkness_out_of_the_walls_shadow` | `assert 186.6 == 200.0` / `assert 250.0 == 200.0`; the `policy` default reds on the record's line, `assert 186.6 == 200.0`. **Blind the two equalities and all three mutations stay green** (28 passed, re-verified). The fixture's nearest dark-by-p05 objects, at 160.3 and 288.7 px, leave the whole 160.4–288.6 px range invisible, so the equality is the guard, as for `LARGE_AREA_PX` |
+| the fixture names the run it was detected in (fourth round) | in `debris_labelled_366.csv`, one row's `source_run` → `cellpose_d90_2026-09-17`; and separately `FIXTURE_SOURCE_RUN` → that same value | `test_every_row_of_the_fixture_names_the_cellpose_run_it_was_detected_in` | `this table says ['cellpose_d90_2026-09-17', 'cellpose_default_auto_diameter_2026-09-17']`, and no other test goes red — the run label decides nothing about a verdict, which is exactly why it needed its own guard |
+| the fixture still holds that run's objects (fourth round) | in `debris_labelled_366.csv`, one row's `area_px` `1419` → `1420`; and separately `FIXTURE_OBJECT_DIGEST` → 64 zeros | `test_the_fixture_still_holds_the_objects_that_run_detected` | the digest mismatch, **and no other test goes red**: a 1 px area change is invisible to every count, which is the gap this pin closes — a regeneration from another run would be caught here even if it wrote the right `source_run` label |
 
 - [ ] **Step 8: mutation-prove the `object_features` guards**
 
@@ -7543,7 +7604,7 @@ C:\Python314\python.exe -c "from raman.session.well_gate import AREA_UNIT, POOLE
 C:\Python314\python.exe -m pytest src/raman/imaging/test_debris_filter.py -q
 ```
 
-The entry quotes what these print. Do not copy a threshold out of the spec: the spec is a design document written before the build, and the shipped value is the one a methods section must state. Two numbers in the spec are already known to be inconsistent with the measurement CSVs — `§3.3`'s "195 of 9,088" pairs the **default** run's removal count (177 small + 18 dark = 195, over 9,547 in-well detections) with the **diameter-90** run's total; the diameter-90 run removed 16 + 13 = 29. Say which run each number belongs to.
+The entry quotes what these print. Do not copy a threshold out of the spec: the spec is a design document written before the build, and the shipped value is the one a methods section must state. Two numbers in the spec are already known to be inconsistent with the measurement CSVs — `§3.3`'s "195 of 9,088" pairs the **default** run's removal count (177 small + 18 dark = 195, over 9,547 in-well detections) with the **diameter-90** run's total; the diameter-90 run removed 16 + 13 = 29. Say which run each number belongs to. A third does not reproduce at all: `§1.1`'s **9,088** in-well detections for the diameter-90 run is 16 below the 9,104 that run's own per-well records give (Task 6, fourth round), so quote 9,104.
 
 - [ ] **Step 2: Write the entry.** Insert it immediately after `<!-- TOC:END -->` in `RESEARCH_NOTEBOOK.md`, newest-first, using the file's own conventions (`## YYYY-MM-DD — Title`, then `### Motivation`, `### What was implemented`, `### Methodological decisions`, `### Verification`). It must cover, in prose that can be lifted into a methods section:
 
@@ -7555,10 +7616,12 @@ The entry quotes what these print. Do not copy a threshold out of the spec: the 
 
 **### Methodological decisions (these touch the quantitative data)** — at minimum, each with its evidence:
 
-1. **Cell diameter 90 px, and how it was judged.** Blind: two judges, 93% agreement, on 69 verified misses from the default run. At diameter 90, **59%** of those misses were captured whole against **9%** at the default, and cells already captured improved from 85% to 90%. Cost: 7.5 min against 26 min for 18 wells, and 9,088 detections against 9,547. State plainly that this was judged on ONE slide, and that whether 90 px generalises — or whether the app should estimate it per slide — is open (spec §9.3).
+1. **Cell diameter 90 px, and how it was judged.** Blind: two judges, 93% agreement, on 69 verified misses from the default run. At diameter 90, **59%** of those misses were captured whole against **9%** at the default, and cells already captured improved from 85% to 90%. Cost: 7.5 min against 26 min for 18 wells, and **9,104** in-well detections against 9,547 (recounted from the two runs' own per-well records in Task 6's fourth round; spec §1.1's 9,088 for the diameter-90 run does not reproduce and is 16 low, so quote 9,104 and say where it was counted). State plainly that this was judged on ONE slide, and that whether 90 px generalises — or whether the app should estimate it per slide — is open (spec §9.3).
 2. **The debris thresholds as shipped**, in pixels with the scale they were validated at, quoted from Step 1's output: minimum cell area **517 px²** (= 450 µm² at 0.933 µm/px), dark `p05` < **0.70** of a **quadratic background surface fitted to the empty pixels around the object**, a wall margin of **200 px**, and the large-object rider — an object of **2,298 px² or more** (= 2000 µm² at 0.933 µm/px; the spec gives only the µm² figure, so the pixel value was derived and is pinned by a test) additionally needs **≥ 20%** of its pixels below **0.60 ×** its own fitted background.
 
    **Also state when an object is NOT measured, because it changed after the validation.** An object's darkness is left unmeasured — so the darkness arm cannot remove it, though its real area still meets the size arm — when fewer than **60** empty pixels surround it, or when the fitted surface falls to **5%** of the background median or below anywhere under it (a one-sided ring, left when a touching neighbour is excluded, can extrapolate the quadratic through zero). The validation run clamped the surface at that 5% and measured anyway; the shipped code refuses, because the clamp guessed and guessed dark. Quote Task 6's paragraph on what that does and does not change about the 366-object validation — the fixture's counts still hold, but whether any of those objects hit the clamp is unverified unless the slide was mounted and they were re-measured. If they were, say that `p05_d` agrees only approximately and why (the validation script drew every background sub-sample from one random stream shared by all objects; see the fixture README), and quote the largest difference among the objects that can vote rather than reading any difference as a regression.
+
+   **Name the run the 366 objects came from, in the same sentence as their counts.** They are detections of the **DEFAULT (auto-diameter) run** — verified object by object against both runs' outputs (`area_px`, `d_wall`, `p05_d` all match `cpw_default`; none matches `cpw_d90`; 41 of the 366 ids do not exist in `cpw_d90` at all), and recorded in the fixture's own `source_run` column. The diameter-90 run's check is the separate, smaller adjudication of its 29 flags below. Because the app now starts a well slide at 90 px, say plainly that the 366-object counts describe a **different population of detections** from the one the operator will usually run the rule on. Task 6's fourth round corrected this: the module docstring and the fixture README used to credit the 366 objects to the diameter-90 run, and the README also credited them to that run's 7.5-minute segmentation.
 
    **State the validation the way Task 6 recomputed it from the labels, because the spec's wording conflates the two arms.** Blind, double-labelled, 366 objects: the whole rule removes **101 of the 145** objects labelled debris, wall-or-PDMS or fibre-or-scratch; the **darkness arm removes 0 of the 88** objects labelled cell or rounded cell — that "0 of 88" is the darkness arm's claim and not the whole rule's. The **minimum-area arm removes 5** of those 88, at **214, 251, 324, 467 and 499 px²** (186–434 µm²), every one below the 517 px² cutoff by design rather than by mistake. Write both sentences; do not let either hide behind the other.
 

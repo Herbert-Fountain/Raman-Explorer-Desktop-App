@@ -6,6 +6,7 @@ one row per object with its label and the four features the rule reads. Reproduc
 from it is what stops a "harmless" threshold or unit change from quietly moving the science.
 """
 import csv
+import hashlib
 import os
 
 import numpy as np
@@ -23,11 +24,28 @@ FIXTURE = os.path.join(os.path.dirname(__file__), "testdata", "debris_labelled_3
 JUNK_LABELS = {"debris", "wall_or_pdms", "fiber_or_scratch"}
 CELL_LABELS = {"cell", "rounded_cell"}
 
+#: The Cellpose run the fixture's 366 objects were detected in: the DEFAULT pass over all 18 wells of the
+#: real slide, where Cellpose estimated the diameter itself (2026-09-17). Recomputed from that run's own
+#: outputs rather than taken from the write-up: all 366 rows match its per-object ``area_px``, ``d_wall``
+#: and ``p05_d``, and none matches the diameter-90 run's. The diameter-90 run carries a SEPARATE and much
+#: smaller check — the adjudication of the 29 objects the rule flagged there (design spec 1.1).
+FIXTURE_SOURCE_RUN = "cellpose_default_auto_diameter_2026-09-17"
+
+#: sha256 over the fixture's object identities — ``"well,cell_id,area_px"`` per row, sorted, joined with
+#: LF — so the pin does not move between a Windows and a Linux checkout the way the file's own digest
+#: does. Derived from the DEFAULT run's ``features.csv``, and equal to the shipped table's, which is the
+#: whole point: it is what a ``source_run`` label alone cannot prove.
+FIXTURE_OBJECT_DIGEST = "128991d1f5e0adf3472f1d6c77a56c4ea624da8e1b9c8f4b9317faefb7e77001"
+
+
+def _fixture_rows():
+    with open(FIXTURE, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
 
 @pytest.fixture(scope="module")
 def labelled():
-    with open(FIXTURE, newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
+    rows = _fixture_rows()
     assert len(rows) == 366, f"the validation set is 366 objects, the fixture has {len(rows)}"
     return {"label": np.array([r["label"] for r in rows]),
             "area_px": np.array([int(r["area_px"]) for r in rows], dtype=float),
@@ -39,6 +57,36 @@ def labelled():
 def _labels(labelled, **kw):
     return classify(labelled["area_px"], labelled["p05_d"], labelled["d_wall_px"],
                     labelled["dark_frac_d"], **kw)
+
+
+# ------------------------------------------------- which detections the published counts describe
+def test_every_row_of_the_fixture_names_the_cellpose_run_it_was_detected_in():
+    """The counts below are a property of ONE population of detections, so the table has to say which.
+    All 366 objects come from the run where Cellpose estimated the diameter itself; the app now starts a
+    well slide's segmentation at 90 px (``segment_mosaic.WELL_SLIDE_DIAMETER_PX``), which finds fewer and
+    larger objects. Those two runs were once merged into one sentence in the module docstring and in the
+    fixture's README, so the run now travels in the table itself where a regeneration cannot drop it."""
+    rows = _fixture_rows()
+    assert len(rows) == 366
+    named = {r.get("source_run") for r in rows}
+    assert named == {FIXTURE_SOURCE_RUN}, (
+        f"every row must name the run it was detected in ({FIXTURE_SOURCE_RUN}); this table says "
+        f"{sorted(named, key=str)}. If it really was regenerated from another run, re-derive the counts "
+        "below on that run, say which run in testdata/README.md, and then change this test.")
+
+
+def test_the_fixture_still_holds_the_objects_that_run_detected():
+    """``source_run`` is a label a regeneration could write while pointing at another run's objects; this
+    is the check it cannot lie past. The identities are pinned, not the features, because a re-measurement
+    of the same objects by the shipped ``object_features`` is expected to move ``p05_d`` slightly (see the
+    README). Measured for this guard: 41 of these 366 (well, cell_id) pairs do not exist in the
+    diameter-90 run at all, and of the 325 that do, NOT ONE has the same ``area_px``."""
+    ids = sorted(f"{r['well']},{r['cell_id']},{r['area_px']}" for r in _fixture_rows())
+    digest = hashlib.sha256("\n".join(ids).encode("ascii")).hexdigest()
+    assert digest == FIXTURE_OBJECT_DIGEST, (
+        "this table no longer holds the objects the default auto-diameter run detected, so the 101/145 "
+        "and 0/88 counts below are no longer about that run. Recompute this digest from the run the new "
+        "table came from, correct testdata/README.md's Provenance paragraph, and re-derive the counts.")
 
 
 # --------------------------------------------------------------- the published validation, reproduced

@@ -13,19 +13,34 @@ that median rule flagged 13 real cells out of 33. Fitting ``z = a + bx + cy + dx
 empty pixels of the window and dividing every object pixel by the surface value at ITS OWN position
 removes the ramp; the same cell then reads at 0.90 of its own background instead of 0.55.
 
-The rule as validated (2026-09-17, on the diameter-90 run over all 18 wells):
+The rule as validated (2026-09-17, on one slide of 18 wells):
 
     debris if area < MIN_AREA_PX
             or (p05_d < DARK_P05 and d_wall >= DARK_WALL_MARGIN_PX
                 and (area < LARGE_AREA_PX or dark_frac >= LARGE_DARK_FRAC))
 
-Validation, blind and double-labelled with an adjudicator, 366 objects (93% agreement between labellers),
-reproduced by ``test_debris_filter.py`` from the committed feature table:
+TWO SEPARATE CHECKS SUPPORT IT, ON TWO DIFFERENT SEGMENTATION RUNS. They must not be merged into one
+sentence: they are different populations of detections, of very different size.
 
-* of 145 objects labelled debris / wall-or-PDMS / fibre-or-scratch, the rule removes **101**;
-* of 88 objects labelled cell or rounded cell, the **darkness arm removes 0**. The minimum-area arm
-  removes 5, all of them between 214 and 499 px^2 — below the cutoff by design, not by mistake;
-* every object the darkness arm flags in that set (14 of them) is labelled debris.
+1. **366 objects, blind and double-labelled with an adjudicator** (93% agreement between labellers), all
+   of them detections of the DEFAULT run, where Cellpose estimated the diameter itself. This is the check
+   reproduced by ``test_debris_filter.py`` from the committed feature table
+   (``testdata/debris_labelled_366.csv``, whose ``source_run`` column records that run):
+
+   * of 145 objects labelled debris / wall-or-PDMS / fibre-or-scratch, the rule removes **101**;
+   * of 88 objects labelled cell or rounded cell, the **darkness arm removes 0**. The minimum-area arm
+     removes 5, all of them between 214 and 499 px^2 — below the cutoff by design, not by mistake;
+   * every object the darkness arm flags in that set (14 of them) is labelled debris.
+
+2. **29 objects on the DIAMETER-90 run** — everything the rule flagged there, adjudicated the same way:
+   26 debris or wall, 1 cell fragment, 2 unclear, **0 real cells** (design spec 1.1). A smaller check, and
+   the only one made on that run. No test reproduces it: its feature table is not committed.
+
+The app now starts a well slide's segmentation at diameter 90 px (``segment_mosaic``'s
+``WELL_SLIDE_DIAMETER_PX``, chosen because it captures 59% of otherwise-missed cells against 9%), so the
+366-object counts above describe the rule on a DIFFERENT population of detections from the one it will
+usually be run on — that run finds fewer, larger objects: 9,104 in-well detections against 9,547, and
+objects below MIN_AREA_PX fell from 177 to 16 (all four figures recounted from the two runs' own records).
 
 WHY THE THRESHOLDS ARE IN PIXELS. This slide's file carries no scale, so the app holds two numbers: the
 objective/file default and the landmark fit (``measurement_scale()``). They differ by 19% here, which is

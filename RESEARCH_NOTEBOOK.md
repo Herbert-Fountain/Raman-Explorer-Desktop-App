@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-389 entries across 4 months, newest first — the same order as the notebook itself.
+390 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 32 entries
+### 2026-09 — 33 entries
 
+- 2026-09-20 — [The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned](#2026-09-20--the-debris-rules-366-labelled-objects-came-from-the-default-segmentation-run-not-the-diameter-90-one-a-false-provenance-claim-corrected-and-pinned)
 - 2026-09-20 — [The tracemalloc order dependence was in four tests, not one, and the leak that triggers it was the one left unfixed](#2026-09-20--the-tracemalloc-order-dependence-was-in-four-tests-not-one-and-the-leak-that-triggers-it-was-the-one-left-unfixed)
 - 2026-09-20 — [A full-suite-only debris failure was a mutation caught mid-proof, not an order dependence — and the real order dependence it uncovered](#2026-09-20--a-full-suite-only-debris-failure-was-a-mutation-caught-mid-proof-not-an-order-dependence--and-the-real-order-dependence-it-uncovered)
 - 2026-09-20 — [Cancelling a debris run no longer tears down the indicator a multi-gigabyte image decode was using](#2026-09-20--cancelling-a-debris-run-no-longer-tears-down-the-indicator-a-multi-gigabyte-image-decode-was-using)
@@ -423,6 +424,130 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned
+
+### Motivation
+
+Two checks stand behind the debris rule, and the shipped records had merged them into one sentence. The
+module docstring of `src/raman/imaging/debris_filter.py` said the rule was validated "on the diameter-90
+run over all 18 wells", and the README beside the committed feature table
+(`src/raman/imaging/testdata/debris_labelled_366.csv`) said "the objects come from the diameter-90 Cellpose
+run" and offered the table as a way to reproduce the rule "without the 2.52 GB slide and the 7.5-minute
+segmentation run". Both sentences were wrong, and the 7.5 minutes is the diameter-90 run's own time.
+
+The two checks are of very different weight, which is why merging them matters:
+
+* the **366 blind double-labelled objects** — 101 of 145 junk objects removed, 0 of 88 real cells removed
+  by the darkness arm — are detections of the **default** run, where Cellpose estimated the diameter
+  itself;
+* the **29 flags adjudicated on the diameter-90 run** (26 debris or wall, 1 cell fragment, 2 unclear, 0
+  real cells; design spec section 1.1) are a separate and much smaller check, and no test reproduces it
+  because its feature table is not committed.
+
+A methods section drawing on the old wording would have claimed the stronger check on the run the app
+actually uses, when in fact the stronger check was made on a run the app no longer starts with. This was
+found and recorded during the previous round (the 2026-09-18 entry on the decision record and the table's
+provenance) and deliberately left for its own change; this is that change.
+
+### What was implemented
+
+**The recomputation was repeated before anything was rewritten**, from the two runs' own outputs rather
+than from the earlier note. All 366 rows of the committed table match the default run's per-object
+`area_px`, `d_wall` **and** `p05_d`. **None** matches the diameter-90 run's: 41 of the 366
+`(well, cell_id)` pairs do not exist in that run at all, and of the 325 that do, not one has the same
+`area_px`. The plan's own regeneration script reads the default run's folder.
+
+* **The module docstring** now gives the two checks as two numbered items, each naming its run, and says
+  in one sentence that the app starts a well slide's segmentation at `WELL_SLIDE_DIAMETER_PX` = 90 px, so
+  the 366-object counts describe a **different population of detections** from the one the rule will
+  usually see.
+* **The fixture README's Provenance paragraph** names the default run, states that these are not the
+  diameter-90 run's objects, quotes the recomputation above, and records that its earlier version was
+  wrong — including the 7.5 minutes, which belongs to the other run (these objects came out of the
+  26-minute default run).
+* **The fixture carries its own provenance.** `debris_labelled_366.csv` gains a ninth column,
+  `source_run`, `cellpose_default_auto_diameter_2026-09-17` in all 366 rows, written by the plan's
+  regeneration script (updated with it). The eight existing columns are byte-identical to the previous
+  file, checked row by row against the committed blob.
+* **Two tests hold the table to that run.**
+  `test_every_row_of_the_fixture_names_the_cellpose_run_it_was_detected_in` asserts every row names it.
+  Because a regeneration could write that label onto another run's objects,
+  `test_the_fixture_still_holds_the_objects_that_run_detected` pins a sha256 over the objects' identities.
+* **The plan** (`docs/superpowers/plans/2026-09-17-slide-wells.md`, Task 6) carries the corrected README
+  and docstring blocks verbatim, the updated regeneration script and file digests, the two new mutation
+  rows, and — in Task 16's notebook brief — an instruction to name the run in the same sentence as the
+  366-object counts, which is where this error would otherwise have reached a methods section.
+
+### Methodological decisions
+
+**The counts were not re-derived, because they are a property of the table and the table did not change.**
+The rule still removes 101 of the 145 labelled junk objects and its darkness arm still removes 0 of the 88
+labelled cells; the minimum-area arm still removes 5 of those 88, at 214, 251, 324, 467 and 499 px². What
+changed is only the population those counts describe. Nothing about the rule, its thresholds or any
+measured feature moved, and no verdict changed.
+
+**What the corrected claim now costs the rule, stated so it is not lost.** The validated counts describe
+the default run's detections: 9,547 in-well objects, of which 177 were small enough and 18 dark enough to
+be removed. The run the operator will actually get finds fewer and larger objects — **9,104** in-well
+detections, with objects below the 517 px² cutoff falling from **177 to 16** — because a 90 px diameter
+captures whole much of what the default run split into fragments. All four of those figures were recounted
+here from the two runs' own per-well records rather than copied: the 9,547 and the 177 from the default
+run's `features.csv` (10,976 detections in all, 9,547 with `inside` set), and the 9,104 and the 16 from the
+diameter-90 run's per-well JSON, with membership re-derived from each well's fitted circle and agreeing
+with the runs' own `n_inside` sum. **One number did not reproduce:** the design spec's §1.1 table gives
+**9,088** in-well detections for the diameter-90 run, and the run's records give 9,104 — 16 more, which is
+exactly the number of sub-cutoff objects that same row reports removing. I did not resolve which of the two
+the spec meant, so the code and the fixture README now quote 9,104 and say where it was counted; the
+plan's later text already says "~9,100". The rule's behaviour on that population is supported only by
+the 29-flag adjudication, which is a check on the objects the rule *flagged* and therefore says nothing
+about what it *missed* there. That gap is real, and it is now visible in the docstring instead of being
+hidden by a wrong run name; closing it needs the flagged and unflagged objects of a diameter-90 run
+labelled the way these 366 were.
+
+**The provenance is pinned twice, because a label alone can lie.** `source_run` is a string a
+regeneration could copy onto another run's objects, so the second guard hashes the object identities:
+`"well,cell_id,area_px"` per row, sorted and joined with LF, sha256 `128991d1…`. Two deliberate choices
+there. It is computed over the **parsed** columns, not the file's bytes, so it is one number on a Windows
+and on a Linux checkout — unlike the file's own digest, which differs by 367 line endings (35,726 bytes /
+`79101676…` native, 35,359 / `d50cf7a0…` as stored in Git). And it covers the objects' **identities only**,
+not their features, because re-measuring these objects with the shipped `object_features` is expected to
+move `p05_d` slightly (the validation script drew all its background sub-samples from one shared random
+stream; see the fixture README) — pinning the features would turn an expected re-measurement into a test
+failure, while pinning the identities catches the thing that actually matters, a table repointed at another
+run's detections.
+
+### Verification
+
+`src/raman/imaging/test_debris_filter.py`: **62 passed**, and `src/test_research_notebook_toc.py` passes
+with the table of contents regenerated by `python tools/notebook_toc.py`.
+
+The first new test was **red before the column existed**, on the real fixture:
+`every row must name the run it was detected in (cellpose_default_auto_diameter_2026-09-17); this table
+says [None]`.
+
+Both guards were mutation-proved one statement at a time, each mutation applied alone and reverted:
+
+* one row's `source_run` changed to `cellpose_d90_2026-09-17` → only
+  `test_every_row_of_the_fixture_names_the_cellpose_run_it_was_detected_in` goes red (61 passed). No other
+  test can see the run label, which is precisely why it needed a guard of its own.
+* one row's `area_px` changed from 1419 to 1420 → only
+  `test_the_fixture_still_holds_the_objects_that_run_detected` goes red (61 passed). A 1 px area change is
+  invisible to every count in the file, which is the gap this digest closes.
+* each reference constant moved (`FIXTURE_SOURCE_RUN` to the diameter-90 name, `FIXTURE_OBJECT_DIGEST` to
+  64 zeros) → each turns its own test red, so the comparisons bind to the constants and not to something
+  that merely happens to be equal.
+
+The regeneration was checked against the committed table rather than trusted: the regenerated file
+reproduces all eight previously committed columns of all 366 rows exactly, and adds only the ninth. The
+digest the test pins was recomputed independently from the default run's own `features.csv` and came out
+equal to the table's, `128991d1f5e0adf3472f1d6c77a56c4ea624da8e1b9c8f4b9317faefb7e77001`.
+
+### What is still unverified
+
+The 29-flag adjudication on the diameter-90 run is still a claim carried only by the design spec: no
+committed table reproduces it, and this change does not add one. And the debris rule has never been
+labelled end to end on a diameter-90 run's detections, which is the population the app now produces.
 
 ## 2026-09-20 — The tracemalloc order dependence was in four tests, not one, and the leak that triggers it was the one left unfixed
 
@@ -2158,6 +2283,10 @@ debris or wall, 1 cell fragment, 2 unclear, 0 real cells; design spec §1.1). Th
 segmentation run" is also the diameter-90 run's time. The two validations need separating before either reaches
 a methods section. The app now starts a well slide's segmentation at diameter 90 px, so the 366-object counts
 describe the rule on a different population of detections from the one it will usually be run on.
+
+[Separated on 2026-09-20 — see that day's entry "The debris rule's 366 labelled objects came from the default
+segmentation run, not the diameter-90 one". The recomputation above was repeated there before anything was
+rewritten, and the fixture now carries the run in a `source_run` column that two tests hold it to.]
 
 ### Verification
 

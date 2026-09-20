@@ -4,25 +4,56 @@
 
 **What it is.** One row per object for the 366 Cellpose detections that were blind
 double-labelled on 2026-09-17 to validate `raman/imaging/debris_filter.py`. It is a table of
-NUMBERS — 20 KB, no pixels, no images — and it exists so `test_debris_filter.py` can reproduce
-the published outcome of the rule without the 2.52 GB slide and the 7.5-minute segmentation run.
-This is reference material for one test, not a precedent for committing datasets (see
-`CLAUDE.md` on the three documented data exceptions).
+NUMBERS — 35 KB, no pixels, no images — and it exists so `test_debris_filter.py` can reproduce
+the published outcome of the rule without the 2.52 GB slide and the 26-minute segmentation run
+these objects came from. This is reference material for one test, not a precedent for committing
+datasets (see `CLAUDE.md` on the three documented data exceptions).
 
-**Provenance.** The objects come from the diameter-90 Cellpose run over all 18 wells of
-`E:\…\Date 9_15_26\Full Slide All Wells 10x\Full Slide All Wells 10x.tif`. Two sets:
+**Provenance.** The objects come from the **DEFAULT Cellpose run** over all 18 wells of
+`E:\…\Date 9_15_26\Full Slide All Wells 10x\Full Slide All Wells 10x.tif` — the run where Cellpose
+estimated the cell diameter itself (9,547 in-well detections, 26 min; 10,976 detections in all).
+Every row carries that run in its `source_run` column, and two tests hold the table to it.
+**They are NOT the diameter-90 run's objects**, and the two checks behind the rule must not be
+merged into one sentence:
+
+* **this table** is the 366-object blind double-labelling — the check the tests reproduce;
+* the **diameter-90** run carries a separate, much smaller check: the 29 objects the rule flagged
+  there, adjudicated the same way (26 debris or wall, 1 cell fragment, 2 unclear, 0 real cells;
+  design spec §1.1). Its feature table is not committed, and no test reproduces it.
+
+Measured on this branch, from the two runs' own outputs: all 366 rows match the default run's
+per-object `area_px`, `d_wall` and `p05_d`; **none** matches the diameter-90 run's. 41 of these 366
+`(well, cell_id)` pairs do not exist in that run at all, and of the 325 that do, not one has the same
+`area_px`. (Earlier versions of this paragraph and of the module docstring said the diameter-90 run,
+and attributed that run's 7.5-minute segmentation time to this table. Both were wrong.)
+
+Since the app now starts a well slide's segmentation at diameter 90 px, **this table describes the
+rule on a different population of detections from the one it will usually see** — that run finds
+fewer, larger objects: 9,104 in-well detections against 9,547, and objects below the 517 px² cutoff
+fell from 177 to 16. (Those four figures were recounted here from the two runs' own per-well records.
+The design spec's §1.1 table says 9,088 for the diameter-90 run; the run's records give 9,104, which
+is 16 more — exactly the number of sub-cutoff objects that row reports. The discrepancy is not
+resolved, so quote 9,104 and say where it was counted.) The two sets inside the table are:
 
 * `calibration` (260) — 30 objects sampled from each of 8 area bins plus 20 from 0–100 µm²,
   labelled independently by two blind labellers with an adjudicator (93% agreement).
 * `heldout` (106) — objects the candidate rule flagged, objects it rescued, and a control group
   kept by both the old and the new rule, labelled the same way afterwards.
 
-**Columns.** `set`, `well` (1–18), `cell_id` (the run's own id), `label`, and the four features
-the rule reads: `area_px` (the segmentation's own pixel count), `d_wall_px` (distance inward from
+**Columns.** `set`, `well` (1–18), `cell_id` (the run's own id), `label`, the four features
+the rule reads — `area_px` (the segmentation's own pixel count), `d_wall_px` (distance inward from
 the fitted wall; negative outside), and `p05_d` and `dark_frac_d` (both against the local quadratic
-background surface). They are the measured values. The regeneration script (Task 6, Step 1 of
+background surface) — and `source_run`, the run above, the same value in all 366 rows. The features
+are the measured values. The regeneration script (Task 6, Step 1 of
 `docs/superpowers/plans/2026-09-17-slide-wells.md`) rounds `d_wall_px` to 3 decimal places and
 `p05_d` and `dark_frac_d` to 6. Nothing here is synthetic.
+
+**What stops the provenance drifting again.** `test_debris_filter.py` asserts that every row names
+`cellpose_default_auto_diameter_2026-09-17`, and pins a sha256 over the objects' identities
+(`well,cell_id,area_px` per row, sorted and LF-joined, so it does not move between checkouts:
+`128991d1…`, recomputed from the default run's own `features.csv`). The label alone could be written
+onto another run's objects; the digest could not. If the table is ever regenerated, re-derive the
+101/145 and 0/88 counts on whatever run it came from before changing either.
 
 **`p05_d` and `dark_frac_d` were not measured by the shipped code.** They were computed by the
 validation script `scratchpad/intensity_features2.py`, and `debris_filter.object_features` was
@@ -65,9 +96,11 @@ objects, and its darkness arm removes 0 of the 88 cells. The minimum-area arm re
 88 cells, at 214, 251, 324, 467 and 499 px² — all below the 517 px² cutoff by design, asserted
 separately so neither count can hide behind the other.
 
-**If you ever check this file by size or digest, the platform matters.** `.gitattributes` has
-`* text=auto` and no `*.csv` entry, so Git stores this table normalised to LF and checks it out
-native: it is 20,343 bytes on Windows (sha256 `1160f6e6…`) and 19,976 bytes on Linux
-(sha256 `bb102b11…`, which is also the digest of the committed blob and therefore the form to
-quote if anything ever pins the fixture by hash). No test asserts either digest today, and
-`csv.DictReader` is line-ending agnostic, so the 366 rows parse identically on both.
+**If you ever check this file by size or whole-file digest, the platform matters.** `.gitattributes`
+has `* text=auto` and no `*.csv` entry, so Git stores this table normalised to LF and checks it out
+native: with the `source_run` column it is 35,726 bytes on Windows (sha256 `79101676…`) and 35,359
+bytes on Linux (sha256 `d50cf7a0…`, which is also the digest of the committed blob). Before that
+column it was 20,343 / 19,976 bytes (`1160f6e6…` / `bb102b11…`). This is exactly why the test's
+provenance digest is taken over the PARSED identity columns instead: it is the same number on both
+platforms. No test asserts a whole-file digest, and `csv.DictReader` is line-ending agnostic, so the
+366 rows parse identically on both.
