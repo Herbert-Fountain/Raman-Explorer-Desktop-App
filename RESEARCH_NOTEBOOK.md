@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-378 entries across 4 months, newest first — the same order as the notebook itself.
+379 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 21 entries
+### 2026-09 — 22 entries
 
+- 2026-09-20 — [The debris rule now runs over every detection of a slide, measured on the real 18 wells](#2026-09-20--the-debris-rule-now-runs-over-every-detection-of-a-slide-measured-on-the-real-18-wells)
 - 2026-09-18 — [Pressing Remove Debris twice no longer logs the same exclusion twice](#2026-09-18--pressing-remove-debris-twice-no-longer-logs-the-same-exclusion-twice)
 - 2026-09-18 — [A debris exclusion is re-derived from its own record, drawn on the image, audited, and computed off the interface thread](#2026-09-18--a-debris-exclusion-is-re-derived-from-its-own-record-drawn-on-the-image-audited-and-computed-off-the-interface-thread)
 - 2026-09-18 — [A well slide's 90 px diameter now holds across a scale change, is never pushed over a recorded segmentation, and "Segment each well separately" is ticked by default](#2026-09-18--a-well-slides-90-px-diameter-now-holds-across-a-scale-change-is-never-pushed-over-a-recorded-segmentation-and-segment-each-well-separately-is-ticked-by-default)
@@ -412,6 +413,140 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The debris rule now runs over every detection of a slide, measured on the real 18 wells
+
+### Motivation
+
+The debris rule itself (`raman/imaging/debris_filter.py`) and the exclusion machinery around it
+(`debris_exclusion.py`, the Remove Debris handler) were both built, but nothing joined them: the driver that
+walks the pixels of every detection, measures it and returns the verdicts did not exist. `_on_remove_debris`
+called `debris_filter.classify_cells`, which was not there, so every press raised `AttributeError` into the
+handler's error path and excluded nothing. The plan left the driver unowned — this task's dependency note
+said another task would build it, that task had already landed without it, and no later task claimed it —
+so it is built here, and the plan now says so.
+
+### What was implemented
+
+`debris_filter.classify_cells(snapshot, bf, *, shapes=None, progress=None, **thresholds)` returns
+`{"verdicts": {cell_id: metrics}, "policy": record}`:
+
+- `snapshot` is the cell dicts the handler reads on the interface thread (`id`, `x`, `y`, `area_px`,
+  `outline`), `bf` the bright field, `shapes` the fitted well circles (`slide_region_wells`).
+- `verdicts` names only the detections the rule calls debris, each with the four metrics a stored verdict is
+  re-derived from (`area_px`, `p05_d`, `d_wall_px`, `dark_frac_d`), so `is_debris` re-derives `True` from
+  every one of them under the returned record. `mark` stores them on the cell.
+- `policy` is the record that judged them, built from the same settings the measurement used.
+- `progress` is reported as a fraction, at most ~100 times per run, ending at 1.0.
+
+Each detection's outline is rasterized once with `skimage.draw.polygon` — the rasterizer the validation
+script used — in its own bounding box, and pasted into the window of every detection whose ring reaches it.
+Neighbours are found through a grid index; rasterized outlines are dropped once the sweep has passed them.
+
+### Methodological decisions
+
+**The darkness features are measured exactly as they were validated, and the area is the segmentation's
+own.** The validation script fitted the quadratic background to the empty pixels of the object's bounding
+box ± 40 px, excluding every detection's pixels, and took each object's pixels from the polygon of its
+Cellpose outline; `area_px` in the validation table is the segmentation's own pixel count, not the
+polygon's. The driver does the same: the outline raster measures darkness, the recorded `area_px` is the
+area handed to the rule, and the raster's count is used for the area only when no count was recorded (the
+outline's count and the label's count differ by more than 10% for 3 of 300 detections of well 1, and by 64%
+for one).
+
+**One window per detection, never the whole crop.** `object_features` finds the object's pixels with a pass
+over everything it is handed: ~62 ms per detection on a 6600 × 6600 well crop against ~0.8 ms for a window,
+which over ~9,000 detections is minutes of pure overhead for features that are bit-identical. Measured over
+all 18 real wells, the driver's extra allocation peaks at 6–10 MB against a 170 MB crop, and one detection
+costs 6.6 ms end to end.
+
+**An unmeasured detection keeps its real area, and loses only its darkness.** Where `object_features`
+returns None — no background left to fit, or a surface extrapolated through the floor — the driver passes
+NaN for `p05_d` and `dark_frac_d` and the real area. The darkness arm then never removes an unmeasured
+object and the size arm still does. Passing NaN for the area as well would switch the validated size arm off
+for exactly the crowded and wall-side crumbs that come back None. The same holds for a detection with no
+usable outline: its darkness cannot be measured, its area is still known.
+
+**The wall distance is measured from the circle the detection is in, and is NaN when there is no circle.**
+The largest distance over the fitted circles is the detection's own well's when its centroid is inside one,
+and negative when it is outside every one — so darkness, which is not trustworthy in the wall's shadow,
+cannot remove a detection sitting on the PDMS between wells either. With no circle recorded at all there is
+no wall to measure from, so the distance is NaN: the darkness arm, which was validated only inside fitted
+wells and behind its 200 px wall margin, cannot act, and the size arm still can. This is the conservative
+direction for a rule that deletes data from every statistic, and it is why the rule is run on the SLIDE,
+where the circles are, rather than on a well opened as its own session, where they are not.
+
+**The record cannot quote a setting the verdict did not use.** The thresholds, the background ring
+(`pad_px`) and the scale form one settings set: the thresholds go to `classify`, `pad_px` to
+`object_features`, and all of them to `policy()`. The ring decides whether a crowded object is measured at
+all — through 30 px a ringed crumb is unmeasured and kept, through the shipped 40 px it is measured and
+removed — so a record quoting the wrong one would re-derive a different verdict.
+
+**No matplotlib anywhere in the rule.** The driver runs on a Qt worker thread, where
+`matplotlib.path` + numpy has hard-crashed this app with no catchable error (`_on_compute_readouts` stays
+on the main thread for that reason). The outlines are rasterized with skimage, and a test scans the
+module's imports.
+
+### Verification
+
+**On the real slide, all 18 wells** (`E:\…\Full Slide All Wells 10x.tif`, 50000 × 24933 uint16, 2.52 GB),
+with the real Cellpose outlines of the run the validation table was built from (10,976 detections):
+
+- **The published validation is reproduced from the pixels, not from the table:** of the 145 objects
+  labelled debris, wall-or-PDMS or fibre-or-scratch, the driver removes **101**; of the 88 labelled real
+  cells, the darkness arm removes **0** and the size arm removes **5** (the 214–499 px² ones, below the
+  cutoff by design). That is exactly what `test_debris_filter` asserts from the committed feature table,
+  now measured end to end by the shipped code.
+- `d_wall_px` matches the table for all 366 labelled objects to **0.0005 px** (the table is rounded to 3
+  decimals).
+- `p05_d` matches the validation script to a **median 0.0005** and a worst 0.104, and `dark_frac_d` to
+  0.053. That is the sub-sample draw the fixture's README predicted: the script drew every object's
+  background sub-sample from one generator shared across all 18 wells, the shipped function reseeds per
+  object. **No verdict moved** among the 366. **Four** detections of 10,976 that the script measured now
+  come back unmeasured — the objects whose fitted surface goes through the floor, which the script clamped
+  and the shipped function refuses.
+- **Cost:** 2.2–6.8 s per well, **73 s for the whole slide**, 6.6 ms per detection, with the extra
+  allocation peaking at 6–10 MB per well beside a 170 MB crop. 84–100 progress reports per well.
+- **The slide's own coordinate frame** (what the app passes: whole-image coordinates, read lazily from the
+  tiled BigTIFF) gives the **same verdicts** as the per-well crops for well 1; three objects' `p05_d` move
+  in the fourth decimal because their background ring reaches past the crop's edge in the slide frame,
+  which is a difference in the pixels available, not in the code.
+
+**Unit tests.** `src/raman/imaging/test_debris_filter.py`: **54 passed** (46 before; 8 new). They pin: the
+verdicts and their re-derivation through `is_debris`; the wall distance taken from the circle the detection
+is in, negative outside every circle and NaN with none; that `object_features` is handed a window whose
+features are bit-identical to the whole image's and every other detection as `occupied` (the ordinary object
+reads dark if its bright neighbour is left in the background); the real area with NaN darkness for an
+unmeasured detection and for one with no outline; the ring and the thresholds quoted by the record being the
+ones measured with; the progress fractions; and no matplotlib import.
+`src/raman/targeting/test_debris_gating.py`: **13 passed**, including a new test that drives the real handler
+with the real driver and only the worker made inline — the other handler tests fake the driver, so without it
+a missing or mis-named driver passes the whole file, which is how this gap shipped.
+
+**Mutations.** Nine single-statement mutations, each applied alone and restored byte for byte, each turning
+its guarding test red on an assertion: the whole image instead of a window; the neighbours not handed over;
+`object_features` given the module's ring instead of the one asked for; the record quoting the module's ring
+instead of the one used; an unmeasured detection's area blanked to NaN as well; the wall measured from the
+first circle instead of the one the detection is in; no circle read as infinitely far from the wall; the
+segmentation's own area overwritten by the outline's raster; progress never reaching 1.0.
+
+Static guards green: `test_codebase_metrics`, `test_no_dangling_globals`, `test_no_bare_prints`,
+`test_self_attrs_exist`.
+
+### Known limitations
+
+- **No interface yet.** The "Remove Debris" group of spec §3.3 (Enabled, minimum area, darkness, the counts
+  line, Show Excluded, Restore All) is still unbuilt and unowned by any task, so the rule can only be run
+  from code. The handlers it will connect to are in place, and the driver now takes the thresholds that
+  group offers.
+- **A well opened on its own has no circles in state**, so the wall distance is NaN there and only the size
+  arm acts. Run the rule on the slide, before Save Slide Wells, which is also the order `gui_flows --flow
+  slide_wells` drives.
+- The stored evidence still does not survive a save (`mosaic_cells.csv` keeps `excluded` and `excl_reason`,
+  not `debris_metrics`/`debris_policy`), so after a reopen every debris exclusion is kept but cannot be
+  re-derived. Unchanged by this entry; it belongs to the session format.
+- The rule is not cancellable mid-run. A second press supersedes the first through `qt_worker`'s group, but
+  the superseded worker finishes its ~73 s and its result is dropped.
 
 ## 2026-09-18 — Pressing Remove Debris twice no longer logs the same exclusion twice
 

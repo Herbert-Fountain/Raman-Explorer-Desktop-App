@@ -421,7 +421,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
             for tx in range(win[2] // _NEIGHBOUR_TILE_PX, (win[3] - 1) // _NEIGHBOUR_TILE_PX + 1):
                 near.update(grid.get((ty, tx), ()))
         for j in sorted(near - {i}):
-            pass
+            _paste(occupied, win, _mask_of(j), shapes_[j][1])
         if not np.isfinite(area[i]) and obj.any():
             area[i] = float(obj.sum())
         feat = object_features(np.asarray(image[win[0]:win[1], win[2]:win[3]]), obj,
