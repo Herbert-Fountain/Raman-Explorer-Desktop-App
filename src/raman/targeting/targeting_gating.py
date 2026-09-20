@@ -20,6 +20,21 @@ else:
     _Base = object
 
 
+def _audit_action(action, cell):
+    """``action``, suffixed ``_but_gated`` when ``cell`` came out of the recompute STILL excluded.
+
+    One helper for every route that WITHDRAWS an exclusion, because each of them writes a row into
+    exclusions_log.csv and a row that says "restored" for a cell a region or include polygon still keeps
+    out contradicts itself. The three debris routes disagreed three ways on one scene (a region polygon
+    over the freed cell), measured through the real handlers: the gate recompute's own re-derivation
+    wrote `restored_debris_rederived` beside `{'excluded': True, 'excl_reason': 'region'}`,
+    `_on_restore_debris` wrote a bare `restored_debris` because it audited BEFORE its own recompute and
+    so could never see the gate, and only the click suffixed. The base still names the route — which
+    verdict was withdrawn, and by what — while the suffix is the fact about the cell.
+    """
+    return f"{action}_but_gated" if action.startswith("restored") and cell.get("excluded") else action
+
+
 class GatingMixin(_Base):
     def _recompute_spatial_gates(self):
         """Re-derive each cell's exclusion from the saved gate sources so they
@@ -100,7 +115,7 @@ class GatingMixin(_Base):
             if not c.get("excluded"):
                 self._append_exclusion_log(c, "restored_no_nucleus")   # provenance for the re-inclusion
         for c in _dbg_freed:      # the rule withdrew its verdict: audited like any re-inclusion
-            self._append_exclusion_log(c, "restored_debris_rederived")
+            self._append_exclusion_log(c, _audit_action("restored_debris_rederived", c))
         if _dbg_stuck:
             self._log(f"{_dbg_stuck} debris exclusion(s) could not be re-derived (no stored metrics "
                       f"or an unreadable policy) and were kept as they are. Press Restore Debris "
@@ -395,8 +410,8 @@ class GatingMixin(_Base):
         # out (region/include polygon), don't claim it was fully restored. Suffixed rather than
         # replaced so the debris arm keeps saying which verdict it withdrew
         # ("restored_debris_but_gated"), while the manual arm's row is the same string it always was.
-        if action.startswith("restored") and target.get("excluded"):
-            action += "_but_gated"
+        # Through the shared helper, because the other two withdrawal routes owe the same row.
+        action = _audit_action(action, target)
         self._append_exclusion_log(target, action)
         self._show_mosaic_cells()
         # Repaint the canvas so the exclusion is visible immediately: the status
@@ -555,12 +570,15 @@ class GatingMixin(_Base):
         gate polygon are different decisions and Restore All is about this rule."""
         from raman.imaging import debris_exclusion as _dbx
         freed = _dbx.restore(self._state.get("mosaic_cells") or [])
-        for c in freed:
-            self._append_exclusion_log(c, "restored_debris")
         if freed:
             self._mark_dirty()
         self._invalidate_sample_pts_cache()
         self._recompute_spatial_gates()      # a freed cell may still be gated out by a polygon
+        # Audited AFTER the recompute, so a cell a region/include polygon still keeps out gets the
+        # `_but_gated` row the click has always written. Auditing first — which is what this did — meant
+        # the gate had not been applied yet and every row read as a clean restore, whatever followed.
+        for c in freed:
+            self._append_exclusion_log(c, _audit_action("restored_debris", c))
         self._show_mosaic_cells()
         # A freed cell's Raman re-ENTERS the point list and every statistic, which needs the same
         # propagation as removing it: both point caches nulled (acquired_points_disp is returned

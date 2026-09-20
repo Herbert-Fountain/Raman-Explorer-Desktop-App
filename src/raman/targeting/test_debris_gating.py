@@ -40,6 +40,20 @@ def _gate_ns(cells, decide=None):
     return ns
 
 
+def _audited(ns):
+    """Every ``(cell, action)`` this namespace wrote to exclusions_log.csv, through EITHER audit helper.
+
+    A bulk withdrawal writes its rows through `_append_exclusion_logs` (one open for N rows; the
+    per-row helper re-reads the whole log to check its header, which made a 3,000-row removal 14.6 s of
+    frozen GUI) and a single click through `_append_exclusion_log`. A test that watched only one of them
+    would pass for a handler that audited through the other, so every assertion here reads both.
+    """
+    rows = [(c.args[0], c.args[1]) for c in ns._append_exclusion_log.call_args_list]
+    for call in ns._append_exclusion_logs.call_args_list:
+        rows += [(cell, call.args[1]) for cell in call.args[0]]
+    return rows
+
+
 def test_a_debris_exclusion_survives_the_gate_recompute():
     cells = [_debris_cell()]
     _gate_ns(cells)._recompute_spatial_gates()
@@ -543,3 +557,51 @@ def test_a_click_restore_that_leaves_the_cell_gated_out_does_not_claim_a_restore
     assert cells[0]["excluded"] is True and cells[0]["excl_reason"] == "region"
     assert "debris_metrics" not in cells[0], "the withdrawn verdict goes even when a gate keeps the cell out"
     ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris_but_gated")
+
+
+# ------------------------------------- all three withdrawal routes write the SAME provenance
+_WITHDRAWAL_ROUTES = {
+    "recompute": ("_recompute_spatial_gates", (), "restored_debris_rederived"),
+    "restore_all": ("_on_restore_debris", (), "restored_debris"),
+    "click": ("_toggle_cell_exclusion", (20.5, 19.5), "restored_debris"),
+}
+
+
+def _withdrawal_ns(cells):
+    """A namespace running the REAL recompute, Restore Debris Exclusions and click on one scene, with a
+    rule that no longer calls the object debris (so the recompute's own re-derivation frees it too)."""
+    ns = _gate_ns(cells, decide=lambda m, p: False)
+    ns._on_restore_debris = types.MethodType(GatingMixin._on_restore_debris, ns)
+    ns._toggle_cell_exclusion = types.MethodType(GatingMixin._toggle_cell_exclusion, ns)
+    return ns
+
+
+@pytest.mark.parametrize("route", sorted(_WITHDRAWAL_ROUTES))
+def test_every_route_that_withdraws_a_debris_verdict_says_whether_a_GATE_still_holds(route):
+    """Three routes withdraw a debris verdict — the gate recompute's own re-derivation, Restore Debris
+    Exclusions, and the click — and each writes a row into exclusions_log.csv, which these docstrings
+    call the provenance record. On one scene (a region polygon over the freed cell) they disagreed
+    three ways, measured through the real handlers before this fix: the recompute wrote
+    `restored_debris_rederived` for a cell that came out {'excluded': True, 'excl_reason': 'region'} —
+    a row contradicting itself — `_on_restore_debris` wrote a bare `restored_debris` because it audited
+    BEFORE its own recompute and so could never see the gate, and only the click suffixed
+    `_but_gated`. The base names the route, which is worth keeping; the suffix is the fact about the
+    cell, and that has to read the same whichever route withdrew the verdict.
+
+    The parametrised control is the same scene with no polygon: an unsuffixed row from every route.
+    """
+    method, args, base = _WITHDRAWAL_ROUTES[route]
+    gated = [_debris_cell()]
+    ns = _withdrawal_ns(gated)
+    ns._state["region_polys"] = [[[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]]]
+    getattr(ns, method)(*args)
+    assert gated[0]["excluded"] is True and gated[0]["excl_reason"] == "region", \
+        f"control ({route}): the polygon does keep this cell out"
+    assert _audited(ns) == [(gated[0], f"{base}_but_gated")], \
+        f"{route} claimed a restore for a cell a region polygon still excludes"
+
+    free = [_debris_cell()]
+    ns_free = _withdrawal_ns(free)
+    getattr(ns_free, method)(*args)
+    assert free[0].get("excluded") is False, f"control ({route}): with no polygon the cell is freed"
+    assert _audited(ns_free) == [(free[0], base)], f"control ({route}): the unsuffixed row"
