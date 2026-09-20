@@ -250,6 +250,35 @@ def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch
     assert "Excluded 0 of 2" in last, f"the second press claimed a removal: {last!r}"
 
 
+def test_remove_debris_says_how_many_objects_were_too_large_to_measure(monkeypatch):
+    """The driver refuses a detection whose window or object pixel count is over the measurement
+    ceiling — one Cellpose detection that follows a scratch across a well would otherwise cost
+    gigabytes for that one object. Refused means UNJUDGED by darkness, so the count has to reach the
+    operator: "Excluded 1 of 2" with two objects silently unmeasured is a number that reads as a
+    complete pass over the image and is not one. The control is the ordinary run, which says nothing."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+    _patch_rule_and_worker(
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+            "verdicts": {}, "policy": dict(_POLICY),
+            "refused": [{"id": 1, "window_px": 43560000, "object_px": None, "over": "window"},
+                        {"id": 2, "window_px": 9000, "object_px": 700000, "over": "object"}]})
+    ns._on_remove_debris()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "2" in said and "too large to measure" in said, \
+        f"the two unmeasured objects were not reported: {said!r}"
+    assert any(c.kwargs.get("color") == "orange" for c in ns._log.call_args_list), \
+        "an unjudged object is a caveat on the result, not a routine line"
+
+    quiet = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+            "verdicts": {}, "policy": dict(_POLICY), "refused": []})
+    quiet._on_remove_debris()
+    assert "too large" not in " ".join(str(c) for c in quiet._log.call_args_list), \
+        "control: a run that measured everything says nothing about ceilings"
+
+
 def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(monkeypatch):
     """Verdicts are keyed by cell id, and a re-segmentation renumbers every cell from 1: id 2 after it
     is a different object. Because the rule now runs off the UI thread, the operator can re-segment (or

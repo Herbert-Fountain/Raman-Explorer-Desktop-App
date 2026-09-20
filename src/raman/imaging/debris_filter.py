@@ -72,6 +72,22 @@ BACKGROUND_SAMPLE_SEED = 0
 #: a one-sided ring (a touching neighbour excluded) can extrapolate the surface through zero.
 BACKGROUND_FLOOR_FRAC = 0.05
 
+# ---- what ONE detection may cost -------------------------------------------------------------------
+# MAX_BACKGROUND_SAMPLES caps the FIT, not the measurement's memory. ``object_features`` allocates two
+# int64 index arrays over its window's background (``np.nonzero(~taken)``) and a six-column float64
+# design matrix over every pixel of the object, so its peak transient is, measured with tracemalloc on
+# the app's float32 bright field, about **17.0 B per window pixel** (a thin ring: 16.3 MB at 1.0 Mpx,
+# 64.9 MB at 4.0, 145.9 MB at 9.0) **plus 128 B per object pixel** (a solid object: 95.4 MB at 0.78 Mpx,
+# 382.3 MB at 3.13, 860.9 MB at 7.05). A Cellpose detection that follows a scratch or a wall mark across
+# a well has a 6600 x 6600 box on this slide — 0.7-4 GB for one object, on top of a bright field that is
+# already ~5 GB there. The two ceilings below bound that at roughly 65 MB + 61 MB for one detection.
+# Nothing the rule was validated on comes near them: the largest of the 366 labelled objects is
+# 10,999 px, and at the validated 0.933 µm/px a 2000 x 2000 window is 1866 µm across.
+#: A detection whose CLIPPED box plus its background ring covers more pixels than this is not measured.
+MAX_WINDOW_PX = 4_000_000
+#: A detection with more pixels of its own than this is not measured.
+MAX_OBJECT_PX = 500_000
+
 LABELS = ("kept", "small", "dark")
 
 
@@ -236,7 +252,8 @@ def is_debris(metrics, policy):
 
 def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
            large_area_px=LARGE_AREA_PX, large_dark_frac=LARGE_DARK_FRAC, remove_dark=True,
-           pad_px=BACKGROUND_PAD_PX, um_per_px=None) -> dict:
+           pad_px=BACKGROUND_PAD_PX, max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX,
+           um_per_px=None) -> dict:
     """The record stored beside every debris decision, so a later scale change re-derives rather than
     silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known.
 
@@ -249,12 +266,18 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
     ``MAX_BACKGROUND_SAMPLES`` and ``BACKGROUND_SAMPLE_SEED`` are quoted from the module because
     ``object_features`` reads them from there too; the last two choose which empty pixels the surface is
     fitted to, and a different choice moves the features.
+
+    ``max_window_px`` / ``max_object_px`` are recorded for the same reason as the ring: they decide
+    whether a detection is measured AT ALL (:func:`classify_cells` refuses one above them, so its
+    darkness reads NaN and only the size arm can act on it), and two runs that measured different
+    objects must not leave the same record.
     """
     return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
             "dark_wall_margin_px": float(wall_margin_px),
             "large_area_px": int(large_area_px), "large_dark_frac": float(large_dark_frac),
             "dark_pixel_ratio": float(DARK_PIXEL_RATIO),
             "background_floor_frac": float(BACKGROUND_FLOOR_FRAC), "background_pad_px": int(pad_px),
+            "max_window_px": int(max_window_px), "max_object_px": int(max_object_px),
             "min_background_samples": int(MIN_BACKGROUND_SAMPLES),
             "max_background_samples": int(MAX_BACKGROUND_SAMPLES),
             "background_sample_seed": int(BACKGROUND_SAMPLE_SEED), "remove_dark": bool(remove_dark),
@@ -280,8 +303,13 @@ def _outline_box(outline, h, w):
     """``(polygon, box)`` for a usable outline, or ``None``.
 
     Usable means at least three finite ``[x, y]`` vertices. ``box`` is ``(y0, y1, x0, x1)``, inclusive:
-    the whole pixels the vertices span, CLIPPED to the ``h`` x ``w`` image, so a stray outline can never
-    make the driver allocate more than the image. ``None`` as well when the outline lies wholly off it.
+    the whole pixels the vertices span, CLIPPED to the ``h`` x ``w`` image. ``None`` as well when the
+    outline lies wholly off it.
+
+    The clip bounds the box in PIXELS, not the measurement in BYTES: measuring one detection costs about
+    17 B per window pixel and 128 B per object pixel, so a detection whose clipped box is the whole well
+    crop still costs gigabytes. :data:`MAX_WINDOW_PX` / :data:`MAX_OBJECT_PX` are what bound the bytes,
+    and :func:`classify_cells` refuses a detection above them.
     """
     if outline is None:
         return None
@@ -334,8 +362,9 @@ def _wall_distances(xs, ys, circles):
 def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_AREA_PX,
                    dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
                    large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, pad_px=BACKGROUND_PAD_PX,
-                   um_per_px=None) -> dict:
-    """Judge every detection on the bright field: ``{"verdicts": {cell_id: metrics}, "policy": record}``.
+                   max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX, um_per_px=None) -> dict:
+    """Judge every detection on the bright field:
+    ``{"verdicts": {cell_id: metrics}, "policy": record, "refused": [...]}``.
 
     The driver the Remove Debris button runs, on a worker thread: numpy and skimage only, never
     matplotlib (``_on_compute_readouts`` explains why that matters off the UI thread).
@@ -354,6 +383,12 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
     :data:`VERDICT_METRICS` it was judged on, as plain floats; :func:`is_debris` re-derives True from
     every one of them under ``policy``. Kept detections, and detections without an id, are not named.
 
+    ``refused`` names every detection too large to measure within :data:`MAX_WINDOW_PX` /
+    :data:`MAX_OBJECT_PX` — ``{"id", "window_px", "object_px", "over"}`` each, in the order they were
+    reached — so the caller can report how many objects went unmeasured instead of quietly judging fewer
+    than it was given. ``object_px`` is ``None`` for one refused on its window, whose mask was never
+    rasterized.
+
     How each detection is measured, and why:
 
     * **A window, never the whole image.** ``object_features`` is handed the detection's box +- ``pad_px``,
@@ -365,10 +400,17 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
       validated on; the outline's raster is used for the darkness features and, only when no count was
       recorded, for the area.
     * **An unmeasured detection keeps its real area.** Where ``object_features`` returns None (no
-      background left to fit, or a surface through the floor) or there is no usable outline, ``p05_d`` and
-      ``dark_frac_d`` are NaN and the area is still the real one. The darkness arm then never removes it
-      and the size arm still does; a NaN area would switch the size arm off for exactly the crowded and
-      wall-side crumbs that come back None.
+      background left to fit, or a surface through the floor), there is no usable outline, or the
+      detection is refused as too large, ``p05_d`` and ``dark_frac_d`` are NaN and the area is still the
+      real one. The darkness arm then never removes it and the size arm still does; a NaN area would
+      switch the size arm off for exactly the crowded and wall-side crumbs that come back None.
+    * **A ceiling on what one detection may cost.** ``_outline_box`` clips the box to the image, which
+      bounds the window in pixels but not the measurement in bytes: ~17 B per window pixel and ~128 B per
+      object pixel (see :data:`MAX_WINDOW_PX`), so one detection following a scratch across a well is
+      gigabytes. Such a detection is refused BEFORE its window is allocated, which is why the window
+      check comes first and the object-pixel check as soon as the mask exists. A refusal with no recorded
+      ``area_px`` leaves the area NaN and the detection kept — it is named in ``refused`` either way, so
+      an operator sees that it was not judged rather than trusting a verdict that was never made.
     * **The wall distance comes from the circle the centroid is in** (:func:`_wall_distances`). With no
       circle recorded it is NaN, so the darkness arm — validated only inside fitted wells, behind its wall
       margin — cannot act and the size arm still can. Outside every circle it is negative, likewise.
@@ -380,7 +422,8 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
     rule = {"min_area_px": min_area_px, "dark_p05": dark_p05, "wall_margin_px": wall_margin_px,
             "large_area_px": large_area_px, "large_dark_frac": large_dark_frac,
             "remove_dark": remove_dark}
-    record = policy(pad_px=pad_px, um_per_px=um_per_px, **rule)
+    record = policy(pad_px=pad_px, max_window_px=max_window_px, max_object_px=max_object_px,
+                    um_per_px=um_per_px, **rule)
     image = bf if hasattr(bf, "shape") else np.asarray(bf)
     if len(image.shape) != 2:
         raise ValueError(f"classify_cells needs a 2-D grey bright field, got shape {image.shape}")
@@ -401,6 +444,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
     p05 = np.full(n, np.nan)
     dark = np.full(n, np.nan)
     masks: dict = {}
+    refused: list = []
 
     def _mask_of(j):
         if j not in masks:
@@ -414,20 +458,33 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
         y0, y1, x0, x1 = box = shapes_[i][1]
         win = (max(0, y0 - pad_px), min(h, y1 + pad_px + 1), max(0, x0 - pad_px), min(w, x1 + pad_px + 1))
         size = (win[1] - win[0], win[3] - win[2])
-        obj, occupied = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool)
-        _paste(obj, win, _mask_of(i), box)
-        near = set()
-        for ty in range(win[0] // _NEIGHBOUR_TILE_PX, (win[1] - 1) // _NEIGHBOUR_TILE_PX + 1):
-            for tx in range(win[2] // _NEIGHBOUR_TILE_PX, (win[3] - 1) // _NEIGHBOUR_TILE_PX + 1):
-                near.update(grid.get((ty, tx), ()))
-        for j in sorted(near - {i}):
-            _paste(occupied, win, _mask_of(j), shapes_[j][1])
-        if not np.isfinite(area[i]) and obj.any():
-            area[i] = float(obj.sum())
-        feat = object_features(np.asarray(image[win[0]:win[1], win[2]:win[3]]), obj,
-                               occupied=occupied, pad_px=pad_px)
-        if feat is not None:
-            p05[i], dark[i] = feat["p05_d"], feat["dark_frac_d"]
+        window_px = int(size[0]) * int(size[1])
+        if window_px > max_window_px:
+            # Before the window is allocated, which is the only place the cost can be bounded: the box
+            # is already clipped to the image, and the image is what is too big. Its darkness stays NaN.
+            refused.append({"id": cells[i].get("id"), "window_px": window_px,
+                            "object_px": None, "over": "window"})
+        else:
+            obj, occupied = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool)
+            _paste(obj, win, _mask_of(i), box)
+            object_px = int(obj.sum())
+            if not np.isfinite(area[i]) and object_px:
+                area[i] = float(object_px)          # before the next check: a refusal keeps its real area
+            if object_px > max_object_px:
+                refused.append({"id": cells[i].get("id"), "window_px": window_px,
+                                "object_px": object_px, "over": "object"})
+            else:
+                near = set()
+                for ty in range(win[0] // _NEIGHBOUR_TILE_PX, (win[1] - 1) // _NEIGHBOUR_TILE_PX + 1):
+                    for tx in range(win[2] // _NEIGHBOUR_TILE_PX,
+                                    (win[3] - 1) // _NEIGHBOUR_TILE_PX + 1):
+                        near.update(grid.get((ty, tx), ()))
+                for j in sorted(near - {i}):
+                    _paste(occupied, win, _mask_of(j), shapes_[j][1])
+                feat = object_features(np.asarray(image[win[0]:win[1], win[2]:win[3]]), obj,
+                                       occupied=occupied, pad_px=pad_px)
+                if feat is not None:
+                    p05[i], dark[i] = feat["p05_d"], feat["dark_frac_d"]
         if k % 256 == 0:
             for j in [j for j in masks if shapes_[j][1][1] < win[0]]:
                 del masks[j]
@@ -445,7 +502,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
                                         "d_wall_px": float(d_wall[i]), "dark_frac_d": float(dark[i])}
     if progress is not None:
         progress(1.0)
-    return {"verdicts": verdicts, "policy": record}
+    return {"verdicts": verdicts, "policy": record, "refused": refused}
 
 
 def area_um2(area_px, um_per_px):

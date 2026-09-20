@@ -508,6 +508,18 @@ class GatingMixin(_Base):
                       f"{pol.get('min_area_px')} px², darkness {pol.get('dark_p05')}, validated at "
                       f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
                       f"point list and from every statistic; press Restore Debris Exclusions to undo.")
+            # A refused detection was not judged on its darkness at all, so the count above is a pass
+            # over fewer objects than the image holds. Say so: "Excluded 1 of 2" reads as a complete
+            # pass, and an operator who is not told will take an unmeasured wall mark for a kept cell.
+            _refused = list(res.get("refused") or ())
+            if _refused:
+                self._log(f"{len(_refused)} object(s) were too large to measure safely (over "
+                          f"{pol.get('max_window_px')} window px or {pol.get('max_object_px')} object "
+                          f"px — one detection that follows a scratch or a wall mark across a well can "
+                          f"cost gigabytes on its own). Their darkness is unmeasured, so only the "
+                          f"minimum-area arm judged them: "
+                          f"{', '.join(str(r.get('id')) for r in _refused[:10])}"
+                          f"{' …' if len(_refused) > 10 else ''}.", color="orange")
 
         def _err(exc):
             self._log(f"The debris rule could not be run: {exc}", color="red")

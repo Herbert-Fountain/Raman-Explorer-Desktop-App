@@ -734,6 +734,106 @@ def test_classify_cells_records_the_ring_it_measured_with():
     assert set(narrow["verdicts"]) == set(), "through a 30 px ring it is unmeasured and, at 900 px, kept"
 
 
+def test_classify_cells_refuses_a_detection_too_large_to_measure_and_names_it(monkeypatch):
+    """A ceiling on what one detection may cost, because ``_outline_box``'s clip bounds the window in
+    PIXELS and the measurement's cost is in BYTES. ``object_features`` allocates two int64 index arrays
+    over the window's background (``np.nonzero(~taken)``) and a 6-column float64 design matrix over
+    every pixel of the object: measured with tracemalloc on the app's float32 bright field,
+    **17.0 B per window pixel** (a thin ring: 16.3 MB at 1.0 Mpx, 64.9 at 4.0, 145.9 at 9.0) plus
+    **128 B per object pixel** (a solid detection: 95.4 MB at 0.78 Mpx, 382.3 at 3.13, 860.9 at 7.05).
+    One Cellpose detection that follows a scratch or a wall mark across a well is a 6600 x 6600 box on
+    the real slide, so ~0.7-4 GB for one object — on top of a bright field that is already ~5 GB there.
+    ``MAX_BACKGROUND_SAMPLES`` caps the FIT, not either allocation.
+
+    Refused is not measured-and-kept: the detection goes down the path the driver already has for an
+    unmeasurable one — NaN ``p05_d``/``dark_frac_d`` and its REAL area — so the darkness arm cannot act
+    on it and the size arm still can, and it is NAMED in the returned record so the handler can report
+    it instead of silently judging fewer objects than it was given.
+    """
+    img = np.full((2400, 2400), 20000.0, dtype=np.float32)
+    ordinary = _square(1, 60, 60, 30)                        # the control: measured, and kept
+    sprawl = _band(2, 200, 200, 2100, 2100, area=900)        # window 4.75 Mpx, area above the cutoff
+    crumb = _band(3, 250, 250, 2000, 2000, area=250)         # window 4.33 Mpx, a real 250 px crumb
+    shapes = {"A1": _circle(1200, 1200, 1190)}
+    calls = []
+    real = dbf.object_features
+    monkeypatch.setattr(dbf, "object_features",
+                        lambda image, mask, **kw: (calls.append(np.shape(image)),
+                                                   real(image, mask, **kw))[1])
+    res = dbf.classify_cells([ordinary, sprawl, crumb], img, shapes=shapes)
+
+    assert calls and max(int(np.prod(s)) for s in calls) <= dbf.MAX_WINDOW_PX, \
+        f"object_features was handed {calls}: the refusal must come BEFORE the allocation"
+    assert len(calls) == 1, "only the ordinary detection may be measured"
+    assert [r["id"] for r in res["refused"]] == [2, 3], res["refused"]
+    assert all(r["window_px"] > dbf.MAX_WINDOW_PX for r in res["refused"])
+    assert set(res["verdicts"]) == {3}, "the refused crumb is still small; the refused sprawl is kept"
+    assert res["verdicts"][3]["area_px"] == 250.0, "its REAL area, so the size arm still works"
+    assert np.isnan(res["verdicts"][3]["p05_d"]) and np.isnan(res["verdicts"][3]["dark_frac_d"])
+    assert is_debris(res["verdicts"][3], res["policy"]) is True
+    assert res["policy"]["max_window_px"] == dbf.MAX_WINDOW_PX, "the ceiling is part of the record"
+    assert res["policy"]["max_object_px"] == dbf.MAX_OBJECT_PX
+
+    loose = dbf.classify_cells([ordinary], img, shapes=shapes,
+                               max_window_px=10 ** 9, max_object_px=10 ** 9)
+    assert loose["refused"] == [], "control: nothing is refused when the ceilings are lifted"
+    assert loose["policy"] == policy(max_window_px=10 ** 9, max_object_px=10 ** 9)
+    tight = dbf.classify_cells([ordinary], img, shapes=shapes, max_object_px=100)
+    assert [r["id"] for r in tight["refused"]] == [1], "the object-pixel ceiling refuses too"
+    assert tight["refused"][0]["object_px"] == 900, "counted from its own mask, not from area_px"
+
+    # The refusal must not cost the detection its area: with no usable count from segmentation the area
+    # still comes from the mask, so the size arm judges a refused crumb exactly as it judges an
+    # unmeasurable one. (A NaN area would switch that arm off and keep the crumb.)
+    nameless = _square(4, 60, 60, 16, area=0)
+    counted = dbf.classify_cells([nameless], img, shapes=shapes, max_object_px=100)
+    assert [r["object_px"] for r in counted["refused"]] == [256]
+    assert counted["verdicts"][4]["area_px"] == 256.0, "its mask's own count, measured before refusing"
+
+
+def test_the_measurement_ceilings_leave_every_real_cell_measured():
+    """The ceilings must refuse only the pathological. The largest object in the 366-object validation
+    set is 10,999 px, and a detection that size has a box of a few hundred pixels a side — so the
+    shipped ceilings sit more than an order of magnitude above anything the rule was validated on,
+    while a 2000 x 2000 window (~65 MB of window-proportional transients) and a 707 x 707 solid object
+    (~61 MB) are already far past any cell at the validated 0.933 µm/px: 1866 µm and 660 µm across."""
+    with open(FIXTURE, newline="", encoding="utf-8") as fh:
+        biggest = max(float(r["area_px"]) for r in csv.DictReader(fh))
+    assert biggest == 10999.0, "the validation set's largest object moved; re-check the ceilings"
+    assert dbf.MAX_OBJECT_PX >= 20 * biggest
+    # A box that holds that many pixels, plus the background ring, against the window ceiling.
+    side = np.sqrt(biggest) + 2 * BACKGROUND_PAD_PX
+    assert dbf.MAX_WINDOW_PX >= 20 * side ** 2
+
+
+def test_the_refusal_is_what_bounds_the_bytes_one_detection_can_cost():
+    """The claim is about BYTES, so it is measured in bytes. One scratch-shaped detection — a thin
+    diagonal strip whose bounding box is the whole image, the shape a Cellpose detection that follows a
+    scratch or a wall mark actually has — through the same driver with the ceiling lifted and with it in
+    force. Lifted, this one object costs 118.2 MB of transients for its 5.76 Mpx window (measured here);
+    capped, 0.0 MB — the driver never allocates the window at all."""
+    import tracemalloc
+    n = 2400
+    img = np.full((n, n), 20000.0, dtype=np.float32)
+    mark = {"id": 1, "x": n / 2.0, "y": n / 2.0, "area_px": 48000,
+            "outline": [[20.5, 20.5], [n - 20.5, n - 40.5], [n - 20.5, n - 20.5], [20.5, 40.5]]}
+    shapes = {"A1": _circle(n / 2.0, n / 2.0, n / 2.0)}
+
+    def peak_mb(**kw):
+        tracemalloc.start()
+        tracemalloc.reset_peak()
+        base = tracemalloc.get_traced_memory()[0]
+        dbf.classify_cells([mark], img, shapes=shapes, **kw)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return (peak - base) / 2 ** 20
+
+    lifted = peak_mb(max_window_px=10 ** 9, max_object_px=10 ** 9)
+    assert lifted > 50, f"control: unbounded, this one detection cost {lifted:.1f} MB"
+    capped = peak_mb()
+    assert capped < 0.2 * lifted, f"the ceiling saved nothing: {capped:.1f} MB against {lifted:.1f} MB"
+
+
 def test_classify_cells_passes_every_threshold_it_is_given_to_the_rule_and_the_record():
     """One settings set, handed to classify and quoted by policy(): a record that quotes a default the
     verdict did not use is a false record, and re-deriving from it re-labels."""
