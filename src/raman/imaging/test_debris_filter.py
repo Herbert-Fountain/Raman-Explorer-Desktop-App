@@ -856,6 +856,40 @@ def test_classify_cells_reports_progress_as_a_fraction_that_ends_at_one():
     assert len(seen) <= 102, f"{len(seen)} progress reports for 604 detections"
 
 
+def test_classify_cells_stops_when_it_is_told_the_run_was_superseded(monkeypatch):
+    """A run that has been superseded must be able to STOP. ``run_task(group=)`` cancels the previous
+    task in its group, but ``Task.cancel()` only sets a flag and leaves the daemon thread running, so
+    unless the work looks at that flag a second Remove Debris press means two whole-slide runs (73 s
+    each, measured) competing for the CPU, each holding its own snapshot, mask cache and per-object
+    transients, and the survivor can be starved for as long as the loser takes.
+
+    Cancelled is not "finished with nothing to do": the verdicts of a partial pass are withheld, because
+    excluding the objects of the half of the image that was reached and none of the other half is a
+    dataset nobody can interpret, and the record says it was cancelled so the caller can say so too."""
+    img = np.full((600, 600), 20000.0, dtype=np.float32)
+    cells = [_square(i, 40 + 60 * (i % 8), 40 + 60 * (i // 8), 16) for i in range(16)]
+    for cell in cells:
+        _paint(img, cell, 0.30)                      # every one of them is debris, if it is reached
+    shapes = {"A1": _circle(300, 300, 290)}
+    calls = []
+    real = dbf.object_features
+    monkeypatch.setattr(dbf, "object_features",
+                        lambda image, mask, **kw: (calls.append(1), real(image, mask, **kw))[1])
+
+    whole = dbf.classify_cells(cells, img, shapes=shapes)
+    assert len(calls) == 16 and whole["cancelled"] is False, "control: the whole pass, uncancelled"
+    assert len(whole["verdicts"]) == 16
+
+    calls.clear()
+    seen = []
+    res = dbf.classify_cells(cells, img, shapes=shapes, progress=seen.append,
+                             cancelled=lambda: len(calls) >= 3)
+    assert len(calls) == 3, f"the loop ran on after it was cancelled: {len(calls)} detections measured"
+    assert res["cancelled"] is True
+    assert res["verdicts"] == {}, "a partial pass must not exclude a partial set of objects"
+    assert 1.0 not in seen, "a cancelled run must not report itself complete"
+
+
 def test_the_debris_rule_never_imports_matplotlib():
     """classify_cells runs on a Qt worker thread, and numpy + matplotlib.path on a worker thread has
     segfaulted this app with no catchable error (_on_compute_readouts says so). The outlines are

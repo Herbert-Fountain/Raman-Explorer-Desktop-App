@@ -444,6 +444,16 @@ class GatingMixin(_Base):
         The SCALE goes into the stored record, though no verdict depends on it: the thresholds are in
         pixels on purpose, and ``um_per_px`` is what tells a later reader which scale the µm
         equivalents beside the decision were shown at. Only this thread knows it.
+
+        FEEDBACK AND CANCELLATION, which are one problem. A whole-slide pass is 73 s of numpy. The
+        group supersedes a second press, but ``Task.cancel()`` only sets a flag — the daemon thread
+        runs to the end unless the work reads it, so N presses were N concurrent runs, each holding
+        its own snapshot, mask cache and per-object transients, all but the last with their callbacks
+        suppressed, and the survivor could be starved for as long as the losers took. So: the driver
+        is handed the task's own flag and stops at the next detection, and the run reports itself
+        through this window's busy indicator (the session load drives it from a worker task the same
+        way) — app-modal, so it both shows the run and keeps the second press from happening. The
+        indicator is dismissed on every way out, including the error path.
         """
         import copy as _copy
         from raman.core import qt_worker as _qw
@@ -470,10 +480,19 @@ class GatingMixin(_Base):
         def _compute(task=None):
             from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
             return _dbf.classify_cells(snapshot, bf, shapes=shapes, um_per_px=umpp,
-                                       progress=(task.report if task is not None else None))
+                                       progress=(task.report if task is not None else None),
+                                       cancelled=(lambda: task is not None and task.cancelled))
 
         def _done(res):
             from raman.imaging import debris_exclusion as _dbx
+            self._hide_loading()
+            if res.get("cancelled"):
+                # Superseded, or stopped at shutdown. The driver withholds the verdicts of a partial
+                # pass, so there is nothing to apply and nothing to claim: "Excluded 0 of N object(s)
+                # as debris" would read as a complete pass that found nothing.
+                self._log("Remove debris: the run was cancelled before it had judged every object; "
+                          "nothing was excluded.", color="orange")
+                return
             current = self._state.get("mosaic_cells") or []
             if _identity(current) != judged:
                 self._log("Remove debris: the cells changed while the rule was running (a new "
@@ -522,10 +541,13 @@ class GatingMixin(_Base):
                           f"{' …' if len(_refused) > 10 else ''}.", color="orange")
 
         def _err(exc):
+            self._hide_loading()
             self._log(f"The debris rule could not be run: {exc}", color="red")
             _logger.warning("debris classification failed", exc_info=exc)
 
+        self._show_loading(f"Finding debris in {len(snapshot)} object(s) …")
         _qw.run_task(_compute, on_done=_done, on_error=_err,
+                     on_progress=lambda frac: self._set_load_progress(100.0 * float(frac)),
                      group="debris_filter", name="debris_filter")
 
     def _on_restore_debris(self):

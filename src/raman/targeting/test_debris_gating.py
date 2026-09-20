@@ -14,6 +14,8 @@ Two verified defects this file guards:
 import types
 from unittest.mock import MagicMock
 
+import pytest
+
 from raman.imaging import debris_exclusion as dbx
 from raman.targeting.targeting_gating import GatingMixin
 from raman.targeting.targeting_segmentation import SegmentationMixin
@@ -142,19 +144,34 @@ def _remove_ns(cells):
     return ns
 
 
-def _patch_rule_and_worker(monkeypatch, classify_cells, *, between=None):
+class _FakeTask:
+    """What qt_worker hands the work: a cancel flag it may read and a progress sink it may call.
+    ``cancelled`` is a plain attribute here, as it is a property on the real Task."""
+
+    def __init__(self, cancelled=False):
+        self.cancelled = cancelled
+        self.reported = []
+
+    def report(self, value):
+        self.reported.append(value)
+
+
+def _patch_rule_and_worker(monkeypatch, classify_cells, *, between=None, task=None):
     """Replace the driver and the worker for one test. monkeypatch, not a bare assignment: a fake left
     behind on the module would be what every later test in the session called instead of the real one.
     It must replace an attribute that EXISTS: a fake installed under a name the handler does not call
-    would let every test here pass while the button raised."""
+    would let every test here pass while the button raised.
+
+    ``task`` stands in for the Task qt_worker passes the work; the returned dict carries every keyword
+    the handler dispatched with, so a test can check that progress and cancellation were wired at all."""
     import raman.imaging.debris_filter as dbf_mod
     from raman.core import qt_worker as qw
     captured = {}
 
     def _fake_run_task(fn, *, on_done=None, on_error=None, group=None, name=None, **kw):
-        captured["group"] = group
+        captured.update(kw, group=group, name=name)
         try:
-            res = fn(None)                         # stand in for the worker thread...
+            res = fn(task)                         # stand in for the worker thread...
         except Exception as exc:                   # ...which hands a raise to on_error
             on_error(exc)
             return
@@ -174,7 +191,7 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
     cells = _handler_cells()
     ns = _remove_ns(cells)
     captured = _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
     ns._on_remove_debris()
 
@@ -183,6 +200,88 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
     ns._append_exclusion_log.assert_called_once_with(cells[1], "excluded_debris")
     ns._show_mosaic_cells.assert_called_once()
     ns._mark_dirty.assert_called_once()
+
+
+def _quiet_result(_snap, _img, shapes=None, progress=None, um_per_px=None, cancelled=None,
+                  _seen=None):
+    """A driver stand-in that finds nothing — and reports progress and reads the cancel flag the way
+    the real one does, so what the handler wires up is what gets exercised."""
+    if _seen is not None:
+        _seen["cancelled"] = cancelled
+        _seen["stopped"] = bool(cancelled is not None and cancelled())
+    if progress is not None:
+        progress(0.5)
+        progress(1.0)
+    return {"verdicts": {}, "policy": dict(_POLICY), "refused": [],
+            "cancelled": bool(_seen and _seen["stopped"])}
+
+
+@pytest.mark.parametrize("flag", [False, True])          # the uncancelled control runs FIRST
+def test_remove_debris_hands_the_driver_the_tasks_OWN_cancel_flag(monkeypatch, flag):
+    """`run_task(group=)` supersedes a second press, but `Task.cancel()` only SETS a flag — the daemon
+    thread runs to the end unless the work reads it. A whole-slide pass is 73 s, so N presses were N
+    concurrent numpy runs, each holding its own snapshot, mask cache and per-object transients, all but
+    the last with their callbacks suppressed; the survivor could be starved for as long as the losers
+    took. The handler must therefore give the driver a callable that reports THAT task's flag — probed
+    with both values, so a hard-coded `lambda: False` (or True) fails one arm."""
+    seen = {}
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch,
+                           lambda *a, **kw: _quiet_result(*a, **kw, _seen=seen),
+                           task=_FakeTask(cancelled=flag))
+    ns._on_remove_debris()
+
+    assert callable(seen["cancelled"]), "the driver was given no way to notice it had been superseded"
+    assert seen["stopped"] is flag, \
+        f"the handler's flag does not follow the task's own (task.cancelled={flag})"
+
+
+def test_remove_debris_reports_its_progress_and_shows_that_it_is_working(monkeypatch):
+    """The driver computes ~100 progress fractions; without `on_progress=` qt_worker drops every one
+    (`_deliver_progress` returns immediately when there is no callback) and a 73 s run showed nothing
+    at all — which is what made a second press, and the starvation above, the natural thing to do.
+    The busy indicator is this window's own (`_show_loading`/`_set_load_progress`/`_hide_loading`, as
+    the session load drives it from a worker task): app-modal, so it both reports the run and keeps a
+    second press from happening, and dismissed on the way out whichever way the run ends."""
+    task = _FakeTask()
+    ns = _remove_ns(_handler_cells())
+    captured = _patch_rule_and_worker(monkeypatch, _quiet_result, task=task)
+    ns._on_remove_debris()
+
+    assert task.reported and task.reported[-1] == 1.0, "the driver was given no progress sink"
+    assert callable(captured.get("on_progress")), \
+        "run_task was given no on_progress, so every fraction the driver computes is dropped"
+    captured["on_progress"](0.42)
+    assert ns._set_load_progress.called, "the fraction reaches nothing the operator can see"
+    ns._show_loading.assert_called_once()
+    ns._hide_loading.assert_called_once()
+
+    failed = _remove_ns(_handler_cells())
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("no background could be fitted anywhere")
+    _patch_rule_and_worker(monkeypatch, _boom)
+    failed._on_remove_debris()
+    assert failed._hide_loading.call_count == 1, "a failed run must not leave the indicator up"
+
+
+def test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass(monkeypatch):
+    """The driver withholds the verdicts of a partial pass and says it was cancelled. The handler must
+    not then log "Excluded 0 of N object(s) as debris", which reads as a complete pass that found
+    nothing — the opposite of what happened."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+    _patch_rule_and_worker(monkeypatch, lambda *a, **kw: {
+        "verdicts": {}, "policy": dict(_POLICY), "refused": [], "cancelled": True})
+    ns._on_remove_debris()
+
+    assert all(not c.get("excluded") for c in cells)
+    ns._append_exclusion_log.assert_not_called()
+    ns._mark_dirty.assert_not_called()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "as debris" not in said, f"a cancelled run claimed a pass over the image: {said!r}"
+    assert "cancel" in said.lower(), f"the operator was not told the run stopped: {said!r}"
+    ns._hide_loading.assert_called_once()
 
 
 def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkeypatch):
@@ -210,7 +309,7 @@ def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkey
         ns._state["nucleus_point_disp"] = [(20.0, 20.0, "nuc")]
         if press == "remove":
             _patch_rule_and_worker(
-                monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+                monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
                     "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
             ns._on_remove_debris()
         else:
@@ -237,7 +336,7 @@ def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch
     cells = _handler_cells()
     ns = _remove_ns(cells)
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
     ns._on_remove_debris()
     assert [c.args[1] for c in ns._append_exclusion_log.call_args_list] == ["excluded_debris"], \
@@ -259,7 +358,7 @@ def test_remove_debris_says_how_many_objects_were_too_large_to_measure(monkeypat
     cells = _handler_cells()
     ns = _remove_ns(cells)
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
             "verdicts": {}, "policy": dict(_POLICY),
             "refused": [{"id": 1, "window_px": 43560000, "object_px": None, "over": "window"},
                         {"id": 2, "window_px": 9000, "object_px": 700000, "over": "object"}]})
@@ -272,7 +371,7 @@ def test_remove_debris_says_how_many_objects_were_too_large_to_measure(monkeypat
 
     quiet = _remove_ns(_handler_cells())
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
             "verdicts": {}, "policy": dict(_POLICY), "refused": []})
     quiet._on_remove_debris()
     assert "too large" not in " ".join(str(c) for c in quiet._log.call_args_list), \
@@ -289,7 +388,7 @@ def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(mon
     renumbered = [{"id": 1, "x": 55.0, "y": 5.0, "area_px": 1200},
                   {"id": 2, "x": 70.0, "y": 30.0, "area_px": 1500}]
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)},
         between=lambda: ns._state.__setitem__("mosaic_cells", renumbered))
     ns._on_remove_debris()
@@ -307,7 +406,7 @@ def test_remove_debris_reports_a_failed_rule_and_excludes_nothing(monkeypatch):
     cells = _handler_cells()
     ns = _remove_ns(cells)
 
-    def _boom(snap, img, shapes=None, progress=None, um_per_px=None):
+    def _boom(snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None):
         raise RuntimeError("no background could be fitted anywhere")
     _patch_rule_and_worker(monkeypatch, _boom)
     ns._on_remove_debris()

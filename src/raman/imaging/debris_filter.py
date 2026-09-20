@@ -359,12 +359,12 @@ def _wall_distances(xs, ys, circles):
     return np.max([wall_distance_px(xs, ys, cx=c["cx"], cy=c["cy"], r=c["r"]) for c in circles], axis=0)
 
 
-def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_AREA_PX,
+def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, min_area_px=MIN_AREA_PX,
                    dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
                    large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, pad_px=BACKGROUND_PAD_PX,
                    max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX, um_per_px=None) -> dict:
     """Judge every detection on the bright field:
-    ``{"verdicts": {cell_id: metrics}, "policy": record, "refused": [...]}``.
+    ``{"verdicts": {cell_id: metrics}, "policy": record, "refused": [...], "cancelled": bool}``.
 
     The driver the Remove Debris button runs, on a worker thread: numpy and skimage only, never
     matplotlib (``_on_compute_readouts`` explains why that matters off the UI thread).
@@ -374,6 +374,12 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
     ``bf`` — the 2-D bright field in raw grey levels. Only a window around each detection is ever read.
     ``shapes`` — ``slide_region_wells``: ``{well_id: {"kind": "circle", cx, cy, r}}`` in the same frame.
     ``progress(fraction)`` — optional, at most ~100 calls, the last one ``1.0``.
+    ``cancelled()`` — optional; asked once per detection. True and the pass stops there, ``verdicts`` is
+        EMPTY and ``cancelled`` is True. A whole-slide pass is 73 s, and ``run_task(group=)`` cancels a
+        superseded one by setting a flag that only the work itself can act on — without this, a second
+        press means two full runs competing for the CPU and for memory. The verdicts of a partial pass
+        are withheld rather than returned: excluding the objects of the part of the image that was
+        reached and none of the rest is a dataset nobody can interpret.
 
     The remaining keywords are ONE settings set: the thresholds go to :func:`classify`, ``pad_px`` to
     :func:`object_features`, and all of them (with ``um_per_px``, the scale in force if known) to
@@ -454,7 +460,11 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
     # Top to bottom, so a rasterized outline can be dropped once every later window starts below it.
     order = sorted((i for i in range(n) if shapes_[i] is not None), key=lambda i: shapes_[i][1][0])
     every = max(1, -(-len(order) // _PROGRESS_REPORTS))
+    stopped = False
     for k, i in enumerate(order, start=1):
+        if cancelled is not None and cancelled():
+            stopped = True          # asked once per detection: cheap beside one surface fit, and the
+            break                   # granularity a superseded 73 s run needs to give up its CPU
         y0, y1, x0, x1 = box = shapes_[i][1]
         win = (max(0, y0 - pad_px), min(h, y1 + pad_px + 1), max(0, x0 - pad_px), min(w, x1 + pad_px + 1))
         size = (win[1] - win[0], win[3] - win[2])
@@ -490,6 +500,10 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
                 del masks[j]
         if progress is not None and k % every == 0 and k < len(order):
             progress(k / len(order))
+    if stopped:
+        # No verdicts at all, and no final progress report: this pass did not happen. Half the objects
+        # of the image excluded and the other half not is worse than none of them.
+        return {"verdicts": {}, "policy": record, "refused": refused, "cancelled": True}
     circles = list(normalize_well_shapes(shapes).values())
     xs = np.array([_float_or_nan(c.get("x")) for c in cells], dtype=float)
     ys = np.array([_float_or_nan(c.get("y")) for c in cells], dtype=float)
@@ -502,7 +516,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_
                                         "d_wall_px": float(d_wall[i]), "dark_frac_d": float(dark[i])}
     if progress is not None:
         progress(1.0)
-    return {"verdicts": verdicts, "policy": record, "refused": refused}
+    return {"verdicts": verdicts, "policy": record, "refused": refused, "cancelled": False}
 
 
 def area_um2(area_px, um_per_px):
