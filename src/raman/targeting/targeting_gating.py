@@ -550,6 +550,13 @@ class GatingMixin(_Base):
         def _identity(cs):
             return [(c.get("id"), c.get("x"), c.get("y"), c.get("area_px")) for c in cs]
         judged = _identity(snapshot)
+        # The WELL these verdicts belong to, captured NOW — the second layer, copied verbatim in shape
+        # from _apply_segmentation_result (targeting_segmentation.py). Cancelling the run on a swap is
+        # the predictable behaviour; this stamp is the guarantee, because it holds for ANY route that
+        # re-points the active well while the pass is in flight, including routes added later, and does
+        # not depend on that route knowing to call cancel_debris_run. None when no experiment is open
+        # (the historical single-session app), which makes the check below inert.
+        for_well = self._state.get("active_well_id")
 
         def _compute(task):
             # REQUIRED positional, not `task=None`: qt_worker._call_fn hands the handle over only to a
@@ -576,6 +583,22 @@ class GatingMixin(_Base):
                 # a half-judged image reported as a finished one.
                 self._log("Remove debris: the run was cancelled before it had judged every object; "
                           "nothing was excluded.", color="orange")
+                return
+            # Layer 2: these verdicts name one well's objects, so they are applied to that well or to
+            # nowhere. Reached whenever the active well moved without this run being cancelled — a
+            # route that never calls cancel_debris_run, or a cancel that raised and was swallowed by
+            # the swap's defensive except. (A cancel that lands LATE is already covered: qt_worker
+            # reads the flag when it DELIVERS, so the callback is suppressed even if the numpy had
+            # already finished.) The check BELOW cannot stand in for it:
+            # it compares (id, x, y, area_px), a fact about a re-segmentation or a cell edit, and
+            # nothing makes two WELLS' objects differ in those four numbers.
+            active = self._state.get("active_well_id")
+            if for_well and active and for_well != active:
+                self._log(f"Remove debris: discarded the verdicts computed for well {for_well} — "
+                          f"well {active} is open now. Nothing was excluded; press Remove Debris "
+                          f"again on {active} if you want them.", color="orange")
+                _logger.warning("dropped stale debris verdicts: computed for %s, active is %s",
+                                for_well, active)
                 return
             current = self._state.get("mosaic_cells") or []
             if _identity(current) != judged:
@@ -672,11 +695,33 @@ class GatingMixin(_Base):
 
         WHY THE SWAP STOPS THIS RUN AT ALL. ``_apply`` above excludes cells in the ACTIVE well's own
         ``mosaic_cells``, writes one audit row per cell and marks the session dirty, and an excluded
-        cell's Raman leaves the point list and every statistic. A whole-slide pass is 73 s, so the
-        operator can click another well while one runs, and the verdicts then name the cells of a well
-        that is no longer open. ``_apply``'s own "did the cells change?" check is not the guard for
-        that: it compares ``(id, x, y, area_px)``, which is a fact about a re-segmentation or a cell
-        edit, and nothing makes two WELLS' objects differ in those four numbers.
+        cell's Raman leaves the point list and every statistic, so verdicts that name a well the
+        operator has left are a silent data change. ``_apply``'s own "did the cells change?" check is
+        not the guard for that: it compares ``(id, x, y, area_px)``, which is a fact about a
+        re-segmentation or a cell edit, and nothing makes two WELLS' objects differ in those four
+        numbers. ``_apply``'s ``for_well`` stamp is the second layer, for the routes this cancel does
+        not cover.
+
+        WHICH ROUTES ACTUALLY REACH A SWAP MID-RUN — CORRECTED 2026-09-20. This docstring first said "a
+        whole-slide pass is 73 s, so the operator can click another well while one runs", and that is
+        measurably false for as long as the run's own indicator is up: ``_show_loading`` puts up
+        ``dialogs.Busy(..., modal=True)``, which is an ApplicationModal dialog. MEASURED over the real
+        ``Busy`` on the offscreen platform (probes kept at ``scratchpad/modal_probe{,2,3}.py``): a
+        window-level click — the path a platform mouse event takes — reaches the other window's button
+        0 times while that dialog is up and 1 time once it closes, and the same holds when the dialog
+        carries the capture harness's ``WA_DontShowOnScreen``. The MEASURED A1→A3 segmentation race
+        (2026-07-27) does not transfer, because that progress dialog is explicitly
+        ``setWindowModality(NonModal)`` (``targeting_segmentation.py``). The routes that do reach a
+        swap mid-run, and that the tests exercise, are:
+
+        * **programmatic activation**, which the same probe shows is NOT blocked: ``btn.click()``
+          invokes the handler with the app-modal dialog up, and that is how ``gui_flows`` drives every
+          button and how ``scripts/bench_swap.py`` calls ``swap_active`` directly;
+        * **no indicator at all** — ``_show_loading`` is documented best-effort ("if the indicator
+          can't be created, the load still proceeds"), and with no dialog there is no modal block;
+        * **defence in depth / anti-drift** — ``Busy(modal=False)`` is a supported option one argument
+          away, and the worker-quiesce guard test requires every worker group to be either quiesced
+          here or classified documented-safe, which this one cannot honestly be.
 
         WHY THIS IS A METHOD AND NOT A BARE ``cancel_group``, which is the half that is easy to lose:
         ``_done`` is the ONLY place the busy indicator is dismissed, and ``qt_worker`` delivers no

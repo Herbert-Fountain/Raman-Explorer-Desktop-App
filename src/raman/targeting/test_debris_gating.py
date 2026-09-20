@@ -448,6 +448,55 @@ def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(mon
     assert "changed" in said, f"the operator was not told why nothing was excluded: {said!r}"
 
 
+def test_remove_debris_discards_verdicts_computed_for_ANOTHER_WELL(monkeypatch):
+    """The second layer, the one that does not depend on the route knowing about this run at all.
+
+    ``WellSwapDriver.quiesce_workers`` cancels the pass when the operator swaps wells, and a cancelled
+    task gets no terminal callback — but that only covers routes that go through the swap driver. A
+    route that re-points the active well without it (File ▸ Open session, ``_materialize_fresh_well``
+    reached from somewhere else, anything added later), or a cancel that raised and was swallowed by the
+    swap's defensive ``except``, still delivers this result. So the run stamps the well it was started
+    for and the result is applied to that well or to nowhere — the same stamp, for the same reason, as
+    ``_apply_segmentation_result`` (measured 2026-07-27: 77 of well A1's cells written into A3,
+    silently).
+
+    The check above is NOT this check: the other well's objects here carry well A1's exact
+    ``(id, x, y, area_px)`` identities, so "did the cells change?" answers no and would let the
+    verdicts through. Nothing in a swap makes two wells' objects differ in those four numbers.
+
+    The control runs FIRST: with the same stamp present and the well unchanged, the verdict must still
+    land, or this would pass for a guard that discards everything.
+    """
+    def _press(well_after):
+        cells = _handler_cells()
+        ns = _remove_ns(cells)
+        ns._state["active_well_id"] = "A1"
+        other = _handler_cells()          # well B1's objects, with well A1's identities on purpose
+        def _swapped():
+            ns._state["mosaic_cells"] = other
+            ns._state["active_well_id"] = well_after
+        _patch_rule_and_worker(
+            monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+                "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)},
+            between=_swapped)
+        ns._on_remove_debris()
+        return ns, other
+
+    same, resident = _press("A1")
+    assert resident[1]["excl_reason"] == "debris", \
+        "control: the same well's objects are still judged, so the stamp is not discarding everything"
+    assert _audited(same) == [(resident[1], "excluded_debris")]
+
+    moved, other = _press("B1")
+    assert all(not c.get("excluded") for c in other), "well A1's verdicts excluded well B1's objects"
+    assert _audited(moved) == [], "an audit row was written against the wrong well's session"
+    moved._mark_dirty.assert_not_called()
+    moved._show_mosaic_cells.assert_not_called()
+    said = " ".join(str(c) for c in moved._log.call_args_list)
+    assert "A1" in said and "B1" in said, \
+        f"the operator was not told which well the discarded verdicts belonged to: {said!r}"
+
+
 def test_remove_debris_reports_a_failed_rule_and_excludes_nothing(monkeypatch):
     """The worker's exception comes back through on_error as one readable red line, and no cell is
     touched. This is also the path a missing driver takes."""

@@ -162,6 +162,13 @@ class WellSwapDriver:
         # excluded cell's Raman leaves the point list and every statistic. Through the window, not a
         # bare cancel_group, because a cancelled task's suppressed _done is the only thing that would
         # have dismissed the app-modal dialog the run put up (see cancel_debris_run).
+        #
+        # The reachable routes are PROGRAMMATIC, not a click: the run's own indicator is app-modal, and
+        # a window-level click on another well is measurably blocked while it is up (see
+        # cancel_debris_run for the measurement). What gets here is a swap driven by btn.click()
+        # (gui_flows) or by calling swap_active directly (scripts/bench_swap.py), a run whose
+        # best-effort indicator was never created, and a future Busy(modal=False). The handler's
+        # for_well stamp is the second layer, for the routes that never call this at all.
         try:
             self._tw.cancel_debris_run()
         except Exception:

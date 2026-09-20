@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-385 entries across 4 months, newest first — the same order as the notebook itself.
+386 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 28 entries
+### 2026-09 — 29 entries
 
+- 2026-09-20 — [Which routes can actually swap a well out from under a Remove Debris pass — a corrected justification, and the second layer the correction exposed](#2026-09-20--which-routes-can-actually-swap-a-well-out-from-under-a-remove-debris-pass--a-corrected-justification-and-the-second-layer-the-correction-exposed)
 - 2026-09-20 — [A click on a nucleus-less cell now withdraws that exclusion instead of making it permanent](#2026-09-20--a-click-on-a-nucleus-less-cell-now-withdraws-that-exclusion-instead-of-making-it-permanent)
 - 2026-09-20 — [The well swap now stops a Remove Debris pass, and that pass can finally be stopped at all](#2026-09-20--the-well-swap-now-stops-a-remove-debris-pass-and-that-pass-can-finally-be-stopped-at-all)
 - 2026-09-20 — [Remove Debris, second code-quality pass: an audit row that contradicted itself, a window frozen with its indicator already gone, a refused detection that still cost its whole box, and a darkness threshold nothing was judged by](#2026-09-20--remove-debris-second-code-quality-pass-an-audit-row-that-contradicted-itself-a-window-frozen-with-its-indicator-already-gone-a-refused-detection-that-still-cost-its-whole-box-and-a-darkness-threshold-nothing-was-judged-by)
@@ -420,6 +421,112 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-20 — Which routes can actually swap a well out from under a Remove Debris pass — a corrected justification, and the second layer the correction exposed
+
+### Motivation
+
+Review of the debris-quiesce work (e306b41) found the quiesce right and its **stated reason wrong**, and found
+it shipping **one layer where this repository has already decided that one is not enough** for the same bug
+class.
+
+The stated reason was "a whole-slide pass is 73 s, so the operator can click another well while one runs".
+Measured, it is not: the run reports itself through `_show_loading`, which is `dialogs.Busy(…, modal=True)`,
+i.e. an **application-modal** dialog. With the real `Busy` up over the offscreen platform, a window-level
+click — the path a platform mouse event takes — reached another window's button **0 times**, and **1 time**
+once the dialog closed; the same held when the dialog carried the capture harness's `WA_DontShowOnScreen`, so
+the block is not an artefact of the harness hiding it (probes kept at `scratchpad/modal_probe{,2,3}.py`). The
+same test file argues exactly this way about the identical dialog for a different group:
+`experiment-save-as` is classified documented-safe partly because "it runs under an application-modal
+progress dialog, so the plate cannot be clicked while it is in flight". And the measured **A1→A3
+segmentation race** (2026-07-27, 77 of well A1's cells written into A3) does not transfer as a precedent,
+because that dialog is explicitly `setWindowModality(NonModal)` — it was built to let the operator carry on.
+
+The second point is the more consequential one. `test_stale_segmentation_guard.py` states the conclusion this
+repository already reached for exactly this shape of race: "Two layers, deliberately. Refusing the swap is the
+predictable behaviour; stamping the result is the guarantee, because it holds for any route into a different
+well, including ones added later." The debris fix shipped the cancel only — and its own docstring correctly
+argues that `_apply`'s `(id, x, y, area_px)` check is *not* a well guard — so any route that changes the
+resident well without going through `WellSwapDriver.quiesce_workers` was unguarded.
+
+### What was implemented
+
+**1. The justification is corrected in all four places it was written** — `cancel_debris_run`'s docstring,
+the comment in `WellSwapDriver.quiesce_workers`, this notebook's earlier entry (annotated in place, not
+rewritten), and this entry standing in for the commit message. Each now names the routes that are actually
+reachable while the app-modal indicator is up, and says plainly that the interactive click is blocked:
+
+- **programmatic activation**, which the same probe shows is *not* blocked: `btn.click()` invokes the handler
+  with the app-modal dialog up (measured), and that is precisely how `gui_flows` drives every button and how
+  `scripts/bench_swap.py` calls `swap_active` directly;
+- **no indicator at all** — `_show_loading` is documented best-effort ("if the indicator can't be created,
+  the load still proceeds"), and with no dialog there is no modal block;
+- **defence in depth and anti-drift** — `Busy(modal=False)` is a supported option one argument away, and the
+  worker-quiesce guard test requires every worker group to be either quiesced or classified documented-safe,
+  which this one cannot honestly be.
+
+**2. `_on_remove_debris` now stamps the well its verdicts belong to**, the same four lines
+`_apply_segmentation_result` uses: `for_well = self._state.get("active_well_id")` captured beside the cell
+snapshot, and in `_apply`, when `for_well` and the now-active well disagree, the verdicts are discarded with
+an orange line naming both wells and a `_logger.warning`. Nothing is excluded, no audit row is written, no
+dirty mark, no repaint.
+
+### Methodological decisions
+
+- **The quiesce was not weakened, and the correction is only to the prose.** Layer 1 still cancels the pass
+  and dismisses its indicator. What changed is that the reason given for it is now one that holds up when
+  measured, which matters because these notes are reused as methods text.
+- **The stamp is the layer that does not depend on the route.** `quiesce_workers` is the *only* caller of
+  `cancel_debris_run`, so anything else that changes the resident well leaves the run alive: File ▸ Open
+  session (`_load_session` → `_apply_session`), `_materialize_fresh_well`/`_reset_only` reached from
+  somewhere else, or a route added later. The stamp needs none of them to know about the debris run.
+- **Honest statement of what the stamp covers — narrower than "any route that changes the resident cells".**
+  It is keyed on `state["active_well_id"]`, the pointer `_publish_title_context` publishes, so it catches
+  every route that **re-points the active well**, which is what the plate/`swap_active` path does the moment
+  it returns. It is deliberately **inert** in two cases, and neither is papered over: with no experiment open
+  (`active_well_id` is `None`, the historical single-session app), and for a route that replaces the resident
+  cells *without* re-pointing the active well — File ▸ Open session of a foreign session while an experiment
+  well is open does exactly that, and the stamp does not see it. This is the identical limit the segmentation
+  stamp has, and the review's framing of this fix as covering that route is therefore corrected here. The
+  alternative — stamping `session_path` as well — was considered and rejected: a Save As mid-run changes
+  `session_path` without changing the well, which would throw away a legitimate 73 s pass over the very same
+  objects.
+- **What layer 2 does *not* buy, stated so the two layers are not confused.** When nothing cancels the run,
+  its `progress` fractions and the dismissal of the one shared busy indicator still arrive at the window
+  after the swap. The stamp cannot prevent that — the progress arrives *during* the pass — and that is
+  exactly why layer 1 exists. Layer 2's guarantee is narrower and is the one that matters for the data: no
+  object excluded, no row in the new well's `exclusions_log.csv`, no dirty mark, no repaint.
+- **No debris verdict moves.** The rule, its thresholds, its metrics and its records are untouched. What
+  changed is *when* a verdict is applied.
+
+### Verification
+
+- **The measurement was reproduced before it was written down**, not quoted from the review: all three
+  probes re-run here. `dialogs.Busy` reports modality `2` (ApplicationModal); window-level click → 0 hits
+  with the dialog up, 1 after it closes; same with `WA_DontShowOnScreen`; and `btn.click()` reaches the
+  handler with the dialog up, which is what makes the programmatic route real.
+- Test-first for the stamp, with the **control run first** in the same harness: with the stamp present and
+  the well unchanged, the verdict still lands and is still audited (otherwise the test would pass for a guard
+  that discards everything); with the well moved to `B1`, nothing is excluded, nothing is audited, no dirty
+  mark, no repaint, and the operator is told which well the verdicts belonged to
+  (`test_remove_debris_discards_verdicts_computed_for_ANOTHER_WELL`). The other well's objects carry well
+  A1's exact `(id, x, y, area_px)` identities, so the pre-existing "did the cells change?" check cannot be
+  what makes it pass.
+- A second behavioural test proves layer 2 **on the real async path**, not over a double:
+  `test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesced_it` runs the real handler
+  through the real `qt_worker` in async mode, holds the rule mid-pass, performs a real `swap_active` through
+  the real `WellSwapDriver` while `cancel_debris_run` is a no-op (the shape of a route that never quiesces),
+  and then requires `_hide_loading` to have fired *after* the swap — i.e. the result really was delivered, so
+  the test cannot pass by the result never arriving.
+- **Mutation-proved, one statement at a time, and the two layers proved independent:** mutating the stamp's
+  condition to `False` → the new unit test and the new async test go red (the control in the same test stays
+  green); setting `for_well = None` at capture → red, so the binding and not just the comparison is
+  load-bearing; restoring the stamp and instead deleting `self._tw.cancel_debris_run()` from
+  `quiesce_workers` → the *layer-1* behavioural test goes red while the layer-2 test stays green. That is the
+  two-layer claim demonstrated rather than asserted: each layer catches the case the other one misses.
+- `src/raman/app/test_well_swap.py` — 45 tests; `src/raman/targeting/test_debris_gating.py` — 34 tests; 79
+  passed. `src/test_codebase_metrics.py` and `src/test_research_notebook_toc.py` green with the longer
+  docstrings and this entry in place.
+
 ## 2026-09-20 — A click on a nucleus-less cell now withdraws that exclusion instead of making it permanent
 
 ### Motivation
@@ -492,7 +599,14 @@ those, clearing the reason *is* the restore.
 The worker-quiesce guard in `test_well_swap.py` failed as soon as Task 10 landed: `debris_filter` was a new
 `run_task` group that the active-well swap neither cancelled nor documented as safe. The guard's own message says
 why it cares — "a swap could let one apply well-A's result onto well-B" — and a whole-slide debris pass is 73 s of
-numpy, which is comfortably long enough for the operator to click another well on the plate while it runs.
+numpy, so there is a long window in which something else can move the active well.
+
+> **Corrected 2026-09-20** (see *Which routes can actually swap a well out from under a Remove Debris pass —
+> a corrected justification, and the second layer the correction exposed*). This paragraph originally read
+> "…comfortably long enough for the operator to click another well on the plate while it runs", and that is
+> measurably false while the run's own indicator is up: the indicator is **application-modal**, and a
+> window-level click elsewhere in the app does not reach its widget at all. The quiesce below is right, and
+> nothing about it changes; its *justification* was wrong, and the reachable routes are named in that entry.
 
 Answering it required deciding which of the two the debris run is, and that decision is not a matter of taste: the
 four groups already classified documented-safe in that file (`well-comparison`, `trends-records`,

@@ -854,20 +854,35 @@ class _BlockedRule:
         self._release.set()
 
 
-def _debris_tw(cells, dest_cells=None):
+def _debris_tw(cells, dest_cells=None, *, wells=None, quiesce=True):
     """A TargetingWindow stand-in that runs the REAL Remove Debris handler and the REAL
     ``cancel_debris_run`` over a shared ``_state``, with every repaint/audit/dirty call recorded by
     MagicMock (the pattern ``test_debris_gating._remove_ns`` uses). Its ``_load_session_path`` does to
     the state this test watches what production's does: it replaces the active well's cells with the
-    destination well's."""
+    destination well's.
+
+    ``wells=(from_id, to_id)`` also publishes the ACTIVE-WELL POINTER the app keeps in the state,
+    pointing at the outgoing well now and re-pointed by the load — which is what ``_open_well`` does
+    with ``_publish_title_context`` the moment ``swap_active`` returns. Left out, the pointer is absent
+    and the handler's ``for_well`` stamp is inert, so a test can isolate the quiesce layer.
+
+    ``quiesce=False`` leaves ``cancel_debris_run`` as the bare MagicMock: a route that changes the
+    resident well WITHOUT the swap's worker quiesce (File ▸ Open session, and anything added later)."""
     from raman.targeting.targeting_gating import GatingMixin
     ns = MagicMock()
     ns._state = {"mosaic_cells": cells, "bf_img": np.zeros((40, 40), np.uint16),
                  "slide_region_wells": {}}
+    if wells:
+        ns._state["active_well_id"] = wells[0]
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
-    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+    if quiesce:
+        ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
     if dest_cells is not None:
-        ns._load_session_path = lambda _path: ns._state.__setitem__("mosaic_cells", dest_cells)
+        def _load(_path):
+            ns._state["mosaic_cells"] = dest_cells
+            if wells:
+                ns._state["active_well_id"] = wells[1]
+        ns._load_session_path = _load
     return ns
 
 
@@ -939,6 +954,10 @@ def test_a_debris_result_that_arrives_after_a_swap_does_not_land_on_the_new_well
     window owns and would otherwise drive and then destroy the indicator of whatever the destination
     well is doing. Well B's objects share well A's cell identities on purpose (see ``_debris_cells``),
     so the handler's own "did the cells change?" check cannot be what makes this pass.
+
+    LAYER 1 IN ISOLATION: no active-well pointer is published into the state here, so the handler's
+    ``for_well`` stamp is inert and what is being proved is the QUIESCE. The stamp's own layer — the one
+    that holds for a route that never calls ``cancel_debris_run`` at all — is the test below it.
     """
     cells, dest = _debris_cells("A1"), _debris_cells("B1")
     ns = _debris_tw(cells, dest_cells=dest)
@@ -964,6 +983,58 @@ def test_a_debris_result_that_arrives_after_a_swap_does_not_land_on_the_new_well
     # ...and well A's own objects were left alone too: the verdicts of a stopped pass are not applied
     # anywhere, so pressing Remove Debris again on well A is a clean, complete pass.
     assert [c for c in cells if c.get("excluded")] == []
+
+
+def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesced_it(_app, monkeypatch):
+    """LAYER 2, on the same real async path: the well moves and the run is NOT cancelled, so its result
+    really does arrive at the window with well B resident — and the handler's ``for_well`` stamp is what
+    keeps the verdicts off well B's objects.
+
+    This is not a hypothetical route. ``quiesce_workers`` is the only caller of ``cancel_debris_run``,
+    so anything else that changes the resident well leaves the run alive: File ▸ Open session
+    (``_load_session`` → ``_apply_session``), ``_materialize_fresh_well`` reached from elsewhere, or a
+    route added later — the same argument ``test_stale_segmentation_guard`` makes for stamping a
+    segmentation result rather than only refusing the swap. Modelled here by leaving
+    ``cancel_debris_run`` a no-op while the real ``swap_active`` runs.
+
+    What layer 2 does and does not cover, stated so the two are not confused: NO DATA CHANGE lands on
+    well B — no object excluded, no audit row into well B's ``exclusions_log.csv``, no dirty mark, no
+    repaint. The run's PROGRESS and the dismissal of the one shared busy indicator do still arrive, and
+    the assertion on ``_hide_loading`` below requires it: that is what proves the result was delivered
+    rather than quietly dropped, and it is also exactly why the quiesce (layer 1) exists.
+    """
+    from raman.core.qt_wait import in_flight_task_names
+    cells, dest = _debris_cells("A1"), _debris_cells("B1")
+    ns = _debris_tw(cells, dest_cells=dest, wells=("A1", "B1"), quiesce=False)
+    d = WellSwapDriver(ns, _FakeEW(), confirm=lambda *a, **k: True)
+    e = new_experiment("swap", experiment_id="exp-debris-stamp")
+    e.add_well(WellHandle("A1", bundle_path="/a.zip")); e.set_active("A1")
+    e.add_well(WellHandle("B1", bundle_path="/b.zip"))
+    seen = {}
+
+    def _swap():
+        assert swap_active(e, "B1", d) is not None and e.active_well_id == "B1"
+        assert ns._state["mosaic_cells"] is dest, "premise: the swap put well B's objects in the state"
+        assert ns._state["active_well_id"] == "B1", "premise: the active-well pointer moved with it"
+        # Premise: the pass is still alive. The driver did ask (defensively, and it is recorded), but on
+        # this route the ask stops nothing — which is what the assertion on _hide_loading below turns
+        # into a fact, since qt_worker suppresses every terminal callback for a task that WAS cancelled.
+        assert "debris_filter" in in_flight_task_names(), "premise: the run was not stopped"
+        seen["after_swap"] = _debris_touches(ns)
+
+    _run_debris_async(ns, _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY), monkeypatch, between=_swap)
+
+    assert ns._hide_loading.call_count > seen["after_swap"]["_hide_loading"], \
+        "the result never reached the window, so this proves nothing about the stamp"
+    assert [c for c in dest if c.get("excluded")] == [], \
+        "well A's debris verdicts excluded well B's objects"
+    assert [c for c in cells if c.get("excluded")] == [], "and were not applied to well A behind its back"
+    for name in ("_mark_dirty", "_append_exclusion_logs", "_show_mosaic_cells", "_refresh_cov_counts"):
+        assert _debris_touches(ns)[name] == seen["after_swap"][name], \
+            f"{name} ran on well B's state after the swap"
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "A1" in said and "B1" in said, \
+        f"the operator was not told which well the discarded verdicts belonged to: {said!r}"
 
 
 def test_the_swap_driver_quiesces_the_debris_run_through_the_window_that_owns_it():
