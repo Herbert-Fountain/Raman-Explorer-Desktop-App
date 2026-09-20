@@ -440,9 +440,14 @@ class GatingMixin(_Base):
         first checks that the cells are the ones the worker was given. If the operator re-segmented,
         edited a cell or loaded another image while it ran, nothing is marked and the log says why:
         applying the verdicts then would exclude whichever real cells now carry those ids.
+
+        The SCALE goes into the stored record, though no verdict depends on it: the thresholds are in
+        pixels on purpose, and ``um_per_px`` is what tells a later reader which scale the µm
+        equivalents beside the decision were shown at. Only this thread knows it.
         """
         import copy as _copy
         from raman.core import qt_worker as _qw
+        from raman.imaging.image_scale import measurement_scale as _ms_debris
         cells = self._state.get("mosaic_cells") or []
         bf = self._state.get("bf_img")
         if not cells or bf is None:
@@ -452,6 +457,11 @@ class GatingMixin(_Base):
         snapshot = [{"id": c.get("id"), "x": c.get("x"), "y": c.get("y"),
                      "area_px": c.get("area_px"), "outline": c.get("outline")} for c in cells]
         shapes = _copy.deepcopy(dict(self._state.get("slide_region_wells") or {}))
+        # The scale in force now, read the same way every other measurement in this window reads it
+        # (the landmark fit if there is one, else the image's own). None until something supplies one,
+        # and the record then says so rather than quoting a scale nothing measured.
+        _umpp = _ms_debris(self._state)[0]
+        umpp = float(_umpp) if _umpp else None
 
         def _identity(cs):
             return [(c.get("id"), c.get("x"), c.get("y"), c.get("area_px")) for c in cs]
@@ -459,7 +469,7 @@ class GatingMixin(_Base):
 
         def _compute(task=None):
             from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
-            return _dbf.classify_cells(snapshot, bf, shapes=shapes,
+            return _dbf.classify_cells(snapshot, bf, shapes=shapes, um_per_px=umpp,
                                        progress=(task.report if task is not None else None))
 
         def _done(res):

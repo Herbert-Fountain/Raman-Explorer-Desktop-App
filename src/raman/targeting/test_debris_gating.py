@@ -174,7 +174,7 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
     cells = _handler_cells()
     ns = _remove_ns(cells)
     captured = _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
     ns._on_remove_debris()
 
@@ -210,7 +210,7 @@ def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkey
         ns._state["nucleus_point_disp"] = [(20.0, 20.0, "nuc")]
         if press == "remove":
             _patch_rule_and_worker(
-                monkeypatch, lambda snap, img, shapes=None, progress=None: {
+                monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
                     "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
             ns._on_remove_debris()
         else:
@@ -237,7 +237,7 @@ def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch
     cells = _handler_cells()
     ns = _remove_ns(cells)
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
     ns._on_remove_debris()
     assert [c.args[1] for c in ns._append_exclusion_log.call_args_list] == ["excluded_debris"], \
@@ -260,7 +260,7 @@ def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(mon
     renumbered = [{"id": 1, "x": 55.0, "y": 5.0, "area_px": 1200},
                   {"id": 2, "x": 70.0, "y": 30.0, "area_px": 1500}]
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)},
         between=lambda: ns._state.__setitem__("mosaic_cells", renumbered))
     ns._on_remove_debris()
@@ -278,7 +278,7 @@ def test_remove_debris_reports_a_failed_rule_and_excludes_nothing(monkeypatch):
     cells = _handler_cells()
     ns = _remove_ns(cells)
 
-    def _boom(snap, img, shapes=None, progress=None):
+    def _boom(snap, img, shapes=None, progress=None, um_per_px=None):
         raise RuntimeError("no background could be fitted anywhere")
     _patch_rule_and_worker(monkeypatch, _boom)
     ns._on_remove_debris()
@@ -294,7 +294,15 @@ def test_remove_debris_runs_the_real_driver_on_the_state_it_reads(monkeypatch):
     handler test here fakes the driver, so without this one a missing or mis-named driver passes the whole
     file — which is how this handler first shipped: the driver did not exist, and every press raised
     AttributeError into on_error and excluded nothing. A 16 x 16 black crumb inside a fitted well is
-    removed by the size arm, with the real policy() record; an ordinary 40 x 40 cell is kept."""
+    removed by the size arm, with the real policy() record; an ordinary 40 x 40 cell is kept.
+
+    It also pins the SCALE into that record. The thresholds are in pixels, so no verdict changes with
+    the scale — but the record is what a later reader has to read the decision's µm equivalents
+    through, which is what the provenance spec asks it to carry, and the handler is the only place
+    that knows the scale (`measurement_scale`, as this file's blank-clearance path already reads it).
+    Before this it passed nothing and every stored record said `um_per_px: None` while the window had
+    the number on screen. Probed with 0.61 — distinct from the 0.933 the rule was validated at, which
+    the record quotes separately, so a record that merely echoed the validated scale goes red."""
     import numpy as np
     from raman.core import qt_worker as qw
     from raman.imaging import debris_filter as dbf
@@ -306,7 +314,7 @@ def test_remove_debris_runs_the_real_driver_on_the_state_it_reads(monkeypatch):
     crumb = {"id": 2, "x": 37.5, "y": 37.5, "area_px": 256,
              "outline": [[29.5, 29.5], [45.5, 29.5], [45.5, 45.5], [29.5, 45.5]]}
     ns = MagicMock()
-    ns._state = {"mosaic_cells": [cell, crumb], "bf_img": bf,
+    ns._state = {"mosaic_cells": [cell, crumb], "bf_img": bf, "um_per_px": 0.61,
                  "slide_region_wells": {"A1": {"kind": "circle", "cx": 100.0, "cy": 100.0, "r": 99.0}}}
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
     monkeypatch.setattr(qw, "run_task",
@@ -314,7 +322,9 @@ def test_remove_debris_runs_the_real_driver_on_the_state_it_reads(monkeypatch):
     ns._on_remove_debris()
 
     assert crumb["excluded"] is True and crumb["excl_reason"] == "debris"
-    assert crumb["debris_policy"] == dbf.policy()
+    assert crumb["debris_policy"] == dbf.policy(um_per_px=0.61)
+    assert crumb["debris_policy"]["um_per_px"] == 0.61 and dbf.policy()["um_per_px"] is None, \
+        "the scale in force at the decision, not the module's None"
     assert crumb["debris_metrics"]["area_px"] == 256.0
     assert not cell.get("excluded"), "control: the ordinary cell is kept"
     ns._append_exclusion_log.assert_called_once_with(crumb, "excluded_debris")
