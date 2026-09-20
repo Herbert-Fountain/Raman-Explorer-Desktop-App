@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-386 entries across 4 months, newest first — the same order as the notebook itself.
+387 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 29 entries
+### 2026-09 — 30 entries
 
+- 2026-09-20 — [Cancelling a debris run no longer tears down the indicator a multi-gigabyte image decode was using](#2026-09-20--cancelling-a-debris-run-no-longer-tears-down-the-indicator-a-multi-gigabyte-image-decode-was-using)
 - 2026-09-20 — [Which routes can actually swap a well out from under a Remove Debris pass — a corrected justification, and the second layer the correction exposed](#2026-09-20--which-routes-can-actually-swap-a-well-out-from-under-a-remove-debris-pass--a-corrected-justification-and-the-second-layer-the-correction-exposed)
 - 2026-09-20 — [A click on a nucleus-less cell now withdraws that exclusion instead of making it permanent](#2026-09-20--a-click-on-a-nucleus-less-cell-now-withdraws-that-exclusion-instead-of-making-it-permanent)
 - 2026-09-20 — [The well swap now stops a Remove Debris pass, and that pass can finally be stopped at all](#2026-09-20--the-well-swap-now-stops-a-remove-debris-pass-and-that-pass-can-finally-be-stopped-at-all)
@@ -420,6 +421,76 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — Cancelling a debris run no longer tears down the indicator a multi-gigabyte image decode was using
+
+### Motivation
+
+Review of the debris-quiesce work found the cancel correct but its cleanup **too broad**, in a way that
+re-created the exact failure this same feature already shipped and fixed once (984c501, "a window working with
+its indicator gone").
+
+`cancel_debris_run` ended with an unconditional `self._hide_loading()`. That call is not a private teardown of
+the debris run's own dialog: `_show_loading`/`_hide_loading` share the **one** `dialogs.Busy` the whole
+Targeting Setup window owns — a single cached `self._busy` — and `Busy.close` is a real teardown
+(reset + close + deleteLater), not a hide. Two async workers hold that same indicator across their run and are
+deliberately **not** quiesced by a well swap, because cancelling them would strand worse state: the `bf-load`
+decode of a possibly multi-gigabyte bright field, and the `fl-load` decode. Both are classified
+documented-safe in `test_well_swap._UNGROUPED_CLASSIFICATION`, and nothing refuses a swap while either is in
+flight — `_open_well` refuses only for `_segmentation_running()`.
+
+So on exactly the routes that justify this cancel in the first place (`gui_flows` driving buttons with
+`btn.click()`, and `scripts/bench_swap.py` calling `swap_active` directly), a swap with **no debris run in
+flight at all** destroyed the decode's dialog mid-read. Nothing is left to re-show it — the decode's
+`_on_done` only ever calls `_hide_loading` — so the window reads as idle while a multi-gigabyte read continues,
+and the application-modal block that dialog was providing for the rest of the decode goes with it.
+
+### What was implemented
+
+`qt_worker.cancel_group(group)` now **returns the `Task` it cancelled, or `None` when the group held nothing**
+— i.e. it reports whether the call actually stopped anything. Adding a return value is backward-compatible;
+the other four call sites ignore it. `cancel_debris_run` gates its `_hide_loading()` on that answer, so the
+indicator is dismissed only in the one case where this method is the owner of what is on screen: a debris task
+really was in flight. The cancel itself is still always attempted, since that attempt is what reports the
+answer.
+
+The reasoning is written where it will be read: `cancel_group`'s docstring now says why its return value is
+load-bearing rather than cosmetic, and `cancel_debris_run` carries a new "AND WHY THAT DISMISSAL IS
+CONDITIONAL — CORRECTED 2026-09-20" paragraph that says plainly that the previous version was unconditional
+and that this was a bug of its own, so a future reader does not "simplify" the branch back out.
+
+### Methodological decisions
+
+No quantitative or scientific path changes. This is entirely about which window owns an on-screen indicator;
+no verdict, exclusion, audit row or statistic is computed differently. The *data* half of the quiesce — a
+cancelled run's verdicts are never applied, and a run that outlives its well is discarded by the `for_well`
+stamp (de9672e) — is untouched.
+
+Reading `_GROUPS` is a truthful "was a task of mine still in flight?" for a main-thread caller, because the
+registry slot is cleared by the terminal delivery, which also arrives on the main thread. A task already
+cancelled but not yet woken is still reported as in flight, which is the answer this caller wants: its
+indicator is still up. That is recorded in the docstring rather than left to be re-derived.
+
+### Verification
+
+Test-first, and both directions of the guard mutation-proven.
+
+- **New**, `test_debris_gating.py::test_cancel_debris_run_leaves_the_indicator_ALONE_when_no_debris_run_was_in_flight`:
+  with a `cancel_group` double that reports "nothing cancelled", `_hide_loading` must not be called, and the
+  cancel must still have been attempted. Measured red before the fix: `_hide_loading` called once.
+- **New**, in `test_qt_worker.py::test_cancel_group_cancels_current_task_and_suppresses_on_done`:
+  `cancel_group` hands back the very task it cancelled, and `None` once that task has delivered.
+  `test_cancel_group_is_a_noop_for_an_absent_group` now also asserts the `None`.
+- The **control** stayed first and unchanged in shape: a debris run that completes dismisses its own indicator
+  (1 hide), and a cancel of a run in flight dismisses it too (2 hides). Its `cancel_group` double was updated
+  to return a task, matching the real contract.
+- **Mutation-proved, one statement at a time.** Making the hide unconditional again → the new test fails.
+  Inverting the branch → both cancel tests fail. Making `cancel_group` `return None` → the qt_worker test
+  fails. Each mutation was restored before the next.
+- `test_debris_gating.py`, `test_qt_worker.py`, `test_well_swap.py`: 112 passed. `test_codebase_metrics.py`
+  passed (the expanded docstrings do not trip the function-length ceiling).
+
+---
 
 ## 2026-09-20 — Which routes can actually swap a well out from under a Remove Debris pass — a corrected justification, and the second layer the correction exposed
 

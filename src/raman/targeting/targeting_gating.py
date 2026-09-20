@@ -730,10 +730,26 @@ class GatingMixin(_Base):
         operator could not use the window they had just swapped into — the same shape of stranding
         ``ExploreWindow.cancel_build`` exists for. So the indicator is dismissed here. The numpy driver
         reads the task's own flag and stops at its next detection; the verdicts of a run stopped this
-        way are never applied anywhere, so pressing Remove Debris again is a clean, complete pass."""
+        way are never applied anywhere, so pressing Remove Debris again is a clean, complete pass.
+
+        AND WHY THAT DISMISSAL IS CONDITIONAL — CORRECTED 2026-09-20; it was unconditional when this
+        shipped, and that was a bug of its own. ``_show_loading``/``_hide_loading`` are not this run's
+        private indicator: they share the ONE ``dialogs.Busy`` the whole Targeting window owns (a single
+        cached ``self._busy``, and ``Busy.close`` is reset + close + deleteLater). Two async workers hold
+        that same indicator across their run and are deliberately NOT quiesced by the swap, because
+        cancelling them would strand worse state — the ``bf-load`` decode of a possibly multi-GB image
+        and the ``fl-load`` decode, both classified documented-safe in
+        ``test_well_swap._UNGROUPED_CLASSIFICATION`` — and nothing refuses a swap while either runs
+        (``_open_well`` refuses only for ``_segmentation_running()``). So on exactly the routes listed
+        above, a swap with NO debris run in flight was destroying a decode's dialog mid-read, with
+        nothing left to re-show it and the app-modal block it was providing for the rest of the decode
+        gone with it. That is the "window working with its indicator gone" failure this feature already
+        shipped once (984c501). ``cancel_group`` therefore reports WHAT it cancelled, and the indicator
+        is dismissed only when a debris task really was in flight — the one case where this method is
+        the owner of what is on screen."""
         from raman.core import qt_worker as _qw
-        _qw.cancel_group(_DEBRIS_GROUP)
-        self._hide_loading()
+        if _qw.cancel_group(_DEBRIS_GROUP) is not None:
+            self._hide_loading()
 
     def _on_restore_debris(self):
         """Undo every debris exclusion, audited. Other reasons are untouched: a manual click and a

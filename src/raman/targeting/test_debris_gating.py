@@ -326,10 +326,39 @@ def test_cancel_debris_run_cancels_THE_group_the_run_was_dispatched_under(monkey
     assert ns._hide_loading.call_count == 1, "control: a run that completes dismisses its own indicator"
 
     cancelled = []
-    monkeypatch.setattr(qw, "cancel_group", lambda g: cancelled.append(g))
+    # The double returns a task, because the real cancel_group hands back WHAT it cancelled and the
+    # indicator is dismissed only when that is not None — see the companion test below.
+    stopped = _FakeTask()
+    monkeypatch.setattr(qw, "cancel_group", lambda g: (cancelled.append(g), stopped)[1])
     ns.cancel_debris_run()
     assert cancelled == [captured["group"]], (cancelled, captured["group"])
     assert ns._hide_loading.call_count == 2, "a cancelled run would leave its modal dialog on screen"
+
+
+def test_cancel_debris_run_leaves_the_indicator_ALONE_when_no_debris_run_was_in_flight(monkeypatch):
+    """The busy indicator this dismisses is NOT the debris run's own — ``_show_loading``/``_hide_loading``
+    share the ONE ``dialogs.Busy`` the whole Targeting window owns (a single cached ``self._busy``;
+    ``Busy.close`` is reset + close + deleteLater), and two workers that are deliberately NOT quiesced
+    hold it across their run: the ``bf-load`` decode of a possibly multi-GB image and the ``fl-load``
+    decode, both classified documented-safe in ``test_well_swap._UNGROUPED_CLASSIFICATION``. Nothing
+    refuses a swap during either — ``_open_well`` refuses only for a segmentation in flight.
+
+    So on exactly the routes that justify this cancel at all (``gui_flows``' ``btn.click()``,
+    ``scripts/bench_swap.py`` calling ``swap_active`` directly), a swap with NO debris run in flight
+    used to destroy the decode's dialog mid-read, with nothing left to re-show it and the app-modal
+    block it was providing for the rest of the decode gone with it — the "window working with its
+    indicator gone" failure this feature already shipped once (984c501). Measured here before the fix:
+    ``_hide_loading`` called once for a cancel that stopped nothing.
+    """
+    from raman.core import qt_worker as qw
+    ns = _remove_ns(_handler_cells())
+    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+
+    cancelled = []
+    monkeypatch.setattr(qw, "cancel_group", lambda g: (cancelled.append(g), None)[1])
+    ns.cancel_debris_run()
+    assert cancelled, "the cancel must still be ATTEMPTED — it is what reports whether anything ran"
+    ns._hide_loading.assert_not_called()
 
 
 def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkeypatch):

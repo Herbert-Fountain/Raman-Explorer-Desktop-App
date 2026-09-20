@@ -270,17 +270,24 @@ def test_cancel_group_cancels_current_task_and_suppresses_on_done(_app, _sync_of
     done = []
     task = qt_worker.run_task(lambda: release.wait(2.0), on_done=done.append, group="g", name="cg")
     assert qt_worker._current_group_task("g") is task
-    qt_worker.cancel_group("g")
+    assert qt_worker.cancel_group("g") is task, \
+        "cancel_group must hand back WHAT it cancelled, so a caller can tell a real cancel from a no-op"
     assert task.cancelled is True
     # Let the blocked worker finish; its terminal callback must be suppressed (cancelled).
     release.set()
     assert _wait_for(lambda: task not in qt_worker._LIVE)
     assert done == [], "a cancel_group'd task must not deliver its result"
+    # ...and once it has delivered, the group holds nothing, so a second cancel reports no-op.
+    assert qt_worker.cancel_group("g") is None
 
 
 def test_cancel_group_is_a_noop_for_an_absent_group(_app, _sync_off):
-    # No group registered under this name → cancel_group must not raise.
-    qt_worker.cancel_group("no-such-group")   # must be a silent no-op
+    # No group registered under this name → cancel_group must not raise, and must SAY it cancelled
+    # nothing. That return value is load-bearing for a caller whose cleanup is shared with other
+    # work: TargetingWindow.cancel_debris_run dismisses the window's ONE busy indicator, which a
+    # concurrent (un-quiesced, documented-safe) bf-load/fl-load decode may be the current owner of,
+    # so it may only do so when a debris task really was in flight.
+    assert qt_worker.cancel_group("no-such-group") is None   # must be a silent no-op
 
 
 def test_group_registry_tracks_only_the_current_task(_app, _sync_off):
