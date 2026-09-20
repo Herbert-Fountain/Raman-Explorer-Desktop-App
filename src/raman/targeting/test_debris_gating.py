@@ -79,12 +79,12 @@ def test_a_debris_verdict_the_recompute_withdraws_is_AUDITED():
     cells = [_debris_cell()]
     ns = _gate_ns(cells, decide=lambda m, p: False)
     ns._recompute_spatial_gates()
-    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris_rederived")
+    assert _audited(ns) == [(cells[0], "restored_debris_rederived")]
 
     kept = [_debris_cell()]
     ns_kept = _gate_ns(kept)
     ns_kept._recompute_spatial_gates()
-    ns_kept._append_exclusion_log.assert_not_called()
+    assert _audited(ns_kept) == []
 
 
 def test_an_un_re_derivable_debris_exclusion_is_KEPT_and_said_out_loud():
@@ -211,7 +211,7 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
 
     assert captured["group"] == "debris_filter", "a second press must supersede the first, not race it"
     assert cells[1]["excl_reason"] == "debris" and cells[1]["debris_policy"] == _POLICY
-    ns._append_exclusion_log.assert_called_once_with(cells[1], "excluded_debris")
+    assert _audited(ns) == [(cells[1], "excluded_debris")]
     ns._show_mosaic_cells.assert_called_once()
     ns._mark_dirty.assert_called_once()
 
@@ -290,7 +290,7 @@ def test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass(monke
     ns._on_remove_debris()
 
     assert all(not c.get("excluded") for c in cells)
-    ns._append_exclusion_log.assert_not_called()
+    assert _audited(ns) == []
     ns._mark_dirty.assert_not_called()
     said = " ".join(str(c) for c in ns._log.call_args_list)
     assert "as debris" not in said, f"a cancelled run claimed a pass over the image: {said!r}"
@@ -353,11 +353,11 @@ def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch
         monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
     ns._on_remove_debris()
-    assert [c.args[1] for c in ns._append_exclusion_log.call_args_list] == ["excluded_debris"], \
+    assert [a for _c, a in _audited(ns)] == ["excluded_debris"], \
         "control: the first press audits the cell it excludes"
     ns._on_remove_debris()
 
-    assert [c.args[1] for c in ns._append_exclusion_log.call_args_list] == ["excluded_debris"]
+    assert [a for _c, a in _audited(ns)] == ["excluded_debris"]
     ns._mark_dirty.assert_called_once()
     last = str(ns._log.call_args_list[-1])
     assert "Excluded 0 of 2" in last, f"the second press claimed a removal: {last!r}"
@@ -408,7 +408,7 @@ def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(mon
     ns._on_remove_debris()
 
     assert all(not c.get("excluded") for c in renumbered), "a verdict landed on a different cell"
-    ns._append_exclusion_log.assert_not_called()
+    assert _audited(ns) == []
     ns._mark_dirty.assert_not_called()
     said = " ".join(str(c) for c in ns._log.call_args_list)
     assert "changed" in said, f"the operator was not told why nothing was excluded: {said!r}"
@@ -426,7 +426,7 @@ def test_remove_debris_reports_a_failed_rule_and_excludes_nothing(monkeypatch):
     ns._on_remove_debris()
 
     assert all(not c.get("excluded") for c in cells)
-    ns._append_exclusion_log.assert_not_called()
+    assert _audited(ns) == []
     said = " ".join(str(c) for c in ns._log.call_args_list)
     assert "could not be run" in said and "no background could be fitted" in said, said
 
@@ -469,7 +469,7 @@ def test_remove_debris_runs_the_real_driver_on_the_state_it_reads(monkeypatch):
         "the scale in force at the decision, not the module's None"
     assert crumb["debris_metrics"]["area_px"] == 256.0
     assert not cell.get("excluded"), "control: the ordinary cell is kept"
-    ns._append_exclusion_log.assert_called_once_with(crumb, "excluded_debris")
+    assert _audited(ns) == [(crumb, "excluded_debris")]
 
 
 def test_remove_debris_never_touches_the_fluorescence_readouts():
@@ -498,7 +498,7 @@ def test_restore_debris_frees_only_debris_and_audits_each_one():
     ns._on_restore_debris()
     assert cells[0].get("excluded") is False and "debris_metrics" not in cells[0]
     assert cells[1]["excl_reason"] == "manual"
-    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris")
+    assert _audited(ns) == [(cells[0], "restored_debris")]
 
 
 # ---------------------------------------------- the click, which spec 3.3 calls the way back
@@ -605,3 +605,116 @@ def test_every_route_that_withdraws_a_debris_verdict_says_whether_a_GATE_still_h
     getattr(ns_free, method)(*args)
     assert free[0].get("excluded") is False, f"control ({route}): with no polygon the cell is freed"
     assert _audited(ns_free) == [(free[0], base)], f"control ({route}): the unsuffixed row"
+
+
+# ------------------------------------------ the audit write itself, which a bulk press does thousands of
+def _log_ns():
+    """A namespace running the REAL exclusion-log writers over a temporary log."""
+    ns = MagicMock()
+    ns._state = {"measured_ids": {2}}
+    for name in ("_ensure_exclusion_log", "_append_exclusion_log", "_append_exclusion_logs"):
+        setattr(ns, name, types.MethodType(getattr(GatingMixin, name), ns))
+    return ns
+
+
+def _count_opens(monkeypatch, path):
+    """Every open of ``path``, appended to the returned list."""
+    import builtins
+    opens: list = []
+    real = builtins.open
+
+    def _open(file, *a, **kw):
+        if str(file) == str(path):
+            opens.append(str(file))
+        return real(file, *a, **kw)
+    monkeypatch.setattr(builtins, "open", _open)
+    return opens
+
+
+def test_a_bulk_audit_writes_its_rows_in_one_open_and_writes_the_SAME_rows(tmp_path, monkeypatch):
+    """`_ensure_exclusion_log` re-READS the whole exclusions_log.csv to compare its header, so writing a
+    bulk decision a row at a time is quadratic in the log's length: measured through this helper, 500
+    rows 1.7 s, 1,000 4.1 s, 2,000 8.9 s, 3,000 14.6 s. The real slide is ~10,976 detections with ~28%
+    judged debris in the published validation (101 of 366), so one Remove Debris press is ~3,000 rows —
+    on an append-only log that keeps growing across presses and slides. So the batch opens the file once
+    however many rows it writes, which is what the two counts below compare: the per-row helper's cost
+    grows with the rows and the batch's does not.
+
+    And the rows have to be the SAME rows. The bulk path writes most of this file and nothing else pins
+    its format, so this compares a 5-row batch byte for byte against the same five rows written one at a
+    time — the columns, the coordinate rounding, the reason, the measured flag and the user.
+    """
+    import raman.targeting.targeting_gating as tg
+    monkeypatch.setattr(tg, "_exclusion_log_now", lambda: "2026-09-20T12:00:00")
+    monkeypatch.setattr(tg, "_exclusion_log_user", lambda: "tester")
+    cells = [_debris_cell(cid=c, area=200 + c) for c in range(1, 6)]
+
+    bulk = tmp_path / "bulk.csv"
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(bulk))
+    opens_5 = _count_opens(monkeypatch, bulk)
+    _log_ns()._append_exclusion_logs(cells, "excluded_debris")
+    n_5 = len(opens_5)
+
+    many = tmp_path / "many.csv"
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(many))
+    opens_50 = _count_opens(monkeypatch, many)
+    _log_ns()._append_exclusion_logs([_debris_cell(cid=c) for c in range(50)], "excluded_debris")
+    assert len(opens_50) == n_5, \
+        f"the batch's opens grew with its rows: {n_5} for 5 rows, {len(opens_50)} for 50"
+
+    one_at_a_time = tmp_path / "single.csv"
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(one_at_a_time))
+    opens_single = _count_opens(monkeypatch, one_at_a_time)
+    ns = _log_ns()
+    for c in cells:
+        ns._append_exclusion_log(c, "excluded_debris")
+    assert len(opens_single) > n_5, \
+        f"control: a row at a time really does cost more opens ({len(opens_single)} against {n_5})"
+
+    assert bulk.read_bytes() == one_at_a_time.read_bytes(), \
+        "the batch does not write the row the single-row helper writes"
+    # Spelled out, because the two paths are now one and comparing them proves nothing about the format:
+    # this is the row a later scientist audits, and its columns are exclusion_log.HEADER's.
+    import csv as _csv
+    from raman.core.exclusion_log import HEADER
+    written = list(_csv.reader(bulk.read_text(encoding="utf-8").splitlines()))
+    assert written[0] == HEADER, written[0]
+    assert len(written) == 6, "header + five rows"
+    assert written[2] == ["2026-09-20T12:00:00", "2", "20.0", "20.0", "202", "excluded_debris",
+                          "debris", "true", "tester"], written[2]
+    assert written[1][-2] == "false", "cell 1 has no acquired Raman: this is a PRE-acquisition removal"
+
+
+def test_an_empty_bulk_audit_does_not_create_a_log_at_all(tmp_path, monkeypatch):
+    """A press that removes nothing leaves no trace: a header-only file created by a no-op would read as
+    a log that exists, and `_ensure_exclusion_log` would then migrate and re-read it on every later row."""
+    import raman.targeting.targeting_gating as tg
+    path = tmp_path / "exclusions_log.csv"
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(path))
+    _log_ns()._append_exclusion_logs([], "excluded_debris")
+    assert not path.exists()
+
+
+def test_remove_debris_keeps_the_busy_indicator_up_until_the_work_is_finished(monkeypatch):
+    """`_done` dismissed the indicator FIRST and then did the work — marking, one audit row per marked
+    cell, both point caches, the repaint and the coverage tally. On the real slide that is ~3,000 audit
+    rows through a writer whose cost is quadratic in the log's length (14.6 s at 3,000 rows, measured),
+    so the app froze with nothing on screen to say why. The indicator is app-modal, which is also what
+    keeps a second press from starting a second 73 s run, so it stays up for the whole of it.
+
+    The control that it still comes down on every way out is
+    test_remove_debris_reports_its_progress_and_shows_that_it_is_working (success and error) and
+    test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass (the early return)."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+    _patch_rule_and_worker(
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+            "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
+    ns._on_remove_debris()
+
+    order = [c[0] for c in ns.mock_calls]
+    assert "_hide_loading" in order and "_append_exclusion_logs" in order, f"control: {order}"
+    for earlier in ("_append_exclusion_logs", "_show_mosaic_cells", "_rerender_coverage",
+                    "_refresh_cov_counts", "_apply_layer_display"):
+        assert order.index("_hide_loading") > order.index(earlier), \
+            f"the indicator was dismissed before {earlier}, so the app froze with it already gone"
