@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-381 entries across 4 months, newest first — the same order as the notebook itself.
+382 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 24 entries
+### 2026-09 — 25 entries
 
+- 2026-09-20 — [The Remove Debris handlers: stale dots, an unbounded per-object allocation, a run nothing could stop, and a lost scale](#2026-09-20--the-remove-debris-handlers-stale-dots-an-unbounded-per-object-allocation-a-run-nothing-could-stop-and-a-lost-scale)
 - 2026-09-20 — [Well detection found 16 of the real slide's 18 wells: a smooth PDMS patch was dragging cue B's threshold onto the cells inside the well](#2026-09-20--well-detection-found-16-of-the-real-slides-18-wells-a-smooth-pdms-patch-was-dragging-cue-bs-threshold-onto-the-cells-inside-the-well)
 - 2026-09-20 — [Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual exclusion](#2026-09-20--clicking-a-debris-excluded-cell-now-restores-it-instead-of-quietly-turning-it-into-a-manual-exclusion)
 - 2026-09-20 — [The debris rule now runs over every detection of a slide, measured on the real 18 wells](#2026-09-20--the-debris-rule-now-runs-over-every-detection-of-a-slide-measured-on-the-real-18-wells)
@@ -415,6 +416,108 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The Remove Debris handlers: stale dots, an unbounded per-object allocation, a run nothing could stop, and a lost scale
+
+### Motivation
+
+A code-quality review of Task 10's two debris handlers (`_on_remove_debris` / `_on_restore_debris` in
+`targeting_gating.py`) and of the driver they run (`debris_filter.classify_cells`) raised four findings. None of
+them changes a debris verdict on the validated set; three of them change what the operator sees or what the
+record carries, and one bounds how much memory one detection can cost. They are recorded together because they
+are one pass over one feature.
+
+### What was implemented
+
+**1. Both handlers now propagate an exclusion the way every other exclusion path in the file does.** They called
+`_invalidate_sample_pts_cache`, `_recompute_spatial_gates`, `_show_mosaic_cells`, `_rerender_coverage` and
+`_apply_layer_display`, but not the two steps that matter for what is on screen and what is counted.
+`_acquired_points_disp` writes `_state["acquired_points_disp"]` unconditionally and returns that list verbatim on
+every later call, and `nucleus_point_disp` shadows the filtered fallback, so the handlers' own
+`_apply_layer_display` -> `_refresh_nucleus_points` re-read the stale cache and repainted the removed object's
+acquired Raman dots. `_rerender_coverage` never touches `_lbl_cov_counts`, so "Measured: n / N targets /
+Remaining" — and the "Export remaining targets" button it enables — kept counting an object that had just been
+removed from every statistic, and kept omitting one that had just been freed. Both handlers now run the exact
+block `_toggle_cell_exclusion` and `_resync_after_nuc_edit` run: null both point caches,
+`_refresh_nucleus_points()`, `_refresh_cov_counts()`.
+
+**2. A ceiling on what measuring one detection may cost.** `_outline_box` clips a detection's box to the image
+and its docstring claimed that bounded what the driver can allocate. It bounds the window in *pixels*, not the
+measurement in *bytes*. `MAX_BACKGROUND_SAMPLES` caps the background *fit*; it caps neither `np.nonzero(~taken)`
+over every background pixel of the window nor the six-column float64 design matrix over every pixel of the
+object. Measured here with `tracemalloc` on the app's float32 bright field, `object_features` peaks at
+**17.0 B per window pixel** (a thin ring: 16.3 MB at a 1.0 Mpx window, 64.9 MB at 4.0, 145.9 MB at 9.0) **plus
+128 B per object pixel** (a solid object: 95.4 MB at 0.78 Mpx, 382.3 MB at 3.13, 860.9 MB at 7.05). A Cellpose
+detection that follows a scratch or a wall mark across a well has a 6600 x 6600 box on this slide — 0.7-4 GB for
+that one object, on top of a bright field that is already ~5 GB there. `classify_cells` now refuses a detection
+over `MAX_WINDOW_PX` (4 Mpx, about 65 MB) or `MAX_OBJECT_PX` (500 kpx, about 61 MB), the window check *before*
+the window is allocated.
+
+**3. A superseded run can now stop, and a run in progress is visible.** `run_task(group="debris_filter")` cancels
+the press it replaces, but `Task.cancel()` only sets a flag; `classify_cells` took no `cancelled` callable and
+never looked, so the thread ran to the end. At 73 s per whole-slide pass, N presses were N concurrent numpy runs,
+each holding its own snapshot, mask cache and per-object transients, all but the last with their callbacks
+suppressed — the survivor could be starved for as long as the losers took. Nothing on screen said a run was in
+progress either: `run_task` was given no `on_progress=`, so every one of the ~100 fractions the driver computes
+was dropped by `qt_worker._deliver_progress`, which is what made pressing again the natural thing to do.
+`classify_cells` now takes `cancelled()` and asks it once per detection; `_on_remove_debris` passes the task's own
+flag and drives this window's busy indicator (`_show_loading` / `_set_load_progress` / `_hide_loading`, the way
+the session load drives it from a worker task), dismissing it on every way out including the error path. That
+indicator is app-modal, so it both reports the run and keeps the second press from happening; `busy=(widget, ...)`
+is not used because the Remove Debris panel that would own the trigger widget does not exist yet.
+
+**4. The scale in force is recorded.** `policy()` takes `um_per_px` and `debris_filter`'s module docstring says
+"`policy` records the pair beside every decision", but `_on_remove_debris` — the only path that writes a record —
+never passed it, so every stored `debris_policy` said `um_per_px: None`. The handler now reads
+`measurement_scale(self._state)[0]` on the GUI thread beside the snapshot, the same way this file's
+blank-clearance path reads it, and keeps `None` when nothing has supplied a scale rather than quoting one nothing
+measured.
+
+### Methodological decisions
+
+- **A refused detection is unmeasured, not kept-because-measured.** It goes down the path the driver already had
+  for an object whose background cannot be fitted: NaN `p05_d` / `dark_frac_d` and its **real** area. The darkness
+  arm therefore cannot act on it (every comparison against NaN is False) and the minimum-area arm still can — the
+  same asymmetry Task 6 established, for the same reason: a NaN area would switch the size arm off for exactly
+  the crowded, wall-side crumbs that come back unmeasurable. Where no usable `area_px` was recorded the area is
+  taken from the mask *before* the object-pixel refusal, so a refusal never costs a detection its size.
+- **Refusals are named, counted and reported.** `classify_cells` returns `refused` (id, window px, object px,
+  which ceiling) and the handler reports the count in orange. "Excluded 1 of 2 object(s) as debris" reads as a
+  complete pass over the image; an operator not told otherwise would take an unmeasured wall mark for a kept cell.
+- **The ceilings are part of the policy record**, for the same reason the background ring is: they decide whether
+  an object is measured at all, and two runs that measured different objects must not leave the same record.
+- **The ceilings do not touch the validated rule.** The largest of the 366 blind-labelled objects is 10,999 px —
+  45x under the object ceiling — and at the validated 0.933 µm/px a 2000 x 2000 window is 1866 µm across, while a
+  707 x 707 solid object is 660 µm. Nothing the rule was validated on comes within an order of magnitude of
+  either ceiling, so the published 101-of-145 / 0-of-88 outcome is unaffected. A future slide imaged at a much
+  finer scale would need the ceilings revisited in pixels, which is why they are in the record.
+- **A cancelled pass returns no verdicts at all**, not the verdicts it had reached. Excluding the objects of the
+  part of the image that was reached and none of the rest would be a dataset nobody can interpret, and the
+  handler reports it as cancelled rather than as "Excluded 0 of N".
+- **Still outstanding, and unchanged by this pass:** `debris_metrics` / `debris_policy` are not written by
+  `slide_bundle._cells_csv` nor restored by `session_io._row_to_cell`, so after a reopen `redecide` returns `None`
+  on every recompute — the exclusion is kept (fail-closed) but the re-derivation guarantee of spec section 4 is
+  void across a save. **Task 17 owns that**, and the new record fields (`um_per_px` and the two ceilings) are
+  more fields it has to carry.
+
+### Verification
+
+Each fix was written test-first, and each new statement was mutation-proved by reverting it alone and watching
+the suite go red (25 mutations, all red; the two pre-existing copies of the propagation block in
+`_toggle_cell_exclusion` stayed green under the debris tests, as they should, being covered elsewhere).
+
+- `src/raman/targeting/test_debris_gating.py` (23 tests) — presses the real handlers: the point caches nulled and
+  the tally refreshed on both, the cancel flag probed with **both** values (uncancelled control first), progress
+  and the indicator, a cancelled result claiming no pass, the refusal count reported, and the recorded scale
+  (probed with 0.61, deliberately distinct from the validated 0.933 the record quotes separately, so a record
+  that merely echoed the validated scale goes red).
+- `src/raman/imaging/test_debris_filter.py` (58 tests) — the refusal itself (`object_features` never handed a
+  window over the ceiling, the real area kept, the record's ceilings, and a control with the ceilings lifted), a
+  `tracemalloc` test that measures the same scratch-shaped detection through the driver with the ceiling lifted
+  (**118.2 MB** for its 5.76 Mpx window) and in force (**0.0 MB**), and the loop stopping when cancelled with its
+  verdicts withheld.
+- `src/raman/imaging/test_debris_exclusion.py` (13 tests), `src/test_codebase_metrics.py` and
+  `src/test_targeting_surface.py` — unchanged and green (`_set_load_progress` was added to the mixin surface).
 
 ## 2026-09-20 — Well detection found 16 of the real slide's 18 wells: a smooth PDMS patch was dragging cue B's threshold onto the cells inside the well
 
