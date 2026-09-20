@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-384 entries across 4 months, newest first — the same order as the notebook itself.
+385 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 27 entries
+### 2026-09 — 28 entries
 
+- 2026-09-20 — [A click on a nucleus-less cell now withdraws that exclusion instead of making it permanent](#2026-09-20--a-click-on-a-nucleus-less-cell-now-withdraws-that-exclusion-instead-of-making-it-permanent)
 - 2026-09-20 — [The well swap now stops a Remove Debris pass, and that pass can finally be stopped at all](#2026-09-20--the-well-swap-now-stops-a-remove-debris-pass-and-that-pass-can-finally-be-stopped-at-all)
 - 2026-09-20 — [Remove Debris, second code-quality pass: an audit row that contradicted itself, a window frozen with its indicator already gone, a refused detection that still cost its whole box, and a darkness threshold nothing was judged by](#2026-09-20--remove-debris-second-code-quality-pass-an-audit-row-that-contradicted-itself-a-window-frozen-with-its-indicator-already-gone-a-refused-detection-that-still-cost-its-whole-box-and-a-darkness-threshold-nothing-was-judged-by)
 - 2026-09-20 — [The Remove Debris handlers: stale dots, an unbounded per-object allocation, a run nothing could stop, and a lost scale](#2026-09-20--the-remove-debris-handlers-stale-dots-an-unbounded-per-object-allocation-a-run-nothing-could-stop-and-a-lost-scale)
@@ -418,6 +419,71 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — A click on a nucleus-less cell now withdraws that exclusion instead of making it permanent
+
+### Motivation
+
+Task 10 gave the Exclude-mode click an arm for `"debris"` (54dd5ad), because without one the click fell
+through to the `else` and *relabelled* the exclusion `"manual"`. The review of that task found the
+identical defect still sitting in the same `if/elif/else`, on `"no_nucleus"` — the sibling reason the same
+task had just fixed alongside `"debris"` in the canvas bucket. Measured through the real handlers before
+the fix, a cell carrying `{'excluded': True, 'excl_reason': 'no_nucleus'}` clicked once in Exclude mode
+came out `{'excluded': True, 'excl_reason': 'manual'}`, wrote an `excluded` row into
+`exclusions_log.csv` for a cell that was already excluded, and — because `"manual"` is preserved
+*unconditionally* by `_recompute_spatial_gates` — stayed `{'excluded': True, 'excl_reason': 'manual'}`
+even after the operator drew a nucleus on it. One stray click therefore dropped a real cell out of
+acquisition and out of every statistic **for good**, and it did so silently.
+
+### What was implemented
+
+`GatingMixin._toggle_cell_exclusion` now has a withdrawal arm for `"no_nucleus"` beside the debris one:
+the flag is cleared, the reason is popped, and the action is `restored_no_nucleus` — the same row the gate
+recompute already writes when a gained nucleus frees such a cell, so the log has one vocabulary for one
+event whichever route produced it. `_audit_action` suffixes it `restored_no_nucleus_but_gated` when a
+region or include polygon still keeps the cell out, exactly as it does for the debris and manual arms. The
+comment above the chain was rewritten to state the rule the three arms share rather than listing two of
+them: the click withdraws every exclusion that **nothing re-derives from a polygon**, and for each of
+those, clearing the reason *is* the restore.
+
+### Methodological decisions
+
+- **Clearing the reason is a complete restore here, not half of one.** `"no_nucleus"` is in
+  `debris_exclusion._STICKY_REASONS`: the recompute keeps such an exclusion only while the reason is
+  written on the cell, and nothing re-derives it from a gate source. So the recompute that the click
+  itself runs immediately afterwards leaves the cell in — verified, not assumed, because the click test
+  harness runs the *real* `_recompute_spatial_gates` rather than a double. A `"region"` or
+  `"outside_include"` exclusion is still deliberately **not** clicked away: that one *is* re-derived from
+  its polygon, so clearing it would only flicker.
+- **The click is the operator overriding the nucleus gate, and that is the intended reading.** After the
+  restore the cell stays in even though it still has no detected nucleus, because the reason is gone. That
+  is the same authority the click has always had over a `"manual"` or `"debris"` verdict, and it is the
+  only reading under which the round trip is symmetric. Pressing "Exclude cells with no nucleus" again
+  re-excludes it, which is the deliberate way back.
+- **This is a data-integrity fix, not a label tidy-up.** An excluded cell's Raman leaves the point list,
+  every per-well statistic and every export at the `analysis_ingest` choke-point. The old behaviour both
+  removed a cell nobody decided to remove *and* recorded, in the audit trail, a decision nobody made —
+  the two failure modes the exclusion log exists to make impossible.
+
+### Verification
+
+- The defect was reproduced first, through the real `_toggle_cell_exclusion` on top of the real
+  `_recompute_spatial_gates`, and the three symptoms printed: the `manual` relabel, the `excluded` audit
+  row, and the cell still excluded after `nucleus_cell_status` was set to `drawn`.
+- Test-first: two new tests in `src/raman/targeting/test_debris_gating.py`'s click section — the restore
+  round trip (including two later recomputes, one with positive nucleus evidence, proving the re-admission
+  the recompute's docstring promises is no longer voided) and the still-gated variant. Both went red on
+  the unchanged handler for the stated reason; the existing debris and manual round trips are the controls
+  beside them and were re-run unchanged.
+- The new arm was mutation-proven a statement at a time: deleting the arm, deleting the `pop`, or writing
+  the wrong action string each turns 2 of the 33 tests red. Deleting only `target["excluded"] = False`
+  does **not** go red, and that is reported rather than papered over: the recompute reassigns the flag for
+  any cleared reason, so that one statement is redundant *given* the recompute. It is kept because the two
+  sibling arms are written the same way and because a cell left `excluded=True` with no reason would be
+  drawn in no bucket at all — the vanishing-cell defect this same task fixed.
+- `test_debris_gating.py` 33 passed; `test_targeting_window.py`, `test_save_state.py` and
+  `test_debris_exclusion.py` 333 passed; the `src/test_codebase_metrics.py` function-length guard passes
+  with the longer comment in place.
 
 ## 2026-09-20 — The well swap now stops a Remove Debris pass, and that pass can finally be stopped at all
 

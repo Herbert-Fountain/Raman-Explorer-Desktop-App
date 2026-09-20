@@ -428,15 +428,22 @@ class GatingMixin(_Base):
         if target is None:
             self._log("Exclude: no cell at that spot.")
             return
-        # The click reverses BOTH reasons a click can own: its own "manual", and "debris" — spec §3.3
-        # says a debris exclusion is "reversible by the existing click-restore". Without the debris
-        # arm the click fell through to the `else` and relabelled the cell "manual" while leaving
-        # debris_metrics/debris_policy stranded on it: Restore Debris Exclusions could no longer free
-        # it (restore() looks for the reason), and anything reading those records later — an export, a
-        # per-well "Debris removed" count — reported a judgement the cell was no longer under. It also
-        # logged "excluded" for a cell that was already excluded. A "region"/"outside_include"
-        # exclusion is deliberately NOT clicked away: the recompute below re-derives it from the
-        # polygon, so clearing it here would only flicker.
+        # The click WITHDRAWS every exclusion nothing re-derives from a polygon: its own "manual",
+        # "debris" (spec §3.3: "reversible by the existing click-restore") and "no_nucleus". For each of
+        # those, clearing the reason IS the restore, because the recompute below keeps such an exclusion
+        # only while the reason is written on the cell (debris_exclusion._STICKY_REASONS). Without an arm
+        # of its own a reason fell through to the `else` and was RELABELLED "manual", which
+        #   * logged "excluded" for a cell that was already excluded — a row for a decision nobody made;
+        #   * made the exclusion permanent, because "manual" is preserved unconditionally by the
+        #     recompute: the re-admission its docstring promises a "no_nucleus" cell that later gains a
+        #     nucleus was voided by one stray click, dropping a real cell out of acquisition and out of
+        #     every statistic for good;
+        #   * left "debris"'s debris_metrics/debris_policy stranded on a cell no longer under them, so
+        #     Restore Debris Exclusions could not free it (restore() looks for the reason) and anything
+        #     reading those records later — an export, a per-well "Debris removed" count — reported a
+        #     judgement that had been withdrawn.
+        # A "region"/"outside_include" exclusion is deliberately NOT clicked away: the recompute below
+        # re-derives it from the polygon, so clearing it here would only flicker.
         from raman.imaging import debris_exclusion as _dbx
         _reason = target.get("excl_reason")
         if _reason == _dbx.REASON:
@@ -446,6 +453,10 @@ class GatingMixin(_Base):
             target["excluded"] = False
             target.pop("excl_reason", None)
             action = "restored"
+        elif _reason == "no_nucleus":
+            target["excluded"] = False
+            target.pop("excl_reason", None)
+            action = "restored_no_nucleus"   # the same row the recompute writes when a nucleus frees one
         else:
             target["excluded"] = True
             target["excl_reason"] = "manual"

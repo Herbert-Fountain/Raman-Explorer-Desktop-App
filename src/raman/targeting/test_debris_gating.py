@@ -593,6 +593,57 @@ def test_a_click_restore_that_leaves_the_cell_gated_out_does_not_claim_a_restore
     ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris_but_gated")
 
 
+def _no_nucleus_cell(cid=7):
+    """A cell the "Exclude cells with no nucleus" button put out: no stored records, and a reason the
+    recompute keeps only while it is written on the cell (`debris_exclusion._STICKY_REASONS`)."""
+    return {"id": cid, "x": 20.0, "y": 20.0, "area_px": 900, "excluded": True,
+            "excl_reason": "no_nucleus",
+            "outline": [[19.0, 19.0], [21.0, 19.0], [21.0, 21.0]]}
+
+
+def test_a_click_on_a_no_nucleus_cell_RESTORES_it_instead_of_relabelling_it_manual():
+    """"no_nucleus" is the sibling of the debris arm above and had the identical defect. Measured
+    through the real handlers before this fix, one click on a cell already excluded
+    ``{'excluded': True, 'excl_reason': 'no_nucleus'}`` came out
+    ``{'excluded': True, 'excl_reason': 'manual'}`` and wrote an "excluded" row for a cell that was
+    already excluded — an audit row describing a decision nobody made. Worse, "manual" is preserved
+    UNCONDITIONALLY by `_recompute_spatial_gates`, so a single stray click permanently voided the
+    re-admission that recompute's own docstring promises ("positive nucleus evidence ... voids it, so an
+    annotated cell re-enters acquisition/analysis"): after the operator drew a nucleus the cell still
+    read ``{'excluded': True, 'excl_reason': 'manual'}`` and stayed out of acquisition and out of every
+    statistic for good. Clearing the reason IS the restore here — nothing re-derives "no_nucleus" from a
+    polygon, so the recompute the click itself runs leaves the cell in."""
+    cells = [_no_nucleus_cell()]
+    ns = _click_ns(cells)
+    ns._toggle_cell_exclusion(20.5, 19.5)
+
+    assert cells[0].get("excluded") is False
+    assert "excl_reason" not in cells[0]
+    # Once: the click's own row. The recompute's `_was_no_nuc` sweep must not add a second one for the
+    # same withdrawal — the reason is already off the cell by the time the click calls it.
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_no_nucleus")
+
+    # A later gate change does not put the reason back...
+    ns._recompute_spatial_gates()
+    assert cells[0].get("excluded") is False and "excl_reason" not in cells[0]
+    # ...and the re-admission on positive nucleus evidence is intact, not voided by a "manual" label.
+    ns._state["nucleus_cell_status"] = {7: "drawn"}
+    ns._recompute_spatial_gates()
+    assert cells[0].get("excluded") is False and "excl_reason" not in cells[0]
+
+
+def test_a_click_restore_of_a_no_nucleus_cell_still_gated_out_does_not_claim_a_restore():
+    """The truthfulness rule that holds for the debris arm holds for this one: the no-nucleus exclusion
+    IS withdrawn, but a region polygon still keeps the cell out, so the row must say so."""
+    cells = [_no_nucleus_cell()]
+    ns = _click_ns(cells)
+    ns._state["region_polys"] = [[[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]]]
+    ns._toggle_cell_exclusion(20.5, 19.5)
+
+    assert cells[0]["excluded"] is True and cells[0]["excl_reason"] == "region"
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_no_nucleus_but_gated")
+
+
 # ------------------------------------- all three withdrawal routes write the SAME provenance
 _WITHDRAWAL_ROUTES = {
     "recompute": ("_recompute_spatial_gates", (), "restored_debris_rederived"),
