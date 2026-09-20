@@ -898,6 +898,44 @@ def test_a_neighbour_is_rasterized_over_the_WINDOW_only_and_its_pixels_are_uncha
         f"{int(expected.sum())}")
 
 
+def test_classify_cells_counts_the_detections_it_could_not_judge_on_DARKNESS():
+    """The darkness arm is silently inert wherever there is nothing to measure it from, and the caller has
+    no other way to know. `_wall_distances` is all-NaN with no circle recorded, every `d_wall >= margin`
+    is then False, and the rule degrades to a pure minimum-area filter — on an ordinary coverslip well
+    with no `slide_region_wells` that is EVERY detection, while the record still carries dark_p05 and the
+    result line quoted it. So the count comes back with the verdicts:
+
+      * a fitted well and measurable objects: nothing unjudged, the control;
+      * no circle at all: all of them;
+      * a detection outside every circle: negative wall distance, so that one;
+      * a detection with no usable outline: never measured, never even named in `refused`;
+      * a detection refused as too large: already in `refused`, and counted here too, because "unjudged on
+        darkness" is what the operator has to know and the two counts overlap on purpose.
+    """
+    img, cells, shapes = _well_scene()
+    walled = dbf.classify_cells(cells, img, shapes=shapes)
+    assert walled["unjudged_dark"] == 0, "control: a fitted well and four measurable objects"
+
+    unwalled = dbf.classify_cells(cells, img, shapes=None)
+    assert unwalled["unjudged_dark"] == len(cells), (
+        "with no circle there is no wall to measure from, so the darkness arm judged nothing at all")
+    assert set(unwalled["verdicts"]) == {2}, "control: only the size arm acted"
+
+    outside = _square(9, 20, 20, 30)                 # beyond the well: a negative wall distance
+    _paint(img, outside, 0.30)
+    assert dbf.classify_cells(cells + [outside], img, shapes=shapes)["unjudged_dark"] == 1
+
+    no_outline = {"id": 10, "x": 450.0, "y": 450.0, "area_px": 300, "outline": None}
+    blind = dbf.classify_cells(cells + [no_outline], img, shapes=shapes)
+    assert blind["unjudged_dark"] == 1, "a detection with no outline is measured for nothing"
+    assert blind["refused"] == [], "and it is not a refusal either, which is why it needs this count"
+    assert set(blind["verdicts"]) == {2, 3, 10}, "the size arm still removes it on its recorded area"
+
+    tight = dbf.classify_cells(cells, img, shapes=shapes, max_object_px=100)
+    assert [r["id"] for r in tight["refused"]] == [1, 2, 3, 4], "control: every one of them is refused"
+    assert tight["unjudged_dark"] == len(cells), "a refused detection is unjudged on darkness too"
+
+
 def test_classify_cells_passes_every_threshold_it_is_given_to_the_rule_and_the_record():
     """One settings set, handed to classify and quoted by policy(): a record that quotes a default the
     verdict did not use is a false record, and re-deriving from it re-labels."""

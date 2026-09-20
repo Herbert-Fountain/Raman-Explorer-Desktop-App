@@ -579,11 +579,26 @@ class GatingMixin(_Base):
             self._refresh_cov_counts()
             self._apply_layer_display()
             pol = res["policy"]
+            # The darkness clause is DROPPED when nothing could be judged on darkness at all. The arm is
+            # validated only inside fitted wells behind its wall margin, so with no well circle recorded
+            # there is no wall to measure from, every comparison against NaN is False and the rule is a
+            # pure minimum-area filter — and spec §3.3 puts this group under Segment Cells generally, so
+            # that is the ordinary coverslip well and not a corner case. Quoting "darkness 0.7" there
+            # names a test that was not applied.
+            _blind = int(res.get("unjudged_dark") or 0)
+            _dark = "" if _blind >= len(current) else f", darkness {pol.get('dark_p05')}"
             self._log(f"Excluded {len(marked)} of {len(current)} "
                       f"object(s) as debris (rule {pol.get('rule')}, minimum area "
-                      f"{pol.get('min_area_px')} px², darkness {pol.get('dark_p05')}, validated at "
+                      f"{pol.get('min_area_px')} px²{_dark}, validated at "
                       f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
                       f"point list and from every statistic; press Restore Debris Exclusions to undo.")
+            if _blind:
+                self._log(f"{_blind} of {len(current)} object(s) could not be judged on darkness — no "
+                          f"fitted well wall to measure from, or no background could be fitted around "
+                          f"them. Only the minimum-area arm acted on those"
+                          f"{', which here is the whole rule' if _blind >= len(current) else ''}. "
+                          f"Detect the well circles and run it again to bring the darkness arm in.",
+                          color="orange")
             # A refused detection was not judged on its darkness at all, so the count above is a pass
             # over fewer objects than the image holds. Say so: "Excluded 1 of 2" reads as a complete
             # pass, and an operator who is not told will take an unmeasured wall mark for a kept cell.

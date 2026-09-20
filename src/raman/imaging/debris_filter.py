@@ -398,8 +398,8 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
                    dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
                    large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, pad_px=BACKGROUND_PAD_PX,
                    max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX, um_per_px=None) -> dict:
-    """Judge every detection on the bright field:
-    ``{"verdicts": {cell_id: metrics}, "policy": record, "refused": [...], "cancelled": bool}``.
+    """Judge every detection on the bright field: ``{"verdicts": {cell_id: metrics}, "policy": record,
+    "refused": [...], "cancelled": bool, "unjudged_dark": int}``.
 
     The driver the Remove Debris button runs, on a worker thread: numpy and skimage only, never
     matplotlib (``_on_compute_readouts`` explains why that matters off the UI thread).
@@ -429,6 +429,14 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
     reached — so the caller can report how many objects went unmeasured instead of quietly judging fewer
     than it was given. ``object_px`` is ``None`` for one refused on its window, whose mask was never
     rasterized.
+
+    ``unjudged_dark`` counts the detections the darkness arm could not act on for want of a measurement:
+    a NaN ``p05_d`` (no background could be fitted, no usable outline, or refused as too large) or a NaN
+    or negative ``d_wall_px`` (no well circle recorded at all, or a centroid outside every one). That is
+    not a fault — the arm is validated only inside fitted wells, behind its wall margin — but it is
+    SILENT, and it can be every detection at once: handed no ``shapes``, every ``d_wall >= wall_margin``
+    is False and the rule is a pure minimum-area filter while its record still carries ``dark_p05``. The
+    caller reports this count instead of quoting a threshold nothing was measured against.
 
     How each detection is measured, and why:
 
@@ -558,11 +566,19 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
     if stopped:
         # No verdicts at all, and no final progress report: this pass did not happen. Half the objects
         # of the image excluded and the other half not is worse than none of them.
-        return {"verdicts": {}, "policy": record, "refused": refused, "cancelled": True}
+        return {"verdicts": {}, "policy": record, "refused": refused, "cancelled": True,
+                "unjudged_dark": 0}
     circles = list(normalize_well_shapes(shapes).values())
     xs = np.array([_float_or_nan(c.get("x")) for c in cells], dtype=float)
     ys = np.array([_float_or_nan(c.get("y")) for c in cells], dtype=float)
     d_wall = _wall_distances(xs, ys, circles)
+    # How many detections the darkness arm could not act on for want of a measurement: no darkness at all
+    # (``object_features`` returned None, no usable outline, or refused as too large) or no wall to
+    # measure from (no circle recorded, or a centroid outside every one). Every comparison against NaN is
+    # False, so such a detection is never "dark" — which is right, and silent. With no circle recorded it
+    # is EVERY detection and the rule quietly degrades to a pure minimum-area filter, so the caller has
+    # to be able to say so instead of quoting a darkness threshold that was never applied.
+    unjudged_dark = int(np.count_nonzero(~np.isfinite(p05) | ~(d_wall >= 0)))
     labels = classify(area, p05, d_wall, dark, **rule)
     verdicts = {}
     for i, cell in enumerate(cells):
@@ -571,7 +587,8 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
                                         "d_wall_px": float(d_wall[i]), "dark_frac_d": float(dark[i])}
     if progress is not None:
         progress(1.0)
-    return {"verdicts": verdicts, "policy": record, "refused": refused, "cancelled": False}
+    return {"verdicts": verdicts, "policy": record, "refused": refused, "cancelled": False,
+            "unjudged_dark": unjudged_dark}
 
 
 def area_um2(area_px, um_per_px):

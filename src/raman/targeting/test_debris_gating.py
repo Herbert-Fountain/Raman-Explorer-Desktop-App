@@ -718,3 +718,41 @@ def test_remove_debris_keeps_the_busy_indicator_up_until_the_work_is_finished(mo
                     "_refresh_cov_counts", "_apply_layer_display"):
         assert order.index("_hide_loading") > order.index(earlier), \
             f"the indicator was dismissed before {earlier}, so the app froze with it already gone"
+
+
+def test_remove_debris_does_not_quote_a_darkness_threshold_nothing_was_judged_by(monkeypatch):
+    """The darkness arm is inert wherever there is no fitted well wall to measure from: `_wall_distances`
+    is all-NaN with no circle recorded, every `d_wall >= wall_margin` is then False, and the rule is a
+    pure minimum-area filter. Spec §3.3 puts the Remove Debris group under Segment Cells generally, so
+    that is the ordinary coverslip well — and the result line still read "... minimum area 517 px²,
+    darkness 0.7, validated at 0.933 µm/px", naming a test that had not been applied. So the clause goes
+    when nothing could be judged on darkness, and the count is reported in orange either way, beside the
+    refused count the same handler already reports for the same reason.
+
+    Three arms: nothing unjudged (the control, which must keep the clause and say nothing), some
+    unjudged, and all of them."""
+    def _press(unjudged):
+        cells = _handler_cells()
+        ns = _remove_ns(cells)
+        _patch_rule_and_worker(
+            monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+                "verdicts": {}, "policy": dict(_POLICY), "refused": [], "unjudged_dark": unjudged})
+        ns._on_remove_debris()
+        return " ".join(str(c) for c in ns._log.call_args_list), ns
+
+    measured, _ns = _press(0)
+    assert "darkness 0.7" in measured, "control: a run that measured darkness quotes its threshold"
+    assert "could not be judged on darkness" not in measured, "control: and says nothing about it"
+
+    partial, ns_partial = _press(1)
+    assert "darkness 0.7" in partial, "one of two was judged, so the threshold did apply"
+    assert "1 of 2 object(s) could not be judged on darkness" in partial, partial
+    assert any(c.kwargs.get("color") == "orange" for c in ns_partial._log.call_args_list), \
+        "an unjudged object is a caveat on the result, not a routine line"
+
+    none_judged, _ns = _press(2)
+    assert "darkness 0.7" not in none_judged, \
+        f"the line quoted a threshold nothing was measured against: {none_judged!r}"
+    assert "minimum area 517 px²" in none_judged, "control: the arm that DID act is still named"
+    assert "2 of 2 object(s) could not be judged on darkness" in none_judged, none_judged
+    assert "whole rule" in none_judged, "the operator is told the rule degraded to a size filter"
