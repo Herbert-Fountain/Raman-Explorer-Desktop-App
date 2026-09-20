@@ -143,9 +143,10 @@ def _remove_ns(cells):
 
 
 def _patch_rule_and_worker(monkeypatch, classify_cells, *, between=None):
-    """Replace the driver and the worker for one test. monkeypatch, not a bare assignment: the driver
-    does not exist yet (the debris-rule task adds it), and a fake left behind on the module would be
-    what every later test in the session called instead of the real one."""
+    """Replace the driver and the worker for one test. monkeypatch, not a bare assignment: a fake left
+    behind on the module would be what every later test in the session called instead of the real one.
+    It must replace an attribute that EXISTS: a fake installed under a name the handler does not call
+    would let every test here pass while the button raised."""
     import raman.imaging.debris_filter as dbf_mod
     from raman.core import qt_worker as qw
     captured = {}
@@ -161,7 +162,7 @@ def _patch_rule_and_worker(monkeypatch, classify_cells, *, between=None):
             between()                              # whatever the operator did while it ran
         on_done(res)                               # ...and the main-thread hop
 
-    monkeypatch.setattr(dbf_mod, "classify_cells", classify_cells, raising=False)
+    monkeypatch.setattr(dbf_mod, "classify_cells", classify_cells)
     monkeypatch.setattr(qw, "run_task", _fake_run_task)
     return captured
 
@@ -243,6 +244,37 @@ def test_remove_debris_reports_a_failed_rule_and_excludes_nothing(monkeypatch):
     ns._append_exclusion_log.assert_not_called()
     said = " ".join(str(c) for c in ns._log.call_args_list)
     assert "could not be run" in said and "no background could be fitted" in said, said
+
+
+def test_remove_debris_runs_the_real_driver_on_the_state_it_reads(monkeypatch):
+    """Only the worker is made inline; the rule is the real debris_filter.classify_cells. Every other
+    handler test here fakes the driver, so without this one a missing or mis-named driver passes the whole
+    file — which is how this handler first shipped: the driver did not exist, and every press raised
+    AttributeError into on_error and excluded nothing. A 16 x 16 black crumb inside a fitted well is
+    removed by the size arm, with the real policy() record; an ordinary 40 x 40 cell is kept."""
+    import numpy as np
+    from raman.core import qt_worker as qw
+    from raman.imaging import debris_filter as dbf
+    bf = np.full((200, 200), 20000.0, dtype=np.float32)
+    bf[80:120, 80:120] = 19000.0
+    bf[30:46, 30:46] = 6000.0
+    cell = {"id": 1, "x": 99.5, "y": 99.5, "area_px": 1600,
+            "outline": [[79.5, 79.5], [119.5, 79.5], [119.5, 119.5], [79.5, 119.5]]}
+    crumb = {"id": 2, "x": 37.5, "y": 37.5, "area_px": 256,
+             "outline": [[29.5, 29.5], [45.5, 29.5], [45.5, 45.5], [29.5, 45.5]]}
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [cell, crumb], "bf_img": bf,
+                 "slide_region_wells": {"A1": {"kind": "circle", "cx": 100.0, "cy": 100.0, "r": 99.0}}}
+    ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
+    monkeypatch.setattr(qw, "run_task",
+                        lambda fn, *, on_done=None, on_error=None, **kw: on_done(fn(None)))
+    ns._on_remove_debris()
+
+    assert crumb["excluded"] is True and crumb["excl_reason"] == "debris"
+    assert crumb["debris_policy"] == dbf.policy()
+    assert crumb["debris_metrics"]["area_px"] == 256.0
+    assert not cell.get("excluded"), "control: the ordinary cell is kept"
+    ns._append_exclusion_log.assert_called_once_with(crumb, "excluded_debris")
 
 
 def test_remove_debris_never_touches_the_fluorescence_readouts():

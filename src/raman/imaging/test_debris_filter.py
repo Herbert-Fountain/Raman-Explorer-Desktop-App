@@ -11,6 +11,7 @@ import os
 import numpy as np
 import pytest
 
+from raman.imaging import debris_filter as dbf
 from raman.imaging.debris_filter import (
     BACKGROUND_FLOOR_FRAC, BACKGROUND_PAD_PX, BACKGROUND_SAMPLE_SEED, DARK_P05, DARK_PIXEL_RATIO,
     DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC, MAX_BACKGROUND_SAMPLES, MIN_AREA_PX,
@@ -550,3 +551,220 @@ def test_is_debris_is_None_when_the_record_cannot_re_derive_the_verdict(broken):
     if "rule" in broken:
         rec["rule"] = broken["rule"]
     assert is_debris(metrics, rec) is None
+
+
+# --------------------------------------- classify_cells: the driver that judges every detection of a slide
+def _square(cid, x0, y0, side, *, area=None):
+    """A detection covering pixels x0..x0+side-1 by y0..y0+side-1, outlined the way segmentation outlines
+    one: a contour at the 0.5 level, so its vertices sit on half-pixels and no pixel centre is on an edge.
+    ``area`` is the segmentation's own pixel count, which can differ from the outline's."""
+    return _band(cid, x0, y0, side, side, area=area)
+
+
+def _band(cid, x0, y0, w, h, *, area=None):
+    """A rectangular detection x0..x0+w-1 by y0..y0+h-1, outlined on half-pixels like :func:`_square`."""
+    lo_x, lo_y, hi_x, hi_y = x0 - 0.5, y0 - 0.5, x0 + w - 0.5, y0 + h - 0.5
+    return {"id": cid, "x": x0 + (w - 1) / 2.0, "y": y0 + (h - 1) / 2.0,
+            "area_px": w * h if area is None else area,
+            "outline": [[lo_x, lo_y], [hi_x, lo_y], [hi_x, hi_y], [lo_x, hi_y]]}
+
+
+def _mask(cell, shape):
+    """The pixels ``cell``'s outline covers, built independently of the driver: the outlines here are
+    axis-aligned rectangles on half-pixels, so their pixels are exact."""
+    o = np.asarray(cell["outline"])
+    m = np.zeros(shape, bool)
+    m[int(o[:, 1].min() + 0.5):int(o[:, 1].max() + 0.5),
+      int(o[:, 0].min() + 0.5):int(o[:, 0].max() + 0.5)] = True
+    return m
+
+
+def _paint(img, cell, frac, bg=20000.0):
+    img[_mask(cell, img.shape)] = bg * frac
+
+
+def _circle(cx, cy, r):
+    return {"kind": "circle", "cx": float(cx), "cy": float(cy), "r": float(r)}
+
+
+def _well_scene():
+    """One circular well, centre (450, 450) and radius 440, on a flat background: an ordinary cell, a small
+    black crumb, a 900 px black object 315 px inside the wall, and the same object 85 px from the wall."""
+    img = np.full((900, 900), 20000.0, dtype=np.float32)
+    cells = [_square(1, 430, 430, 40), _square(2, 300, 440, 16), _square(3, 560, 440, 30),
+             _square(4, 790, 440, 30)]
+    for cell, frac in zip(cells, (0.95, 0.30, 0.30, 0.30)):
+        _paint(img, cell, frac)
+    return img, cells, {"A1": _circle(450, 450, 440)}
+
+
+def test_classify_cells_judges_every_detection_by_the_validated_rule():
+    """The driver the Remove Debris button runs. It returns ``{cell_id: metrics}`` for the detections the
+    rule calls debris, with the four metrics a stored verdict is re-derived from, and the policy() record
+    that judged them — so every verdict it hands out re-derives to True through is_debris, the rule the
+    gate recompute re-runs on the stored record."""
+    img, cells, shapes = _well_scene()
+    res = dbf.classify_cells(cells, img, shapes=shapes)
+    assert res["policy"] == policy()
+    assert set(res["verdicts"]) == {2, 3}, (
+        "the crumb is small, the black object far from the wall is dark; the ordinary cell and the black "
+        "object inside the wall margin are kept")
+    for cid, metrics in res["verdicts"].items():
+        assert set(metrics) == set(dbf.VERDICT_METRICS), f"cell {cid}: {sorted(metrics)}"
+        assert is_debris(metrics, res["policy"]) is True, f"cell {cid}'s stored verdict does not re-derive"
+    small, dark = res["verdicts"][2], res["verdicts"][3]
+    assert small["area_px"] == 256.0
+    assert dark["area_px"] == 900.0 and dark["p05_d"] == pytest.approx(0.30, abs=1e-4)
+    assert dark["d_wall_px"] == pytest.approx(440.0 - np.hypot(124.5, 4.5)), "centre (574.5, 454.5)"
+
+
+def test_classify_cells_measures_the_wall_from_the_circle_the_detection_is_in():
+    """Darkness is only trusted at least DARK_WALL_MARGIN_PX inside the wall, so the wall distance decides
+    whether the darkness arm may act. It is measured from the circle the detection is IN, not from the
+    first circle listed: here the black object sits at the centre of the second well, 460 px OUTSIDE the
+    first. A detection outside every circle gets a negative distance, so darkness never removes it, and
+    the size arm still does. With no circle recorded there is no wall to measure from: the distance is
+    NaN, the darkness arm (validated only inside fitted wells, behind its wall margin) cannot act, and the
+    size arm still does."""
+    img = np.full((900, 1800), 20000.0, dtype=np.float32)
+    dark = _square(1, 1335, 435, 30)                 # centre (1349.5, 449.5): the middle of well A2
+    crumb = _square(2, 892, 20, 16)                  # between the two wells, outside both
+    for cell in (dark, crumb):
+        _paint(img, cell, 0.30)
+    shapes = {"A1": _circle(450, 450, 440), "A2": _circle(1350, 450, 440)}
+    res = dbf.classify_cells([dark, crumb], img, shapes=shapes)
+    assert set(res["verdicts"]) == {1, 2}
+    assert res["verdicts"][1]["d_wall_px"] == pytest.approx(440.0 - np.hypot(0.5, 0.5))
+    assert res["verdicts"][2]["d_wall_px"] < 0, "outside every well: never far from the wall"
+
+    unwalled = dbf.classify_cells([dark, crumb], img, shapes=None)
+    assert set(unwalled["verdicts"]) == {2}, "without a wall only the size arm may act"
+    assert np.isnan(unwalled["verdicts"][2]["d_wall_px"])
+
+
+def test_classify_cells_hands_object_features_a_window_and_the_neighbours_to_leave_out(monkeypatch):
+    """Two measured requirements on the caller of object_features (its docstring; the plan's Task 10).
+
+    A WINDOW of bbox +- pad, never the whole image: finding the object's pixels is a pass over every pixel
+    it is handed, ~62 ms per detection on a 6600 x 6600 well crop against ~0.8 ms for its window, minutes
+    per slide for features that are bit-identical either way. So every call here must be handed a window
+    no bigger than the object's box and its ring, and its features must equal the whole image's EXACTLY.
+
+    Every OTHER detection in that window as ``occupied``: a bright neighbour left in the background tilts
+    the surface up and an ordinary object reads dark (test_a_bright_neighbour_must_be_excluded_from_the_
+    background). The ordinary object here is removed as dark if the driver forgets its neighbour."""
+    n = 3000
+    img = np.full((n, n), 20000.0, dtype=np.float32)
+    obj = _square(1, 1500, 1500, 30)                 # ordinary: exactly its background's brightness
+    neighbour = _band(2, 1536, 1495, 30, 40)         # bright, touching it inside its ring
+    _paint(img, neighbour, 3.0)
+    calls = []
+    real = dbf.object_features
+
+    def _spy(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_PX):
+        out = real(image, object_mask, occupied=occupied, pad_px=pad_px)
+        calls.append((np.shape(image), None if occupied is None else np.shape(occupied), pad_px,
+                      int(np.sum(object_mask)), out))
+        return out
+    monkeypatch.setattr(dbf, "object_features", _spy)
+    res = dbf.classify_cells([obj, neighbour], img, shapes={"A1": _circle(1500, 1500, 1400)})
+
+    assert len(calls) == 2
+    most = 40 + 2 * BACKGROUND_PAD_PX + 2            # the larger box, its ring, and a pixel of rounding
+    for image_shape, occupied_shape, pad, _, _ in calls:
+        assert max(image_shape) <= most, f"object_features was handed {image_shape} of {n} x {n}"
+        assert occupied_shape == image_shape, "the other detections must be handed over, cut the same way"
+        assert pad == BACKGROUND_PAD_PX
+    whole = real(img, _mask(obj, img.shape), occupied=_mask(neighbour, img.shape))
+    windowed = [out for *_, n_px, out in calls if n_px == 900]
+    assert windowed == [whole], "the window must change nothing: bit-identical to the whole image"
+    assert res["verdicts"] == {}, "the ordinary object was read dark: its bright neighbour was not left out"
+
+
+def test_an_unmeasured_detection_is_judged_on_its_real_area_with_NaN_darkness():
+    """object_features returns None when it cannot fit a background (here: a crumb whose whole ring is
+    other detections). That leaves the DARKNESS unmeasured, not the object: the driver must hand classify
+    the detection's REAL area — the segmentation's own pixel count, whether or not a background could be
+    fitted — with NaN for p05_d and dark_frac only. The size arm then still removes a small crumb, and the
+    darkness arm never removes anything unmeasured. A NaN area would switch the size arm off for exactly
+    the crowded and wall-side crumbs that come back None. The same holds for a detection with no outline
+    at all: its darkness cannot be measured, its area is still known."""
+    img = np.full((600, 600), 20000.0, dtype=np.float32)
+    crumb = _square(1, 300, 300, 16, area=250)       # the segmentation counted 250; its outline covers 256
+    ring = [_band(10, 260, 260, 96, 40), _band(11, 260, 316, 96, 40),      # above and below
+            _band(12, 260, 300, 40, 16), _band(13, 316, 300, 40, 16)]      # left and right
+    for cell in ring:
+        _paint(img, cell, 0.95)
+    _paint(img, crumb, 0.30)
+    occupied = np.zeros(img.shape, bool)
+    for cell in ring:
+        occupied |= _mask(cell, img.shape)
+    assert object_features(img, _mask(crumb, img.shape), occupied=occupied) is None, (
+        "control: the crumb's ring is all neighbour, so its darkness cannot be measured")
+    no_outline_small = {"id": 2, "x": 100.0, "y": 100.0, "area_px": 300, "outline": None}
+    no_outline_large = {"id": 3, "x": 150.0, "y": 100.0, "area_px": 900, "outline": None}
+    res = dbf.classify_cells([crumb, *ring, no_outline_small, no_outline_large], img,
+                             shapes={"A1": _circle(300, 300, 290)})
+    assert set(res["verdicts"]) == {1, 2}, "the two small unmeasured objects go, the large one stays"
+    got = res["verdicts"][1]
+    assert got["area_px"] == 250.0, "the segmentation's own count, not the outline's and never NaN"
+    assert np.isnan(got["p05_d"]) and np.isnan(got["dark_frac_d"])
+    assert np.isfinite(got["d_wall_px"])
+    assert is_debris(got, res["policy"]) is True
+
+
+def test_classify_cells_records_the_ring_it_measured_with():
+    """policy() quotes the ring (``background_pad_px``) because the ring decides whether a crowded object
+    is measured at all (test_the_background_ring_has_to_reach_past_a_touching_neighbour). The driver takes
+    ONE pad_px and hands the same number to object_features and to policy(), so the record cannot quote a
+    ring the features were not measured with. Through a 30 px ring this crumb is unmeasured and kept;
+    through the shipped 40 px it is measured and removed as dark — and each record says which."""
+    img = np.full((260, 260), 20000.0, dtype=np.float32)
+    crumb = _square(1, 115, 115, 30)
+    ring = [_band(10, 85, 85, 90, 30), _band(11, 85, 145, 90, 30),
+            _band(12, 85, 115, 30, 30), _band(13, 145, 115, 30, 30)]
+    for cell in ring:
+        _paint(img, cell, 0.85)
+    _paint(img, crumb, 0.30)
+    shapes = {"A1": _circle(130, 130, 5000)}         # a wall far away: only the ring decides
+    shipped = dbf.classify_cells([crumb, *ring], img, shapes=shapes)
+    narrow = dbf.classify_cells([crumb, *ring], img, shapes=shapes, pad_px=30)
+    assert shipped["policy"] == policy() and narrow["policy"] == policy(pad_px=30)
+    assert set(shipped["verdicts"]) == {1}, "through the shipped ring the crumb is measured and dark"
+    assert set(narrow["verdicts"]) == set(), "through a 30 px ring it is unmeasured and, at 900 px, kept"
+
+
+def test_classify_cells_passes_every_threshold_it_is_given_to_the_rule_and_the_record():
+    """One settings set, handed to classify and quoted by policy(): a record that quotes a default the
+    verdict did not use is a false record, and re-deriving from it re-labels."""
+    img, cells, shapes = _well_scene()
+    res = dbf.classify_cells(cells, img, shapes=shapes, min_area_px=200, dark_p05=0.20,
+                             um_per_px=0.933)
+    assert res["policy"] == policy(min_area_px=200, dark_p05=0.20, um_per_px=0.933)
+    assert set(res["verdicts"]) == set(), "256 px is above a 200 px cutoff and 0.30 is not below 0.20"
+
+
+def test_classify_cells_reports_progress_as_a_fraction_that_ends_at_one():
+    """qt_worker's Task.report takes one value, and the precedent (the shape-clustering panel) reports a
+    fraction. Throttled: a slide has ~9,000 detections, and one signal each would flood the event loop."""
+    img, cells, shapes = _well_scene()
+    many = [_square(100 + i, 20 + 12 * (i % 60), 20 + 12 * (i // 60), 4) for i in range(600)]
+    seen = []
+    dbf.classify_cells(cells + many, img, shapes=shapes, progress=seen.append)
+    assert seen and seen[-1] == 1.0
+    assert all(0.0 <= a <= b <= 1.0 for a, b in zip(seen, seen[1:])), "monotonic fractions"
+    assert len(seen) <= 102, f"{len(seen)} progress reports for 604 detections"
+
+
+def test_the_debris_rule_never_imports_matplotlib():
+    """classify_cells runs on a Qt worker thread, and numpy + matplotlib.path on a worker thread has
+    segfaulted this app with no catchable error (_on_compute_readouts says so). The outlines are
+    rasterized with skimage.draw.polygon, the rasterizer the validation script used; this pins that
+    nothing here reaches for matplotlib instead."""
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(dbf))
+    names = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+    names += [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    assert any(m.startswith("skimage") for m in names), "control: the scan sees the module's imports"
+    assert not [m for m in names if m.startswith("matplotlib")], names

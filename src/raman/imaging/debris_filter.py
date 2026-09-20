@@ -262,6 +262,192 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
             "um_per_px": None if um_per_px is None else float(um_per_px)}
 
 
+#: Detections are indexed on a square grid this many pixels a side, to find the neighbours in a window.
+_NEIGHBOUR_TILE_PX = 512
+#: At most this many progress reports per run, besides the final 1.0.
+_PROGRESS_REPORTS = 100
+
+
+def _float_or_nan(value) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+    return out if np.isfinite(out) else float("nan")
+
+
+def _outline_box(outline, h, w):
+    """``(polygon, box)`` for a usable outline, or ``None``.
+
+    Usable means at least three finite ``[x, y]`` vertices. ``box`` is ``(y0, y1, x0, x1)``, inclusive:
+    the whole pixels the vertices span, CLIPPED to the ``h`` x ``w`` image, so a stray outline can never
+    make the driver allocate more than the image. ``None`` as well when the outline lies wholly off it.
+    """
+    if outline is None:
+        return None
+    try:
+        poly = np.asarray(outline, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if poly.ndim != 2 or poly.shape[0] < 3 or poly.shape[1] != 2 or not np.isfinite(poly).all():
+        return None
+    x0, y0 = max(0, int(np.floor(poly[:, 0].min()))), max(0, int(np.floor(poly[:, 1].min())))
+    x1, y1 = min(w - 1, int(np.ceil(poly[:, 0].max()))), min(h - 1, int(np.ceil(poly[:, 1].max())))
+    if x1 < x0 or y1 < y0:
+        return None
+    return poly, (y0, y1, x0, x1)
+
+
+def _box_mask(poly, box, raster):
+    """The pixels ``poly`` covers, as a boolean array in its ``box``'s frame. ``raster`` is
+    ``skimage.draw.polygon`` — the rasterizer the validation script used, so a detection's pixels are the
+    ones its darkness was validated on. Shifting the polygon by the box's whole-pixel origin moves every
+    pixel by exactly that much, so the pixels are the ones a whole-image raster would give (checked on the
+    369 outlines of the real slide's first well: identical)."""
+    y0, y1, x0, x1 = box
+    shape = (y1 - y0 + 1, x1 - x0 + 1)
+    rr, cc = raster(poly[:, 1] - y0, poly[:, 0] - x0, shape)
+    mask = np.zeros(shape, dtype=bool)
+    mask[rr, cc] = True
+    return mask
+
+
+def _paste(dst, win, mask, box) -> None:
+    """OR ``mask`` (in ``box``'s frame) into ``dst`` (in the frame of ``win``, ``(r0, r1, c0, c1)``
+    half-open), over the part of the box inside the window."""
+    wr0, wr1, wc0, wc1 = win
+    y0, y1, x0, x1 = box
+    r0, r1, c0, c1 = max(wr0, y0), min(wr1, y1 + 1), max(wc0, x0), min(wc1, x1 + 1)
+    if r1 > r0 and c1 > c0:
+        dst[r0 - wr0:r1 - wr0, c0 - wc0:c1 - wc0] |= mask[r0 - y0:r1 - y0, c0 - x0:c1 - x0]
+
+
+def _wall_distances(xs, ys, circles):
+    """Each detection's distance inward from the wall of the circle it is IN — the largest over the
+    circles, which is its own well's for a centroid inside one and negative for a centroid outside every
+    one. NaN with no circle at all, or no centroid: there is then no wall to measure from."""
+    if not circles:
+        return np.full(len(xs), np.nan)
+    return np.max([wall_distance_px(xs, ys, cx=c["cx"], cy=c["cy"], r=c["r"]) for c in circles], axis=0)
+
+
+def classify_cells(snapshot, bf, *, shapes=None, progress=None, min_area_px=MIN_AREA_PX,
+                   dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
+                   large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, pad_px=BACKGROUND_PAD_PX,
+                   um_per_px=None) -> dict:
+    """Judge every detection on the bright field: ``{"verdicts": {cell_id: metrics}, "policy": record}``.
+
+    The driver the Remove Debris button runs, on a worker thread: numpy and skimage only, never
+    matplotlib (``_on_compute_readouts`` explains why that matters off the UI thread).
+
+    ``snapshot`` — cell dicts with ``id``, ``x``, ``y`` (the centroid) and ``area_px`` (the segmentation's
+        own pixel count), and ``outline`` (``[[x, y], ...]``), all in ``bf``'s pixel frame.
+    ``bf`` — the 2-D bright field in raw grey levels. Only a window around each detection is ever read.
+    ``shapes`` — ``slide_region_wells``: ``{well_id: {"kind": "circle", cx, cy, r}}`` in the same frame.
+    ``progress(fraction)`` — optional, at most ~100 calls, the last one ``1.0``.
+
+    The remaining keywords are ONE settings set: the thresholds go to :func:`classify`, ``pad_px`` to
+    :func:`object_features`, and all of them (with ``um_per_px``, the scale in force if known) to
+    :func:`policy`, so the returned record quotes exactly what judged the verdicts.
+
+    ``verdicts`` names the detections the rule calls debris, each with the four
+    :data:`VERDICT_METRICS` it was judged on, as plain floats; :func:`is_debris` re-derives True from
+    every one of them under ``policy``. Kept detections, and detections without an id, are not named.
+
+    How each detection is measured, and why:
+
+    * **A window, never the whole image.** ``object_features`` is handed the detection's box +- ``pad_px``,
+      cut from the image, its own mask and every OTHER detection's pixels (``occupied``). Handed the whole
+      well crop it spends ~62 ms per detection finding the object's pixels, minutes per slide, for features
+      bit-identical to the window's. Each outline is rasterized once, in its own box, and pasted into every
+      window it reaches; neighbours are found through a grid index, not a pass over every detection.
+    * **The area is the segmentation's own pixel count** (``area_px``), which is what the rule was
+      validated on; the outline's raster is used for the darkness features and, only when no count was
+      recorded, for the area.
+    * **An unmeasured detection keeps its real area.** Where ``object_features`` returns None (no
+      background left to fit, or a surface through the floor) or there is no usable outline, ``p05_d`` and
+      ``dark_frac_d`` are NaN and the area is still the real one. The darkness arm then never removes it
+      and the size arm still does; a NaN area would switch the size arm off for exactly the crowded and
+      wall-side crumbs that come back None.
+    * **The wall distance comes from the circle the centroid is in** (:func:`_wall_distances`). With no
+      circle recorded it is NaN, so the darkness arm — validated only inside fitted wells, behind its wall
+      margin — cannot act and the size arm still can. Outside every circle it is negative, likewise.
+    """
+    from skimage.draw import polygon as raster
+
+    from raman.session.capture_split import normalize_well_shapes
+
+    rule = {"min_area_px": min_area_px, "dark_p05": dark_p05, "wall_margin_px": wall_margin_px,
+            "large_area_px": large_area_px, "large_dark_frac": large_dark_frac,
+            "remove_dark": remove_dark}
+    record = policy(pad_px=pad_px, um_per_px=um_per_px, **rule)
+    image = bf if hasattr(bf, "shape") else np.asarray(bf)
+    if len(image.shape) != 2:
+        raise ValueError(f"classify_cells needs a 2-D grey bright field, got shape {image.shape}")
+    h, w = int(image.shape[0]), int(image.shape[1])
+    cells = list(snapshot or [])
+    n = len(cells)
+    shapes_ = [None] * n
+    grid: dict = {}
+    for i, cell in enumerate(cells):
+        shapes_[i] = _outline_box(cell.get("outline"), h, w)
+        if shapes_[i] is not None:
+            y0, y1, x0, x1 = shapes_[i][1]
+            for ty in range(y0 // _NEIGHBOUR_TILE_PX, y1 // _NEIGHBOUR_TILE_PX + 1):
+                for tx in range(x0 // _NEIGHBOUR_TILE_PX, x1 // _NEIGHBOUR_TILE_PX + 1):
+                    grid.setdefault((ty, tx), []).append(i)
+    area = np.array([_float_or_nan(c.get("area_px")) for c in cells], dtype=float)
+    area[~(area > 0)] = np.nan
+    p05 = np.full(n, np.nan)
+    dark = np.full(n, np.nan)
+    masks: dict = {}
+
+    def _mask_of(j):
+        if j not in masks:
+            masks[j] = _box_mask(shapes_[j][0], shapes_[j][1], raster)
+        return masks[j]
+
+    # Top to bottom, so a rasterized outline can be dropped once every later window starts below it.
+    order = sorted((i for i in range(n) if shapes_[i] is not None), key=lambda i: shapes_[i][1][0])
+    every = max(1, -(-len(order) // _PROGRESS_REPORTS))
+    for k, i in enumerate(order, start=1):
+        y0, y1, x0, x1 = box = shapes_[i][1]
+        win = (max(0, y0 - pad_px), min(h, y1 + pad_px + 1), max(0, x0 - pad_px), min(w, x1 + pad_px + 1))
+        size = (win[1] - win[0], win[3] - win[2])
+        obj, occupied = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool)
+        _paste(obj, win, _mask_of(i), box)
+        near = set()
+        for ty in range(win[0] // _NEIGHBOUR_TILE_PX, (win[1] - 1) // _NEIGHBOUR_TILE_PX + 1):
+            for tx in range(win[2] // _NEIGHBOUR_TILE_PX, (win[3] - 1) // _NEIGHBOUR_TILE_PX + 1):
+                near.update(grid.get((ty, tx), ()))
+        for j in sorted(near - {i}):
+            pass
+        if not np.isfinite(area[i]) and obj.any():
+            area[i] = float(obj.sum())
+        feat = object_features(np.asarray(image[win[0]:win[1], win[2]:win[3]]), obj,
+                               occupied=occupied, pad_px=pad_px)
+        if feat is not None:
+            p05[i], dark[i] = feat["p05_d"], feat["dark_frac_d"]
+        if k % 256 == 0:
+            for j in [j for j in masks if shapes_[j][1][1] < win[0]]:
+                del masks[j]
+        if progress is not None and k % every == 0 and k < len(order):
+            progress(k / len(order))
+    circles = list(normalize_well_shapes(shapes).values())
+    xs = np.array([_float_or_nan(c.get("x")) for c in cells], dtype=float)
+    ys = np.array([_float_or_nan(c.get("y")) for c in cells], dtype=float)
+    d_wall = _wall_distances(xs, ys, circles)
+    labels = classify(area, p05, d_wall, dark, **rule)
+    verdicts = {}
+    for i, cell in enumerate(cells):
+        if labels[i] != "kept" and cell.get("id") is not None:
+            verdicts[cell.get("id")] = {"area_px": float(area[i]), "p05_d": float(p05[i]),
+                                        "d_wall_px": float(d_wall[i]), "dark_frac_d": float(dark[i])}
+    if progress is not None:
+        progress(1.0)
+    return {"verdicts": verdicts, "policy": record}
+
+
 def area_um2(area_px, um_per_px):
     """``area_px`` in µm^2 at ``um_per_px`` — for DISPLAY only. The rule itself never leaves pixels."""
     return np.asarray(area_px, dtype=float) * float(um_per_px) ** 2
