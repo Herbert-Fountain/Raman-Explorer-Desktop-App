@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-390 entries across 4 months, newest first — the same order as the notebook itself.
+391 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 33 entries
+### 2026-09 — 34 entries
 
+- 2026-09-20 — [A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated](#2026-09-20--a-stored-debris-verdict-can-now-actually-be-re-derived-the-record-is-read-back-through-one-inverse-and-a-fractional-area-cutoff-is-refused-instead-of-truncated)
 - 2026-09-20 — [The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned](#2026-09-20--the-debris-rules-366-labelled-objects-came-from-the-default-segmentation-run-not-the-diameter-90-one-a-false-provenance-claim-corrected-and-pinned)
 - 2026-09-20 — [The tracemalloc order dependence was in four tests, not one, and the leak that triggers it was the one left unfixed](#2026-09-20--the-tracemalloc-order-dependence-was-in-four-tests-not-one-and-the-leak-that-triggers-it-was-the-one-left-unfixed)
 - 2026-09-20 — [A full-suite-only debris failure was a mutation caught mid-proof, not an order dependence — and the real order dependence it uncovered](#2026-09-20--a-full-suite-only-debris-failure-was-a-mutation-caught-mid-proof-not-an-order-dependence--and-the-real-order-dependence-it-uncovered)
@@ -424,6 +425,93 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated
+
+### Motivation
+
+`debris_filter.policy()` exists for one reason, stated in its own docstring and in design spec section 4:
+a debris decision is stored with the thresholds that produced it, so that a later change re-derives the
+verdict instead of silently re-labelling the object. Two things stopped the record from being able to do
+that.
+
+**The record and the rule do not use the same names.** `classify()` takes `wall_margin_px`; the record
+stores it as `dark_wall_margin_px` (and `object_features`' `pad_px` is stored as `background_pad_px`). A
+caller re-deriving a verdict by filtering the record down to `classify`'s own signature therefore drops the
+wall margin without a word, and re-derives under this module's `DARK_WALL_MARGIN_PX` = 200 px instead of
+the override the verdict was actually judged under. That is the exact silent re-label the record is stored
+to prevent, and the mapping existed only as a private dict inlined in `is_debris` — so every other caller
+had to rediscover it.
+
+**The record was lossy about area.** `min_area_px` and `large_area_px` were stored through `int()`, so
+`policy(min_area_px=450.5)` recorded 450, and an object of exactly 450 px² is "small" under the threshold
+that judged it and "kept" under the recorded one — a verdict that re-derives to the opposite answer. The
+same truncation applied to the three other pixel counts in the record (`pad_px`, `max_window_px`,
+`max_object_px`), which decide whether an object is measured at all.
+
+### What was implemented
+
+* **`classify_settings(record)`** — the inverse of `policy()`: the record read back into `classify`'s
+  keyword arguments. **`object_features_settings(record)`** does the same for the background ring. Both go
+  through one shared reader, so `_POLICY_TO_CLASSIFY` is now the single place the two name spaces are
+  joined in either direction rather than a detail of one function.
+* **Both refuse rather than return a partial set.** A record that has lost a threshold, or that belongs to
+  another rule id, raises `ValueError` naming the missing field (or the foreign rule) and telling the
+  operator to run Remove Debris again. A threshold is never filled in from the module: a record that quotes
+  a default the verdict did not use is a false record.
+* **`is_debris` — the re-derivation path the gate recompute injects into `debris_exclusion.redecide` — now
+  calls `classify_settings` instead of building the mapping itself**, and turns its refusal into the
+  existing `None` ("cannot say") answer. One definition of "re-derivable" now serves the verdict check and
+  any future re-measurement, so the two cannot drift apart.
+* **A pixel count that is not a whole number is refused**, by `_whole_px`, naming the offending value and
+  the whole number that selects the same objects.
+
+### Methodological decisions
+
+**Refusing a fractional area cutoff, rather than storing it as a float.** Both fix the lossiness; they
+differ in what they leave the operator. Every one of these fields is counted in whole pixels — an area is a
+pixel count, the ring is a number of rows and columns, the ceilings are numbers of pixels — so `area < 450.5`
+and `area < 451` remove exactly the same detections. A fractional cutoff can therefore say nothing a whole
+number cannot, while a float in the record would leave a threshold that no operator can read as a count and
+that compares unequal to the integer meaning the same thing (a stored 450.0 against a re-entered 450).
+Refusing keeps the field an integer — which is what the records already written, the manifest and the
+session index contain — and names the integer to use instead. It is a refusal and not a rounding because
+silently moving a threshold one pixel is the behaviour this whole record exists to expose. Non-finite values
+are refused too, with no "use this instead" clause, since there is no whole number that means NaN.
+
+**No verdict or threshold moved.** The rule, its five validated thresholds and the 366-object validation
+are untouched; this change is about whether the stored record can reproduce a verdict, not about which
+objects the rule removes. The app's Remove Debris button passes no threshold overrides at all (only
+`um_per_px`), so nothing in the running app newly refuses — and `classify_cells` builds its record before it
+measures anything, so a bad threshold from a future control refuses in milliseconds rather than after the
+73-second pass.
+
+### Verification
+
+`pytest src/raman/imaging/test_debris_filter.py src/raman/targeting/test_debris_gating.py
+src/raman/imaging/test_debris_exclusion.py src/test_codebase_metrics.py` — 126 passed.
+
+The round trip is pinned on a **probe per threshold**: five detections, each chosen so that one threshold
+alone decides its verdict, judged under a settings set whose five values are non-default and all distinct
+(431 px², 0.58, 137 px, 1747 px², 0.31 — no two alike, so a mapping that crossed two of them could not
+round-trip by coincidence). A control asserts that each probe really is labelled differently under those
+settings than under the module defaults before the round trip is compared, and the test runs with the
+darkness arm both on and off. A second test compares the mapping's keys against `classify`'s own signature,
+so a threshold added later without a stored name fails here rather than in the field.
+
+Four mutations, reverted one statement at a time:
+
+* dropping `dark_wall_margin_px -> wall_margin_px` from the mapping → the round-trip test fails on the
+  wall-margin probe and the completeness test fails on the missing key (2 red);
+* disabling the missing-threshold refusal → 13 red, including the six pre-existing `is_debris` cases for a
+  record that lost a threshold, which is the proof that `is_debris`' `None` answer really is carried by the
+  new refusal now;
+* disabling the foreign-rule refusal → 1 red;
+* putting `int()` back on `min_area_px` alone → exactly its own parametrized case goes red, and the other
+  four pixel counts stay green, which is what shows the test binds per field.
+
+The premise of the refusal is measured rather than asserted: `classify` labels a 450 px² object "small" at
+`min_area_px=450.5` and "kept" at 450, so the truncated record really did re-derive the opposite verdict.
 
 ## 2026-09-20 — The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned
 

@@ -55,6 +55,8 @@ found was at least 65% dark.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 RULE_ID = "debris/1"
@@ -225,10 +227,15 @@ def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, d
 
 #: The four per-cell metrics a stored verdict is re-derived from — :func:`classify`'s four inputs.
 VERDICT_METRICS = ("area_px", "p05_d", "d_wall_px", "dark_frac_d")
-#: The thresholds :func:`is_debris` reads from a stored :func:`policy` record: record key -> classify keyword.
+#: Record key -> :func:`classify` keyword. The ONE place the two name spaces are joined, in either
+#: direction: :func:`policy` writes the record and :func:`classify_settings` reads it back, so a threshold
+#: whose stored name differs from its keyword (the wall margin) cannot be dropped by one side only.
 _POLICY_TO_CLASSIFY = {"min_area_px": "min_area_px", "dark_p05": "dark_p05",
                        "dark_wall_margin_px": "wall_margin_px", "large_area_px": "large_area_px",
                        "large_dark_frac": "large_dark_frac", "remove_dark": "remove_dark"}
+#: Record key -> :func:`object_features` keyword, for the same reason: the background ring is stored under
+#: a different name again, and it decides whether a crowded object is measured at all.
+_POLICY_TO_OBJECT_FEATURES = {"background_pad_px": "pad_px"}
 
 
 def is_debris(metrics, policy):
@@ -249,20 +256,46 @@ def is_debris(metrics, policy):
     * a threshold is absent. It is never filled from this module: a record that quotes a default the
       verdict did not use is a false record, and re-deriving from it re-labels;
     * the record's ``rule`` is not :data:`RULE_ID`: this build implements one rule, not a later one.
+
+    Those last two are :func:`classify_settings`' refusals, caught here rather than restated: the one
+    reader of the record decides what "re-derivable" means, so this function and a caller that re-measures
+    an object cannot disagree about it.
     """
     if not metrics or not policy or policy.get("rule") != RULE_ID:
         return None
     if any(metrics.get(k) is None for k in VERDICT_METRICS):
         return None
-    if any(policy.get(k) is None for k in _POLICY_TO_CLASSIFY):
-        return None
     area = float(metrics["area_px"])
     if not np.isfinite(area):
         return None
+    try:
+        settings = classify_settings(policy)
+    except ValueError:
+        return None          # the record cannot re-derive its own verdict; None, not False — see above
     label = classify([area], [float(metrics["p05_d"])], [float(metrics["d_wall_px"])],
-                     [float(metrics["dark_frac_d"])],
-                     **{kw: policy[key] for key, kw in _POLICY_TO_CLASSIFY.items()})[0]
+                     [float(metrics["dark_frac_d"])], **settings)[0]
     return bool(label != "kept")
+
+
+def _whole_px(name, value) -> int:
+    """A pixel count for the record, or a refusal that names the offending value.
+
+    WHY REFUSE RATHER THAN ROUND OR STORE THE FLOAT. These fields were stored through ``int()``, which
+    made the record LOSSY in a way that re-labels: ``policy(min_area_px=450.5)`` recorded 450, and an
+    object of exactly 450 px^2 is "small" under the threshold that judged it and "kept" under the recorded
+    one — a verdict that re-derives to the opposite answer, which is what the record exists to prevent.
+    Storing the float instead would keep the arithmetic exact but leave a cutoff no operator can act on:
+    every one of these fields is counted in whole pixels (an area is a pixel count, a ring is a number of
+    rows and columns, a ceiling is a number of pixels), so ``area < 450.5`` and ``area < 451`` remove
+    exactly the same detections. A fractional value says nothing a whole number cannot, so it is refused
+    with the whole number that means the same thing rather than silently moved a pixel.
+    """
+    number = float(value)
+    if not (np.isfinite(number) and number.is_integer()):
+        same = f" Pass {math.ceil(number)}, which selects the same objects." if np.isfinite(number) else ""
+        raise ValueError(f"{name} is counted in whole pixels and the debris record stores it exactly, so "
+                         f"{value!r} cannot be recorded.{same}")
+    return int(number)
 
 
 def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
@@ -286,18 +319,76 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
     whether a detection is measured AT ALL (:func:`classify_cells` refuses one above them, so its
     darkness reads NaN and only the size arm can act on it), and two runs that measured different
     objects must not leave the same record.
+
+    A pixel count that is not a whole number is REFUSED (:func:`_whole_px` says why), and
+    :func:`classify_settings` reads the record back into the rule's own inputs, which is what makes a
+    stored decision re-derivable rather than merely documented.
     """
-    return {"rule": RULE_ID, "min_area_px": int(min_area_px), "dark_p05": float(dark_p05),
+    return {"rule": RULE_ID, "min_area_px": _whole_px("min_area_px", min_area_px),
+            "dark_p05": float(dark_p05),
             "dark_wall_margin_px": float(wall_margin_px),
-            "large_area_px": int(large_area_px), "large_dark_frac": float(large_dark_frac),
+            "large_area_px": _whole_px("large_area_px", large_area_px),
+            "large_dark_frac": float(large_dark_frac),
             "dark_pixel_ratio": float(DARK_PIXEL_RATIO),
-            "background_floor_frac": float(BACKGROUND_FLOOR_FRAC), "background_pad_px": int(pad_px),
-            "max_window_px": int(max_window_px), "max_object_px": int(max_object_px),
+            "background_floor_frac": float(BACKGROUND_FLOOR_FRAC),
+            "background_pad_px": _whole_px("pad_px", pad_px),
+            "max_window_px": _whole_px("max_window_px", max_window_px),
+            "max_object_px": _whole_px("max_object_px", max_object_px),
             "min_background_samples": int(MIN_BACKGROUND_SAMPLES),
             "max_background_samples": int(MAX_BACKGROUND_SAMPLES),
             "background_sample_seed": int(BACKGROUND_SAMPLE_SEED), "remove_dark": bool(remove_dark),
             "validated_um_per_px": float(VALIDATED_UM_PER_PX),
             "um_per_px": None if um_per_px is None else float(um_per_px)}
+
+
+def _settings_from(record, mapping, callee) -> dict:
+    """``record`` read back into ``callee``'s keyword arguments through ``mapping``, or a refusal.
+
+    Refuses instead of returning a partial set, because a partial set is the failure this whole record
+    exists to prevent: hand ``classify`` five of its six thresholds and the sixth silently comes from this
+    module, so the verdict is re-derived under a value that never judged the object. A refusal names the
+    field that is gone and what to do about it; a missing keyword names nothing at all.
+    """
+    record = record or {}
+    if record.get("rule") != RULE_ID:
+        raise ValueError(f"a debris record of rule {record.get('rule')!r} cannot be read by this build, "
+                         f"which implements {RULE_ID!r}. Re-run Remove Debris to judge these objects "
+                         f"under the rule this build has.")
+    missing = [key for key in mapping if record.get(key) is None]
+    if missing:
+        raise ValueError(f"this debris record does not carry {', '.join(missing)}, so {callee} cannot be "
+                         f"re-run as it was: a threshold filled in from this module's defaults would "
+                         f"re-label objects that were judged under another value. Re-run Remove Debris "
+                         f"to judge them afresh.")
+    return {kw: record[key] for key, kw in mapping.items()}
+
+
+def classify_settings(record) -> dict:
+    """The keyword arguments :func:`classify` takes, read out of a stored :func:`policy` record.
+
+    The inverse of :func:`policy`, and the reason a stored decision can be RE-DERIVED at all. The two
+    name spaces are not the same: the record calls the wall margin ``dark_wall_margin_px`` while
+    ``classify`` calls it ``wall_margin_px``. So a caller that filters the record by ``classify``'s own
+    signature drops the margin without a word and re-derives the verdict at :data:`DARK_WALL_MARGIN_PX`
+    instead of the override that produced it — precisely the silent re-label the record is stored to
+    prevent. ``classify(**classify_settings(policy(**s)))`` answers as ``classify(**s)`` did, which
+    ``test_debris_filter.py`` pins with a distinct non-default value and a deciding object per threshold.
+
+    Raises ``ValueError`` when the record is of another rule or has lost a threshold; :func:`is_debris`
+    turns that into its ``None`` ("cannot say") answer.
+    """
+    return _settings_from(record, _POLICY_TO_CLASSIFY, "the debris rule")
+
+
+def object_features_settings(record) -> dict:
+    """The keyword arguments :func:`object_features` takes, read out of a stored :func:`policy` record.
+
+    The same inverse for the measurement rather than the rule, for a caller that re-measures an object
+    (a re-segmentation, or a check on one verdict) and must use the ring the verdict was measured with:
+    the ring decides whether a crowded object is measured at all, and it too is stored under another
+    name. Refuses on the same terms as :func:`classify_settings`.
+    """
+    return _settings_from(record, _POLICY_TO_OBJECT_FEATURES, "the darkness measurement")
 
 
 #: Detections are indexed on a square grid this many pixels a side, to find the neighbours in a window.

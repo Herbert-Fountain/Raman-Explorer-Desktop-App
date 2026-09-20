@@ -16,8 +16,8 @@ from raman.imaging import debris_filter as dbf
 from raman.imaging.debris_filter import (
     BACKGROUND_FLOOR_FRAC, BACKGROUND_PAD_PX, BACKGROUND_SAMPLE_SEED, DARK_P05, DARK_PIXEL_RATIO,
     DARK_WALL_MARGIN_PX, LARGE_AREA_PX, LARGE_DARK_FRAC, MAX_BACKGROUND_SAMPLES, MIN_AREA_PX,
-    MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX, area_um2, classify, is_debris, object_features,
-    policy, wall_distance_px,
+    MIN_BACKGROUND_SAMPLES, RULE_ID, VALIDATED_UM_PER_PX, area_um2, classify, classify_settings,
+    is_debris, object_features, object_features_settings, policy, wall_distance_px,
 )
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "testdata", "debris_labelled_366.csv")
@@ -235,6 +235,119 @@ def test_policy_records_every_threshold_classify_was_actually_given():
     assert rec["min_area_px"] == 400 and rec["dark_p05"] == 0.50
     assert rec["dark_wall_margin_px"] == 10.0
     assert rec["large_area_px"] == 1000 and rec["large_dark_frac"] == 0.40
+
+
+# ------------------------------------------ classify_settings: the record read BACK into the rule's inputs
+#: Non-default and mutually distinct values for every threshold the rule takes — no two alike, so a
+#: mapping that crosses two of them (the wall margin read as the minimum area, say) cannot round-trip by
+#: coincidence the way a settings set full of repeated numbers can.
+_DISTINCT = {"min_area_px": 431, "dark_p05": 0.58, "wall_margin_px": 137.0,
+             "large_area_px": 1747, "large_dark_frac": 0.31}
+
+#: One detection per threshold — ``(area_px, p05_d, d_wall_px, dark_frac_d)`` — chosen so that THAT
+#: threshold alone decides its verdict: each row is labelled differently under ``_DISTINCT`` than under
+#: the module defaults (asserted as the control below). A threshold that goes missing on the way back out
+#: of the record therefore shows up as a changed verdict, instead of passing because the override and the
+#: default happened to agree on every object in the set.
+_PROBES = {"min_area_px": (480.0, 0.95, 5000.0, 0.00),
+           "dark_p05": (1000.0, 0.65, 5000.0, 0.00),
+           "wall_margin_px": (1000.0, 0.40, 150.0, 0.00),
+           "large_area_px": (2000.0, 0.40, 5000.0, 0.10),
+           "large_dark_frac": (3000.0, 0.40, 5000.0, 0.25)}
+
+
+def _probe_labels(**kw):
+    cols = list(zip(*_PROBES.values()))
+    return list(classify(cols[0], cols[1], cols[2], cols[3], **kw))
+
+
+@pytest.mark.parametrize("remove_dark", [True, False])
+def test_classify_settings_round_trips_every_threshold_through_the_record(remove_dark):
+    """A stored decision is only re-derivable if the record can be read BACK into the rule's own inputs,
+    and the two name spaces differ: the record calls the wall margin ``dark_wall_margin_px`` and classify
+    calls it ``wall_margin_px``. Filtering the record by classify's signature drops the margin silently
+    and re-derives the verdict at the module default instead of the override that produced it — the exact
+    silent re-label the record exists to prevent. So the round trip is pinned on a probe per threshold,
+    with a distinct non-default value for each, and with the darkness arm both on and off."""
+    settings = dict(_DISTINCT, remove_dark=remove_dark)
+    direct = _probe_labels(**settings)
+    if remove_dark:
+        defaults = _probe_labels()
+        assert all(a != b for a, b in zip(direct, defaults)), (
+            f"control: each probe must be decided by its own threshold, got {direct} vs {defaults}")
+    else:
+        assert direct == ["kept"] * len(_PROBES), "control: with the darkness arm off nothing is dark"
+        assert _probe_labels(**dict(_DISTINCT, remove_dark=True)) != direct, (
+            "control: and the arm being off is what makes the difference here")
+    assert direct == _probe_labels(**classify_settings(policy(**settings)))
+
+
+def test_classify_settings_asks_for_every_threshold_classify_takes():
+    """Completeness, not just correctness: a threshold added to classify later and not added to the
+    mapping would be dropped on the way out of the record, and every verdict re-derived after that would
+    silently use this module's default for it. Compared against classify's own signature so that adding
+    one without a stored name fails here rather than in the field."""
+    import inspect
+    thresholds = set(inspect.signature(classify).parameters) - {"area_px", "p05_d", "d_wall_px",
+                                                               "dark_frac"}
+    assert thresholds, "control: the scan really sees classify's keyword thresholds"
+    assert set(classify_settings(policy())) == thresholds
+
+
+def test_object_features_settings_maps_the_background_ring_back():
+    """The ring is recorded under a different name too (``background_pad_px`` for ``pad_px``), and it
+    decides whether a crowded object is measured at all, so re-measuring one has the same inverse."""
+    assert object_features_settings(policy(pad_px=17)) == {"pad_px": 17}
+
+
+@pytest.mark.parametrize("lost", ["min_area_px", "dark_p05", "dark_wall_margin_px", "large_area_px",
+                                  "large_dark_frac", "remove_dark", "background_pad_px"])
+def test_the_settings_helpers_refuse_a_record_that_lost_a_threshold(lost):
+    """Never filled in from this module: a record that quotes a default the verdict did not use is a
+    false record, and re-deriving from it re-labels. The refusal names the missing field, so the operator
+    reads which one is gone instead of a KeyError."""
+    rec = policy()
+    reader = object_features_settings if lost == "background_pad_px" else classify_settings
+    assert reader(rec), "control: the intact record reads back"
+    rec.pop(lost)
+    with pytest.raises(ValueError, match=lost):
+        reader(rec)
+
+
+def test_the_settings_helpers_refuse_a_record_of_another_rule():
+    """This build implements one rule. Reading another build's record through this one's thresholds would
+    re-derive a verdict under a rule that never judged it."""
+    rec = dict(policy(), rule="debris/2")
+    for reader in (classify_settings, object_features_settings):
+        with pytest.raises(ValueError, match="debris/2"):
+            reader(rec)
+
+
+@pytest.mark.parametrize("field,stored", [("min_area_px", "min_area_px"),
+                                          ("large_area_px", "large_area_px"),
+                                          ("pad_px", "background_pad_px"),
+                                          ("max_window_px", "max_window_px"),
+                                          ("max_object_px", "max_object_px")])
+def test_policy_refuses_a_pixel_count_that_is_not_a_whole_number(field, stored):
+    """Stored through ``int()`` the record was LOSSY: ``policy(min_area_px=450.5)`` recorded 450, and an
+    object of exactly 450 px² is "small" under the threshold that judged it and "kept" under the recorded
+    one — a verdict that re-derives to the opposite answer. Refused instead, naming the value and the
+    whole number that selects the same objects, because an area is a pixel COUNT: ``area < 450.5`` and
+    ``area < 451`` remove the same detections, so nothing a fractional cutoff can say is lost."""
+    assert policy(**{field: 451})[stored] == 451, "control: the whole number is recorded as given"
+    assert policy(**{field: 451.0})[stored] == 451, "and a float that is already whole is not fractional"
+    with pytest.raises(ValueError, match=r"450\.5"):
+        policy(**{field: 450.5})
+    with pytest.raises(ValueError, match="nan"):
+        policy(**{field: float("nan")})     # an empty or unparsed field, refused by name too
+
+
+def test_a_fractional_area_cutoff_really_would_have_changed_a_verdict():
+    """The premise of the refusal above, measured rather than asserted: at 450.5 the 450 px² object is
+    removed, at the 450 that ``int()`` used to store it is kept. Without this the guard could be argued
+    away as pedantry about a digit nothing reads."""
+    assert classify([450.0], [0.95], [5000.0], [0.00], min_area_px=450.5)[0] == "small"
+    assert classify([450.0], [0.95], [5000.0], [0.00], min_area_px=450)[0] == "kept"
 
 
 # ------------------------------------------------------------ the background surface, against a gradient
