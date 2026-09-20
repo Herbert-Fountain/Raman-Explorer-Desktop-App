@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-382 entries across 4 months, newest first — the same order as the notebook itself.
+383 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 25 entries
+### 2026-09 — 26 entries
 
+- 2026-09-20 — [Remove Debris, second code-quality pass: an audit row that contradicted itself, a window frozen with its indicator already gone, a refused detection that still cost its whole box, and a darkness threshold nothing was judged by](#2026-09-20--remove-debris-second-code-quality-pass-an-audit-row-that-contradicted-itself-a-window-frozen-with-its-indicator-already-gone-a-refused-detection-that-still-cost-its-whole-box-and-a-darkness-threshold-nothing-was-judged-by)
 - 2026-09-20 — [The Remove Debris handlers: stale dots, an unbounded per-object allocation, a run nothing could stop, and a lost scale](#2026-09-20--the-remove-debris-handlers-stale-dots-an-unbounded-per-object-allocation-a-run-nothing-could-stop-and-a-lost-scale)
 - 2026-09-20 — [Well detection found 16 of the real slide's 18 wells: a smooth PDMS patch was dragging cue B's threshold onto the cells inside the well](#2026-09-20--well-detection-found-16-of-the-real-slides-18-wells-a-smooth-pdms-patch-was-dragging-cue-bs-threshold-onto-the-cells-inside-the-well)
 - 2026-09-20 — [Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual exclusion](#2026-09-20--clicking-a-debris-excluded-cell-now-restores-it-instead-of-quietly-turning-it-into-a-manual-exclusion)
@@ -416,6 +417,122 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — Remove Debris, second code-quality pass: an audit row that contradicted itself, a window frozen with its indicator already gone, a refused detection that still cost its whole box, and a darkness threshold nothing was judged by
+
+### Motivation
+
+A second code-quality review of Task 10's Remove Debris path raised four more findings, all reproduced on the
+running handlers and the real driver before anything was changed. Two of them are about what the record and the
+result line *say* — the provenance CSV and the operator-facing summary both asserted things that were not true of
+the run they described — one is about memory the documented ceilings did not actually bound, and one is about a
+whole-slide press freezing the window. **No debris verdict moves on the validated set.** The published
+101-of-145 / 0-of-88 outcome is reproduced unchanged by `test_debris_filter.py` after all four.
+
+### What was implemented
+
+**1. Every route that withdraws a debris verdict now says whether a gate still holds.** Three routes can withdraw
+one — the gate recompute's own re-derivation, Restore Debris Exclusions, and the click that spec section 3.3 calls
+the way back — and each writes a row into `exclusions_log.csv`. On one scene (a region polygon over the freed
+cell) they gave three different answers, measured through the real handlers: the recompute wrote
+`restored_debris_rederived` for a cell that came out `{'excluded': True, 'excl_reason': 'region'}`, a row that
+contradicts itself; `_on_restore_debris` wrote a bare `restored_debris` because it audited *before* its own
+`_recompute_spatial_gates()` and so could never see the gate; only the click suffixed `_but_gated`. All three now
+go through one `_audit_action` helper, and the restore-all handler audits after its recompute. The base still
+names the route — which verdict was withdrawn, and by what — while the suffix is the fact about the cell.
+
+**2. A bulk removal no longer freezes the window with its busy indicator already dismissed.** `_done` called
+`_hide_loading()` *first* and then did the work: marking, one audit row per marked cell, both point caches, the
+repaint and the coverage tally. And `_append_exclusion_log` calls `_ensure_exclusion_log`, which **re-reads the
+whole `exclusions_log.csv`** to compare its header, on every single row — so a bulk write is quadratic in the
+log's length. Measured through that helper: 500 rows 1.9 s, 1,000 3.9 s, 2,000 8.5 s, 3,000 15.1 s. The real
+slide is ~10,976 detections with ~28% judged debris in the published validation (101 of 366), i.e. ~3,000 rows for
+one press, on an append-only log that keeps growing across presses and slides. A new
+`_append_exclusion_logs(cells, action)` writes N rows under one open with the header checked once, and the
+single-row helper is now that method for one cell — one row format, not two. Measured after: **3,000 rows in
+0.031 s, 11,000 in 0.079 s.** The indicator is dismissed in a `finally` after the apply, so it stays up for the
+whole of the work (it is app-modal, which is also what keeps a second press from starting a second 73 s run) and
+still comes down on every way out, including the cancelled early return and the error path.
+
+**3. The measurement ceilings now bound a refused detection as a NEIGHBOUR, which they did not.** A refused
+detection's pixels are still real pixels that must be kept out of an ordinary cell's background fit, so it is
+pasted into that cell's window as `occupied` — and pasting it rasterized its whole clipped box first, then cached
+it. The box is clipped to the *image*, never to the window, so for a detection following a scratch or a wall mark
+across a well that is the image's own size: **5.5 MB** of bool at 2400 x 2400 and **~243 MB** at the slide's
+27583 x 9248, and the mask cache's eviction only drops a box whose bottom is above the current window, so a
+full-height one survived the whole 73 s sweep. Measured with `tracemalloc` through the driver: **0.01 MB** for one
+refused scratch-shaped detection alone, **0.61 MB** for one ordinary cell alone, **6.07 MB** for the two together
+— the refused detection's full-box mask, allocated after all. **0.61 MB** after the fix. A detection whose window
+is over `MAX_WINDOW_PX` (exactly the set the driver refuses) is now pasted over the window intersection only and
+never cached.
+
+**4. The result line no longer quotes a darkness threshold nothing was judged by.** `_wall_distances` returns
+all-NaN when no well circle is recorded, so every `d_wall >= wall_margin` is False and only the minimum-area arm
+can act — while the line read "... minimum area 517 px², darkness 0.70, validated at 0.933 µm/px". Spec section
+3.3 puts the Remove Debris group under Segment Cells generally, so that is the ordinary coverslip well with no
+`slide_region_wells`, not a corner case. `classify_cells` now returns `unjudged_dark`, and `_done` reports it in
+orange beside the refused count and drops the darkness clause when nothing at all could be judged on darkness.
+
+### Methodological decisions
+
+- **The neighbour raster is bit-identical, so no verdict can move.** Restricting a raster to a sub-box gives the
+  same pixels as rasterizing the whole box and slicing it, because `skimage.draw.polygon` tests each pixel centre
+  against the shifted polygon independently and the shift is by whole pixels. That is the assumption the entire
+  saving rests on, so it is **measured, not argued**: the clipped `occupied` mask the driver hands
+  `object_features` is compared against an independent whole-image raster of the same outline, sliced to the same
+  window. Only an over-ceiling box takes this path — routing every neighbour through it costs a raster per window
+  instead of one per detection, measured at 2.43 s against 1.81 s over 2,500 crowded detections, and the
+  whole-slide press is already 73 s.
+- **`unjudged_dark` counts a missing MEASUREMENT, not a declined one.** It counts a NaN `p05_d` (no background
+  fitted, no usable outline, or refused as too large) or a NaN or negative `d_wall_px` (no circle recorded, or a
+  centroid outside every one). It deliberately does **not** count a detection that sits legitimately inside the
+  wall margin: the arm declining to act there is the validated rule working, not a gap. **A detection with no
+  usable outline was unreported twice over** — it never enters the measurement loop and it is not named in
+  `refused` either — and is now counted here.
+- **The darkness arm being inert is a caveat on the result, not a failure of the run.** The arm was validated only
+  inside fitted wells, behind its wall margin, so a well-less image legitimately falls back to the size arm. What
+  was wrong was saying otherwise: on such an image the rule is a **pure minimum-area filter**, and anyone reading
+  a per-well "Debris removed" count off a coverslip well needs to know that the 0-of-88 darkness claim never
+  applied to it.
+- **A withdrawal row keeps its route in the base and its gate state in the suffix.** The alternative considered
+  was the adjacent `restored_no_nucleus` loop's rule — write nothing at all when a gate still holds — and it was
+  rejected: a cell whose debris verdict was withdrawn while a polygon keeps it out has had two distinct things
+  happen to it, and a silent log cannot be audited. That loop is left exactly as it is; it is a different reason
+  and was not in this pass's scope.
+- **The bulk audit row is byte-for-byte the single-row helper's row**, timestamp and user computed per row as
+  before, so a batch row and a click's row are indistinguishable in the file a later scientist audits. Because the
+  two paths are now one piece of code, comparing them proves nothing about the format, so the row is spelled out
+  in the test against `exclusion_log.HEADER`.
+- **Still outstanding, and unchanged by this pass:** `debris_metrics` / `debris_policy` are still not written by
+  `slide_bundle._cells_csv` nor restored by `session_io._row_to_cell`, so after a reopen `redecide` returns `None`
+  on every recompute — the exclusion is kept (fail-closed) but the re-derivation guarantee of spec section 4 is
+  void across a save. **Task 17 owns that.**
+
+### Verification
+
+Each fix was written test-first and each new statement was mutation-proved by reverting it alone and watching the
+suite go red (11 mutations, all red). One of them did **not** go red first time and the test was strengthened
+rather than accepted: the bulk-audit row comparison was written as "the batch writes what the single-row helper
+writes", which became a tautology the moment the single-row helper started delegating to the batch, so changing a
+row field stayed green. The row is now asserted explicitly, and both that mutation and an inverted `was_measured`
+flag go red.
+
+- `src/raman/targeting/test_debris_gating.py` — a parametrised test over all three withdrawal routes on one
+  scene, with the no-polygon scene as its control; the batch's opens not growing with its rows while the
+  row-at-a-time control's do; the row bytes; an empty batch touching no file; the indicator dismissed after every
+  step of the work; and the result line over none / some / all detections unjudged on darkness. Every audit
+  assertion in the file now reads **both** helpers, so a handler that audited through the other one cannot pass.
+- `src/raman/imaging/test_debris_filter.py` — the bytes claim extended to a scene that also holds a small
+  measured neighbour (the old one measured a single detection, which by construction has no neighbours, which is
+  exactly why the gap passed), the clipped raster's pixels against an independent whole-image raster, and
+  `unjudged_dark` over five scenes.
+- `src/raman/imaging/test_debris_exclusion.py`, `src/raman/core/test_exclusion_log.py`,
+  `src/raman/targeting/test_resegment_invalidation.py`, `src/raman/targeting/test_find_more_cells.py`,
+  `src/raman/targeting/test_stale_segmentation_guard.py`, `src/raman/targeting/test_save_state.py`,
+  `src/test_codebase_metrics.py`, `src/test_no_dangling_globals.py`, `src/test_self_attrs_exist.py`,
+  `src/test_no_bare_prints.py` and `src/test_targeting_surface.py` — green.
+- Performance was re-measured after each change that could move it: the driver over 2,500 crowded detections on a
+  3000 x 3000 field is 1.72-1.85 s, against 1.81 s before this pass.
 
 ## 2026-09-20 — The Remove Debris handlers: stale dots, an unbounded per-object allocation, a run nothing could stop, and a lost scale
 
