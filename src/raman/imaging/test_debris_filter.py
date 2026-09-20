@@ -467,12 +467,22 @@ def test_object_features_allocates_its_window_not_the_whole_crop():
     neighbour = np.zeros((n, n), bool)
     neighbour[1460:1495, 1500:1530] = True
     object_features(img, obj, occupied=neighbour)      # a first call pays ~2 MB of one-off lazy set-up
+    # tracemalloc's peak is per PROCESS, not per caller, and `start()` is a no-op while it is already
+    # tracing. Read straight from `get_traced_memory()` after a bare `start()`, this measured whatever the
+    # rest of the suite had allocated if anything earlier had left tracing on, and then blamed
+    # object_features for it: measured 108.0 MB "allocated for one 30 x 30 object" on a call that allocates
+    # 0.65 MB. So the peak is taken ABOVE a baseline reset here — the way `peak_mb` further down already
+    # does it — and tracing is stopped only when this test is what started it, never another test's.
+    ours = not tracemalloc.is_tracing()
     tracemalloc.start()
     try:
+        tracemalloc.reset_peak()
+        base = tracemalloc.get_traced_memory()[0]
         feat = object_features(img, obj, occupied=neighbour)
-        _, peak = tracemalloc.get_traced_memory()
+        peak = tracemalloc.get_traced_memory()[1] - base
     finally:
-        tracemalloc.stop()
+        if ours:
+            tracemalloc.stop()
     assert feat is not None
     # Measured 0.65 MB, whatever the crop size. The bound is a quarter of ONE full-size boolean mask, so a
     # whole-crop float32 copy (4 bytes a pixel) or a whole-crop OR (1 byte a pixel) cannot fit under it.
@@ -829,12 +839,14 @@ def test_the_refusal_is_what_bounds_the_bytes_one_detection_can_cost():
     shapes = {"A1": _circle(n / 2.0, n / 2.0, n / 2.0)}
 
     def peak_mb(cells, **kw):
+        ours = not tracemalloc.is_tracing()          # never stop tracing this test did not start
         tracemalloc.start()
         tracemalloc.reset_peak()
         base = tracemalloc.get_traced_memory()[0]
         dbf.classify_cells(cells, img, shapes=shapes, **kw)
         peak = tracemalloc.get_traced_memory()[1]
-        tracemalloc.stop()
+        if ours:
+            tracemalloc.stop()
         return (peak - base) / 2 ** 20
 
     lifted = peak_mb([mark], max_window_px=10 ** 9, max_object_px=10 ** 9)

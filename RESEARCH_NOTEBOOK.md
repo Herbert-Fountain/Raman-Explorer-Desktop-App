@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-387 entries across 4 months, newest first — the same order as the notebook itself.
+388 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 30 entries
+### 2026-09 — 31 entries
 
+- 2026-09-20 — [A full-suite-only debris failure was a mutation caught mid-proof, not an order dependence — and the real order dependence it uncovered](#2026-09-20--a-full-suite-only-debris-failure-was-a-mutation-caught-mid-proof-not-an-order-dependence--and-the-real-order-dependence-it-uncovered)
 - 2026-09-20 — [Cancelling a debris run no longer tears down the indicator a multi-gigabyte image decode was using](#2026-09-20--cancelling-a-debris-run-no-longer-tears-down-the-indicator-a-multi-gigabyte-image-decode-was-using)
 - 2026-09-20 — [Which routes can actually swap a well out from under a Remove Debris pass — a corrected justification, and the second layer the correction exposed](#2026-09-20--which-routes-can-actually-swap-a-well-out-from-under-a-remove-debris-pass--a-corrected-justification-and-the-second-layer-the-correction-exposed)
 - 2026-09-20 — [A click on a nucleus-less cell now withdraws that exclusion instead of making it permanent](#2026-09-20--a-click-on-a-nucleus-less-cell-now-withdraws-that-exclusion-instead-of-making-it-permanent)
@@ -421,6 +422,120 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — A full-suite-only debris failure was a mutation caught mid-proof, not an order dependence — and the real order dependence it uncovered
+
+### Motivation
+
+A full-suite run on 2026-09-20 (13:30–13:49, `3 failed, 5131 passed, 43 skipped in 19 min 11 s`) reported
+`test_debris_filter.py::test_classify_cells_reports_progress_as_a_fraction_that_ends_at_one` red, while the
+same file run on its own was green. Red in the suite and green alone is the classic signature of an **order
+dependence**: state carried from an earlier test into this one. It was taken as one, and the instinctive
+repair for an order-dependent progress assertion is to loosen it. That would have removed a guard on the
+driver that judges every detection of a slide, to fix something that was never wrong, so the cause was
+established before anything was changed.
+
+### What was diagnosed: the test cannot fail from test order at all
+
+**Its three assertions leave one opening, and only a code change fits through it.**
+
+* `len(seen) <= 102` — the loop reports on `k % every == 0` with `every = ceil(n / 100)`, so the number of
+  throttled reports is `floor((n - 1) / every) < 100` for **every** `n`. It cannot exceed 102 unless the
+  throttle itself changes.
+* the monotonicity assertion — the reports are `k / n` for increasing `k`, then `1.0`.
+* `seen[-1] == 1.0` — `progress(1.0)` is the last statement before the return, and at the commit that ran
+  (`6a8cce7`) `classify_cells` had no early return at all.
+
+So the only assertion an outside influence could break is the last, and only by not executing that one
+statement.
+
+**There is no state for an earlier test to carry.** `classify_cells` reads module constants (ints and
+floats), module-level helper functions, and — lazily, per call — `skimage.draw.polygon` and
+`capture_split.normalize_well_shapes`. Its per-call state is local; the background sub-sample is drawn from
+`np.random.default_rng(BACKGROUND_SAMPLE_SEED)` **re-seeded inside every call**, so no RNG is shared. The
+only names anything else in the suite rebinds are `classify_cells` and `object_features`: in
+`test_debris_gating.py` and `test_well_swap.py`, which run after `raman/imaging`, and inside this file
+itself through `monkeypatch` / `mock.patch`, both of which restore. Nothing in the repository so much as
+mentions `_PROGRESS_REPORTS`.
+
+**The order that failed was re-run at HEAD and is green.** `src/raman/analysis src/raman/app src/raman/core
+src/raman/imaging` in one process — everything the full suite executes before this test, 3,152 tests —
+**3152 passed in 13 min 22 s**. Collection-time effects were excluded separately, because pytest imports
+every test module before the first test runs (checked directly with a two-file session): the whole suite
+collected with only this test selected is **1 passed, 5210 deselected**. The file alone is **60 passed**.
+
+### What it actually was: a mutation standing in the working tree when pytest imported the module
+
+The failure reproduces exactly, and what reproduces it is a **code change**. At `6a8cce7`, with
+`progress(1.0)` replaced by `pass` — the ninth of the nine single-statement mutations the driver's own entry
+lists, "progress never reaching 1.0" — the file gives **1 failed, 53 passed**, the one failure being this
+test, on `assert ... 0.9966887417218543 == 1.0`. That is the suite's line, exactly, and no other test in the
+file notices.
+
+The timeline says the suite was launched into a tree that had a mutation applied, mid-proof:
+
+* `ae6a8d0` (13:29:17) is **already recorded in this notebook as a red commit** that captured a different one
+  of those nine mutations (`for j in sorted(near - {i}): pass`, the neighbour paste).
+* The suite started at **13:30:15** (13:49:26 less 1,151.85 s) — one minute later, inside the same mutation
+  round.
+* It cannot have imported `ae6a8d0`'s bytes: those turn three **other** tests red (measured on that commit:
+  `3 failed, 51 passed`) and the run reported none of them. So the neighbour statement had already been
+  restored in the working tree, and the progress statement was the one standing mutated when pytest imported
+  `debris_filter.py`.
+
+The run's two other failures are independently explained, and both fail **alone** on that tree, so neither is
+an order dependence either: `test_every_worker_group_is_quiesced_by_the_swap_driver` (measured red at
+`6a8cce7`, where `group="debris_filter"` existed and `WellSwapDriver.QUIESCED_GROUPS` did not yet name it;
+fixed by `de9672e`) and `test_detects_all_eighteen_wells_of_the_real_slide` (the 16-of-18 detector regression,
+fixed by `5bb2d14`).
+
+**Correction to the record.** `test_classify_cells_reports_progress_as_a_fraction_that_ends_at_one` is not
+order-dependent, and neither the test nor `classify_cells` was changed. Any note or plan that carries that
+full-suite line as evidence of shared state between tests is wrong about its cause.
+
+### What was changed: the real order dependence, in the same file
+
+Auditing the file for shared state found one, in
+`test_object_features_allocates_its_window_not_the_whole_crop`. **`tracemalloc`'s peak is per PROCESS**, and
+`tracemalloc.start()` is a **no-op while tracing is already on**. The test called `start()` and then read
+`get_traced_memory()[1]` as though the peak were its own, so if any earlier test in a suite had left
+tracemalloc running, this test read **that** test's peak and blamed `object_features` for it. Measured with a
+session plugin that starts tracemalloc and allocates 64 MB before collection: `AssertionError: 108.0 MB
+allocated for one 30 x 30 object — something is converting the whole crop`, against a call that allocates
+0.65 MB. The same test then called `tracemalloc.stop()` unconditionally, ending tracing it had not started —
+the same leak pointing the other way, which would corrupt a later test's measurement instead.
+
+Both are now measured the way `peak_mb` in this same file already did it, which is why that neighbouring
+tracemalloc test survived the same plugin: `reset_peak()`, a baseline from `get_traced_memory()[0]`, the peak
+taken **above that baseline**, and `stop()` only when `is_tracing()` says this test is what started it.
+
+**No quantitative behaviour changed.** `debris_filter.py` is untouched; the thresholds, the background fit,
+the sub-sample seed and every verdict are exactly as before. What changed is what the memory bound is
+measured against — the bound itself (a quarter of one full-size boolean mask) is unchanged.
+
+### Verification
+
+* `src/raman/imaging/test_debris_filter.py` — **60 passed** (unchanged count).
+* The same file with a plugin that leaves tracemalloc tracing and 64 MB allocated — **60 passed**, against
+  **1 failed, 59 passed** before the fix. That is the red this change turns green.
+* **Mutation proof that the changed measurement still bites.** One statement in `object_features`,
+  `img = np.asarray(image[r0:r1, c0:c1], dtype=np.float32)` becomes
+  `np.asarray(image, dtype=np.float32)[r0:r1, c0:c1]` — identical values, the whole crop converted first,
+  which is the pre-fix allocation this test exists to catch. RED both ways: **36.6 MB** against the 2.25 MB
+  bound, with the plugin and without it. Restored, and `git status` confirms `debris_filter.py` unmodified.
+* `src/raman/imaging/test_debris_exclusion.py`, `src/test_codebase_metrics.py`, `src/test_no_bare_prints.py`
+  alongside it — **106 passed** together.
+* The full suite was not re-run (~19 min); the prefix that precedes this file was, in one process, as above.
+
+### The practice this changes
+
+The driver's entry already ends with "a mutation proof and a commit must never overlap". It now also reads:
+**nor a suite run, and nor an edit to a file a suite is already running against.** pytest imports every test
+module once, at collection, so a mutation applied in the working tree is baked into any session that starts
+while it is applied — and the failure it produces is indistinguishable, from the summary line alone, from an
+order dependence: red in the suite, green when the file is re-run afterwards. A long suite run therefore
+pins the tree for its whole duration. When a suite reports a failure that passes alone, the first question is
+what the tree looked like **when that session collected**, not which test ran before it.
 
 ## 2026-09-20 — Cancelling a debris run no longer tears down the indicator a multi-gigabyte image decode was using
 
