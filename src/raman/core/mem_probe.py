@@ -60,12 +60,15 @@ class TracedPeak:
 
     @property
     def peak(self) -> int:
-        """Bytes this block allocated above the baseline — live while it runs, frozen at its end.
+        """Bytes this block allocated above the baseline — frozen when the block ends, 0 before that.
 
-        Live *and* frozen because both are needed: a helper that measures several calls reads it
-        inside the block, and a test that wraps one call reads it after. Reading it after is why it
-        is frozen rather than recomputed: by then the probe may have stopped tracing, and
-        ``get_traced_memory()`` on a stopped tracer answers 0.
+        It is computed once, in the probe's ``finally``, so it is a measurement only AFTER the block;
+        a read from inside the block answers 0, not a running total. Frozen rather than recomputed on
+        demand because by the time the bound is checked the probe may have stopped tracing, and
+        ``get_traced_memory()`` on a stopped tracer answers 0 — so a recomputed read would quietly
+        turn ``assert probe.peak < bound`` into a guard that cannot fail. Both halves are pinned by
+        ``test_mem_probe``. (This docstring used to advertise a live read as well, which the code has
+        never done; corrected 2026-09-20.)
         """
         return self._peak
 

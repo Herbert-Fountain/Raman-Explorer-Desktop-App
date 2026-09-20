@@ -1,8 +1,8 @@
 """What ``traced_peak`` has to get right, and why each part of it is load-bearing.
 
 Four tests in this repo measure a memory claim with ``tracemalloc``. Every one of them had some
-part of the recipe wrong, in a way that turns one unrelated red test into a cascade of false
-"memory regression" failures pointing at production code (2026-09-20 notebook entry). The recipe
+part of the recipe wrong, in a way that turns one unrelated red test into a SECOND red one that
+reports a false "memory regression" in production code (2026-09-20 notebook entry). The recipe
 is now in one place; these are the properties that make it correct.
 """
 import tracemalloc
@@ -40,6 +40,24 @@ def test_it_reports_the_bytes_allocated_inside_the_block():
         a[:] = 1
     assert 8 * MB <= probe.peak < 10 * MB, probe.peak
     assert probe.peak_mb == pytest.approx(probe.peak / MB)
+
+
+def test_the_peak_is_not_a_measurement_until_the_block_ends():
+    """``peak`` is computed once, in the probe's ``finally``, so inside the block it is still 0.
+
+    Pinned because the property's docstring used to advertise a live read as well, and no caller had
+    ever used one (2026-09-20 review). A helper written to that contract — reading ``probe.peak``
+    inside the block and asserting it against a bound — would be asserting ``0 < bound``: a guard that
+    passes whatever the production code under it does, which is the failure mode this whole module
+    exists to stop. If a live read is ever wanted, this test is the one that has to change with the
+    docstring."""
+    with traced_peak() as probe:
+        a = np.zeros(8 * MB, dtype=np.uint8)
+        a[:] = 1
+        inside, inside_mb = probe.peak, probe.peak_mb
+    assert inside == 0, f"read inside the block reported {inside} B — the frozen contract changed"
+    assert inside_mb == 0.0, inside_mb
+    assert 8 * MB <= probe.peak < 10 * MB, probe.peak   # control: it IS a measurement afterwards
 
 
 def test_the_peak_excludes_memory_another_owner_already_holds():
@@ -103,8 +121,10 @@ def test_it_leaves_tracing_it_did_not_start_running():
 
 def test_it_stops_tracing_it_started_even_when_the_block_raises():
     """The concrete leaker this whole entry came from: a traced section with no ``try/finally``
-    leaves tracing ON for the rest of the process when the call under test raises. One red test
-    then becomes three, the other two accusing production code of a memory regression."""
+    leaves tracing ON for the rest of the process when the call under test raises. One red test then
+    becomes two, the extra one accusing production code of a memory regression that does not exist —
+    two and not more only because the NEXT such test in collection order stopped tracing
+    unconditionally, which is the other half of this same bug."""
     if tracemalloc.is_tracing():
         pytest.skip("needs tracing off to exercise the start-and-stop path (PYTHONTRACEMALLOC set?)")
     with pytest.raises(ZeroDivisionError):

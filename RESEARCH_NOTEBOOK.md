@@ -486,19 +486,41 @@ called, and `tracemalloc.is_tracing()` read after it unwinds: **`True`** at the 
 now.
 
 This closes the loop the previous entry left open. A debris-driver change that makes `classify_cells` raise
-is the ordinary way that test goes red — and because `raman/imaging` collects before `raman/session` and
-`raman/targeting`, that **one** red turned into **three**, the two extra ones accusing `labels_sha256` and
-the bright-field loader of memory regressions that do not exist. The misdiagnosis the previous entry was
-written to prevent was reachable from inside the file it audited.
+is the ordinary way that test goes red — and because `raman/imaging` collects before `raman/session`, that
+**one** red turned into **two**, the extra one accusing `labels_sha256` of a memory regression that does not
+exist. Measured rather than argued: at the parent commit, with `dbf.classify_cells` patched to raise for that
+one test and the three files run in one process, **2 failed, 114 passed**, the second failure being
+`test_array_hashes_keep_the_historical_digest_without_copying_the_array` on "hashing a 40 MB mask allocated
+42 MB" against its 10 MB bound. The misdiagnosis the previous entry was written to prevent was reachable from
+inside the file it audited.
+
+**The cascade stopped at one file, and what stopped it was the other half of the same bug.** The tightest
+bound in the repository — the bright-field loader's, in `raman/targeting` — was never reached by the leak,
+because the session test's own **unguarded `stop()`** switched tracing back off before `raman/targeting` ran;
+`test_targeting_display` was 12/12 green in that run. This is the same shielding described two paragraphs
+above, seen from the other side, and it is not a mitigation: it is a second defect that happened to cancel the
+first, and it would have vanished the moment the session test was fixed on its own. It is gone now, so at HEAD
+a raising driver produces only its own red: the same patch at `b3df660` gives **1 failed, 115 passed**.
+
+*Correction, same day.* As first written, this section (and `b3df660`'s commit message, and two code comments)
+said the one red became **three**, naming the bright-field loader as a second false accusation. The collection
+order does not allow that, and it contradicted this entry's own masking paragraph. Both counts above are now
+the measured ones. Recorded rather than quietly edited because the subject of this entry is the accuracy of
+order-dependence diagnoses.
 
 ### What was implemented
 
 `src/raman/core/mem_probe.py` — one context manager, `traced_peak()`, holding the whole recipe: start if
 nothing else is tracing, `reset_peak()`, record a baseline, and report the peak **above** that baseline;
 freeze the number in a `finally` (before stopping, since a stopped tracer reports 0) and `stop()` only when
-this block is what started it. It hands back a `TracedPeak` whose `.peak` (bytes) and `.peak_mb` (MiB) can be
-read inside the block or after it. It lives beside `qt_wait` for the same reason that module does: test
-support whose subtlety is the point, and which had been got wrong independently in four files.
+this block is what started it. It hands back a `TracedPeak` whose `.peak` (bytes) and `.peak_mb` (MiB) are read
+**after** the block: they are frozen in that `finally`, so a read from inside the block answers 0 rather than a
+running total, and every one of the four sites reads them afterwards. (The property's docstring first claimed a
+live read as well, which the code has never done and nothing wanted; a helper written to the advertised
+contract would have asserted `0 < bound` — a guard that cannot fail. Corrected the same day, with
+`test_the_peak_is_not_a_measurement_until_the_block_ends` pinning the frozen contract from both sides.) It
+lives beside `qt_wait` for the same reason that module does: test support whose subtlety is the point, and
+which had been got wrong independently in four files.
 
 All four sites now call it, so there is one implementation to keep right and no site can drift back. Each one
 keeps its own bound and its own message — those are unchanged — and each docstring now records which part of
@@ -512,10 +534,14 @@ buffer, 0.2 x the unbounded control — are all unchanged.
 
 ### Verification
 
-* Each of the four files **alone** under `PYTHONTRACEMALLOC=1`: **6 / 60 / 44 / 12 passed**, against
-  **1 failed** in two of them at the parent commit. All four together under it: **122 passed**. Without it:
-  **122 passed**.
-* The leak probe above: `is_tracing()` after a raising `classify_cells` is `False`, was `True`.
+* Each of the four files **alone** under `PYTHONTRACEMALLOC=1`: **5 passed + 2 skipped / 60 / 44 / 12
+  passed**, against **1 failed** in two of them at the parent commit. All four together under it:
+  **121 passed, 2 skipped**. Without it: **123 passed**. (The two skips are `test_mem_probe`'s two
+  start-and-stop cases, which need tracing off to mean anything; the file is **7 passed** without the
+  variable. Counts revised the same day by the `.peak` docstring correction, which added a test.)
+* The leak probe above: `is_tracing()` after a raising `classify_cells` is `False`, was `True`. The cascade it
+  used to cause, measured the same way at the parent commit and at HEAD: **2 failed, 114 passed** → **1 failed,
+  115 passed** for the three bound-carrying files in one process.
 * **Mutation proof, one statement at a time, all five reverted and restored** (`mem_probe.py` confirmed
   byte-identical afterwards; the control run green before each):
   * drop `- probe._base` — `test_the_peak_excludes_memory_another_owner_already_holds` RED (68.2 MB reported).
@@ -524,7 +550,9 @@ buffer, 0.2 x the unbounded control — are all unchanged.
   * drop the `try/finally` — `test_it_stops_tracing_it_started_even_when_the_block_raises` RED, and the run
     then reports `1 failed, 4 passed, 1 skipped`, the skip being the next test finding tracing still on: the
     cascade, in miniature, inside the test file written for it.
-  * `.peak` recomputed live instead of frozen — **2** RED (0 reported after the probe stops tracing).
+  * `.peak` recomputed live instead of frozen — **3** RED (0 reported after the probe stops tracing; the
+    third is the new `test_the_peak_is_not_a_measurement_until_the_block_ends`, which reads **8,388,897 B**
+    instead of 0 from inside the block. It was **2** RED before that test existed.)
 * `src/test_codebase_metrics.py` — **2 passed**.
 * The full suite was not re-run (~19 min).
 
@@ -544,8 +572,9 @@ tests had switched the developer's tracing off, so the two tests guarding the st
 skipping and ran a scenario they were not testing. **The test file for this bug had this bug, and silently
 disarmed a third of itself.** It now uses an explicit ours-guarded helper — spelled out by hand rather than
 delegated to `traced_peak`, since setting up the scenario with the code under test would let a broken
-`traced_peak` hide its own defect — and leaves tracing on: `4 passed, 2 skipped`, `is_tracing() == True`
-after the whole file.
+`traced_peak` hide its own defect — and leaves tracing on: `4 passed, 2 skipped` then, `5 passed, 2 skipped`
+now that the `.peak` docstring correction has added a seventh test, and `is_tracing() == True` after the whole
+file in both.
 
 ## 2026-09-20 — A full-suite-only debris failure was a mutation caught mid-proof, not an order dependence — and the real order dependence it uncovered
 

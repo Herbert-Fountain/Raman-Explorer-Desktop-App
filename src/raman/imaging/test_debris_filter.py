@@ -835,9 +835,12 @@ def test_the_refusal_is_what_bounds_the_bytes_one_detection_can_cost():
         # `traced_peak` stops tracing in a `finally`, which matters here specifically: this helper had
         # the baseline and the ours-guard right and no try/finally, so a classify_cells that RAISED —
         # the ordinary way this test goes red while the driver is being changed — left tracemalloc
-        # running for the rest of the process. raman/imaging sorts before raman/session and
-        # raman/targeting, so that one red turned into two more that accused labels_sha256 and the
-        # bright-field loader of a memory regression. It was the only in-repo trigger for it.
+        # running for the rest of the process. raman/imaging sorts before raman/session, so that one
+        # red became two: measured at ba8edfd with classify_cells patched to raise for this test only,
+        # 2 failed / 114 passed, the extra failure accusing labels_sha256 of allocating 42 MB to hash
+        # a 40 MB mask. The tighter bright-field bound in raman/targeting escaped only because the
+        # session test's own unguarded stop() switched tracing off first. This helper was the only
+        # in-repo trigger for the leak. At HEAD the same patch gives 1 failed / 115 passed.
         with traced_peak() as probe:
             dbf.classify_cells(cells, img, shapes=shapes, **kw)
         return probe.peak_mb
