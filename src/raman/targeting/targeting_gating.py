@@ -20,6 +20,13 @@ else:
     _Base = object
 
 
+#: The ``qt_worker`` group the Remove Debris pass runs under. One name for the two sides of it: the
+#: dispatch in :meth:`GatingMixin._on_remove_debris` and the cancel in
+#: :meth:`GatingMixin.cancel_debris_run`, which the active-well swap calls. A second spelling of it in
+#: either place would be a cancel that silently stops nothing.
+_DEBRIS_GROUP = "debris_filter"
+
+
 def _audit_action(action, cell):
     """``action``, suffixed ``_but_gated`` when ``cell`` came out of the recompute STILL excluded.
 
@@ -533,7 +540,14 @@ class GatingMixin(_Base):
             return [(c.get("id"), c.get("x"), c.get("y"), c.get("area_px")) for c in cs]
         judged = _identity(snapshot)
 
-        def _compute(task=None):
+        def _compute(task):
+            # REQUIRED positional, not `task=None`: qt_worker._call_fn hands the handle over only to a
+            # work function that declares one, and leaves a parameter that has a default at its
+            # default. Written `task=None` (as it was until 2026-09-20) this whole run got no handle in
+            # the app — a `progress` sink of None, so the app-modal indicator stayed blank through 73 s,
+            # and a `cancelled` probe that was constantly False, so a superseded or swap-quiesced pass
+            # ran to the end anyway instead of stopping at its next detection. Still tolerant of a None
+            # handle, which is what the unit-test doubles pass.
             from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
             return _dbf.classify_cells(snapshot, bf, shapes=shapes, um_per_px=umpp,
                                        progress=(task.report if task is not None else None),
@@ -542,9 +556,13 @@ class GatingMixin(_Base):
         def _apply(res):
             from raman.imaging import debris_exclusion as _dbx
             if res.get("cancelled"):
-                # Superseded, or stopped at shutdown. The driver withholds the verdicts of a partial
-                # pass, so there is nothing to apply and nothing to claim: "Excluded 0 of N object(s)
-                # as debris" would read as a complete pass that found nothing.
+                # The driver withholds the verdicts of a partial pass, so there is nothing to apply and
+                # nothing to claim: "Excluded 0 of N object(s) as debris" would read as a complete pass
+                # that found nothing. A FAIL-SAFE, not a branch the app reaches today: the only thing
+                # that makes the driver stop is this task's own flag, and qt_worker delivers no terminal
+                # callback for a task whose flag is set — so a superseded press, and the well swap's
+                # quiesce, are both silent here. It stays because the cost of being wrong about that is
+                # a half-judged image reported as a finished one.
                 self._log("Remove debris: the run was cancelled before it had judged every object; "
                           "nothing was excluded.", color="orange")
                 return
@@ -635,7 +653,31 @@ class GatingMixin(_Base):
         self._show_loading(f"Finding debris in {len(snapshot)} object(s) …")
         _qw.run_task(_compute, on_done=_done, on_error=_err,
                      on_progress=lambda frac: self._set_load_progress(100.0 * float(frac)),
-                     group="debris_filter", name="debris_filter")
+                     group=_DEBRIS_GROUP, name="debris_filter")
+
+    def cancel_debris_run(self):
+        """Stop an in-flight Remove Debris pass and dismiss its indicator. Called by the active-well
+        swap (``WellSwapDriver.quiesce_workers``); idempotent, and a no-op when nothing is running.
+
+        WHY THE SWAP STOPS THIS RUN AT ALL. ``_apply`` above excludes cells in the ACTIVE well's own
+        ``mosaic_cells``, writes one audit row per cell and marks the session dirty, and an excluded
+        cell's Raman leaves the point list and every statistic. A whole-slide pass is 73 s, so the
+        operator can click another well while one runs, and the verdicts then name the cells of a well
+        that is no longer open. ``_apply``'s own "did the cells change?" check is not the guard for
+        that: it compares ``(id, x, y, area_px)``, which is a fact about a re-segmentation or a cell
+        edit, and nothing makes two WELLS' objects differ in those four numbers.
+
+        WHY THIS IS A METHOD AND NOT A BARE ``cancel_group``, which is the half that is easy to lose:
+        ``_done`` is the ONLY place the busy indicator is dismissed, and ``qt_worker`` delivers no
+        terminal callback for a cancelled task. A bare cancel would therefore leave the app-modal
+        "Finding debris in N object(s) …" dialog on screen with nothing left to close it, and the
+        operator could not use the window they had just swapped into — the same shape of stranding
+        ``ExploreWindow.cancel_build`` exists for. So the indicator is dismissed here. The numpy driver
+        reads the task's own flag and stops at its next detection; the verdicts of a run stopped this
+        way are never applied anywhere, so pressing Remove Debris again is a clean, complete pass."""
+        from raman.core import qt_worker as _qw
+        _qw.cancel_group(_DEBRIS_GROUP)
+        self._hide_loading()
 
     def _on_restore_debris(self):
         """Undo every debris exclusion, audited. Other reasons are untouched: a manual click and a

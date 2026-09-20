@@ -177,7 +177,15 @@ def _patch_rule_and_worker(monkeypatch, classify_cells, *, between=None, task=No
     would let every test here pass while the button raised.
 
     ``task`` stands in for the Task qt_worker passes the work; the returned dict carries every keyword
-    the handler dispatched with, so a test can check that progress and cancellation were wired at all."""
+    the handler dispatched with, so a test can check that progress and cancellation were wired at all.
+
+    The work is called through ``qt_worker._call_fn``, which is how the real ``run_task`` calls it, and
+    NOT as a bare ``fn(task)``. The distinction is not academic: ``_call_fn`` hands the handle over only
+    to a work function that declares a REQUIRED positional parameter, and leaves a parameter that has a
+    default at its default. A fake that passed the handle unconditionally reported progress and
+    cancellation as wired for a ``def _compute(task=None)`` that the running app calls with no handle at
+    all — measured here on 2026-09-20, where it hid a whole-slide pass that could neither report nor
+    stop."""
     import raman.imaging.debris_filter as dbf_mod
     from raman.core import qt_worker as qw
     captured = {}
@@ -185,7 +193,7 @@ def _patch_rule_and_worker(monkeypatch, classify_cells, *, between=None, task=No
     def _fake_run_task(fn, *, on_done=None, on_error=None, group=None, name=None, **kw):
         captured.update(kw, group=group, name=name)
         try:
-            res = fn(task)                         # stand in for the worker thread...
+            res = qw._call_fn(fn, task)            # stand in for the worker thread, called as it is...
         except Exception as exc:                   # ...which hands a raise to on_error
             on_error(exc)
             return
@@ -296,6 +304,32 @@ def test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass(monke
     assert "as debris" not in said, f"a cancelled run claimed a pass over the image: {said!r}"
     assert "cancel" in said.lower(), f"the operator was not told the run stopped: {said!r}"
     ns._hide_loading.assert_called_once()
+
+
+def test_cancel_debris_run_cancels_THE_group_the_run_was_dispatched_under(monkeypatch):
+    """What the active-well swap calls (``WellSwapDriver.quiesce_workers``). A pass that finishes after
+    the operator has opened another well would exclude objects in THAT well's cells, audit a row for
+    each and mark it dirty, and an excluded cell's Raman leaves the point list and every statistic.
+
+    Two claims. The group cancelled is the group the run was dispatched under — read off the dispatch
+    itself, so a second spelling of the name on either side fails here rather than becoming a cancel
+    that silently stops nothing. And the indicator is dismissed: `_done` is the ONLY place that happens
+    and qt_worker delivers no terminal callback for a cancelled task, so a bare cancel_group would leave
+    the app-modal "Finding debris in N object(s) …" dialog up with nothing left to close it, and the
+    operator could not use the window they had just swapped into.
+    """
+    from raman.core import qt_worker as qw
+    ns = _remove_ns(_handler_cells())
+    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+    captured = _patch_rule_and_worker(monkeypatch, _quiet_result, task=_FakeTask())
+    ns._on_remove_debris()
+    assert ns._hide_loading.call_count == 1, "control: a run that completes dismisses its own indicator"
+
+    cancelled = []
+    monkeypatch.setattr(qw, "cancel_group", lambda g: cancelled.append(g))
+    ns.cancel_debris_run()
+    assert cancelled == [captured["group"]], (cancelled, captured["group"])
+    assert ns._hide_loading.call_count == 2, "a cancelled run would leave its modal dialog on screen"
 
 
 def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkeypatch):

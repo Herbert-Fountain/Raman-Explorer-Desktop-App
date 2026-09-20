@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-383 entries across 4 months, newest first — the same order as the notebook itself.
+384 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 26 entries
+### 2026-09 — 27 entries
 
+- 2026-09-20 — [The well swap now stops a Remove Debris pass, and that pass can finally be stopped at all](#2026-09-20--the-well-swap-now-stops-a-remove-debris-pass-and-that-pass-can-finally-be-stopped-at-all)
 - 2026-09-20 — [Remove Debris, second code-quality pass: an audit row that contradicted itself, a window frozen with its indicator already gone, a refused detection that still cost its whole box, and a darkness threshold nothing was judged by](#2026-09-20--remove-debris-second-code-quality-pass-an-audit-row-that-contradicted-itself-a-window-frozen-with-its-indicator-already-gone-a-refused-detection-that-still-cost-its-whole-box-and-a-darkness-threshold-nothing-was-judged-by)
 - 2026-09-20 — [The Remove Debris handlers: stale dots, an unbounded per-object allocation, a run nothing could stop, and a lost scale](#2026-09-20--the-remove-debris-handlers-stale-dots-an-unbounded-per-object-allocation-a-run-nothing-could-stop-and-a-lost-scale)
 - 2026-09-20 — [Well detection found 16 of the real slide's 18 wells: a smooth PDMS patch was dragging cue B's threshold onto the cells inside the well](#2026-09-20--well-detection-found-16-of-the-real-slides-18-wells-a-smooth-pdms-patch-was-dragging-cue-bs-threshold-onto-the-cells-inside-the-well)
@@ -417,6 +418,117 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The well swap now stops a Remove Debris pass, and that pass can finally be stopped at all
+
+### Motivation
+
+The worker-quiesce guard in `test_well_swap.py` failed as soon as Task 10 landed: `debris_filter` was a new
+`run_task` group that the active-well swap neither cancelled nor documented as safe. The guard's own message says
+why it cares — "a swap could let one apply well-A's result onto well-B" — and a whole-slide debris pass is 73 s of
+numpy, which is comfortably long enough for the operator to click another well on the plate while it runs.
+
+Answering it required deciding which of the two the debris run is, and that decision is not a matter of taste: the
+four groups already classified documented-safe in that file (`well-comparison`, `trends-records`,
+`figure-board-read`, `figure-board-export`) share one property — they read records off disk and write only into
+their own tab, never into savable `_state` or `_art`. Remove Debris fails that test on its face. Its `on_done`
+excludes cells in the **active well's own `mosaic_cells`**, writes one audit row per cell into
+`exclusions_log.csv`, marks the session dirty, and drops both point caches — and an excluded cell's Raman leaves
+the point list and every statistic at the ingest choke-point. So it must be quiesced.
+
+### What was implemented
+
+**1. `WellSwapDriver.quiesce_workers` now stops the debris run, through the window that owns it.** The group is
+listed in `QUIESCED_GROUPS` (so the anti-drift guard is satisfied for the right reason) but deliberately **not** in
+`CANCEL_GROUPS`, because a bare `cancel_group("debris_filter")` would leave the operator stuck. `qt_worker`
+delivers no terminal callback for a cancelled task, and `_done` is the **only** place the run's busy indicator is
+dismissed — an indicator that is *app-modal*, put up precisely so a second press cannot start a second 73 s run.
+Cancelling the group alone therefore leaves "Finding debris in N object(s) …" on screen for ever, over the window
+the operator has just swapped into. This is the same shape of stranding `ExploreWindow.cancel_build` exists for
+(BLOCKER-FIX B strands `_build_busy['on']`), so it is fixed the same way: a new
+`GatingMixin.cancel_debris_run()` cancels the group and dismisses the indicator, and the driver calls that.
+
+**2. The cancellation that quiesce depends on did not work at all, and now does.** The dispatch was
+`def _compute(task=None)`. `qt_worker._call_fn` hands the `Task` handle over **only** to a work function that
+declares a *required* positional parameter, and leaves a parameter that has a default at its default — so in the
+running application this run was called with no handle, which made `progress=None` and made its `cancelled` probe
+the constant `lambda: task is not None and task.cancelled` → **always False**. Two documented behaviours were
+therefore fiction: the app-modal indicator stayed blank for the whole 73 s (the driver computes ~100 fractions and
+every one was dropped), and a superseded press — or a swap quiesce — could not stop the numpy pass at its next
+detection, so it ran to the end with only its callbacks suppressed. The parameter is now required. Verified through
+the real `run_task`, not a double.
+
+**3. The debris file's `run_task` double was hiding that.** `_patch_rule_and_worker` called the work as
+`fn(task)`, which hands the handle over unconditionally — so its two tests reported progress and cancellation as
+correctly wired for a signature the real framework calls with nothing. The double now dispatches through
+`qt_worker._call_fn`, i.e. the convention the real `run_task` uses. Both of those tests went red on the unchanged
+handler the moment it did, which is how the defect was found.
+
+### Methodological decisions
+
+- **This is a data-integrity quiesce, not a tidiness one.** A debris exclusion removes that object's Raman from
+  the point list, from every per-well statistic and from every export. A result applied after the active well moved
+  would remove objects the rule never looked at, in a well whose bright field it never read — and it would be
+  audited into that well's `exclusions_log.csv` as a decision, with a policy record quoting a scale read from the
+  other well.
+- **`_apply`'s "did the cells change?" check is not a well guard, and must not be credited as one.** It compares
+  `(id, x, y, area_px)` between the snapshot it judged and the cells now in state. That is a fact about a
+  *re-segmentation*, a cell edit or another image being loaded, which is what its docstring claims and all it
+  claims. Nothing in a swap makes two **wells'** objects differ in those four numbers; relying on them never
+  coinciding would be relying on a coordinate coincidence for data integrity. The behavioural test below therefore
+  gives well B objects that share well A's identities on purpose, so the check cannot be what makes it pass — and
+  with the quiesce removed the verdicts do land on well B, measured.
+- **The indicator is dismissed inside the cancel, not by the swap.** `quiesce_workers` runs after the save-wait
+  has released its own indicator and before anything is materialised, so no other dialog is up at that moment; and
+  keeping the dismissal next to `_on_remove_debris` is what makes it survive future edits to that run, which is
+  where someone will look. Every cancel in `quiesce_workers` stays defensive — a worker that cannot be quiesced
+  must not abort a swap — so the indirection is separately pinned by name in a guard test, because a rename
+  swallowed by that `except` would be a cancel that silently stops nothing.
+- **One name for the group.** `_DEBRIS_GROUP` is now a module constant used by both the dispatch and the cancel; a
+  second spelling in either place is a cancel that stops nothing, and the `run_task` call-site scanner in
+  `test_well_swap.py` already resolves a `group=` named by a module-level constant.
+- **A correction to a comment, not to behaviour:** `_apply`'s `res.get("cancelled")` branch is documented as
+  "superseded, or stopped at shutdown". Neither is reachable. The only thing that makes the driver report
+  `cancelled` is this task's own flag, and `qt_worker` suppresses the terminal callback of a task whose flag is
+  set; the run registers no `on_quit` hook, so shutdown does not reach it either. It is kept as a fail-safe — the
+  cost of being wrong about that is a half-judged image reported as a finished one — and the comment now says so.
+- **No debris verdict moves.** Nothing in the rule, the thresholds, the metrics or the records changed;
+  `test_debris_filter.py` reproduces the published 101-of-145 / 0-of-88 validation unchanged. What changed is when
+  a verdict is *applied*, and whether the pass can be stopped.
+
+### Verification
+
+Written test-first, and every statement added or changed was mutation-proved by reverting it alone and watching the
+named files go red (5 mutations, all red):
+
+- dropping `"debris_filter"` from `QUIESCED_GROUPS` → 3 red (the coverage guard, the quiesce unit test, the
+  anti-drift test);
+- dropping the `cancel_debris_run()` call from `quiesce_workers` → the behavioural test red with
+  *"well A's debris verdicts excluded well B's objects"*, i.e. the contamination is real and the test is not
+  vacuous;
+- with that mutation in place and the two "excluded" assertions temporarily removed, the late-touch counter alone
+  goes red: `_mark_dirty`, `_append_exclusion_logs`, `_show_mosaic_cells`, `_refresh_cov_counts`, `_hide_loading`
+  and `_log` all fire on the new well after the swap;
+- dropping `self._hide_loading()` from `cancel_debris_run` → red ("a cancelled run would leave its modal dialog on
+  screen");
+- cancelling a *different* group name → 2 red;
+- renaming `cancel_debris_run` → 4 red, including the anti-drift test that exists for exactly that;
+- and the task-handle fix was proved in the same way in reverse: with `def _compute(task=None)` restored, three
+  tests are red (the new async control plus the debris file's own progress and cancel-flag tests, once its double
+  used the real calling convention), and all three go green on the one-line change.
+
+The behavioural test is the real path end to end, not a simulation: the real `_on_remove_debris`, the real
+`qt_worker` in **async** mode (so the callback is a genuine queued main-thread hop), a real `swap_active` through
+the real `WellSwapDriver`, and the rule held mid-pass on an `Event` so its result arrives strictly after the swap.
+It waits on the task **leaving qt_worker's live set** — which a task does only in `_deliver_terminal`, and which
+runs for a cancelled task too — so no assertion after it can pass merely because the result never arrived. The
+control in the same harness pins that the same verdicts *do* land when no swap intervenes, and pins the task
+handle: the progress fraction reaching `_set_load_progress` is the only available proof that the run got one.
+
+- `src/raman/app/test_well_swap.py` — 44 tests; `src/raman/targeting/test_debris_gating.py` — 31 tests; 75 passed.
+- Also green and unchanged: `test_debris_filter.py`, `test_debris_exclusion.py`, `test_experiment.py`,
+  `test_stale_segmentation_guard.py`, the two well-swap colour-rule files, `test_codebase_metrics.py` and the
+  mypy self-surface guard (140 + 11 + 2 passed).
 
 ## 2026-09-20 — Remove Debris, second code-quality pass: an audit row that contradicted itself, a window frozen with its indicator already gone, a refused detection that still cost its whole box, and a darkness threshold nothing was judged by
 

@@ -67,8 +67,11 @@ class WellSwapDriver:
         "ml-train",             # ml_panel: train/evaluate — its on_done writes savable ml_runs, so a swap
                                 # mid-train must cancel it (the run's compute checks task.cancelled → None)
     )
-    # The full set of worker groups a swap quiesces (band-build via cancel_build + the CANCEL_GROUPS).
-    QUIESCED_GROUPS = ("band-build",) + CANCEL_GROUPS
+    # The full set of worker groups a swap quiesces. Two are not in CANCEL_GROUPS because a bare
+    # cancel_group would STRAND something a suppressed terminal callback was the only thing that
+    # cleared: the band-build goes through ExploreWindow.cancel_build (its busy flag) and the debris
+    # rule through TargetingWindow.cancel_debris_run (its app-modal indicator).
+    QUIESCED_GROUPS = ("band-build", "debris_filter") + CANCEL_GROUPS
 
     def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None,
                  get_captures=None):
@@ -137,17 +140,32 @@ class WellSwapDriver:
         """Cancel every in-flight compute worker that could apply well-A's result onto well-B.
 
         The band-build goes through :meth:`ExploreWindow.cancel_build` (cancel + un-strand the busy
-        flag); the remaining grouped workers via :func:`qt_worker.cancel_group`. Un-grouped Targeting /
-        perplexity workers are NOT reached here — they are classified documented-safe by the
-        worker-quiesce guard test (see ``test_well_swap.py``); the forced-sync destination rebuild
-        overwrites ``_art`` regardless, and the fully fail-safe per-swap epoch stamp is deferred (plan
-        WORKER-QUIESCE ROBUSTNESS note)."""
+        flag) and the debris rule through :meth:`TargetingWindow.cancel_debris_run` (cancel + dismiss
+        its app-modal indicator); the remaining grouped workers via :func:`qt_worker.cancel_group`.
+        Un-grouped Targeting / perplexity workers are NOT reached here — they are classified
+        documented-safe by the worker-quiesce guard test (see ``test_well_swap.py``); the forced-sync
+        destination rebuild overwrites ``_art`` regardless, and the fully fail-safe per-swap epoch stamp
+        is deferred (plan WORKER-QUIESCE ROBUSTNESS note).
+
+        Each cancel is defensive: a worker that cannot be quiesced must not abort the swap. Both
+        indirections are pinned by name in the guard tests, because a rename swallowed here would be a
+        cancel that silently stops nothing."""
         from raman.core import qt_worker as _qw
         # Band-build: cancel AND clear the stranded busy flag so the destination autobuild rebuilds.
         try:
             self._ew.cancel_build()
         except Exception:
             _logger.debug("cancel_build during quiesce failed", exc_info=True)
+        # Remove Debris: its on_done EXCLUDES cells in the active well's own state, audits a row per
+        # cell and marks the session dirty — it is NOT documented-safe like the record readers, which
+        # write only into their own tab. Its verdicts name the cells of the well being left, and an
+        # excluded cell's Raman leaves the point list and every statistic. Through the window, not a
+        # bare cancel_group, because a cancelled task's suppressed _done is the only thing that would
+        # have dismissed the app-modal dialog the run put up (see cancel_debris_run).
+        try:
+            self._tw.cancel_debris_run()
+        except Exception:
+            _logger.debug("cancel_debris_run during quiesce failed", exc_info=True)
         for group in self.CANCEL_GROUPS:
             try:
                 _qw.cancel_group(group)
