@@ -185,6 +185,49 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
     ns._mark_dirty.assert_called_once()
 
 
+def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkeypatch):
+    """A debris exclusion drops that cell's Raman from the point list and from every statistic, so the
+    two things that COUNT and DRAW those points have to be told — exactly as the manual exclude-toggle
+    (`_toggle_cell_exclusion`) and the nucleus-edit resync (`_resync_after_nuc_edit`) already do.
+
+    `_acquired_points_disp` writes `_state["acquired_points_disp"] = out` unconditionally and returns
+    that list verbatim on every later call, and `nucleus_point_disp` shadows the filtered fallback, so
+    without nulling BOTH the excluded cell's acquired dots stay painted on the bright field (the
+    handler's own `_apply_layer_display` -> `_refresh_nucleus_points` re-reads the stale cache and
+    repaints the same dots). `_rerender_coverage` never touches `_lbl_cov_counts`, so without
+    `_refresh_cov_counts` the section-5 tally — "Measured: n / N targets / Remaining", and the
+    "Export remaining targets" button it enables — keeps counting the object just removed.
+
+    Both handlers, because both change which cells are excluded: Remove Debris marks, and Restore
+    Debris frees. Measured through these handlers before the fix: acquired_points_disp still
+    [(20.0, 20.0, None)] afterwards and _refresh_cov_counts never called, on both.
+    """
+    for press in ("remove", "restore"):
+        cells = [_debris_cell()] if press == "restore" else _handler_cells()
+        ns = _remove_ns(cells)
+        ns._state["measured_ids"] = {2}
+        ns._state["acquired_points_disp"] = [(20.0, 20.0, None)]
+        ns._state["nucleus_point_disp"] = [(20.0, 20.0, "nuc")]
+        if press == "remove":
+            _patch_rule_and_worker(
+                monkeypatch, lambda snap, img, shapes=None, progress=None: {
+                    "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
+            ns._on_remove_debris()
+        else:
+            ns._on_restore_debris = types.MethodType(GatingMixin._on_restore_debris, ns)
+            ns._on_restore_debris()
+
+        assert cells[1 if press == "remove" else 0].get("excluded") is (press == "remove"), \
+            f"control ({press}): the handler did change this cell's exclusion"
+        assert ns._state["acquired_points_disp"] is None, \
+            f"{press}: the stale point cache keeps the cell's acquired dots painted"
+        assert ns._state["nucleus_point_disp"] is None, \
+            f"{press}: the labeled overlay shadows the filtered fallback"
+        assert ns._refresh_nucleus_points.called, f"{press}: the dots were never redrawn"
+        assert ns._refresh_cov_counts.call_count == 1, \
+            f"{press}: the coverage tally was refreshed {ns._refresh_cov_counts.call_count} times"
+
+
 def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch):
     """Pressing Remove Debris again with nothing new to remove must not write a second
     exclusions_log.csv row for a cell already excluded as debris, must not mark the session dirty

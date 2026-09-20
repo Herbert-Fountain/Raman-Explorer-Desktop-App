@@ -479,7 +479,18 @@ class GatingMixin(_Base):
             self._invalidate_sample_pts_cache()
             self._recompute_spatial_gates()
             self._show_mosaic_cells()
+            # The same propagation the manual exclude-toggle and the nucleus-edit resync do, for the
+            # same reason: an excluded cell's Raman leaves the point list and every statistic, so the
+            # caches that DRAW those dots and the tally that COUNTS them have to be rebuilt. Null both
+            # point caches — acquired_points_disp is written unconditionally and returned verbatim on
+            # every later call, and nucleus_point_disp shadows the filtered fallback — or the removed
+            # object's dots stay painted. _rerender_coverage never touches _lbl_cov_counts, so without
+            # _refresh_cov_counts "Measured: n / N targets / Remaining" keeps counting it.
+            self._state["acquired_points_disp"] = None
+            self._state["nucleus_point_disp"] = None
+            self._refresh_nucleus_points()
             self._rerender_coverage()
+            self._refresh_cov_counts()
             self._apply_layer_display()
             pol = res["policy"]
             self._log(f"Excluded {len(marked)} of {len(current)} "
@@ -507,7 +518,16 @@ class GatingMixin(_Base):
         self._invalidate_sample_pts_cache()
         self._recompute_spatial_gates()      # a freed cell may still be gated out by a polygon
         self._show_mosaic_cells()
+        # A freed cell's Raman re-ENTERS the point list and every statistic, which needs the same
+        # propagation as removing it: both point caches nulled (acquired_points_disp is returned
+        # verbatim once written, nucleus_point_disp shadows the filtered fallback) and the coverage
+        # tally refreshed, which _rerender_coverage does not do. See _on_remove_debris and
+        # _toggle_cell_exclusion, which do exactly this.
+        self._state["acquired_points_disp"] = None
+        self._state["nucleus_point_disp"] = None
+        self._refresh_nucleus_points()
         self._rerender_coverage()
+        self._refresh_cov_counts()
         self._apply_layer_display()
         self._log(f"Restored {len(freed)} debris exclusion(s).")
 
