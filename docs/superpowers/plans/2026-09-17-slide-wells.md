@@ -4170,6 +4170,11 @@ WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933
 
 > **SETTLED, 2026-09-20 (this task's follow-ups).** That paragraph left `classify_cells` unowned: this task's step 6 calls it, Task 6's hand-off called it "Task 10's driver", and no task between 11 and 16 built it, while Task 15's `gui_flows` expects the debris rule to work end to end. Without it the button raised `AttributeError` into `on_error` on every press and excluded nothing. Both missing names are now **Task 10's, and both have landed**: `is_debris` in this task's own commit, and `classify_cells` in the follow-up "Build the driver that runs the debris rule over every detection" — test-first, meeting the measured requirements of the "three names" section (one window of `bbox ± pad_px` per detection, every other detection handed over as `occupied`, the detection's REAL area with NaN darkness when `object_features` returns None, and the same `pad_px` to `policy()`). Verified over all 18 wells of the real slide: 101 of 145 labelled junk removed and 0 of 88 real cells removed by darkness — the published validation, reproduced from the pixels. A later task still has to build the **Remove Debris panel** of spec §3.3 and connect it to `_on_remove_debris` / `_on_restore_debris`; no task owns that yet either, and Task 15 step 3 looks for the checkbox.
 
+> **SETTLED, 2026-09-20 (the spec-compliance pass on this task).** Two more §3.3 claims were checked against the running handlers.
+>
+> 1. **The click-restore now really does reverse a debris exclusion, and that is this task's own fix.** §3.3 says a debris exclusion is "reversible by the existing click-restore"; it was not. Clicking a debris-excluded cell in Exclude mode fell into `_toggle_cell_exclusion`'s `else` arm, relabelled it `excl_reason="manual"` and logged "excluded" for a cell that was already excluded. Measured on the real handler, the cell came out `{'excluded': True, 'excl_reason': 'manual', 'debris_metrics': {...}, 'debris_policy': {...}}`: `debris_exclusion.restore` could no longer free it, and the stored verdict was stranded on a cell no longer under it — the hazard `clear()`'s own docstring names, and what Task 14's per-well "Debris removed" column would have counted. The click now has a debris arm that calls `_dbx.clear(target)` and audits `restored_debris` (`restored_debris_but_gated` when a region/include polygon still keeps the cell out), pinned by `test_a_click_on_a_debris_cell_RESTORES_it_records_and_all` with the manual round trip as its control.
+> 2. **The stored evidence still does not survive a save — that is now Task 17's, not nobody's.** `slide_bundle._cells_csv` does not write `debris_metrics`/`debris_policy` and `session_io._row_to_cell` does not restore them, so after a reopen `redecide` returns `None` on every recompute: the exclusion is kept (fail-closed) but the re-derivation guarantee of spec §4 is void across exactly the boundary a scale change crosses, and the orange keep-and-report line then repeats forever. It is outside this task's declared file list and stays outside it. **Task 17** owns it. Until Task 17 lands, this limitation must stay stated in both notebook entries, as it is.
+
 **Precedent to copy, and the trap to avoid:**
 - **Copy** `src/raman/analysis/shape_clusters_panel.py:458-501`: a `_compute(task=None)` closure that imports the pure numpy/scipy module *inside itself*, reports progress via `task.report`, and hands the result to `_done` on the main thread, dispatched with `qt_worker.run_task(fn, on_done=…, on_error=…, on_progress=…, group=…, name=…, busy=(widget, label, message))` (`src/raman/core/qt_worker.py:349`). `group=` auto-cancels a prior in-flight run in the same group.
 - **Avoid** the FL readouts. `_on_compute_readouts` (`targeting_segmentation.py:1099`) is on the main thread *on purpose*, and says so at `:1131`: *"A background-threaded version hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt worker thread isn't reliably safe and can segfault (no catchable error)."* The debris worker must therefore **never** call `_on_compute_readouts`, `_ensure_blank_labels`, or anything that rasterizes cell polygons with `matplotlib.path` — it reads the bright-field array and the stored outlines only, like `shape_descriptors` does (`src/raman/imaging/shape_descriptors.py:1`, "Pure numpy/scipy/skimage").
@@ -7586,3 +7591,74 @@ git commit -m "Record the well-slide build's verification: the full suite, the s
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
+
+---
+
+### Task 17: Carry a debris verdict's evidence through a save, so the re-derivation guarantee survives a reopen
+
+> **Ordering.** This lands BEFORE Task 16's whole-branch verification pass. It is numbered last only so the
+> existing task numbers stay stable for anyone part-way through the plan.
+
+**Why this is its own task.** Task 10 stores `debris_metrics` and `debris_policy` on each debris-excluded cell
+so that "a later scale change re-derives rather than silently re-labels" (spec §4). Nothing carries those two
+records through a session save: `slide_bundle._cells_csv` (`src/raman/session/slide_bundle.py:41`) writes
+`id, x_px, y_px, area_px, outline, excluded, excl_reason, fl, fl_raw, provenance` and nothing else, and
+`session_io`'s `_row_to_cell` (`src/raman/session/session_io.py:1148`) restores exactly those. So a reopened
+cell keeps `excl_reason="debris"` with no evidence behind it, `debris_exclusion.redecide` returns `None` on
+every recompute, and the guarantee the whole of Task 10 rests on is void across the one boundary a scale
+change realistically crosses — the operator saves, re-registers landmarks on another day, and reopens.
+
+It **fails closed** today: the exclusion is kept, so no debris re-enters the dataset, and the operator is told
+in orange. But the orange line then repeats on every gate recompute for the life of that session, and the only
+way back is to press Remove Debris again. Both notebook entries disclose this. It is out of Task 10's declared
+file list, and no task between 11 and 16 owns it — which is the gap this task closes.
+
+**Files:**
+- Modify `src/raman/session/slide_bundle.py` (`_cells_csv`) — two new columns
+- Modify `src/raman/session/session_io.py` (`_row_to_cell`) — restore them
+- Test: new `src/raman/session/test_debris_persistence.py`
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing round-trip test first.** It must go through the REAL writer and the REAL
+  reader, not a hand-written CSV: a hand-written fixture would pass while the live save wrote nothing.
+  Build one debris cell as `debris_exclusion.mark` leaves it (metrics from `debris_filter.classify_cells`'s
+  four fields — `area_px`, `p05_d`, `d_wall_px`, `dark_frac_d` — and a real `debris_filter.policy()` record),
+  write it with `slide_bundle._cells_csv`, read it back through `session_io`'s open path, and assert:
+  1. the reopened cell carries `debris_metrics` and `debris_policy` equal to what went in (floats compared with
+     `pytest.approx`; `NaN` must survive as `NaN`, because an unmeasured darkness is exactly what makes the
+     size arm the only arm and `json` writes it as `NaN`, which `json.loads` reads back);
+  2. `debris_filter.is_debris(cell["debris_metrics"], cell["debris_policy"])` is `True` on the reopened cell —
+     the verdict is re-derived from the record, not re-read from the label;
+  3. driving `GatingMixin._recompute_spatial_gates` over the reopened cells logs **no** orange
+     "could not be re-derived" line and leaves the exclusion standing (use `test_debris_gating._gate_ns`'s
+     harness; the un-re-derivable path there is the control this one pairs against).
+
+- [ ] **Step 2: Back-compat is a test, not an assumption.** A session saved before this change has neither
+  column. `csv.DictReader` yields `None` for a missing column, so the reader must treat absent and empty
+  alike: the cell loads with `excl_reason="debris"` and no records, `redecide` returns `None`, and the
+  recompute keeps it and says so. Assert that explicitly, and assert the schema version story you choose —
+  `slide_bundle._SCHEMA_VERSION` is 4 today; adding two optional columns that older readers ignore does not
+  by itself require a bump, but say which you did and why in the notebook.
+
+- [ ] **Step 3: Check the OTHER readers of this CSV before adding a column.** `mosaic_cells.csv` is read in
+  three more places — `raman/session/view_repair.py` (`_CELLS_MEMBER`),
+  `raman/analysis/calibration/session_probe.py:104` (`_cells_from_csv`, which says it matches `session_io`'s
+  reader) and `raman/session/figure_board.py`. Confirm each is header-driven (`DictReader`) and therefore
+  tolerant of two extra columns, or fix the one that is not. Run their own test files, not the full suite.
+
+- [ ] **Step 4: Implement.** In `_cells_csv`, add `debris_metrics` and `debris_policy` as JSON columns,
+  written `""` when absent so a cell that is not debris costs two empty fields. In `_row_to_cell`, parse each
+  with `json.loads` inside the file's existing per-field `try/except` + `_log.debug` idiom, so one malformed
+  record degrades to "cannot be re-derived" (kept, reported) rather than failing the whole open.
+
+- [ ] **Step 5: Mutation-prove.** Delete the `debris_policy` write in `_cells_csv` — expect the round-trip
+  test RED through `is_debris` on a record with no thresholds. Restore. Then delete the `debris_metrics`
+  parse in `_row_to_cell` — expect RED again, and check the failure names the reader and not the writer.
+
+- [ ] **Step 6: Notebook entry, then commit together.** This changes what evidence a dataset carries, so it
+  is a notebook entry, not a commit line: state that the verdict's evidence now survives a reopen, that an
+  old session still fails closed, and that the "stored evidence does not survive a save" limitation recorded
+  in the 2026-09-18 and 2026-09-20 entries is now withdrawn — naming both entries, so the earlier ones are
+  not read later as still true. Then `python tools/notebook_toc.py` and commit code, test and notebook
+  together.

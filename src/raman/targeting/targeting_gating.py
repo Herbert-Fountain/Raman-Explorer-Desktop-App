@@ -365,7 +365,21 @@ class GatingMixin(_Base):
         if target is None:
             self._log("Exclude: no cell at that spot.")
             return
-        if target.get("excl_reason") == "manual":
+        # The click reverses BOTH reasons a click can own: its own "manual", and "debris" — spec §3.3
+        # says a debris exclusion is "reversible by the existing click-restore". Without the debris
+        # arm the click fell through to the `else` and relabelled the cell "manual" while leaving
+        # debris_metrics/debris_policy stranded on it: Restore Debris Exclusions could no longer free
+        # it (restore() looks for the reason), and anything reading those records later — an export, a
+        # per-well "Debris removed" count — reported a judgement the cell was no longer under. It also
+        # logged "excluded" for a cell that was already excluded. A "region"/"outside_include"
+        # exclusion is deliberately NOT clicked away: the recompute below re-derives it from the
+        # polygon, so clearing it here would only flicker.
+        from raman.imaging import debris_exclusion as _dbx
+        _reason = target.get("excl_reason")
+        if _reason == _dbx.REASON:
+            _dbx.clear(target)       # the stored verdict goes with the exclusion, as everywhere else
+            action = "restored_debris"
+        elif _reason == "manual":
             target["excluded"] = False
             target.pop("excl_reason", None)
             action = "restored"
@@ -378,9 +392,11 @@ class GatingMixin(_Base):
         # polygon — recompute so composition stays correct.
         self._recompute_spatial_gates()
         # Keep the audit trail truthful: if a "restore" left the cell still gated
-        # out (region/include polygon), don't claim it was fully restored.
-        if action == "restored" and target.get("excluded"):
-            action = "restored_but_gated"
+        # out (region/include polygon), don't claim it was fully restored. Suffixed rather than
+        # replaced so the debris arm keeps saying which verdict it withdrew
+        # ("restored_debris_but_gated"), while the manual arm's row is the same string it always was.
+        if action.startswith("restored") and target.get("excluded"):
+            action += "_but_gated"
         self._append_exclusion_log(target, action)
         self._show_mosaic_cells()
         # Repaint the canvas so the exclusion is visible immediately: the status

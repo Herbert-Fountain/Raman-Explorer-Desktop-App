@@ -304,3 +304,61 @@ def test_restore_debris_frees_only_debris_and_audits_each_one():
     assert cells[0].get("excluded") is False and "debris_metrics" not in cells[0]
     assert cells[1]["excl_reason"] == "manual"
     ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris")
+
+
+# ---------------------------------------------- the click, which spec 3.3 calls the way back
+def _click_ns(cells, decide=None):
+    """A namespace running the REAL `_toggle_cell_exclusion` on top of the REAL recompute. The
+    recompute is not faked here on purpose: what the click leaves on the cell is only safe if the
+    next recompute — which the click itself calls — does not put the verdict back."""
+    ns = _gate_ns(cells, decide=decide)
+    ns._toggle_cell_exclusion = types.MethodType(GatingMixin._toggle_cell_exclusion, ns)
+    return ns
+
+
+def test_a_click_on_a_debris_cell_RESTORES_it_records_and_all():
+    """Spec 3.3: a debris exclusion is "reversible by the existing click-restore". Measured before the
+    fix, the click fell into the `else` arm instead: the cell came out
+    {'excluded': True, 'excl_reason': 'manual', 'debris_metrics': {...}, 'debris_policy': {...}} and
+    logged "excluded" for a cell that was already excluded. Restore Debris could then never free it
+    (`dbx.restore` looks for reason "debris"), and the stored verdict was stranded on a cell no longer
+    under it — the exact hazard `debris_exclusion.clear()`'s docstring names, and what Task 14's
+    per-well "Debris removed" column would have counted."""
+    cells = [_debris_cell()]
+    ns = _click_ns(cells)
+    ns._toggle_cell_exclusion(20.5, 19.5)
+
+    assert cells[0].get("excluded") is False
+    assert "excl_reason" not in cells[0]
+    assert "debris_metrics" not in cells[0] and "debris_policy" not in cells[0], \
+        "a restored cell must carry no verdict it is no longer under"
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris")
+
+
+def test_a_click_on_an_ordinary_cell_still_excludes_it_manually():
+    """Control for the test above: the click's exclude arm, and the manual round trip, are unchanged."""
+    cells = [{"id": 1, "x": 20.0, "y": 20.0, "area_px": 900,
+              "outline": [[19.0, 19.0], [21.0, 19.0], [21.0, 21.0]]}]
+    ns = _click_ns(cells)
+    ns._toggle_cell_exclusion(20.5, 19.5)
+    assert cells[0]["excluded"] is True and cells[0]["excl_reason"] == "manual"
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "excluded")
+
+    ns._append_exclusion_log.reset_mock()
+    ns._toggle_cell_exclusion(20.5, 19.5)
+    assert cells[0]["excluded"] is False and "excl_reason" not in cells[0]
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored")
+
+
+def test_a_click_restore_that_leaves_the_cell_gated_out_does_not_claim_a_restore():
+    """The existing truthfulness rule (`restored_but_gated`) has to hold for the debris arm too: the
+    debris verdict IS withdrawn, but the cell is still out on a region polygon, so the audit row must
+    not read as a plain `restored_debris`."""
+    cells = [_debris_cell()]
+    ns = _click_ns(cells)
+    ns._state["region_polys"] = [[[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]]]
+    ns._toggle_cell_exclusion(20.5, 19.5)
+
+    assert cells[0]["excluded"] is True and cells[0]["excl_reason"] == "region"
+    assert "debris_metrics" not in cells[0], "the withdrawn verdict goes even when a gate keeps the cell out"
+    ns._append_exclusion_log.assert_called_once_with(cells[0], "restored_debris_but_gated")

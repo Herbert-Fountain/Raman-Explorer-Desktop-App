@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-379 entries across 4 months, newest first — the same order as the notebook itself.
+380 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 22 entries
+### 2026-09 — 23 entries
 
+- 2026-09-20 — [Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual exclusion](#2026-09-20--clicking-a-debris-excluded-cell-now-restores-it-instead-of-quietly-turning-it-into-a-manual-exclusion)
 - 2026-09-20 — [The debris rule now runs over every detection of a slide, measured on the real 18 wells](#2026-09-20--the-debris-rule-now-runs-over-every-detection-of-a-slide-measured-on-the-real-18-wells)
 - 2026-09-18 — [Pressing Remove Debris twice no longer logs the same exclusion twice](#2026-09-18--pressing-remove-debris-twice-no-longer-logs-the-same-exclusion-twice)
 - 2026-09-18 — [A debris exclusion is re-derived from its own record, drawn on the image, audited, and computed off the interface thread](#2026-09-18--a-debris-exclusion-is-re-derived-from-its-own-record-drawn-on-the-image-audited-and-computed-off-the-interface-thread)
@@ -414,6 +415,109 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-20 — Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual exclusion
+
+### Motivation
+
+A spec-compliance review of the debris exclusion work (the entries "A debris exclusion is re-derived from its
+own record…" and "The debris rule now runs over every detection of a slide…", below) checked design spec §3.3's
+claim that a debris exclusion is "reversible by the existing click-restore". It is not, and the way it failed
+was worse than a missing feature: the click did not decline the reversal, it corrupted the record.
+
+Clicking a debris-excluded cell in Exclude mode fell through `_toggle_cell_exclusion`'s reversal arm — which
+tested for `"manual"` and nothing else — into the exclude arm. Measured on the real handler, a cell that went in
+as a debris exclusion came out as
+
+```
+{'excluded': True, 'excl_reason': 'manual', 'debris_metrics': {...}, 'debris_policy': {...}}
+```
+
+and the audit row read `excluded` for a cell that was already excluded. Three consequences, all silent:
+
+- **Restore Debris Exclusions could no longer free the cell.** `debris_exclusion.restore` looks for
+  `excl_reason == "debris"`, so after the click it returned `[]`. The only remaining way back was a second
+  click, which is fine for the operator who made the first one and invisible to anyone reading the record.
+- **The stored verdict was stranded.** `debris_metrics` and `debris_policy` stayed on a cell no longer under a
+  debris verdict. This is exactly the hazard `debris_exclusion.clear()`'s own docstring names: "anything that
+  reads them later (an export, a per-well count, a re-mark that merges records) would report a judgement the
+  cell is no longer under." The per-well **Debris removed** column planned for the Experiment window is such a
+  reader.
+- **The operator's own judgement and the rule's were conflated.** A cell the rule removed was recorded as a
+  cell the operator removed by hand — the one distinction `exclusions_log.csv` exists to keep.
+
+### What was implemented
+
+`_toggle_cell_exclusion` (`src/raman/targeting/targeting_gating.py`) now reverses **both** reasons a click owns.
+A cell carrying `excl_reason == debris_exclusion.REASON` is freed through `debris_exclusion.clear(target)`, so
+the exclusion and the two stored records go together, and the audit action is `restored_debris` — the same
+action the Restore Debris handler writes, because it is the same event by another route. A cell carrying
+`"manual"` takes the arm it always took, unchanged. Everything else still excludes.
+
+A `"region"` or `"outside_include"` exclusion is deliberately **not** clicked away. Those are re-derived from
+their polygons by the recompute that runs immediately after the click, so clearing them here would only flicker.
+
+The existing truthfulness rule is now suffixed rather than replaced: a restore that leaves the cell still gated
+out by a region or include polygon logs `restored_debris_but_gated`, which keeps saying *which* verdict was
+withdrawn. The manual arm's row is the identical string it has always been (`restored_but_gated`), so nothing
+already in an `exclusions_log.csv` changes meaning.
+
+### Methodological decisions (these touch the data record)
+
+**The click withdraws the verdict; it does not overrule it.** The freed cell is handed straight to
+`_recompute_spatial_gates`, which — finding no `excl_reason` and no stored metrics — decides the cell on the
+region and include polygons alone. So a click-restore cannot resurrect the debris label on the next recompute,
+and cannot leave a cell that a polygon still gates out looking included. That composition is what the new gated
+test pins.
+
+**`restored_debris` is reused, not a new fourth action.** `exclusions_log.csv` already carries
+`excluded_debris`, `restored_debris` (the Restore Debris button) and `restored_debris_rederived` (the recompute
+withdrawing its own verdict). A click and a button press are the same withdrawal by the same operator, and
+splitting them would make a per-well count of restorations depend on which control was used. The one new string
+in the vocabulary is the composite `restored_debris_but_gated`.
+
+**The evidence still does not survive a save, and that limitation now has an owner.** `mosaic_cells.csv` keeps
+`excluded` and `excl_reason` but not `debris_metrics` or `debris_policy`
+(`slide_bundle._cells_csv`, `session_io._row_to_cell`), so after a reopen every debris exclusion is kept and
+none can be re-derived: `redecide` returns `None` and the orange keep-and-report line repeats on every gate
+recompute. It fails closed — no debris re-enters the dataset — but spec §4's stated purpose for storing the
+metrics and the policy ("so a later scale change re-derives rather than silently re-labels") is unmet across
+the one boundary a scale change realistically crosses: save, re-register the landmarks another day, reopen.
+Persisting the two records is out of this change's scope and was owned by no task in the 16-task plan; it is
+now **Task 17** of `docs/superpowers/plans/2026-09-17-slide-wells.md`, written out with the round-trip test it
+needs (a saved-and-reopened debris cell must re-derive to `True` through `debris_filter.is_debris` and must
+draw no orange warning) and with the back-compatibility case that an older session still fails closed. Until
+that task lands, the limitation stays stated here and in the two entries below.
+
+### How it was verified
+
+Test-first, in `src/raman/targeting/test_debris_gating.py`, driving the **real** `_toggle_cell_exclusion` on top
+of the **real** `_recompute_spatial_gates` — the recompute is not faked, because what the click leaves on the
+cell is only safe if the recompute the click itself triggers does not put the verdict back:
+
+- `test_a_click_on_a_debris_cell_RESTORES_it_records_and_all` — went RED on the measured pre-fix state
+  (`assert True is False`, with `excl_reason 'manual'` and both records still on the cell), and now asserts
+  `excluded is False`, no `excl_reason`, no `debris_metrics`, no `debris_policy`, and one audit call with
+  `restored_debris`.
+- `test_a_click_on_an_ordinary_cell_still_excludes_it_manually` — the control: the exclude arm and the manual
+  round trip (`excluded` then `restored`) are untouched.
+- `test_a_click_restore_that_leaves_the_cell_gated_out_does_not_claim_a_restore` — the cell sits inside a region
+  polygon, so the withdrawal is real (`debris_metrics` gone) but the row reads
+  `restored_debris_but_gated` and the cell ends `excl_reason == "region"`.
+
+**Both new guards were mutation-proved**, one statement at a time, each reverted afterwards:
+
+- `if _reason == _dbx.REASON:` → `if _reason == "no_such_reason":` — the two debris click tests go RED, the
+  other 15 stay green.
+- `action.startswith("restored")` → `action == "restored"` — only the gated test goes RED, and it fails on the
+  audit string (`restored_debris` where `restored_debris_but_gated` is required), which is the assertion it was
+  written for.
+
+**Suites run** (not the full suite): `src/raman/targeting/test_debris_gating.py` **17 passed** (14 before; 3
+new), `src/raman/imaging/test_debris_exclusion.py` **9 passed**, `src/raman/targeting/test_save_state.py` and
+`src/test_codebase_metrics.py` green in the same run (46 passed together), and
+`src/raman/targeting/test_targeting_window.py` **306 passed** — the last two because the changed function is one
+the window tests drive and because `MAX_FN_LINES` has little headroom and a comment-only edit can trip it.
+
 ## 2026-09-20 — The debris rule now runs over every detection of a slide, measured on the real 18 wells
 
 ### Motivation
@@ -759,7 +863,9 @@ not built. The no-nucleus change affects the display only.
   "The debris rule could not be run" and excludes nothing.
 - A click in Exclude mode on a debris-excluded cell turns it into a manual exclusion rather than restoring
   it, because the click toggles only `"manual"`. Spec §3.3 says the existing click-restore reverses a debris
-  exclusion. For now the way back is Restore Debris.
+  exclusion. For now the way back is Restore Debris. **Withdrawn 2026-09-20** — see "Clicking a
+  debris-excluded cell now restores it" at the top: the click also left the stored verdict on the
+  relabelled cell, which was worse than the missing reversal.
 
 ## 2026-09-18 — A well slide's 90 px diameter now holds across a scale change, is never pushed over a recorded segmentation, and "Segment each well separately" is ticked by default
 
