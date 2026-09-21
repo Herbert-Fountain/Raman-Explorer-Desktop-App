@@ -170,10 +170,11 @@ class ExploreWindow:
     #: is strided down to it (a gigapixel RGBA re-downsampled per zoom frame was the old hang); one well
     #: fits inside it and is drawn at full resolution.
     _VIEW_LONG_SIDE_PX = 5000
-    #: A cell whose RAW fluorescence readout is at least this fraction of the channel's integer ceiling is
-    #: counted as at the camera's saturation limit -- the same 98 % cut estimate_flatfield uses to drop
-    #: saturated pixels from its background.
+    #: A pixel of the FL plane at least this fraction of its integer ceiling is at the camera's saturation
+    #: limit -- the same 98 % cut estimate_flatfield uses to drop saturated pixels from its background.
     _SATURATION_FRACTION = 0.98
+    #: The saturation note also counts the cells with at least this share of their readout pixels saturated.
+    _HEAVILY_SATURATED_SHARE = 0.25
 
     def __init__(self, *, cfg, viewer, cluster_palette, explore_ops,
                  precompute_embeddings, targeting_bridge, targeting_shared):
@@ -839,14 +840,17 @@ class ExploreWindow:
         _, _, npos, nneg = _gating.threshold_split(yv, self._art["ids"], t)
         self._fl_count_lbl.setText(self._split_text(yv, t, nneg, npos))
 
-    def _saturation_flags(self):
-        """Bool array over ``art['ids']``: the cell's RAW readout for the shown colour is at the camera's
-        saturation limit (at least ``_SATURATION_FRACTION`` of the FL plane's integer ceiling -- 65,535
-        for a 16-bit capture). None when that is not knowable: no colour, no plane loaded, or a float
-        plane, which has no ceiling. The raw readout (``fl_raw``) is compared, not the flat-field
-        corrected one, which is divided by the illumination field and so no longer sits at the ceiling;
-        a cell saved before ``fl_raw`` existed falls back to the readout the plot shows. DISPLAY only."""
+    def _saturated_shares(self):
+        """Float array over ``art['ids']``: the share of the pixels each cell's readout for the shown colour
+        averaged that are at the camera's saturation limit (at least ``_SATURATION_FRACTION`` of the FL
+        plane's integer ceiling -- 65,535 for a 16-bit capture). Any such pixel makes the cell's mean a
+        lower bound, whatever the mean itself is. The pixels are the readout's own: the cell's outline
+        shifted by the alignment offset the readouts were sampled at (their provenance; else the channel's
+        offset), rasterised by the same ``fl_channels.compute_cell_readouts``. NaN for a cell with no
+        readout or no outline. None when not knowable: no colour, no plane loaded, or a float plane,
+        which has no ceiling. DISPLAY only."""
         import numpy as _np
+        from raman.imaging import fl_channels as _flc
         from raman.imaging import fl_slots as _fls
         ch, cid = self._current_fl_channel(), self._current_fl_cid()
         ids = self._art.get("ids")
@@ -854,27 +858,40 @@ class ExploreWindow:
         if ids is None or cid is None or vals is None:
             return None
         st = self._targeting_bridge.state or {}
+        fl = st.get("fl") or {}
         try:
-            plane = _fls.plane(st.get("fl") or {}, cid)
+            plane = _fls.plane(fl, cid)
         except (TypeError, ValueError):                   # a cid that is not a colour slot
             return None
         dt = getattr(plane, "dtype", None)
         if dt is None or not _np.issubdtype(dt, _np.integer):
             return None
-        ceiling = float(_np.iinfo(dt).max)
+        # An integer cut (64,225 for 16 bits) keeps the whole-plane comparison in the plane's own dtype.
+        cut = int(_np.ceil(self._SATURATION_FRACTION * float(_np.iinfo(dt).max)))
+        prov = (fl.get("readout_flatfield") or {}).get(cid)
+        off = prov.get("offset") if isinstance(prov, dict) else None
+        if off is None:
+            off = (_fls.channel(fl, cid) or {}).get("offset")
+        try:
+            off = (int(off[0]), int(off[1]))
+        except (TypeError, ValueError, IndexError):
+            off = (0, 0)
         vals = _np.asarray(vals, dtype=float)
-        key = (cid, ceiling, _np.asarray(ids).tobytes(), vals.tobytes())
+        key = (cid, cut, tuple(plane.shape), off, _np.asarray(ids).tobytes(), vals.tobytes())
 
         def _compute():
             by_id = self._mosaic_by_id(st)
-            raw = _np.array([self._as_float(((by_id.get(int(i)) or {}).get("fl_raw") or {}).get(cid, v))
-                             for i, v in zip(ids, vals)], dtype=float)
-            return _np.isfinite(raw) & (raw >= self._SATURATION_FRACTION * ceiling)
+            cells = [by_id[int(i)] for i in ids if int(i) in by_id]
+            share = {int(k): v for k, v in
+                     _flc.compute_cell_readouts(cells, plane >= cut, offset=off).items()}
+            out = _np.array([share.get(int(i), _np.nan) for i in ids], dtype=float)
+            return _np.where(_np.isfinite(vals), out, _np.nan)
         return self._memo("saturation", key, _compute)
 
     def _refresh_well_notes(self):
         """The chooser's count line ("312 cells in B5", plus the stride when the well had to be strided)
         and the saturation note under the dot plot, both for the cells the plot shows."""
+        import numpy as _np
         m = self._well_mask()
         txt = ""
         if m is not None:
@@ -886,16 +903,21 @@ class ExploreWindow:
                 txt += (f" — image shown at 1/{ds} resolution: the well is larger than "
                         f"{self._VIEW_LONG_SIDE_PX:,} px")
         self._well_count_lbl.setText(txt)
-        flags = None
+        share = None
         if "fluor" in (self._axis_state["x"], self._axis_state["y"]):
-            flags = self._saturation_flags()
-        n_sat = 0 if flags is None else int((flags if m is None else flags[m]).sum())
+            share = self._saturated_shares()
+        if share is not None and m is not None:
+            share = share[m]
+        n_sat = 0 if share is None else int(_np.sum(share > 0))            # NaN compares False
+        n_heavy = 0 if share is None else int(_np.sum(share >= self._HEAVILY_SATURATED_SHARE))
         if n_sat == 1:
-            self._sat_lbl.setText("1 cell is at the camera's saturation limit — its fluorescence is a "
-                                  "lower bound, not a measurement.")
+            self._sat_lbl.setText("1 cell has pixels at the camera's saturation limit"
+                                  + (" (a quarter or more of it)" if n_heavy else "")
+                                  + " — its fluorescence is a lower bound.")
         elif n_sat:
-            self._sat_lbl.setText(f"{n_sat} cells are at the camera's saturation limit — their "
-                                  "fluorescence is a lower bound, not a measurement.")
+            self._sat_lbl.setText(f"{n_sat:,} cells have pixels at the camera's saturation limit"
+                                  + (f" ({n_heavy:,} with a quarter or more of the cell)" if n_heavy else "")
+                                  + " — their fluorescence is a lower bound.")
         self._sat_lbl.setVisible(bool(n_sat))
 
     def _set_selection_outline(self, ids):
@@ -2892,10 +2914,16 @@ class ExploreWindow:
         _thr_line.setVisible(False)
         scat_plot.addItem(_thr_line)
         right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
-        # A visible note only (it changes no number, gate or export): cells whose raw readout is pinned at
-        # the camera's ceiling. See _saturation_flags.
+        # A visible note only (it changes no number, gate or export): cells with readout pixels at the
+        # camera's ceiling. See _saturated_shares.
         sat_lbl = QLabel("")
         self._sat_lbl = sat_lbl
+        sat_lbl.setToolTip(
+            "A cell's fluorescence readout averages the pixels inside its outline. A pixel at the camera's "
+            "saturation limit (98 % of the top of its range or more — 64,225 and up on a 16-bit capture) "
+            "recorded less light than reached it, so a cell with any such pixel reads low: its value is a "
+            "lower bound, and the more of the cell is saturated, the further below the truth it is. This "
+            "note changes no number, gate or export.")
         sat_lbl.setWordWrap(True)
         sat_lbl.setStyleSheet("color:#aa4400;")
         sat_lbl.setVisible(False)

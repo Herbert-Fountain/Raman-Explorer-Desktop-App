@@ -1546,25 +1546,98 @@ def test_a_polygon_gate_on_a_well_selects_only_that_wells_cells(_app):
     assert ew._gated == {3, 4}
 
 
-def test_saturation_note_counts_cells_at_the_camera_ceiling_from_the_raw_readout(_app):
+def _square_outline(r0, c0, rows, cols):
+    """An outline whose pixel CENTRES inside are exactly rows r0..r0+rows-1 x cols c0..c0+cols-1 -- the
+    pixels fl_channels.compute_cell_readouts averages for the cell."""
+    return [[c0 - 0.5, r0 - 0.5], [c0 + cols - 0.5, r0 - 0.5], [c0 + cols - 0.5, r0 + rows - 0.5],
+            [c0 - 0.5, r0 + rows - 0.5]]
+
+
+def _with_outlines(st):
+    """Give every fixture cell the outline of its own label square (what segmentation stores)."""
+    for c, (_cid, r0, c0, n, *_rest) in zip(st["mosaic_cells"], _SLIDE_CELLS):
+        c["outline"] = _square_outline(r0, c0, n, n)
+    return st
+
+
+def test_saturation_note_counts_every_cell_with_pixels_at_the_camera_ceiling(_app):
+    # The count is the cells whose READOUT PIXELS reach the ceiling -- any of them makes the mean a lower
+    # bound -- not the cells whose mean does. So the plane below disagrees with the stored readouts on
+    # purpose: cell 2's mean is 1,000 but one of its pixels is clipped (counted), cell 4's mean is 65,000
+    # but none of its pixels is (not counted). 98 % of 65,535 is 64,224.3.
     import numpy as np
-    st = _slide_state()
+    st = _with_outlines(_slide_state())
+    p = st["fl"]["channels"]["0"]["plane"]
+    p[15:20, 20:25] = 65535           # cell 1 (A1): 25 / 25 pixels            -> 1.0, a quarter or more
+    p[20, 25] = 64225                 # cell 2 (A1): 1 / 25, just over the cut -> 0.04
+    st["mosaic_cells"][2]["outline"] = _square_outline(30, 60, 4, 5)   # cell 3's readout: rows 30..33 only
+    p[30, 60:65] = 65535              # cell 3 (B2): 5 of its 20 readout pixels -> exactly 0.25
+    p[34, 60] = 65535                 #   in cell 3's LABEL, outside its outline: not a readout pixel
+    p[35, 65] = 64224                 # cell 4 (B2): 1 / 25, just UNDER the cut -> 0.0
+    p[50, 2:7] = 65535                # cell 5 (no well): 5 / 25               -> 0.2
+    p[6, 11] = 65535                  # cell 6 (A1's box, outside its disc): 1 / 9 -> 0.11
     ew = _built(st)
     fl_before = np.array(ew._art["fl"]["Viability"], copy=True)
-    # Raw readouts at >= 98 % of 65,535: cells 1, 3, 4, 5 (cell 1's ACTIVE value is 50,000 -- flat-field).
-    assert ew._sat_lbl.text() == ("4 cells are at the camera's saturation limit — their fluorescence "
-                                  "is a lower bound, not a measurement.")
+    assert ew._sat_lbl.text() == ("5 cells have pixels at the camera's saturation limit (2 with a quarter or "
+                                  "more of the cell) — their fluorescence is a lower bound.")
     assert not ew._sat_lbl.isHidden()
+    assert "reads low" in ew._sat_lbl.toolTip()               # a partly clipped cell is biased too
     _choose_well(ew, "B2")
-    assert ew._sat_lbl.text().startswith("2 cells are at the camera's saturation limit")
+    assert ew._sat_lbl.text() == ("1 cell has pixels at the camera's saturation limit (a quarter or more of "
+                                  "it) — its fluorescence is a lower bound.")
     _choose_well(ew, "A1")
-    assert ew._sat_lbl.text() == ("1 cell is at the camera's saturation limit — its fluorescence "
-                                  "is a lower bound, not a measurement.")
+    assert ew._sat_lbl.text() == ("2 cells have pixels at the camera's saturation limit (1 with a quarter or "
+                                  "more of the cell) — their fluorescence is a lower bound.")
     assert np.array_equal(ew._art["fl"]["Viability"], fl_before), "the note changed a number"
     assert st["fl"]["gates"]["0"]["thresholds"] == [30000.0]
+    # No pixel at the ceiling anywhere: no note, whatever the stored means say.
+    ew_0 = _built(_with_outlines(_slide_state()))
+    assert ew_0._sat_lbl.isHidden()
     # A float plane has no camera ceiling to compare against: no note.
-    ew_f = _built(_slide_state(plane_dtype="float32"))
-    assert ew_f._sat_lbl.isHidden()
+    st_f = _with_outlines(_slide_state(plane_dtype="float32"))
+    st_f["fl"]["channels"]["0"]["plane"][15:20, 20:25] = 65535.0
+    assert _built(st_f)._sat_lbl.isHidden()
+
+
+def test_saturated_pixels_are_counted_where_the_readout_sampled_them(_app):
+    # The readouts were sampled with the Blue channel nudged (dx, dy) = (1, 2): cell 1's readout averaged
+    # plane rows 13..17 x cols 19..23, not its label square (rows 15..19 x cols 20..24). The channel has been
+    # nudged again since, to (5, 5); the note describes the readouts on screen, so it follows the offset
+    # they were sampled at.
+    st = _with_outlines(_slide_state())
+    st["fl"]["channels"]["0"]["offset"] = [5, 5]
+    st["fl"]["readout_flatfield"]["0"] = {"applied": False, "method": None, "scope": None,
+                                          "rot": 0, "offset": [1, 2]}
+    p = st["fl"]["channels"]["0"]["plane"]
+    p[13:15, 19:24] = 65535           # 10 of the sampled 25 (above the label square) -> 0.4, a quarter or more
+    p[19, 20] = 65535                 # in the label square, outside the sampled pixels (anyone's)
+    ew = _built(st)
+    # Offset ignored: 1 / 25; the current (5, 5): 2 / 25; dx and dy swapped: 4 / 25 -- none a quarter.
+    want = ("1 cell has pixels at the camera's saturation limit (a quarter or more of it) — its fluorescence is "
+            "a lower bound.")
+    assert ew._sat_lbl.text() == want
+    # Readouts with no recorded offset (saved before offsets were recorded) were taken at the channel's.
+    st["fl"]["channels"]["0"]["offset"] = [1, 2]
+    st["fl"]["readout_flatfield"]["0"] = {"applied": False, "method": None, "scope": None}
+    assert _built(st)._sat_lbl.text() == want
+
+
+def test_saturation_note_drops_the_quarter_clause_and_cells_without_a_readout(_app):
+    # Cells 1, 2 (A1) and 3 (B2) have one clipped pixel each: none a quarter saturated, so no such clause.
+    # Cell 5 is clipped all over but has no readout on this colour: it is not on the plot, so not counted.
+    st = _with_outlines(_slide_state())
+    p = st["fl"]["channels"]["0"]["plane"]
+    p[15, 20] = p[20, 25] = p[30, 60] = 65535
+    p[50:55, 2:7] = 65535
+    st["mosaic_cells"][4]["fl"] = {}
+    st["mosaic_cells"][4]["fl_raw"] = {}
+    ew = _built(st)
+    assert 5 in [int(i) for i in ew._art["ids"]]
+    assert ew._sat_lbl.text() == ("3 cells have pixels at the camera's saturation limit — their fluorescence "
+                                  "is a lower bound.")
+    _choose_well(ew, "B2")
+    assert ew._sat_lbl.text() == ("1 cell has pixels at the camera's saturation limit — its fluorescence is "
+                                  "a lower bound.")
 
 
 def test_the_chosen_well_survives_a_tab_switch_and_resets_on_a_new_image(_app):

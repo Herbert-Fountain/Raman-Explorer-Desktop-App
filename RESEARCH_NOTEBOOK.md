@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-419 entries across 4 months, newest first — the same order as the notebook itself.
+420 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 62 entries
+### 2026-09 — 63 entries
 
+- 2026-09-21 — [Explore's saturation note counts every cell with saturated pixels in its readout, not only the cells whose mean sits at the ceiling](#2026-09-21--explores-saturation-note-counts-every-cell-with-saturated-pixels-in-its-readout-not-only-the-cells-whose-mean-sits-at-the-ceiling)
 - 2026-09-21 — [Explore shows one well at a time: the well at full resolution, a dot plot of only its cells, one threshold line for the slide, and a note on cells pinned at the camera's ceiling](#2026-09-21--explore-shows-one-well-at-a-time-the-well-at-full-resolution-a-dot-plot-of-only-its-cells-one-threshold-line-for-the-slide-and-a-note-on-cells-pinned-at-the-cameras-ceiling)
 - 2026-09-21 — [Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means](#2026-09-21--segment-cells-stays-inside-the-wells-find-wells-found-each-circle-is-named-by-its-position-and-a-whole-slide-pass-on-a-well-slide-says-what-it-means)
 - 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
@@ -454,6 +455,79 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-21 — Explore's saturation note counts every cell with saturated pixels in its readout, not only the cells whose mean sits at the ceiling
+
+### Motivation
+
+The note added in the entry below said "79 cells are at the camera's saturation limit — their fluorescence is
+a lower bound, not a measurement." It counted cells whose mean raw readout was at least 98 % of 65,535. An
+independent check on the 15-well culture array, using the loaded uint16 plane and the cell labels, found that
+this was a small subset of the affected cells. 130 cells had at least a quarter of their pixels at 65,535,
+and 1,143 had at least one such pixel. Of the cells with a quarter or more clipped, 53 were left out of the
+count, with raw means from 36,457 to 64,223; their values are lower bounds too. Because the note named only
+79 cells, it implied the rest were true measurements. That matters most where the continuous readout is used
+as a machine-learning target. Those 53 cells all lie above the slide's line (23,633.8), so their side of it is
+not in doubt. Cells with only a few clipped pixels do lie below it: 213 of them, none more than 11 % clipped
+(same check). For those, the side of the line is not certain either, since a cell's true value is higher
+than its reading.
+
+### What was changed
+
+- For every cell on the plot, Explore now measures the **share of the pixels its readout averaged that are at
+  the camera's saturation limit**. The pixels are the readout's own. The cell's outline is shifted by the
+  alignment offset the readouts were sampled at: the one recorded in their provenance, or the channel's
+  offset when none was recorded. That shifted outline goes to the same `fl_channels.compute_cell_readouts`
+  that produced the readout, run on a true/false plane marking saturated pixels. Everything else is as
+  before: a cell with no readout on the shown colour is not counted, a float plane gets no note, and the
+  result is cached against the readouts, so a threshold drag does not recompute it.
+- The note now reads, for example: "1,212 cells have pixels at the camera's saturation limit (166 with a
+  quarter or more of the cell) — their fluorescence is a lower bound." It counts the cells the plot shows,
+  either the whole slide or the chosen well. A tooltip explains that a partly clipped cell also reads low,
+  and reads further low the more of it is clipped.
+
+### Methodological decisions
+
+1. **Any saturated pixel makes the cell's mean a lower bound.** This is exact: a clipped pixel recorded less
+   light than reached it, so the mean of the recorded values cannot exceed the mean of the true ones. The
+   headline count therefore needs no threshold.
+2. **The "quarter or more" figure is context, not a cut.** It separates cells that are barely touched from
+   cells that are substantially clipped. The value 25 % was chosen for presentation and has not been
+   validated.
+3. **Pixel cut: 98 % of the plane's integer ceiling** (64,225 and up for 16-bit). This is the cut
+   `estimate_flatfield` already uses to drop saturated pixels, applied to pixels as it was defined. On this
+   array the Blue plane is the one-third-resolution Keyence export resampled 1.5x. Interpolated pixels at the
+   edge of a clipped patch fall just under 65,535 and are counted. Our counts are therefore a little higher
+   than a strict "equals 65,535" test on the label mask: 1,212 against 1,143 cells, and 166 against 130.
+4. **The readout's pixels, not the label mask.** The note describes the numbers on screen, so it counts the
+   pixels those numbers were averaged over, at the offset they were sampled at.
+5. **Still display only.** No readout, gate or export changes. The exported readout carries no per-cell
+   saturation flag yet. Recording one would mean changing the readout computation, which this change does
+   not touch.
+
+### Verification
+
+- Three tests in `src/raman/app/test_explore_window.py` replace the old one. They check the rendered label
+  text on the slide, in B2 and in A1, all four wordings, and the tooltip. The fixture's plane disagrees on
+  purpose with its stored means, so the tests show the count follows the pixels and not the mean. Cell 2 has
+  a mean of 1,000 and one clipped pixel, and is counted. Cell 4 has a mean of 65,000 and one pixel at 64,224,
+  and is not counted. Cell 3 has exactly 5 of 20 readout pixels saturated, which is 0.25, plus a saturated
+  pixel inside its label but outside its outline, which is not counted. A readout sampled at offset (1, 2),
+  on a channel nudged since to (5, 5), is counted at (1, 2); with no recorded offset, the channel's is used.
+  A cell with no readout is not counted. A plane with no saturated pixel, or a float plane, shows no note.
+- **Mutation-proved:** 16 mutants, each changing one statement, and all 16 turned the tests red. They covered
+  the pixel rule (equals the ceiling, instead of at least 98 % of it), the 98 % and 25 % constants, `>`
+  against `>=`, the offset (ignored, swapped, taken from the channel instead of the provenance, no fallback),
+  the well mask, the no-readout guard, both clauses, visibility, the float-plane guard and the tooltip.
+- **On the real file** (the culture array with its Blue channel; Find Wells, Segment Cells with 2,154 cells,
+  Compute Per-Cell Readouts, Explore):
+  - The whole slide reads 1,212 cells, 166 of them a quarter or more saturated. B5 reads 404 and 50. Each
+    count equals an independent re-rasterisation of the outlines against the plane, written separately in
+    the check script.
+  - The readouts were sampled at offset (0, 0).
+  - Cost: the first computation takes 0.72 s and peaks at 389 MB, the true/false plane. A refresh after that
+    takes 0.1 ms.
+  - The gate split is unchanged: 1,077 / 1,077 at 23,633.8, and B5 340 / 424.
+
 ## 2026-09-21 — Explore shows one well at a time: the well at full resolution, a dot plot of only its cells, one threshold line for the slide, and a note on cells pinned at the camera's ceiling
 
 ### Motivation
@@ -520,6 +594,8 @@ the overview is all there was. The dot plot was the whole slide because Explore 
    **Its limit, stated plainly:** the readout is a mean over the cell. A cell with only some saturated pixels
    is also biased low, but its mean can sit well below 98 %. The count is therefore a floor on the number of
    affected cells, not the full number.
+   *(Superseded the same day: the note now counts every cell with saturated pixels in its readout. See
+   the entry above.)*
 4. **Display contrast.** A well is drawn with the whole slide's display levels, so wells can be compared by eye.
    This is display only.
 
