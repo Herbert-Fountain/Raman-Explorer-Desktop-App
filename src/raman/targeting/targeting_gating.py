@@ -711,12 +711,19 @@ class GatingMixin(_Base):
                       f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
                       f"point list and from every statistic; press Restore Debris Exclusions to undo.")
             if _blind:
+                # A well CUT FROM A SLIDE with no circle got it from Save Slide Wells, or never: its
+                # circle is found on the slide, so that is where the operator is sent, not to Find Wells
+                # inside a one-well crop.
+                _next = ("This well was cut from a slide and carries no well circle: if the slide's wells "
+                         "are round, open the slide, find its wells and press Save Slide Wells again to "
+                         "carry each circle into its well, then run it again here."
+                         if (not shapes and self._state.get("crop_origin") is not None) else
+                         "Detect the well circles and run it again to bring the darkness arm in.")
                 self._log(f"{_blind} of {len(current)} object(s) could not be judged on darkness — no "
                           f"fitted well wall to measure from, or no background could be fitted around "
                           f"them. Only the minimum-area arm acted on those"
                           f"{', which here is the whole rule' if _blind >= len(current) else ''}. "
-                          f"Detect the well circles and run it again to bring the darkness arm in.",
-                          color="orange")
+                          f"{_next}", color="orange")
             # A refused detection was not judged on its darkness at all, so the count above is a pass
             # over fewer objects than the image holds. Say so: "Excluded 1 of 2" reads as a complete
             # pass, and an operator who is not told will take an unmeasured wall mark for a kept cell.
