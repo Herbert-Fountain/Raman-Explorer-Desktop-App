@@ -886,17 +886,36 @@ def test_write_slide_wells_splits_by_the_circle():
 
 # --- review fixes: the size rule on the REAL fits, one cleaned shape map, box AND circle ------------
 
-from raman.imaging.test_well_detection import REAL_FITS        # noqa: E402 - the measured 18 wells
+#: The real 18-well slide's wells as INDEPENDENTLY FITTED CIRCLES — ``(cx, cy, r)`` in parent px, measured
+#: per well on 2026-09-20 by the rim fit the detector used until 2026-09-21. Their diameters run 6456.0 to
+#: 6699.4 px, a range of 3.7% of the median, which is what the size rule below is written against.
+#:
+#: Held here rather than imported from ``imaging/test_well_detection.py``, which is where it lived until the
+#: generalising detector landed (2026-09-21). That detector gives the slide ONE radius and pins every circle
+#: to it, so its output no longer contains per-well scatter at all — and per-well scatter is the whole input
+#: to ``region_size_notice``. These numbers remain a valid measurement of the slide's manufactured parts and
+#: the right fixture for that rule; what changed is only that the detector no longer reports them.
+_REAL_FITS = {
+    (0, 0): (4194.9, 3785.1, 3298.3),    (0, 1): (12547.0, 3912.7, 3279.9),
+    (0, 2): (20832.2, 3729.5, 3259.3),   (0, 3): (30033.1, 3164.8, 3283.3),
+    (0, 4): (38200.6, 3068.8, 3258.6),   (0, 5): (46553.1, 3400.3, 3228.0),
+    (1, 0): (4185.8, 12753.7, 3279.9),   (1, 1): (12391.9, 12743.0, 3279.9),
+    (1, 2): (21016.3, 12274.9, 3279.9),  (1, 3): (29652.0, 11912.5, 3309.7),
+    (1, 4): (38078.5, 12038.8, 3251.1),  (1, 5): (46917.7, 11733.8, 3245.0),
+    (2, 0): (4526.4, 21483.5, 3309.0),   (2, 1): (12571.4, 21374.0, 3241.9),
+    (2, 2): (21001.1, 20754.2, 3278.6),  (2, 3): (29996.6, 21685.1, 3349.7),
+    (2, 4): (38669.4, 21227.6, 3284.0),  (2, 5): (46957.8, 20701.4, 3297.0),
+}
 
 _REAL_FRAME_WH = (50000, 24933)                                  # the real slide's width x height
 
 
 def _real_slide_wells(clip=True):
-    """The real slide's 18 fitted wells (``REAL_FITS``) as the panel stores them: each circle, and
+    """The real slide's 18 fitted wells (``_REAL_FITS``) as the panel stores them: each circle, and
     its box ``clip_box(circle_box(circle))`` against the real frame (``clip=False`` keeps the
     unclipped box, so the frame-clipped-well clause has nothing to report)."""
     shapes, regions = {}, {}
-    for (row, col), (cx, cy, r) in REAL_FITS.items():
+    for (row, col), (cx, cy, r) in _REAL_FITS.items():
         wid = f"{'ABCD'[row]}{col + 1}"
         shapes[wid] = {"kind": "circle", "cx": cx, "cy": cy, "r": r}
         box = circle_box(shapes[wid])

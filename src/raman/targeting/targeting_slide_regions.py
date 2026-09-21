@@ -465,16 +465,33 @@ class SlideRegionsMixin(_Base):
             # circles to match ``expected``. After such a trim the count agrees with what the operator
             # typed, so nothing else on this path can tell them a well was thrown away.
             notes = []
-            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None),
-                                              notes=notes)
+            # The detector's cost is the radius sweep, which takes 4-15 s on the real exports, so it ticks
+            # per radius and those ticks go to the task's progress sink. Without them the button sits
+            # disabled with nothing moving for long enough to look hung.
+            found = well_detection.find_wells(
+                ov.image, stride=ov.stride, expected=(want or None), notes=notes,
+                progress=(task.report if task is not None else None))
             return [self._well_record(w, ov.stride) for w in found], notes
 
         def _done(result):
             records, notes = result
             self._apply_found_wells(records, for_well=for_well, plane=plane, notes=notes)
 
+        self._slide_wells_told = 0
+
+        def _tick(frac):
+            # At quarters and not at every tick: the detector reports about two dozen times, and two dozen
+            # lines in the status box would bury the notes the same box has to show at the end.
+            try:
+                pct = int(100.0 * float(frac)) // 25 * 25
+            except (TypeError, ValueError):
+                return
+            if pct > self._slide_wells_told:
+                self._slide_wells_told = pct
+                self._log(f"Finding wells… {pct}% done.")
+
         qt_worker.run_task(_work, on_done=_done, on_error=self._find_wells_failed,
-                           owner=self, name="find_wells", group=_FIND_WELLS_GROUP)
+                           on_progress=_tick, owner=self, name="find_wells", group=_FIND_WELLS_GROUP)
 
     def cancel_find_wells(self):
         """Stop an in-flight Find Wells and GIVE ITS BUTTON BACK. The active-well swap's quiesce hook.
@@ -1139,8 +1156,14 @@ class SlideRegionsMixin(_Base):
             n_fit, n_hand, mean_r, cv = well_size_summary(wells)
             said = (f"{n_fit} well(s) measured" if n_fit else f"{n_hand} well(s) placed by hand")
             said += f" — {diameter_text(mean_r, upp)} across"
-            if cv is not None:
+            if cv is not None and cv > 0.0:
                 said += f" (CV {cv:.2f}%)"
+            elif cv is not None:
+                # A CV of exactly zero is not a finding about the wells, it is the detector's own doing:
+                # the generalising detector (2026-09-21) gives a slide ONE radius, agreed by its wells, and
+                # pins every circle to it. Printed as "CV 0.00%" that read as eighteen parts identical to
+                # four decimal places, which is a claim nothing here measured.
+                said += ", one radius for every well — the detector sizes the slide, not each well"
             if n_fit and n_hand:
                 said += f"; {n_hand} placed by hand"
             parts.append(said + ". Drag a circle to move it, drag its edge to resize. "
