@@ -5070,10 +5070,10 @@ def test_an_unreadable_circle_is_dropped_so_the_well_falls_back_to_its_rectangle
 
 def test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them(_app):
     """_restore_slide_regions rebuilds the on-image items and refreshes the summary as its last two
-    steps. The summary does not pass the shapes to region_size_notice or landmark_coverage yet, though
-    both take them; once it does, restoring the shapes after the boxes would refresh a summary that
-    had no shapes. This pins the order ahead of that wiring, so the wiring cannot land on the wrong
-    order. Reword this when it lands."""
+    steps, and the summary now passes the shapes to both region_size_notice and landmark_coverage.
+    Restoring the shapes AFTER the boxes would therefore refresh a summary that had none: a reopened
+    well slide would report its wells as rectangles and warn about their landmark coverage as
+    rectangles. This pins the order."""
     import ast
     import inspect
     from raman.targeting.targeting_session import SessionMixin
@@ -5118,6 +5118,142 @@ def test_a_new_bright_field_leaves_no_circle_behind_when_it_actually_runs(_app):
     assert ns._state["slide_region_wells"] == {}, (
         "the previous slide's circle survived a new bright field; this slide's cells would be "
         "assigned to wells fitted on another image")
+
+
+# ---- a geometry edit after segmentation is never silent ----
+#
+# Cells do not store a well: the export planner stamps copies and Save Slide Wells buckets them, both
+# from the live geometry. So an edit cannot fail to take effect — but it can take effect SILENTLY,
+# re-filing measured cells under a different sample. These drive the one method every outline's drag is
+# connected to.
+
+def _sync_ns(cells, regions, shapes=None, extent=(200.0, 100.0)):
+    """A stand-in for the ONE method that writes the geometry from the on-image items."""
+    import types
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin
+
+    ns = MagicMock()
+    ns._state = AppState()                      # the REAL AppState: savable keys route as they do live
+    ns._state["mosaic_cells"] = list(cells)
+    ns._state["slide_regions"] = dict(regions)
+    ns._state["slide_region_wells"] = dict(shapes or {})
+    ns._slide_region_rows = []
+    ns._bf_extent = lambda: extent              # a real extent: a circle's crop is clipped to it
+    ns._refresh_slide_regions_summary = lambda *a: None
+    ns._renumber_region_rows = lambda *a: None
+    ns._circle_state = SlideRegionsMixin._circle_state          # a staticmethod: nothing to bind
+    ns._sync_slide_regions_from_boxes = types.MethodType(
+        SlideRegionsMixin._sync_slide_regions_from_boxes, ns)
+    ns._report_membership_change = types.MethodType(
+        SlideRegionsMixin._report_membership_change, ns)
+    return ns
+
+
+def _fake_roi(x, y, w, h):
+    import types
+    return types.SimpleNamespace(pos=lambda: (x, y), size=lambda: (w, h))
+
+
+def _fake_combo(well_id):
+    import types
+    return types.SimpleNamespace(currentData=lambda: well_id)
+
+
+def _fake_row(circle=None):
+    import types
+    return types.SimpleNamespace(_well_circle=dict(circle) if circle else None)
+
+
+def test_a_geometry_edit_that_moves_cells_reports_the_per_well_deltas(_app):
+    cells = [{"id": 1, "x": 50.0, "y": 50.0}, {"id": 2, "x": 120.0, "y": 50.0}]
+    ns = _sync_ns(cells, {"A1": (0, 0, 100, 100), "A2": (100, 0, 100, 100)})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 150, 100), _fake_combo("A1"), None),
+                             (_fake_roi(150, 0, 50, 100), _fake_combo("A2"), None)]
+    ns._sync_slide_regions_from_boxes()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "A1 +1" in said and "A2 -1" in said, f"the operator was not told what moved: {said!r}"
+    assert "1 cell" in said or "cell(s)" in said
+
+
+def test_the_edit_is_written_to_the_audit_trail(_app):
+    """An exclusion is auditable and so is a gate polygon; a change that re-files a measured cell
+    under a different sample has to be too."""
+    cells = [{"id": 1, "x": 50.0, "y": 50.0}, {"id": 2, "x": 120.0, "y": 50.0}]
+    ns = _sync_ns(cells, {"A1": (0, 0, 100, 100), "A2": (100, 0, 100, 100)})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 150, 100), _fake_combo("A1"), None),
+                             (_fake_roi(150, 0, 50, 100), _fake_combo("A2"), None)]
+    ns._sync_slide_regions_from_boxes()
+    ns._append_region_log.assert_called_once()
+    action = ns._append_region_log.call_args[0][0]
+    assert action.startswith("well_membership_changed"), action
+    assert "A1 +1" in action
+
+
+def test_an_edit_that_moves_nothing_is_not_reported(_app):
+    """A drag that only resizes empty space must not produce a line; a log that fires on every nudge
+    is a log nobody reads."""
+    ns = _sync_ns([{"id": 1, "x": 50.0, "y": 50.0}], {"A1": (0, 0, 100, 100)})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 120, 100), _fake_combo("A1"), None)]
+    ns._sync_slide_regions_from_boxes()
+    ns._append_region_log.assert_not_called()
+
+
+def test_drawing_the_regions_BEFORE_segmenting_reports_nothing(_app):
+    """Defining which well is which is SETUP; there is nothing to re-assign yet and a warning there
+    would be noise on the one step the operator came to do."""
+    ns = _sync_ns([], {})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 100, 100), _fake_combo("A1"), None)]
+    ns._sync_slide_regions_from_boxes()
+    ns._append_region_log.assert_not_called()
+    assert ns._state["slide_regions"] == {"A1": (0.0, 0.0, 100.0, 100.0)}, "the write still happens"
+
+
+def test_a_circle_nudge_reports_even_though_the_stored_CROP_is_unchanged(_app):
+    """The circle is the truth. A well hanging over the frame on OPPOSITE sides — ordinary on the real
+    slide, where wells are clipped by the frame — keeps the same clipped crop when it is dragged along
+    that axis, so a comparison of the stored boxes alone would see this edit as no edit at all, while
+    the disc has stopped covering the corner of the image and the cells there have left the sample.
+    """
+    before = {"kind": "circle", "cx": 60.0, "cy": 20.0, "r": 66.0,
+              "fit": {"rms_px": 1.2, "inlier_frac": 0.99, "radius_fixed": False},
+              "detector": "well_detection/1"}
+    ns = _sync_ns([{"id": 1, "x": 60.0, "y": 20.0}, {"id": 2, "x": 119.0, "y": 39.0}],
+                  {"A1": (0.0, 0.0, 120.0, 40.0)}, shapes={"A1": before}, extent=(120.0, 40.0))
+    # The drag: the same circle, its centre moved 30 px up, so its box still covers the whole frame.
+    ns._slide_region_rows = [(_fake_roi(-6.0, -76.0, 132.0, 132.0), _fake_combo("A1"),
+                             _fake_row(before))]
+    ns._sync_slide_regions_from_boxes()
+    assert ns._state["slide_regions"] == {"A1": (0.0, 0.0, 120.0, 40.0)}, (
+        "this test is only about a circle nudge if the stored crop really did not move")
+    assert ns._state["slide_region_wells"]["A1"]["cy"] == -10.0, "the disc really did move"
+    ns._append_region_log.assert_called_once()
+    assert "A1 -1" in ns._append_region_log.call_args[0][0]
+
+
+def test_the_coverage_warning_judges_a_landmark_by_the_DISC_not_its_box(_app):
+    """A landmark in the corner of a circular well's box is not in the well, so it does not measure
+    that well's scale — the fit there is extrapolated, which is exactly what this warning is for.
+    Handed only the boxes, the check read a corner fiducial as coverage and the warning never fired
+    for a round well.
+    """
+    circle = {"kind": "circle", "cx": 50.0, "cy": 50.0, "r": 40.0,
+              "fit": {"rms_px": 1.2, "inlier_frac": 0.99, "radius_fixed": False}}
+    f, _cov, _h = _slide_regions_panel({
+        "slide_regions": {"A1": (0.0, 0.0, 100.0, 100.0)},
+        "slide_region_wells": {"A1": dict(circle)},
+        "landmarks": [{"pixel": [50.0, 50.0]}],       # the control, run first: inside the disc
+    })
+    f._refresh_slide_regions_summary()
+    # isHidden(), not isVisible(): the fixture's host is never shown, so isVisible() is False for
+    # every child whatever the code did, and an assertion on it would pass either way.
+    assert f._slide_regions_coverage_lbl.isHidden() is True, (
+        "a landmark inside the disc covers the well; warning here would be a false alarm")
+
+    f._state["landmarks"] = [{"pixel": [5.0, 5.0]}]    # in the box's corner, outside the disc
+    f._refresh_slide_regions_summary()
+    assert f._slide_regions_coverage_lbl.isHidden() is False
+    assert "A1" in f._slide_regions_coverage_lbl.text()
 
 
 def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):

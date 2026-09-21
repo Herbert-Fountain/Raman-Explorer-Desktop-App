@@ -862,6 +862,12 @@ class SlideRegionsMixin(_Base):
         A circle's region is its CROP (:func:`circle_crop`) — clipped to the bright field, in whole
         pixels — while the circle itself is stored as measured. A circle with no crop at all is refused
         by name, the same way a duplicate is.
+
+        A geometry change AFTER segmentation is reported, never applied silently: cells do not store a
+        well (the export and the save both read the live geometry), so an edit cannot fail to take
+        effect — but it can re-file measured cells under a different sample with nothing said. Because
+        a circle's stored crop is CLIPPED, a nudge can leave that crop identical while the disc moves,
+        so the report compares the circles too (:meth:`_report_membership_change`).
         """
         rows = getattr(self, "_slide_region_rows", [])
         extent = self._bf_extent()
@@ -900,14 +906,54 @@ class SlideRegionsMixin(_Base):
         wells = {w: rec for w, rec in wells.items() if w in regions}
         self._slide_wells_duplicates = duplicates
         self._slide_wells_offframe = sorted(offframe)
-        if regions != ((self._state or {}).get("slide_regions") or {}):
+        # Snapshotted BEFORE the two writes below, because the report is a comparison against them:
+        # taken afterwards it would BE the new geometry and every edit would read as no edit at all.
+        prev_regions = dict((self._state or {}).get("slide_regions") or {})
+        prev_shapes = dict((self._state or {}).get("slide_region_wells") or {})
+        if regions != prev_regions:
             self._state["slide_regions"] = regions
             self._mark_dirty()
-        if wells != ((self._state or {}).get("slide_region_wells") or {}):
+        if wells != prev_shapes:
             self._state["slide_region_wells"] = wells
             self._mark_dirty()
         self._renumber_region_rows()        # the labels quote the records just re-derived above
+        self._report_membership_change(prev_regions, prev_shapes)
         self._refresh_slide_regions_summary()
+
+    def _report_membership_change(self, prev_regions, prev_shapes):
+        """Say — and audit — which cells this geometry edit moved between wells, per well.
+
+        Silent when nothing moved — ONE check covering both cases it has to: an edit that only resizes
+        empty space has moved nothing, and neither has an edit made BEFORE segmenting, where naming
+        which well is which is setup and a line on the one step the operator came to do is noise. There
+        is deliberately no separate "nothing segmented yet" return: with no cells nothing has moved, so
+        such a return changes no behaviour and could not be mutation-proved as a guard.
+
+        Audited through the existing ``_append_region_log``, the same append-only ``exclusions_log.csv``
+        a gate polygon is recorded in: a change that re-files a MEASURED cell under a different sample
+        is at least as consequential as drawing a gate.
+        """
+        from raman.session.capture_split import membership_delta
+        delta = membership_delta(
+            (self._state or {}).get("mosaic_cells") or [], (prev_regions, prev_shapes),
+            ((self._state or {}).get("slide_regions") or {},
+             (self._state or {}).get("slide_region_wells") or {}))
+        if not delta["changed"]:
+            return
+        n, gap = len(delta["moved"]), delta["unassigned"]["delta"]
+        said = f"That edit moved {n} cell{'' if n == 1 else 's'} between wells"
+        # A swap — one cell each way — changes who is in which well while every count stays put, so the
+        # per-well line would be empty. Say that rather than print a summary with nothing in it.
+        said += f": {delta['summary']}." if delta["summary"] else ", leaving every count unchanged."
+        if gap > 0:
+            said += f" {gap} now belong{'s' if gap == 1 else ''} to no well at all."
+        elif gap < 0:
+            said += (f" {abs(gap)} that belonged to no well now "
+                     f"belong{'s' if abs(gap) == 1 else ''} to one.")
+        self._log(said + " Nothing was re-segmented; the next export and the next Save Slide Wells "
+                         "use the new geometry.", color="orange")
+        self._append_region_log(f"well_membership_changed ({delta['summary'] or 'no net change'}; "
+                                f"{n} cell(s))", None)
 
     @staticmethod
     def _circle_state(circle, box):
@@ -1094,7 +1140,10 @@ class SlideRegionsMixin(_Base):
                            "is not committed — drag its circle back onto the image, or remove its row.")
         summary.setText("  ".join(parts))
         summary.setVisible(True)
-        uncovered = landmark_coverage(regions, (self._state or {}).get("landmarks") or [])
+        # Shape-aware, like the size rule above: a landmark in the corner of a circular well's BOX is
+        # not in the well, so it does not measure that well's scale and must not read as coverage.
+        uncovered = landmark_coverage(regions, (self._state or {}).get("landmarks") or [],
+                                      wells or None)
         if uncovered:
             coverage.setText(
                 "No landmark inside: " + ", ".join(uncovered)

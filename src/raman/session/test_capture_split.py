@@ -14,6 +14,7 @@ from raman.session.capture_split import (
     commit_capture,
     display_to_parent,
     landmark_coverage,
+    membership_delta,
     plan_slide_regions,
     region_of_point,
     region_size_notice,
@@ -1073,3 +1074,72 @@ def test_a_rectangle_wells_source_carries_no_shape_key():
     cap = register_capture(e, bf="/img/slide.tif")
     assign_regions(e, cap, {"A1": (0, 0, 20, 20)})
     assert "shape" not in e.well("A1").source
+
+
+# --- a geometry edit after segmentation: what moved, and where to -------------------------------------
+#
+# Cells do not store a well — stamp_wells tags copies at export and split_cells_by_region buckets at
+# save, both from the live geometry. So an edit needs no per-cell write; what it needs is to not be
+# SILENT. Nudging a circle can move measured cells between samples.
+
+
+def _dcell(cid, x, y):
+    return {"id": cid, "x": float(x), "y": float(y)}
+
+
+def test_membership_delta_reports_the_cells_that_changed_well():
+    before = ({"A1": (0, 0, 100, 100), "A2": (100, 0, 100, 100)}, None)
+    after = ({"A1": (0, 0, 150, 100), "A2": (150, 0, 50, 100)}, None)
+    cells = [_dcell(1, 50, 50), _dcell(2, 120, 50), _dcell(3, 170, 50)]
+    out = membership_delta(cells, before, after)
+    assert out["moved"] == [(2, "A2", "A1")], "cell 2 crossed the edge that was dragged"
+    assert out["by_well"]["A1"] == {"before": 1, "after": 2, "delta": 1}
+    assert out["by_well"]["A2"] == {"before": 2, "after": 1, "delta": -1}
+    assert out["changed"] is True
+
+
+def test_membership_delta_is_empty_when_nothing_moved():
+    geom = ({"A1": (0, 0, 100, 100)}, None)
+    out = membership_delta([_dcell(1, 50, 50)], geom, geom)
+    assert out["moved"] == [] and out["changed"] is False
+    assert out["by_well"]["A1"] == {"before": 1, "after": 1, "delta": 0}
+
+
+def test_membership_delta_reads_the_CIRCLES_when_they_are_given():
+    """A circle nudge is the case this exists for: the BOX can be unchanged while the disc moves."""
+    box = {"A1": (0, 0, 100, 100)}
+    before = (box, {"A1": {"kind": "circle", "cx": 50.0, "cy": 50.0, "r": 20.0}})
+    after = (box, {"A1": {"kind": "circle", "cx": 50.0, "cy": 50.0, "r": 45.0}})
+    out = membership_delta([_dcell(1, 50.0, 90.0)], before, after)
+    assert out["moved"] == [(1, None, "A1")], "the cell entered the well when the circle was grown"
+    assert out["by_well"]["A1"] == {"before": 0, "after": 1, "delta": 1}
+
+
+def test_membership_delta_counts_the_cells_that_left_every_well():
+    before = ({"A1": (0, 0, 100, 100)}, None)
+    after = ({"A1": (0, 0, 40, 40)}, None)
+    out = membership_delta([_dcell(1, 50, 50)], before, after)
+    assert out["moved"] == [(1, "A1", None)]
+    assert out["unassigned"] == {"before": 0, "after": 1, "delta": 1}, \
+        "a cell that now belongs to no well must still be counted; the totals have to add up"
+
+
+def test_membership_delta_names_a_well_that_only_exists_after_the_edit():
+    before = ({"A1": (0, 0, 100, 100)}, None)
+    after = ({"A1": (0, 0, 100, 100), "A2": (200, 0, 100, 100)}, None)
+    out = membership_delta([_dcell(1, 250, 50)], before, after)
+    assert out["by_well"]["A2"] == {"before": 0, "after": 1, "delta": 1}
+
+
+def test_membership_delta_is_deterministic_in_cell_id_order():
+    before = ({"A1": (0, 0, 100, 100)}, None)
+    after = ({"A1": (0, 0, 10, 10)}, None)
+    cells = [_dcell(9, 50, 50), _dcell(2, 60, 60), _dcell(5, 70, 70)]
+    assert [m[0] for m in membership_delta(cells, before, after)["moved"]] == [2, 5, 9]
+
+
+def test_membership_delta_summary_is_one_readable_line():
+    before = ({"A1": (0, 0, 100, 100), "A2": (100, 0, 100, 100)}, None)
+    after = ({"A1": (0, 0, 150, 100), "A2": (150, 0, 50, 100)}, None)
+    out = membership_delta([_dcell(1, 50, 50), _dcell(2, 120, 50)], before, after)
+    assert out["summary"] == "A1 +1, A2 -1"

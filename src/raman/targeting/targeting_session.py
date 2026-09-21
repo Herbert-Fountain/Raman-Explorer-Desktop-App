@@ -1241,9 +1241,9 @@ class SessionMixin(_Base):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))
         # Shapes FIRST: _restore_slide_regions ends by rebuilding the on-image items and refreshing
-        # the summary. The summary does not pass the shapes on yet, but both checks it runs take them
-        # (region_size_notice, landmark_coverage), and once it does, restoring the shapes second would
-        # refresh a summary that has none. Reword this when that wiring lands.
+        # the summary, and the summary now passes the shapes to both checks it runs
+        # (region_size_notice, landmark_coverage). Restoring the shapes second would refresh a summary
+        # that has none — a reopened well slide would be judged, and warned about, as rectangles.
         self._restore_slide_wells(manifest.get("slide_region_wells"))
         self._restore_slide_regions(manifest.get("slide_regions"))
 

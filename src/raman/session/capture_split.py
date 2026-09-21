@@ -628,6 +628,65 @@ def stamp_wells(cells, regions: dict, shapes: dict | None = None) -> list:
     return [dict(c, well=_well_at(regions, c.get("x"), c.get("y"), shapes)) for c in cells]
 
 
+def membership_delta(cells, before, after) -> dict:
+    """What an edit to the slide's geometry did to cell membership. Pure; no state, no Qt.
+
+    ``before`` and ``after`` are each ``(regions, shapes)`` — the same pair every membership function
+    here takes, so a rectangle resize and a circle nudge go through one code path. Returns::
+
+        {"moved": [(cell_id, old_well|None, new_well|None), ...],   # sorted by cell id
+         "by_well": {well_id: {"before": n, "after": n, "delta": n}},
+         "unassigned": {"before": n, "after": n, "delta": n},
+         "changed": bool,
+         "summary": "A1 +1, A2 -1"}
+
+    Why this exists at all. Cells do not store a well — :func:`stamp_wells` tags copies at export and
+    :func:`split_cells_by_region` buckets them at save, both reading the live geometry — so an edit
+    needs no per-cell write and CANNOT fail to take effect. What it can do is take effect silently:
+    nudging one circle can re-file measured cells under a different sample, and the decision on this
+    build is that the operator is told which and how many, never re-segmented and never left guessing.
+
+    ``by_well`` names every well on EITHER side, so a well that gained its first cells and a well that
+    lost all of them both appear rather than being omitted, and the counts add up against
+    ``unassigned``. ``moved`` is sorted by cell id: two runs must not disagree about what changed.
+
+    One pass over the cells, with each side's shape map cleaned once by
+    :func:`normalize_well_shapes` rather than once per cell, because this runs on the UI thread on
+    every finished drag, over every cell on the slide.
+    """
+    regions_b, shapes_b = before
+    regions_a, shapes_a = after
+    clean_b, clean_a = normalize_well_shapes(shapes_b), normalize_well_shapes(shapes_a)
+    counts_b = {well_id: 0 for well_id in regions_b}
+    counts_a = {well_id: 0 for well_id in regions_a}
+    gap_b = gap_a = 0
+    moved = []
+    for cell in cells or []:
+        x, y = cell.get("x"), cell.get("y")
+        old = _well_at(regions_b, x, y, clean_b)
+        new = _well_at(regions_a, x, y, clean_a)
+        if old is None:
+            gap_b += 1
+        else:
+            counts_b[old] += 1
+        if new is None:
+            gap_a += 1
+        else:
+            counts_a[new] += 1
+        if old != new:
+            moved.append((cell.get("id"), old, new))
+    moved.sort(key=lambda m: (m[0] is None, m[0]))
+    by_well = {}
+    for well_id in sorted(set(counts_b) | set(counts_a)):
+        nb, na = counts_b.get(well_id, 0), counts_a.get(well_id, 0)
+        by_well[well_id] = {"before": nb, "after": na, "delta": na - nb}
+    return {"moved": moved, "by_well": by_well,
+            "unassigned": {"before": gap_b, "after": gap_a, "delta": gap_a - gap_b},
+            "changed": bool(moved),
+            # Spaced, so the well id and its signed delta read apart: "A1 +1", not "A1+1".
+            "summary": ", ".join(f"{w} {v['delta']:+d}" for w, v in by_well.items() if v["delta"])}
+
+
 def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
                       materialize, compute_readouts, save_well, shapes=None,
                       image_um_per_px=None, image_um_per_px_source=None) -> dict:

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-398 entries across 4 months, newest first — the same order as the notebook itself.
+399 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 41 entries
+### 2026-09 — 42 entries
 
+- 2026-09-20 — [A well outline edited after segmentation now says which cells it moved, and the landmark-coverage warning starts judging a round well by its disc](#2026-09-20--a-well-outline-edited-after-segmentation-now-says-which-cells-it-moved-and-the-landmark-coverage-warning-starts-judging-a-round-well-by-its-disc)
 - 2026-09-20 — [A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement](#2026-09-20--a-second-find-wells-keeps-the-operators-well-assignments-and-the-wells-summary-stops-averaging-hand-drawn-outlines-into-a-measurement)
 - 2026-09-20 — [The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about](#2026-09-20--the-crop-stored-for-a-frame-clipped-well-was-a-window-no-reader-can-open-and-two-refusals-outlived-the-rows-they-were-about)
 - 2026-09-20 — [Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled](#2026-09-20--find-wells-is-quiesced-and-stamped-like-every-other-background-run-and-a-wells-row-stops-asserting-a-measurement-the-operator-has-since-overruled)
@@ -432,6 +433,118 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — A well outline edited after segmentation now says which cells it moved, and the landmark-coverage warning starts judging a round well by its disc
+
+### Motivation
+
+Task 12 of the slide-wells plan implements one decision from the core design (§2.4): *a circle edited
+after segmentation re-assigns cells and warns — recompute membership, log it, report what changed per
+well. No silent re-assignment, no forced re-segmentation.*
+
+The re-assignment half was already true, and worth restating because it is the reason this task writes no
+per-cell field. Cells do not store a well. `stamp_wells` tags copies of the cell list at export time and
+`split_cells_by_region` buckets them at save time, and both read the live geometry — boxes **and**
+circles — through the choke points wired earlier on this branch (`TargetingWindow._plan_targets` for the
+export, `save_slide_wells` for the save). So an edit to a well outline cannot fail to take effect: the
+next export and the next Save Slide Wells already use the new geometry.
+
+What it could do is take effect **silently**. Nudging one circle on the 18-well slide can move a dozen
+measured cells from one sample to another, and until this change nothing on screen or on disk said so.
+The operator would have discovered it as a changed per-well count in a comparison, with no record of
+which edit caused it.
+
+### What was implemented
+
+`membership_delta` in `raman/session/capture_split.py` is the pure half. It takes the cell list and two
+`(regions, shapes)` pairs — the same pair every membership function in that module already takes, so a
+rectangle resize and a circle nudge go through one code path — and returns which cells changed well
+(`(cell_id, old, new)`), the per-well `before`/`after`/`delta` counts, the count that belongs to no well
+on either side, whether anything changed at all, and a one-line summary such as `A1 +1, A2 -1`.
+
+`SlideRegionsMixin._sync_slide_regions_from_boxes` is the one method every on-image outline's
+`sigRegionChangeFinished` and every row combo's `currentIndexChanged` is connected to, and the only place
+the geometry is written from the items on the image. It now snapshots both `slide_regions` and
+`slide_region_wells` **before** its two writes and then calls the new `_report_membership_change`, which
+puts an orange line in the status box naming the count moved, the per-well deltas, and how many cells now
+belong to no well at all — and writes the same summary to the append-only `exclusions_log.csv` audit
+trail as `well_membership_changed`, through the existing `_append_region_log` that records gate polygons.
+
+Separately, `_refresh_slide_regions_summary` now passes the circle map to `landmark_coverage`, completing
+the shape-aware wiring Task 11 started for `region_size_notice`. The ordering comment in
+`SessionMixin._restore_params` and the docstring of the test that pins that order, both of which said the
+summary "does not pass the shapes on yet", were reworded: it does now.
+
+### Methodological decisions
+
+**Nothing is re-segmented, and no cell gains a stored well.** The alternative — forcing a
+re-segmentation, or stamping each cell with a well at edit time — would either throw away a segmentation
+the operator has already curated or create a second, staler statement of membership beside the live
+geometry. Two statements that can disagree is exactly the failure this branch has been removing. The
+report is therefore advisory, and the message says so explicitly: "Nothing was re-segmented; the next
+export and the next Save Slide Wells use the new geometry."
+
+**The comparison reads the circles, not only the stored boxes.** A circular well's stored region is its
+bounding box **clipped to the bright field**, in whole pixels, because `well_source.apply_roi` refuses a
+window running off the image. Wells that hang over the frame are ordinary on the real slide — see the
+entry "The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived
+the rows they were about" for how many and why — and a well clipped on opposite sides keeps a byte-for-byte
+identical crop when it is dragged along that axis, while the disc, which is what actually decides
+membership, has moved. A comparison of the boxes alone would call that edit no edit at all. The regression
+test for this drives exactly that case and is mutation-proved against dropping the shapes from the
+comparison.
+
+**Every well on either side of the edit is named, and the cells that now belong to no well are counted.**
+A well that gained its first cells and a well that lost all of them both appear in `by_well` rather than
+being omitted, and the unassigned count is reported as its own before/after/delta, so the totals add up.
+A cell dragged out of every well is a fact about the slide, not a rounding error, and the gap between
+wells legitimately holds debris.
+
+**Silent when nothing moved, and silent before segmentation.** One check covers both: an edit that only
+resizes empty space has moved nothing, and neither has an edit made before any cells exist. Naming which
+outline is which well is *setup*, and a warning printed on the one step the operator came to do is a
+warning nobody reads. An explicit "no cells yet" early return was written first and then removed on
+purpose — with no cells nothing has moved either way, so it changed no behaviour and could not be
+mutation-proved as a guard. `moved` is sorted by cell id for the same reason the membership tie-break is
+sorted by well id: two runs must not disagree about what changed.
+
+**The change is auditable, not only visible.** An exclusion is recorded in `exclusions_log.csv` and so is
+a gate polygon. Re-filing a measured cell under a different sample is at least as consequential as
+drawing a gate, and a line in a status box is gone as soon as the window is closed.
+
+**A landmark in the corner of a round well's box does not measure that well.** The coverage warning
+exists to say that a well has no fiducial near it and its scale is extrapolated across the slide rather
+than measured in place. Judged by the boxes alone, a landmark placed in a corner of the bounding box —
+outside the disc, on the PDMS between wells — counted as coverage, so the warning could never fire for a
+round well whose only nearby fiducial was not actually in it. This is a change to a scientific cue: on a
+well slide, expect the coverage warning to name more wells than it did before, and correctly.
+
+### Verification
+
+Test-first throughout. Seven tests for `membership_delta` in `src/raman/session/test_capture_split.py`
+(the rectangle case, the circle case, a cell leaving every well, a well that only exists after the edit,
+determinism in cell-id order, and the summary wording) and six in
+`src/raman/targeting/test_targeting_window.py` driving the real `_sync_slide_regions_from_boxes` over a
+real `AppState` (the per-well deltas reaching the status box, the audit line, silence when nothing moved,
+silence before segmentation, the clipped-circle nudge, and the landmark-coverage disc rule with its
+control run first). All were watched failing before the implementation existed.
+
+Each guard was mutation-proved one statement at a time, reverting between: removing the report call, and
+taking the geometry snapshot after the writes instead of before, both turn the delta and audit tests red;
+removing the "nothing moved" check makes the two silence tests log; dropping the circle map from the
+new-geometry side makes the clipped-nudge test see no change; deleting the sort makes the determinism test
+report `[9, 2, 5]`; dropping the circle map from `landmark_coverage` makes the coverage test pass a corner
+fiducial as coverage. The attempted mutation of a separate "no cells" return stayed green, which is why
+that return was removed rather than shipped as an unprovable guard.
+
+`src/raman/session/test_capture_split.py` (119), `src/raman/targeting/test_targeting_window.py` (312) and
+`src/raman/targeting/test_slide_wells_panel.py` (41 — it drives the same sync from eight places) all pass,
+as do `src/raman/targeting/test_crop_frame_interlock.py` and
+`src/raman/targeting/test_well_slide_segmentation.py`, the other files that touch landmark coverage. The
+static guards pass: codebase metrics, dangling globals, self-attrs, bare prints, and the targeting-surface
+completeness check — which caught that `_append_region_log`, until now only called from inside the mixin
+that defines it, needed declaring on the surface. `python -m raman.app.gui_flows --flow slide_regions`
+passes 16/16, including its "moving a box updates the split" step, which now runs this report as well.
 
 ## 2026-09-20 — A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement
 
