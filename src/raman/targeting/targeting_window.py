@@ -525,9 +525,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._tbl_acq_sens = tbl_acq_sens   # Phase-B: read by _update_acq_estimate method
         grp_acq_l.addWidget(tbl_acq_sens)
 
+        from raman.core import acquisition_time as _at_note
+        # The exclusions are worded ONCE (acquisition_time.EXCLUDES) — the export preview's own
+        # estimate line reads the same constant, and the two panels state the same number.
         lbl_acq_note = QLabel(
-            "Spectrometer integration time only — excludes stage/readout/refocus "
-            "overhead. Spots ≈ cells × points/cell.")
+            _at_note.EXCLUDES[:1].upper() + _at_note.EXCLUDES[1:] + ". Spectra are the points the "
+            "export will write — the same count as the export preview: planned cells (a small cell "
+            "can take fewer than Points/cell) plus blanks.")
         lbl_acq_note.setWordWrap(True)
         lbl_acq_note.setStyleSheet("color: gray; font-size: 11px;")
         grp_acq_l.addWidget(lbl_acq_note)
@@ -1120,7 +1124,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "targets the same cells. Watch the estimated acquisition time beside the export "
             "preview.")
         max_per_well_spin.valueChanged.connect(
-            lambda _=None: self._refresh_export_preview())
+            lambda _=None: self._on_max_per_well_changed())
         grp4_layout.addRow("Maximum cells per well:", max_per_well_spin)
 
         # Sample points per cell: 1 = one target at the cell centre (classic);
