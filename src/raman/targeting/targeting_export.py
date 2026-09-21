@@ -62,6 +62,16 @@ class PlanSummary:
     # holds, not what the operator intended, or the provenance record can claim 40 blanks
     # for a file that contains none.
     groups: dict = field(default_factory=dict)   # display-name -> cell count
+    hull_dropped_by_well: dict = field(default_factory=dict)
+    # ``{well: (n_dropped, n_in_scope)}`` for the wells the hull clip cost cells, and ONLY those.
+    # On a multi-coverslip slide the aggregate ``n_dropped_outside_hull`` is not one loss but N very
+    # different ones: the landmark recipe puts fiducials in the four CORNER wells, so the hull is a
+    # quadrilateral through four well interiors, and the detected well grid is not regular (~0.8 mm
+    # of tilt across row 0 of the real slide). Measured on the real 18 circles with 200 uniform cells
+    # per well: 6.8 % overall, but 19.5 % of A6, 17.0 % of A1 and C6, and 0.0 % of B2-B5. The cells
+    # lost are each well's outer annulus, i.e. an edge-of-well population, so a per-well count or
+    # rate comparison built on the result is biased by a factor one aggregate number hides. Empty
+    # for a single-well session, whose cells carry no ``well``.
 
 
 @dataclass(frozen=True)
@@ -203,8 +213,13 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
 
     # 2. hull clip
     n_dropped_outside_hull = 0
+    hull_dropped_by_well = {}
     if hull is not None and kept:
+        _well_before = _count_by_well(kept)
         kept, n_dropped_outside_hull = _lmk.cells_inside_hull(kept, hull, fac)
+        _well_after = _count_by_well(kept)
+        hull_dropped_by_well = {w: (n - _well_after.get(w, 0), n)
+                                for w, n in _well_before.items() if n > _well_after.get(w, 0)}
 
     # 3. resolve gates -> excluded + target groups
     g_excl, g_targets = _flc.resolve_gates(kept, gates or {})
@@ -260,8 +275,38 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         n_total_spectra=n_cell_points + n_blank_written,
         groups=groups,
         n_blanks_written=n_blank_written,
+        hull_dropped_by_well=hull_dropped_by_well,
     )
     return TargetPlan(tuple(files), summary)
+
+
+def _count_by_well(cells) -> dict:
+    """``{well: n}`` over the cells that KNOW their well. A cell with no ``well`` is not counted —
+    on a slide those are the ones in a box corner (PDMS, not sample) or between coverslips, which
+    belong to no sample and so cannot bias any per-well comparison."""
+    out = {}
+    for c in cells:
+        w = c.get("well")
+        if w:
+            out[str(w)] = out.get(str(w), 0) + 1
+    return out
+
+
+def hull_loss_by_well_lines(summary, *, limit: int = 8) -> list:
+    """The per-well hull loss as operator-facing lines, worst RATE first, or ``[]`` when no well
+    lost a cell (a single-well session always).
+
+    Sorted by rate rather than count because the rate is what biases a comparison BETWEEN wells: a
+    well that loses 19.5 % of its cells and one that loses 0 % are no longer measuring the same
+    population, whatever their absolute counts. ``limit`` caps the list so a dialog stays readable
+    and says how many wells are not shown."""
+    items = sorted(((d / n if n else 0.0), w, d, n)
+                   for w, (d, n) in (summary.hull_dropped_by_well or {}).items())
+    items.reverse()
+    lines = [f"{w}: {d} of {n} cells lost ({rate * 100:.1f} %)" for rate, w, d, n in items[:limit]]
+    if len(items) > limit:
+        lines.append(f"…and {len(items) - limit} more well(s).")
+    return lines
 
 
 # --------------------------------------------------------------------------- #
@@ -501,6 +546,11 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
             "excluded_manual": s.n_excluded_manual,
             "matched": s.n_matched,
             "dropped_outside_hull": s.n_dropped_outside_hull,
+            # ...and WHERE, per coverslip. A dataset whose per-well counts are unevenly clipped has
+            # to carry the factor that clipped them, or a later reader cannot tell a real per-well
+            # difference from this one. Absent-as-empty for a single-well export.
+            "dropped_outside_hull_by_well": {w: {"dropped": int(d), "in_scope": int(n)}
+                                             for w, (d, n) in s.hull_dropped_by_well.items()},
             "gate_excluded": s.n_gate_excluded,
             "cells_exported": s.n_cells_exported,
             "cell_points": s.n_cell_points,

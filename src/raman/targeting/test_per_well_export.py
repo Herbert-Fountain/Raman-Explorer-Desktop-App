@@ -177,3 +177,108 @@ def test_the_fit_absorbs_the_crop_origin_rather_than_reporting_it_as_error(tmp_p
         np.array([lm["stage"] for lm in st["landmarks"]], dtype=float),
         min_landmarks=3, source_size=st["bf_img"].shape, auto_flip=True)
     assert cal.rms_residual_um < 0.01
+
+
+# --------------------------------------------------------------------------- #
+# 3. the hull clip is reported PER WELL, not as one slide-wide number          #
+# --------------------------------------------------------------------------- #
+# The landmark recipe decided for this programme puts landmarks on cells in the four CORNER wells
+# only, so the hull is a quadrilateral through four well interiors and the detected grid is not
+# regular (row 0's centres span ~0.8 mm of tilt on the real slide), which puts every other well
+# partly outside it. Measured through the real planner on the real 18 detected circles with 200
+# uniform cells per well: 245 of 3600 cells dropped = 6.8 % overall, but 19.5 % of A6, 17.0 % of A1
+# and C6, 16.0 % of C1 and 0.0 % of B2-B5 (notebook entry 2026-09-21). One aggregate number hides a
+# per-well selection factor: the cells lost are the outer annulus of each well, an edge-of-well
+# population, so any per-well cell-count or rate comparison is biased by an amount the operator
+# cannot see. These pin that the breakdown exists and reaches the operator before the write.
+
+def _square_hull(side):
+    return [[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]]
+
+
+def _well_cells(spec):
+    """``{well: [(x, y), ...]}`` -> planner cells, ids unique across wells (as the slide's are)."""
+    out, cid = [], 1
+    for well, pts in spec.items():
+        for x, y in pts:
+            out.append({"id": cid, "x": float(x), "y": float(y), "well": well})
+            cid += 1
+    return out
+
+
+def _identity_transform():
+    from raman.imaging.registration import Similarity
+    return Similarity(a=complex(1.0, 0.0), b=complex(0.0, 0.0))
+
+
+def _uneven_plan():
+    """Three wells against a 100 px hull: A1 loses two of four, A2 one of four, B1 none."""
+    from raman.targeting.targeting_export import plan_gated_targets
+    cells = _well_cells({
+        "A1": [(10, 10), (20, 20), (150, 10), (10, 150)],      # 2 outside
+        "A2": [(30, 30), (40, 40), (50, 50), (10, 400)],       # 1 outside
+        "B1": [(60, 60), (61, 61), (62, 62), (63, 63)],        # 0 outside
+    })
+    return plan_gated_targets(cells, _square_hull(100.0), {}, _identity_transform())
+
+
+def test_the_hull_clip_is_counted_per_well():
+    s = _uneven_plan().summary
+    assert s.n_dropped_outside_hull == 3                       # the aggregate, unchanged
+    assert s.hull_dropped_by_well == {"A1": (2, 4), "A2": (1, 4)}, (
+        "a well that lost cells must say how many of how many; a well that lost none is absent")
+
+
+def test_the_per_well_breakdown_names_the_worst_wells_by_rate():
+    from raman.targeting.targeting_export import hull_loss_by_well_lines
+    lines = hull_loss_by_well_lines(_uneven_plan().summary)
+    assert lines and "A1" in lines[0] and "50" in lines[0], lines
+    assert any("A2" in ln and "25" in ln for ln in lines), lines
+    assert not any("B1" in ln for ln in lines), "a well that lost nothing is not a finding"
+
+
+def test_no_wells_no_breakdown():
+    """The control: a single-well session has no 'well' on its cells and must read exactly as
+    before — no empty per-well section appearing under every export."""
+    from raman.targeting.targeting_export import plan_gated_targets, hull_loss_by_well_lines
+    cells = [{"id": 1, "x": 10.0, "y": 10.0}, {"id": 2, "x": 900.0, "y": 900.0}]
+    s = plan_gated_targets(cells, _square_hull(100.0), {}, _identity_transform()).summary
+    assert s.n_dropped_outside_hull == 1 and s.hull_dropped_by_well == {}
+    assert hull_loss_by_well_lines(s) == []
+
+
+def test_the_confirm_dialog_shows_the_operator_which_wells_lose_cells(tmp_path, monkeypatch):
+    """The number that decides the export is the one the operator READS. Drive the real guarded
+    export and capture the confirmation text."""
+    from raman.targeting.test_export_unification import _StubWindow
+    seen = {}
+
+    def _confirm(parent, text, **kw):
+        seen["text"] = text
+        return False                               # decline, so nothing is written
+
+    monkeypatch.setattr("raman.app.dialogs.confirm", _confirm)
+    st = {"bf_img": np.zeros((512, 512), dtype=np.uint8),
+          "landmarks": [{"label": "L0", "pixel": [0.0, 0.0], "stage": [0.0, 0.0], "z": None},
+                        {"label": "L1", "pixel": [100.0, 5.0], "stage": [100.0, 5.0], "z": None},
+                        {"label": "L2", "pixel": [95.0, 100.0], "stage": [95.0, 100.0], "z": None},
+                        {"label": "L3", "pixel": [3.0, 96.0], "stage": [3.0, 96.0], "z": None}],
+          "mosaic_cells": _well_cells({"A1": [(10, 10), (20, 20), (150, 10), (10, 150)],
+                                       "B1": [(60, 60), (61, 61), (62, 62), (63, 63)]}),
+          "fl": {"gates": {}}}
+    win = _StubWindow(st, os.path.join(str(tmp_path), "slide.csv"))
+    msg = win._export_with_confirm()
+    assert msg.startswith("Cancelled"), msg
+    assert "A1" in seen["text"], seen["text"]
+    assert "B1" not in seen["text"], "only the wells that lose cells belong in the dialog"
+
+
+def test_the_manifest_records_the_per_well_hull_loss():
+    """Provenance: a dataset whose per-well counts are biased must carry the factor that biased
+    them, or a later reader cannot tell a real per-well difference from this one."""
+    from raman.targeting.targeting_export import build_export_manifest
+    man = build_export_manifest(_uneven_plan(), scope="all gated cells", gates_meta=[],
+                                fiducial_labels=["L0"], output_files=["slide.csv"],
+                                timestamp="t", git_commit="g")
+    assert man["counts"]["dropped_outside_hull_by_well"] == {
+        "A1": {"dropped": 2, "in_scope": 4}, "A2": {"dropped": 1, "in_scope": 4}}

@@ -1580,11 +1580,21 @@ class AcquisitionMixin(_Base):
             return msg
         if _tex.export_needs_confirm(prev["summary"]):
             s = prev["summary"]
+            # On a slide the aggregate is N different losses. Name the wells and their RATES here,
+            # at the one moment the operator is deciding: the clip takes each well's outer annulus,
+            # so a well at 19.5 % and a well at 0.0 % are no longer measuring the same population,
+            # and nothing downstream can recover that from the exported point list.
+            _by_well = _tex.hull_loss_by_well_lines(s)
+            _per_well = ("\n\nPer coverslip — the clip takes each well's OUTER edge first, so these "
+                         "wells are no longer comparable to the ones that lost nothing:\n  "
+                         + "\n  ".join(_by_well)
+                         + "\n\nAdding a landmark at the outward extreme of each perimeter well "
+                           "shrinks this.") if _by_well else ""
             if not dialogs.confirm(
                 self,
                 f"{s.n_dropped_outside_hull} cell(s) fall outside the landmark "
                 f"hull and will NOT be measured — their stage coordinates would "
-                f"extrapolate the fit past the outer fiducials.\n\nExport the "
+                f"extrapolate the fit past the outer fiducials.{_per_well}\n\nExport the "
                 f"remaining {s.n_cells_exported} cell(s)?", destructive=True):
                 return "Cancelled — cells outside the landmark hull were not exported."
         return self._export_gated_targets()
