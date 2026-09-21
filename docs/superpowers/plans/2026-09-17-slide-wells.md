@@ -6436,6 +6436,17 @@ def membership_delta(cells, before, after) -> dict:
 > * Two mutations beyond the tables in steps 5 and 10 were proved: the state key misspelled to
 >   `bf_image` (red on the picker being reached), and the constant dropped to 8.0 also reddens the
 >   whole-slide refusal test, because the GB figure it quotes is no longer 101.
+> * **Steps 2, 4, 5 and 9 under-selected, and their pass/fail counts were unreachable as written.**
+>   `-k blank_pick` matches only ONE of the four new test names (1 passed, 15 deselected), so step 2's
+>   "Expected: 4 failures" and step 4's "Expected: 4 passed" could never appear; `-k blank` in step 9
+>   reaches two of the four (`test_a_single_well_crop_is_not_refused` and
+>   `test_the_budget_is_the_thing_...` carry neither word). Worst of it: step 5's `max(shape)` row names
+>   `test_the_budget_is_the_thing_...`, which NEITHER filter runs — under `-k blank` that mutation shows
+>   2 failed / 6 passed with the named test silently deselected, so the row looked proved without ever
+>   executing. The tests themselves are sound; only the recorded commands were wrong. Those steps now
+>   run `src/raman/targeting/test_targeting.py` whole, and each carries the whole-file count that was
+>   actually observed (16 passed at HEAD; 4 failed / 12 passed with the guard absent; the three step-5
+>   mutations at 2/2/3 failures).
 > * A notebook entry was written (2026-09-21, "Refusing Auto-Pick Blanks on an image it would need a
 >   hundred gigabytes for"), which is the one place the measurements live.
 
@@ -6487,13 +6498,16 @@ def test_the_budget_is_the_thing_that_decides_not_a_pixel_count_in_disguise():
     assert blank_pick_refusal((36056, 36056)) is not None        # ~1.3 Gpx, square
 ```
 
-- [x] **Step 2: Run it and see it fail.**
+- [x] **Step 2: Run it and see it fail.** Run the file WHOLE — no `-k`. Only one of the four new test
+  names contains `blank_pick`, and only two contain `blank`, so any such filter silently deselects the
+  tests this step is about.
 
 ```powershell
-C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k blank_pick
+C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q
 ```
 
-Expected: 4 failures, `ImportError: cannot import name 'BLANK_PICK_BYTES_PER_PX' from 'raman.targeting.targeting'`.
+Expected: `4 failed, 12 passed` — the four new tests on `ImportError: cannot import name
+'BLANK_PICK_BYTES_PER_PX' from 'raman.targeting.targeting'`, the twelve that were already there green.
 
 - [x] **Step 3: Implement the guard.** In `src/raman/targeting/targeting.py`, immediately above `def pick_blank_pixels` (line 298), insert:
 
@@ -6535,21 +6549,27 @@ def blank_pick_refusal(shape):
             f"{BLANK_PICK_BUDGET_BYTES / 1e9:.0f} GB this allows.")
 ```
 
-- [x] **Step 4: Run it again.**
+- [x] **Step 4: Run it again.** Whole file again, for the same reason as step 2.
 
 ```powershell
-C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k blank_pick
+C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q
 ```
 
-Expected: `4 passed`.
+Expected: `16 passed` (the four new ones among them).
 
-- [x] **Step 5: Mutation-prove it.**
+- [x] **Step 5: Mutation-prove it.** Run each mutation with the WHOLE file — `-k blank_pick` reaches only
+  the first row's test and `-k blank` only the first two, so under a filter the third row's test is
+  deselected rather than red and the mutation looks proved when it was never run:
 
-| Revert | Test that goes red | The red |
-|---|---|---|
-| `BLANK_PICK_BYTES_PER_PX = 45.0` → `8.0` (i.e. count only the returned array) | `test_blank_pick_bytes_is_the_measured_forty_five_per_pixel` | `assert 8.0 == 45.0` |
-| `if need <= BLANK_PICK_BUDGET_BYTES` → `if True` | `test_a_whole_slide_is_refused_and_told_to_place_blanks_by_hand` | `assert None is not None` |
-| `blank_pick_bytes` uses `max(shape)` instead of the product | `test_the_budget_is_the_thing_that_decides_not_a_pixel_count_in_disguise` | `assert None is not None` for `(36056, 36056)` |
+```powershell
+C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q
+```
+
+| Revert | Test that goes red | The red | Whole-file count |
+|---|---|---|---|
+| `BLANK_PICK_BYTES_PER_PX = 45.0` → `8.0` (i.e. count only the returned array) | `test_blank_pick_bytes_is_the_measured_forty_five_per_pixel` | `assert 8.0 == 45.0` | 2 failed, 14 passed |
+| `if need <= BLANK_PICK_BUDGET_BYTES` → `if True` | `test_a_whole_slide_is_refused_and_told_to_place_blanks_by_hand` | `assert None is not None` | 2 failed, 14 passed |
+| `blank_pick_bytes` uses `max(shape)` instead of the product | `test_the_budget_is_the_thing_that_decides_not_a_pixel_count_in_disguise` | `assert None is not None` for `(36056, 36056)` | 3 failed, 13 passed |
 
 - [x] **Step 6: Write the failing test for the button.** Append to `src/raman/targeting/test_targeting_window.py`, in the `_auto_pick_blanks` block (after `test_auto_pick_blanks_reports_a_shortfall_instead_of_placing_closer_spots`, line ~870):
 
@@ -6623,10 +6643,12 @@ with:
 
 ```powershell
 C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting_window.py -q -k auto_pick_blanks
-C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k blank
+C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q
 ```
 
-Expected: all pass. Note that `_autopick_self` builds `ns._state` as a plain dict, so `ns._state["bf_img"]` is a straightforward set; the assertion reads `ns._log.call_args_list` because `ns` is a `MagicMock`.
+Expected: all pass — the pure file is `16 passed`. The `-k auto_pick_blanks` filter is fine (both new
+window tests carry that phrase), but the pure file is run whole: see step 2. Note that
+`_autopick_self` builds `ns._state` as a plain dict, so `ns._state["bf_img"]` is a straightforward set; the assertion reads `ns._log.call_args_list` because `ns` is a `MagicMock`.
 
 - [x] **Step 10: Mutation-prove the wiring.** Move the four guard lines to AFTER `labels = self._ensure_blank_labels()` and re-run — `test_auto_pick_blanks_refuses_a_whole_slide_before_it_rasterises_anything` goes red on `assert not [1]` from `rastered`. Restore.
 
