@@ -5985,6 +5985,33 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 ### Task 12: A circle edited after segmentation re-assigns cells, logs it, and reports per-well deltas
 
+> **EXECUTED 2026-09-20 (commit "Report, and audit, the cells a well outline's edit moves between
+> wells"). Three steps below did not survive contact with the code; what shipped instead:**
+>
+> * **Step 4** — the snippet was pasted over, as its own note warned, only for the snapshot and the
+>   report. The shipped method writes BOTH `slide_regions` and `slide_region_wells`, so both are
+>   snapshotted before both writes.
+> * **Step 5** — Task 11 had already wired the shapes into `region_size_notice` and into the sizes
+>   text. The only thing left was `landmark_coverage`, which is a change to a scientific cue (a
+>   fiducial in a round well's box corner stops counting as coverage) and so got a test of its own,
+>   `test_the_coverage_warning_judges_a_landmark_by_the_DISC_not_its_box`. It probes `isHidden()`, not
+>   `isVisible()`: the panel fixture's host is never shown, so `isVisible()` is False whatever the code
+>   did and an assertion on it passes either way.
+> * **Step 7** — two of the listed mutations were wrong about the code. `if not cells: return` CANNOT
+>   go red (with no cells nothing has moved, so the `changed` check already returns), so that return
+>   was removed rather than shipped as an unprovable guard, and `test_drawing_the_regions_BEFORE_
+>   segmenting_reports_nothing` is now proved by mutating the `changed` check. And
+>   `test_a_circle_nudge_...` as written would have passed under the "drop the shapes" mutation,
+>   because growing a circle inside a 100x100 frame moves its stored crop too: the shipped test uses a
+>   well clipped on OPPOSITE sides, whose crop is identical before and after, which is the only case
+>   the boxes genuinely cannot see. Renamed to
+>   `test_a_circle_nudge_reports_even_though_the_stored_CROP_is_unchanged`.
+> * The moved `prev_regions` mutation is expressed as passing a snapshot read AT REPORT TIME, which is
+>   the same failure in one statement.
+> * A notebook entry WAS written, contrary to step 9: every other task commit on this branch carries
+>   one, CLAUDE.md requires one for a significant change, and the `landmark_coverage` wiring changes a
+>   displayed scientific cue.
+
 **Files:**
 - Modify `src/raman/session/capture_split.py` (add `membership_delta`, at the end of the membership section after `stamp_wells` at `:317`)
 - Modify `src/raman/targeting/targeting_slide_regions.py:345` (`_sync_slide_regions_from_boxes`), `:422` (`_refresh_slide_regions_summary` — pass the shapes)
@@ -5999,7 +6026,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 **Steps:**
 
-- [ ] **Step 1: Write the failing tests (inline, real code).**
+- [x] **Step 1: Write the failing tests (inline, real code).**
 
   In `src/raman/session/test_capture_split.py`, append:
 ```python
@@ -6165,14 +6192,14 @@ def test_a_circle_nudge_reports_even_though_the_BOX_is_unchanged(_app):
     assert "A1 +1" in ns._append_region_log.call_args[0][0]
 ```
 
-- [ ] **Step 2: Run them and see them fail.**
+- [x] **Step 2: Run them and see them fail.**
   ```
   PYTHONPATH=src C:/Python314/python.exe -m pytest src/raman/session/test_capture_split.py -q -k membership_delta
   QT_QPA_PLATFORM=offscreen PYTHONPATH=src C:/Python314/python.exe -m pytest src/raman/targeting/test_targeting_window.py -q -k "geometry_edit or audit_trail or circle_nudge or moves_nothing or BEFORE_segmenting"
   ```
   Expected: `ImportError: cannot import name 'membership_delta' from 'raman.session.capture_split'`; `AttributeError: type object 'SlideRegionsMixin' has no attribute '_report_membership_change'`.
 
-- [ ] **Step 3: Add the pure delta to `src/raman/session/capture_split.py`** (after `stamp_wells`, `:317`):
+- [x] **Step 3: Add the pure delta to `src/raman/session/capture_split.py`** (after `stamp_wells`, `:317`):
 ```python
 def membership_delta(cells, before, after) -> dict:
     """What an edit to the slide's geometry did to cell membership. Pure; no state, no Qt.
@@ -6225,7 +6252,7 @@ def membership_delta(cells, before, after) -> dict:
 ```
   > `summary` builds `"A1 +1, A2 -1"` — the `+`/`-` is spaced so the well id and the signed delta read apart.
 
-- [ ] **Step 4: Report it at the one seam.** In `src/raman/targeting/targeting_slide_regions.py`, replace `_sync_slide_regions_from_boxes` (`:345-361`) so the geometry is snapshotted before the write:
+- [x] **Step 4: Report it at the one seam.** In `src/raman/targeting/targeting_slide_regions.py`, replace `_sync_slide_regions_from_boxes` (`:345-361`) so the geometry is snapshotted before the write:
   > **Read the shipped method before replacing it (note added 2026-09-20).** This snippet predates Task 11
   > and drops three things that method now does, each of which is load-bearing: the well-named-twice
   > refusal (`regions_from_rows`), the per-row circle record (`_circle_state`), and the CROP rule — a
@@ -6298,7 +6325,7 @@ def membership_delta(cells, before, after) -> dict:
     def _report_membership_change(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
 ```
 
-- [ ] **Step 5: Let the summary read the shapes too.** In `_refresh_slide_regions_summary` (`:448-455`), pass the shapes so the notice and the coverage warning use the circles the operator just edited:
+- [x] **Step 5: Let the summary read the shapes too.** In `_refresh_slide_regions_summary` (`:448-455`), pass the shapes so the notice and the coverage warning use the circles the operator just edited:
 ```python
         from raman.session.capture_split import landmark_coverage, region_size_notice
         shapes = (self._state or {}).get("slide_region_wells") or None
@@ -6312,14 +6339,14 @@ def membership_delta(cells, before, after) -> dict:
 ```
   Then reword the two places that describe this wiring as still to come, since it now exists: the ordering comment above `self._restore_slide_wells(...)` in `SessionMixin._restore_params` (`src/raman/targeting/targeting_session.py`), and the docstring of `test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them` (`src/raman/targeting/test_targeting_window.py`). Both say "the summary does not pass the shapes on yet"; after this step it does.
 
-- [ ] **Step 6: Run everything again — green.**
+- [x] **Step 6: Run everything again — green.**
   ```
   PYTHONPATH=src C:/Python314/python.exe -m pytest src/raman/session/test_capture_split.py -q
   QT_QPA_PLATFORM=offscreen PYTHONPATH=src C:/Python314/python.exe -m pytest src/raman/targeting/test_targeting_window.py -q
   ```
   `test_slide_regions_survive_a_save_and_reload`, `test_the_summary_...` and `test_segment_each_coverslip_separately_is_gated_on_regions_existing` are the regression controls: they drive the same method with no cells and no shapes and must stay green.
 
-- [ ] **Step 7: Mutation-prove each guard (one statement at a time).**
+- [x] **Step 7: Mutation-prove each guard (one statement at a time).**
   - Replace `self._report_membership_change(prev_regions, prev_shapes)` with `pass`. Expect RED: `test_a_geometry_edit_that_moves_cells_reports_the_per_well_deltas` (`the operator was not told what moved: ''`) and `test_the_edit_is_written_to_the_audit_trail` (`Expected '_append_region_log' to have been called once. Called 0 times.`). Revert.
   - Move `prev_regions = dict(...)` to **after** the `self._state["slide_regions"] = regions` write. Expect RED: the same two tests — the snapshot is now the new geometry, so `changed` is False. Revert. *(This is the whole reason the snapshot is taken first; make the mutation and watch it, because a future refactor that reorders those two lines is silent.)*
   - Replace `if not delta["changed"]: return` with `pass`. Expect RED: `test_an_edit_that_moves_nothing_is_not_reported` — `_append_region_log` called once. Revert.
@@ -6327,7 +6354,7 @@ def membership_delta(cells, before, after) -> dict:
   - In `_report_membership_change`, drop the shapes from the `after` pair (pass `None`). Expect RED: `test_a_circle_nudge_reports_even_though_the_BOX_is_unchanged` — `_append_region_log` not called, because judged by boxes alone nothing changed. Revert.
   - In `membership_delta`, delete `moved.sort(...)`. Expect RED: `test_membership_delta_is_deterministic_in_cell_id_order` — `assert [9, 2, 5] == [2, 5, 9]`. Revert.
 
-- [ ] **Step 8: Run the guards this change can trip.**
+- [x] **Step 8: Run the guards this change can trip.**
   ```
   PYTHONPATH=src C:/Python314/python.exe -m pytest src/test_codebase_metrics.py src/test_no_dangling_globals.py src/test_self_attrs_exist.py src/test_no_bare_prints.py -q
   QT_QPA_PLATFORM=offscreen PYTHONPATH=src C:/Python314/python.exe -m pytest src/test_targeting_surface.py src/raman/app/test_gui_flows.py -q
@@ -6340,7 +6367,7 @@ def membership_delta(cells, before, after) -> dict:
     ```
   - No widget is created, so no boot check is required.
 
-- [ ] **Step 9: Commit.** No notebook entry of its own — the decision it implements (spec §2.4) belongs in the build's closing entry, and nothing here changes a measured quantity.
+- [x] **Step 9: Commit.** No notebook entry of its own — the decision it implements (spec §2.4) belongs in the build's closing entry, and nothing here changes a measured quantity.
   ```
   git commit -am "$(cat <<'EOF'
   Report, and audit, the cells a geometry edit moves between wells
