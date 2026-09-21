@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-408 entries across 4 months, newest first — the same order as the notebook itself.
+409 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 51 entries
+### 2026-09 — 52 entries
 
+- 2026-09-21 — [Exporting a WITec target list per coverslip: one file per well, the hull clip reported where it actually falls, and a bounded run](#2026-09-21--exporting-a-witec-target-list-per-coverslip-one-file-per-well-the-hull-clip-reported-where-it-actually-falls-and-a-bounded-run)
 - 2026-09-20 — [What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports](#2026-09-20--what-a-pdms-well-actually-looks-like-to-a-detector-four-measurements-that-each-overturned-an-assumption-and-a-detector-that-finds-every-well-on-all-four-real-exports)
 - 2026-09-20 — [The second slide's wells, cell by cell: a seeding gradient across the columns, and why giving Cellpose the fluorescence channel does not improve segmentation](#2026-09-20--the-second-slides-wells-cell-by-cell-a-seeding-gradient-across-the-columns-and-why-giving-cellpose-the-fluorescence-channel-does-not-improve-segmentation)
 - 2026-09-21 — [Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics](#2026-09-21--circular-pdms-wells-on-one-slide-detection-per-well-segmentation-a-validated-debris-rule-and-per-well-size-statistics)
@@ -442,6 +443,145 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Exporting a WITec target list per coverslip: one file per well, the hull clip reported where it actually falls, and a bounded run
+
+### Motivation
+
+The whole gated-export path already worked on the real 18-well slide, and that was verified rather than
+reasoned about: the 18 circles pulled off `Full Slide All Wells 10x.tif` with the app's own `find_wells`,
+eight corner-well landmarks with a known pixel→stage map, and the real
+`AcquisitionMixin._export_gated_targets` produced 3,355 points, every one tagged with the well whose disc
+it is in, coordinates that invert back through the fit, and a manifest whose counts match the CSV. What was
+missing was not the export but three things around it, each of which either loses a day's work or quietly
+biases the dataset the day produces.
+
+### What was implemented
+
+**One point list per well, instead of eighteen exports overwriting one file.** One Targeting window serves
+the whole run, so a restore step that assigns "only if the bundle carries a value" does not mean *restore*
+— it means *keep whatever the previously-open session left there*. The Output CSV box was restored under
+exactly that shape, and every well cut from a slide records `output_csv` as `""`
+(`slide_bundle.build_well_bundle_manifest`), so opening A2 after exporting A1 left A1's path in the box and
+A2's export wrote over A1's CSV **and** its `.manifest.json` with no warning. Taking the per-well route
+across the slide ended the day with one file where eighteen were needed, and the seventeen lost were
+precisely the ones already collected. The restore is now unconditional, like every sibling `_restore_*`
+method, falling back to a path derived from the bundle's own name
+(`pointlist_export.default_point_list_path` → `<exp>/wells/A2_point_list.csv`). This is the widget-level
+twin of the cross-session `_state` carryover class fixed on 2026-07-20/21; `src/test_no_conditional_state_restore.py`
+reads `self._state[...]` writes, so a restore into a *widget* is outside what that guard can see, and
+`raman/targeting/test_per_well_export.py` is the behavioural counterpart.
+
+**The landmark-hull clip reported per coverslip.** The confirmation dialog said only "245 cell(s) fall
+outside the landmark hull". On a well slide that single number is eighteen different losses, and the code
+now counts and reports them separately (`PlanSummary.hull_dropped_by_well`, the confirm dialog worst-rate
+first, and the same numbers in the provenance manifest).
+
+**A bounded run.** Nothing capped a well-slide acquisition: the planner's only cap needs a fluorescence
+gate, and a PDMS well slide has none, so "every cell" was the only option — `debris_filter` records 9,104
+in-well detections on this slide at diameter 90, about 8,400 after the hull clip. "Maximum cells per well"
+now sits in Pipeline Parameters (0 = "All cells", the default), and the export preview states the run's
+estimated duration before the export rather than leaving it to be discovered at the instrument.
+
+### Methodological decisions
+
+**The per-well subsample is random within each well, never the first N.** Cells arrive in
+`combine_region_segmentations` order, which is segmentation-label order and therefore correlates with cell
+size and position, so a head-of-list cap would select on exactly the properties under study — silently, and
+in every well at once, which is worse than an interrupted run because nothing about the output would
+indicate it. The draw is seeded per well from `sha256("{seed}:{well}")`, not Python's `hash()`, which is
+salted per process: a re-export after adding a landmark has to target the cells already acquired, and a
+`hash()`-derived seed would redraw on every launch. Because the seed does not depend on a draft round, the
+draw reproduces on a first visit too. The cap is applied **after** the hull clip and the gate exclusion, so
+the number the operator sets is the number of cells the laser visits in that well rather than a budget two
+later filters spend, and it is a filter rather than a shuffle, so the stage-visit order survives it. Cells
+carrying no well are treated as one well — the whole sample — which bounds an ordinary single-coverslip run
+as well as a slide.
+
+**The hull clip's per-well rates, measured.** Driving the real `_export_gated_targets` over the real 18
+detected circles with the decided recipe (two landmarks per corner well, on cells at 0.85 R) and 200 uniform
+cells per well: **245 of 3,600 cells dropped = 6.8 % overall, but 19.5 % of A6, 17.0 % of A1 and C6, 16.0 %
+of C1, and 0.0 % of B2–B5**. At 2,000 cells per well, 7.07 % overall, worst well 19.15 %, and 10 of 18 wells
+over 5 %. The root cause is not the corner wells but the **grid's irregularity**: row 0's centres run
+cy = 3,069–3,913 px, about 0.8 mm of tilt, and row 2's run 20,701–21,685, so a quadrilateral through four
+corner wells cuts through the mid-edge wells — A4 loses 8.0 %, A5 9.5 %, C4 13.0 %, C5 8.5 %. This matters
+to the data, not just to convenience: what the clip removes is each well's **outer annulus**, an
+edge-of-well population, so a per-well cell count or rate comparison built on such an export is biased by a
+factor that one aggregate number hides entirely. Reporting it per well is the code's half of the fix. The
+operator's half is landmark placement, and it was measured too: a third landmark at each corner well's
+outward *diagonal* extreme (12 landmarks) only moves 7.07 % → 5.90 % and still leaves 10 wells over 5 %,
+whereas **a landmark at the outward extreme of every perimeter well takes the wells losing more than 5 %
+from 10 down to 4**. That is the recipe to use on a tilted slide.
+
+**The time estimate is spectrometer integration only, and says so.** It is integration × accumulations ×
+the spectra the plan actually writes, reusing `core/acquisition_time.py` — the same model and wording as the
+Acquisition group's own estimate. Stage travel, CCD readout and per-band refocusing were never measured on
+this instrument, so it is an honest lower bound, not a wall-clock prediction. With no integration time typed
+the line is absent rather than showing 0 s: an operator who has not stated a number must not be handed a
+fabricated one.
+
+**Two suggested one-line "fixes" were refused, with evidence.** Auto-naming each detected circle from the
+row and column it already reports would remove eighteen hand-picks, but it is not a one-liner and it is not
+safe here. Applied as suggested it turns
+`test_slide_wells_panel.test_a_second_find_wells_names_the_wells_it_could_not_carry_forward` red — that test
+pins the deliberate behaviour that a circle which could not carry a well forward carries *no* well, while
+the log simultaneously tells the operator that A1 "is gone — choose the well again". More importantly, the
+detector does not always find every well: on the 2026-09-20 culture array it finds 3 of 15, and naming those
+three A1/A2/A3 from their own row and column would confidently file three wells' spectra under well ids
+chosen by the detector's private indexing rather than the slide, silently. A mis-pick the operator makes is
+visible on screen; a mis-pick the app makes is not. Separately,
+`targeting_segmentation.py`'s `np.asarray(_bf).astype(np.float32)` does cost a measured 5 GB copy on this
+slide, but `asarray(..., dtype=float32)` would alias `_src` onto the resident `state["bf_img"]`, and nothing
+currently proves that no downstream step writes into it — a silent corruption of the loaded bright field is
+a worse failure than 5 GB on a 68 GB machine. Both are recorded as open, at annoyance severity.
+
+### Verification
+
+`raman/targeting/test_per_well_export.py` (25 tests, new) drives the real code rather than re-implementing
+it: the real `SessionMixin._restore_params` over a real `QLineEdit`, the real `plan_gated_targets`, the real
+`_export_gated_targets` reading back the written CSV, and the real `_refresh_export_preview` asserting the
+text of the export panel's own label rather than a formatter's return value.
+
+The invariant most able to ruin a day is pinned by value: **a target's stage coordinate is derived from the
+frame its pixel was clicked in.** A well cut from a slide holds its landmark pixels in its own frame while
+their stage coordinates stay the slide's, and the constant crop origin is absorbed by the fit's
+*translation* — so the fit RMS, the leave-one-out gate and the hull clip all stay green while every exported
+coordinate is shifted. The test exports a well whose crop origin is (7250, 13400) and checks every written
+coordinate against the parent-pixel truth map to 0.01 µm, with a control confirming the fit RMS is under
+0.01 µm, which is exactly why no accuracy gate could catch this and it has to be checked numerically.
+
+Every new guard was mutation-proved, one statement at a time and restored between each: reverting the
+Output CSV restore to its conditional form fails two tests; re-adding the crop origin inside
+`_stage_targets_for_cells` fails the frame test by 6.7 mm; dropping the zero-loss filter from the per-well
+breakdown fails four; removing its worst-first ordering fails one; removing the breakdown from the dialog
+string fails the dialog test; drawing the head of each well instead of a random sample fails the
+not-the-first-N test; reversing the survivors fails the order test; suppressing the estimate fails two; and
+ignoring the new spin box in `_plan_targets` fails both the end-to-end export and the rendered-panel test.
+
+Beside those, the neighbouring suites were run green on the exact committed bytes — `test_targeting_export`,
+`test_export_unification`, `test_targeting_window`, `test_session_carryover`, `test_save_state`,
+`test_crop_frame_interlock`, `test_per_color_gating`, `test_sensor_placement`, `test_band_roundtrip`,
+`test_focal_band_completion`, `test_slide_wells_panel`, `test_well_slide_segmentation` — together with the
+static guards `test_codebase_metrics`, `test_self_attrs_exist`, `test_targeting_surface` (mypy self-surface),
+`test_ui_titlecase`, `test_no_bare_prints` and `test_no_conditional_state_restore`. The new control was also
+booted for real: building the actual `_build_pipeline_params_section` offscreen puts it in the Pipeline
+Parameters form between "Blanks" and "Output CSV", reading "All cells" at 0.
+
+### Still open on this path
+
+The debris rule (`imaging/debris_filter.py`) has no control anywhere in the app —
+`GatingMixin._on_remove_debris` is fully built, worker-threaded, cancellable and audited, and nothing calls
+it, so every dust grain and PDMS crumb Cellpose found becomes a laser target and a spectrum in the dataset.
+On this slide the rule removes 101 of 145 labelled debris objects with no real cells lost by its darkness
+arm. That is the largest remaining data-quality item and it needs a panel, not a planner change.
+
+The target ORDER still cannot be randomised on a first visit (`order_seed` is `None` without a draft round,
+and "New Acquisition Round" is disabled until the well already holds measured cells), so an interrupted
+unbounded run measures the first wells and none of the last. The per-well cap mitigates this by making a
+run finishable, but the proper fix for a slide is *not* the existing global shuffle: shuffling 8,400 points
+across 25 mm of slide would add enormous stage travel. It should shuffle the well ORDER and shuffle within
+each well, keeping each well contiguous — complete wells in random order, unbiased with respect to well,
+at no extra travel.
 
 ## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
 
