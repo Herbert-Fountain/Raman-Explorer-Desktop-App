@@ -131,8 +131,30 @@ def crop_fl_state(fl, roi) -> dict:
     return fl_state_from_planes(planes, names=names, readout_flatfield=fl.get("readout_flatfield"))
 
 
+#: What a slide-cut well's manifest states for the acquisition settings when the caller hands none in —
+#: a caller with no Targeting window to read them from. Every key is STATED, never omitted: the restore
+#: is unconditional (``_restore_params``), so a well that said nothing would be read as "keep whatever the
+#: last-opened well held". Save Slide Wells always hands in the slide's own settings instead
+#: (``targeting_session.acquisition_settings``), so these are not what an operator's wells open with.
+_UNSTATED_ACQUISITION = {"blanks": 0, "points_per_cell": 1, "max_cells_per_well": 0,
+                         "laser_power_mw": 0.0, "acq_objective": "", "acq_integration_s": 0.0,
+                         "acq_accumulations": 1}
+
+
+def _acquisition_block(acquisition) -> dict:
+    """The manifest's acquisition keys: ``acquisition`` over :data:`_UNSTATED_ACQUISITION`. A key this
+    manifest does not know is refused rather than written, so a misspelt setting cannot be carried
+    into every well under a name no reader looks for."""
+    given = dict(acquisition or {})
+    unknown = sorted(set(given) - set(_UNSTATED_ACQUISITION))
+    if unknown:
+        raise ValueError(f"unknown acquisition setting(s) for a well bundle: {', '.join(unknown)}")
+    return {**_UNSTATED_ACQUISITION, **given}
+
+
 def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, crop_origin=None,
-                               seg_params=None, fl_channels=(), readout_flatfield=None) -> dict:
+                               seg_params=None, fl_channels=(), readout_flatfield=None,
+                               acquisition=None) -> dict:
     """The manifest for a slide-cut well's bundle (session schema 4). ``crop_hw`` is the well's own
     ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right window out of the
     embedded capture; the landmarks and ``pixel_size_um`` are the slide's, so the calibration is the
@@ -144,6 +166,11 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
     (``{cid: prov}``) and its stain name, so a reopened coverslip keeps every colour's readouts, names
     and provenance whether or not its file decodes. No legacy ``fluorescence`` block is written.
     ``sha256`` is filled per colour by ``write_session_zip``.
+
+    ``acquisition`` is the slide's acquisition settings under the manifest's own keys
+    (``targeting_session.acquisition_settings``: blanks, points per cell, the per-well sample size,
+    laser power, objective, integration, accumulations), so a well opens with the settings its slide had
+    when Save Slide Wells was pressed. ``None`` states :data:`_UNSTATED_ACQUISITION`.
     """
     if any((lm or {}).get("pixel") for lm in (landmarks or ())) and crop_origin is None:
         raise ValueError(
@@ -180,10 +207,8 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
         # record (well_view.write_view_record), neither of which travels with a bundle.
         "crop_origin": ([float(crop_origin[0]), float(crop_origin[1])]
                         if crop_origin is not None else None),
-        # max_cells_per_well is stated, not omitted: the restore is unconditional, so a well that
-        # said nothing would be read as "keep whatever the last-opened well was bounded by".
-        "blanks": 0, "points_per_cell": 1, "max_cells_per_well": 0, "laser_power_mw": 0.0,
-        "acq_objective": "", "acq_integration_s": 0.0, "acq_accumulations": 1,
+        # The slide's acquisition settings, every key stated (see _UNSTATED_ACQUISITION).
+        **_acquisition_block(acquisition),
         "focal_tile_um": 0, "output_csv": "", "avg_cell_diam_px": None,
         "seg_params": seg_params, "roi_source": "polygon", "scan": None,
         "fluorescence_channels": entries,
@@ -199,7 +224,7 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
 
 def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, um_per_px,
                       crop_origin=None, seg_params=None, fl_channels=(),
-                      readout_flatfield=None) -> str:
+                      readout_flatfield=None, acquisition=None) -> str:
     """Write one coverslip's full session bundle to ``zip_path`` and return the path.
 
     ``bf_path`` is the CAPTURE's bright field (the whole slide), and each ``fl_channels`` descriptor
@@ -209,7 +234,8 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
     carrying the well's cell ids). ``cells`` are the well's cells translated into its own frame.
     ``readout_flatfield`` is the slide's per-colour provenance ``{cid: prov}``. ``crop_origin`` is the
     well's roi origin in the capture — the frame its ``landmarks`` pixels are relative to; it is refused
-    as missing when the landmarks carry pixels.
+    as missing when the landmarks carry pixels. ``acquisition`` is the slide's acquisition settings
+    (see :func:`build_well_bundle_manifest`).
     """
     from raman.session.session_io import write_session_zip
     channels = []
@@ -222,7 +248,7 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
     manifest = build_well_bundle_manifest(
         bf_filename=_os.path.basename(str(bf_path)), crop_hw=crop_hw, landmarks=landmarks,
         um_per_px=um_per_px, crop_origin=crop_origin, seg_params=seg_params, fl_channels=channels,
-        readout_flatfield=readout_flatfield)
+        readout_flatfield=readout_flatfield, acquisition=acquisition)
     data = {
         "zip_path": str(zip_path), "manifest": manifest,
         "bf_path": str(bf_path), "bf_stored": "bright_field.tif",

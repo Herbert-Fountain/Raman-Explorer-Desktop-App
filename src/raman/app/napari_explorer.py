@@ -1683,6 +1683,18 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return None
         cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
         cap_bf = ((exp.captures or {}).get(cap) or {}).get("bf")
+        # The slide's acquisition settings AS THEY ARE NOW, read once for every well: a well starts from
+        # the points per cell, blanks, integration, accumulations, laser power, objective and per-well
+        # sample size its slide had when this was pressed. Written as fixed numbers instead, every well
+        # opened collecting one spectrum per cell. Only a window whose panel was never built has no spin
+        # boxes to read (a test double); its wells then state slide_bundle's unstated values.
+        from raman.targeting.targeting_session import acquisition_settings as _acq_settings
+        try:
+            acquisition = _acq_settings(targeting_window)
+        except AttributeError:
+            acquisition = None
+            _logger.warning("Save Slide Wells: no acquisition settings to read from the Targeting "
+                            "window, so the wells state none")
         bf = st.get("bf_img")
         readout_ff = fl.get("readout_flatfield") or {}
         # The whole-slide segmentation mask, cropped per well below so each bundle carries its own
@@ -1729,7 +1741,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                         landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
                         crop_origin=origin,
                         seg_params=work.get("seg_params"), fl_channels=fl_channels,
-                        readout_flatfield=readout_ff)
+                        readout_flatfield=readout_ff, acquisition=acquisition)
                     _h = exp.ensure_well(well)
                     _h.bundle_path = bpath
                     _h.has_spectra = False           # segmented + imaged, but no Raman collected yet

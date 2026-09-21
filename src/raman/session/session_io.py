@@ -282,6 +282,45 @@ def _fl_decode_plan(manifest, is_v4, v4_entries, names):
     return plan
 
 
+def _bundle_bf_window(manifest, bf_file):
+    """``(roi, warning)``: the ``(x, y, w, h)`` window a CROP well occupies inside its bundled bright
+    field, or ``roi=None`` when the bundled image already is the well.
+
+    A well cut from a slide (``slide_bundle.write_well_bundle``) embeds the WHOLE capture's file and
+    records the crop's shape as ``bright_field.shape`` and the crop's origin as ``crop_origin``; its
+    cells, labels and landmark pixels are all in the crop's own frame. Decoding the bundled image whole
+    showed the whole slide under the well's cells and handed every pixel reader (Remove Debris, a
+    re-segmentation, the contrast percentiles) the slide's top-left corner instead of the well: measured
+    2026-09-21, 833 objects of well A5 judged on the wrong pixels. So the window is cut at decode, the
+    way a never-saved crop well is read (``WellSwapDriver._build_fresh``), and exactly by the rule
+    ``view_repair._well_roi`` cuts the comparison record with: a window only when the recorded shape
+    DIFFERS from the bundled image's, at the recorded origin, never clipped.
+
+    Nothing is cut without a recorded origin: a bundle whose image is its own well records none, and a
+    shape mismatch with no origin does not say where the window is. A window that would run off the
+    bundled image is refused rather than clipped (a clipped crop would still be read at the recorded
+    origin, shifting every coordinate derived from it) and ``warning`` says so and what to do. The
+    bundled image's size is read from its header, so nothing is decoded twice.
+    """
+    from raman.core.landmarks import crop_origin_or_none
+    origin = crop_origin_or_none(manifest.get("crop_origin"))
+    shape = (manifest.get("bright_field") or {}).get("shape")
+    if origin is None or not shape or len(shape) < 2:
+        return None, None
+    h, w = int(shape[0]), int(shape[1])
+    from raman.imaging.image_probe import image_shape
+    full_h, full_w = (int(n) for n in image_shape(bf_file)[:2])   # a colour BF is channels-last
+    if (h, w) == (full_h, full_w):
+        return None, None
+    x, y = int(round(origin[0])), int(round(origin[1]))
+    if x < 0 or y < 0 or x + w > full_w or y + h > full_h:
+        return None, (f"This well's bundle records a {w}x{h} window at ({x}, {y}) that falls outside its "
+                      f"{full_w}x{full_h} bright field, so the whole image is shown and its cells may be "
+                      f"drawn in the wrong place. Open the slide and press Save Slide Wells again to "
+                      f"rewrite this well.")
+    return (x, y, w, h), None
+
+
 def _decode_fl_channels(plan, paths, bf_hw, read_fl_arrays, read_fl_channel):
     """Decode each planned color file SEQUENTIALLY → ``{stored_as: (res, error)}``.
 
@@ -991,9 +1030,20 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
         # both are awaited before the bundle is assembled) — a different shape than a single-fn Task, and
         # it must stay synchronous to the caller. Kept as raw threads on purpose.
         _dec = {}
+        # A crop well's bundle carries the whole capture: decode only the well's window of it, so the
+        # bright field shown and read is in the same frame as the well's cells (_bundle_bf_window).
+        try:
+            _bf_roi, _bf_warn = _bundle_bf_window(manifest, _bf_tmp)
+        except Exception as _we:                   # an unreadable header: the decode below reports it
+            _log.warning("could not read the bundled bright field's size: %s", _we)
+            _bf_roi, _bf_warn = None, None
+        if _bf_warn:
+            bundle["warnings"].append(_bf_warn)
+
         def _decode_bf():
             try:
-                _dec["bf"] = _read_bf_arrays(_bf_tmp)
+                _dec["bf"] = (_read_bf_arrays(_bf_tmp, roi=_bf_roi) if _bf_roi is not None
+                              else _read_bf_arrays(_bf_tmp))
             except Exception as _e:
                 _dec["bf_err"] = _e
         _t_bf = _threading.Thread(target=_decode_bf, name="sess-bf-decode")

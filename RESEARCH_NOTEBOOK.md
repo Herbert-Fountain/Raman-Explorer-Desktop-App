@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-413 entries across 4 months, newest first — the same order as the notebook itself.
+414 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 56 entries
+### 2026-09 — 57 entries
 
+- 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
 - 2026-09-21 — [The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess](#2026-09-21--the-generalising-well-detector-in-the-application-what-survived-the-port-what-was-dropped-as-unsafe-and-the-two-crops-that-now-refuse-rather-than-guess)
 - 2026-09-21 — [The derived well scale was announced but never adopted on a reopen, and a hand-placed circle could become the slide's ruler](#2026-09-21--the-derived-well-scale-was-announced-but-never-adopted-on-a-reopen-and-a-hand-placed-circle-could-become-the-slides-ruler)
 - 2026-09-21 — [A well slide's pixel size comes from the wells themselves, and the debris rule is converted at it rather than borrowed](#2026-09-21--a-well-slides-pixel-size-comes-from-the-wells-themselves-and-the-debris-rule-is-converted-at-it-rather-than-borrowed)
@@ -447,6 +448,136 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before
+
+### Motivation
+
+A headless dry run drove the application through the per-well route on the 2026-09-20 culture array (15
+wells): Save Slide Wells, then open each well and export it. Every exported stage coordinate was right (max
+error 0.0003 µm against a known transform), but three things about the *opened well* were not, and three
+adversarial verifiers reproduced each one in the running app.
+
+1. **A focal-band plan outlived the well it was computed in.** Computing bands in A3 and then opening B3 left
+   A3's plan resident, with band 0 still selected and Export enabled. One press wrote
+   `B3_point_list_band_00_z+104.7.csv` holding A3's 21 cells and none of B3's. On the instrument that
+   re-doses one well, never targets the other, and the spectra that come back merge into the wrong well with
+   no warning. This was the worst finding of the run.
+2. **Every slide-cut well opened with the slide's acquisition settings reset** — Points per cell 1, Blanks 0,
+   Integration 0 s, Accumulations 1, Laser power 0, Maximum cells per well 0 (measured 7→1, 13→0, 2.5→0.0,
+   3→1, 40→0). So the per-well route silently collected one spectrum per cell, at the raw centroid (11 of
+   1,819 centroids on this slide fall outside their own cell), instead of the five the operator had set, and
+   showed no time estimate.
+3. **An opened slide-cut well showed the whole slide as its bright field**, while its cells and landmarks
+   were in the well's own frame. Stage coordinates stayed right, but the cells were drawn on the wrong part
+   of the slide, and anything that reads image pixels inside the well read the slide's top-left corner:
+   Remove Debris inside well A5 judged all 833 objects against the wrong pixels (p05 darkness 0.93 on
+   pixels where the slide measured 0.03).
+
+### What was changed
+
+**The band plan is cleared on every session open.** `SessionMixin._restore_display` recomputed the plan only
+when the bundle said bands had been computed — and a well cut from a slide never says so — with nothing
+clearing it otherwise. It now clears the plan, its layout signature, the selected band, the cached band
+field and fill, the band status line and the focus-surface readout unconditionally, *before* the conditional
+recompute, which then restores whatever the opened session's own plan is. The state is cleared ahead of the
+rest of the focal-band restore rather than inside it, so a malformed display block (a tolerance that does not
+parse makes that block raise and be skipped) cannot leave the other well's plan behind. This is the restore pipeline's
+established rule for per-well state (clear first, then restore if present); the band plan was the one member
+the rule had missed, and the structural guard for this class (`test_no_conditional_state_restore`) cannot
+see a *missing* reset, only a conditional write. `WellSwapDriver._materialize_destination` still does not
+call `reset_well_state` before loading: resetting before the read would leave an emptied workspace under the
+previous well's active pointer whenever a bundle fails to read, and for a bundle the restore pipeline is the
+reset. A probe comparing all 84 well-scoped state keys of "B2 opened after working in A1" against "B2 opened
+in a fresh window" finds no remaining difference (with the fix reverted it finds the plan, its signature,
+the selected band, and a sample-point cache built from A1's cells).
+
+**A well carries its slide's acquisition settings.** `slide_bundle.build_well_bundle_manifest` wrote fixed
+numbers for every well. The settings are now read from the Targeting window once, when Save Slide Wells is
+pressed, and written into every well's manifest: points per cell, blanks, maximum cells per well, laser
+power, objective, integration and accumulations. The keys are named in one place,
+`targeting_session.acquisition_settings`, which the ordinary File > Save now also uses, so the two writers of
+these fields cannot drift apart. A value the operator later saves inside a well still wins when that well is
+reopened (File > Save records the well's own numbers, and the restore reads them). An unknown key is refused
+rather than written, so a misspelt setting cannot be carried into every well under a name no reader uses.
+
+**An opened crop well decodes only its own window of the capture.** A slide-cut well's bundle embeds the whole
+capture's file (deliberately — see below) and records the crop's shape and origin. `session_io` now reads the
+bundled image's size from its header and, when it differs from the recorded shape and an origin is recorded,
+hands the bright-field reader the well's window — the same reader, and the same `(x, y, w, h)` cut, the
+never-saved crop-well path uses, and the same rule `view_repair` cuts the comparison record with. Nothing is
+cut without a recorded origin, and a window that would run off the bundled image is refused rather than
+clipped, with an orange line telling the operator to press Save Slide Wells again on the slide.
+
+### Methodological consequences — what changes in the data
+
+- **Points per cell, and therefore the number of spectra per cell, on the per-well route is now what the
+  operator set on the slide** (for this slide five, not one). Point lists exported from a well opened with an
+  earlier build carried one centroid point per cell; those files are correct for what they say but are not the
+  sampling the operator intended.
+- **Every image read inside an opened slide-cut well now reads that well's pixels.** On the real A5 well
+  (3,132 × 3,132 px at origin (21132, 252)) the bright field held and drawn is bit-identical to the slide's
+  window, and all 833 cells sit on the slide pixel they were segmented on. The debris rule run inside the well
+  at the slide's scale (0.754884 µm/px) and with the well's own circle flags **the same 166 objects** the
+  slide-level run flagged (and the dry run recorded). Per object, area and dark fraction are identical; the
+  5th-percentile darkness differs in 8 of 833 objects (by at most 0.055; each of the 8 lies 13.5–33.5 px
+  from the crop's edge, inside the rule's 40 px background ring, which the crop clips and the slide does
+  not), and the wall distance by at most 0.07 px (the cell centroids are stored to 0.1 px in the bundle).
+  No verdict changes.
+- **Two gaps remain inside an opened well and are not part of this change**; they explain why pressing Remove
+  Debris *in* A5 still excludes 2 objects where the slide excluded 166. The well bundle carries no measurement
+  scale (`image_um_per_px`), so the scale in force there is the landmark fit (1.437 µm/px here) and the
+  450 µm² cutoff becomes 218 px² instead of 790 px²; and it carries no circle of its own, so the darkness arm
+  has no wall to measure from. Run debris removal on the slide before Save Slide Wells, as the dry run did.
+- Fluorescence colours of a slide-cut well are still read against the crop's shape without the window, and so
+  are still refused on size when the well is opened (a known, pinned limitation; the readouts measured on the
+  slide ride on the cells). The PDMS well slides carry no fluorescence.
+
+### What the stored bundles cost, and whether a crop would be enough (measured, not changed)
+
+Save Slide Wells embeds the whole capture in every well bundle: 771 MB per well here, 11.6 GB for the 15
+wells (the capture is 15,268 × 25,020 uint16, 771 MB), and about 45 GB projected for the 2.5 GB 18-well slide.
+With this change a crop-only bundle would open correctly with no further loader change: the loader and
+`view_repair` cut only when the recorded shape differs from the bundled image's, so a bundle whose image *is*
+the well is read as it stands. A 3,132 × 3,132 uint16 window is 19.6 MB, 0.29 GB for the 15 wells (40×
+smaller); a 6 mm well at 0.93 µm/px is a 6,452 px box, 83 MB as uint16 grey or 125 MB as 8-bit RGB, 1.5–2.3 GB
+for 18 wells. What a crop-only bundle would give up is the whole-capture fluorescence illumination model: a
+colour's flat-field is fitted over the whole capture before cropping so every well is corrected alike, and a
+reopened well could no longer refit it (the readouts already measured ride on the cells either way). For the
+bright field nothing parent-dependent remains. The stored contents are unchanged here. Separately, the opened
+well's bright field is a view into the whole decoded slide, so the whole slide's float32 grey (1.5 GB here)
+stays resident while a well is open (measured: 3.0 GB resident after opening A5); a contiguous copy of the
+window would release it.
+
+### Verification
+
+- `src/raman/targeting/test_opening_a_slide_cut_well.py` drives the real objects end to end — a real Targeting
+  window built offscreen, the real experiment controller's Save Slide Wells and Open Well, the real session
+  reader and restore pipeline, and the real Export button — on a slide whose opened well B2 sits at origin
+  (71, 47), with distinct non-default settings (7 points, 13 blanks, 2.5 s, 3 accumulations, 40 mW, 11 per
+  well, 20×). Each test establishes its control first (the window holds another well's numbers; A1's band is
+  selected and drawn; the slide is what is loaded). All eight end-to-end tests failed before the change,
+  reproducing each finding (B2's export wrote A1's six cells), and pass after it; two faster tests pin the
+  clear against a malformed display block and its control (a session that did compute bands still gets them
+  back). `test_slide_bundle.py` pins the manifest
+  settings, the refusal of an unknown key, and every window rule (origin and shape, no cut for a bundle that
+  is its own well or records no origin, refusal off the image, the window reaching the reader).
+- Every new guard was mutation-proved, one statement at a time and restored between each: no clear at all
+  (caught by both the band test and the export test), a clear that kept the selected band, one that kept the
+  cached band picture, the status line or the focus readout left alone, the clear moved back inside the
+  focal-band try (caught by the malformed-block test), the session's own recompute skipped, the settings not
+  handed in / dropped by the writer / ignored by the manifest / left out of File > Save, the unknown-key
+  refusal removed, no window handed to the reader (caught by the held, the drawn and the debris tests), x and
+  y swapped, a same-shape bundle cut anyway, an off-image window not refused, and a missing origin read as
+  (0, 0). Each turned its test red.
+- The real app, booted headless on a synthetic 2 × 3 well slide (Find Wells, per-well segmentation, landmarks,
+  Save Slide Wells at 7 / 13 / 2.5 s / 3 / 40 mW / 11 / 20×; the window then set to other numbers): A3 opened
+  with the slide's settings and its own 238 px window (21/21 cells on their own pixel); bands were computed in
+  A3 and band 0 selected; B3 then opened with no band plan, no selected band, an empty band list and "Scope: all
+  gated cells", and one press of Export wrote `B3_point_list.csv` with 11 of B3's cells (its cap), none of
+  A3's, at 7 points per cell.
+- The real A5 bundle from the dry run, opened in the real app from this build: see the numbers above; opening
+  took 2.0 s.
 
 ## 2026-09-21 — The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess
 

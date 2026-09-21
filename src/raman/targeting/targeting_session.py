@@ -19,6 +19,37 @@ else:
     _Base = object
 
 
+def acquisition_settings(window) -> dict:
+    """The acquisition settings the Targeting window holds now, under the session manifest's keys.
+
+    Named ONCE because two writers record them: File > Save (``_save_session``) for the open session,
+    and Save Slide Wells (``slide_bundle.write_well_bundle``) for every well cut from the slide, which
+    starts from the settings the slide had when the button was pressed. The second used to write fixed
+    numbers instead (Points per cell 1, Blanks 0, Integration 0 s, Accumulations 1, Laser power 0,
+    Maximum cells per well 0), so every opened well silently collected one spectrum per cell at the raw
+    centroid. ``_restore_params`` reads the same keys back on open.
+
+    A module function taking the window rather than a method, so the save's test doubles (a
+    ``MagicMock`` standing in for the window) still reach their spin boxes through it.
+    """
+    return {
+        "blanks": int(window._blank_spin.value()),
+        "points_per_cell": int(window._pts_per_cell_spin.value()),
+        # The per-well sample size the run was bounded by (0 = every cell). Saved because the
+        # per-well export route reopens a bundle per well: without it the box reverts to "All
+        # cells" on every reopen, so whether a well was bounded would depend on the operator
+        # retyping the number once per coverslip, and the session would hold no record that a
+        # bound was ever in force.
+        "max_cells_per_well": int(window._max_per_well_spin.value()),
+        # Acquisition provenance + time-estimate inputs (Target Setup
+        # "Acquisition & time estimate" section).
+        "laser_power_mw": float(window._laser_power_spin.value()),
+        "acq_objective": window._acq_obj_combo.currentText(),
+        "acq_integration_s": float(window._integration_spin.value()),
+        "acq_accumulations": int(window._accum_spin.value()),
+    }
+
+
 class SessionMixin(_Base):
     def _sessions_dir(self):
         """Dedicated folder where session bundles are saved / opened from.
@@ -280,20 +311,9 @@ class SessionMixin(_Base):
                  "z": lm.get("z")}     # focus Z round-trips (restore coerces it)
                 for lm in self._state["landmarks"]],
             "pixel_size_um": float(self._pxsz_spin.value()),
-            "blanks": int(self._blank_spin.value()),
-            "points_per_cell": int(self._pts_per_cell_spin.value()),
-            # The per-well sample size the run was bounded by (0 = every cell). Saved because the
-            # per-well export route reopens a bundle per well: without it the box reverts to "All
-            # cells" on every reopen, so whether a well was bounded would depend on the operator
-            # retyping the number once per coverslip, and the session would hold no record that a
-            # bound was ever in force.
-            "max_cells_per_well": int(self._max_per_well_spin.value()),
-            # Acquisition provenance + time-estimate inputs (Target Setup
-            # "Acquisition & time estimate" section).
-            "laser_power_mw": float(self._laser_power_spin.value()),
-            "acq_objective": self._acq_obj_combo.currentText(),
-            "acq_integration_s": float(self._integration_spin.value()),
-            "acq_accumulations": int(self._accum_spin.value()),
+            # Blanks, points per cell, the per-well sample size and the acquisition provenance, named
+            # once for this save and for Save Slide Wells (see acquisition_settings).
+            **acquisition_settings(self),
             "focal_tile_um": int(self._focal_tile_spin.value()),
             "output_csv": self._out_csv_edit.text().strip()
                           or self._out_csv_edit.placeholderText().strip(),
@@ -710,7 +730,21 @@ class SessionMixin(_Base):
         # manual "Compute bands"). The plan holds a fitted surface that can't be
         # serialised, but it is deterministic from the restored landmark Z +
         # cells + tolerance, so we recompute it (fast) and restore the toggle.
+        #
+        # UNCONDITIONAL, and ABOVE the try: the band plan, its layout signature and the selected band
+        # belong to the image they were computed on, and the recompute below runs only when this bundle
+        # says bands were computed — a well cut from a slide never does. Left alone, the previously-open
+        # well's plan stayed resident with its band still selected, so one press of Export wrote THAT
+        # well's cells under this well's name (measured 2026-09-21: B3's band file held A3's 21 cells and
+        # none of B3's). Above the try because anything in it that raises (a malformed tolerance) would
+        # otherwise skip the clear. The cached band field and fill are the same plan's pictures and go
+        # with it, as do the status line and focus-surface readout, its words ("3 bands · surface: 6
+        # landmarks used"); the recompute puts back whatever THIS session's plan says.
+        for _bk in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
+            self._state[_bk] = None
         try:
+            self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
+            self._refresh_focus_accuracy(None)
             _tol = _disp.get("focal_band_tolerance_um")
             if _tol is not None:
                 self._band_tol_spin.blockSignals(True)
