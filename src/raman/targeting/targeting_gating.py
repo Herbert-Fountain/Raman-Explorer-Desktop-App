@@ -529,22 +529,41 @@ class GatingMixin(_Base):
         and stops at its next detection. The active-well swap cancels the same group, because a
         verdict that lands after the operator has moved to another well is a silent data change.
 
-        NO WIDGET IS TOUCHED HERE, on purpose (plan Task 10, Step 6). Progress and a Cancel control
-        belong to the Remove Debris group of spec §3.3, which the panel task builds: the panel is the
-        thing that knows its own button's modality, and progress driven from here went through the ONE
-        ``dialogs.Busy`` the whole Targeting window shares — an indicator a bright-field decode may be
-        the current owner of, which is a surface this handler is in no position to own (see the notebook
-        entry "Remove Debris hands its progress surface back to the panel that will own it"). Until that
-        panel lands, the run reports itself through the result line ``_apply`` logs and nothing else.
+        NO WIDGET IS BUILT OR TOUCHED HERE, on purpose. The Remove Debris group of spec §3.3 now exists
+        (``TargetingWindow._build_remove_debris_section``) and owns a progress bar, so the 73 s pass is
+        reported through that group's one method, :meth:`TargetingWindow._set_debris_progress`, and
+        through nothing else. Not the window's busy indicator: that is the ONE ``dialogs.Busy`` the whole
+        Targeting window shares, an indicator a bright-field decode of a multi-gigabyte image may be the
+        current owner of, and driving it from here is what the 2026-09-20 revert took out (notebook,
+        "Remove Debris hands its progress surface back to the panel that will own it").
         """
         import copy as _copy
         from raman.core import qt_worker as _qw
+        from raman.imaging import debris_exclusion as _pre_dbx
         from raman.imaging.image_scale import measurement_scale as _ms_debris
         cells = self._state.get("mosaic_cells") or []
         bf = self._state.get("bf_img")
         if not cells or bf is None:
             self._log("Remove debris: load the bright field and segment the cells first.", color="red")
             return
+        # A second press on an image that already carries debris exclusions. `debris_exclusion.mark`
+        # NEVER rewrites an existing debris record — deliberate, and tested, because that record is the
+        # evidence the verdict was judged on — so the pass would re-judge every object for minutes and
+        # then report "Excluded 0 of N object(s) as debris", which an operator reads as "the rule found
+        # nothing on this image". Refused rather than warned-and-run, because the 73 s buys nothing at
+        # all; and refused rather than restore-then-run, because freeing the exclusions first and THEN
+        # dispatching an async pass loses them outright whenever that pass is cancelled or its verdicts
+        # are discarded — the three `_apply` paths below. So the operator withdraws them deliberately,
+        # with the audit rows that go with a withdrawal, and presses again.
+        _already = sum(1 for c in cells if c.get("excl_reason") == _pre_dbx.REASON)
+        if _already:
+            self._log(f"Remove debris: {_already} of {len(cells)} object(s) on this image are already "
+                      f"excluded as debris, and a verdict already on record is never re-judged — this "
+                      f"pass would take minutes and exclude nothing. Press Restore Debris Exclusions "
+                      f"first, then Remove Debris again to run the rule over every object.",
+                      color="orange")
+            return
+        self._set_debris_progress(0.0)      # the panel's own bar, up for the whole pass
         # Read on the GUI thread, before the worker starts — a widget must never be touched off it.
         snapshot = [{"id": c.get("id"), "x": c.get("x"), "y": c.get("y"),
                      "area_px": c.get("area_px"), "outline": c.get("outline")} for c in cells]
@@ -572,15 +591,21 @@ class GatingMixin(_Base):
             # default. Written `task=None` (as it was until 2026-09-20) this whole run got no handle in
             # the app — a `cancelled` probe that was constantly False, so a superseded or swap-quiesced
             # pass ran to the end anyway instead of stopping at its next detection. Still tolerant of a
-            # None handle, which is what the unit-test doubles pass. No `progress` sink is passed: the
-            # panel that owns a progress surface has not landed (see this handler's docstring), and a
-            # sink with nothing on the other end is ~100 fractions computed for no reader.
+            # None handle, which is what the unit-test doubles pass.
+            #
+            # The `progress` sink now has a reader — the panel's own bar — and rides `task.report` rather
+            # than calling the slot directly: this runs on the worker thread, and qt_worker delivers a
+            # reported value on the MAIN thread. A QProgressBar touched off it is a crash, not a glitch.
             from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
             return _dbf.classify_cells(snapshot, bf, shapes=shapes, um_per_px=umpp,
+                                       progress=(lambda f: task.report(f) if task is not None else None),
                                        cancelled=(lambda: task is not None and task.cancelled))
 
         def _apply(res):
             from raman.imaging import debris_exclusion as _dbx
+            # FIRST, before any of the branches below returns: the pass is over however it ended, and a
+            # bar left at the fraction it stopped at makes the next press look like it did nothing.
+            self._set_debris_progress(None)
             if res.get("cancelled"):
                 # The driver withholds the verdicts of a partial pass, so there is nothing to apply and
                 # nothing to claim: "Excluded 0 of N object(s) as debris" would read as a complete pass
@@ -673,10 +698,12 @@ class GatingMixin(_Base):
                           f"{' …' if len(_refused) > 10 else ''}.", color="orange")
 
         def _err(exc):
+            self._set_debris_progress(None)
             self._log(f"The debris rule could not be run: {exc}", color="red")
             _logger.warning("debris classification failed", exc_info=exc)
 
         _qw.run_task(_compute, on_done=_apply, on_error=_err,
+                     on_progress=self._set_debris_progress,
                      group=_DEBRIS_GROUP, name="debris_filter")
 
     def _on_restore_debris(self):

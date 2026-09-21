@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-408 entries across 4 months, newest first — the same order as the notebook itself.
+409 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 51 entries
+### 2026-09 — 52 entries
 
+- 2026-09-21 — [The debris rule finally has a button: two controls, a progress bar the panel owns, and a second press that refuses instead of reporting nothing](#2026-09-21--the-debris-rule-finally-has-a-button-two-controls-a-progress-bar-the-panel-owns-and-a-second-press-that-refuses-instead-of-reporting-nothing)
 - 2026-09-20 — [What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports](#2026-09-20--what-a-pdms-well-actually-looks-like-to-a-detector-four-measurements-that-each-overturned-an-assumption-and-a-detector-that-finds-every-well-on-all-four-real-exports)
 - 2026-09-20 — [The second slide's wells, cell by cell: a seeding gradient across the columns, and why giving Cellpose the fluorescence channel does not improve segmentation](#2026-09-20--the-second-slides-wells-cell-by-cell-a-seeding-gradient-across-the-columns-and-why-giving-cellpose-the-fluorescence-channel-does-not-improve-segmentation)
 - 2026-09-21 — [Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics](#2026-09-21--circular-pdms-wells-on-one-slide-detection-per-well-segmentation-a-validated-debris-rule-and-per-well-size-statistics)
@@ -443,6 +444,136 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-21 — The debris rule finally has a button: two controls, a progress bar the panel owns, and a second press that refuses instead of reporting nothing
+
+### Motivation
+
+The debris rule has been shipped, validated, audited and reversible since 2026-09-18, and no operator
+could run it. `GatingMixin._on_remove_debris` and `_on_restore_debris` were complete — off the interface
+thread, cancellable, re-derivable from each cell's own stored record, with every exclusion written to
+`exclusions_log.csv` — but a grep over `src/` for a `clicked.connect` to either one returned the two
+definitions, the two `targeting_surface` declarations and some comments. Nothing on screen reached them.
+
+The consequence is not cosmetic. Every cell count Herb has taken off a well slide includes the crumbs,
+wall marks and debris the segmentation found, the Experiment window's "Debris removed" column reads 0 for
+every well because nothing ever removed any, and the only thing that could drive the rule was the
+`gui_flows` harness calling the handler directly — which that flow said out loud, as a tripwire, rather
+than pretending to press a control that did not exist.
+
+So this entry is about reachability. The rule is untouched.
+
+### What was implemented
+
+**Two buttons, in a "Remove Debris" group directly under Segment Cells** (design spec section 3.3),
+where the operator already works on cells: "Remove Debris" and "Restore Debris Exclusions". Both
+tooltips say what a press does to the data before the press, not after it — that an excluded object's
+Raman leaves the point list and every statistic, that the run takes minutes on a whole slide, and that
+restoring withdraws only this rule's verdicts and leaves a cell excluded by hand exactly as it is.
+
+**The group is anchored, never appended.** `insertWidget` after the Segment Cells group, with a fallback
+that lands before the column's trailing stretch when there is no anchor to measure from. The left column
+ends in a stretch (`open` adds one after the status box) and a bare `addWidget()` lands behind it, which
+is how the Slide Wells panel spent a week rendering below the fold (2026-09-07). The `None` anchor is
+tested for explicitly before `indexOf` is called: a spacer's `widget()` is nullptr, so on PyQt5
+`indexOf(None)` MATCHES the trailing stretch and returns its index, which would re-create the very bug
+the anchoring guards against.
+
+**A progress surface this group owns.** A whole-slide pass is 73 s of numpy and showed the operator
+nothing at all. The group carries its own `QProgressBar`, hidden while nothing runs, and the handler
+reports through one method on the panel, `_set_debris_progress` — put up at the dispatch, put away on
+every path that ends a run, including the two that return early and the error path. This is deliberately
+NOT the window's busy indicator. That is the one cached `dialogs.Busy` the whole Targeting window shares,
+which a bright-field decode of a multi-gigabyte image may be the current owner of; driving it from the
+debris handler is exactly what the 2026-09-20 revert took back out, and the static guard that forbade it
+is kept, narrowed to the shared names and extended to require that the handler builds no widget itself.
+
+The driver's `progress` sink, which had been left unconnected because it had no reader, is now passed —
+and it rides `task.report` rather than calling the panel's slot directly. The work runs on a worker
+thread; `qt_worker` delivers a reported value on the main thread. A `QProgressBar` touched off the main
+thread is a crash, not a glitch, and this is the same reason every fluorescence readout stays on the main
+thread in this handler.
+
+**A second press is refused, and the refusal names the next action.** `debris_exclusion.mark` never
+rewrites an existing debris record — deliberate and tested, because that record is the evidence the
+verdict was judged on. Pressing Remove Debris twice therefore spent minutes re-judging every object and
+answered "Excluded 0 of N object(s) as debris", which an operator reads as "the rule found nothing on
+this image". The handler now counts the objects already carrying the debris reason and, if there are any,
+refuses before the dispatch: how many of how many are already out, that a verdict on record is never
+re-judged, and that pressing Restore Debris Exclusions first and Remove Debris again runs the rule over
+every object.
+
+**The `gui_flows` tripwire is flipped rather than deleted.** `flow_slide_wells` used to assert that the
+rule had no control of its own and then call the handler; it now asserts the control exists, finds
+exactly one pressable thing carrying the label, and clicks it. The step that verifies a button-only
+search would miss a `QGroupBox` is kept, because that is still what makes the search honest.
+
+### Methodological decisions
+
+**No quantitative result changes, and none were possible.** Nothing here touches the rule, its
+thresholds, the stored policy record, the metrics, or which objects are judged debris. The two layers
+that keep one well's verdicts off another well's cells — the cancel on a swap, and the `for_well` stamp
+that discards verdicts computed for a well that is no longer active — are untouched and still tested on
+the real async path. What changes is that the rule can now be run at all, which means a cell count taken
+after pressing it is a count of cells rather than of detections.
+
+**The two thresholds the rule is steered by are deliberately NOT exposed.** Minimum area and darkness are
+the numbers the rule was validated on against blind-labelled objects, and an operator who edits them is
+running an unvalidated rule while the interface still shows the validation. The stored record already
+carries whatever judged each verdict, so a future settings control can be added without invalidating
+anything already on disk. The buttons are what Herb is blocked on; knobs can follow when there is
+evidence for a second setting.
+
+**Refusing the second press rather than restoring-then-running was a data-safety call.** Restore-then-run
+is the more convenient behaviour and was considered: one press would free the old verdicts and re-judge
+everything, which is what an operator who changed something actually wants. It was rejected because the
+withdrawal is synchronous and the pass that would replace it is not. A run that is cancelled, superseded,
+or whose verdicts are discarded by a well swap or a re-segmentation — the handler's own three discard
+paths — would leave the operator with the exclusions gone and nothing put back, silently. Refusing costs
+one extra press and cannot lose a verdict.
+
+**What is still missing, stated plainly.** There is no Cancel control, and a run stopped by a well swap
+delivers no terminal callback (`qt_worker` suppresses the callbacks of a cancelled task), so that group's
+bar stays at the fraction it reached until the next press puts it back to zero. Nothing is lost — the
+swap's own message says the run was stopped, and the verdicts of a partial pass are withheld by the
+driver — but the bar is stale until pressed again. Also absent: the "Excluded as debris: N of M" readout
+and the validation line spec section 3.3 sketches. Both need a refresh hook on the gate recompute, and
+the handler's own result line already reports the same numbers from the policy record that judged them,
+which keeps that measurement in one place.
+
+### Verification
+
+- `src/raman/targeting/test_remove_debris_panel.py` — new, 9 tests. The two buttons are pressed for real
+  through `QPushButton.click()` against the REAL builder, so a button wired to nothing, or to the wrong
+  handler, fails there. Placement is asserted against a stand-in column that ALREADY ends in a stretch
+  (the harsher model: the builder must anchor whatever order the column is assembled in), with a second
+  test for the no-anchor fallback.
+- `src/raman/targeting/test_debris_gating.py` — 36 passed. Three tests added (the refusal, the progress
+  sink end to end, and the bar put away by the error path); the widget-free static guard rewritten to the
+  new contract; and the existing two-press test updated — its invariants (no second audit row, no second
+  `_mark_dirty`, no removal claimed that did not happen) all still hold and are now enforced earlier.
+- **Twenty-one mutations, each reverting ONE statement, each RED, each restored**: the button connect,
+  the restore button pointed at the wrong handler, both tooltips, `addWidget` instead of the anchored
+  insert, the no-anchor fallback appending after the stretch, the builder called before its anchor is in
+  the column, the bar left visible while idle, `None` no longer putting it away, the clamp, the
+  missing-bar guard, `_set_load_progress` reintroduced in the panel, the refusal disabled, the refusal no
+  longer naming the button, the `progress=` sink dropped, that sink bypassing `task.report`, `on_progress`
+  dropped, the bar never put up, the bar left up by `_apply`, the bar left up by `_err`, and
+  `_show_loading` reintroduced in the handler. A control run with everything restored: 44 passed.
+- **Booted, because this is a construction change.** `python -m raman.app.gui_flows --flow slide_wells`
+  runs the real app offscreen: 21/21 steps, including the flipped step — "widgets labelled Remove
+  Debris=2 (the group and its button); pressable=1" — and a real click on the real button driving the
+  rule to 6 of 36 objects excluded with their metrics and policy attached. Probed on the LIVE window, the
+  group sits at index 5 of the left column, directly after Segment Cells, with the trailing stretch at
+  index 10; its bar is hidden while idle and reads 37% when driven.
+- `src/raman/targeting/test_targeting_window.py`, `test_targeting_window_helpers.py`,
+  `test_slide_wells_panel.py`, `src/raman/app/test_well_swap.py`, `src/raman/app/test_gui_flows.py` —
+  504 passed together with the two files above.
+- Static guards: `src/test_codebase_metrics.py`, `src/test_no_dangling_globals.py`,
+  `src/test_self_attrs_exist.py`, `src/test_no_bare_prints.py`, `src/test_targeting_surface.py` — 52
+  passed. `_build_remove_debris_section` and `_set_debris_progress` are declared on `_TargetingSurface`,
+  because the Gating mixin drives the second one.
+
+---
 ## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
 
 ### Motivation
