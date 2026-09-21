@@ -1184,6 +1184,21 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                     _prov = (r.get("provenance") or "").strip().lower()
                     cell["provenance"] = (_prov if _prov in
                                           ("auto", "manual") else "auto")
+                    # The EVIDENCE behind a debris exclusion: the cell's own metrics and the policy
+                    # record that judged them. Restored so `debris_exclusion.redecide` can RE-DERIVE
+                    # the verdict after a reopen instead of answering "cannot be re-derived" — which
+                    # keeps the exclusion (safe) but makes a later scale change unable to revisit it,
+                    # and repeats an orange warning on every gate recompute. Absent (None, for a
+                    # session saved before these columns) and empty read alike: the cell simply loads
+                    # without a record and still fails closed. One unparsable record costs that cell
+                    # its evidence, never the whole table.
+                    for _dk in ("debris_metrics", "debris_policy"):
+                        _ds = r.get(_dk)
+                        if _ds:
+                            try:
+                                cell[_dk] = _json_mc2.loads(_ds)
+                            except Exception as _de:
+                                _log.debug("cell %s %s parse skipped: %s", i, _dk, _de)
                     return cell
                 bundle["cells"] = [_row_to_cell(i, r)
                                    for i, r in enumerate(_rows)]

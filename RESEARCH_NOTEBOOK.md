@@ -19,9 +19,9 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-405 entries across 4 months, newest first — the same order as the notebook itself.
+406 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 48 entries
+### 2026-09 — 49 entries
 
 - 2026-09-21 — [Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics](#2026-09-21--circular-pdms-wells-on-one-slide-detection-per-well-segmentation-a-validated-debris-rule-and-per-well-size-statistics)
 - 2026-09-21 — [Two Task 15 steps that could not fail, or claimed more than the run could show](#2026-09-21--two-task-15-steps-that-could-not-fail-or-claimed-more-than-the-run-could-show)
@@ -30,6 +30,7 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-09-21 — [Refusing Auto-Pick Blanks on an image it would need a hundred gigabytes for](#2026-09-21--refusing-auto-pick-blanks-on-an-image-it-would-need-a-hundred-gigabytes-for)
 - 2026-09-20 — [The membership report counts the cells that left every well, instead of the net change to the unassigned total](#2026-09-20--the-membership-report-counts-the-cells-that-left-every-well-instead-of-the-net-change-to-the-unassigned-total)
 - 2026-09-20 — [A well outline edited after segmentation now says which cells it moved, and the landmark-coverage warning starts judging a round well by its disc](#2026-09-20--a-well-outline-edited-after-segmentation-now-says-which-cells-it-moved-and-the-landmark-coverage-warning-starts-judging-a-round-well-by-its-disc)
+- 2026-09-20 — [A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen](#2026-09-20--a-debris-verdicts-evidence-now-survives-a-save-so-the-re-derivation-guarantee-holds-across-a-reopen)
 - 2026-09-20 — [A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement](#2026-09-20--a-second-find-wells-keeps-the-operators-well-assignments-and-the-wells-summary-stops-averaging-hand-drawn-outlines-into-a-measurement)
 - 2026-09-20 — [The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about](#2026-09-20--the-crop-stored-for-a-frame-clipped-well-was-a-window-no-reader-can-open-and-two-refusals-outlived-the-rows-they-were-about)
 - 2026-09-20 — [Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled](#2026-09-20--find-wells-is-quiesced-and-stamped-like-every-other-background-run-and-a-wells-row-stops-asserting-a-measurement-the-operator-has-since-overruled)
@@ -1418,6 +1419,179 @@ static guards pass: codebase metrics, dangling globals, self-attrs, bare prints,
 completeness check — which caught that `_append_region_log`, until now only called from inside the mixin
 that defines it, needed declaring on the surface. `python -m raman.app.gui_flows --flow slide_regions`
 passes 16/16, including its "moving a box updates the split" step, which now runs this report as well.
+## 2026-09-20 — A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen
+
+### Motivation
+
+A debris exclusion is not a label: it is a verdict that must be re-derivable. `debris_exclusion.mark`
+stores the four metrics the object was measured on (`debris_metrics`) and the full `debris_filter.policy()`
+record that judged them (`debris_policy`) on the cell, precisely so that a later change of scale
+**re-derives** the verdict instead of silently re-labelling the object. Nothing carried those two records
+through a session save. The cells table a session stores, `mosaic_cells.csv`, held `id, x_px, y_px,
+area_px, outline, excluded, excl_reason, fl, fl_raw, provenance` and nothing more, so a reopened cell kept
+`excl_reason="debris"` with no evidence behind it. `debris_exclusion.redecide` then answered `None` on
+every recompute: the gate kept the exclusion — it fails closed, so no debris ever re-entered the dataset —
+and told the operator so in orange, on every click in Exclude mode for the rest of that session. The only
+way back was to press Restore Debris Exclusions and run the rule again.
+
+That gap sat exactly across the one boundary a scale change realistically crosses: the operator saves, comes
+back another day, re-registers the landmarks, and reopens. So the purpose the records were stored for was
+unmet precisely where it mattered. This is Task 17 of `docs/superpowers/plans/2026-09-17-slide-wells.md`,
+and it is what makes the guarantee in the three entries below real rather than aspirational.
+
+### What was implemented
+
+Two JSON columns, `debris_metrics` and `debris_policy`, appended to the cells table, written empty for a
+cell that carries no verdict and parsed back on the session open.
+
+**The plan named one writer; there were two.** Both the plan's text and the three earlier entries say the
+member is written by `slide_bundle._cells_csv`. It is not the only writer: the operator's File > Save
+Session builds the same `mosaic_cells.csv` inline in `targeting_session._save_session`, with its own copy
+of the header list. That duplication is *how* this defect was possible — a column added to a cell could
+reach neither writer, and a column added to one writer would be missing from the other. So the header is
+now a single constant, `slide_bundle.CELL_COLUMNS`, and the two evidence fields a single helper,
+`slide_bundle.debris_columns(cell)`; both writers use both. Had only the file the plan named been changed,
+the operator's own Save Session would still have dropped the evidence and this task would have shipped
+looking finished.
+
+The two writers still encode `area_px` differently (`int(area or 0)` in `slide_bundle`, the raw value or
+an empty field in the live save). They are **not** unified here: every reader of this member turns either
+spelling into the same number for any area that was actually measured, but `view_repair.bundle_cells`
+reads an empty field as `NaN` and a `0` as `0.0`, and that difference feeds the per-well cell-size
+statistics. Changing it is a quantitative change and belongs to whoever owns that measurement, not to this
+task. The shared header and the static guard below mean the two writers can no longer diverge in *which*
+columns they write, which is the failure that produced this entry.
+
+### Methodological decisions
+
+**`NaN` must survive the round trip, and is asserted to.** An unmeasured darkness is a measurement, not a
+gap: `classify_cells` stores `NaN` for `p05_d` and `dark_frac_d` when no background surface could be fitted
+(a crowded object, one against a well wall, one refused as too large), and that `NaN` is exactly what makes
+the validated size arm the only arm acting on that object. `json.dumps` writes it as `NaN` and
+`json.loads` reads it back as `NaN`, symmetrically; the round-trip test asserts `NaN` for `NaN` rather than
+tolerating a `None`, because reading it back as a number would judge the object by a darkness nobody
+measured, and reading it as absent would make the record un-re-derivable (`is_debris` answers `None` on a
+missing metric).
+
+**An old session still fails closed, and that is tested rather than assumed.** A session saved before this
+change has neither column. `csv.DictReader` yields `None` for a column that is not in the header, so absent
+and empty read alike: the cell loads with `excl_reason="debris"` and no records, `redecide` answers `None`,
+the recompute keeps the exclusion and says so in orange. That is the old behaviour, unchanged, and it is
+the control the new round-trip test pairs against.
+
+**No session schema bump.** `slide_bundle._SCHEMA_VERSION` stays 4. Every reader of this member is
+header-driven — `session_io._row_to_cell`, `view_repair.bundle_cells` and
+`analysis.calibration.session_probe._cells_from_csv` are all `csv.DictReader` — so an older build reads the
+columns it knows by name and ignores two it does not, and a newer build reads an older table as described
+above. A version bump gates behaviour that cannot degrade gracefully; two optional appended columns
+degrade gracefully in both directions, and bumping would have made older sessions look unreadable when
+they are not.
+
+**One unreadable record costs its own cell, never the table.** Each field is parsed inside the reader's
+existing per-field `try/except` + `_log.debug` idiom. A corrupted record degrades that one cell to "cannot
+be re-derived" — kept, and reported in orange — instead of raising into the outer handler, which would
+append `"cells"` to the bundle's `skipped` list and lose the whole per-cell table — which holds every
+detection of the slide, not the in-well subset, so on the real 18-well slide one bad field would cost the
+whole population counted in that day's entry "The debris rule's 366 labelled objects came from the default
+segmentation run, not the diameter-90 one".
+
+**The limitation recorded in three earlier entries is now WITHDRAWN.** It was disclosed in
+"2026-09-20 — Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual
+exclusion", in "2026-09-20 — The debris rule now runs over every detection of a slide, measured on the real
+18 wells", and in "2026-09-18 — A debris exclusion is re-derived from its own record, drawn on the image,
+audited, and computed off the interface thread" — three entries, not the two Task 17's text names. Each
+says the stored evidence does not survive a save; none of them is true any longer. Each of the three
+passages now carries the notebook's own in-place marker — **Withdrawn 2026-09-20**, pointing at this entry
+by title — so a reader who arrives at one of those sentences by search, rather than through this entry, is
+not left believing something false about what a saved dataset carries. The original sentences are left
+standing: they are still the record of what was true when they were written.
+
+### How it was verified
+
+Test-first, in the new `src/raman/session/test_debris_persistence.py`, through the **real** writer and the
+**real** reader: the debris cell is built by `debris_exclusion.mark` from a real `debris_filter.policy()`
+record, written by `slide_bundle._cells_csv`, saved by `session_io.write_session_zip` and reopened by
+`session_io.read_session`. A hand-written CSV fixture would have passed while the live save wrote nothing,
+which is the defect itself; the one hand-written fixture in the file is the legacy table, whose bytes no
+writer in this build produces any more. Six of the seven tests went red before the change, the seventh
+being the legacy control, which already passed because failing closed is the old behaviour.
+
+- The reopened cell carries both records, metric for metric, with `NaN` still `NaN`.
+- `debris_filter.is_debris` on the reopened record answers `True` — the verdict is re-derived from the
+  evidence, not re-read from the label.
+- Driving the real `GatingMixin._recompute_spatial_gates` over the reopened cells with **no rule injected**
+  (so the app's own `is_debris` is reached) leaves the exclusion standing and logs no orange line. Before
+  the change this test failed with the operator-visible text itself: *"1 debris exclusion(s) could not be
+  re-derived (no stored metrics or an unreadable policy) and were kept as they are."*
+- A legacy table still fails closed, is still reported, and `redecide` still answers `None`.
+- One corrupted record loses that cell's evidence and not the table.
+- A cell that is not debris costs two empty fields, and an empty field restores to no record at all.
+
+**Seven single-statement mutations**, each applied alone and restored byte for byte; every one turned its
+guarding test red on an assertion, never on a collection error:
+
+- the writer's `*debris_columns(c)` deleted — five tests red;
+- `debris_columns` returning `""` for the policy — three red, `is_debris` answering `None` on a record with
+  no thresholds, which is the failure the plan predicted for this mutation;
+- the reader's parse loop narrowed to `("debris_policy",)` — three red, and the red set names the reader,
+  not the writer: the test that inspects the *written* row stayed green;
+- the reader's per-field `except Exception` narrowed to `except KeyError` — only the corrupted-record test
+  red, and it fails on the whole cells table being dropped, which is precisely what that `except` exists to
+  prevent;
+- the live save's `*_debris_columns(_c)` deleted — the static two-writer guard red;
+- the live save's header re-spelled as a literal list — the same guard red on its "a second spelling of the
+  cells-table header is back" assertion;
+- the two names removed from `CELL_COLUMNS` — six red.
+
+Also green, unchanged: the whole `raman/session` package (949 passed, 1 skipped), `test_debris_filter`,
+`test_debris_exclusion`, `test_debris_gating`, `test_save_state`, `test_session_carryover`,
+`test_session_probe`, and the static guards `test_codebase_metrics`, `test_no_dangling_globals`,
+`test_self_attrs_exist`, `test_no_bare_prints`, `test_targeting_surface`, `test_body_identity`,
+`test_no_conditional_state_restore`.
+
+**The Save Session GUI golden is stale, and only one of its three stale fields belongs to this change.**
+`src/gui_golden/save_session_fingerprint.json` pins the `data` dict the operator's File > Save Session
+assembles, and it pins the cells table by length and digest, so appending two columns necessarily moves
+it. That golden is skipped unless `RAMAN_GUI_GOLDEN=1`, which needs a native desktop, GL and the 1.6 GB
+`Save_Session_21_Date_7_7_26.zip` — which is why the otherwise thorough run above did not reach it. It
+was run here, on that real session, and it fails on three fields:
+
+- `artifacts.mosaic_cells_csv` moves from length 4,224,657 / `a4e3c2f5…` to **4,237,530 /
+  `0bdc6956…`**, and that is this change. It is also the *whole* of this change: take the stored
+  member's own bytes, give its header `,debris_metrics,debris_policy` and each of its 6,422 rows `,,`,
+  and the result has exactly the length and digest the live writer produced. So the new payload is the
+  old payload plus two empty fields per row and nothing else — no cell's id, position, area, outline,
+  reason or readout moved. That session holds no debris cells, so 12,873 bytes on 4.2 MB, 0.3 %, is what
+  these columns cost a table in which nothing was judged.
+- `artifacts.fl_path` and `fl_stored` are gone, replaced by `artifacts.fl_members`: session schema 4's
+  per-colour fluorescence (55105db, 2026-09-15), which predates this task.
+- `manifest` collapses from its 20 enumerated fields to `{n: 25, sha256}`, because the manifest has
+  gained six keys since the golden was blessed (`crop_origin`, `fl_gate_channel`,
+  `fluorescence_channels`, `seg_params`, `slide_region_wells`, `slide_regions`, with `fluorescence`
+  giving way to `fluorescence_channels`), and 25 is past `_save_session_fingerprint`'s own 24-entry
+  limit for enumerating a container instead of hashing it.
+
+The golden was last blessed on 2026-07-22 (e11aa45), so it has been red since 2026-07-27, when
+`seg_params` joined the manifest — before this branch existed. **The re-bless is owed and is
+deliberately not done here.** Blessing it now would freeze the manifest as a single hash: the golden
+would still detect that an acquisition parameter had moved, but would no longer say which one, and
+choosing that is a decision about a guard rather than a consequence of this task. (The separate
+`save_session_binding` golden still pins every acquisition widget's value by name, and passed, so the
+cross-binding hazard that fingerprint was built against is still covered.) Whoever blesses it should
+first decide whether the fingerprint's container limit ought to rise above the manifest's size, and can
+check the cells-table entry against the two measured values above instead of trusting the run.
+
+### Known limitations
+
+- The Save Session GUI golden is knowingly left stale rather than re-blessed; the measured new values,
+  the two drifts that are not this task's, and the reason the bless is deferred are in the verification
+  section above.
+- The guard that the live save writes the same columns is **static** — it reads `targeting_session`'s
+  source — because `_save_session` opens file dialogs and cannot be called from a unit test. It will trip
+  on a rename of that loop's variable, and each assertion says what to restore.
+- The per-cell evidence is not carried into the lightweight comparison record
+  (`well_view.write_view_record`), only into the full bundle. That record holds `excl_reason` for the
+  "Debris Removed" count and is not a re-derivation surface; nothing reads a verdict from it.
 
 ## 2026-09-20 — A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement
 
@@ -3505,7 +3679,9 @@ Persisting the two records is out of this change's scope and was owned by no tas
 now **Task 17** of `docs/superpowers/plans/2026-09-17-slide-wells.md`, written out with the round-trip test it
 needs (a saved-and-reopened debris cell must re-derive to `True` through `debris_filter.is_debris` and must
 draw no orange warning) and with the back-compatibility case that an older session still fails closed. Until
-that task lands, the limitation stays stated here and in the two entries below.
+that task lands, the limitation stays stated here and in the two entries below. **Withdrawn 2026-09-20** —
+see "A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen"
+at the top: Task 17 landed, and `mosaic_cells.csv` now carries both records through a save.
 
 ### How it was verified
 
@@ -3700,7 +3876,9 @@ Static guards green: `test_codebase_metrics`, `test_no_dangling_globals`, `test_
   slide_wells` drives.
 - The stored evidence still does not survive a save (`mosaic_cells.csv` keeps `excluded` and `excl_reason`,
   not `debris_metrics`/`debris_policy`), so after a reopen every debris exclusion is kept but cannot be
-  re-derived. Unchanged by this entry; it belongs to the session format.
+  re-derived. Unchanged by this entry; it belongs to the session format. **Withdrawn 2026-09-20** — see
+  "A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen"
+  at the top: the session format now writes and reads both records.
 - The rule is not cancellable mid-run. A second press supersedes the first through `qt_worker`'s group, but
   the superseded worker finishes its ~73 s and its result is dropped.
 
@@ -3877,7 +4055,9 @@ not built. The no-nucleus change affects the display only.
 - **The stored evidence does not survive a save.** `mosaic_cells.csv` keeps `excluded` and `excl_reason`,
   but not `debris_metrics` or `debris_policy`. After a reopen, every debris exclusion cannot be re-derived.
   It is kept, so the data are safe, but the orange message repeats on every gate recompute. Persisting the
-  two records belongs to the session format and is not part of this change.
+  two records belongs to the session format and is not part of this change. **Withdrawn 2026-09-20** — see
+  "A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen"
+  at the top: the two records are now appended columns of that table, and a reopened verdict re-derives.
 - The driver `debris_filter.classify_cells` does not exist yet. Until it lands, `_on_remove_debris` reports
   "The debris rule could not be run" and excludes nothing.
 - A click in Exclude mode on a debris-excluded cell turns it into a manual exclusion rather than restoring
