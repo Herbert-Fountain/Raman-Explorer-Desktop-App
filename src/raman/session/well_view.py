@@ -349,6 +349,10 @@ def _obs_arrays(cells, fl=None, colours_recorded=True) -> dict:
                                         for c in out["fl_channels"]], dtype=str)
     out["excluded"] = np.array([1 if c.get("excluded") else 0 for c in cells], dtype=np.int8) \
         if cells else np.zeros(0, dtype=np.int8)
+    # WHY each cell was left out, not merely THAT it was. A rule's removals and an operator's hand
+    # removals are different populations and a count that merges them is a count of two things.
+    out["excl_reason"] = np.array([str(c.get("excl_reason") or "") for c in cells], dtype=str) \
+        if cells else np.zeros(0, dtype=str)
     return out
 
 
@@ -357,6 +361,12 @@ def _as_float(v):
         return float(v)
     except (TypeError, ValueError):
         return float("nan")
+
+
+def _measurement_source(state) -> str:
+    """Which scale an area in this record may be converted with, named. ``""`` when there is none."""
+    from raman.imaging.image_scale import measurement_scale
+    return measurement_scale(state)[1] or ""
 
 
 def write_view_record(state, path: str, *, well_id: str, capture_id: str | None = None,
@@ -412,6 +422,13 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
         "origin": np.asarray(origin, dtype=np.int64),
         "full_shape": np.asarray(bf_hw, dtype=np.int64),
         "um_per_px": np.array(_as_float(state.get("um_per_px"))),
+        # The image's OWN scale, and which source the areas in this record may be converted with.
+        # `um_per_px` is the landmark FIT and only that — four export interlocks read it as "is this
+        # mount registered" — so a slide with no landmarks has no fit and its cell areas would have no
+        # scale at all. `measurement_scale` is the one rule for the preference, asked here rather than
+        # re-implemented, so the record and the app cannot disagree about which scale an area used.
+        "image_um_per_px": np.array(_as_float(state.get("image_um_per_px"))),
+        "um_per_px_source": np.array(str(_measurement_source(state))),
         "signature": np.array(str(signature) if signature else view_signature(state)),
         "flatfield_scope": np.array(_flatfield_scope(state, flat_cid)),
         "fl_flatfield_scopes": np.array([_scope_of(prov, c) for c in obs["fl_channels"]], dtype=str),
@@ -470,8 +487,9 @@ def record_fl_stats(path: str):
 #: What a cross-well gate reads: the per-cell columns and the provenance, and NOT the thumbnails. The
 #: colour of the flat column travels with it, so a verdict built from these (Gate and Counts, Trends)
 #: can say when two wells' flat columns are different stains.
-_OBS_KEYS = ("well_id", "capture_id", "flatfield_scope", "um_per_px", "signature",
-             "cell_id", "x", "y", "area_px", "fl", "fl_raw", "excluded",
+_OBS_KEYS = ("well_id", "capture_id", "flatfield_scope", "um_per_px", "image_um_per_px",
+             "um_per_px_source", "signature",
+             "cell_id", "x", "y", "area_px", "fl", "fl_raw", "excluded", "excl_reason",
              "fl_channels", "fl_all", "fl_raw_channels", "fl_raw_all",
              "fl_flat_cid", "fl_raw_flat_cid", "fl_channel_names", "fl_flatfield_scopes",
              "fl_colours_recorded")

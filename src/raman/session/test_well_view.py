@@ -553,3 +553,61 @@ def test_each_colour_is_decimated_on_its_own_never_stacked_at_full_resolution(tm
 def test_a_plane_under_an_unknown_colour_id_is_refused():
     with pytest.raises(ValueError, match="colour"):
         fl_state_from_planes({"7": np.zeros((4, 6))})
+
+
+# --- what a per-well SIZE statistic needs the record to carry ------------------------------------
+
+def _state_with(cells, **extra):
+    st = {"bf_img": np.zeros((8, 8), dtype=np.uint16), "mosaic_cells": list(cells)}
+    st.update(extra)
+    return st
+
+
+def test_the_record_says_WHY_each_cell_was_left_out(tmp_path):
+    """"Debris Removed" is a count of exclusions made by a RULE, not by hand, and `excluded` alone
+    cannot tell the two apart. Every downstream count that says "the operator removed these" would
+    otherwise absorb the debris rule's removals into the operator's."""
+    from raman.session.well_view import read_view_obs
+    cells = [{"id": 1, "x": 1, "y": 1, "area_px": 900.0},
+             {"id": 2, "x": 2, "y": 2, "area_px": 120.0, "excluded": True, "excl_reason": "debris"},
+             {"id": 3, "x": 3, "y": 3, "area_px": 800.0, "excluded": True, "excl_reason": "manual"}]
+    path = tmp_path / "A1.npz"
+    write_view_record(_state_with(cells), str(path), well_id="A1")
+    obs = read_view_obs(str(path))
+    assert [str(v) for v in obs["excl_reason"]] == ["", "debris", "manual"]
+
+
+def test_the_record_carries_the_images_own_scale_as_well_as_the_landmark_fit(tmp_path):
+    """um_per_px is the landmark FIT and nothing else — four export interlocks read it that way. A
+    well slide has no landmarks, so an area in um^2 has to come from the file's or the objective's
+    scale, and the record must say which it was."""
+    from raman.session.well_view import read_view_obs
+    path = tmp_path / "A1.npz"
+    write_view_record(_state_with([{"id": 1, "x": 1, "y": 1, "area_px": 900.0}]), str(path),
+                      well_id="A1")
+    obs = read_view_obs(str(path))
+    assert np.isnan(float(obs["um_per_px"])), "no fit was made; the fit field must not invent one"
+    assert np.isnan(float(obs["image_um_per_px"]))
+    assert str(obs["um_per_px_source"]) == ""
+
+    path2 = tmp_path / "A2.npz"
+    write_view_record(_state_with([{"id": 1, "x": 1, "y": 1, "area_px": 900.0}],
+                                  image_um_per_px=0.75488,
+                                  image_um_per_px_source="objective"),
+                      str(path2), well_id="A2")
+    obs2 = read_view_obs(str(path2))
+    assert float(obs2["image_um_per_px"]) == pytest.approx(0.75488)
+    assert str(obs2["um_per_px_source"]) == "objective"
+
+
+def test_the_landmark_fit_is_still_preferred_when_both_are_present(tmp_path):
+    from raman.session.well_view import read_view_obs
+    path = tmp_path / "A3.npz"
+    write_view_record(_state_with([{"id": 1, "x": 1, "y": 1, "area_px": 900.0}],
+                                  um_per_px=0.933, image_um_per_px=0.75488,
+                                  image_um_per_px_source="objective"),
+                      str(path), well_id="A3")
+    obs = read_view_obs(str(path))
+    assert float(obs["um_per_px"]) == pytest.approx(0.933)
+    assert str(obs["um_per_px_source"]) == "landmark_fit", \
+        "measurement_scale prefers the fit; the record must record the SAME preference"

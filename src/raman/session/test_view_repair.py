@@ -518,7 +518,13 @@ def test_repairing_a_record_whose_picture_cannot_be_redrawn_is_idempotent(tmp_pa
     second = read_view_record(view)
     assert set(first) == set(second)
     for key in first:
-        assert np.array_equal(first[key], second[key]), f"{key} moved on the second pass"
+        # equal_nan for the float columns: "absent" is stored as NaN throughout a view record
+        # (`_as_float`), and NaN != NaN would report every absent scale and every unmeasured readout
+        # as having MOVED on a pass that did not touch it. A value that really changes still fails.
+        a, b = first[key], second[key]
+        same = (np.array_equal(a, b, equal_nan=True) if np.issubdtype(a.dtype, np.inexact)
+                else np.array_equal(a, b))
+        assert same, f"{key} moved on the second pass"
 
 
 # --- ...but only onto the SAME field of view -------------------------------------------------------
