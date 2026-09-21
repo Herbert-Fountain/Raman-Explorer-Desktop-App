@@ -563,16 +563,35 @@ What that does and does not change about the 366-object validation: the committe
 computed WITH the clamp, so the counts below are properties of that table and still hold. Whether any of
 those 366 objects hit the clamp cannot be read back from the table, which is why they were re-measured
 through the shipped code once the slide was mounted ("The debris rule now runs over every detection of a
-slide, measured on the real 18 wells"). They agree approximately, not exactly, and the reason is recorded
-rather than treated as a regression: the validation script drew every object's background sub-sample from
+slide, measured on the real 18 wells"). They agree approximately, not exactly, and the reason for the
+typical difference is recorded rather than treated as a regression (the worst one needs more than this, and
+gets it below): the validation script drew every object's background sub-sample from
 one random stream shared by all objects in all eighteen wells, while the shipped function reseeds per
 object, so the two fit different empty pixels even when neither clamps. Measured: `d_wall_px` agrees for
 all 366 to 0.0005 px, `p05_d` to a median of 0.0005 and a worst of 0.104, `dark_frac_d` to 0.053, and **no
-verdict moved**. The worst difference cannot flip a verdict because the objects whose `p05_d` can decide
-one — at least 200 px inside the wall and at least 517 px² — sit no closer than **0.059** to the 0.70
-threshold, and the four large dark objects are 65–94% dark against a 20% threshold. Four detections of the
-10,976 that the script measured now come back unmeasured: they are the objects whose fitted surface goes
-through the floor.
+verdict moved**.
+
+**What that agreement does and does not license, because the margin argument first written here did not
+close.** The 0.104 is the worst over **all 366** objects, voters and non-voters alike. The largest
+difference among the objects whose `p05_d` can actually decide a verdict — the **206** of 366 that sit at
+least 200 px inside the wall and measure at least 517 px² — **was not retained from that run**, and the
+per-object comparison is not committed, so it cannot be quoted here, and whether the 0.104 object is even
+one of those 206 is unknown. It matters because 0.104 is *larger* than the **0.059** that separates the
+closest of the 206 from the 0.70 threshold (recomputable from the committed table), and roughly fifteen
+times the **0.007** spread the sub-sample draw alone produces across 40 seeds on the test scene. So the
+draw does not explain the worst case, and the margins do not show that the worst difference could not have
+flipped a verdict: this is exactly the "`p05_d` that moves by far more than the draw explains" that the
+2026-09-18 entry named as the thing to look for, and its likeliest cause is named there too (the script
+took each object's pixels from its outline polygon, which on 300 detections of well 1 matches the
+segmentation's area to 0.1% at the median but differs by 64% for one object). **"No verdict moved" stands
+on the direct object-by-object comparison of the verdicts themselves, not on the margins.** The
+`dark_frac_d` side does close on its margin: it decides a verdict only for large objects, and the four
+large dark ones are 65–94% dark against the 20% threshold — a margin of 0.45 against a worst difference of
+0.053. A re-measurement that repeats this should keep the voter-restricted maximum, which is the figure
+that would let the agreement be judged rather than merely reported.
+
+Four detections of the 10,976 that the script measured now come back unmeasured: they are the objects whose
+fitted surface goes through the floor.
 
 **The 366 objects are detections of the DEFAULT (auto-diameter) run**, stated here in the same sentence as
 their counts because merging the two checks is exactly how a false provenance claim reached a shipped
@@ -589,10 +608,20 @@ labelled debris, wall-or-PDMS or fibre-or-scratch. The **darkness arm removes 0 
 labelled cell or rounded cell — that "0 of 88" is the darkness arm's claim, not the whole rule's. The
 **minimum-area arm removes 5** of those 88, at **214, 251, 324, 467 and 499 px²** (186–434 µm² at the
 validated scale), every one below the 517 px² cutoff by design rather than by mistake. Both sentences
-belong in a methods section; neither may hide behind the other. On this set the darkness arm flags **14**
-objects and all 14 are labelled debris. (An earlier draft of this summary said "the dark test alone flagged
-32 objects, all 32 debris". The committed fixture does not reproduce 32 and no run is named for it, so the
-figure is dropped rather than quoted beside numbers a test now pins.)
+belong in a methods section; neither may hide behind the other.
+
+**How many objects the darkness arm flags on this set has two answers, and a methods section needs both
+with their definitions.** The darkness *criterion* — `p05_d` below 0.70, at least 200 px inside the wall,
+and for an object of 2,298 px² or more at least 20% of its pixels below 0.60 of its own fitted surface — is
+met by **32** of the 366, and **all 32 are labelled debris**. Of those 32, **14** carry `dark` as their
+final *verdict*; the other **18** are reported as `small`, because `classify` lets the minimum-area arm
+claim an object both arms would remove so that the interface's two counters never double-count one object.
+The 14 is the count a test pins (`test_every_object_the_darkness_arm_flags_is_labelled_junk`), because it is
+what the interface reports; the 32 is the criterion's own reach, and both are recomputable from the
+committed feature table and the shipped thresholds. Note that "0 of 88 labelled cells" holds under either
+reading, since all 32 are debris — the 18 the size arm claims are not cells. (An earlier draft quoted the
+32 with no definition beside the pinned 14, and a later one dropped it as irreproducible. It does
+reproduce; it was a criterion count standing next to a verdict count.)
 
 Per run, with the run named: the **default** run removed **177 small + 18 dark** of its 9,547 in-well
 detections; the **diameter-90** run removed **16 small + 13 dark** of its 9,104. Everything the rule
@@ -737,8 +766,10 @@ had not been re-checked on this branch, because that test skips when neither cop
 table was built from: 101 of 145 labelled junk objects removed, the darkness arm removing 0 of 88 labelled
 cells and the size arm 5, at 73 s for the whole slide (2.2–6.8 s per well, 6.6 ms per detection). The 366
 objects were re-measured through the shipped `object_features`: `d_wall_px` to 0.0005 px, `p05_d` to a
-median of 0.0005 and a worst of 0.104, `dark_frac_d` to 0.053, **no verdict moved**, and four detections of
-10,976 came back unmeasured where the validation script clamped its fitted surface and measured anyway.
+median of 0.0005 and a worst of 0.104 over all 366, `dark_frac_d` to 0.053, **no verdict moved**, and four
+detections of 10,976 came back unmeasured where the validation script clamped its fitted surface and
+measured anyway. "No verdict moved" is the object-by-object comparison of the verdicts, not an inference
+from the thresholds' margins; methodological decision 2 above says why, and what the run should have kept.
 
 **The whole workflow driven like an operator**, `python -m raman.app.gui_flows --flow slide_wells` on the
 real slide (2,518 MB on disk): **47/47 steps, exit 0**. Slide load 5 s, RSS 681 → 5,720 MB; Find Wells
