@@ -1240,8 +1240,15 @@ class SessionMixin(_Base):
             _acb()
         if manifest.get("focal_tile_um") is not None:
             self._focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
-        if manifest.get("output_csv"):
-            self._out_csv_edit.setText(manifest["output_csv"])
+        # UNCONDITIONAL, and for the reason the sibling _restore_* methods are: one window is reused
+        # for the whole run, so "assign only if the bundle names one" means "keep the PREVIOUSLY-OPEN
+        # session's path". Every well a slide is cut into records output_csv as "" (see
+        # slide_bundle.build_well_bundle_manifest), so opening A2 after exporting A1 left A1's file
+        # name in the box and A2's export overwrote A1's point list AND its manifest, with no warning
+        # — eighteen wells collapsing onto one file. The fallback is derived from the bundle's own
+        # path, so each well gets a distinct CSV beside its own session.
+        from raman.targeting.pointlist_export import default_point_list_path as _dplp
+        self._out_csv_edit.setText(manifest.get("output_csv") or _dplp(path))
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))
