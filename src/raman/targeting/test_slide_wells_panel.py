@@ -498,31 +498,35 @@ def test_a_second_find_wells_keeps_the_wells_the_operator_had_already_chosen(_ap
     saving (or swap wells, which saves) and the empty split is what reaches the session file. Find
     Wells is re-runnable BY DESIGN — the shape and the expected count are controls on this panel — so
     a second press keeps every well it can still identify.
+
+    The operator's wells are B3 and C4, not the A1 and A2 Find Wells gives these two circles by
+    position: a name Find Wells gave is named again on the next press (it follows the view), so only a
+    DIFFERENT name is the operator's choice and exercises the carrying at all.
     """
     f, _cov, _host = _find_wells(_app, monkeypatch)
-    for (_roi, combo, _row), wid in zip(f._slide_region_rows, ("A1", "A2")):
+    for (_roi, combo, _row), wid in zip(f._slide_region_rows, ("B3", "C4")):
         combo.setCurrentIndex(combo.findData(wid))
-    assert sorted(f._state.get("slide_regions") or {}) == ["A1", "A2"], "the control: both named"
+    assert sorted(f._state.get("slide_regions") or {}) == ["B3", "C4"], "the control: both named"
     f._logged.clear()
     # The same two wells, found a few pixels over — which is what a re-run on one slide really does.
     _find_wells_again(f, monkeypatch, [{**w, "cx": w["cx"] + 40.0} for w in _WELLS])
-    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["A1", "A2"], \
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["B3", "C4"], \
         "the second press threw away the operator's well assignments"
-    assert sorted(f._state.get("slide_regions") or {}) == ["A1", "A2"], \
+    assert sorted(f._state.get("slide_regions") or {}) == ["B3", "C4"], \
         "and wrote the empty split into the session"
     wells = f._state.get("slide_region_wells") or {}
-    assert wells["A1"]["cx"] == pytest.approx(_WELLS[0]["cx"] + 40.0), \
+    assert wells["B3"]["cx"] == pytest.approx(_WELLS[0]["cx"] + 40.0), \
         "each well must now hold the NEW circle — the re-run is what the operator asked for"
-    assert any("A1" in m and "A2" in m for m in f._logged), \
+    assert any("B3" in m and "C4" in m for m in f._logged), \
         "replacing named outlines has to be said out loud: " + " | ".join(f._logged)
 
 
 def test_a_second_find_wells_names_the_wells_it_could_not_carry_forward(_app, monkeypatch):
     """Carrying a well onto a new circle is a geometric claim, and where it cannot be made the well
     IS unset. That is the operator's work, so it is reported by name rather than left to be noticed as
-    an empty combo."""
+    an empty combo. The operator's wells differ from the position names, for the reason given above."""
     f, _cov, _host = _find_wells(_app, monkeypatch)
-    for (_roi, combo, _row), wid in zip(f._slide_region_rows, ("A1", "A2")):
+    for (_roi, combo, _row), wid in zip(f._slide_region_rows, ("B3", "C4")):
         combo.setCurrentIndex(combo.findData(wid))
     f._logged.clear()
     elsewhere = [{"cx": 40000.0, "cy": 20000.0, "r": 3298.8,
@@ -536,7 +540,7 @@ def test_a_second_find_wells_names_the_wells_it_could_not_carry_forward(_app, mo
     # chosen is still gone, and still has to be said.
     assert sorted(f._state.get("slide_regions") or {}) == ["A1"], \
         "the new circle is named by its position (row 0, column 0), not by what stood elsewhere"
-    said = [m for m in f._logged if "A1" in m and "A2" in m]
+    said = [m for m in f._logged if "B3" in m and "C4" in m]
     assert said, "the wells that were dropped were not named: " + " | ".join(f._logged)
     assert "choose" in said[0].lower(), "a message about lost work has to say what to do next"
 

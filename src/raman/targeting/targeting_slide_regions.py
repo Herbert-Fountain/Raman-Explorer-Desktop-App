@@ -204,7 +204,8 @@ def grid_well_ids(found, carried, offered):
     culture array the box stayed disabled and Segment Cells segmented the whole slide, PDMS and all.
     Row A is the top row and column 1 the left-hand one, which is the order the detector already numbers
     its grid in (``well_detection._name_grid`` sorts rows by mean y and columns by mean x) and the order
-    an operator reads a slide in.
+    an operator reads a slide in. The panel hands this the grid AS THE VIEW DRAWS IT (:func:`shown_grid`),
+    so "top" and "left" are the operator's, whether or not the view is mirrored or turned.
 
     A well the operator chose stands: it is carried by GEOMETRY, and a grid name never overwrites it. A
     circle whose position names a well another circle already holds, a position two circles share, a
@@ -235,6 +236,37 @@ def grid_well_ids(found, carried, offered):
         else:
             named[i] = wid
     return named, sorted(unnamed)
+
+
+def shown_grid(found, flip_h=False, flip_v=False, rot=0):
+    """Each circle's row and column AS THE VIEW DRAWS THEM: ``(records, n_rows, n_cols)``.
+
+    The detector numbers its grid in IMAGE order, and the canvas can mirror the image (``view_flip_h``,
+    which the app offers because the Keyence image is mirrored against the Raman stage), flip it
+    (``view_flip_v``) and turn it in clockwise quarter turns (``view_rot``, ``QGraphicsView.rotate``).
+    Named in image order, a mirrored view put A5 at the operator's top-left while the log said row A
+    was at the top and column 1 at the left (12 of 15 names on the 2026-09-20 culture array; 14 of 15
+    turned 90°). The mirror and flip act on the image first and the turn on the canvas after, so they
+    are applied in that order. Returns copies; a record with no grid position keeps none.
+    """
+    placed = [(int(r["row"]), int(r["col"])) for r in found
+              if isinstance(r.get("row"), int) and isinstance(r.get("col"), int)]
+    n_rows = 1 + max((r for r, _c in placed), default=-1)
+    n_cols = 1 + max((c for _r, c in placed), default=-1)
+    turns = int(round(float(rot or 0) / 90.0)) % 4
+    shown = []
+    for rec in found:
+        rec = dict(rec)
+        row, col = rec.get("row"), rec.get("col")
+        if isinstance(row, int) and isinstance(col, int):
+            col = n_cols - 1 - col if flip_h else col
+            row = n_rows - 1 - row if flip_v else row
+            h, w = n_rows, n_cols
+            for _ in range(turns):          # clockwise: the bottom-left well comes to the top-left
+                row, col, h, w = col, h - 1 - row, w, h
+            rec["row"], rec["col"] = row, col
+        shown.append(rec)
+    return (shown, n_cols, n_rows) if turns % 2 else (shown, n_rows, n_cols)
 
 
 def fit_verdict(fit, operator_edited=False):
@@ -991,25 +1023,52 @@ class SlideRegionsMixin(_Base):
             return
         # Every row below is about to be destroyed, so the wells they name are carried onto whichever
         # new circle stands where each was chosen. Without this a second press cleared the lot and the
-        # sync wrote an empty split into the session, silently (:func:`carry_well_ids`).
-        previous = [(combo.currentData(), box) for (_r, combo, _w), box
+        # sync wrote an empty split into the session, silently (:func:`carry_well_ids`). A well Find Wells
+        # itself gave (``_position_well``) is not a choice: a press after the view was mirrored or turned
+        # names that circle again for the view now shown, instead of keeping it as "already chosen".
+        previous = [(combo.currentData(), box) for (_r, combo, row), box
                     in zip(getattr(self, "_slide_region_rows", []), self._region_rects())
-                    if combo.currentData()]
+                    if combo.currentData()
+                    and combo.currentData() != getattr(row, "_position_well", None)]
         carried, lost = carry_well_ids(found, previous)
-        # ...and every other circle is named by its grid position, the way the operator would pick it,
-        # so the circles are in the split — and "Segment each well separately" has wells to run over —
-        # the moment they are on the image (:func:`grid_well_ids`).
-        named, unnamed = grid_well_ids(found, carried, self._slide_region_wells())
+        # ...and every other circle is named by its grid position AS THE VIEW DRAWS IT, the way the
+        # operator would pick it, so the circles are in the split — and "Segment each well separately"
+        # has wells to run over — the moment they are on the image (:func:`grid_well_ids`,
+        # :func:`shown_grid`). A view that stands the wells in more rows or columns than the plate has
+        # names none: any name would be a guess made in a frame the operator is not looking at.
+        st = self._state or {}
+        shown, s_rows, s_cols = shown_grid(found, bool(st.get("view_flip_h")),
+                                           bool(st.get("view_flip_v")), st.get("view_rot"))
+        unfit = grid_refusal(s_rows, s_cols) is not None
+        named, unnamed = ((dict(carried), []) if unfit
+                          else grid_well_ids(shown, carried, self._slide_region_wells()))
         self._clear_region_boxes()
         for i, well in enumerate(found):
             self._add_region_box(circle=well, well_id=named.get(i))
+            self._slide_region_rows[-1][2]._position_well = None if i in carried else named.get(i)
         self._sync_slide_regions_from_boxes()
         want = int(self._slide_wells_expected.value())
         note = "" if not want or want == len(found) else \
             f"  You expected {want} — the detector is reporting what it measured, not what it was told."
-        self._log(f"Found {len(found)} well(s) — {rows} row(s) by {cols} column(s). Each circle is given "
-                  f"the well at its position, row A at the top and column 1 at the left; change any "
-                  f"below. Drag a circle to move it, drag its edge to resize.{note}")
+        turned = int(st.get("view_rot") or 0) % 360
+        view = [w for on, w in ((st.get("view_flip_h"), "mirrored left to right"),
+                                (st.get("view_flip_v"), "flipped top to bottom"),
+                                (turned, f"turned {turned}°")) if on]
+        how = f" ({', '.join(view)})" if view else ""
+        named_how = "" if unfit else (
+            " Each circle is given the well at its position, row A at the top and column 1 at the left, and "
+            "its well is written on it; change any below.")
+        self._log(f"Found {len(found)} well(s) — {s_rows} row(s) by {s_cols} column(s) as the image is "
+                  f"shown{how}.{named_how} Drag a circle to move it, drag its edge to resize.{note}")
+        if unfit:
+            # Only a quarter turn can do this — the detector already refused an image grid past A1..D6 —
+            # so one more quarter turn is always the way back.
+            self._log(f"Shown this way the wells stand in {s_rows} rows by {s_cols} columns, and this app "
+                      f"names at most {MAX_WELL_ROWS} rows by {MAX_WELL_COLS} columns "
+                      f"({_PLATE_ROWS[0]}{_PLATE_COL_NUMBERS[0]} to {_PLATE_ROWS[-1]}"
+                      f"{_PLATE_COL_NUMBERS[-1]}), so no circle was given a well by its position. Press "
+                      f"Rotate 90° once and then Find Wells again, or choose each circle's well below.",
+                      color="orange")
         if unnamed:
             # By row label, the "Well N" the operator reads beside each combo: a circle with no well is
             # left out of the per-well segmentation, so which ones, and why, has to be said here.
@@ -1176,6 +1235,7 @@ class SlideRegionsMixin(_Base):
         self._apply_well_lock(roi)                     # an outline added while locked comes in locked
 
         row = QWidget()
+        row._well_name_item = self._make_outline_name(roi)   # noqa: SLF001 - written in _renumber_region_rows
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
         lbl = QLabel("")
@@ -1244,7 +1304,8 @@ class SlideRegionsMixin(_Base):
             # through it would print the millimetres the operator typed back as if measured. The pixels
             # are what this panel measured; the summary states the derived µm/px once, in its own words.
             upp = None
-        for i, (roi, _combo, row) in enumerate(getattr(self, "_slide_region_rows", []), start=1):
+        for i, (roi, combo, row) in enumerate(getattr(self, "_slide_region_rows", []), start=1):
+            self._write_outline_name(roi, combo, row)
             lbl = getattr(row, "_region_label", None)
             if lbl is None:
                 continue
@@ -1259,6 +1320,42 @@ class SlideRegionsMixin(_Base):
             shown = verdict.upper() if verdict == "check this fit" else verdict
             lbl.setText(swatch + f"Well {i}  {diameter_text(radius, upp)}  {shown}")
             lbl.setToolTip(why)
+
+    @staticmethod
+    def _make_outline_name(roi):
+        """The text that writes an outline's well on the image, as a child of the outline.
+
+        Before it the only link between a well's name and its circle was an 8-colour swatch beside a
+        combo, so a name could not be checked against the slide. A CHILD, so it moves with the outline and
+        leaves the canvas with it; and ``ItemIgnoresTransformations``, so it reads upright and at one size
+        however the view is mirrored, turned or zoomed. It is neither movable nor selectable and has no
+        pyqtgraph drag handler, so a drag that starts on it still moves the outline (or, locked, pans the
+        image) — measured by driving a real drag through the canvas, with and without the name.
+        """
+        from qtpy.QtGui import QColor, QFont, QPen
+        from qtpy.QtWidgets import QGraphicsItem, QGraphicsSimpleTextItem
+        item = QGraphicsSimpleTextItem("", roi)
+        item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        font = QFont()
+        font.setPixelSize(18)
+        font.setBold(True)
+        item.setFont(font)
+        item.setBrush(QColor(255, 255, 255))           # white, edged in black: legible on any field
+        item.setPen(QPen(QColor(0, 0, 0), 1))
+        return item
+
+    @staticmethod
+    def _write_outline_name(roi, combo, row):
+        """Write the row's well on its outline, centred — or "No well" while none is chosen."""
+        from qtpy.QtGui import QTransform
+        item = getattr(row, "_well_name_item", None)
+        if item is None:
+            return
+        item.setText(combo.currentData() or "No well")
+        box = item.boundingRect()
+        item.setTransform(QTransform.fromTranslate(-box.width() / 2.0, -box.height() / 2.0))
+        size = roi.size()
+        item.setPos(float(size[0]) / 2.0, float(size[1]) / 2.0)
 
     def _remove_region_box(self, roi, row_widget):
         rows = getattr(self, "_slide_region_rows", [])

@@ -117,10 +117,11 @@ def test_find_wells_leaves_a_circle_unset_when_its_positions_well_is_acquired(_a
 
 # ---- the real window, on the synthetic slide of round wells ---------------------------------------
 
-def _well_slide_window(tmp_path, monkeypatch):
+def _well_slide_window(tmp_path, monkeypatch, before=None):
     """A real TargetingWindow holding ``gui_flows.make_well_slide``'s 2 x 3 slide, Find Wells pressed
     with the REAL detector. Returns ``(tw, logged)``; every log line the window writes lands in
-    ``logged``, and a modal warning fails the test instead of hanging it."""
+    ``logged``, and a modal warning fails the test instead of hanging it. ``before(tw)`` runs after the
+    image is loaded and before Find Wells is pressed — what the operator does to the view first."""
     from raman.app import dialogs, gui_flows
     from raman.core import qt_worker
     from raman.targeting.test_opening_a_slide_cut_well import _real_window
@@ -133,6 +134,8 @@ def _well_slide_window(tmp_path, monkeypatch):
     tw._apply_bf_loaded(tw._read_bf_arrays(str(path)))
     tw._slide_wells_shape_circles.setChecked(True)
     tw._slide_wells_expected.setValue(6)
+    if before is not None:
+        before(tw)
     tw._on_find_wells()
     assert len(tw._slide_region_rows) == 6, "control: the detector found the six wells"
     return tw, logged
@@ -183,6 +186,190 @@ def test_find_wells_names_every_circle_by_its_position_on_the_well_slide(_app, t
     assert chk.isEnabled() and chk.isChecked() and chk.text() == "Segment each well separately", \
         (chk.text(), chk.isEnabled(), chk.isChecked())
     assert any("row A at the top" in m for m in logged), logged
+
+
+# ---- the names follow the view the operator is looking at ------------------------------------------
+#
+# The verifier, 2026-09-21, on the real culture array: Find Wells named by the IMAGE grid whatever the
+# view showed. Mirrored (which the app offers because the Keyence image is mirrored against the stage),
+# 12 of 15 names differed from where their circles are drawn and the top-left circle was A5; rotated
+# 90°, 14 of 15 differed. The log still said "row A at the top and column 1 at the left".
+
+def _screen_names(tw):
+    """Each row's well by where the canvas DRAWS its circle — the centre mapped through the real
+    ViewBox (mirror, flip) and the real QGraphicsView (the 90° turns) — rows by on-screen y (top = A),
+    columns by on-screen x (left = 1). Read off the drawing, not off the rule under test."""
+    from qtpy.QtCore import QPointF
+    vb = tw._plot.getViewBox()
+    pts = []
+    for i, (_roi, _c, row) in enumerate(tw._slide_region_rows):
+        c = row._well_circle
+        p = tw._plot.mapFromScene(vb.mapViewToScene(QPointF(float(c["cx"]), float(c["cy"]))))
+        pts.append((i, float(p.x()), float(p.y())))
+
+    def _bands(axis):
+        # A gap over half the widest one starts a new band: row pitch is ~2.6 radii, jitter a pixel.
+        s = sorted(pts, key=lambda p: p[axis])
+        cut = 0.5 * max(b[axis] - a[axis] for a, b in zip(s, s[1:]))
+        band, out = 0, {}
+        for k, p in enumerate(s):
+            band += 1 if k and p[axis] - s[k - 1][axis] > cut else 0
+            out[p[0]] = band
+        return out
+    rows, cols = _bands(2), _bands(1)
+    return [f"{'ABCD'[rows[i]]}{cols[i] + 1}" for i in range(len(pts))]
+
+
+def _orient(flip_h=False, flip_v=False, turns=0):
+    """The operator's own orientation controls: the two checkable buttons, and the Rotate 90° slot."""
+    def _do(tw):
+        tw._btn_flip_h.setChecked(flip_h)
+        tw._btn_flip_v.setChecked(flip_v)
+        for _ in range(turns):
+            tw._on_rotate()
+    return _do
+
+
+@pytest.mark.parametrize("flip_h, flip_v, turns", [
+    (False, False, 0), (True, False, 0), (False, True, 0), (False, False, 1), (False, False, 2),
+    (False, False, 3), (True, False, 1)])
+def test_find_wells_names_each_circle_where_the_view_draws_it(
+        _app, tmp_path, monkeypatch, flip_h, flip_v, turns):
+    tw, logged = _well_slide_window(tmp_path, monkeypatch, before=_orient(flip_h, flip_v, turns))
+    assert (bool(tw._state.get("view_flip_h")), bool(tw._state.get("view_flip_v")),
+            int(tw._state.get("view_rot") or 0)) == (flip_h, flip_v, 90 * turns), "control: the view"
+    want = _screen_names(tw)
+    if not (flip_h or flip_v or turns):
+        assert want == _position_names(tw), "control: unturned, the drawing IS the image grid"
+    got = [c.currentData() for _r, c, _w in tw._slide_region_rows]
+    assert got == want, f"named {got}, but the circles are drawn as {want}"
+    said = [m for m in logged if m.startswith("Found 6 well(s)")]
+    assert said and "row A at the top" in said[0], logged
+    if flip_h or flip_v or turns:
+        assert "as the image is shown" in said[0], "the log must say whose top and left it means"
+    for on, words in ((flip_h, "mirrored left to right"), (flip_v, "flipped top to bottom"),
+                      (turns, f"turned {90 * turns}°")):
+        assert (words in said[0]) == bool(on), f"the log must say the view is {words} exactly when it is"
+
+
+def test_shown_grid_turns_the_detectors_grid_the_way_the_view_does():
+    """The pure rule, probed at one corner and one inner position with distinct row and column so a
+    swapped pair cannot pass. Image grid 2 rows x 3 columns; a quarter turn is clockwise, as
+    ``QGraphicsView.rotate`` turns the canvas."""
+    found = [{"row": 0, "col": 0}, {"row": 1, "col": 1}, {"cx": 1.0},
+             {"row": 1, "col": 2}]                  # the far corner: the grid is 2 x 3
+    for view, dims, corner, inner in (
+            ((False, False, 0), (2, 3), (0, 0), (1, 1)),
+            ((True, False, 0), (2, 3), (0, 2), (1, 1)),
+            ((False, True, 0), (2, 3), (1, 0), (0, 1)),
+            ((False, False, 90), (3, 2), (0, 1), (1, 0)),
+            ((False, False, 180), (2, 3), (1, 2), (0, 1)),
+            ((False, False, 270), (3, 2), (2, 0), (1, 1)),
+            ((True, False, 90), (3, 2), (2, 1), (1, 0))):
+        shown, n_rows, n_cols = tsr.shown_grid(found, *view)
+        assert (n_rows, n_cols) == dims, view
+        assert (shown[0]["row"], shown[0]["col"]) == corner, view
+        assert (shown[1]["row"], shown[1]["col"]) == inner, view
+        assert "row" not in shown[2], "a circle with no grid position keeps none"
+    assert found[0] == {"row": 0, "col": 0}, "the detector's own record is not rewritten"
+
+
+def test_a_view_that_stands_the_wells_in_more_rows_than_a_to_d_names_none_and_says_what_to_do(
+        _app, monkeypatch):
+    """Five wells in a row, turned a quarter: five rows on screen, and the plate has four. Any name would
+    be a guess in a frame the operator is not looking at, so none is given, and the log says why."""
+    from raman.targeting.test_slide_wells_panel import _WELLS, _find_wells
+    five = [{**_WELLS[0], "cx": 4000.0 + 7000.0 * k, "row": 0, "col": k} for k in range(5)]
+    f, _cov, _host = _find_wells(_app, monkeypatch, wells=five, expected=5)
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["A1", "A2", "A3", "A4", "A5"], \
+        "control: unturned, the row of five is named"
+    f, _cov, _host = _find_wells(_app, monkeypatch, wells=five, expected=5, state={"view_rot": 90})
+    assert len(f._slide_region_rows) == 5, "every circle is still placed"
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == [""] * 5
+    assert not (f._state.get("slide_regions") or {})
+    said = [m for m in f._logged if "5 rows" in m]
+    assert said, "the operator must be told why no well was named: " + " | ".join(f._logged)
+    assert "Find Wells again" in said[0] and "choose" in said[0].lower(), said[0]
+    assert not any("Each circle is given the well" in m for m in f._logged), \
+        "the log must not claim a naming that was not made"
+
+
+def test_find_wells_again_after_turning_the_view_renames_what_it_named_and_keeps_the_operators(
+        _app, monkeypatch):
+    """A name Find Wells gave is not the operator's choice. Mirroring the view and pressing Find Wells
+    again has to rename those circles for the new view — it used to carry every one of them over as
+    "the wells you had already chosen" — while a well the operator DID choose still stands."""
+    from raman.targeting.test_slide_wells_panel import _WELLS, _find_wells, _find_wells_again
+    f, _cov, _host = _find_wells(_app, monkeypatch, expected=2)
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["A1", "A2"], "control"
+    f._state["view_flip_h"] = True
+    f._logged.clear()
+    _find_wells_again(f, monkeypatch, _WELLS)
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["A2", "A1"], \
+        "mirrored, the left-hand circle on screen is the second one"
+    assert not any("Kept the wells you had already chosen" in m for m in f._logged), f._logged
+
+    first = f._slide_region_rows[0][1]
+    first.setCurrentIndex(first.findData("D6"))                   # now the operator chooses one
+    f._state["view_flip_h"] = False
+    f._logged.clear()
+    _find_wells_again(f, monkeypatch, _WELLS)
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["D6", "A2"]
+    assert any("Kept the wells you had already chosen" in m and "D6" in m for m in f._logged), f._logged
+    # ...and it is still the operator's on the press after that: carrying it must not turn it into a
+    # name Find Wells gave, or the next turn of the view would rename it.
+    f._state["view_flip_h"] = True
+    _find_wells_again(f, monkeypatch, _WELLS)
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["D6", "A1"]
+
+
+# ---- each outline carries its well on the image ----------------------------------------------------
+
+def _drawn_name(roi):
+    """The text item this outline carries, or ``None``."""
+    from qtpy.QtWidgets import QGraphicsSimpleTextItem
+    found = [it for it in roi.childItems() if isinstance(it, QGraphicsSimpleTextItem)]
+    assert len(found) <= 1, "one name per outline"
+    return found[0] if found else None
+
+
+def test_each_outline_carries_its_well_on_the_image_and_follows_the_combo(_app, monkeypatch):
+    from qtpy.QtWidgets import QGraphicsItem
+    from raman.targeting.test_slide_wells_panel import _find_wells
+    f, _cov, _host = _find_wells(_app, monkeypatch, expected=2)
+    items = [_drawn_name(roi) for roi, _c, _w in f._slide_region_rows]
+    assert all(it is not None for it in items), "every outline must carry its well"
+    assert [it.text() for it in items] == ["A1", "A2"]
+    for (roi, _c, _w), it in zip(f._slide_region_rows, items):
+        size = roi.size()
+        assert (it.pos().x(), it.pos().y()) == pytest.approx((size[0] / 2.0, size[1] / 2.0)), \
+            "the name sits at the outline's centre"
+        assert it.flags() & QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, \
+            "upright and readable however the view is mirrored, turned or zoomed"
+    combo = f._slide_region_rows[1][1]
+    combo.setCurrentIndex(combo.findData("C4"))
+    assert _drawn_name(f._slide_region_rows[1][0]).text() == "C4", "the name follows the combo"
+    combo.setCurrentIndex(combo.findData(""))
+    assert _drawn_name(f._slide_region_rows[1][0]).text() == "No well"
+
+
+def test_the_drawn_name_sits_on_its_circle_on_screen_and_reads_upright(_app, tmp_path, monkeypatch):
+    """The rendered check: mirrored and turned, each name's centre on screen is its circle's centre on
+    screen, and the name is drawn neither mirrored nor turned."""
+    from qtpy.QtCore import QPointF
+    tw, _logged = _well_slide_window(tmp_path, monkeypatch, before=_orient(True, False, 1))
+    vb = tw._plot.getViewBox()
+    vb.updateMatrix()                                # what a paint would do; the offscreen view never paints
+    for roi, combo, row in tw._slide_region_rows:
+        it = _drawn_name(roi)
+        assert it is not None and it.text() == combo.currentData()
+        dt = it.deviceTransform(tw._plot.viewportTransform())
+        c = row._well_circle
+        want = tw._plot.mapFromScene(vb.mapViewToScene(QPointF(float(c["cx"]), float(c["cy"]))))
+        at = dt.map(it.boundingRect().center())
+        assert (at.x(), at.y()) == pytest.approx((want.x(), want.y()), abs=1.5), combo.currentData()
+        assert (dt.m11(), dt.m12(), dt.m21(), dt.m22()) == pytest.approx((1.0, 0.0, 0.0, 1.0)), \
+            "the name is drawn mirrored or turned"
 
 
 def test_segment_cells_segments_the_named_wells_and_names_the_circle_it_skipped(
