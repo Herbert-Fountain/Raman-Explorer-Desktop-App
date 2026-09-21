@@ -444,6 +444,7 @@ class AcquisitionMixin(_Base):
                     cell_group[int(_cid)] = _safe
                     _keep.add(int(_cid))
             cells = [c for c in cells if int(c.get("id", -1)) in _keep]
+        cells = self._cap_banding_cells_per_well(cells)
         if not cells:
             return None
         pix = _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
@@ -452,6 +453,49 @@ class AcquisitionMixin(_Base):
         ids = _np_gc.array([int(c.get("id", i + 1))
                             for i, c in enumerate(cells)], dtype=int)
         return cells, stg, ids, cal.transform, cell_group
+
+    def _cap_banding_cells_per_well(self, cells):
+        """Apply the operator's per-well sample size to the FOCAL-BAND candidate list.
+
+        The band path never reaches ``plan_gated_targets``, where the cap binds for the
+        whole-population export: ``_compute_band_plan`` bins these cells and ``_export_one_band``
+        writes straight out of the band plan. So the cap is applied here, once, BEFORE the bands are
+        assigned — the band list, the band preview and every band's export then inherit one sampled
+        set. Applying it per band instead would multiply it by the number of bands.
+
+        The well a cell belongs to is derived the way the export planner derives it, from
+        ``slide_regions`` and the circular wells' shapes (so a cell on the PDMS between two wells is
+        not counted into either). That has to happen on COPIES: ``stamp_wells`` copies rather than
+        tagging the live whole-slide segmentation, and ``band_plan["cells"]`` must stay those live
+        dicts, because ``_export_one_band`` re-reads ``c["excluded"]`` off them to honour an exclusion
+        made after Compute Bands. So the copies decide which ids survive and the originals ship. No
+        slide regions → no ``well`` on any cell → one group, which is the cap's documented
+        single-coverslip behaviour.
+        """
+        cap = self._max_cells_per_well()
+        if cap <= 0 or not cells:
+            return cells
+        from raman.core import acquisition_session as _ras_cap
+        from raman.targeting.targeting_export import cap_cells_per_well as _ccpw
+        # The SAME seed the whole-population export draws with, so an operator who checks the gated
+        # preview and then computes bands acquires that subsample, not a second independent one.
+        _draft_cap = self._state.get("draft_round")
+        _seed_cap = _ras_cap.round_target_seed(
+            getattr(_draft_cap, "session_id", None) if _draft_cap else None)
+        _regions_cap = self._state.get("slide_regions")
+        if _regions_cap:
+            from raman.session.capture_split import stamp_wells as _stamp_cap
+            _tagged = _stamp_cap(cells, _regions_cap,
+                                 self._state.get("slide_region_wells") or None)
+        else:
+            _tagged = cells
+        _kept, _n_dropped = _ccpw(_tagged, cap, _seed_cap)
+        _keep_ids = {int(c.get("id", -1)) for c in _kept}
+        if _n_dropped:
+            self._log(f"Per-well sample size {cap}: {_n_dropped} cell(s) are left out of the focal-band "
+                      f"plan. To include more, raise \"Maximum cells per well\" and press Compute "
+                      f"Bands again.", color="gray")
+        return [c for c in cells if int(c.get("id", -1)) in _keep_ids]
 
     def _reset_band_lifecycle(self):
         """A new round re-mounts the coverslip, so the previous round's band-INDEX-keyed state
@@ -684,7 +728,33 @@ class AcquisitionMixin(_Base):
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
-                    sampler=self._cached_sample_points, order_seed=_seed)
+                    sampler=self._cached_sample_points, order_seed=_seed,
+                    max_per_well=self._max_cells_per_well())
+
+    def _max_cells_per_well(self):
+        """The per-well sample size the operator set, or 0 = every cell (the decided default).
+
+        ``getattr`` because the headless export harnesses stand a window up from the widgets the
+        export path reads, and a window with no such control has no cap — not a cap of nothing.
+        """
+        spin = getattr(self, "_max_per_well_spin", None)
+        return int(spin.value()) if spin is not None else 0
+
+    def _seconds_per_spectrum(self):
+        """Integration × accumulations, or None when no integration time has been typed.
+
+        None rather than 0 so the preview shows NO duration instead of "0 s": an operator who has
+        not stated an integration time must not be handed a fabricated number."""
+        integ = getattr(self, "_integration_spin", None)
+        accum = getattr(self, "_accum_spin", None)
+        if integ is None or accum is None:
+            return None
+        from raman.core.acquisition_time import time_per_spot_s as _tps
+        try:
+            return _tps(float(integ.value()), int(accum.value())) or None
+        except ValueError:                 # a nonsensical accumulation count is the group's problem
+            _logger.debug("no export time estimate: bad integration/accumulation", exc_info=True)
+            return None
 
     def _write_plan(self, plan, out_path, *, scope="all gated cells"):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
@@ -1537,7 +1607,8 @@ class AcquisitionMixin(_Base):
                 prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
                 rms_max=prev["max_rms"], scope=prev["scope"],
                 gate_desc=prev["gate_desc"], blanks_placed=prev["blanks_placed"],
-                pre_clipped=(prev.get("band_idx") is not None))))
+                pre_clipped=(prev.get("band_idx") is not None),
+                seconds_per_spectrum=self._seconds_per_spectrum())))
         reason = self._export_block(prev)
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
@@ -1580,11 +1651,21 @@ class AcquisitionMixin(_Base):
             return msg
         if _tex.export_needs_confirm(prev["summary"]):
             s = prev["summary"]
+            # On a slide the aggregate is N different losses. Name the wells and their RATES here,
+            # at the one moment the operator is deciding: the clip takes each well's outer annulus,
+            # so a well at 19.5 % and a well at 0.0 % are no longer measuring the same population,
+            # and nothing downstream can recover that from the exported point list.
+            _by_well = _tex.hull_loss_by_well_lines(s)
+            _per_well = ("\n\nPer coverslip — the clip takes each well's OUTER edge first, so these "
+                         "wells are no longer comparable to the ones that lost nothing:\n  "
+                         + "\n  ".join(_by_well)
+                         + "\n\nAdding a landmark at the outward extreme of each perimeter well "
+                           "shrinks this.") if _by_well else ""
             if not dialogs.confirm(
                 self,
                 f"{s.n_dropped_outside_hull} cell(s) fall outside the landmark "
                 f"hull and will NOT be measured — their stage coordinates would "
-                f"extrapolate the fit past the outer fiducials.\n\nExport the "
+                f"extrapolate the fit past the outer fiducials.{_per_well}\n\nExport the "
                 f"remaining {s.n_cells_exported} cell(s)?", destructive=True):
                 return "Cancelled — cells outside the landmark hull were not exported."
         return self._export_gated_targets()
@@ -2645,6 +2726,13 @@ class AcquisitionMixin(_Base):
             self._tbl_acq_sens.setVisible(True)
         except Exception as _e:
             _logger.debug(f"[acq-time] estimate failed: {_e}")
+        # The export preview carries the SAME integration time as its own run estimate, and a number
+        # that only updates in one of the two places is the one the operator reads at the wrong moment.
+        try:
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh after a time-estimate change skipped",
+                          exc_info=True)
 
     def _select_band(self, band_idx):
         """Highlight a band WITHOUT exporting — INSTANT: just restyle the row

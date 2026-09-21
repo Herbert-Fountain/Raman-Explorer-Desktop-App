@@ -153,6 +153,7 @@ class _TargetingSurface(Protocol):
     _sb_font: "QSpinBox"
     _blank_spin: "QSpinBox"
     _pts_per_cell_spin: "QSpinBox"
+    _max_per_well_spin: "QSpinBox"            # per-well sample size (0 = every cell)
     _focal_tile_spin: "QSpinBox"              # hidden / legacy
     _spn_fl_dx: "QSpinBox"               # FL-to-BF alignment nudge, X, in full-res pixels
     _spn_fl_dy: "QSpinBox"               # FL-to-BF alignment nudge, Y, in full-res pixels

@@ -282,6 +282,12 @@ class SessionMixin(_Base):
             "pixel_size_um": float(self._pxsz_spin.value()),
             "blanks": int(self._blank_spin.value()),
             "points_per_cell": int(self._pts_per_cell_spin.value()),
+            # The per-well sample size the run was bounded by (0 = every cell). Saved because the
+            # per-well export route reopens a bundle per well: without it the box reverts to "All
+            # cells" on every reopen, so whether a well was bounded would depend on the operator
+            # retyping the number once per coverslip, and the session would hold no record that a
+            # bound was ever in force.
+            "max_cells_per_well": int(self._max_per_well_spin.value()),
             # Acquisition provenance + time-estimate inputs (Target Setup
             # "Acquisition & time estimate" section).
             "laser_power_mw": float(self._laser_power_spin.value()),
@@ -1230,6 +1236,15 @@ class SessionMixin(_Base):
             self._blank_spin.setValue(int(manifest["blanks"]))
         if manifest.get("points_per_cell") is not None:
             self._pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
+        # UNCONDITIONAL, for the reason spelled out at the Output CSV restore below: one window serves
+        # the whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN
+        # well's sample size" — well B1 would then be bounded by a number chosen for coverslip A1.
+        # Junk is read as the default rather than raised: this restore sits above the cells, gates,
+        # fluorescence and slide-region restores, and an exception here would abort all of them.
+        try:
+            self._max_per_well_spin.setValue(int(manifest.get("max_cells_per_well") or 0))
+        except (TypeError, ValueError):
+            self._max_per_well_spin.setValue(0)
         # Acquisition provenance + time-estimate inputs (setters' valueChanged
         # refresh the estimate; the objective combo does not, so refresh once).
         if manifest.get("laser_power_mw") is not None:
@@ -1245,8 +1260,15 @@ class SessionMixin(_Base):
             _acb()
         if manifest.get("focal_tile_um") is not None:
             self._focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
-        if manifest.get("output_csv"):
-            self._out_csv_edit.setText(manifest["output_csv"])
+        # UNCONDITIONAL, and for the reason the sibling _restore_* methods are: one window is reused
+        # for the whole run, so "assign only if the bundle names one" means "keep the PREVIOUSLY-OPEN
+        # session's path". Every well a slide is cut into records output_csv as "" (see
+        # slide_bundle.build_well_bundle_manifest), so opening A2 after exporting A1 left A1's file
+        # name in the box and A2's export overwrote A1's point list AND its manifest, with no warning
+        # — eighteen wells collapsing onto one file. The fallback is derived from the bundle's own
+        # path, so each well gets a distinct CSV beside its own session.
+        from raman.targeting.pointlist_export import default_point_list_path as _dplp
+        self._out_csv_edit.setText(manifest.get("output_csv") or _dplp(path))
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))

@@ -488,6 +488,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                                ("_pxsz_spin", "valueChanged"),
                                ("_blank_spin", "valueChanged"),
                                ("_pts_per_cell_spin", "valueChanged"),
+                               ("_max_per_well_spin", "valueChanged"),
                                ("_focal_tile_spin", "valueChanged"),
                                ("_band_tol_spin", "valueChanged"),
                                ("_out_csv_edit", "textEdited"),
@@ -1100,6 +1101,27 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         except Exception:
             blank_spin.setValue(10)
         grp4_layout.addRow("Blanks:", blank_spin)
+
+        # Per-well sample size. Nothing else bounds a well-slide run: the only other cap in the
+        # planner is the fluorescence one, and a PDMS well slide has no fluorescence, so "every cell"
+        # was the only option — ~8,400 in-hull points on the real 18-well slide. 0 = every cell,
+        # which is the decided default; a lower number draws that many cells at random WITHIN each
+        # well (never the first N, which would select on segmentation order and so on size and
+        # position). The estimated run time beside the export preview follows this immediately.
+        max_per_well_spin = QSpinBox()
+        self._max_per_well_spin = max_per_well_spin
+        max_per_well_spin.setRange(0, 100000)
+        max_per_well_spin.setValue(0)
+        max_per_well_spin.setSpecialValueText("All cells")     # 0 reads as the default, not as zero
+        max_per_well_spin.setToolTip(
+            "How many cells to target in EACH well (coverslip). \"All cells\" targets every cell "
+            "the segmentation found. A lower number draws that many at random within each well, so "
+            "the subsample is not biased by cell size or position, and reproducibly — a re-export "
+            "targets the same cells. Watch the estimated acquisition time beside the export "
+            "preview.")
+        max_per_well_spin.valueChanged.connect(
+            lambda _=None: self._refresh_export_preview())
+        grp4_layout.addRow("Maximum cells per well:", max_per_well_spin)
 
         # Sample points per cell: 1 = one target at the cell centre (classic);
         # >1 places deliberate points inside each cell (centre + shape-adaptive

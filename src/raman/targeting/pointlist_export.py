@@ -37,6 +37,22 @@ def sanitize_name(name: str) -> str:
     return cleaned
 
 
+def default_point_list_path(session_path) -> str:
+    """The point list that belongs to the session at ``session_path`` — its own path with the
+    extension replaced by ``_point_list.csv``. ``""`` when there is no session on disk.
+
+    Named here, once, because it is what keeps a MULTI-COVERSLIP slide's wells from writing over
+    each other. Every well of a slide is a separate bundle (``<exp>/wells/A1.zip``,
+    ``…/A2.zip``, …), so deriving the CSV from the bundle gives each well a distinct file beside
+    its own session and needs no new stored field: the well id is already in the bundle's name.
+    ``targeting_session._restore_params`` installs this whenever the opened bundle does not name a
+    path of its own, which is every well ``slide_bundle.write_well_bundle`` writes.
+    """
+    if not session_path:
+        return ""
+    return os.path.splitext(str(session_path))[0] + "_point_list.csv"
+
+
 def assign_focal_tiles(coords, tile_um):
     """Partition points into square spatial tiles of ``tile_um`` side length, for
     splitting an export into areas each small enough to share one focal plane
