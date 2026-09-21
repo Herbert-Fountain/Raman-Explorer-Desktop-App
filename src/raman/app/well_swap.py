@@ -66,17 +66,17 @@ class WellSwapDriver:
         "shape_clusters",       # shape_clusters_panel: morphology clustering
         "ml-train",             # ml_panel: train/evaluate — its on_done writes savable ml_runs, so a swap
                                 # mid-train must cancel it (the run's compute checks task.cancelled → None)
-        "debris_filter",        # targeting_gating._on_remove_debris: its on_done EXCLUDES cells in the
-                                # active well's own state, audits a row per cell and marks the session
-                                # dirty, so well A's verdicts must not land on well B (the handler's
-                                # for_well stamp is the second layer, for routes that never get here)
     )
-    # The full set of worker groups a swap quiesces. Neither the band-build nor Find Wells is in
-    # CANCEL_GROUPS, because for both a bare cancel_group would STRAND something a suppressed terminal
-    # callback was the only thing that cleared: they go through ExploreWindow.cancel_build (its busy
-    # flag) and SlideRegionsMixin.cancel_find_wells (the Find Wells button, which its on_done and
-    # on_error are the only places that re-enable).
-    QUIESCED_GROUPS = ("band-build", "find_wells") + CANCEL_GROUPS
+    # The full set of worker groups a swap quiesces. None of the three named here is in CANCEL_GROUPS,
+    # because for each a bare cancel_group would STRAND something a suppressed terminal callback was the
+    # only thing that cleared: they go through ExploreWindow.cancel_build (its busy flag),
+    # SlideRegionsMixin.cancel_find_wells (the Find Wells button, which its on_done and on_error are the
+    # only places that re-enable) and GatingMixin.cancel_debris_run (the Remove Debris group's own
+    # progress bar, which only _apply and _err put away). The debris run's on_done EXCLUDES cells in the
+    # active well's own state, audits a row per cell and marks the session dirty, so well A's verdicts
+    # must not land on well B — the handler's for_well stamp is the second layer, for routes that never
+    # get here at all.
+    QUIESCED_GROUPS = ("band-build", "find_wells", "debris_filter") + CANCEL_GROUPS
 
     def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None,
                  get_captures=None):
@@ -145,9 +145,10 @@ class WellSwapDriver:
         """Cancel every in-flight compute worker that could apply well-A's result onto well-B.
 
         The band-build goes through :meth:`ExploreWindow.cancel_build` (cancel + un-strand the busy
-        flag) and Find Wells through :meth:`SlideRegionsMixin.cancel_find_wells` (cancel + give its
-        button back); every other grouped worker via :func:`qt_worker.cancel_group`. Un-grouped Targeting /
-        perplexity workers are NOT reached here — they are classified documented-safe by the
+        flag), Find Wells through :meth:`SlideRegionsMixin.cancel_find_wells` (cancel + give its
+        button back) and the Remove Debris pass through :meth:`GatingMixin.cancel_debris_run` (cancel +
+        take its progress bar down); every other grouped worker via :func:`qt_worker.cancel_group`.
+        Un-grouped Targeting / perplexity workers are NOT reached here — they are classified documented-safe by the
         worker-quiesce guard test (see ``test_well_swap.py``); the forced-sync destination rebuild
         overwrites ``_art`` regardless, and the fully fail-safe per-swap epoch stamp is deferred (plan
         WORKER-QUIESCE ROBUSTNESS note).
@@ -168,6 +169,14 @@ class WellSwapDriver:
             self._tw.cancel_find_wells()
         except Exception:
             _logger.debug("cancel_find_wells during quiesce failed", exc_info=True)
+        # Remove Debris: cancel AND take down the progress bar that group owns, for the same reason. A
+        # 73 s pass stopped by a bare cancel_group left its bar frozen mid-run on the NEW well, because
+        # _apply / _err are the only places it is put away and qt_worker delivers neither for a cancelled
+        # task. That method also tells the operator the pass was stopped — this one says nothing itself.
+        try:
+            self._tw.cancel_debris_run()
+        except Exception:
+            _logger.debug("cancel_debris_run during quiesce failed", exc_info=True)
         for group in self.CANCEL_GROUPS:
             try:
                 _qw.cancel_group(group)

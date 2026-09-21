@@ -21,8 +21,10 @@ else:
 
 
 #: The ``qt_worker`` group the Remove Debris pass runs under. One name for the two sides of it: the
-#: dispatch in :meth:`GatingMixin._on_remove_debris` and the active-well swap's cancel
-#: (:attr:`raman.app.well_swap.WellSwapDriver.CANCEL_GROUPS`). A second spelling of it in either place
+#: dispatch in :meth:`GatingMixin._on_remove_debris` and the cancel in :meth:`GatingMixin.cancel_debris_run`,
+#: which is what the active-well swap calls (it is listed in
+#: :attr:`raman.app.well_swap.WellSwapDriver.QUIESCED_GROUPS`, never in ``CANCEL_GROUPS``, because a
+#: bare ``cancel_group`` would strand the pass's progress bar). A second spelling of it in either place
 #: would be a cancel that silently stops nothing.
 _DEBRIS_GROUP = "debris_filter"
 
@@ -550,18 +552,24 @@ class GatingMixin(_Base):
         # NEVER rewrites an existing debris record — deliberate, and tested, because that record is the
         # evidence the verdict was judged on — so the pass would re-judge every object for minutes and
         # then report "Excluded 0 of N object(s) as debris", which an operator reads as "the rule found
-        # nothing on this image". Refused rather than warned-and-run, because the 73 s buys nothing at
-        # all; and refused rather than restore-then-run, because freeing the exclusions first and THEN
-        # dispatching an async pass loses them outright whenever that pass is cancelled or its verdicts
-        # are discarded — the three `_apply` paths below. So the operator withdraws them deliberately,
-        # with the audit rows that go with a withdrawal, and presses again.
+        # nothing on this image". Refused rather than restore-then-run, because freeing the exclusions
+        # first and THEN dispatching an async pass loses them outright whenever that pass is cancelled
+        # or its verdicts are discarded — the three `_apply` paths below. So the operator withdraws them
+        # deliberately, with the audit rows that go with a withdrawal, and presses again.
+        #
+        # The refusal states the RECORD RULE and predicts NO OUTCOME. It used to end "this pass would
+        # take minutes and exclude nothing", which is false whenever the image holds an object no
+        # verdict names: `mark` skips only the cells that already carry the record, so a re-run judges
+        # every other object and can exclude more of them. Two states reach it — a cell drawn by hand
+        # after the pass (`_commit_cell_draw` appends it with no verdict), and an image whose wells were
+        # not fitted when the rule first ran, where the darkness arm judged nothing at all and the
+        # handler's own unjudged-darkness line says to "run it again to bring the darkness arm in".
         _already = sum(1 for c in cells if c.get("excl_reason") == _pre_dbx.REASON)
         if _already:
             self._log(f"Remove debris: {_already} of {len(cells)} object(s) on this image are already "
-                      f"excluded as debris, and a verdict already on record is never re-judged — this "
-                      f"pass would take minutes and exclude nothing. Press Restore Debris Exclusions "
-                      f"first, then Remove Debris again to run the rule over every object.",
-                      color="orange")
+                      f"excluded as debris, and a verdict already on record is never re-judged. Press "
+                      f"Restore Debris Exclusions first, then Remove Debris again to run the rule over "
+                      f"every object.", color="orange")
             return
         self._set_debris_progress(0.0)      # the panel's own bar, up for the whole pass
         # Read on the GUI thread, before the worker starts — a widget must never be touched off it.
@@ -705,6 +713,33 @@ class GatingMixin(_Base):
         _qw.run_task(_compute, on_done=_apply, on_error=_err,
                      on_progress=self._set_debris_progress,
                      group=_DEBRIS_GROUP, name="debris_filter")
+
+    def cancel_debris_run(self):
+        """Stop an in-flight Remove Debris pass and TAKE ITS PROGRESS BAR DOWN. The swap's quiesce hook.
+
+        Not a bare ``qt_worker.cancel_group``: a cancelled task delivers no terminal callback
+        (``Task._deliver_terminal`` returns before ``on_done`` when the flag is set), and ``_apply`` /
+        ``_err`` are the only two places the bar is put away — so a bare cancel left it frozen at the
+        fraction the pass had reached, on the well the operator had just moved to, indefinitely and with
+        nothing said. That is the ``ExploreWindow.cancel_build`` stranding in a third place, and this is
+        :meth:`~raman.targeting.targeting_slide_regions.SlideRegionsMixin.cancel_find_wells`'s shape
+        exactly, which is why :meth:`raman.app.well_swap.WellSwapDriver.quiesce_workers` routes this
+        group through here instead of listing it in ``CANCEL_GROUPS``.
+
+        Gated on the cancel having actually STOPPED something, per ``qt_worker.cancel_group``'s own rule
+        for cleanup that is not private to the cancelled task: on a swap with no pass running there is
+        no bar to take down (taking it down anyway would hide one a LATER press had just put up) and no
+        run to report.
+
+        The verdicts of a stopped pass are not applied anywhere, so the message says what to do next:
+        press Remove Debris again on the well you want it for.
+        """
+        from raman.core import qt_worker as _qw
+        if _qw.cancel_group(_DEBRIS_GROUP) is None:
+            return
+        self._set_debris_progress(None)
+        self._log("Remove Debris was stopped because another well was opened; nothing was excluded. "
+                  "Press Remove Debris again on the well you want it for.", color="orange")
 
     def _on_restore_debris(self):
         """Undo every debris exclusion, audited. Other reasons are untouched: a manual click and a

@@ -289,10 +289,19 @@ def test_a_second_press_is_REFUSED_and_names_the_button_to_press_first(monkeypat
     second press used to spend minutes re-judging every object and then report "Excluded 0 of N
     object(s) as debris", which an operator reads as "the rule found nothing on this image".
 
-    Refused before the dispatch, not warned-and-run: the pass is 73 s on a real well and would change
-    nothing. Refused rather than restore-then-run, because freeing the exclusions first and THEN
-    dispatching an async pass loses them outright whenever that pass is cancelled or its verdicts are
-    discarded (a well swap, a re-segmentation) — the handler's own three discard paths.
+    Refused before the dispatch, not warned-and-run: the pass is 73 s on a real well and re-judges
+    nothing already on record. Refused rather than restore-then-run, because freeing the exclusions
+    first and THEN dispatching an async pass loses them outright whenever that pass is cancelled or its
+    verdicts are discarded (a well swap, a re-segmentation) — the handler's own three discard paths.
+
+    The refusal states the RECORD RULE and does not predict an outcome, because the outcome it used to
+    predict ("this pass would take minutes and exclude nothing") is false whenever the image holds an
+    object no verdict names — object 1 here, and in the app a cell drawn by hand after the pass, or
+    EVERY object on an image whose wells had not been fitted when the rule first ran (with no well
+    circle the darkness arm judges nothing at all: test_debris_filter.py, unwalled → unjudged_dark ==
+    len(cells)). `mark` skips only the cells that already carry the record; a re-run judges the rest and
+    can exclude more. Predicting otherwise contradicts the handler's own advice two log lines earlier —
+    "Detect the well circles and run it again to bring the darkness arm in".
     """
     called = []
     cells = [_handler_cells()[0], _debris_cell()]
@@ -309,6 +318,12 @@ def test_a_second_press_is_REFUSED_and_names_the_button_to_press_first(monkeypat
     assert "Restore Debris Exclusions" in said, \
         f"the refusal does not name the button to press first: {said!r}"
     assert "1 of 2" in said, f"the refusal does not say how many are already out: {said!r}"
+    assert "never re-judged" in said, f"the refusal does not state the record rule: {said!r}"
+    assert cells[0].get("excl_reason") is None, "premise: this image holds an object never judged"
+    for claim in ("exclude nothing", "excludes nothing", "nothing would be excluded"):
+        assert claim not in said, (
+            f"the refusal predicts an outcome the rule contradicts: object {cells[0]['id']} carries no "
+            f"verdict, so a re-run judges it and can exclude it — {said!r}")
 
 
 def test_the_only_progress_surface_the_handler_drives_is_the_panels_own_bar(monkeypatch):
@@ -341,6 +356,48 @@ def test_a_debris_run_that_RAISES_still_puts_the_progress_bar_away(monkeypatch):
 
     assert ns._set_debris_progress.call_args_list[-1].args[0] is None, \
         "a failed run left its progress bar up"
+
+
+def _cancel_ns():
+    """A namespace carrying the REAL ``cancel_debris_run``; everything it touches is a MagicMock."""
+    ns = MagicMock()
+    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+    return ns
+
+
+def test_cancelling_a_debris_run_puts_ITS_progress_bar_AWAY_and_says_the_pass_stopped(monkeypatch):
+    """A cancelled task delivers NO terminal callback (``qt_worker.Task._deliver_terminal`` returns
+    before ``on_done`` when the flag is set), and the bar is taken down only in ``_apply`` / ``_err``.
+    So the active-well swap, which cancels this group, used to leave the Remove Debris bar frozen
+    mid-run — on the NEW well, indefinitely, with nothing said. Whatever a cancelled task was holding
+    has to be released by hand; this is the ``cancel_find_wells`` precedent, which hands the Find Wells
+    button back for exactly the same reason."""
+    from raman.core import qt_worker as qw
+    seen = []
+    monkeypatch.setattr(qw, "cancel_group", lambda g: seen.append(g) or object())
+    ns = _cancel_ns()
+    ns.cancel_debris_run()
+
+    assert seen == ["debris_filter"], f"the group the pass runs under was not cancelled: {seen}"
+    fracs = [c.args[0] for c in ns._set_debris_progress.call_args_list]
+    assert fracs and fracs[-1] is None, \
+        f"the cancelled pass left its progress bar up on the well the operator moved to: {fracs}"
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "stopped" in said.lower(), f"the operator was not told the pass was stopped: {said!r}"
+    assert "Remove Debris" in said, f"the line does not name what stopped: {said!r}"
+
+
+def test_cancelling_when_no_debris_run_is_in_flight_TOUCHES_NOTHING(monkeypatch):
+    """The control, and the reason ``cancel_group`` returns the Task it cancelled: the cleanup here is
+    NOT private to the cancelled task. A swap with no pass running that took the bar down anyway would
+    tear down whatever is on screen, and a swap that logged anyway would report a run that never was."""
+    from raman.core import qt_worker as qw
+    monkeypatch.setattr(qw, "cancel_group", lambda g: None)
+    ns = _cancel_ns()
+    ns.cancel_debris_run()
+
+    ns._set_debris_progress.assert_not_called()
+    ns._log.assert_not_called()
 
 
 def test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass(monkeypatch):

@@ -493,6 +493,19 @@ thread; `qt_worker` delivers a reported value on the main thread. A `QProgressBa
 thread is a crash, not a glitch, and this is the same reason every fluorescence readout stays on the main
 thread in this handler.
 
+**And because the pass now has a surface, the active-well swap has to hand it back.** A bar put up at the
+dispatch and taken down only in `_apply` / `_err` is stranded by a cancel, because `qt_worker` delivers
+neither callback for a cancelled task — so the swap, which cancels this group, left the Remove Debris bar
+frozen at whatever fraction the pass had reached, on the well the operator had just moved to,
+indefinitely and with nothing said. `GatingMixin.cancel_debris_run` is the fix, and it is not a new idea:
+it is `SlideRegionsMixin.cancel_find_wells` in a third place. It cancels the group and, ONLY if the
+cancel actually stopped a task, takes the bar down and says the pass was stopped and what to press next.
+`debris_filter` therefore comes out of the driver's `CANCEL_GROUPS` — a bare `cancel_group` there is
+exactly the stranding — and is named in `QUIESCED_GROUPS`, which is what the anti-drift coverage test
+reads. Gating the cleanup on the return value matters for the same reason it does for Find Wells: a swap
+with no pass running must not take down a bar a later press has just put up, nor report a run that was
+never in flight.
+
 **A second press is refused, and the refusal names the next action.** `debris_exclusion.mark` never
 rewrites an existing debris record — deliberate and tested, because that record is the evidence the
 verdict was judged on. Pressing Remove Debris twice therefore spent minutes re-judging every object and
@@ -501,6 +514,17 @@ this image". The handler now counts the objects already carrying the debris reas
 refuses before the dispatch: how many of how many are already out, that a verdict on record is never
 re-judged, and that pressing Restore Debris Exclusions first and Remove Debris again runs the rule over
 every object.
+
+The refusal states that **record rule** and predicts **no outcome**, which is a correction to how it was
+first written. It ended "this pass would take minutes and exclude nothing", and that is false whenever
+the image holds an object no verdict names: `mark` skips only the cells that already carry the record, so
+a re-run judges every other object and can exclude more of them. Two states reach it. A cell drawn by
+hand after a pass is appended with no verdict. And — the one that matters scientifically — an image whose
+wells had not been fitted when the rule first ran was judged on size alone, because with no well circle
+there is no wall to measure darkness from and that arm judges nothing at all; the handler's own log line
+says so and tells the operator to detect the wells and run it again. A refusal that then predicted
+"exclude nothing" would have contradicted the app's own advice two lines earlier and talked the operator
+out of the re-run that brings the darkness arm in.
 
 **The `gui_flows` tripwire is flipped rather than deleted.** `flow_slide_wells` used to assert that the
 rule had no control of its own and then call the handler; it now asserts the control exists, finds
@@ -529,16 +553,17 @@ everything, which is what an operator who changed something actually wants. It w
 withdrawal is synchronous and the pass that would replace it is not. A run that is cancelled, superseded,
 or whose verdicts are discarded by a well swap or a re-segmentation — the handler's own three discard
 paths — would leave the operator with the exclusions gone and nothing put back, silently. Refusing costs
-one extra press and cannot lose a verdict.
+one extra press and cannot lose a verdict. What the refusal must NOT do is predict the outcome of the
+re-run it is blocking, for the reason above: on an image whose wells were fitted after the first pass, the
+re-run is the whole point.
 
-**What is still missing, stated plainly.** There is no Cancel control, and a run stopped by a well swap
-delivers no terminal callback (`qt_worker` suppresses the callbacks of a cancelled task), so that group's
-bar stays at the fraction it reached until the next press puts it back to zero. Nothing is lost — the
-swap's own message says the run was stopped, and the verdicts of a partial pass are withheld by the
-driver — but the bar is stale until pressed again. Also absent: the "Excluded as debris: N of M" readout
-and the validation line spec section 3.3 sketches. Both need a refresh hook on the gate recompute, and
-the handler's own result line already reports the same numbers from the policy record that judged them,
-which keeps that measurement in one place.
+**What is still missing, stated plainly.** There is no Cancel control: the operator can stop a pass only
+by opening another well, which is what `cancel_debris_run` now cleans up after. A stopped pass reports
+itself on the well it was stopped from and applies no verdicts anywhere, so the cost of stopping one is
+the 73 s and nothing else. Also absent: the "Excluded as debris: N of M" readout and the validation line
+spec section 3.3 sketches. Both need a refresh hook on the gate recompute, and the handler's own result
+line already reports the same numbers from the policy record that judged them, which keeps that
+measurement in one place.
 
 ### Verification
 
@@ -547,18 +572,33 @@ which keeps that measurement in one place.
   handler, fails there. Placement is asserted against a stand-in column that ALREADY ends in a stretch
   (the harsher model: the builder must anchor whatever order the column is assembled in), with a second
   test for the no-anchor fallback.
-- `src/raman/targeting/test_debris_gating.py` — 36 passed. Three tests added (the refusal, the progress
-  sink end to end, and the bar put away by the error path); the widget-free static guard rewritten to the
-  new contract; and the existing two-press test updated — its invariants (no second audit row, no second
-  `_mark_dirty`, no removal claimed that did not happen) all still hold and are now enforced earlier.
-- **Twenty-one mutations, each reverting ONE statement, each RED, each restored**: the button connect,
+- `src/raman/targeting/test_debris_gating.py` — 37 passed. Five tests added (the refusal, the progress
+  sink end to end, the bar put away by the error path, and the two for the cancel route: a cancel with a
+  bar up takes it down and says so, a cancel that stopped nothing touches nothing); the widget-free static
+  guard rewritten to the new contract; and the existing two-press test updated — its invariants (no second
+  audit row, no second `_mark_dirty`, no removal claimed that did not happen) all still hold and are now
+  enforced earlier. The refusal test asserts what the message must NOT say, with the premise it depends on
+  written out: the image it presses on holds an object carrying no verdict.
+- `src/raman/app/test_well_swap.py` — 45 passed. The swap now reaches this group through
+  `cancel_debris_run`, so the quiesce test asserts the indirection and that `debris_filter` is NOT bare-
+  cancelled; the anti-drift test pins the group name where it is now spelled, inside that method; and the
+  layer-2 test models "nothing quiesced it" by stubbing that route out rather than by editing
+  `CANCEL_GROUPS`. Its fake window carries the REAL `cancel_debris_run`, because a MagicMock there would
+  make the swap cancel nothing and the layer-1 proof would pass on a swap that never stopped the pass —
+  mutation-proved by unbinding it, which turns that test red on `saw_cancelled`.
+- **Twenty-nine mutations, each reverting ONE statement, each RED, each restored**: the button connect,
   the restore button pointed at the wrong handler, both tooltips, `addWidget` instead of the anchored
   insert, the no-anchor fallback appending after the stretch, the builder called before its anchor is in
   the column, the bar left visible while idle, `None` no longer putting it away, the clamp, the
   missing-bar guard, `_set_load_progress` reintroduced in the panel, the refusal disabled, the refusal no
   longer naming the button, the `progress=` sink dropped, that sink bypassing `task.report`, `on_progress`
   dropped, the bar never put up, the bar left up by `_apply`, the bar left up by `_err`, and
-  `_show_loading` reintroduced in the handler. A control run with everything restored: 44 passed.
+  `_show_loading` reintroduced in the handler. Then, for the corrections above: the refusal's false
+  prediction put back, the cancel route's bar take-down dropped, its message dropped, its stopped-nothing
+  gate removed, a second spelling of the group inside it, the swap's `cancel_debris_run()` call removed,
+  `debris_filter` taken out of `QUIESCED_GROUPS` (red in three tests, the coverage guard among them), and
+  the fake window's real cancel route unbound. A control run with everything restored: 91 passed across
+  the three files.
 - **Booted, because this is a construction change.** `python -m raman.app.gui_flows --flow slide_wells`
   runs the real app offscreen: 21/21 steps, including the flipped step — "widgets labelled Remove
   Debris=2 (the group and its button); pressable=1" — and a real click on the real button driving the
@@ -567,7 +607,7 @@ which keeps that measurement in one place.
   index 10; its bar is hidden while idle and reads 37% when driven.
 - `src/raman/targeting/test_targeting_window.py`, `test_targeting_window_helpers.py`,
   `test_slide_wells_panel.py`, `src/raman/app/test_well_swap.py`, `src/raman/app/test_gui_flows.py` —
-  504 passed together with the two files above.
+  506 passed together with the two files above.
 - Static guards: `src/test_codebase_metrics.py`, `src/test_no_dangling_globals.py`,
   `src/test_self_attrs_exist.py`, `src/test_no_bare_prints.py`, `src/test_targeting_surface.py` — 52
   passed. `_build_remove_debris_section` and `_set_debris_progress` are declared on `_TargetingSurface`,

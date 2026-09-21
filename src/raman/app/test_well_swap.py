@@ -60,6 +60,9 @@ class _FakeTW:
     def cancel_find_wells(self):
         self._log.append(("cancel_find_wells",))
 
+    def cancel_debris_run(self):
+        self._log.append(("cancel_debris_run",))
+
 
 class _FakeEW:
     """Stands in for the ExploreWindow: records cancel_build / _maybe_autobuild / capture / restore."""
@@ -118,12 +121,17 @@ def test_quiesce_cancels_the_band_build_via_cancel_build_and_the_groups(monkeypa
     # only two places its button is re-enabled, so a bare cancel would leave the button dead.
     assert ("cancel_find_wells",) in log
     assert "find_wells" not in cancelled_groups
-    # ...every other grouped compute worker is cancel_group'd, the debris run among them: it has no
-    # shared surface of its own to un-strand, so a bare cancel is the whole of what a swap owes it.
-    assert "debris_filter" in cancelled_groups
+    # The Remove Debris pass is the THIRD of these, since 2026-09-21: it now owns a progress bar, and a
+    # cancelled task delivers no terminal callback, so a bare cancel_group would leave that bar frozen
+    # mid-run on the well the operator moved to. cancel_debris_run cancels AND takes the bar down.
+    assert ("cancel_debris_run",) in log
+    assert "debris_filter" not in cancelled_groups, \
+        "a bare cancel strands the Remove Debris bar; it goes through cancel_debris_run"
+    # ...every other grouped compute worker is cancel_group'd, with nothing of its own to un-strand.
     assert set(cancelled_groups) == set(WellSwapDriver.CANCEL_GROUPS)
     assert set(WellSwapDriver.QUIESCED_GROUPS) == set(WellSwapDriver.CANCEL_GROUPS) | {
-        "band-build", "find_wells"}, "a group is claimed quiesced that nothing here cancels"
+        "band-build", "find_wells", "debris_filter"}, \
+        "a group is claimed quiesced that nothing here cancels"
 
 
 def test_capture_and_restore_delegate_to_the_explore_window():
@@ -874,6 +882,10 @@ def _debris_tw(cells, dest_cells=None, *, wells=None):
     if wells:
         ns._state["active_well_id"] = wells[0]
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
+    # The REAL cancel route too, because that is what the swap reaches now: a bare MagicMock here would
+    # make ``quiesce_workers`` cancel NOTHING, and the quiesce test below would pass on a swap that
+    # never stopped the pass. Its progress-bar call lands on the MagicMock, which is the panel's job.
+    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
     if dest_cells is not None:
         def _load(_path):
             ns._state["mosaic_cells"] = dest_cells
@@ -993,8 +1005,9 @@ def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesce
     anything else that changes the resident well leaves the run alive: File ▸ Open session
     (``_load_session`` → ``_apply_session``), ``_materialize_fresh_well`` reached from elsewhere, or a
     route added later — the same argument ``test_stale_segmentation_guard`` makes for stamping a
-    segmentation result rather than only refusing the swap. Modelled here by taking ``debris_filter``
-    out of the driver's ``CANCEL_GROUPS`` while the real ``swap_active`` runs.
+    segmentation result rather than only refusing the swap. Modelled here by stubbing out the window's
+    ``cancel_debris_run`` — the one route through which a swap stops this group — while the real
+    ``swap_active`` runs.
 
     What layer 2 does and does not cover, stated so the two are not confused: NO DATA CHANGE lands on
     well B — no object excluded, no audit row into well B's ``exclusions_log.csv``, no dirty mark, no
@@ -1005,8 +1018,9 @@ def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesce
     from raman.core.qt_wait import in_flight_task_names
     cells, dest = _debris_cells("A1"), _debris_cells("B1")
     ns = _debris_tw(cells, dest_cells=dest, wells=("A1", "B1"))
-    monkeypatch.setattr(WellSwapDriver, "CANCEL_GROUPS",
-                        tuple(g for g in WellSwapDriver.CANCEL_GROUPS if g != "debris_filter"))
+    ns.cancel_debris_run = lambda: None          # the route that would have stopped it: gone
+    assert "debris_filter" not in WellSwapDriver.CANCEL_GROUPS, \
+        "premise: the swap reaches this group only through cancel_debris_run"
     d = WellSwapDriver(ns, _FakeEW(), confirm=lambda *a, **k: True)
     e = new_experiment("swap", experiment_id="exp-debris-stamp")
     e.add_well(WellHandle("A1", bundle_path="/a.zip")); e.set_active("A1")
@@ -1040,14 +1054,28 @@ def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesce
         f"the operator was not told which well the discarded verdicts belonged to: {said!r}"
 
 
-def test_the_swap_driver_cancels_THE_group_the_debris_run_is_dispatched_under():
+def test_the_swap_driver_cancels_THE_group_the_debris_run_is_dispatched_under(monkeypatch):
     """Anti-drift for the name the behavioural test above depends on: the group the handler dispatches
-    under is the group the driver cancels. ``quiesce_workers`` cancels defensively (a worker that cannot
-    be quiesced must not abort a swap), so a second spelling on either side would be swallowed and the
-    test above would then be proving that a cancel which never happened protected the new well."""
+    under is the group the swap's route actually cancels. ``quiesce_workers`` cancels defensively (a
+    worker that cannot be quiesced must not abort a swap), so a second spelling on either side would be
+    swallowed and the test above would then be proving that a cancel which never happened protected the
+    new well.
+
+    The route is now the indirection, not the list: ``cancel_debris_run`` also takes the pass's own
+    progress bar down, which a bare ``cancel_group`` cannot (a cancelled task delivers no terminal
+    callback). So the name is pinned where it is spelled — inside that method."""
+    from raman.core import qt_worker as qw
     from raman.targeting import targeting_gating as tg
-    assert tg._DEBRIS_GROUP in WellSwapDriver.CANCEL_GROUPS, \
-        "the swap cancels no group the Remove Debris pass actually runs under"
+    assert tg._DEBRIS_GROUP in WellSwapDriver.QUIESCED_GROUPS, \
+        "the swap claims to quiesce no group the Remove Debris pass actually runs under"
+    assert tg._DEBRIS_GROUP not in WellSwapDriver.CANCEL_GROUPS, \
+        "a bare cancel_group here would strand the Remove Debris progress bar"
+    seen = []
+    monkeypatch.setattr(qw, "cancel_group", lambda g: seen.append(g) or None)
+    ns = MagicMock()
+    ns.cancel_debris_run = types.MethodType(tg.GatingMixin.cancel_debris_run, ns)
+    ns.cancel_debris_run()
+    assert seen == [tg._DEBRIS_GROUP], f"the swap's route cancels another group: {seen}"
 
 
 # --------------------------------------------------------------------------------------------------
