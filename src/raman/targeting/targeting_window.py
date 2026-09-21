@@ -488,6 +488,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                                ("_pxsz_spin", "valueChanged"),
                                ("_blank_spin", "valueChanged"),
                                ("_pts_per_cell_spin", "valueChanged"),
+                               ("_max_per_well_spin", "valueChanged"),
                                ("_focal_tile_spin", "valueChanged"),
                                ("_band_tol_spin", "valueChanged"),
                                ("_out_csv_edit", "textEdited"),

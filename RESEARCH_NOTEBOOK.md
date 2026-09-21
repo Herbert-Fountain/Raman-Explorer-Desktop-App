@@ -582,6 +582,67 @@ run finishable, but the proper fix for a slide is *not* the existing global shuf
 across 25 mm of slide would add enormous stage travel. It should shuffle the well ORDER and shuffle within
 each well, keeping each well contiguous — complete wells in random order, unbiased with respect to well,
 at no extra travel.
+### Two review findings on the per-well sample size, fixed
+
+Reviewing the bounded-run work above turned up two ways the bound was not really a bound, and both of
+them decide which cells end up in the dataset, so they are recorded here rather than as tidying.
+
+**The bound did not apply to focal Z-banding.** `max_per_well` reached exactly one planner call,
+`_plan_targets`, which serves the whole-population gated export. The band path never goes through it:
+`_gated_cells_for_banding` rebuilds the candidate list itself (drop excluded cells, clip to the landmark
+hull, resolve and cap the fluorescence gate), `_compute_band_plan` bins *those* cells by predicted focus
+Z, the band-scope preview re-plans them, and `_export_one_band` writes straight out of
+`band_plan["band_cells"]`. So an operator who set "Maximum cells per well: 40", pressed Compute Bands and
+then exported band by band acquired every cell in every well — unbounded on the one path a slide with any
+focus variation actually needs, which on the real 18-well slide is the difference between a finishable run
+and roughly 8,400 points.
+
+The cap is now applied once inside `_gated_cells_for_banding`, before the bands are assigned, so the band
+list, the band preview and each band's export all inherit one sampled set. Applying it at the per-band
+export instead would have multiplied it by the number of bands, and applying it at the band-scope preview
+would have made the preview and the written file disagree. Two details were forced by the surrounding code
+rather than chosen freely. First, the well a cell belongs to has to be *derived* here: `mosaic_cells` is
+the whole-slide segmentation and carries no `well` field at all (`capture_split.stamp_wells` returns
+copies, deliberately, so the live cells never gain an export-only field), and grouping on an absent key
+would have silently collapsed an 18-well slide into one group and capped the whole slide at 40. So the cap
+groups on copies stamped from `slide_regions` and the wells' circular shapes — the same geometry the export
+planner uses, so a cell on the PDMS between two wells is not counted into either. Second, those copies
+must not be what ships: `_export_one_band` re-reads `c["excluded"]` off the band plan's own cell dicts to
+honour an exclusion made *after* Compute Bands, so the copies only decide which ids survive and the live
+dicts are what go into the plan. The draw uses the same per-well seed as the whole-population export, so an
+operator who checks the gated preview and then computes bands acquires that subsample rather than a second
+independent one, and a drop is logged at Compute Bands time naming the control to raise.
+
+**The number was not persisted, so it reverted to "All cells" on every well reopen.** Every sibling control
+in the same Pipeline Parameters form is written into the session manifest, read back in `_restore_params`
+and wired to `_mark_dirty`; the sample size was in none of the three. That lands hardest on exactly the
+route the Output CSV fix above enables: after Save Slide Wells the operator opens A1, types 40, exports,
+opens A2 — and the box reads "All cells" again. Whether a given well was bounded then depended on retyping
+the number eighteen times, and the session recorded no trace that a bound had ever been in force (only the
+export's own manifest carried `max_cells_per_well`, and only for the well exported while the number
+happened to be typed). The manifest now records it, `slide_bundle.build_well_bundle_manifest` states the
+decided default of 0 for a freshly cut well, and the restore is UNCONDITIONAL for the same reason the
+adjacent Output CSV restore is: one window serves the whole run, so "assign only if the bundle names one"
+reads as "keep the previously-open well's value", which would bound coverslip B1 by a number chosen for A1.
+Junk in that field is read as the default rather than raised, because this restore sits above the cell,
+gate, fluorescence and slide-region restores and an exception here would abort all of them.
+
+**Verified.** Six new tests in `src/raman/targeting/test_per_well_export.py`, all watched failing first. The
+band-path ones run the real `_compute_band_plan` and the real `_export_one_band` over a two-well slide whose
+cells carry no `well` key, export *every* band and pool the cell ids out of the written CSVs, then map them
+back to wells through `stamp_wells`; the control runs first and reaches all eight cells, so the later count
+of two per well is the cap acting and not a hull clip or a broken export. Each guard was mutation-proved:
+dropping the cap call, and separately ignoring `slide_regions` when grouping, each turn the bounded-export
+test red at 4 per well; returning the stamped copies turns the live-dicts test red; dropping the manifest
+field, weakening the restore to a truthiness check, and removing the well-bundle default each turn their own
+test red. The named suites plus `test_export_unification`, `test_per_color_gating`, `test_band_roundtrip`,
+`test_targeting_export`, `test_save_state`, `test_crop_frame_interlock`, `test_focal_band_completion`,
+`test_band_plan_remembers_its_readouts`, `test_slide_bundle`, `test_capture_split`,
+`test_no_conditional_state_restore` and `test_codebase_metrics` were run green on the committed bytes.
+
+One artifact is left stale on purpose: the opt-in GUI golden `src/gui_golden/save_session_fingerprint.json`
+enumerates every manifest key, so it gains `max_cells_per_well` and needs blessing on the golden box — as
+does the widget tree, which the spin box itself already moved when it was added.
 
 ## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
 

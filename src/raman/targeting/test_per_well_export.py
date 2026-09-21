@@ -468,3 +468,189 @@ def test_the_export_panel_shows_no_time_when_no_integration_was_typed(_app):
     """The control: the estimate appears because an integration time exists, not unconditionally."""
     cells = _well_cells({"A1": [(10.0, 20.0)]})
     assert "acquisition time" not in _preview_win(cells, integration=0.0)
+
+
+# --------------------------------------------------------------------------- #
+# 5. the per-well sample size binds on the FOCAL-BAND path too                 #
+# --------------------------------------------------------------------------- #
+# The cap reached exactly one planner call — `_plan_targets`, the whole-population export. Focal
+# Z-banding does not go through it: `_gated_cells_for_banding` rebuilds the candidate list itself
+# (excluded filter, hull clip, gate resolve, gate cap), `_compute_band_plan` bins those cells, and
+# `_export_one_band` writes straight out of `band_plan["band_cells"]`. So an operator who set a
+# sample size, pressed Compute Bands and exported each band got every cell — unbounded on the one
+# path a slide with any focus variation needs.
+#
+# The cap therefore belongs BEFORE the bands are assigned, not on the per-band export: applied per
+# band it would multiply by the band count, and the band preview would disagree with the band list.
+# It also has to derive each cell's well from `slide_regions` the way the export planner does,
+# because `capture_split.stamp_wells` returns COPIES and the live `mosaic_cells` never carry a
+# `well` field at all — grouping on a field that is absent would collapse a whole slide into one
+# group and cap it as if it were a single coverslip.
+
+_BAND_LM = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (100.0, 100.0), (50.0, 50.0), (20.0, 80.0)]
+
+#: Two wells of four cells each, positioned so every cell sits inside its region AND inside the
+#: landmark hull (nothing is lost to the clip, so a count below four can only be the cap).
+_BAND_WELL_PTS = {"A1": [(10.0, 12.0), (16.0, 16.0), (22.0, 20.0), (28.0, 24.0)],
+                  "B1": [(58.0, 60.0), (64.0, 64.0), (70.0, 68.0), (76.0, 72.0)]}
+_BAND_REGIONS = {"A1": [0, 0, 50, 50], "B1": [50, 50, 60, 60]}
+
+
+def _band_slide_state():
+    """A two-well slide whose cells carry NO 'well' key — exactly as mosaic_cells holds them."""
+    from raman.core.app_state import AppState
+    st = AppState()
+    st["bf_img"] = np.zeros((128, 128), dtype=np.uint8)
+    st["landmarks"] = [
+        {"label": f"L{i}", "pixel": [px, py],
+         "stage": [2.0 * px + 1000.0, 2.0 * py + 2000.0], "z": 0.01 * py}
+        for i, (px, py) in enumerate(_BAND_LM)]
+    cells, cid = [], 1
+    for pts in _BAND_WELL_PTS.values():
+        for x, y in pts:
+            cells.append({"id": cid, "x": x, "y": y})
+            cid += 1
+    st["mosaic_cells"] = cells
+    st["slide_regions"] = dict(_BAND_REGIONS)
+    st["fl"] = {"gates": {}}
+    return st
+
+
+def _banded_ids_by_well(tmp_path, cap):
+    """Compute bands with the cap set, export EVERY band, and return {well: {cell ids written}}.
+
+    Every band is exported and the ids pooled, because a cap applied per band rather than per well
+    would pass a single-band check while multiplying by the number of bands on a real slide.
+    """
+    from raman.session import pointlist_results as plr
+    from raman.session.capture_split import stamp_wells
+    from raman.targeting.test_export_unification import _StubWindow, _Spin
+    st = _band_slide_state()
+    win = _StubWindow(st, os.path.join(str(tmp_path), f"slide_cap{cap}.csv"))
+    win._band_tol_spin = _Spin(1.0)
+    win._max_per_well_spin = _Spin(cap)
+    win._refresh_focus_accuracy = lambda *_a, **_k: None
+    ok, note = win._compute_band_plan()
+    assert ok, note
+    ids = set()
+    for band in sorted(st["band_plan"]["band_cells"]):
+        msg = win._export_one_band(int(band))
+        assert "wrote" in msg, msg
+        ids |= plr.point_list_cell_ids(st["point_list_path"])
+    well_of = {int(c["id"]): c.get("well")
+               for c in stamp_wells(st["mosaic_cells"], st["slide_regions"])}
+    out = {}
+    for cid in ids:
+        out.setdefault(well_of[cid], set()).add(cid)
+    return out
+
+
+def test_the_band_path_bands_every_cell_when_no_cap_is_set(tmp_path):
+    """The control, run first: the harness reaches all eight cells, so a later count of two per well
+    is the cap acting and not a hull clip, a band that dropped cells, or a broken export."""
+    assert {w: len(i) for w, i in _banded_ids_by_well(tmp_path, 0).items()} == {"A1": 4, "B1": 4}
+
+
+def test_the_per_well_cap_bounds_each_band_export_of_a_slide(tmp_path):
+    by_well = _banded_ids_by_well(tmp_path, 2)
+    assert {w: len(i) for w, i in by_well.items()} == {"A1": 2, "B1": 2}, (
+        "Compute Bands ignored the per-well sample size — the band exports acquire every cell "
+        f"({by_well})")
+
+
+def test_a_capped_slide_is_not_collapsed_into_one_well_by_the_missing_well_field(tmp_path):
+    """The cap has to READ the slide's regions. Grouping on the absent 'well' key would make the
+    whole slide one group: a cap of 2 would then write two cells for the entire slide."""
+    by_well = _banded_ids_by_well(tmp_path, 2)
+    assert sum(len(i) for i in by_well.values()) == 4, (
+        f"the cap grouped the slide as a single well ({by_well})")
+
+
+def test_the_band_plan_still_holds_the_live_cell_dicts_after_the_cap(tmp_path):
+    """_export_one_band re-reads c['excluded'] off the band plan's cells to honour an exclusion made
+    after Compute Bands. Deriving the well tag through stamp_wells returns COPIES, so a cap that
+    shipped those copies would silently break that — a copy never sees the flag."""
+    from raman.targeting.test_export_unification import _StubWindow, _Spin
+    st = _band_slide_state()
+    win = _StubWindow(st, os.path.join(str(tmp_path), "live.csv"))
+    win._band_tol_spin = _Spin(1.0)
+    win._max_per_well_spin = _Spin(2)
+    win._refresh_focus_accuracy = lambda *_a, **_k: None
+    ok, note = win._compute_band_plan()
+    assert ok, note
+    live = {id(c) for c in st["mosaic_cells"]}
+    assert all(id(c) in live for c in st["band_plan"]["cells"]), (
+        "the band plan holds copies of the cells, so a post-compute exclusion would not reach the "
+        "band export")
+
+
+# --------------------------------------------------------------------------- #
+# 6. the per-well sample size survives a well reopen                          #
+# --------------------------------------------------------------------------- #
+# The number was written nowhere and restored from nowhere, so it reverted to "All cells" on every
+# reopen — on exactly the per-well route the Output CSV fix above enables. The operator opens A1,
+# types 40, exports, opens A2, and the box reads "All cells" again: whether a well is bounded then
+# depends on retyping the number eighteen times, and the session records no trace that a bound was
+# ever in force.
+
+def test_the_save_writes_the_per_well_sample_size_into_the_session_manifest(tmp_path, monkeypatch):
+    """Asserted on the manifest the REAL _save_session assembles, like the crop-origin guard: a
+    source match would also be satisfied by a commented-out line."""
+    from unittest.mock import MagicMock
+    from raman.core import app_state as _app_state, qt_worker as _qw
+    bf = tmp_path / "A1_bright_field.png"
+    bf.write_bytes(b"")                       # existence only; the zip write is stubbed out below
+    ns = MagicMock()
+    ns._state = _app_state.AppState()
+    ns._state["bf_img"] = np.zeros((120, 100), dtype=float)
+    ns._state["bf_path"] = str(bf)
+    ns._state["session_path"] = str(tmp_path / "A1.zip")     # named -> no Save-As dialog
+    ns._max_per_well_spin.value.return_value = 40
+    monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
+    SessionMixin._save_session(ns)
+    manifest = ns._write_session_zip.call_args[0][0]["manifest"]
+    assert manifest["max_cells_per_well"] == 40, (
+        "the session does not record the per-well sample size the run was bounded by")
+
+
+def test_a_reopened_well_restores_the_per_well_sample_size(_app):
+    from qtpy.QtWidgets import QSpinBox
+    ns = _params_ns(_A1_CSV)
+    ns._max_per_well_spin = QSpinBox()
+    ns._max_per_well_spin.setRange(0, 100000)
+    SessionMixin._restore_params(ns, {}, {"max_cells_per_well": 40}, [], _A2_ZIP)
+    assert ns._max_per_well_spin.value() == 40
+
+
+def test_opening_the_next_well_does_not_inherit_the_previous_wells_sample_size(_app):
+    """The carryover control. One window serves the whole run, so a conditional restore would read as
+    "keep well A1's 40" — and every well a slide is cut into records 0, the decided default."""
+    from qtpy.QtWidgets import QSpinBox
+    from raman.session.slide_bundle import build_well_bundle_manifest
+    ns = _params_ns(_A1_CSV)
+    ns._max_per_well_spin = QSpinBox()
+    ns._max_per_well_spin.setRange(0, 100000)
+    ns._max_per_well_spin.setValue(40)                      # what the operator typed for well A1
+    man = build_well_bundle_manifest(bf_filename="B1.tif", crop_hw=(10, 10), landmarks=[],
+                                     um_per_px=0.93, crop_origin=(0, 0))
+    assert man["max_cells_per_well"] == 0, "a freshly cut well must state the default, not omit it"
+    SessionMixin._restore_params(ns, {}, man, [], _A2_ZIP)
+    assert ns._max_per_well_spin.value() == 0, (
+        "well B1 opened holding well A1's sample size — its run is bounded by a number the operator "
+        "set for a different coverslip")
+
+
+def test_editing_the_per_well_sample_size_marks_the_session_unsaved():
+    """It persists to the manifest but has no _state key, so the AppState dirty hook cannot see it —
+    like every sibling in the same form, it has to be wired to _mark_dirty by name."""
+    import ast
+    src = open(os.path.join(os.path.dirname(__file__), "targeting_window.py"),
+               encoding="utf-8").read()
+    tree = ast.parse(src)
+    wired = [t for t in ast.walk(tree) if isinstance(t, ast.Tuple)
+             and len(t.elts) == 2
+             and all(isinstance(e, ast.Constant) for e in t.elts)
+             and getattr(t.elts[0], "value", None) == "_max_per_well_spin"]
+    assert wired, ("the per-well sample size is not in the _mark_dirty wiring list, so typing a "
+                   "number leaves the session looking saved")
+    assert wired[0].elts[1].value == "valueChanged"

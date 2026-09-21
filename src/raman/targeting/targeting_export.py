@@ -170,9 +170,13 @@ def _well_subsample_seed(order_seed, well) -> int:
     return int.from_bytes(_hashlib.sha256(key).digest()[:4], "big")
 
 
-def _cap_cells_per_well(cells, max_per_well, order_seed):
+def cap_cells_per_well(cells, max_per_well, order_seed):
     """Keep at most ``max_per_well`` cells from each well, drawn at RANDOM within the well, and
     return ``(kept, n_dropped)``. ``max_per_well <= 0`` keeps everything.
+
+    Public because the focal-band path needs the same draw: ``_gated_cells_for_banding`` builds its
+    own candidate list and never reaches :func:`plan_gated_targets`, so the operator's sample size
+    would otherwise bind on the whole-population export only.
 
     Random within the well, not the first N: cells arrive in ``combine_region_segmentations`` order,
     which is segmentation-label order and correlates with size and position, so a head-of-list cap
@@ -279,7 +283,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     # than a budget two later filters spend. Nothing else bounded a well-slide run: cap_gate_targets
     # needs a fluorescence gate and a PDMS well slide has none, so "every cell" was the only option
     # — ~8,400 in-hull points on the real 18-well slide, which is not a day at the instrument.
-    kept, n_dropped_over_cap = _cap_cells_per_well(kept, int(max_per_well or 0), order_seed)
+    kept, n_dropped_over_cap = cap_cells_per_well(kept, int(max_per_well or 0), order_seed)
 
     files = []
     groups = {}

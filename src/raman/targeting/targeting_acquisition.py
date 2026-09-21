@@ -444,6 +444,7 @@ class AcquisitionMixin(_Base):
                     cell_group[int(_cid)] = _safe
                     _keep.add(int(_cid))
             cells = [c for c in cells if int(c.get("id", -1)) in _keep]
+        cells = self._cap_banding_cells_per_well(cells)
         if not cells:
             return None
         pix = _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
@@ -452,6 +453,49 @@ class AcquisitionMixin(_Base):
         ids = _np_gc.array([int(c.get("id", i + 1))
                             for i, c in enumerate(cells)], dtype=int)
         return cells, stg, ids, cal.transform, cell_group
+
+    def _cap_banding_cells_per_well(self, cells):
+        """Apply the operator's per-well sample size to the FOCAL-BAND candidate list.
+
+        The band path never reaches ``plan_gated_targets``, where the cap binds for the
+        whole-population export: ``_compute_band_plan`` bins these cells and ``_export_one_band``
+        writes straight out of the band plan. So the cap is applied here, once, BEFORE the bands are
+        assigned — the band list, the band preview and every band's export then inherit one sampled
+        set. Applying it per band instead would multiply it by the number of bands.
+
+        The well a cell belongs to is derived the way the export planner derives it, from
+        ``slide_regions`` and the circular wells' shapes (so a cell on the PDMS between two wells is
+        not counted into either). That has to happen on COPIES: ``stamp_wells`` copies rather than
+        tagging the live whole-slide segmentation, and ``band_plan["cells"]`` must stay those live
+        dicts, because ``_export_one_band`` re-reads ``c["excluded"]`` off them to honour an exclusion
+        made after Compute Bands. So the copies decide which ids survive and the originals ship. No
+        slide regions → no ``well`` on any cell → one group, which is the cap's documented
+        single-coverslip behaviour.
+        """
+        cap = self._max_cells_per_well()
+        if cap <= 0 or not cells:
+            return cells
+        from raman.core import acquisition_session as _ras_cap
+        from raman.targeting.targeting_export import cap_cells_per_well as _ccpw
+        # The SAME seed the whole-population export draws with, so an operator who checks the gated
+        # preview and then computes bands acquires that subsample, not a second independent one.
+        _draft_cap = self._state.get("draft_round")
+        _seed_cap = _ras_cap.round_target_seed(
+            getattr(_draft_cap, "session_id", None) if _draft_cap else None)
+        _regions_cap = self._state.get("slide_regions")
+        if _regions_cap:
+            from raman.session.capture_split import stamp_wells as _stamp_cap
+            _tagged = _stamp_cap(cells, _regions_cap,
+                                 self._state.get("slide_region_wells") or None)
+        else:
+            _tagged = cells
+        _kept, _n_dropped = _ccpw(_tagged, cap, _seed_cap)
+        _keep_ids = {int(c.get("id", -1)) for c in _kept}
+        if _n_dropped:
+            self._log(f"Per-well sample size {cap}: {_n_dropped} cell(s) are left out of the focal-band "
+                      f"plan. To include more, raise \"Maximum cells per well\" and press Compute "
+                      f"Bands again.", color="gray")
+        return [c for c in cells if int(c.get("id", -1)) in _keep_ids]
 
     def _reset_band_lifecycle(self):
         """A new round re-mounts the coverslip, so the previous round's band-INDEX-keyed state

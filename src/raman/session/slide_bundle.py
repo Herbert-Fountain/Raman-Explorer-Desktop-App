@@ -180,7 +180,9 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
         # record (well_view.write_view_record), neither of which travels with a bundle.
         "crop_origin": ([float(crop_origin[0]), float(crop_origin[1])]
                         if crop_origin is not None else None),
-        "blanks": 0, "points_per_cell": 1, "laser_power_mw": 0.0,
+        # max_cells_per_well is stated, not omitted: the restore is unconditional, so a well that
+        # said nothing would be read as "keep whatever the last-opened well was bounded by".
+        "blanks": 0, "points_per_cell": 1, "max_cells_per_well": 0, "laser_power_mw": 0.0,
         "acq_objective": "", "acq_integration_s": 0.0, "acq_accumulations": 1,
         "focal_tile_um": 0, "output_csv": "", "avg_cell_diam_px": None,
         "seg_params": seg_params, "roi_source": "polygon", "scan": None,
