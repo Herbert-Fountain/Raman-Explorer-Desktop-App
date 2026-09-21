@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-399 entries across 4 months, newest first — the same order as the notebook itself.
+400 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 42 entries
+### 2026-09 — 43 entries
 
+- 2026-09-20 — [The membership report counts the cells that left every well, instead of the net change to the unassigned total](#2026-09-20--the-membership-report-counts-the-cells-that-left-every-well-instead-of-the-net-change-to-the-unassigned-total)
 - 2026-09-20 — [A well outline edited after segmentation now says which cells it moved, and the landmark-coverage warning starts judging a round well by its disc](#2026-09-20--a-well-outline-edited-after-segmentation-now-says-which-cells-it-moved-and-the-landmark-coverage-warning-starts-judging-a-round-well-by-its-disc)
 - 2026-09-20 — [A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement](#2026-09-20--a-second-find-wells-keeps-the-operators-well-assignments-and-the-wells-summary-stops-averaging-hand-drawn-outlines-into-a-measurement)
 - 2026-09-20 — [The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about](#2026-09-20--the-crop-stored-for-a-frame-clipped-well-was-a-window-no-reader-can-open-and-two-refusals-outlived-the-rows-they-were-about)
@@ -433,6 +434,58 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The membership report counts the cells that left every well, instead of the net change to the unassigned total
+
+### Motivation
+
+A spec-compliance review of yesterday's Task 12 work found the operator-facing line arithmetically
+honest but verbally wrong, in a way that understates a loss. `_report_membership_change` read
+`delta["unassigned"]["delta"]` — a **net** figure — and then phrased it as a count of cells: *"1 now
+belongs to no well at all"*. Whenever one edit pushes some cells out of every well **and** pulls others
+in, the two cancel and the number shown is smaller than the number of cells that actually left their
+sample.
+
+Driving the real method over a real `AppState` with three cells (two leaving A1 for no well, one entering
+A2 from no well) produced: `That edit moved 3 cells between wells: A1 -2, A2 +1. 1 now belongs to no well
+at all.` Two cells had stopped belonging to any well; the operator was told one. Nothing else corrected
+the impression — the audit line in `exclusions_log.csv` carried no unassigned figure at all.
+
+This matters quantitatively because a cell in no well is a cell that drops out of **every** per-sample
+comparison: it is not in A1's spectra and not in A2's. Under-reporting how many did so under-reports how
+much data left the analysis.
+
+### What was implemented
+
+`SlideRegionsMixin._report_membership_change` (`raman/targeting/targeting_slide_regions.py`) now counts
+the cells rather than differencing the totals, from data `membership_delta` already returns: `left` is the
+number of `moved` triples whose new well is `None`, `joined` the number whose old well is `None`. Both
+clauses can be true of one edit, so both are said, and the status line now reads *"… A1 -2, A2 +1. 2 now
+belong to no well at all. 1 that belonged to no well now belongs to one."* The same two counts are
+appended to the audit action — `well_membership_changed (A1 -2, A2 +1; 3 cell(s); 2 left every well; 1
+joined a well)` — so the CSV record stands on its own.
+
+`membership_delta` itself was not touched. It was never wrong: it returns before/after/delta totals and
+the exact `moved` triples, and `unassigned` remains the statement of the totals. This was purely how the
+message read the delta.
+
+### Methodological decision
+
+The figure reported to the operator for cells leaving their sample is a **count of cells**, not a change
+in a total. The two coincide only for a pure outflow, which is exactly the case the original test covered,
+which is why the defect survived. Where they differ the count is the conservative and the meaningful one.
+
+### Verification
+
+A new test, `test_the_line_counts_the_cells_that_left_every_well_not_the_net_change` in
+`raman/targeting/test_targeting_window.py`, drives the real `_sync_slide_regions_from_boxes` over a real
+`AppState` with the mixed edit above and asserts the line, and the audit action, name both counts. It was
+watched failing against the shipped code with the message quoted above. Four mutations were each applied
+alone and seen red, then reverted: `left` taken as `max(delta["unassigned"]["delta"], 0)` (the old
+behaviour — reports 1 where 2 left), `joined = 0`, and each of the two new audit clauses removed. Both
+named files stay green (119 and 313 tests), as do the four static guards
+(`test_codebase_metrics.py`, `test_no_dangling_globals.py`, `test_self_attrs_exist.py`,
+`test_no_bare_prints.py`).
 
 ## 2026-09-20 — A well outline edited after segmentation now says which cells it moved, and the landmark-coverage warning starts judging a round well by its disc
 

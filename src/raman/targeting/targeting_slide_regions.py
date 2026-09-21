@@ -929,6 +929,13 @@ class SlideRegionsMixin(_Base):
         is deliberately no separate "nothing segmented yet" return: with no cells nothing has moved, so
         such a return changes no behaviour and could not be mutation-proved as a guard.
 
+        The cells that left every well are COUNTED, not read off the net change to the unassigned
+        total: one edit can push cells out of every well and pull others in, and the net is then
+        smaller than the number that actually left their sample. The count is the figure that matters,
+        because a cell in no well drops out of every per-sample comparison — a net change phrased as a
+        count would report one loss where there were two. Both clauses can be true of one edit, so both
+        are said, and the same two counts go into the audit line.
+
         Audited through the existing ``_append_region_log``, the same append-only ``exclusions_log.csv``
         a gate polygon is recorded in: a change that re-files a MEASURED cell under a different sample
         is at least as consequential as drawing a gate.
@@ -940,20 +947,24 @@ class SlideRegionsMixin(_Base):
              (self._state or {}).get("slide_region_wells") or {}))
         if not delta["changed"]:
             return
-        n, gap = len(delta["moved"]), delta["unassigned"]["delta"]
+        n = len(delta["moved"])
+        left = sum(1 for _cid, _old, new in delta["moved"] if new is None)
+        joined = sum(1 for _cid, old, _new in delta["moved"] if old is None)
         said = f"That edit moved {n} cell{'' if n == 1 else 's'} between wells"
         # A swap — one cell each way — changes who is in which well while every count stays put, so the
         # per-well line would be empty. Say that rather than print a summary with nothing in it.
         said += f": {delta['summary']}." if delta["summary"] else ", leaving every count unchanged."
-        if gap > 0:
-            said += f" {gap} now belong{'s' if gap == 1 else ''} to no well at all."
-        elif gap < 0:
-            said += (f" {abs(gap)} that belonged to no well now "
-                     f"belong{'s' if abs(gap) == 1 else ''} to one.")
+        if left:
+            said += f" {left} now belong{'s' if left == 1 else ''} to no well at all."
+        if joined:
+            said += (f" {joined} that belonged to no well now "
+                     f"belong{'s' if joined == 1 else ''} to one.")
         self._log(said + " Nothing was re-segmented; the next export and the next Save Slide Wells "
                          "use the new geometry.", color="orange")
-        self._append_region_log(f"well_membership_changed ({delta['summary'] or 'no net change'}; "
-                                f"{n} cell(s))", None)
+        audit = f"well_membership_changed ({delta['summary'] or 'no net change'}; {n} cell(s)"
+        audit += f"; {left} left every well" if left else ""
+        audit += f"; {joined} joined a well" if joined else ""
+        self._append_region_log(audit + ")", None)
 
     @staticmethod
     def _circle_state(circle, box):

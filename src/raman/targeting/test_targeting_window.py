@@ -5190,6 +5190,30 @@ def test_the_edit_is_written_to_the_audit_trail(_app):
     assert "A1 +1" in action
 
 
+def test_the_line_counts_the_cells_that_left_every_well_not_the_net_change(_app):
+    """One edit can push cells out of every well AND pull others in, and the NET change to the
+    unassigned total is then smaller than the number of cells that actually left their sample. The
+    operator is told how many measured cells stopped belonging to a well, because that is how many
+    drop out of every per-sample comparison; a net figure phrased as a count understates it.
+    """
+    cells = [{"id": 1, "x": 10.0, "y": 50.0}, {"id": 2, "x": 20.0, "y": 50.0},
+             {"id": 3, "x": 150.0, "y": 50.0}]
+    ns = _sync_ns(cells, {"A1": (0, 0, 100, 100), "A2": (100, 0, 20, 100)})
+    # A1 shrinks past cells 1 and 2 (which land in no well), while A2 grows over cell 3.
+    ns._slide_region_rows = [(_fake_roi(0, 0, 5, 100), _fake_combo("A1"), None),
+                             (_fake_roi(100, 0, 100, 100), _fake_combo("A2"), None)]
+    ns._sync_slide_regions_from_boxes()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "A1 -2" in said and "A2 +1" in said, f"the per-well deltas are wrong: {said!r}"
+    assert "2 now belong to no well at all" in said, (
+        f"two cells left every well; the net change to the unassigned total is only 1: {said!r}")
+    assert "1 that belonged to no well now belongs to one" in said, (
+        f"the cell that gained a well is not mentioned either: {said!r}")
+    action = ns._append_region_log.call_args[0][0]
+    assert "2 left every well" in action, f"the CSV cannot correct the impression either: {action!r}"
+    assert "1 joined a well" in action, f"the audit trail records only half of it: {action!r}"
+
+
 def test_an_edit_that_moves_nothing_is_not_reported(_app):
     """A drag that only resizes empty space must not produce a line; a log that fires on every nudge
     is a log nobody reads."""
