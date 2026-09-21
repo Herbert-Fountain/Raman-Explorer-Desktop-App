@@ -7431,7 +7431,7 @@ The real slide is `E:/Experiments & Raw Data/Keyence Images/Date 9_15_26/Full Sl
 
 ---
 
-- [ ] **Step 1: Write the failing test for the registration.** In `src/raman/app/test_gui_flows.py`, replace `test_every_registered_flow_accepts_the_options_main_passes` (line 385) with:
+- [x] **Step 1: Write the failing test for the registration.** In `src/raman/app/test_gui_flows.py`, replace `test_every_registered_flow_accepts_the_options_main_passes` (line 385) with:
 
 ```python
 def test_every_registered_flow_accepts_the_options_main_passes():
@@ -7458,7 +7458,7 @@ def test_main_passes_the_segment_flag_through(monkeypatch):
     assert seen["segment"] is False
 ```
 
-- [ ] **Step 2: Run and see it fail.**
+- [x] **Step 2: Run and see it fail.**
 
 ```powershell
 C:\Python314\python.exe -m pytest src/raman/app/test_gui_flows.py -q -k "registered or slide_wells or segment_flag"
@@ -7466,7 +7466,7 @@ C:\Python314\python.exe -m pytest src/raman/app/test_gui_flows.py -q -k "registe
 
 Expected: `assert {'slide_regions', 'fl_channels'} == {'slide_regions', 'slide_wells', 'fl_channels'}`, then `AttributeError: module 'raman.app.gui_flows' has no attribute 'flow_slide_wells'`, then `SystemExit: 2` (`unrecognized arguments: --segment`).
 
-- [ ] **Step 3: Write the flow.** In `src/raman/app/gui_flows.py`, insert after `flow_slide_regions` ends (line 886, before `# --- the per-color fluorescence flow ---`):
+- [x] **Step 3: Write the flow.** In `src/raman/app/gui_flows.py`, insert after `flow_slide_regions` ends (line 886, before `# --- the per-color fluorescence flow ---`):
 
 ```python
 # --- the well-slide flow -------------------------------------------------------------------------
@@ -7713,7 +7713,7 @@ Finally, add to the module docstring's usage block (line ~28):
     python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png --slide <slide.tif>
 ```
 
-- [ ] **Step 4: Run the harness's own unit tests.**
+- [x] **Step 4: Run the harness's own unit tests.**
 
 ```powershell
 C:\Python314\python.exe -m pytest src/raman/app/test_gui_flows.py -q
@@ -7721,9 +7721,9 @@ C:\Python314\python.exe -m pytest src/raman/app/test_gui_flows.py -q
 
 Expected: all pass. If `test_main_hands_each_color_its_own_path_and_the_budgets` fails on a new key, that test only asserts specific keys are present, so a new one is fine — read the failure before editing it.
 
-- [ ] **Step 5: Mutation-prove the registration guard.** Remove `"slide_wells"` from `FLOWS` and re-run: `test_every_registered_flow_accepts_the_options_main_passes` goes red on `assert {'slide_regions', 'fl_channels'} == {'slide_regions', 'slide_wells', 'fl_channels'}`. Restore. Then remove `segment=args.segment` from `main`'s call: `test_main_passes_the_segment_flag_through` goes red on `KeyError: 'segment'`. Restore.
+- [x] **Step 5: Mutation-prove the registration guard.** Remove `"slide_wells"` from `FLOWS` and re-run: `test_every_registered_flow_accepts_the_options_main_passes` goes red on `assert {'slide_regions', 'fl_channels'} == {'slide_regions', 'slide_wells', 'fl_channels'}`. Restore. Then remove `segment=args.segment` from `main`'s call: `test_main_passes_the_segment_flag_through` goes red on `KeyError: 'segment'`. Restore.
 
-- [ ] **Step 6: Run the flow for real, on the synthetic slide first (fast, catches wiring), then the real one.**
+- [x] **Step 6: Run the flow for real, on the synthetic slide first (fast, catches wiring), then the real one.**
 
 ```powershell
 C:\Python314\python.exe -m raman.app.gui_flows --flow slide_wells --save-wells --shot "$env:TEMP\slide_wells_synth.png"
@@ -7732,7 +7732,7 @@ C:\Python314\python.exe -m raman.app.gui_flows --flow slide_wells --save-wells -
 
 Note: `gui_flows.boot` pops `QT_QPA_PLATFORM` on purpose (napari's vispy canvas needs a real GL context), so do NOT set `offscreen` for these two commands. A non-zero exit lists every failed step; fix the app, not the flow. Record the wall clock, the RSS figures the flow prints, and the two screenshots.
 
-- [ ] **Step 7: Commit.**
+- [x] **Step 7: Commit.**
 
 ```powershell
 git add src/raman/app/gui_flows.py src/raman/app/test_gui_flows.py
@@ -7746,6 +7746,32 @@ statistics against the real 2.52 GB image.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
+
+**How Task 15 actually landed.** Four of the snippet's assumptions did not hold against the code, and
+the flow says so rather than asserting them:
+
+* **There is no Remove Debris control.** Spec §3.3's panel was never built — `GatingMixin
+  ._on_remove_debris` carries that deferral in its own docstring, and nothing in `src/` connects to it.
+  The step that looked for a checkbox "on by default" could not pass. The flow calls the handler and
+  asserts the ABSENCE of any such control as a tripwire, so the step goes red the day the panel lands
+  and its message says to drive the rule through it instead.
+* **A stand-in cell must carry `x`/`y`, not `centroid`.** `capture_split._well_at` and
+  `_translated_cell` read `cell["x"]`/`cell["y"]`, so the snippet's `{"centroid": (x, cy), "area": ...}`
+  objects belong to no well — and the flow would have gone fully green with a truthful zero in every
+  per-well count. (`flow_slide_regions` builds its stand-ins the same way and reads no per-well count,
+  so its steps are unaffected; not changed here.)
+* **The synthetic fallback needed a well slide.** `make_slide` writes bright rectangular COVERSLIPS,
+  which nothing detects, so the fast wiring run stopped at Find Wells. Added
+  `gui_flows.make_well_slide`, which writes the detector's own two cues at full resolution.
+* **`isVisible` is always False under this harness**, which flags the window `WA_DontShowOnScreen`; the
+  panel's own choice is read with `isHidden`. The screenshot also needs `mode_router.switch("Targeting
+  Setup")` — `open_targeting_setup_window()` only BUILDS the panel, and `grab()` on an unshown widget
+  is a blank rectangle.
+
+The real slide was driven from the repo-local copy, `data/slide_wells_real/Full Slide All Wells 10x.tif`,
+not the `E:` path above; the two files are the same export. Results: **46/46 steps** on the real slide,
+**34/34** on the synthetic one, with the timings and memory figures in the research-notebook entry
+"Driving the well slide like an operator". `--segment` was not exercised.
 
 ---
 

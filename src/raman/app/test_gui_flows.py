@@ -383,10 +383,27 @@ def test_flow_slide_regions_accepts_the_shared_keyword_set():
 
 
 def test_every_registered_flow_accepts_the_options_main_passes():
-    assert set(gui_flows.FLOWS) == {"slide_regions", "fl_channels"}
+    assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels"}
     for fn in gui_flows.FLOWS.values():
-        inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False, shot=None,
-                                   rss={})
+        inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
+                                   segment=False, shot=None, rss={})
+
+
+def test_the_slide_wells_flow_is_registered_and_takes_the_shared_keyword_set():
+    params = inspect.signature(gui_flows.flow_slide_wells).parameters
+    assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    assert "segment" in params, "the 7.5-minute real segmentation must be opt-in, by name"
+
+
+def test_main_passes_the_segment_flag_through(monkeypatch):
+    seen = {}
+    monkeypatch.setitem(gui_flows.FLOWS, "slide_wells", lambda objs, workdir, **kw: seen.update(kw))
+    monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
+    assert gui_flows.main(["--flow", "slide_wells", "--segment"]) == 0
+    assert seen["segment"] is True
+    seen.clear()
+    gui_flows.main(["--flow", "slide_wells"])
+    assert seen["segment"] is False
 
 
 def test_same_values_is_nan_aware_and_strict_about_keys_and_missing_readouts():

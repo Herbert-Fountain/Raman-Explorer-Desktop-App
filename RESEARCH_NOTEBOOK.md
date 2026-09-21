@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-402 entries across 4 months, newest first — the same order as the notebook itself.
+403 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 45 entries
+### 2026-09 — 46 entries
 
+- 2026-09-21 — [Driving the well slide like an operator: one flow from Find Wells to the per-well table](#2026-09-21--driving-the-well-slide-like-an-operator-one-flow-from-find-wells-to-the-per-well-table)
 - 2026-09-21 — [A cosmetic pass over three reviewers' notes: one home for the well-diameter CV, and two µm² caveats written down](#2026-09-21--a-cosmetic-pass-over-three-reviewers-notes-one-home-for-the-well-diameter-cv-and-two-µm-caveats-written-down)
 - 2026-09-21 — [Refusing Auto-Pick Blanks on an image it would need a hundred gigabytes for](#2026-09-21--refusing-auto-pick-blanks-on-an-image-it-would-need-a-hundred-gigabytes-for)
 - 2026-09-20 — [The membership report counts the cells that left every well, instead of the net change to the unassigned total](#2026-09-20--the-membership-report-counts-the-cells-that-left-every-well-instead-of-the-net-change-to-the-unassigned-total)
@@ -436,6 +437,102 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Driving the well slide like an operator: one flow from Find Wells to the per-well table
+
+### Motivation
+
+Every piece of the circular-well workflow had been verified behind its own button — the detector against
+the real overview, the per-well segmentation crop, the debris rule, the circle-edit membership report, the
+per-well statistics. Nothing had pressed those buttons in order, on the real slide, and read what came out
+the far end. That is the exact gap `gui_flows` exists to close: the multi-coverslip workflow before it
+shipped with green tests over its maths, its callbacks and its panel construction while the operator could
+not complete a single step, because every one of those tests asserted something *behind* the button and
+nothing pressed it. A slide of eighteen wells is also where the cheap failures live — a 2.5 GB frame, five
+wells whose crops run off the image, and a per-well write that touches all eighteen — and none of those is
+reachable from a fixture.
+
+### What was implemented
+
+`python -m raman.app.gui_flows --flow slide_wells` — a flow that loads the slide, presses Find Wells, names
+each circle, drags one off its wall, puts cells inside the wells, runs the debris rule, presses Save Slide
+Wells, and then reads the per-well numbers off the Gate and Counts table the operator reads, ending with the
+screenshot they would be looking at. It takes `--slide` (a real export instead of the synthetic stand-in),
+`--save-wells` and `--shot`, like the coverslip flow beside it, plus a new `--segment`.
+
+`gui_flows.make_well_slide` writes the fast stand-in: a full-resolution slide of round wells with a flat,
+low-texture floor inside a high-texture machined-PDMS surround and the dark band just inside each wall — the
+two cues the detector actually reads. `make_slide`'s bright rectangular coverslips are not detectable by
+anything, so a wiring check on one stopped at the first step.
+
+### Methodological decisions
+
+- **The real Cellpose pass is opt-in, and its absence is stated out loud.** `--segment` runs the app's own
+  per-well segmentation, which is 7.5 minutes on this slide at diameter 90 (the figure and its evidence are
+  in the 2026-09-17 entry on the diameter decision). Without it the flow places six stand-in objects inside
+  each fitted circle and **prints that it is doing so**, because what those objects validate is the path —
+  the real membership split against the real circles, the real debris rule against the real pixels, the real
+  per-well crop and write against the real 2.5 GB image, and the real statistics — and not segmentation
+  quality. A harness that quietly stood in for Cellpose and then reported "eighteen wells, six cells each"
+  would be reporting its own arithmetic.
+- **A stand-in cell carries `x`/`y`, never `centroid`.** Every membership function on this path reads the
+  cell's own `x`/`y` (`capture_split._well_at`, `_translated_cell`), so an object carrying only a centroid
+  belongs to no well at all. It would still have produced a full green run — eighteen wells registered,
+  eighteen rows in the table — with a truthful zero in every cell count, over cells nothing had placed. The
+  flow asserts the count per well for that reason. (`flow_slide_regions` builds its own stand-ins with
+  `centroid` and does not read any per-well count, so its steps are unaffected; left alone here rather than
+  changed in a task that is not about it.)
+- **The debris rule has no control of its own yet, and the flow says so instead of pretending to press
+  one.** Spec §3.3's Remove Debris panel has not been built — `GatingMixin._on_remove_debris` carries that
+  deferral in its own docstring — so the flow calls the handler and asserts, as a tripwire, that no button
+  or checkbox bearing that label exists. When the panel lands, that step goes red and its message says what
+  to do: drive the rule through the control instead. A step that "found a Remove Debris control" by matching
+  some other label would be precisely the failure this harness was written to catch.
+- **The screenshot is taken after a real mode switch, and the panel's own visibility is read as
+  `isHidden`, not `isVisible`.** `open_targeting_setup_window()` only builds the panel; `grab()` on an
+  unshown widget is a blank rectangle. And the harness flags the whole window `WA_DontShowOnScreen`, so
+  every widget inside it reports `isVisible() is False` however carefully the panel revealed them — the
+  question worth asking is whether the panel hid its own summary, which is what `isHidden` answers.
+
+### Verification
+
+Three unit tests in `src/raman/app/test_gui_flows.py` pin the registration, the flow's keyword set and the
+`--segment` flag's route from `main` into the flow; each was mutation-proved red (drop `slide_wells` from
+`FLOWS`; drop `segment=args.segment` from `main`'s call; rename the flow's `segment` parameter) and
+restored. The whole file is 29 tests, all green.
+
+Then the flow itself, twice. On the synthetic six-well slide: **34/34 steps**, six wells found in 0.9 s,
+six wells saved, six rows in Gate and Counts. On the **real** 18-well slide (2,518 MB on disk, 24,933 ×
+50,000 uint16): **46/46 steps**, with these figures, which nothing else records:
+
+| | |
+|---|---|
+| Slide load | 5 s; RSS 655 → 5,690 MB |
+| Find Wells | 3.2 s; RSS 5,690 → **5,704 MB** — +14 MB against a resident frame of ~5,000 MB |
+| Debris rule over 108 stand-ins | under 1 s; 18 flagged, exactly the one deliberately debris-sized object per well |
+| Save Slide Wells (18 crops + 18 bundles) | 114 s; RSS 5,727 → 9,289 MB |
+
+The +14 MB is the whole memory argument for automatic detection: Find Wells strides the resident plane into
+one ~15 MB overview rather than taking a second copy of the frame, and this is the first measurement of that
+on the real image through the app rather than through the module.
+
+Detection through the app reproduced the detector's own recorded result exactly — 18/18 wells, 3 × 6, the
+mean fitted diameter and the three wells sized by the slide's consensus that `raman.imaging.well_detection`'s
+module docstring records. Five wells' crops are clipped by the frame, and the panel's summary named all five
+(A4, A5, B6, C4, C6) with the caveat that a count or an area there covers the part inside the crop only.
+Every one of the eighteen wells was registered with `kind="crop"`, its ROI and its circle; the Gate and
+Counts table came back with eighteen rows, six cells and one debris removal each, and the no-value marker
+under Median Area (µm²) — correct, because this slide carries no pixel-size tag and nothing has supplied a
+scale, and a fabricated area is exactly what that marker exists to prevent.
+
+The screenshot (`--shot`) shows what the operator sees: eighteen coloured circles on eighteen wells, each
+sitting on its wall, except the one the flow deliberately dragged — visibly off its wall, with its row
+reading "placed by hand" and its stored record carrying `operator_edited` and no fit RMS.
+
+`--segment` was **not** exercised in this run. The real per-well Cellpose pass is verified in the Task 9
+work and its timing in the diameter entry; what is untested is only this flow's own `--segment` branch.
+
+---
 
 ## 2026-09-21 — A cosmetic pass over three reviewers' notes: one home for the well-diameter CV, and two µm² caveats written down
 

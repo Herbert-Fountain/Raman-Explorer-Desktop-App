@@ -26,10 +26,12 @@ and "Remove" — a flow presses the one widget with that ``objectName`` inside t
 Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``):
 
     python -m raman.app.gui_flows --flow slide_regions
+    python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png --slide <slide.tif>
     python -m raman.app.gui_flows --flow fl_channels
 
 Every flow is called as ``flow(objs, workdir, **options)`` with the same option set (``slide``, ``bf``,
-``fl``, ``save_wells``, ``shot``, ``rss``), so a flow takes the ones it uses and ``**_unused``.
+``fl``, ``save_wells``, ``segment``, ``shot``, ``rss``), so a flow takes the ones it uses and
+``**_unused``.
 
 Exit code is non-zero if any step fails, so this is usable as a validation gate.
 """
@@ -472,6 +474,44 @@ def make_slide(path, coverslips=3, shape=(957, 2710)):
         xs = rng.integers(x0 + 10, x1 - 10, 3000)
         img[ys, xs, :] = 11000
     tifffile.imwrite(str(path), img, tile=(256, 256))
+    return path
+
+
+#: Grey levels the synthetic WELL slide is built from — the ones measured on the real 18-well PDMS
+#: slide (the figures themselves live in ``well_detection``'s module docstring and the notebook entry
+#: for Task 5; they are repeated here only as the stand-in's construction, not as a second record).
+_WELL_FLOOR = 31700.0             # flat glass well floor
+_WELL_FLOOR_SD = 150.0            # ...which is the cue: low texture
+_WELL_PDMS_SD = 3500.0            # machined PDMS around it: high texture
+_WELL_RIM_DROP = 0.55             # the dark band just inside each wall
+
+
+def make_well_slide(path, rows=2, cols=3, r=120, seed=0):
+    """A synthetic slide of round PDMS wells, written at FULL resolution.
+
+    ``make_slide``'s coverslips are bright RECTANGLES and nothing detects those, so Find Wells on one
+    finds nothing and a flow that needs circles stops at its first step. This writes the scene the
+    detector was actually built against — a flat, low-texture well floor inside a high-texture
+    machined-PDMS surround, with the dark band just inside each wall — so a fast wiring check exercises
+    the same two cues as a run on the real slide. At this size the overview stride is 1, so what the
+    detector sees IS the image; the real slide strides 18.
+    """
+    import numpy as np
+    import tifffile
+    pitch = int(round(2.6 * r))                  # a wall of PDMS between neighbours, as on the slide
+    h, w = rows * pitch, cols * pitch
+    rng = np.random.default_rng(seed)
+    img = _WELL_FLOOR + rng.normal(0, _WELL_PDMS_SD, (h, w))
+    yy, xx = np.mgrid[0:h, 0:w]
+    for i in range(rows):
+        for j in range(cols):
+            cx, cy = (j + 0.5) * pitch, (i + 0.5) * pitch
+            d = np.hypot(xx - cx, yy - cy)
+            inside = d <= r
+            img[inside] = _WELL_FLOOR + rng.normal(0, _WELL_FLOOR_SD, int(inside.sum()))
+            rim = inside & (d >= r - max(2.0, 0.035 * r))
+            img[rim] = _WELL_FLOOR * _WELL_RIM_DROP + rng.normal(0, _WELL_FLOOR_SD, int(rim.sum()))
+    tifffile.imwrite(str(path), np.clip(img, 0, 65535).astype(np.uint16), tile=(256, 256))
     return path
 
 
@@ -924,6 +964,264 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
         step(f"  well {wid} leaves the STAGE coordinates alone",
              [lm["stage"] for lm in man["landmarks"]] == [list(lm["stage"]) for lm in slide_lms],
              f"{[lm['stage'] for lm in man['landmarks']][:1]}")
+
+
+# --- the well-slide flow -----------------------------------------------------------------------
+
+def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False, shot=None,
+                     **_unused):
+    """An operator with one slide of eighteen circular PDMS wells, start to finish.
+
+    Load the slide, press Find Wells, nudge a circle, segment inside the wells, let the debris rule
+    run, read the per-well statistics, press Save Slide Wells, and take the screenshot they would be
+    looking at. Run it against the REAL slide:
+
+        python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png \\
+            --slide "data/slide_wells_real/Full Slide All Wells 10x.tif"
+
+    ``segment`` runs the app's REAL Cellpose pass over the wells — 7.5 minutes measured on this slide
+    at diameter 90. Without it the flow places stand-in cells inside the fitted circles, which still
+    drives the real membership split, the real debris rule, the real statistics and the real per-well
+    write against the real image. It validates the PATH, not segmentation quality, and it says so.
+    """
+    import time
+
+    from qtpy.QtWidgets import QAbstractButton, QCheckBox, QPushButton, QRadioButton, QSpinBox
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+
+    tw = objs["targeting_window"]
+    ctrl = objs["experiment_controller"]
+
+    exp_dir = Path(workdir) / "Well Slide Harness.rexp"
+    made = ctrl.new_experiment(str(exp_dir)) if callable(getattr(ctrl, "new_experiment", None)) else None
+    step("an experiment can be created", made is not False and exp_dir.exists(), f"{exp_dir}")
+
+    central = objs["open_targeting_setup_window"]()
+    gui_probe.settle(600)
+    if not step("Targeting Setup opens", central is not None):
+        return
+    root = central
+    router = objs.get("mode_router")
+    if router is not None:
+        # SHOW the panel, the way pressing "Targeting Setup" does. ``open()`` only builds it, and an
+        # unshown widget's ``grab()`` is a blank rectangle — the screenshot this flow exists to produce.
+        router.switch("Targeting Setup")
+        gui_probe.settle(600)
+
+    # --- the panel is FINDABLE, and pressing Find Wells with nothing loaded explains itself -------
+    grp = find_widgets(root, QPushButton, "Find Wells")
+    step("an operator can SEE a 'Find Wells' button", bool(grp), f"found {len(grp)}")
+    if not grp:
+        return
+    with DialogRecorder() as rec0:
+        click(root, "Find Wells")
+        gui_probe.settle(200)
+    step("with no slide loaded the click explains itself", bool(rec0.texts), f"{rec0.texts}")
+    step("  ...and that message can actually be SHOWN", not rec0.errors, f"{rec0.errors}")
+
+    # --- load the slide --------------------------------------------------------------------------
+    if slide:
+        print(f"    using the REAL slide: {slide}  ({os.path.getsize(slide) / 1e6:.0f} MB)", flush=True)
+    else:
+        slide = make_well_slide(Path(workdir) / "harness_well_slide.tif")
+    base_mb, t0 = rss_mb(), time.time()
+    tw._load_bf_async(str(slide))
+    ok = wait_for(lambda: bool((tw._state or {}).get("bf_path")), timeout_s=900)
+    step("the slide loads", ok, f"{time.time() - t0:.0f}s; RSS {base_mb:.0f}->{rss_mb():.0f} MB")
+    if not ok:
+        return
+
+    # --- Find Wells, on a strided overview and off the UI thread ----------------------------------
+    shape = next((w for w in find_widgets(root, QRadioButton, "Circles")), None)
+    step("the shape choice offers Circles", shape is not None)
+    if shape is not None:
+        shape.setChecked(True)
+    spin = next((w for w in find_widgets(root, QSpinBox) if w is tw._slide_wells_expected), None)
+    if spin is not None:
+        spin.setValue(18 if slide and "Full Slide" in str(slide) else 6)
+
+    before_mb, t0 = rss_mb(), time.time()
+    with DialogRecorder() as rec1:
+        click(root, "Find Wells")
+        found = wait_for(lambda: bool(getattr(tw, "_slide_region_rows", [])), timeout_s=300)
+        gui_probe.settle(400)
+    find_s, after_mb = time.time() - t0, rss_mb()
+    rows = len(getattr(tw, "_slide_region_rows", []))
+    step("Find Wells puts a circle on every well", found and rows > 0,
+         f"{find_s:.1f}s; circles={rows}; messages={rec1.texts}")
+    step("  ...without a pop-up in the way", not rec1.errors, f"{rec1.errors}")
+    # The whole memory argument for detection: a strided overview, not a second copy of the frame.
+    step("  ...and without allocating another copy of the slide",
+         after_mb - before_mb < 1500.0,
+         f"RSS {before_mb:.0f}->{after_mb:.0f} MB (the real frame itself is ~5,000 MB)")
+    if not rows:
+        return
+    labels = [r[2]._region_label.text() for r in tw._slide_region_rows]
+    step("every row states the well's MEASURED diameter",
+         all(("mm" in t or "px" in t) for t in labels), f"{labels[:3]}")
+    step("a borrowed radius is visible as CHECK THIS FIT, not buried",
+         all(("fit good" in t or "CHECK THIS FIT" in t) for t in labels),
+         f"{sum('CHECK THIS FIT' in t for t in labels)} of {len(labels)} flagged")
+
+    # --- name the wells, then NUDGE one circle ---------------------------------------------------
+    from raman.session.capture_split import plate_well_ids
+    for (_roi, combo, _row), wid in zip(tw._slide_region_rows, plate_well_ids()):
+        idx = combo.findData(wid)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+    gui_probe.settle(200)
+    regions = dict((tw._state or {}).get("slide_regions") or {})
+    wells = dict((tw._state or {}).get("slide_region_wells") or {})
+    step("naming each circle records the split", len(regions) == rows and len(wells) == rows,
+         f"regions={len(regions)} circles={len(wells)}")
+    summary = getattr(tw, "_slide_regions_summary_lbl", None)
+    # ``isHidden``, not ``isVisible``: the panel's own choice is what is being checked, and the whole
+    # window is flagged WA_DontShowOnScreen for this harness, so every widget in it reports
+    # ``isVisible() is False`` however carefully the panel revealed them.
+    step("the panel summarises what it MEASURED, spread included",
+         summary is not None and not summary.isHidden() and "across" in summary.text(),
+         f"{summary.text() if summary is not None else None}")
+
+    roi0, wid0 = tw._slide_region_rows[0][0], sorted(regions)[0]
+    before = dict(((tw._state or {}).get("slide_region_wells") or {}).get(wid0) or {})
+    roi0.translate([-40.0, -25.0])              # translate(), the way a DRAG moves an ROI
+    gui_probe.settle(200)
+    after = dict(((tw._state or {}).get("slide_region_wells") or {}).get(wid0) or {})
+    step("nudging a circle moves the well it stands for",
+         bool(before) and bool(after) and abs(after["cx"] - before["cx"]) > 30.0,
+         f"cx {before.get('cx')} -> {after.get('cx')}")
+    step("  ...and the nudged circle stops claiming the detector's fit quality",
+         after.get("operator_edited") is True and (after.get("fit") or {}).get("rms_px") is None,
+         f"{after.get('fit')}")
+    step("  ...and its own row says so, where the operator reads the diameter",
+         "placed by hand" in tw._slide_region_rows[0][2]._region_label.text(),
+         f"{tw._slide_region_rows[0][2]._region_label.text()}")
+
+    # --- segment inside the wells ----------------------------------------------------------------
+    wells = dict((tw._state or {}).get("slide_region_wells") or {})   # re-read: one circle just moved
+    if segment:
+        chk = find_widgets(root, QCheckBox, "separately")
+        step("'segment each well separately' is offered and unlocked",
+             bool(chk) and chk[0].isEnabled(), f"found={len(chk)}")
+        if chk:
+            chk[0].setChecked(True)
+        t0 = time.time()
+        with DialogRecorder() as rec2:
+            click(root, "Segment Cells")
+            done = wait_for(lambda: bool((tw._state or {}).get("mosaic_cells")), timeout_s=3600)
+        step("segmentation runs per well on the real slide", done,
+             f"{(time.time() - t0) / 60:.1f} min; cells={len(tw._state.get('mosaic_cells') or [])}; "
+             f"messages={rec2.texts}; peak {peak_rss_mb():.0f} MB")
+    else:
+        print("    NOT segmenting (pass --segment for the real 7.5-minute pass). Standing in with "
+              "cells placed inside the fitted circles: this validates the split, the debris rule "
+              "and the statistics, NOT segmentation quality.", flush=True)
+        fake, cid = [], 1
+        for _wid, rec in sorted(wells.items()):
+            cx, cy, r = float(rec["cx"]), float(rec["cy"]), float(rec["r"])
+            for k in range(6):
+                x = cx + r * 0.5 * (k / 5.0 - 0.5)
+                side = 24.0 if k else 4.0        # one deliberately debris-sized object per well
+                # ``x``/``y``, never ``centroid``: every membership function on this path reads the
+                # cell's own ``x``/``y`` (``capture_split._well_at``, ``_translated_cell``), so a
+                # stand-in carrying only a centroid belongs to no well, and every per-well count the
+                # rest of this flow reads would be a truthful zero over cells nothing had placed.
+                fake.append({"id": cid, "x": x, "y": cy, "area_px": side * side,
+                             "outline": [[x - side / 2, cy - side / 2], [x + side / 2, cy - side / 2],
+                                         [x + side / 2, cy + side / 2], [x - side / 2, cy + side / 2]]})
+                cid += 1
+        tw._state["mosaic_cells"] = fake
+        step("stand-in cells placed inside the fitted circles", len(fake) == 6 * len(wells),
+             f"{len(fake)} cells across {len(wells)} wells")
+
+    # --- the debris rule -------------------------------------------------------------------------
+    # Spec §3.3's Remove Debris panel has NOT been built — ``GatingMixin._on_remove_debris`` carries
+    # that deferral in its own docstring — so nothing on screen presses it, and this flow reaches the
+    # rule the only way anything in the app can. Asserted as a TRIPWIRE rather than passed over in
+    # silence: a step that "found a Remove Debris control" by matching some other label would be the
+    # exact failure this harness exists to catch. When the panel lands this step goes red, and its
+    # detail says what to do about it — press the control here instead of calling the handler.
+    ctrls = find_widgets(root, QAbstractButton, "Remove Debris")
+    step("the debris rule still has no control of its own, and this flow says so rather than "
+         "pretending to press one", not ctrls,
+         f"found={len(ctrls)}; spec 3.3's panel is not built, so the handler is called directly — "
+         f"when it lands, drive the rule through it here instead")
+    t0 = time.time()
+    with DialogRecorder() as rec_d:
+        tw._on_remove_debris()
+        judged = wait_for(lambda: any(c.get("excl_reason") == "debris"
+                                      for c in (tw._state.get("mosaic_cells") or [])), timeout_s=1800)
+    cells = list(tw._state.get("mosaic_cells") or [])
+    flagged = [c for c in cells if c.get("excl_reason") == "debris"]
+    step("the debris rule excludes objects, auditably, by reason",
+         judged and bool(flagged) and all(c.get("excluded") for c in flagged),
+         f"{len(flagged)} of {len(cells)} flagged as debris in {time.time() - t0:.0f}s; "
+         f"messages={rec_d.texts}")
+    step("  ...each carrying the metrics and the policy it was judged by, so the verdict is "
+         "re-derivable and not just asserted",
+         bool(flagged) and all(c.get("debris_metrics") and c.get("debris_policy") for c in flagged),
+         f"{(flagged[0].get('debris_policy') if flagged else None)}")
+
+    if shot:                                    # what the operator will actually be looking at
+        gui_probe.settle(500)
+        try:
+            central.grab().save(str(shot))
+            print(f"    screenshot -> {shot}", flush=True)
+        except Exception as exc:
+            print(f"    screenshot failed: {exc}", flush=True)
+
+    if not save_wells:
+        return
+
+    # --- Save Slide Wells, then the per-well statistics ------------------------------------------
+    before_mb, t0 = rss_mb(), time.time()
+    with DialogRecorder() as rec3:
+        try:
+            click(root, "Save Slide Wells")
+            gui_probe.settle(1500)
+            crashed = None
+        except Exception as exc:
+            crashed = f"{type(exc).__name__}: {exc}"
+            traceback.print_exc()
+    step("Save Slide Wells runs on the real image without raising", crashed is None,
+         f"{crashed or ''} {time.time() - t0:.0f}s, RSS {before_mb:.0f}->{rss_mb():.0f} MB; "
+         f"messages={rec3.texts}")
+    exp = ctrl.get_experiment()
+    saved = sorted(getattr(exp, "wells", {}) or {})
+    step("every well is registered", saved == sorted(regions), f"{saved}")
+    for wid in saved:
+        src = getattr(exp.wells[wid], "source", None) or {}
+        step(f"  well {wid} records its crop source and its shape",
+             src.get("kind") == "crop" and bool(src.get("roi"))
+             and (src.get("shape") or {}).get("kind") == "circle",
+             f"{src}")
+
+    # The statistics are read through the SAME panel the operator reads, built the way the app builds
+    # it — not by calling well_gate directly, which would prove only that the arithmetic runs.
+    widget = ctrl.build_widget()
+    panel = getattr(widget, "_experiment_panel", None)
+    gate = getattr(panel, "_gate_panel", None)
+    step("the Gate and Counts tab builds", gate is not None)
+    if gate is None:
+        return
+    gate.reload()
+    gui_probe.settle(300)
+    header = [gate._table.horizontalHeaderItem(c).text() for c in range(gate._table.columnCount())]
+    step("the table carries the per-well counts and size columns",
+         {"Cells", "Debris Removed", "Median Area (µm²)", "Area Range (µm²)"} <= set(header),
+         f"{header}")
+    step("  ...with a row per saved well", gate._table.rowCount() == len(saved),
+         f"{gate._table.rowCount()} rows for {len(saved)} wells")
+    rows_txt = [gate._table.item(0, header.index(c)).text() for c in ("Cells", "Debris Removed",
+                                                                     "Median Area (µm²)")]
+    step("  ...and real numbers in them, or a marker saying why not", all(rows_txt), f"{rows_txt}")
+    csv_path = Path(workdir) / "gate_counts.csv"
+    gate.write_csv(str(csv_path), gate._result)
+    text = csv_path.read_text(encoding="utf-8")
+    step("Export Counts writes the new columns and their units",
+         "Median Area (µm²)" in text and "# area unit:" in text and "Debris Removed" in text,
+         f"{csv_path}")
 
 
 # --- the per-color fluorescence flow -----------------------------------------------------------
@@ -1594,7 +1892,8 @@ def _flc_reopen(ctx):
     return True
 
 
-FLOWS = {"slide_regions": flow_slide_regions, "fl_channels": flow_fl_channels}
+FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
+         "fl_channels": flow_fl_channels}
 
 
 def main(argv=None):
@@ -1610,6 +1909,9 @@ def main(argv=None):
     ap.add_argument("--fl-red", default=DEFAULT_FL["red"], help="tiff to add in the Red row")
     ap.add_argument("--save-wells", action="store_true",
                     help="also press 'Save Slide Wells' (re-reads the slide to cut each coverslip)")
+    ap.add_argument("--segment", action="store_true",
+                    help="slide_wells: run the REAL per-well Cellpose pass (7.5 min measured on the "
+                         "18-well slide) instead of standing in with placed cells")
     ap.add_argument("--shot", default=None,
                     help="save a screenshot of the window at the flow's main checkpoint")
     ap.add_argument("--rss-steady-mb", type=float, default=None,
@@ -1631,7 +1933,7 @@ def main(argv=None):
         try:
             FLOWS[args.flow](objs, workdir, slide=args.slide, bf=args.bf,
                              fl={"blue": args.fl_blue, "green": args.fl_green, "red": args.fl_red},
-                             save_wells=args.save_wells, shot=args.shot,
+                             save_wells=args.save_wells, segment=args.segment, shot=args.shot,
                              rss={"steady": args.rss_steady_mb, "peak": args.rss_peak_mb,
                                   "release_slack": args.rss_release_slack_mb,
                                   "reopen_peak": args.rss_reopen_peak_mb})
