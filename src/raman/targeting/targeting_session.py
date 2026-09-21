@@ -339,10 +339,14 @@ class SessionMixin(_Base):
         _mc = self._state.get("mosaic_cells")
         if _mc:
             import csv as _csv_mc, json as _json_mc
+            # The header and the two debris-evidence fields come from slide_bundle, which is the OTHER
+            # writer of this same member. Each used to spell the columns out for itself, which is how
+            # the debris metrics and policy could be added to a cell and reach neither writer.
+            from raman.session.slide_bundle import CELL_COLUMNS as _CELL_COLUMNS
+            from raman.session.slide_bundle import debris_columns as _debris_columns
             _mcb = _io.StringIO()
             _wm = _csv_mc.writer(_mcb)
-            _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                          "excluded", "excl_reason", "fl", "fl_raw", "provenance"])
+            _wm.writerow(list(_CELL_COLUMNS))
             for _c in _mc:
                 _ol = _c.get("outline")
                 _ol_s = _json_mc.dumps(
@@ -358,7 +362,8 @@ class SessionMixin(_Base):
                               "true" if _c.get("excluded") else "false",
                               _c.get("excl_reason", ""),
                               _fl_s, _flr_s,
-                              _c.get("provenance", "auto")])
+                              _c.get("provenance", "auto"),
+                              *_debris_columns(_c)])
             mosaic_cells_csv = _mcb.getvalue()
 
         # Results snapshot (small arrays; computed on the main thread).

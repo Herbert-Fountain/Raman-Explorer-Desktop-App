@@ -31,6 +31,34 @@ import numpy as np
 
 _SCHEMA_VERSION = 4
 
+#: The columns of ``mosaic_cells.csv``, named ONCE. Two writers produce this member — this module for a
+#: slide-cut well's bundle, and the operator's File > Save Session in
+#: ``raman.targeting.targeting_session`` — and each used to spell the header out for itself, so a column
+#: added to one was silently absent from the other. Every reader is header-driven
+#: (``csv.DictReader``: ``session_io._row_to_cell``, ``view_repair.bundle_cells``,
+#: ``analysis.calibration.session_probe._cells_from_csv``), so appending a column here does not need a
+#: session schema bump: an older build reads the columns it knows by name and ignores the rest.
+CELL_COLUMNS = ("id", "x_px", "y_px", "area_px", "outline", "excluded", "excl_reason",
+                "fl", "fl_raw", "provenance", "debris_metrics", "debris_policy")
+
+
+def debris_columns(cell) -> list:
+    """``[debris_metrics, debris_policy]`` as the two JSON fields the cells table stores for ``cell``.
+
+    The EVIDENCE a debris exclusion was made on: the per-cell metrics and the policy record that judged
+    them (``debris_exclusion.mark``). Without them a reopened cell keeps ``excl_reason="debris"`` with
+    nothing behind it, so ``debris_exclusion.redecide`` can only answer "cannot be re-derived" — the
+    exclusion is kept, which is safe, but a later scale change can no longer re-derive the verdict, which
+    is the whole reason the records are stored.
+
+    Empty strings when a cell carries no verdict, which is almost every cell: two empty fields per kept
+    cell is what these columns cost a table of thousands. ``NaN`` is written as ``NaN`` and read back as
+    ``NaN`` by ``json``, and that is required rather than tolerated — an unmeasured darkness is a
+    measurement, and the one that makes the size arm the only arm.
+    """
+    metrics, policy = cell.get("debris_metrics"), cell.get("debris_policy")
+    return [_json.dumps(metrics) if metrics else "", _json.dumps(policy) if policy else ""]
+
 
 def _cells_csv(cells) -> str:
     """The per-cell table as the CSV member a session bundle stores — the exact columns and encoding
@@ -38,8 +66,7 @@ def _cells_csv(cells) -> str:
     it reads any other well's."""
     buf = _io.StringIO()
     w = _csv.writer(buf)
-    w.writerow(["id", "x_px", "y_px", "area_px", "outline", "excluded", "excl_reason",
-                "fl", "fl_raw", "provenance"])
+    w.writerow(list(CELL_COLUMNS))
     for c in cells:
         outline = c.get("outline")
         ol = _json.dumps([[round(float(px), 2), round(float(py), 2)] for px, py in outline]) \
@@ -49,7 +76,7 @@ def _cells_csv(cells) -> str:
         w.writerow([c.get("id"), f"{float(c['x']):.1f}", f"{float(c['y']):.1f}",
                     int(c.get("area_px") or 0), ol,
                     "true" if c.get("excluded") else "false", c.get("excl_reason", ""),
-                    fl, fl_raw, c.get("provenance", "auto")])
+                    fl, fl_raw, c.get("provenance", "auto"), *debris_columns(c)])
     return buf.getvalue()
 
 
