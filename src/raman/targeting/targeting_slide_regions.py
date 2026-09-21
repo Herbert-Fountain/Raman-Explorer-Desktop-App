@@ -271,6 +271,12 @@ def well_scale_decision(diameter_mm, mean_radius_px, standing=None, standing_sou
     return upp, not (standing and (standing_source or "") == SCALE_SOURCE_METADATA)
 
 
+#: How the summary tells the operator to put an entered diameter's wells scale (back) in force: a new
+#: value is the request, so the entry is emptied first. Typing the same number again emits nothing.
+_REENTER_THE_DIAMETER = ("type 0 in the well diameter so it reads Not set, then enter the diameter "
+                         "again")
+
+
 def _pct_apart(wells_upp, other_upp):
     """How far the wells' scale is from another source's, in percent OF THE OTHER — so the cross-check
     reads the same whichever of the two is in force (0.936 against the objective's 0.755 is 24%)."""
@@ -1318,8 +1324,11 @@ class SlideRegionsMixin(_Base):
         return {"kind": "circle", "cx": cx, "cy": cy, "r": r, "fit": fit,
                 "detector": str(circle.get("detector") or ""), "operator_edited": bool(moved)}
 
-    def _restore_region_boxes(self):
+    def _restore_region_boxes(self, wells_scale=True):
         """Rebuild the outlines on the image from ``_state`` — a session load, or a well swap.
+
+        ``wells_scale`` is False when the session was saved with another scale in force, or none: then
+        the saved entry is shown but its scale is not derived (``SessionMixin._restore_image_scale``).
 
         A well with a circle record is rebuilt from that record and NOT from its crop box. The box is
         derived and CLIPPED to the frame (``apply_roi`` refuses an off-image window, and five of the
@@ -1352,10 +1361,12 @@ class SlideRegionsMixin(_Base):
         # replace a scale the image itself carries, and must not re-derive a well_geometry scale that is
         # already standing: that number is the one the data was judged by, and re-deriving it through the
         # entry's two decimals moves it by ~0.01% merely because a session was reopened, which is what
-        # ``_restore_well_diameter_entry`` exists to prevent. Into the empty slot it IS asked for: the
-        # entry it derives from is the one the operator made and saved — a session saved with the entry
-        # "Not set" restores no scale at all.
-        if (self._state or {}).get("image_um_per_px") is None:
+        # ``_restore_well_diameter_entry`` exists to prevent. Into the empty slot it IS asked for — but
+        # only when the wells' scale is what the session was saved with: the entry stays set beside an
+        # objective the operator re-picked, and carries over from another image with nothing using it,
+        # and deriving from it regardless put the wells in force on both reopens (0.7549 -> 0.9244 µm/px
+        # measured). A session saved with the entry "Not set" restores no scale at all.
+        if wells_scale and (self._state or {}).get("image_um_per_px") is None:
             self._apply_well_geometry_scale(asked=True, restoring=True)
 
     def _restore_well_diameter_entry(self):
@@ -1466,6 +1477,12 @@ class SlideRegionsMixin(_Base):
         is caught (on the 18-well slide the objective's 0.755 against the wells' 0.936 is a real 24%).
         The percentage is always taken against the NON-wells scale, so it is the same number whichever of
         the two is in force.
+
+        Where it sends the operator back to the entry it names a gesture the entry RESPONDS to
+        (:data:`_REENTER_THE_DIAMETER`). "Clear the well diameter and enter it again" did not: measured
+        with key events, select all, Delete, Enter puts the same value straight back and emits nothing,
+        and retyping the same number emits nothing either — so the operator believed the wells were the
+        ruler and nothing had changed.
         """
         from raman.imaging.image_scale import (
             SCALE_SOURCE_METADATA as _META, SCALE_SOURCE_OBJECTIVE as _OBJ,
@@ -1490,8 +1507,8 @@ class SlideRegionsMixin(_Base):
             # Derived and adopted by nothing — an entry left over from another image. SAY so, rather
             # than assert that the areas and the cutoff are converted through it.
             return (f"{entered[0].upper()}{entered[1:]} implies {wells:.4f} µm/px, but nothing is using "
-                    f"it yet: this slide still carries no pixel size. Clear the well diameter and enter "
-                    f"it again to measure this slide with its wells, or pick the imaging objective.")
+                    f"it yet: this slide still carries no pixel size. To measure this slide with its "
+                    f"wells, {_REENTER_THE_DIAMETER}; or pick the imaging objective.")
         origin = (entered if source == _WG and entered else
                   SCALE_SOURCE_WORDS.get(source, "a source that was not recorded"))
         said = (f"Pixel size in force: {float(in_force):.4f} µm/px, from {origin}. Every cell area on "
@@ -1508,8 +1525,7 @@ class SlideRegionsMixin(_Base):
             said += (f" Cross-check: {entered} implies {wells:.4f} µm/px, {_pct_apart(wells, in_force)}% "
                      f"away — check that diameter and {SCALE_SOURCE_WORDS.get(source, 'that scale')}.")
             said += {_META: " The image's own metadata stands over the wells.",
-                     _OBJ: " To measure with the wells instead, clear the well diameter and enter it "
-                           "again."}.get(source, "")
+                     _OBJ: f" To measure with the wells instead, {_REENTER_THE_DIAMETER}."}.get(source, "")
         return said
 
     def _refresh_slide_regions_summary(self):

@@ -53,7 +53,8 @@ def _ns(shapes=None, px_um=0.933, diam_px=0, source="well_geometry"):
     for name in ("_seg_pixel_size_um", "_sync_px_diam_from_um", "_sync_um_diam_from_px",
                  "_on_seg_diam_px_changed", "_on_seg_diam_um_changed",
                  "_on_pixel_size_changed_for_diam", "_apply_well_slide_seg_defaults",
-                 "_offer_well_slide_diameter"):
+                 "_offer_well_slide_diameter", "_pay_owed_well_slide_diameter",
+                 "_diameter_chosen_by_operator", "_return_well_slide_diameter_to_auto"):
         setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
     ns._seg_mosaic_diam.valueChanged.connect(lambda *_a: ns._on_seg_diam_px_changed())
     ns._seg_mosaic_diam.setValue(diam_px)
@@ -385,9 +386,11 @@ def test_the_segmentation_record_is_restored_before_the_regions_that_ask_for_the
     assert body.index("_restore_seg_params(") < body.index("_restore_slide_regions(")
 
 
-def _load_new_bright_field(state):
+def _load_new_bright_field(state, real=None):
     """The REAL _apply_bf_loaded over ``state``: the new-image path every session open and every
-    bare bright-field load runs. Widgets it touches are mocks; the state is the real one."""
+    bare bright-field load runs. Widgets it touches are mocks; the state is the real one — and, given
+    ``real`` (an ``_ns``), so are the pixel-size widget, the cell-diameter pair and the hook that
+    returns the app's diameter to auto, so the load's placeholder push runs the real µm/px wiring."""
     from unittest.mock import MagicMock
 
     import numpy as np
@@ -395,6 +398,10 @@ def _load_new_bright_field(state):
     from raman.targeting.targeting_display import DisplayMixin
     ns = MagicMock()
     ns._state = state
+    if real is not None:
+        for name in ("_pxsz_spin", "_seg_mosaic_diam", "_seg_mosaic_diam_um",
+                     "_return_well_slide_diameter_to_auto"):
+            setattr(ns, name, getattr(real, name))
     ns._bc_vals = {}
     ns._bc_target = MagicMock(return_value="not-bf")   # skip the slider-reset branch
     ns._lod_detail_region = {}
@@ -437,6 +444,52 @@ def test_a_second_well_slide_in_the_same_run_gets_the_defaults_too(_app, new_ima
     assert len([m for m in ns.logged if "Well slide" in m]) == 2
     assert ns._seg_mosaic_diam.toolTip().count("measured default") == 1, \
         "the tooltip note is appended once, not once per slide"
+
+
+def test_the_default_set_for_one_slide_does_not_reach_the_next_through_the_placeholder(_app):
+    """Measured in the running app (drive_scale G0, H0, I1): slide one kept its offered default, 111 px /
+    83.8 µm at the 10x objective. Loading slide two, which carries no scale, put the 0.363 µm/px
+    placeholder in the pixel-size widget, and the carried 83.8 µm was re-derived through it: 231 px,
+    2.5x the validated cell, with no scale in force and no line in the log — and a µm field that read as
+    measured. The app's default belongs to the image it was converted for, so a new image returns it to
+    auto and offers its own. Loaded through the REAL _apply_bf_loaded, with the µm/px wiring live."""
+    from raman.imaging.image_scale import measurement_scale
+    ns = _wire_scale_and_um(_sync_ns())
+    _give_scale(ns._state, 0.755, "objective")
+    ns._pxsz_spin.setValue(0.755)
+    ns._state["slide_region_wells"] = dict(_CIRCLE)
+    ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == 111, "control: slide one KEEPS its offered default"
+
+    _load_new_bright_field(ns._state, real=ns)    # slide two, no scale of its own
+    assert measurement_scale(ns._state) == (None, None)
+    assert ns._pxsz_spin.value() == pytest.approx(0.363), "control: the placeholder did land"
+    assert ns._seg_mosaic_diam.value() == 0, "slide one's default reached slide two through 0.363 µm/px"
+    assert ns._seg_mosaic_diam_um.value() == 0.0, "and its µm field kept a size nothing converted"
+
+    ns._state["slide_region_wells"] = dict(_CIRCLE)   # slide two's wells, named with no scale yet
+    ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == 0, "no scale in force: auto, not a converted guess"
+    _give_scale(ns._state, 0.933)                 # the operator enters the well diameter...
+    ns._pxsz_spin.setValue(0.933)
+    ns._sync_seg_by_region_enabled()              # ...and the panel refresh that follows every scale write
+    assert ns._seg_mosaic_diam.value() == 90, "slide two's own default, at slide two's scale"
+
+
+def test_a_diameter_the_OPERATOR_typed_is_not_returned_to_auto_by_a_new_image(_app):
+    """Only the app's default is taken back. A size the operator typed is theirs, and carries — typed
+    over the default included, which then stops being the app's."""
+    ns = _wire_scale_and_um(_sync_ns())
+    ns._state["slide_region_wells"] = dict(_CIRCLE)
+    ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == WELL_SLIDE_DIAMETER_PX, "control: the app's default landed"
+    ns._seg_mosaic_diam_um.setValue(15.0)         # typed over it: a physical size of the operator's
+    _load_new_bright_field(ns._state, real=ns)
+    assert ns._seg_mosaic_diam_um.value() == pytest.approx(15.0)
+    assert ns._seg_mosaic_diam.value() > 0
 
 
 # ---- "Segment each well separately" (spec §3.2) --------------------------------------------------

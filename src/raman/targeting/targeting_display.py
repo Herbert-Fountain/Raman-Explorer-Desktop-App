@@ -811,6 +811,13 @@ class DisplayMixin(_Base):
             _lbl.setText(f"Scale: {umpp:.4f} µm/px  ({combo.currentText()}, Keyence objective)")
             _lbl.setVisible(True)
         self._mark_dirty()
+        # The Slide Wells summary states the scale IN FORCE, so it is re-stated now and not at the panel's
+        # next refresh: after a re-pick it went on reading "Pixel size in force: 0.9244 µm/px, from the
+        # well diameter you entered" while this 0.7549 was in force. The same refresh pays a well-slide
+        # cell diameter owed to this image for want of a scale (_apply_well_slide_seg_defaults).
+        _refresh = getattr(self, "_refresh_slide_regions_summary", None)
+        if callable(_refresh):                   # a panel not built yet has no summary to re-state
+            _refresh()
 
     def _fl_lut(self, color_name):
         import numpy as _np
@@ -1535,9 +1542,17 @@ class DisplayMixin(_Base):
         # mis-scaled stale overlay.) Cleared to the SegmentationState defaults: mosaic_cells a real
         # (mutable) empty list — the manual-draw path appends to it — and labels / seg_params None.
         # _well_slide_defaults_offered goes with them: the well-slide defaults are offered once per
-        # IMAGE, so a new slide in the same run gets them again (_apply_well_slide_seg_defaults).
+        # IMAGE, so a new slide in the same run gets them again (_apply_well_slide_seg_defaults) — and
+        # so does a diameter default still OWED to the old image for want of a scale. The diameter the
+        # APP set for the old image goes back to auto BEFORE the pixel-size widget moves below: it was
+        # converted at that image's scale, and the placeholder push would otherwise re-derive it — 83.8
+        # µm became 231 px through 0.363 µm/px on a slide with no scale at all.
         self._state["mosaic_cells"] = []
-        for _stale_seg in ("labels", "seg_params", "_well_slide_defaults_offered"):
+        _to_auto = getattr(self, "_return_well_slide_diameter_to_auto", None)
+        if callable(_to_auto):
+            _to_auto()
+        for _stale_seg in ("labels", "seg_params", "_well_slide_defaults_offered",
+                           "_well_slide_diameter_owed"):
             self._state[_stale_seg] = None
         self._invalidate_sample_pts_cache()   # id-reused preview points against the old cells are stale
         self._show_mosaic_cells()             # WIPE the overlay items (dots + outlines), not just the store

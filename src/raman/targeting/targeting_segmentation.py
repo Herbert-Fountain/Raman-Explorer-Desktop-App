@@ -374,10 +374,53 @@ class SegmentationMixin(_Base):
         self._seg_mosaic_diam_um.blockSignals(False)
 
     def _on_seg_diam_um_changed(self, *_a):
+        self._diameter_chosen_by_operator()
         self._sync_px_diam_from_um()
 
     def _on_seg_diam_px_changed(self, *_a):
+        self._diameter_chosen_by_operator()
         self._sync_um_diam_from_px()
+
+    def _diameter_chosen_by_operator(self):
+        """A change that reached the diameter's own handlers — the operator typing either field, or a
+        model's reset to its defaults — makes the cell diameter the operator's.
+
+        So a well-slide default still owed to this image is settled and never paid over their choice,
+        a deliberate auto included (``_pay_owed_well_slide_diameter``), and the diameter is no longer
+        the app's to take back on a new image (``_return_well_slide_diameter_to_auto``). Every
+        programmatic write blocks these handlers except the default's own, which marks itself again
+        right after (``_offer_well_slide_diameter``).
+        """
+        st = getattr(self, "_state", None)       # the diameter pair is built before a state exists
+        if st is not None and st.get("_well_slide_diameter_owed"):
+            self._state["_well_slide_diameter_owed"] = None
+        self._seg_diam_is_well_default = False
+
+    def _return_well_slide_diameter_to_auto(self):
+        """A new image: a cell diameter the APP set as a well slide's default goes back to auto (0).
+
+        That default is a cell size converted at the OLD image's scale, and the new image has not been
+        offered its own. Left standing, the new bright field's pixel-size push re-derived it through
+        whatever that push held — on a slide with no scale, the 0.363 µm/px placeholder: measured in the
+        running app, 83.8 µm became 231 px, 2.5x the validated cell, with no scale in force, nothing in
+        the log and a µm field that read as measured. A diameter the operator chose is theirs and
+        carries. Signals blocked: the app taking its own value back is not the operator choosing auto.
+        """
+        if not getattr(self, "_seg_diam_is_well_default", False):
+            return
+        self._seg_diam_is_well_default = False
+        spin = getattr(self, "_seg_mosaic_diam", None)
+        was = spin.value() if spin is not None else 0
+        for widget in (spin, getattr(self, "_seg_mosaic_diam_um", None)):
+            if widget is None:
+                continue
+            widget.blockSignals(True)
+            try:
+                widget.setValue(0)
+            finally:
+                widget.blockSignals(False)
+        self._log(f"  Cell diameter back to auto (0): the {was} px the app set was the well-slide "
+                  f"default converted at the previous image's pixel size.")
 
     def _on_pixel_size_changed_for_diam(self, *_a):
         """A new pixel size (objective picked / metadata read / well diameter entered / a pixel-size
@@ -396,7 +439,8 @@ class SegmentationMixin(_Base):
         pass neither uses the per-well crops the diameter was validated on nor drops a detection
         outside a well's circle. And the cell diameter starts at the measured cell size — only if it is
         still 0 (auto), so a diameter the operator entered is never overwritten
-        (:meth:`_offer_well_slide_diameter`).
+        (:meth:`_offer_well_slide_diameter`). With no scale in force that diameter is OWED, and paid
+        by a later call once there is one (:meth:`_pay_owed_well_slide_diameter`).
 
         ONCE per image, because the panel refresh that calls this runs on every box drag: pushing
         either back at an operator who deliberately undid it would be the same defect as Find More
@@ -414,7 +458,10 @@ class SegmentationMixin(_Base):
         if self._state.get("seg_params") is not None:
             return                                   # a recorded segmentation: its settings stand
         spin = getattr(self, "_seg_mosaic_diam", None)
-        if spin is None or self._state.get("_well_slide_defaults_offered"):
+        if spin is None:
+            return
+        if self._state.get("_well_slide_defaults_offered"):
+            self._pay_owed_well_slide_diameter(spin)     # offered already: only a debt is still paid
             return
         self._state["_well_slide_defaults_offered"] = True   # routed: cleared with every new image
         said = [self._offer_well_slide_diameter(spin)] if spin.value() == 0 else []
@@ -426,6 +473,27 @@ class SegmentationMixin(_Base):
         if said:
             self._log("Well slide: " + " ".join(said))
 
+    def _pay_owed_well_slide_diameter(self, spin):
+        """Pay the well-slide cell diameter this image is still owed, at the first trusted scale in force.
+
+        Owed when the defaults were offered with no scale (:meth:`_offer_well_slide_diameter`) — which is
+        the order gui_flows.flow_slide_wells itself uses: Find Wells, name the wells, then enter the
+        diameter. Decided once, it stayed auto for the image: measured in a fresh app, 0 px with 0.9244
+        µm/px in force, where on the 18-well slide the validated 90 px captured 59% of the missed cells
+        against auto's 9%. Every write of the scale re-renders the Slide Wells summary, whose sync lands
+        here, so the moment is the scale's own — the well diameter entered, the objective picked, the
+        landmark fit. (A file's metadata scale arrives with its image, before any offer, so it is simply
+        the scale the offer converts at.) A diameter the operator chose meanwhile settled the debt
+        (:meth:`_diameter_chosen_by_operator`).
+        """
+        from raman.imaging.image_scale import SCALE_SOURCE_WORDS, measurement_scale
+        if not self._state.get("_well_slide_diameter_owed"):
+            return
+        if measurement_scale(self._state)[1] not in SCALE_SOURCE_WORDS:
+            return                                   # still no scale: still owed
+        self._state["_well_slide_diameter_owed"] = None
+        self._log("Well slide: " + self._offer_well_slide_diameter(spin))
+
     def _offer_well_slide_diameter(self, spin):
         """Set the measured well-slide cell size at the scale IN FORCE, and return the sentence saying so.
 
@@ -434,12 +502,14 @@ class SegmentationMixin(_Base):
         2026-09-20 culture array for cells of another size: 2,821 objects against 4,021 at auto, 30%
         fewer, with the edge wells near empty. Only a TRUSTED scale converts it — one whose source is
         recorded (``image_scale.SCALE_SOURCE_WORDS``). With none in force the diameter stays 0 and
-        Cellpose estimates it, because a pixel count through a pixel size nobody measured is a guess.
+        Cellpose estimates it, because a pixel count through a pixel size nobody measured is a guess —
+        and the diameter is recorded as OWED to the image, to be set when a scale comes into force.
 
         Sets the PIXEL spin, which is what segmentation reads; its valueChanged drives the µm field,
         and from then on the ordinary rule holds: a later scale change keeps the µm and re-derives the
         pixels (_on_pixel_size_changed_for_diam), so the cell size survives the operator entering the
-        well diameter after this was offered at the objective's scale.
+        well diameter after this was offered at the objective's scale. It is marked as the APP's
+        diameter, which a new image takes back (:meth:`_return_well_slide_diameter_to_auto`).
         """
         from raman.imaging.image_scale import SCALE_SOURCE_WORDS, measurement_scale
         from raman.imaging.segment_mosaic import (
@@ -456,16 +526,19 @@ class SegmentationMixin(_Base):
         base = spin.toolTip()
         note = (f"This app's measured default for a slide of circular wells is a cell size of "
                 f"{WELL_SLIDE_DIAMETER_UM:.0f} µm ({WELL_SLIDE_DIAMETER_PX} px at {_VAL_SCALE} µm/px), "
-                f"converted at the pixel size in force — or auto when there is none. Change it freely — "
-                f"it is set once per slide, and never put back.")
+                f"converted at the pixel size in force — or, with none yet, the moment there is one. "
+                f"Change it freely — it is set once per slide, and never put back.")
         if note not in base:
             spin.setToolTip((f"{base}\n\n" if base else "") + note)
         if source not in SCALE_SOURCE_WORDS:        # no scale, or one that cannot name its origin
-            return (f"cell diameter left at auto (0) — no pixel size is in force, so there is no way to "
-                    f"turn a cell size into pixels. {evidence} Pick the imaging objective, or enter the "
-                    f"well diameter, then type {WELL_SLIDE_DIAMETER_UM:.0f} into the µm field to use it.")
+            self._state["_well_slide_diameter_owed"] = True    # routed: cleared with every new image
+            return (f"cell diameter left at auto (0) for now — no pixel size is in force, so there is no "
+                    f"way to turn a cell size into pixels. {evidence} It is set the moment one is: pick "
+                    f"the imaging objective, or enter the well diameter. A diameter you set yourself "
+                    f"before then is kept.")
         px = well_slide_diameter_px(upp)
         spin.setValue(px)                            # drives the µm field through its signal
+        self._seg_diam_is_well_default = True        # after the setValue, whose handler clears it
         return (f"cell diameter set to {px} px — {px * float(upp):.0f} µm at {float(upp):.4f} µm/px, the "
                 f"pixel size from {SCALE_SOURCE_WORDS[source]}. {evidence} Change it if your cells are a "
                 f"different size.")

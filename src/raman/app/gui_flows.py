@@ -1196,6 +1196,15 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
          _upp is not None and _src == "well_geometry" and (tw._state or {}).get("um_per_px") is None,
          f"{_upp} µm/px from {_src}; um_per_px (the landmark fit / registration) left at "
          f"{(tw._state or {}).get('um_per_px')!r}")
+    # The wells were named above with NO scale in force, so the well-slide cell diameter was left at
+    # auto and owed to this image; entering the millimetres is the moment it is paid. Asserted because
+    # this order — name, then enter — once left it at auto for good (drive_order, 2026-09-21).
+    from raman.imaging.segment_mosaic import well_slide_diameter_px as _wsd_flow
+    _diam = getattr(tw, "_seg_mosaic_diam", None)
+    _want = _wsd_flow(_upp) if _upp else 0
+    step("  ...and the well-slide cell diameter arrives with it: the validated 84 µm at this scale",
+         _diam is not None and _want > 0 and _diam.value() == _want,
+         f"{_diam.value() if _diam is not None else None} px, expected {_want} px at {_upp} µm/px")
     from raman.imaging.debris_filter import MIN_AREA_PX, thresholds_for_scale as _thr_flow
     _areas = _thr_flow(_upp) if _upp else {}
     step("  ...and the debris rule's 450 µm² becomes a pixel count AT THAT SCALE",

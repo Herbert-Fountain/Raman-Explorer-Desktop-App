@@ -263,6 +263,15 @@ class SessionMixin(_Base):
             "collected_band_snapshot": self._state.get("collected_band_snapshot") or None,
         }
 
+        # The image scale IN FORCE, and where it came from — saved so a reopen puts back that scale and
+        # no other (_restore_image_scale). A wells scale is saved as its SOURCE only: its number is the
+        # well diameter over the circles, both saved below, and re-derived from them exactly — one
+        # measured number in one place.
+        from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC
+        _img_src = self._state.get("image_um_per_px_source")
+        _img_upp = self._state.get("image_um_per_px")
+        _img_upp = None if (_img_upp is None or _img_src == _WELL_SRC) else float(_img_upp)
+
         manifest = {
             "schema_version": _SESSION_SCHEMA_VERSION,
             "app": "raman_cell_explorer.targeting_setup",
@@ -320,6 +329,12 @@ class SessionMixin(_Base):
             # happened at the 6.00 mm default instead, silently rescaling every cell area on the slide.
             # 0.0 is the entry's "Not set" (WELL_DIAMETER_MM_NOT_SET): it reopens to no wells scale.
             "well_diameter_mm": float(self._slide_wells_diameter_mm.value()),
+            # ...and WHETHER that scale was the one in force. The entry alone cannot say: it stays set
+            # beside the objective the operator re-picked, and it carries over from the previous image
+            # with nothing using it. Measured without these two keys, both reopened with the wells in
+            # force — 0.7549 µm/px became 0.9244 (every area x1.50), and a slide with no scale got one.
+            "image_um_per_px_source": _img_src,
+            "image_um_per_px": _img_upp,
             # The origin this session's landmark PIXELS are relative to, when its image is a crop of a
             # larger capture. Carried through the ordinary save too: a slide well reopened, edited and
             # re-saved would otherwise come back with no origin, and the frame interlock would then
@@ -1286,12 +1301,52 @@ class SessionMixin(_Base):
                 _mm_spin.setValue(float(manifest["well_diameter_mm"]))
             finally:
                 _mm_spin.blockSignals(False)
+        # The scale that was in force, BEFORE the regions: their restore refreshes the summary, which
+        # states the scale in force, and it derives the wells' scale only if that is what was saved.
+        wells_scale = self._restore_image_scale(manifest)
         # Shapes FIRST: _restore_slide_regions ends by rebuilding the on-image items and refreshing
         # the summary, and the summary now passes the shapes to both checks it runs
         # (region_size_notice, landmark_coverage). Restoring the shapes second would refresh a summary
         # that has none — a reopened well slide would be judged, and warned about, as rectangles.
         self._restore_slide_wells(manifest.get("slide_region_wells"))
-        self._restore_slide_regions(manifest.get("slide_regions"))
+        self._restore_slide_regions(manifest.get("slide_regions"), wells_scale=wells_scale)
+
+    def _restore_image_scale(self, manifest):
+        """Put back the image scale that was IN FORCE when this session was saved; return whether the
+        wells' scale may be re-derived from the saved well diameter (``_restore_region_boxes``).
+
+        The entry does not say which scale stood. It stays set beside an objective the operator
+        re-picked, and it carries over from the previous image with nothing using it, so a reopen that
+        derived the wells' scale whenever it was set replaced the scale the data were judged by —
+        measured in the running app: the objective's 0.7549 µm/px became the wells' 0.9244 (every area
+        x1.50; on the culture array the same move is 6.44x), and a slide saved with no scale at all got
+        the wells' in force, labelled as a diameter "you entered".
+
+        So: a WELLS scale is re-derived, from the saved millimetres over the saved circles, exactly as
+        before. The OBJECTIVE's, or the file's own metadata's, is put back as saved, with the green label
+        naming it and the pixel-size widget left at the saved value it already equals — over what the
+        decoded bright field's own metadata put in the slot (``_apply_bf_loaded``), because an objective
+        the operator picked over the file's scale was what their data were judged by, and a reopen that
+        quietly swapped it back would be this same defect. A number whose origin was never recorded is not
+        put back (``SCALE_SOURCE_WORDS``). No scale saved is no scale. A session saved before the source
+        was recorded carries neither key and reopens as it always did, from the entry: a reopen cannot tell
+        an untouched default from a typed one, and that is the scale those sessions' data were judged by.
+        """
+        from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC, SCALE_SOURCE_WORDS
+        if "image_um_per_px_source" not in manifest:
+            return True                              # saved before the source was: as it always did
+        source = manifest.get("image_um_per_px_source")
+        if source == _WELL_SRC:
+            return True
+        upp = manifest.get("image_um_per_px")
+        if source in SCALE_SOURCE_WORDS and upp:
+            said = f"from {SCALE_SOURCE_WORDS[source]}"
+            self._state["image_um_per_px"] = float(upp)
+            self._state["image_um_per_px_source"] = source
+            self._show_image_scale(float(upp), said, push_widget=False)
+            self._log(f"  restored the pixel size in force when this session was saved: {float(upp):.4f} "
+                      f"µm/px, {said}.")
+        return False
 
     def _restore_slide_wells(self, rec):
         """Restore each region's SHAPE (the circular wells), and nothing else.
@@ -1321,8 +1376,11 @@ class SessionMixin(_Base):
                 self._log(f"  {len(dropped)} saved well circle(s) could not be read and fall back to "
                           f"their boxes: {', '.join(dropped)}.", color="orange")
 
-    def _restore_slide_regions(self, rec):
+    def _restore_slide_regions(self, rec, wells_scale=True):
         """Restore the multi-coverslip split, and refresh everything gated on it.
+
+        ``wells_scale`` says whether the wells' scale was the one in force when the session was saved
+        (``_restore_image_scale``); only then is it re-derived from the restored outlines.
 
         UNCONDITIONAL, like ``_restore_seg_params``: ``_state`` is one AppState reused for the whole
         run, so ``if rec: self._state[k] = rec`` would mean "keep the PREVIOUS session's coverslip
@@ -1346,7 +1404,7 @@ class SessionMixin(_Base):
             self._log(f"  restored {len(parsed)} coverslip region(s): {', '.join(sorted(parsed))}.")
         # Put the boxes back ON THE IMAGE (this also clears any left over from the previous session),
         # then re-gate "Save Slide Wells" and "Segment each coverslip separately".
-        self._restore_region_boxes()
+        self._restore_region_boxes(wells_scale=wells_scale)
         self._refresh_slide_regions_summary()
 
     def _restore_seg_params(self, rec):

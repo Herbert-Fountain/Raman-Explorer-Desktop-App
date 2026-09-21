@@ -1132,6 +1132,13 @@ def test_a_re_picked_objective_survives_the_next_find_wells_and_the_summary_desc
     _pick_objective(f, "20× (0.45)")
     _pick_objective(f, "10× (0.3)")                       # the re-pick, exactly as the dry run did it
     assert measurement_scale(f._state) == (pytest.approx(_OBJ_10X), "objective")
+    # Read AT ONCE, with nothing in between: the adversarial review found the summary still naming the
+    # wells' 0.9244 here, while the objective was in force, because the objective handler never
+    # re-rendered it — read only after the next Find Wells, which refreshes the panel, this could not
+    # be seen.
+    said = f._slide_regions_summary_lbl.text()
+    assert f"in force: {_OBJ_10X:.4f} µm/px" in said and "imaging objective" in said, \
+        f"the summary still describes a scale that is not in force: {said}"
     _find_wells_again(f, monkeypatch, _WELLS)
     assert measurement_scale(f._state) == (pytest.approx(_OBJ_10X), "objective"), \
         "the next Find Wells put the wells' scale back over the operator's objective"
@@ -1211,6 +1218,257 @@ def test_clearing_the_well_diameter_withdraws_its_scale_and_puts_back_what_it_re
     g._slide_wells_diameter_mm.setValue(6.00)
     g._slide_wells_diameter_mm.setValue(0.0)
     assert measurement_scale(g._state) == (None, None)
+
+
+def _type_into(spin, text):
+    """Select everything in ``spin`` and type ``text`` then Enter — KEY EVENTS, the way an operator
+    edits the entry, not ``setValue``: the two do not reach the same signals (clear_entry_probe)."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    QTest.keyClick(spin, Qt.Key_A, Qt.ControlModifier)
+    if text:
+        QTest.keyClicks(spin, text)
+    else:
+        QTest.keyClick(spin, Qt.Key_Delete)
+    QTest.keyClick(spin, Qt.Key_Return)
+
+
+def test_the_way_back_to_the_wells_the_summary_names_is_one_the_entry_responds_to(_app, monkeypatch):
+    """The summary told the operator to "clear the well diameter and enter it again". Measured with key
+    events (clear_entry_probe): select all, Delete, Enter puts 6.00 mm straight back with no
+    valueChanged, and retyping the same number emits nothing — so an operator who followed it believed
+    the wells were now the ruler and nothing had changed. The summary names the gesture that works, and
+    it is driven here with the keyboard, both from the objective in force and from no scale at all."""
+    from raman.imaging.image_scale import measurement_scale
+    f, _cov, _host = _find_wells(_app, monkeypatch, before=lambda g: (
+        _scale_readouts(g), _pick_objective(g, "10× (0.3)")))
+    f._slide_region_rows[0][1].setCurrentIndex(1)
+    spin = f._slide_wells_diameter_mm
+    _type_into(spin, "6")
+    _pick_objective(f, "20× (0.45)")
+    _pick_objective(f, "10× (0.3)")                       # the objective in force, the entry kept
+    assert measurement_scale(f._state)[1] == "objective", "control"
+    said = f._slide_regions_summary_lbl.text()
+    assert "type 0" in said, f"the summary must name a gesture the entry responds to: {said}"
+    # The gesture the old wording invited does nothing — the reason for the new one.
+    _type_into(spin, "")
+    assert spin.value() == pytest.approx(6.00) and measurement_scale(f._state)[1] == "objective"
+    # Followed as worded: 0, which reads Not set, then the diameter again.
+    _type_into(spin, "0")
+    assert spin.text() == "Not set", spin.text()
+    _type_into(spin, "6")
+    assert measurement_scale(f._state) == (pytest.approx(_WELL_UPP, abs=1e-9), "well_geometry")
+
+    # The other sentence that sends the operator to the entry: an entry nothing is using (carried from
+    # another image — set here with its signal blocked, as a new bright field leaves it).
+    g, _cov2, _host2 = _find_wells(_app, monkeypatch)
+    g._slide_region_rows[0][1].setCurrentIndex(1)
+    g._slide_wells_diameter_mm.blockSignals(True)
+    g._slide_wells_diameter_mm.setValue(6.00)
+    g._slide_wells_diameter_mm.blockSignals(False)
+    g._refresh_slide_regions_summary()
+    said = g._slide_regions_summary_lbl.text()
+    assert "nothing is using it yet" in said and "type 0" in said, said
+    _type_into(g._slide_wells_diameter_mm, "0")
+    _type_into(g._slide_wells_diameter_mm, "6")
+    assert measurement_scale(g._state) == (pytest.approx(_WELL_UPP, abs=1e-9), "well_geometry")
+
+
+# ---- the well-slide cell diameter arrives with the first scale in force -----------------------------
+
+def _seg_readouts(f):
+    """Give the stand-in panel the window's cell-diameter pair — pixels, and µm — wired as the Segment
+    Cells section wires them, and the per-well checkbox whose sync offers the well-slide defaults.
+    Needs ``_scale_readouts`` first: a new pixel size re-derives the pixels from the µm."""
+    from qtpy.QtWidgets import QCheckBox, QDoubleSpinBox, QSpinBox
+    px = QSpinBox()
+    px.setRange(0, 400)
+    px.setKeyboardTracking(False)
+    um = QDoubleSpinBox()
+    um.setRange(0.0, 500.0)
+    um.setDecimals(1)
+    um.setKeyboardTracking(False)
+    f._seg_mosaic_diam, f._seg_mosaic_diam_um = px, um
+    px.valueChanged.connect(f._on_seg_diam_px_changed)
+    um.valueChanged.connect(f._on_seg_diam_um_changed)
+    f._pxsz_spin.valueChanged.connect(f._on_pixel_size_changed_for_diam)
+    f._chk_seg_by_region = QCheckBox("Segment each coverslip separately")
+    return f
+
+
+_MM_AT_VALIDATED = 6.16   # over the fixture's 6,597.6 px wells: 0.93367 µm/px, the scale 90 px was measured at
+
+
+@pytest.mark.parametrize("scale_arrives, px", [("well diameter", 90), ("objective", 111)])
+def test_the_cell_diameter_default_arrives_with_the_first_scale_after_the_wells_are_named(
+        _app, monkeypatch, scale_arrives, px):
+    """The order gui_flows.flow_slide_wells itself uses — Find Wells, name the wells, THEN enter the
+    diameter — offered the default with no scale in force, left it at auto, and never offered it again:
+    measured in a fresh app (drive_order), the diameter stayed 0 with 0.9244 µm/px in force. The default
+    is now OWED to the image and paid at the first scale in force: 90 px at the validated 0.933, 111 at
+    the objective's 0.755."""
+    f, _cov, _host = _find_wells(_app, monkeypatch, before=lambda g: (
+        _scale_readouts(g), _seg_readouts(g)))
+    f._slide_region_rows[0][1].setCurrentIndex(1)         # named, with no scale in force
+    assert f._seg_mosaic_diam.value() == 0, "control: no scale, so the default is not yet in pixels"
+    f._refresh_slide_regions_summary()                    # a drag, a landmark: the panel refreshes...
+    f._refresh_slide_regions_summary()
+    assert sum("left at auto" in m for m in f._logged) == 1,         f"...and a debt with no scale to pay it is said once, not on every refresh: {f._logged}"
+    if scale_arrives == "well diameter":
+        f._slide_wells_diameter_mm.setValue(_MM_AT_VALIDATED)
+    else:
+        _pick_objective(f, "10× (0.3)")
+    assert f._seg_mosaic_diam.value() == px, "the default was not paid when the scale came into force"
+    assert f._seg_mosaic_diam_um.value() == pytest.approx(84.0, abs=0.5)
+    assert any(f"cell diameter set to {px} px" in m for m in f._logged), f._logged
+
+
+@pytest.mark.parametrize("field", ["µm", "px"])
+def test_a_diameter_the_operator_chose_while_the_default_was_owed_is_never_overwritten(
+        _app, monkeypatch, field):
+    """The debt is the app's, and the operator settles it by choosing: a size typed in either field, even
+    a deliberate return to auto, must not be replaced when the scale arrives — the same rule as the
+    default itself, which is never pushed back at an operator who undid it."""
+    f, _cov, _host = _find_wells(_app, monkeypatch, before=lambda g: (
+        _scale_readouts(g), _seg_readouts(g)))
+    f._slide_region_rows[0][1].setCurrentIndex(1)         # the default is owed
+    spin = f._seg_mosaic_diam_um if field == "µm" else f._seg_mosaic_diam
+    spin.setValue(50)                                     # the operator sizes the cells...
+    spin.setValue(0)                                      # ...then chooses auto on purpose
+    f._slide_wells_diameter_mm.setValue(_MM_AT_VALIDATED)
+    assert f._state.get("image_um_per_px_source") == "well_geometry", "control: a scale is in force"
+    assert f._seg_mosaic_diam.value() == 0, "the operator's auto was overwritten by the owed default"
+
+
+# ---- a reopen puts back the scale that was in force, and no other ----------------------------------
+
+def _saved_manifest(f, tmp_path, monkeypatch):
+    """The manifest the REAL ``_save_session`` assembles over panel ``f``'s state and entries, through
+    JSON as it reaches the bundle. Everything else a save reads is a mock."""
+    import json
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    from raman.core import qt_worker as _qw
+    from raman.targeting.targeting_session import SessionMixin
+    bf = tmp_path / "slide_bright_field.png"
+    bf.write_bytes(b"")          # only its existence is checked here; the byte read is the worker's job
+    f._state["bf_img"] = np.zeros((120, 100), dtype=float)
+    f._state["bf_path"] = str(bf)
+    f._state["session_path"] = str(tmp_path / "slide.zip")   # already named, so no Save-As dialog
+    ns = MagicMock()
+    ns._state = f._state
+    ns._slide_wells_diameter_mm = f._slide_wells_diameter_mm
+    ns._pxsz_spin = f._pxsz_spin
+    monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
+    SessionMixin._save_session(ns)
+    return json.loads(json.dumps(ns._write_session_zip.call_args[0][0]["manifest"], default=str))
+
+
+def _reopened(manifest, slot=None):
+    """A fresh panel, with the window's real scale readouts and an EMPTY scale slot — what
+    ``_apply_bf_loaded`` leaves for a session's decoded bright field with no scale of its own, or
+    ``slot`` = ``(um_per_px, source)`` for one that carries one — given ``manifest`` through the REAL
+    ``_restore_params``. The restore targets unrelated to the scale are mocks."""
+    from unittest.mock import MagicMock
+    g, _cov, host = _panel({} if slot is None else {"image_um_per_px": slot[0],
+                                                    "image_um_per_px_source": slot[1]})
+    _scale_readouts(g)
+    g._host = host
+    for name in ("_blank_spin", "_pts_per_cell_spin", "_max_per_well_spin", "_laser_power_spin",
+                 "_acq_obj_combo", "_integration_spin", "_accum_spin", "_focal_tile_spin",
+                 "_out_csv_edit", "_restore_seg_params"):
+        setattr(g, name, MagicMock())
+    g._restore_params({}, manifest, [], "slide.zip")
+    return g
+
+
+def _objective_then_entry_then_objective(app, monkeypatch):
+    """drive_reopen's order: 10x picked, the wells found and named, 6.00 mm entered (the wells in force),
+    then 10x re-picked — the objective in force, the entry kept as its cross-check."""
+    from raman.imaging.image_scale import measurement_scale
+    f, _cov, host = _find_wells(app, monkeypatch, before=lambda g: (
+        _scale_readouts(g), _pick_objective(g, "10× (0.3)")))
+    f._host = host
+    f._slide_region_rows[0][1].setCurrentIndex(1)
+    f._slide_wells_diameter_mm.setValue(6.00)
+    assert measurement_scale(f._state)[1] == "well_geometry", "control: the entry put the wells in force"
+    _pick_objective(f, "20× (0.45)")
+    _pick_objective(f, "10× (0.3)")
+    assert measurement_scale(f._state) == (pytest.approx(_OBJ_10X), "objective")
+    return f
+
+
+def test_a_session_saved_with_the_OBJECTIVE_in_force_reopens_with_the_objective_not_the_wells(
+        _app, monkeypatch, tmp_path):
+    """Measured in the running app (drive_reopen): 0.22 mm entered, then 10x re-picked, so the objective's
+    0.7549 µm/px was in force and the summary said so. Saved and reopened, the WELLS' 0.9244 was in
+    force: the manifest carried the entry but not which scale stood, and the reopen derived the wells'
+    scale into the empty slot whenever the entry was set — every area x1.50, and on the culture array
+    the 6.44x switch this item exists to stop. The pixel-size widget stayed at 0.755 beside it, so the
+    segmentation diameter's µm readout was converted at a scale that was not in force."""
+    from raman.imaging.image_scale import measurement_scale
+    manifest = _saved_manifest(_objective_then_entry_then_objective(_app, monkeypatch),
+                               tmp_path, monkeypatch)
+    g = _reopened(manifest)
+    assert g._slide_wells_diameter_mm.value() == pytest.approx(6.00), "control: the entry came back"
+    assert g._fitted_mean_radius() is not None, "control: so did the wells it could be derived over"
+    assert measurement_scale(g._state) == (pytest.approx(_OBJ_10X), "objective"), \
+        "the reopen put a different scale in force from the one the session was saved with"
+    assert f"{_OBJ_10X:.4f} µm/px" in g._lbl_bf_scale.text() and "objective" in g._lbl_bf_scale.text()
+    assert g._pxsz_spin.value() == pytest.approx(_OBJ_10X, abs=5e-4), \
+        "the widget the diameter is converted through must hold the scale in force"
+    said = g._slide_regions_summary_lbl.text()
+    assert f"in force: {_OBJ_10X:.4f} µm/px" in said and "imaging objective" in said, said
+    # Picked over a file's own scale, the objective is still what the data were judged by: it comes back
+    # over the metadata the decoded bright field puts in the slot, rather than quietly swapped for it.
+    h = _reopened(manifest, slot=(0.698, "image_metadata"))
+    assert measurement_scale(h._state) == (pytest.approx(_OBJ_10X), "objective")
+
+
+def test_a_session_saved_with_NO_scale_in_force_reopens_with_none_though_its_entry_is_set(
+        _app, monkeypatch, tmp_path):
+    """drive_scale I2: an entry carried over from slide one was saved on slide two with no scale in force
+    — the summary said "nothing is using it yet" — and reopened with 0.9244 µm/px in force, labelled
+    "from the 0.22 mm well diameter you entered", beside a widget at the 0.363 placeholder."""
+    from raman.imaging.image_scale import measurement_scale
+    # The control: the same slide saved with the wells IN force reopens with them, re-derived.
+    f, _cov, _host = _find_wells(_app, monkeypatch, before=_scale_readouts)
+    f._slide_region_rows[0][1].setCurrentIndex(1)
+    f._slide_wells_diameter_mm.setValue(6.00)
+    in_force = _saved_manifest(f, tmp_path, monkeypatch)
+    assert measurement_scale(_reopened(in_force)._state) \
+        == (pytest.approx(_WELL_UPP, abs=1e-9), "well_geometry")
+    # A wells scale is saved as its SOURCE: its number lives in the millimetres over the circles.
+    assert in_force["image_um_per_px_source"] == "well_geometry"
+    assert in_force["image_um_per_px"] is None
+
+    # Carried, not entered: a new bright field leaves the entry as it was, so set it signal-blocked.
+    g, _cov2, _host2 = _find_wells(_app, monkeypatch, before=_scale_readouts)
+    g._slide_region_rows[0][1].setCurrentIndex(1)
+    g._slide_wells_diameter_mm.blockSignals(True)
+    g._slide_wells_diameter_mm.setValue(6.00)
+    g._slide_wells_diameter_mm.blockSignals(False)
+    assert measurement_scale(g._state) == (None, None), "control: the entry is set and nothing uses it"
+    unused = _saved_manifest(g, tmp_path, monkeypatch)
+    h = _reopened(unused)
+    assert h._slide_wells_diameter_mm.value() == pytest.approx(6.00), "control: the entry came back"
+    assert measurement_scale(h._state) == (None, None), \
+        "a session saved with no scale in force reopened with the wells' scale in force"
+    assert h._lbl_bf_scale.isHidden(), h._lbl_bf_scale.text()
+
+    # Saved before the source was: it reopens as those sessions always did, from the entry — a reopen
+    # cannot tell an untouched default from a typed one, and that is the scale their data were judged by.
+    legacy = {k: v for k, v in unused.items() if not k.startswith("image_um_per_px")}
+    assert measurement_scale(_reopened(legacy)._state)[1] == "well_geometry"
+
+    # A number whose origin was never recorded is not evidence, and is not put back; nor is a source
+    # that arrives without its number.
+    unrecorded = {**unused, "image_um_per_px": 0.5, "image_um_per_px_source": None}
+    assert measurement_scale(_reopened(unrecorded)._state) == (None, None)
+    no_number = {**unused, "image_um_per_px": None, "image_um_per_px_source": "objective"}
+    assert measurement_scale(_reopened(no_number)._state) == (None, None)
 
 
 def test_the_wells_own_geometry_gives_the_slide_its_pixel_size(_app, monkeypatch):
@@ -1465,7 +1723,7 @@ def test_the_well_DIAMETER_the_operator_STATED_survives_a_save_and_reload(_app, 
     reopened._slide_wells_diameter_mm = spin
     spin.setValue(6.00)                      # the default a reopen would otherwise derive at
     when_regions = {}
-    reopened._restore_slide_regions = lambda _rec: when_regions.setdefault("mm", spin.value())
+    reopened._restore_slide_regions = lambda _rec, **_k: when_regions.setdefault("mm", spin.value())
     serialised = json.loads(json.dumps({"well_diameter_mm": manifest["well_diameter_mm"]}))
     SessionMixin._restore_params(reopened, {}, serialised, [], str(bf))
     assert spin.value() == pytest.approx(5.50), "the millimetres the operator stated must come back"
