@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-418 entries across 4 months, newest first — the same order as the notebook itself.
+419 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 61 entries
+### 2026-09 — 62 entries
 
+- 2026-09-21 — [Find Wells names each circle as the view shows it, and writes each well on its circle](#2026-09-21--find-wells-names-each-circle-as-the-view-shows-it-and-writes-each-well-on-its-circle)
 - 2026-09-21 — [Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means](#2026-09-21--segment-cells-stays-inside-the-wells-find-wells-found-each-circle-is-named-by-its-position-and-a-whole-slide-pass-on-a-well-slide-says-what-it-means)
 - 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
 - 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
@@ -452,6 +453,111 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Find Wells names each circle as the view shows it, and writes each well on its circle
+
+### Motivation
+
+An adversarial check of the entry below, run on the real culture array, found that Find Wells named the
+circles by the grid of the image as stored, whatever the view showed. Targeting Setup can mirror the image
+(Mirror Horizontal, offered because the Keyence image is mirrored relative to the Raman stage), flip it
+(Flip Vertical) and turn it in quarter turns (Rotate 90°). With the view mirrored, 12 of the 15 names
+differed from where their circles were drawn, and the circle at the top-left of the screen was named A5.
+Turned 90°, 14 of 15 differed and the top-left circle was C1. The log still said "row A at the top and
+column 1 at the left". An operator who mirrors the view to match the stage and trusts that line would file
+every well under its mirror-image name (A1 and A5 swapped, B1 and B5, and so on). The only on-screen link
+between a name and its circle was an eight-colour swatch beside the combo.
+
+Pressing Find Wells again did not repair it. A name Find Wells had given was carried over as though the
+operator had chosen it ("Kept the wells you had already chosen…"), so mirroring the view and pressing
+again changed nothing.
+
+### What was changed
+
+**Names follow the orientation on screen** (`targeting_slide_regions.shown_grid`). The detector's row and
+column are re-read the way the canvas draws them. The mirror reverses the columns and the flip reverses the
+rows. Each quarter turn is clockwise, as `QGraphicsView.rotate` turns the canvas: it brings the bottom-left
+well to the top-left and swaps the grid's rows and columns. The mirror and flip act on the image and the
+turn on the canvas after them, so they are applied in that order. `grid_well_ids` then names row A at the
+top and column 1 at the left of what the operator sees. The log line says which view it means, for example
+"Found 15 well(s) — 3 row(s) by 5 column(s) as the image is shown (mirrored left to right). Each circle is
+given the well at its position, row A at the top and column 1 at the left, and its well is written on it;
+change any below."
+
+**A view that stands the wells in more rows than the plate has names none.** A quarter turn stands the 3 x 5
+culture array in 5 rows, and the plate names only rows A to D. Any name would then be a guess, made in a
+frame the operator is not looking at. Every circle is still placed, none is named, and an orange line says
+why and what to do: "Shown this way the wells stand in 5 rows by 3 columns, and this app names at most 4
+rows by 6 columns (A1 to D6), so no circle was given a well by its position. Press Rotate 90° once and then
+Find Wells again, or choose each circle's well below." Only a quarter turn can cause this, because an image
+grid larger than A1 to D6 is refused before anything is placed, so one more quarter turn is always the way
+back. Until then Segment Cells refuses the per-well pass with its existing "no circle has a well chosen"
+wording, rather than filing cells under guessed ids.
+
+**A name Find Wells gave is not the operator's choice.** Each row remembers the name Find Wells gave it. On
+the next press, a row whose combo still holds that name is named again for the view now shown, instead of
+being carried over. Any other name is the operator's choice. It is carried by geometry as before
+(`carry_well_ids`) and stays the operator's on every later press.
+
+**Each outline carries its well on the image**: the well id in white, edged in black, at the outline's
+centre, or "No well" while none is chosen. The text is a child of the outline, so it moves with it and is
+removed with it. It ignores the view's transformations, so it reads upright and at one size however the view
+is mirrored, turned or zoomed. It is rewritten whenever the row's combo changes. Coverslip rectangles carry
+their well the same way.
+
+### Methodological decisions (these change which well a cell is filed under)
+
+- **The default well id of a circle is now the id at its position in the orientation on screen**, not in the
+  image as stored. In the default view (no mirror, no flip, no turn) nothing changes, because the two grids
+  are the same. In a mirrored view the ids of mirrored columns swap relative to before (A1 and A5, B1 and
+  B5, and so on). The orientation is display-only: it does not change which pixels or cells belong to a
+  circle, nor any stage coordinate. It changes only the id the circle's cells are filed under.
+- **The orientation on screen is the best available proxy for the physical well labels**, because it is the
+  orientation the operator sets to match the stage. The app cannot know the labels on the physical slide.
+  Every name can now be checked on the image and any combo changed.
+- **When the grid on screen cannot be named on the A1 to D6 plate, no id is guessed.**
+- Segmentation and membership are unchanged: a cell still belongs to the circle that holds its centroid.
+
+### Verification
+
+- **New tests** (`targeting/test_segment_inside_the_wells.py`, six functions, twelve cases). A real
+  `TargetingWindow` on `gui_flows.make_well_slide` (2 x 3) with the real detector, in seven views set with the
+  operator's own controls (the Mirror Horizontal and Flip Vertical buttons and the Rotate 90° slot): the
+  combos must equal names read off where the canvas draws each circle. Each centre is mapped through the
+  real ViewBox and the real QGraphicsView, and rows are read by on-screen y and columns by on-screen x, so
+  the expectation does not come from the rule under test. The log must name the orientation exactly when it
+  is not the default. A pure test of `shown_grid` checks a corner and an inner position in all seven views. A
+  row of five wells turned a quarter: no circle named, the orange line, and no claim that anything was named.
+  Pressing Find Wells again after mirroring renames the names Find Wells gave, and keeps an operator's D6 on
+  that press and the next. The drawn names: text, centre position, the ignore-transformations flag,
+  following the combo, and "No well". Rendered, with the view mirrored and turned, each name's centre on
+  screen lies within 1.5 px of its circle's centre on screen, and its device transform is the identity (drawn
+  neither mirrored nor turned).
+- **Two existing tests updated** (`test_slide_wells_panel`): they had the operator "choose" A1 and A2, which
+  are the names Find Wells now gives those circles, so they no longer exercised a choice at all. They now
+  choose B3 and C4.
+- **Mutation-proved**: 19 single-statement reverts, one per new guard (the mirror, the flip, the turn and its
+  direction, the swap of rows and columns, naming from the image grid, the rule for a grid that cannot be
+  named and its two log clauses, the orientation words, the given-name marker in three forms, and each
+  statement that makes or writes the drawn name). Each turned at least one test red, and the file was
+  restored and green.
+- **A drag that starts on a drawn name**, driven as real mouse events through the canvas, moves the outline
+  exactly as far as it does with no name drawn. With the outlines locked it pans the image exactly as far.
+- **Real data.** A real `TargetingWindow` on the culture array (15,268 x 25,020 px), with the real detector,
+  pressed Find Wells in eight views in the order an operator would (default; mirrored and pressed again;
+  flipped; turned 90°, 180° and 270°; mirrored and turned 180°; back to default). In the six views that fit
+  the plate, 15 of 15 circles were named, none differed from its position on screen, and the top-left circle
+  on screen was A1 each time. Turned 90° or 270°, the array stands 5 x 3: no circle was named, and the orange
+  line was logged. In every view each drawn name equalled its combo, sat within 0.5 px of its circle's centre
+  on screen, and was drawn upright. A screenshot of the mirrored view reads A1 to A5 left to right along the
+  top row, with "No well" on the one circle left unnamed.
+- **Booted app**: `python -m raman.app.gui_flows --flow slide_wells` passes 26 of 26 steps, and `--flow
+  slide_regions` 16 of 16.
+- Named test files: `test_segment_inside_the_wells`, `test_slide_wells_panel`, `test_targeting_window`,
+  `test_well_slide_segmentation`, `test_gui_flows`, `test_opening_a_slide_cut_well`, `test_debris_gating`,
+  `test_view_orientation` and the two `test_well_swap` files, plus the six static guards
+  (`test_codebase_metrics`, `test_no_dangling_globals`, `test_self_attrs_exist`, `test_no_bare_prints`,
+  `test_targeting_surface`, `test_no_silent_duplicates`). The full suite was not run.
 
 ## 2026-09-21 — Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means
 
