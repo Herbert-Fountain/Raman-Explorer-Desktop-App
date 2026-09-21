@@ -564,8 +564,43 @@ Also green, unchanged: the whole `raman/session` package (949 passed, 1 skipped)
 `test_self_attrs_exist`, `test_no_bare_prints`, `test_targeting_surface`, `test_body_identity`,
 `test_no_conditional_state_restore`.
 
+**The Save Session GUI golden is stale, and only one of its three stale fields belongs to this change.**
+`src/gui_golden/save_session_fingerprint.json` pins the `data` dict the operator's File > Save Session
+assembles, and it pins the cells table by length and digest, so appending two columns necessarily moves
+it. That golden is skipped unless `RAMAN_GUI_GOLDEN=1`, which needs a native desktop, GL and the 1.6 GB
+`Save_Session_21_Date_7_7_26.zip` — which is why the otherwise thorough run above did not reach it. It
+was run here, on that real session, and it fails on three fields:
+
+- `artifacts.mosaic_cells_csv` moves from length 4,224,657 / `a4e3c2f5…` to **4,237,530 /
+  `0bdc6956…`**, and that is this change. It is also the *whole* of this change: take the stored
+  member's own bytes, give its header `,debris_metrics,debris_policy` and each of its 6,422 rows `,,`,
+  and the result has exactly the length and digest the live writer produced. So the new payload is the
+  old payload plus two empty fields per row and nothing else — no cell's id, position, area, outline,
+  reason or readout moved. That session holds no debris cells, so 12,873 bytes on 4.2 MB, 0.3 %, is what
+  these columns cost a table in which nothing was judged.
+- `artifacts.fl_path` and `fl_stored` are gone, replaced by `artifacts.fl_members`: session schema 4's
+  per-colour fluorescence (55105db, 2026-09-15), which predates this task.
+- `manifest` collapses from its 20 enumerated fields to `{n: 25, sha256}`, because the manifest has
+  gained six keys since the golden was blessed (`crop_origin`, `fl_gate_channel`,
+  `fluorescence_channels`, `seg_params`, `slide_region_wells`, `slide_regions`, with `fluorescence`
+  giving way to `fluorescence_channels`), and 25 is past `_save_session_fingerprint`'s own 24-entry
+  limit for enumerating a container instead of hashing it.
+
+The golden was last blessed on 2026-07-22 (e11aa45), so it has been red since 2026-07-27, when
+`seg_params` joined the manifest — before this branch existed. **The re-bless is owed and is
+deliberately not done here.** Blessing it now would freeze the manifest as a single hash: the golden
+would still detect that an acquisition parameter had moved, but would no longer say which one, and
+choosing that is a decision about a guard rather than a consequence of this task. (The separate
+`save_session_binding` golden still pins every acquisition widget's value by name, and passed, so the
+cross-binding hazard that fingerprint was built against is still covered.) Whoever blesses it should
+first decide whether the fingerprint's container limit ought to rise above the manifest's size, and can
+check the cells-table entry against the two measured values above instead of trusting the run.
+
 ### Known limitations
 
+- The Save Session GUI golden is knowingly left stale rather than re-blessed; the measured new values,
+  the two drifts that are not this task's, and the reason the bless is deferred are in the verification
+  section above.
 - The guard that the live save writes the same columns is **static** — it reads `targeting_session`'s
   source — because `_save_session` opens file dialogs and cannot be called from a unit test. It will trip
   on a rename of that loop's variable, and each assertion says what to restore.
