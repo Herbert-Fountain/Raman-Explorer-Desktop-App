@@ -643,7 +643,13 @@ def test_well_geometry_is_plain_python_floats():
 
 def test_expected_drops_the_weakest_extras_but_never_invents_a_well():
     img = _three_in_a_row()
-    assert len(find_wells(img, stride=STRIDE, expected=2)) == 2
+    notes = []
+    assert len(find_wells(img, stride=STRIDE, expected=2, notes=notes)) == 2
+    # The trim makes the returned count EQUAL what the caller asked for, so a caller comparing the two
+    # cannot see that a circle — possibly a real well — was thrown away. The detector has to say it.
+    assert notes and "3" in notes[0] and "2" in notes[0], notes
+    assert len(find_wells(img, stride=STRIDE, expected=3, notes=notes)) == 3
+    assert len(notes) == 1, "a run that dropped nothing must not claim it did"
     assert len(find_wells(img, stride=STRIDE, expected=9)) == 3
 
 

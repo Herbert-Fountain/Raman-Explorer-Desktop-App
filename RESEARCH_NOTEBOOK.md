@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-394 entries across 4 months, newest first — the same order as the notebook itself.
+395 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 37 entries
+### 2026-09 — 38 entries
 
+- 2026-09-20 — [The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about](#2026-09-20--the-crop-stored-for-a-frame-clipped-well-was-a-window-no-reader-can-open-and-two-refusals-outlived-the-rows-they-were-about)
 - 2026-09-20 — [Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled](#2026-09-20--find-wells-is-quiesced-and-stamped-like-every-other-background-run-and-a-wells-row-stops-asserting-a-measurement-the-operator-has-since-overruled)
 - 2026-09-20 — [The Slide Wells panel: Find Wells on the plane the canvas holds, and the three ways a well used to vanish without a word](#2026-09-20--the-slide-wells-panel-find-wells-on-the-plane-the-canvas-holds-and-the-three-ways-a-well-used-to-vanish-without-a-word)
 - 2026-09-20 — [Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out](#2026-09-20--remove-debris-hands-its-progress-surface-back-to-the-panel-that-will-own-it-the-shared-busy-indicator-the-cancel-method-it-needed-and-every-follow-up-they-generated-come-out)
@@ -428,6 +429,122 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about
+
+### Motivation
+
+Three spec-compliance findings against the Task 11 Slide Wells work (the two entries below). One is a
+blocker about which pixels a well's data comes from; the other two are each a case of the panel telling
+the operator something that is not true.
+
+The blocker. `state["slide_regions"]` is the **crop** — the window every consumer cuts the parent image
+by — and the spec's state map has said since it was written that it is "CLIPPED to the image". The panel
+stored the CircleROI's raw bounding box instead: unclipped, and in floats. For a well wholly inside the
+frame the two agree to a pixel, so seventeen eighteenths of the real slide looked fine. For the **five of
+the eighteen real wells that hang over the frame edge** — the same five the drag-bounds change in this
+task exists for — it stored a window starting outside the image. Measured on this task's own clipped-well
+fixture (centre x = 600, r = 3298.8, frame 50000 x 24933), the stored region was
+`(-2698.8, 486.7, 6597.6, 6597.6)`.
+
+Three consequences, none of which announced itself before Save. `commit_slide_regions` does `int(v)` and
+calls `well_source.apply_roi`, which **refuses** an off-image window rather than clipping it (so that a
+crop can never be smaller than the origin and size it claims) — so Save Slide Wells raised
+`roi (x=-2698, y=486, w=6597, h=6597) falls outside the 24933x50000 image` and the handler turned that
+into a dead-end warning. The per-well segmentation crops the same stored box through the same call, and
+its own test pins that box as already clipped. And `capture_split._box_holds_circle` passes trivially on
+an unclipped box, so `region_size_notice`'s honest caveat — *this crop covers only part of the well, so a
+cell count or an area there is of the cropped area and not of the disc* — could never fire for the clipped
+wells, which are the only wells it is about. The clearest sign of which side was wrong: this task's own
+test `test_a_circle_restores_from_its_radius_and_not_from_its_clipped_box` builds the fixture
+`(0, 486, 3495, 6598)`, a clipped box the writer under review could not produce.
+
+Second, the "Expected wells" tooltip said the count "is a check on the detector, not an input to it, and
+a count that disagrees is reported rather than forced". That is false in the over-detection direction:
+`find_wells` drops the weakest accepted circles down to `expected` and only logs a WARNING, and this app
+has no bridge from the log to the operator's status box. With 18 expected and 19 accepted, one detected
+well is discarded **and** the panel's mismatch note is skipped, because that note is gated on the counts
+differing and the trim has just made them agree. The operator is told 18 wells were found, agreeing with
+what they typed, in the one case where a well was thrown away to make it agree. Over-detection on smooth
+PDMS is a documented failure mode on this slide.
+
+Third, `_slide_wells_duplicates` is a claim about **rows**, and nothing cleared it when the rows were
+destroyed. Reproduced: name two rows A2 (the duplicate is recorded and Save is blocked, correctly), then
+do what a session restore does — set `slide_regions` to `{"A1": …}`, rebuild the outlines, refresh the
+summary — and the panel reads "1 coverslip(s) drawn — A1: 100x100 px.  A2 is chosen twice … change one of
+the rows" with Save Slide Wells disabled, in a session whose only region is A1 and with no row holding A2
+to change. The restore deliberately does not re-sync (so it cannot mark the session dirty), and
+`_clear_region_boxes` also runs on every bright-field load, so the false claim and the blocked Save
+survived until the operator happened to touch a combo or drag an outline.
+
+### What was implemented
+
+**The crop is derived from the circle and clipped.** New module helper
+`targeting_slide_regions.circle_crop(circle, extent)` — `clip_box(circle_box(circle), W, H)`, the same
+pair `well_detection.crop_box` already uses for a detector `Well`, so the panel, the detector and the
+split cannot disagree about which pixels a well's data comes from. `_sync_slide_regions_from_boxes` now
+derives a circle row's stored region through it, with the extent read off the canvas item
+(`_bf_extent()`, which is the full-resolution parent box whatever the display scale). A circle that lies
+entirely off the frame has no crop at all, so it is **refused by name** — left out of `slide_regions` and
+named in the summary with what to do next ("drag its circle back onto the image, or remove its row"),
+the same shape of refusal a well named twice gets.
+
+**The count is described as what it is.** The tooltip now says a count you give is a hint the detector
+acts on: extras are dropped and the drop is reported, and nothing is invented when fewer are found.
+`find_wells` gained an optional `notes` list it appends operator-facing sentences to; the trim appends the
+one fact the return value cannot carry, since the returned count was trimmed to match what was asked for.
+Find Wells passes a list, and `_apply_found_wells` logs each sentence in its own orange line.
+
+**Both refusals go when the rows go.** `_clear_region_boxes` clears `_slide_wells_duplicates` and the new
+`_slide_wells_offframe`. Neither restore can re-raise them: a restore reads `slide_regions`, which is
+keyed by well, so it can hold neither a well named twice nor a circle with no crop.
+
+### Methodological decisions
+
+**The circle is the measurement; only the crop is clipped.** `slide_region_wells` keeps the fitted
+`cx`/`cy`/`r` unclipped, and the outline on the image is not pulled back onto the frame either. Clipping
+the circle would shrink a frame-clipped well, move its centre, and silently drop every cell outside the
+shrunken disc from that well's data — and the diameter is a number an operator writes down. The crop is
+the window the pixels come from; the circle is what was measured. They are different facts and are now
+stored as different things, which is also what makes the part-of-the-well caveat able to fire: that
+caveat is exactly the disagreement between the two.
+
+**A crop is a whole-pixel window.** `circle_box` floors the origin and ceils the far edge, so the crop
+never cuts a pixel the circle covers, and the stored bounds are integral rather than the ROI's floats.
+The downstream `int(v)` is then exact rather than a truncation nobody had specified.
+
+**The hint stays a hint, rather than being removed.** The alternative fix was to stop passing `expected`
+to the detector, which would have made the old tooltip true. It was rejected: the trim runs **before** the
+row/column clustering, and the gap clustering chains, so one false positive between two real wells can
+merge two columns and make the whole grid unnameable — a `ValueError` with nothing placed at all, which
+is a worse outcome on this slide than dropping the worst-fitting circle. Keeping the hint and reporting
+what it did preserves the recovery and removes the false claim.
+
+**An off-frame circle does not block Save.** It is an incomplete row, like a row with no well chosen, not
+a contradiction like a well named twice: the operator has not said two different things. Blocking Save
+would hold seventeen good wells hostage to one dragged circle. It is named in the summary instead.
+
+### Verification
+
+Four new tests in `src/raman/targeting/test_slide_wells_panel.py` (34 pass): a frame-clipped well's
+stored crop starts and ends inside the frame and is integral, while its circle record keeps the measured
+centre and radius and the outline keeps its position; a circle dragged entirely off the frame commits
+nothing and is named, and the refusal does not survive the row; an over-detection the detector trimmed is
+reported to the operator and the tooltip no longer denies that the count is an input; and a restore after
+a duplicate leaves no duplicate refusal behind and Save Slide Wells enabled. One assertion added to
+`src/raman/imaging/test_well_detection.py::test_expected_drops_the_weakest_extras_but_never_invents_a_well`:
+the trim appends its note, and a run that dropped nothing appends none.
+
+Every new guard was mutation-proved, one statement at a time, each reverted and restored: storing the raw
+ROI box again, committing that box instead of refusing, dropping the off-frame name, dropping either
+cleared refusal, not forwarding the detector's report, and the detector not writing it — all red. Also
+green and unchanged: the detector's own suite and the per-well segmentation tests that consume these
+boxes (69 pass), the slide/region/well tests of `test_targeting_window.py` (43), and the
+codebase-metrics guard.
+
+The plan's step for this method had the same hole and would have re-introduced it; the step is corrected,
+as is the later step in the not-yet-built re-assignment task whose snippet predates all of this and would
+have pasted the raw box back over the fix.
 
 ## 2026-09-20 — Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled
 

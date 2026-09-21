@@ -722,7 +722,7 @@ def _fit_candidates(ov, cands, r_dom):
     return fits, consensus
 
 
-def _accept_and_grid(fits, consensus, want=None):
+def _accept_and_grid(fits, consensus, want=None, notes=None):
     """Gate the fits, then name what survives: ``(accepted fits, row_of, col_of, n_rows, n_cols)``.
 
     Acceptance is radius agreement with the consensus, rim support, angular coverage and fit RMS, taking the
@@ -748,6 +748,14 @@ def _accept_and_grid(fits, consensus, want=None):
     if want is not None and len(acc) > want:
         _logger.warning("well detection accepted %d circles but %d were expected — dropping the %d "
                         "weakest", len(acc), want, len(acc) - want)
+        dropped = len(acc) - want
+        # Also into ``notes``, because the RETURN VALUE cannot carry this: after the trim the caller's
+        # count matches what it asked for, so a caller comparing the two sees nothing, and a log
+        # WARNING reaches no operator. A dropped circle may be a real well.
+        if notes is not None:
+            notes.append(f"{len(acc)} wells were found but {want} were expected, so the {dropped} "
+                         f"worst-fitting circle(s) were dropped. If a well is missing, set the expected "
+                         f"count to zero and detect again to see every circle that was found.")
         acc = sorted(acc, key=lambda f: (-f["inlier_frac"], f["rms"] / f["r"]))[:want]
     if want is not None and len(acc) < want:
         _logger.warning("well detection found only %d of the %d expected wells — add the rest by hand",
@@ -772,7 +780,8 @@ def _accept_and_grid(fits, consensus, want=None):
     return acc, row_of, col_of, len(rows), len(cols)
 
 
-def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_diameter_px=None):
+def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_diameter_px=None,
+               notes=None):
     """Detect circular wells in a strided overview; return :class:`Well`s in PARENT pixels, row-major.
 
     ``stride`` is the overview's decimation factor (see :class:`Overview`). ``expected`` is a HINT: when
@@ -791,6 +800,11 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     is better than either. A caller wiring these to an operator control must therefore label them as a
     search range, not as a well size. A bound that is not a positive size is refused, as are bounds that
     cross over.
+
+    ``notes`` is an optional list the detector APPENDS operator-facing sentences to: facts a caller
+    cannot recover from the return value. At present there is one — that more wells were accepted than
+    ``expected`` and the extras were dropped, which the returned count cannot show BECAUSE it was trimmed
+    to match. A caller with a status area should show them; the same facts are logged either way.
 
     Raises ``ValueError`` when the clustered grid cannot be named — larger than ``MAX_GRID_ROWS`` x
     ``MAX_GRID_COLS``, or with two wells landing in one cell — because a well id outside A1..D6 silently
@@ -826,7 +840,7 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
 
     r_dom, cands = _scan_candidates(ov, s, min_diameter_px, max_diameter_px)
     fits, consensus = _fit_candidates(ov, cands, r_dom)
-    acc, row_of, col_of, n_rows, n_cols = _accept_and_grid(fits, consensus, want)
+    acc, row_of, col_of, n_rows, n_cols = _accept_and_grid(fits, consensus, want, notes)
     if not acc:
         # Said out loud even without ``expected``: an empty list otherwise reads as an empty slide.
         _logger.warning("well detection found no wells: %d candidate circle(s), none accepted at a consensus "

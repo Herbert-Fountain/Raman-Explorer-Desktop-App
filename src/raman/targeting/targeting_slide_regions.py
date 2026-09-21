@@ -88,6 +88,25 @@ def circle_bounds(extent, diameter):
     return (-pad, -pad, w + 2.0 * pad, h + 2.0 * pad)
 
 
+def circle_crop(circle, extent):
+    """The CROP a circular well is cut by: its whole-pixel bounding box, CLIPPED to the bright field.
+
+    ``None`` when the circle lies entirely off the frame, which is a refusal and not a repair — there is
+    no window to cut, and the caller must say so rather than store a smaller one somewhere else.
+
+    The rounding and the clamp are ``capture_split.circle_box`` and ``clip_box``, the ONE statement of
+    this box in the repo (``well_detection.crop_box`` is the same pair for a detector ``Well``), so the
+    panel, the detector and the split cannot disagree about which pixels a well's data comes from.
+    ``extent`` is ``None`` only before a bright field is loaded, and then there is nothing to clip to:
+    the unclipped box is returned so a panel with no image still mirrors its outlines.
+    """
+    from raman.session.capture_split import circle_box, clip_box
+    box = circle_box(circle)
+    if extent is None:
+        return tuple(float(v) for v in box)
+    return clip_box(box, extent[0], extent[1])
+
+
 def grid_refusal(n_rows, n_cols):
     """A refusal message when a detected grid cannot be NAMED on a 24-well plate, else ``None``."""
     if int(n_rows) <= MAX_WELL_ROWS and int(n_cols) <= MAX_WELL_COLS:
@@ -312,8 +331,9 @@ class SlideRegionsMixin(_Base):
         spin.setRange(0, 24)                 # 0 = let the detector decide; 24 = the plate's own limit
         spin.setValue(18)
         spin.setToolTip("How many wells you expect. Zero lets the detector decide, which is the right "
-                        "answer when you do not know — it is a check on the detector, not an input "
-                        "to it, and a count that disagrees is reported rather than forced.")
+                        "answer when you do not know. A count you give is a hint the detector acts "
+                        "on: if more wells are accepted than you expect, the worst-fitting extras are "
+                        "dropped and the drop is reported; if fewer are found, nothing is invented.")
         spin.wheelEvent = lambda e: e.ignore()
         self._slide_wells_expected = spin
         form.addRow("Expected wells", spin)
@@ -368,11 +388,17 @@ class SlideRegionsMixin(_Base):
         def _work(task=None):
             from raman.imaging import well_detection
             ov = well_detection.overview_from_array(plane)
-            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None))
-            return [self._well_record(w, ov.stride) for w in found]
+            # ``notes`` carries the one thing the returned wells cannot say: that the detector DROPPED
+            # circles to match ``expected``. After such a trim the count agrees with what the operator
+            # typed, so nothing else on this path can tell them a well was thrown away.
+            notes = []
+            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None),
+                                              notes=notes)
+            return [self._well_record(w, ov.stride) for w in found], notes
 
-        def _done(found):
-            self._apply_found_wells(found, for_well=for_well, plane=plane)
+        def _done(result):
+            records, notes = result
+            self._apply_found_wells(records, for_well=for_well, plane=plane, notes=notes)
 
         qt_worker.run_task(_work, on_done=_done, on_error=self._find_wells_failed,
                            owner=self, name="find_wells", group=_FIND_WELLS_GROUP)
@@ -451,9 +477,10 @@ class SlideRegionsMixin(_Base):
             return True
         return False
 
-    def _apply_found_wells(self, found, for_well=None, plane=None):
+    def _apply_found_wells(self, found, for_well=None, plane=None, notes=None):
         """Put one circle per detected well on the image, or refuse a grid or a destination that cannot
-        take them. ``for_well``/``plane`` are what :meth:`_on_find_wells` stamped the run with."""
+        take them. ``for_well``/``plane`` are what :meth:`_on_find_wells` stamped the run with, and
+        ``notes`` is what the detector asked to have told to the operator."""
         from raman.app import dialogs
         self._slide_wells_find_btn.setEnabled(True)      # the run has ended, whatever becomes of it
         if self._found_wells_are_stale(for_well, plane):
@@ -480,6 +507,11 @@ class SlideRegionsMixin(_Base):
             f"  You expected {want} — the detector is reporting what it measured, not what it was told."
         self._log(f"Found {len(found)} well(s) — {rows} row(s) by {cols} column(s). Drag a circle to "
                   f"move it, drag its edge to resize, then choose each one's well below.{note}")
+        for said in notes or []:
+            # In its own line, and coloured: the detector logs the trim as a WARNING, and there is no
+            # bridge from the log to this box. A trim makes ``len(found)`` EQUAL what the operator typed,
+            # so the mismatch note above is skipped in exactly the case where a well was thrown away.
+            self._log(str(said), color="orange")
 
     # --- the boxes, drawn on the main image ------------------------------------------------------
 
@@ -717,7 +749,16 @@ class SlideRegionsMixin(_Base):
         self._sync_slide_regions_from_boxes()
 
     def _clear_region_boxes(self):
-        """Take every box off the image (a new bright field, or a session load)."""
+        """Take every box off the image (a new bright field, or a session load).
+
+        The two refusals below are statements about ROWS, so they go when the rows do. Left standing,
+        a duplicate recorded before a restore or a bright-field load went on telling the operator to
+        change one of two rows that no longer exist — with Save Slide Wells disabled and nothing on
+        screen to fix. Neither restore can re-raise them: a restore reads ``slide_regions``, which is
+        keyed BY well, so it can hold neither a well named twice nor a circle with no crop.
+        """
+        self._slide_wells_duplicates = []
+        self._slide_wells_offframe = []
         for roi, _c, row in list(getattr(self, "_slide_region_rows", [])):
             try:
                 self._plot.removeItem(roi)
@@ -734,14 +775,18 @@ class SlideRegionsMixin(_Base):
         operator can place every outline first and name them afterwards. A well named by TWO rows is
         refused rather than collapsed (:func:`regions_from_rows`), and the refusal is reported in the
         summary with the well's own name.
+
+        A circle's region is its CROP (:func:`circle_crop`) — clipped to the bright field, in whole
+        pixels — while the circle itself is stored as measured. A circle with no crop at all is refused
+        by name, the same way a duplicate is.
         """
         rows = getattr(self, "_slide_region_rows", [])
-        pairs, wells = [], {}
+        extent = self._bf_extent()
+        pairs, wells, offframe = [], {}, []
         for roi, combo, row in rows:
             wid = combo.currentData() or ""
             p, s = roi.pos(), roi.size()
             box = (float(p[0]), float(p[1]), float(s[0]), float(s[1]))
-            pairs.append((wid, box))
             circle = getattr(row, "_well_circle", None)
             if circle is not None:
                 # Re-derived from the outline AND written back onto the row, whether or not the row has
@@ -754,11 +799,24 @@ class SlideRegionsMixin(_Base):
                 # provenance, which ``_circle_state`` deliberately leaves out of the SAVED record and
                 # the row is the only place that still holds. What the row shows comes from ``rec``.
                 row._well_circle = {**circle, **rec}
+                # A circle's REGION is its crop, and every consumer cuts the image by it, so it is the
+                # clipped whole-pixel window and not the outline's raw float box: ``well_source
+                # .apply_roi`` REFUSES a window running off the image (so a crop can never be smaller
+                # than the origin and size it claims) and five of the eighteen real wells hang over the
+                # frame. The circle itself stays unclipped above — it is the measurement.
+                crop = circle_crop(rec, extent)
+                if crop is None:
+                    if wid:
+                        offframe.append(wid)
+                    continue                # no crop exists: committing anything would commit a window
+                box = crop                  # no reader can open. Refused by name in the summary.
                 if wid:
                     wells[wid] = rec
+            pairs.append((wid, box))
         regions, duplicates = regions_from_rows(pairs)
         wells = {w: rec for w, rec in wells.items() if w in regions}
         self._slide_wells_duplicates = duplicates
+        self._slide_wells_offframe = sorted(offframe)
         if regions != ((self._state or {}).get("slide_regions") or {}):
             self._state["slide_regions"] = regions
             self._mark_dirty()
@@ -894,6 +952,7 @@ class SlideRegionsMixin(_Base):
         regions = (self._state or {}).get("slide_regions") or {}
         wells = (self._state or {}).get("slide_region_wells") or {}
         dupes = list(getattr(self, "_slide_wells_duplicates", []) or [])
+        offframe = list(getattr(self, "_slide_wells_offframe", []) or [])
         save_btn = getattr(self, "_slide_regions_save_btn", None)
         if save_btn is not None:
             # Only once regions are drawn — and never while a well is named twice, because neither of
@@ -905,7 +964,7 @@ class SlideRegionsMixin(_Base):
                 "Split this slide's segmentation across the coverslips and save each as a well, so "
                 "the Experiment window can compare them.")
         self._sync_seg_by_region_enabled()
-        if not regions and not dupes:
+        if not regions and not dupes and not offframe:
             summary.setVisible(False)
             coverage.setVisible(False)
             return
@@ -939,6 +998,12 @@ class SlideRegionsMixin(_Base):
             parts.append(", ".join(dupes) + (" is" if len(dupes) == 1 else " are")
                          + " chosen twice. A well can only come from one outline, so neither outline "
                            "is committed for it — change one of the rows.")
+        if offframe:
+            # Named, not quietly dropped: the crop is the window every reader cuts the image by, and a
+            # circle wholly outside the frame has none, so that well is not committed at all.
+            parts.append(", ".join(offframe) + (" is" if len(offframe) == 1 else " are")
+                         + " entirely off the bright field, so there is no crop to cut for it and it "
+                           "is not committed — drag its circle back onto the image, or remove its row.")
         summary.setText("  ".join(parts))
         summary.setVisible(True)
         uncovered = landmark_coverage(regions, (self._state or {}).get("landmarks") or [])

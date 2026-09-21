@@ -5377,14 +5377,21 @@ Then add the builder as a new method on the mixin, immediately after `_build_sli
         spin.setRange(0, 24)                 # 0 = let the detector decide; 24 = the plate's own limit
         spin.setValue(18)
         spin.setToolTip("How many wells you expect. Zero lets the detector decide, which is the right "
-                        "answer when you do not know — it is a check on the detector, not an input "
-                        "to it, and a count that disagrees is reported rather than forced.")
+                        "answer when you do not know. A count you give is a hint the detector acts "
+                        "on: if more wells are accepted than you expect, the worst-fitting extras are "
+                        "dropped and the drop is reported; if fewer are found, nothing is invented.")
         spin.wheelEvent = lambda e: e.ignore()
         self._slide_wells_expected = spin
         form.addRow("Expected wells", spin)
         outer.addLayout(form)
         return box
 ```
+  > **Corrected 2026-09-20 (spec-compliance review).** The tooltip first written here said the count
+  > "is a check on the detector, not an input to it". That was false in the over-detection direction:
+  > `find_wells` drops the weakest accepted circles down to `expected` and only logs a WARNING, and the
+  > panel's own mismatch note is skipped because the trim has just made the counts agree — so the one
+  > run that threw a well away was the one run that read as clean. The wording now describes what the
+  > hint does, and Step 15 forwards the detector's report of the drop to the operator.
 
 - [ ] **Step 15: Implement Find Wells, off the UI thread.** Add these methods to the mixin, after `_build_find_wells_row`:
 
@@ -5416,8 +5423,13 @@ Then add the builder as a new method on the mixin, immediately after `_build_sli
         def _work(task=None):
             from raman.imaging import well_detection
             ov = well_detection.overview_from_array(plane)
-            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None))
-            return [self._well_record(w, ov.stride) for w in found]
+            # ``notes`` carries the one thing the returned wells cannot say: that the detector DROPPED
+            # circles to match ``expected``. After such a trim the count agrees with what the operator
+            # typed, so nothing else on this path can tell them a well was thrown away.
+            notes = []
+            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None),
+                                              notes=notes)
+            return [self._well_record(w, ov.stride) for w in found], notes
 
         qt_worker.run_task(_work, on_done=self._apply_found_wells,
                            on_error=self._find_wells_failed,
@@ -5471,7 +5483,16 @@ Then add the builder as a new method on the mixin, immediately after `_build_sli
             f"  You expected {want} — the detector is reporting what it measured, not what it was told."
         self._log(f"Found {len(found)} well(s) — {rows} row(s) by {cols} column(s). Drag a circle to "
                   f"move it, drag its edge to resize, then choose each one's well below.{note}")
+        for said in notes or []:
+            # In its own line, and coloured: the detector logs the trim as a WARNING, and there is no
+            # bridge from the log to this box. A trim makes ``len(found)`` EQUAL what the operator typed,
+            # so the mismatch note above is skipped in exactly the case where a well was thrown away.
+            self._log(str(said), color="orange")
 ```
+  > **Corrected 2026-09-20 (spec-compliance review).** `_apply_found_wells` takes `notes=None` and
+  > `_done` unpacks `(records, notes)`; `well_detection.find_wells` gained an optional `notes` list it
+  > appends operator-facing sentences to, which is the only way a caller can learn about a trim — the
+  > returned count was trimmed to match what was asked for, so comparing the two shows nothing.
 
 - [ ] **Step 16: Make `_add_region_box` able to place a circle.** In `_add_region_box` (line 236), change the signature and the ROI construction. Replace:
 
@@ -5712,20 +5733,39 @@ to:
         operator can place every outline first and name them afterwards. A well named by TWO rows is
         refused rather than collapsed (:func:`regions_from_rows`), and the refusal is reported in the
         summary with the well's own name.
+
+        A circle's region is its CROP (:func:`circle_crop`) — clipped to the bright field, in whole
+        pixels — while the circle itself is stored as measured. A circle with no crop at all is refused
+        by name, the same way a duplicate is.
         """
         rows = getattr(self, "_slide_region_rows", [])
-        pairs, wells = [], {}
+        extent = self._bf_extent()
+        pairs, wells, offframe = [], {}, []
         for roi, combo, row in rows:
             wid = combo.currentData() or ""
             p, s = roi.pos(), roi.size()
             box = (float(p[0]), float(p[1]), float(s[0]), float(s[1]))
-            pairs.append((wid, box))
             circle = getattr(row, "_well_circle", None)
-            if wid and circle is not None:
-                wells[wid] = self._circle_state(circle, box)
+            if circle is not None:
+                rec = self._circle_state(circle, box)        # from the OUTLINE, before any clipping
+                # A circle's REGION is its crop, and every consumer cuts the image by it, so it is the
+                # clipped whole-pixel window and not the outline's raw float box: ``well_source
+                # .apply_roi`` REFUSES a window running off the image (so a crop can never be smaller
+                # than the origin and size it claims) and five of the eighteen real wells hang over the
+                # frame. The circle itself stays unclipped — it is the measurement.
+                crop = circle_crop(rec, extent)
+                if crop is None:
+                    if wid:
+                        offframe.append(wid)
+                    continue                # no crop exists: committing anything would commit a window
+                box = crop                  # no reader can open. Refused by name in the summary.
+                if wid:
+                    wells[wid] = rec
+            pairs.append((wid, box))
         regions, duplicates = regions_from_rows(pairs)
         wells = {w: rec for w, rec in wells.items() if w in regions}
         self._slide_wells_duplicates = duplicates
+        self._slide_wells_offframe = sorted(offframe)
         if regions != ((self._state or {}).get("slide_regions") or {}):
             self._state["slide_regions"] = regions
             self._mark_dirty()
@@ -5754,6 +5794,24 @@ to:
         return {"kind": "circle", "cx": cx, "cy": cy, "r": r, "fit": fit,
                 "detector": str(circle.get("detector") or ""), "operator_edited": bool(moved)}
 ```
+  > **Corrected 2026-09-20 (spec-compliance review).** As first written, this step stored the CircleROI's
+  > raw bounding box in `state["slide_regions"]` — unclipped and non-integer — which breaks the invariant
+  > §4 of the spec states for that key ("crop box, CLIPPED to the image") for exactly the five of eighteen
+  > real wells the drag-bounds change in Step 16 exists for. Three things went wrong downstream, all of
+  > them silent until Save: `napari_explorer.commit_slide_regions` does `int(v)` and calls
+  > `well_source.apply_roi`, which REFUSES an off-image window, so Save Slide Wells raised `roi (x=-2698,
+  > …) falls outside the 24933x50000 image` and `_on_save_slide_wells` turned it into a dead-end warning;
+  > Task 9's per-well segmentation crops the same stored box through the same call, and its own test pins
+  > that box as already clipped; and `capture_split._box_holds_circle` always passes on an unclipped box,
+  > so `region_size_notice`'s honest caveat — this crop covers only part of the well — could never fire
+  > for the clipped wells, which are the only wells it is about. The new module helper `circle_crop(circle,
+  > extent)` is `clip_box(circle_box(circle), W, H)`, the same pair `well_detection.crop_box` uses, so the
+  > panel, the detector and the split cannot disagree about which pixels a well's data comes from.
+  > Also from the same review: `_clear_region_boxes` now clears `_slide_wells_duplicates` and
+  > `_slide_wells_offframe`. Both are claims about ROWS, and every restore and every bright-field load
+  > destroys the rows without re-syncing (deliberately, so a restore cannot mark the session dirty) — so a
+  > duplicate recorded before a restore went on telling the operator to change one of two rows that no
+  > longer existed, with Save Slide Wells disabled and nothing on screen to fix.
 
 Then, in `_refresh_slide_regions_summary` (line 422), replace the block from `from raman.session.capture_split import landmark_coverage, region_size_notice` down to `summary.setVisible(True)` with:
 
@@ -6168,6 +6226,13 @@ def membership_delta(cells, before, after) -> dict:
   > `summary` builds `"A1 +1, A2 -1"` — the `+`/`-` is spaced so the well id and the signed delta read apart.
 
 - [ ] **Step 4: Report it at the one seam.** In `src/raman/targeting/targeting_slide_regions.py`, replace `_sync_slide_regions_from_boxes` (`:345-361`) so the geometry is snapshotted before the write:
+  > **Read the shipped method before replacing it (note added 2026-09-20).** This snippet predates Task 11
+  > and drops three things that method now does, each of which is load-bearing: the well-named-twice
+  > refusal (`regions_from_rows`), the per-row circle record (`_circle_state`), and the CROP rule — a
+  > circle's region is `circle_crop(rec, extent)`, clipped to the frame in whole pixels, with a circle
+  > wholly off the frame refused by name. Add the snapshot and the report to the shipped body rather than
+  > pasting this one over it, or five of the eighteen real wells go back to storing an off-image window
+  > that `well_source.apply_roi` refuses at Save.
 ```python
     def _sync_slide_regions_from_boxes(self, *_a):
         """The items on the image are the truth; mirror them into ``_state`` and refresh everything

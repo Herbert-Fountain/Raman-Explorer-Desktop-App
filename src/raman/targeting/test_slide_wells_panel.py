@@ -588,6 +588,116 @@ def test_the_summary_does_not_nag_about_a_one_pixel_difference_between_fitted_ci
     assert "CV" in text, "the honest summary of fitted circles is their spread, not a warning"
 
 
+# ---- the crop a circle is cut by, and refusals that must not outlive their rows ------------------
+
+_CLIPPED = [{"cx": 600.0, "cy": 3785.5, "r": 3298.8,          # hangs 2,699 px off the left edge
+             "fit": {"rms_px": 16.8, "inlier_frac": 0.99, "radius_fixed": False},
+             "row": 0, "col": 0}]
+
+
+def test_a_frame_clipped_wells_stored_crop_is_clipped_to_the_frame(_app, monkeypatch):
+    """``state["slide_regions"]`` is the CROP, and every consumer cuts the image by it:
+    ``well_source.apply_roi`` REFUSES a window running off the image rather than clipping it. Five of
+    the eighteen real wells hang over the frame, so storing the circle's raw bounding box for them made
+    Save Slide Wells and the per-well segmentation both die on "roi (x=-2698, ...) falls outside the
+    24933x50000 image", and left ``capture_split._box_holds_circle`` unable ever to raise the
+    part-of-the-well caveat that a clipped crop is exactly the case for. Only the crop is clipped: the
+    circle is the measurement and keeps its centre and radius.
+    """
+    f, _cov, _host = _find_wells(_app, monkeypatch, wells=_CLIPPED, expected=1)
+    combo = f._slide_region_rows[0][1]
+    combo.setCurrentIndex(combo.findData("A1"))
+    region = (f._state.get("slide_regions") or {})["A1"]
+    x, y, w, h = (float(v) for v in region)
+    assert (x, y) == (0.0, 486.0), "the crop must start inside the frame, not at x = -2,698.8"
+    assert x + w <= 50000.0 and y + h <= 24933.0, "and must end inside it"
+    assert all(float(v).is_integer() for v in region), "a crop is a whole pixel window, not a fraction"
+    rec = (f._state.get("slide_region_wells") or {})["A1"]
+    assert rec["cx"] == pytest.approx(600.0) and rec["r"] == pytest.approx(3298.8), \
+        "the circle keeps the geometry that was measured; only its crop is clipped"
+    assert float(f._slide_region_rows[0][0].pos()[0]) == pytest.approx(600.0 - 3298.8), \
+        "and the outline on the image is not pulled back onto the frame either"
+
+
+def test_a_circle_dragged_entirely_off_the_frame_is_refused_by_name(_app, monkeypatch):
+    """No crop can be cut for it at all, so committing anything for that well would be committing a
+    window no reader can open. Refused out loud, with the well's name: the circle is still on screen a
+    diameter off the frame, which is where the operator has to go to fix it."""
+    f, _cov, _host = _find_wells(_app, monkeypatch, wells=_CLIPPED, expected=1)
+    roi, combo, _row = f._slide_region_rows[0]
+    combo.setCurrentIndex(combo.findData("A1"))
+    roi.setPos([-6700.0, 486.7])                       # the whole disc is now left of the image
+    f._sync_slide_regions_from_boxes()
+    assert (f._state.get("slide_regions") or {}) == {}, \
+        "a circle with no crop must not commit a window that falls outside the image"
+    text = f._slide_regions_summary_lbl.text()
+    assert "A1" in text and "off the bright field" in text, text
+    assert "drag" in text.lower(), "a refusal has to say what to do next"
+    # And, like the duplicate refusal, it is a claim about a ROW: it must not outlive the rows. A
+    # restore and a bright-field load both destroy them without re-syncing.
+    f._state["slide_regions"] = {"A1": (0.0, 0.0, 100.0, 100.0)}
+    f._restore_region_boxes()
+    f._refresh_slide_regions_summary()
+    assert "off the bright field" not in f._slide_regions_summary_lbl.text(), \
+        "the refusal outlived the row it was about"
+
+
+def test_a_well_the_detector_dropped_is_reported_to_the_operator(_app, monkeypatch):
+    """With 18 expected and 19 accepted, ``find_wells`` drops the weakest and the count then AGREES
+    with what the operator typed — so the panel's own mismatch note is skipped, and the ONE case where
+    a well was thrown away was the one case that read as clean. Over-detection on smooth PDMS is a
+    measured failure mode on this slide, so the drop has to reach the operator, and the control's
+    tooltip must not claim the count is never acted on."""
+    import numpy as np
+    from raman.app import dialogs
+    from raman.core import qt_worker
+    from raman.imaging import well_detection
+    f, _cov, _host = _panel({"bf_img": np.zeros((300, 600), np.float32)})
+    monkeypatch.setattr(dialogs, "warn", lambda _parent, msg: None)
+    seen = {}
+
+    def _detect(image, *, stride, expected=None, notes=None, **_kw):
+        seen["expected"] = expected
+        if notes is not None:                          # what the real detector does when it trims
+            notes.append("19 wells were found but 18 were expected, so the weakest was dropped.")
+        return [_as_well(w) for w in _WELLS]
+
+    monkeypatch.setattr(well_detection, "find_wells", _detect)
+    monkeypatch.setattr(qt_worker, "_SYNC", True)
+    f._slide_wells_expected.setValue(18)
+    f._slide_wells_shape_circles.setChecked(True)
+    f._on_find_wells()
+    assert seen["expected"] == 18, "the control: the hint really was passed to the detector"
+    assert any("dropped" in m for m in f._logged), \
+        "the detector's report of the drop never reached the operator: " + " | ".join(f._logged)
+    tip = f._slide_wells_expected.toolTip()
+    assert "not an input" not in tip, "the count IS an input: extras are dropped to match it"
+    assert "dropped" in tip.lower(), "so the tooltip has to say what a count you give does"
+
+
+def test_a_restore_after_a_duplicate_leaves_no_duplicate_refusal_behind(_app):
+    """``_slide_wells_duplicates`` described ROWS, and the rows are destroyed by every restore and
+    every bright-field load while the flag stayed set. The summary then went on telling the operator
+    that A2 is chosen twice and to change one of the rows, in a session whose only region is A1 and
+    with no row holding A2 — and Save Slide Wells stayed disabled with nothing on screen to fix."""
+    f, _cov, _host = _panel({"bf_path": "slide.tif"})
+    for _ in range(2):
+        f._add_region_box(rect=(0.0, 0.0, 100.0, 100.0))
+    for _roi, combo, _row in f._slide_region_rows:
+        combo.setCurrentIndex(combo.findData("A2"))
+    f._sync_slide_regions_from_boxes()
+    assert f._slide_wells_duplicates == ["A2"], "the control: the duplicate really was recorded"
+    # Exactly what targeting_session._restore_slide_regions does — and deliberately no re-sync, so
+    # that a restore cannot mark the session dirty.
+    f._state["slide_regions"] = {"A1": (0.0, 0.0, 100.0, 100.0)}
+    f._restore_region_boxes()
+    f._refresh_slide_regions_summary()
+    text = f._slide_regions_summary_lbl.text()
+    assert "twice" not in text.lower() and "A2" not in text, text
+    assert f._slide_regions_save_btn.isEnabled(), \
+        "Save stayed blocked by a duplicate that no row on screen holds any more"
+
+
 # ---- where the panel lands, and how its labels read ----------------------------------------------
 
 def test_the_slide_wells_group_is_anchored_and_not_stranded_after_the_stretch(_app):
