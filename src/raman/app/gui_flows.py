@@ -26,7 +26,7 @@ and "Remove" — a flow presses the one widget with that ``objectName`` inside t
 Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``):
 
     python -m raman.app.gui_flows --flow slide_regions
-    python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png --wells 18 \n        --slide <slide.tif>
+    python -m raman.app.gui_flows --flow slide_wells --save-wells --wells 18 --slide <slide.tif>
     python -m raman.app.gui_flows --flow fl_channels
 
 Every flow is called as ``flow(objs, workdir, **options)`` with the same option set (``slide``, ``bf``,
