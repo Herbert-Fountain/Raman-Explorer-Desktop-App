@@ -771,16 +771,26 @@ class AcquisitionMixin(_Base):
                           f"from this round's targets.", color="gray")
         # Multi-coverslip slide: tag each cell with the coverslip well it sits on, so the ONE exported
         # point list carries which sample each point belongs to (the planner turns 'well' into a
-        # '{well}__' name prefix, and the returned spectra route back by it). Cells in the gaps between
-        # coverslips carry no well and export untagged. No slide regions -> a single well -> unchanged.
-        # On a slide of circular wells a cell must also sit inside its well's DISC: the box corners are
-        # PDMS, so a cell there exports untagged, and where two wells' boxes overlap a cell goes to the
-        # disc it is in, not the first box by name. Save Slide Wells files by the same shapes, so a
-        # returned spectrum never names a well whose bundle lacks the cell. None = rectangles.
+        # '{well}__' name prefix, and the returned spectra route back by it). No slide regions -> a
+        # single well -> unchanged. On a slide of circular wells a cell must also sit inside its well's
+        # DISC (the box corners are PDMS), and where two wells' boxes overlap a cell goes to the disc it
+        # is in, not the first box by name. Save Slide Wells files by the same shapes, so a returned
+        # spectrum never names a well whose bundle lacks the cell. None = rectangles.
+        #
+        # On a slide, NO CELL REACHES THE PLANNER WITHOUT A WELL. A cell in no well used to export
+        # untagged — PDMS debris between the wells became laser targets whose spectra reached no sample.
+        # The gate recompute excludes such a cell on the live segmentation ("outside_wells"); a cell that
+        # arrives here untagged anyway is excluded on its COPY for the same reason, so the planner counts
+        # it with them rather than writing it. A cell inside a well that is not named yet never gets this
+        # far: _export_block refuses the export until that circle is named or removed.
         _regions = self._state.get("slide_regions")
         if _regions:
-            from raman.session.capture_split import stamp_wells as _stamp
+            from raman.session.capture_split import OUTSIDE_WELLS as _OUT, stamp_wells as _stamp
             cells_all = _stamp(cells_all, _regions, self._state.get("slide_region_wells") or None)
+            for _c in cells_all:                          # copies: the live cells are not touched
+                if _c.get("well") is None and not _c.get("excluded"):
+                    _c["excluded"] = True
+                    _c["excl_reason"] = _OUT
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
@@ -1667,6 +1677,12 @@ class AcquisitionMixin(_Base):
         _frame = self._landmark_frame_block()
         if _frame is not None:
             return _frame
+        # A kept cell inside a well that is not named yet has no well its spectra could be filed under:
+        # refused, naming the circle, rather than written untagged or silently dropped.
+        from raman.targeting.targeting_slide_regions import unnamed_well_reason as _unnamed
+        _nameless = _unnamed(self)
+        if _nameless is not None:
+            return _nameless
         _eb = prev.get("_empty_band")
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."
