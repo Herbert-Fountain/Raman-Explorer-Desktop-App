@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-404 entries across 4 months, newest first — the same order as the notebook itself.
+405 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 47 entries
+### 2026-09 — 48 entries
 
+- 2026-09-21 — [Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics](#2026-09-21--circular-pdms-wells-on-one-slide-detection-per-well-segmentation-a-validated-debris-rule-and-per-well-size-statistics)
 - 2026-09-21 — [Two Task 15 steps that could not fail, or claimed more than the run could show](#2026-09-21--two-task-15-steps-that-could-not-fail-or-claimed-more-than-the-run-could-show)
 - 2026-09-21 — [Driving the well slide like an operator: one flow from Find Wells to the per-well table](#2026-09-21--driving-the-well-slide-like-an-operator-one-flow-from-find-wells-to-the-per-well-table)
 - 2026-09-21 — [A cosmetic pass over three reviewers' notes: one home for the well-diameter CV, and two µm² caveats written down](#2026-09-21--a-cosmetic-pass-over-three-reviewers-notes-one-home-for-the-well-diameter-cv-and-two-µm-caveats-written-down)
@@ -438,6 +439,429 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics
+
+The summary entry for the whole `feat/slide-wells` build, written to be lifted into a methods section. The
+work ran from 2026-09-17 to 2026-09-21 and each piece already has its own entry below; this one states the
+decisions that touch the data once, with the figures as they SHIPPED rather than as the design spec
+predicted them. The plan brief for this entry asked for the heading date 2026-09-17, the day the build
+started; it is dated the day it was written, because this notebook is strictly newest-first and a
+2026-09-17 heading above four days of 2026-09-21 entries would read as an older record than the entries it
+summarises.
+
+### Motivation
+
+Herb images a microscope slide holding eighteen circular 6 mm PDMS wells (3 rows × 6 columns) in one
+Keyence bright-field export, and needs the app to find the wells, let him correct them, segment only inside
+them, drop debris by a rule that has been checked against labels rather than asserted, and report per-well
+counts and sizes. Before this build the app knew only rectangular coverslip boxes, placed by hand in a
+single row.
+
+The slide's measured facts, re-measured for this entry on the file itself (`data/slide_wells_real/Full
+Slide All Wells 10x.tif`): a BigTIFF, tiled 512², 50,000 × 24,933 uint16, 2,517,708,199 bytes (2.52 GB),
+with **no scale anywhere in the file** — a 72 dpi placeholder, no Keyence MakerNote, and
+`image_scale.scale_from_tiff` returns `None`. The detector reads it at stride 18 (a 2,778 × 1,386
+overview) and returns eighteen wells in 3 rows × 6 columns with a mean fitted diameter of **6,557.0 parent
+px** — 6.12 mm at 0.933 µm/px — of which **five are clipped by the frame** (A4, A5, B6, C4, C6). The grid
+is not rigid: within a row the fitted centres differ in y by 844 px (row A) to 984 px (row C), about
+0.79–0.92 mm, and the whole grid is rotated about 1°, so a lattice fit is the wrong model and each well is
+fitted on its own.
+
+**Two caveats on the diameter CV before it reaches a methods section.** Over all eighteen fitted radii it
+is **0.884%** (sample SD, ddof=1); three of those eighteen are the rim-less or high-RMS wells that the
+fixed-radius refit pinned to the slide consensus, so they carry no independent diameter and sit at the
+consensus by construction. That figure is therefore a property of the DETECTOR's output, not a part-to-part
+tolerance of the manufactured wells. Over the fifteen freely fitted wells alone it is **0.974%**, which is
+the figure to quote when the question is how uniform the wells are. (The plan brief for this entry quoted
+0.834% and 0.918%: those are the pre-2026-09-20 figures, measured before cue B's plateau threshold was
+fixed, and only the measuring module's own copy of the number moved with the fix. The live figures are in
+`raman.imaging.well_detection`'s module docstring, which is their one home.)
+
+That plan brief also warned that every real-slide figure here was measured during the port and then went
+unexecuted, because `test_detects_all_eighteen_wells_of_the_real_slide` skips when the slide is not
+mounted, and it was not mounted on any run of this branch. **That gap is now closed:** a copy of the slide
+sits beside the repo, the test takes either path, and `src/raman/imaging/test_well_detection.py` ran
+**52 passed in 42 s with no skips** on the branch's current bytes. Both real-slide tests executed — the
+18/18 detection with its recorded per-well fits, and the false-positive direction (the matched filter
+proposes exactly eighteen candidates, the smooth zones between wells score below the candidate cut, no two
+accepted circles overlap, and exactly the five genuinely clipped wells are clipped).
+
+### What was implemented
+
+**Detection.** `raman.imaging.well_detection` finds the wells on a strided overview: a log-local-standard-
+deviation texture map, a disc-versus-annulus matched filter over radius for candidate centres (normalised
+by each kernel's in-frame fraction, so a clipped well is not scored against zero padding), then per
+candidate a ray fit that takes the wall as the first sharp dark-to-bright rise after a dark dip (cue A) and
+falls back to the onset of PDMS texture (cue B), with iterative MAD rejection; the clearly-good fits set a
+consensus radius, every other candidate is re-fitted with the radius pinned to it and flagged
+`radius_fixed` so the panel can say "check this fit"; acceptance is on radius agreement, rim support,
+angular coverage and fit RMS, and the accepted centres are clustered into rows and columns rather than fitted
+to a lattice.
+
+**The panel.** Targeting Setup's Slide Wells group: Find Wells (a quiesced, stamped background run like
+every other), a shape choice (circles or rectangles), an expected-count field, and one row per well
+carrying its colour swatch, its name, its measured diameter and its fit verdict. Wells can be dragged,
+resized, renamed, added and removed; a circle the operator edits stops carrying the detector's RMS and is
+labelled as placed by hand.
+
+**Per-well segmentation.** One segmentation pass per well, inside the fitted disc, at a well-slide diameter
+default of 90 px, through both the in-process and the sidecar Cellpose engines with the same shapes, so the
+engine choice cannot change which detections survive the circle. Membership is centroid-in-disc, rim
+inclusive; no outline is clipped.
+
+**The debris rule** (`raman.imaging.debris_filter`, driven by `raman.imaging.debris_exclusion`) runs
+through the app's existing exclusion machinery with `excl_reason="debris"`. It is therefore auditable in
+`exclusions_log.csv`, reversible by the existing click-to-restore, honoured by the export planner and by
+every analysis path that reads `excluded`, re-derived rather than cleared when the spatial gates are
+recomputed, and drawn in its own canvas bucket so a count of removals has something on the image behind it.
+
+**Per-well statistics.** Gate and Counts gained per-well Cells, Debris Removed, and size columns (median
+and mean area with their unit), plus an area histogram, with the scale each area was converted through
+recorded beside it.
+
+**The flow.** `python -m raman.app.gui_flows --flow slide_wells` drives the whole workflow like an
+operator, on the synthetic stand-in slide or on a real export.
+
+### Methodological decisions (these touch the quantitative data)
+
+**1. Cell diameter 90 px, and how it was judged.** Cellpose's own diameter estimate was compared with a
+fixed 90 px on the real slide, scored blind by two judges with 93% agreement over 69 verified misses of the
+default run. At 90 px, **59%** of those misses were captured whole against **9%** at the default, and cells
+already being captured improved from **85% to 90%**. The cost is in the other direction on two axes: the
+eighteen wells take **7.5 min** against **26 min**, and the run finds **9,104** in-well detections against
+**9,547** — fewer and larger objects, because a 90 px diameter captures whole much of what the default run
+split into fragments. Those two counts, and the sub-cutoff counts in item 2, were recounted from the two
+runs' own per-well records (see "The debris rule's 366 labelled objects came from the default segmentation
+run, not the diameter-90 one"); the design spec's §1.1 figure of 9,088 for the diameter-90 run does not
+reproduce and is 16 low — exactly the number of sub-cutoff objects that same row reports removing — so the
+figure to quote is 9,104. Counting every detection of the eighteen crops rather than only those inside a
+fitted circle gives 10,976 for the default run and 9,707 for the diameter-90 one. This was judged on ONE
+slide. Whether 90 px generalises, or whether the app should estimate a diameter per slide from the detected
+cell size, is open (spec §9.3).
+
+**2. The debris thresholds as shipped, in pixels, with the scale they were validated at.** Read from the
+module rather than from the spec: minimum cell area **517 px²** (450 µm² at 0.933 µm/px); dark if the
+darkest 5% of an object's pixels (`p05_d`) sit below **0.70** of a **quadratic background surface fitted to
+the empty pixels around the object**; darkness is trusted only at least **200 px** inside the wall; and a
+large-object rider — an object of **2,298 px²** or more (2,000 µm² at 0.933 µm/px; the spec gives only the
+µm² figure, so the pixel value was derived on the validated scale and is pinned by a test) must ALSO have
+**at least 20%** of its pixels below **0.60 ×** its own fitted surface. The background ring is 40 px, the
+surface is fitted to at most 4,000 empty pixels drawn with a fixed per-object seed, and every one of those
+values is quoted in the `policy()` record stored beside each decision.
+
+**When an object is NOT measured**, which changed after the validation run and must be stated with it. An
+object's darkness is left unmeasured — so the darkness arm cannot remove it, while the size arm still sees
+its real area — when fewer than **60** empty pixels surround it, or when the fitted surface falls to **5%**
+of the background median or below anywhere under it. The second case is real: a one-sided ring, left when a
+touching neighbour is excluded from the fit, can extrapolate the quadratic through zero, and on a synthetic
+scene an ordinary cell at 0.92 of its own background read p05 0.04 with 75% of its pixels "dark" and was
+removed. The validation run clamped the surface at that 5% floor and measured anyway; the shipped code
+refuses, because the clamp guessed, and it guessed dark.
+
+What that does and does not change about the 366-object validation: the committed feature table was
+computed WITH the clamp, so the counts below are properties of that table and still hold. Whether any of
+those 366 objects hit the clamp cannot be read back from the table, which is why they were re-measured
+through the shipped code once the slide was mounted ("The debris rule now runs over every detection of a
+slide, measured on the real 18 wells"). They agree approximately, not exactly, and the reason is recorded
+rather than treated as a regression: the validation script drew every object's background sub-sample from
+one random stream shared by all objects in all eighteen wells, while the shipped function reseeds per
+object, so the two fit different empty pixels even when neither clamps. Measured: `d_wall_px` agrees for
+all 366 to 0.0005 px, `p05_d` to a median of 0.0005 and a worst of 0.104, `dark_frac_d` to 0.053, and **no
+verdict moved**. The worst difference cannot flip a verdict because the objects whose `p05_d` can decide
+one — at least 200 px inside the wall and at least 517 px² — sit no closer than **0.059** to the 0.70
+threshold, and the four large dark objects are 65–94% dark against a 20% threshold. Four detections of the
+10,976 that the script measured now come back unmeasured: they are the objects whose fitted surface goes
+through the floor.
+
+**The 366 objects are detections of the DEFAULT (auto-diameter) run**, stated here in the same sentence as
+their counts because merging the two checks is exactly how a false provenance claim reached a shipped
+docstring. All 366 rows match that run's `area_px`, `d_wall` and `p05_d`; none matches the diameter-90
+run's, and 41 of the 366 ids do not exist in that run at all. The fixture records the run in its own
+`source_run` column, and two tests hold it there (the label, and a sha256 over the objects' identities, so
+a regeneration cannot repoint the table at another run's detections). Because the app now starts a well
+slide at 90 px, the 366-object counts describe a **different population of detections** from the one the
+operator will usually run the rule on.
+
+**The validation, recomputed from the labels, because the spec's wording conflates the two arms.** Blind,
+double-labelled with an adjudicator, 366 objects: the whole rule removes **101 of the 145** objects
+labelled debris, wall-or-PDMS or fibre-or-scratch. The **darkness arm removes 0 of the 88** objects
+labelled cell or rounded cell — that "0 of 88" is the darkness arm's claim, not the whole rule's. The
+**minimum-area arm removes 5** of those 88, at **214, 251, 324, 467 and 499 px²** (186–434 µm² at the
+validated scale), every one below the 517 px² cutoff by design rather than by mistake. Both sentences
+belong in a methods section; neither may hide behind the other. On this set the darkness arm flags **14**
+objects and all 14 are labelled debris. (An earlier draft of this summary said "the dark test alone flagged
+32 objects, all 32 debris". The committed fixture does not reproduce 32 and no run is named for it, so the
+figure is dropped rather than quoted beside numbers a test now pins.)
+
+Per run, with the run named: the **default** run removed **177 small + 18 dark** of its 9,547 in-well
+detections; the **diameter-90** run removed **16 small + 13 dark** of its 9,104. Everything the rule
+flagged on the diameter-90 run was adjudicated separately — all 29 of them: **26 debris or wall, 1 cell
+fragment, 2 unclear, 0 real cells**. That check is a check on what the rule FLAGGED and therefore says
+nothing about what it missed on that population; no committed table reproduces it.
+
+**3. All thresholds ship in PIXELS and are displayed in µm through whatever scale is current.** The
+Keyence objective formula gives 0.755 µm/px here (K/mag = 7.54884/10) against the 0.933 µm/px this slide's
+work is calibrated on — 19% low, which is 35% in area (53% the other way). A µm-valued threshold would
+therefore move by a third the moment the scale is re-derived from a Raman calibration or a landmark fit,
+silently re-labelling objects nobody re-measured. Every stored per-cell debris metric carries the policy
+that produced it, including `validated_um_per_px = 0.933`, so a later scale change re-derives rather than
+re-labels. The same argument fixes the segmentation diameter at 90 px with its validating scale recorded
+beside it: the µm field shows 84 µm at 0.933 and 68 µm at 0.755, and the pixel value is what segmentation
+reads.
+
+**Where 0.933 µm/px itself comes from, because a methods section will be asked.** It is not derivable from
+anything in this repository. The repo's own sentences say "the fitted 6 mm wells imply 0.933 µm/px", and
+that arithmetic does not close: the shipped detector's mean fitted diameter of 6,557.0 px over a nominal
+6.000 mm punch implies 0.915 µm/px, 1.9% smaller (3.9% in area), and 0.933 µm/px makes these wells 6.12 mm
+across rather than 6.00. The scale was measured during the 2026-09-17 investigation by cross-calibration
+against the three-well export's `.ktf` sidecar, and the app has no reader for that format, so nothing in
+the repo re-derives it. Treat 0.933 µm/px as a recorded external calibration with a ~2% consistency check
+against the nominal well size, not as a measurement this code reproduces — and note that every µm² figure
+in item 2 is a conversion of a pixel threshold at that scale, so a corrected scale moves the µm² labels and
+not one verdict.
+
+**4. Two scale fields, and what an area in µm² is allowed to come from.** `um_per_px` is the landmark FIT
+and nothing else — four export interlocks read it as "is this mount registered" — while `image_um_per_px`
+is the file's or the objective's scale; `image_scale.measurement_scale()` prefers the fit and names the
+source it used. The per-well view record stores both plus that source name, and a well with neither reports
+**no** area rather than px² under a µm² heading. The conversion itself is `area_px × um_per_px²`, which
+assumes an isotropic scale: an anisotropic or sheared fit would bias a µm² area even where a µm length is
+right, and the caveat is recorded beside the multiplication.
+
+**5. The circle is the truth; the crop box is derived from it and clipped to the frame.** `apply_roi`
+refuses a window that runs off the image and five of these eighteen wells do exactly that, so a well's
+stored crop is the clipped intersection while membership is always decided on the circle, and the circle is
+never re-derived from the box. A cell in the corner of a circular well's box is on PDMS, not in the well:
+`region_of_point` and every membership path behind it take the well's shape as well as its box, so such a
+cell is unassigned rather than counted into the well, and where two boxes overlap a cell goes to the disc
+it is in rather than to the first box by name.
+
+**6. A circle edited after segmentation re-assigns cells and says so.** Editing an outline after a
+segmentation pass moves cells between wells; the panel reports how many cells left every well (not the net
+change to the unassigned total, which hides a two-way move), the move is audited, and the edited circle
+stops carrying the detector's RMS so no row asserts a measurement the operator has overruled.
+
+### What was refuted
+
+Each of these was believed before it was tested, so each is recorded as a refutation rather than left out.
+
+- **A median background instead of the fitted quadratic surface.** On the ramp of the wall's shadow the
+  background changes two-fold or more across one cell, so an ordinary cell there reads as dark: the median
+  rule flagged **13 real cells out of 33**. The same cell reads 0.90 of its own background against the
+  fitted surface where the median rule put it at 0.55. The surface is load-bearing, not a refinement.
+- **"Bright = round cell" as a rescue rule** for the small objects the size arm drops: on a held-out
+  check during the 2026-09-17 investigation it did not separate the two populations, so the five cells the
+  size arm costs are accepted rather than rescued by a second rule. That check's table is not committed
+  and no count of it is quoted here.
+- **The block-seam hypothesis** for the texture the detector keys on. The shipped cue is the machined PDMS
+  surround against the flat glass floor, measured on this slide as a median local SD of 447 inside a well
+  against 3,657 outside in the 9 px window the candidate scan reads (7.2×). The refutation itself was made
+  during the investigation and its measurement is not in the repository, so it is carried here as a
+  refutation without a figure of its own.
+- **Plain Hough for well finding.** It missed the two rim-less wells at every setting tried, or invented
+  circles on the smooth patches between wells. What recovered them is the texture matched filter plus the
+  per-candidate ray fit with a radius-consensus re-fit.
+- **The thickness-gauge idea** recorded under the substrate-contamination work stays refuted; nothing in
+  this build revives it.
+
+### The frame-offset bug
+
+`capture_split.write_slide_wells` cuts the slide into one bundle per well: it translates each well's cells
+into that well's own pixel frame, and — because `materialize` resets well-scoped state to pristine, which
+clears the landmarks — it re-injected the SLIDE's landmarks into every well. Verbatim, in the slide's
+frame, beside cells that had just been moved into the well's frame. That is a constant pixel offset equal
+to the well's crop origin, and a constant offset between two point sets is absorbed entirely by the
+pixel-to-stage fit's TRANSLATION rather than appearing as residual.
+
+Reproduced through the app's own planner (`write_slide_wells` then
+`targeting_export.plan_gated_targets`) on this slide's geometry, with the slide's landmarks placed as rim
+brackets in the four corner wells and one cell at the centre of each well: well A1, crop origin (897, 486),
+exported target **0.95 mm off**; well C6, crop origin (43660, 17404), **43.7 mm off** — about 47,000 px at
+0.93 µm/px, with the laser parked on bare glass or off the sample entirely for every point of every cell.
+**Every guard passed**: fit RMS 0.000 µm, maximum leave-one-out 0, nothing dropped by the convex hull, on
+both wells.
+
+What the guards could not see is that none of them looks at WHERE a landmark is. The fit RMS and the
+leave-one-out check both measure the landmark set's self-consistency against itself, and the hull is built
+from the same shifted pixels it is used to clip against, so it moves with the error and drops nothing. The
+error grows with distance from the slide origin, so the well an operator would inspect first is the one
+least likely to look wrong. Roughly 4,270 passing tests covered this path; the one test that mentioned
+landmarks asserted that two of them arrived, which is equally true of the bug and of the fix.
+
+What pins it now: landmarks move with their cells (`landmarks_shifted`, by the same region origin), the
+bundle records the `crop_origin` it was written in, the manifest builder refuses landmark pixels with no
+stated origin, and an export is refused when a well's landmarks and its image disagree about the frame.
+
+### Also fixed, because each lost data silently
+
+- A **duplicate well id** collapsed two outlines into one region, so the second box vanished from the split
+  and its cells were attributed to the first box's crop. A well named twice is now refused, by name.
+- The **acquired well dropped from its own row's combo**, whose next sync then deleted its region.
+- A **frame-clipped circle** that `maxBounds` would not let the operator drag into place, and a
+  **non-square `setSize`** on restore that turned a circle into an ellipse.
+- **`region_size_notice` firing on a 1 px difference** between two independently fitted circles, which is
+  noise and not a size mismatch.
+- **Auto-Pick Blanks**, which on this slide would have asked the allocator for about **101 GB** in one go —
+  **81 bytes per input pixel**, measured with `tracemalloc` over the whole function rather than derived
+  from the distance transform alone (the two full-frame `distance_transform_edt` calls are only ~47 B/px of
+  it; the rest is ranking every background pixel) — and taken the process down after the operator had
+  loaded a multi-gigabyte slide and segmented it. The design spec's estimate for the same button was 58 GB
+  at 46.4 B/px, and an earlier draft of this build's notes said 56 GB at 45 B/px; both were derived from
+  the transform rather than measured over the whole function, and the shipped constant is the measured one.
+  It is now refused before the label mask is rasterised,
+  against a 4 GB budget (about 49 megapixels, which admits the single-well crop the button exists for), and
+  the refusal names the two ways on: place the blanks by hand, which is what a well slide needs anyway, or
+  open one well at a time.
+
+### Verification
+
+Every task on this branch verified its own work as it landed, mutation-proving each new guard one
+statement at a time, and those runs are recorded in the entries below rather than restated here. What this
+entry adds is the whole-branch pass, run on the branch's committed bytes.
+
+**The detector against the real slide, executed rather than skipped.**
+`src/raman/imaging/test_well_detection.py` — **52 passed in 42 s, no skips**, both real-slide tests among
+them: 18/18 wells in 3 × 6, mean fitted diameter within 2% of the recorded 6,557.0 px, every well's centre
+within 25 px and radius within 5% of its recorded fit, exactly the three consensus-sized wells and the five
+frame-clipped ones, and every crop box inside the frame; and in the other direction, the matched filter
+proposes exactly eighteen candidates, none further than 0.10 r from an accepted well, the smooth zones
+between the wells score below the candidate cut, and no two accepted circles overlap. Re-measured through
+the module on the same bytes: 1.46 s to read the overview at stride 18, 2.86 s to detect, diameter CV
+0.884% over 18 radii and 0.974% over the 15 free fits, `scale_from_tiff` → `None`, and the file's own tags
+confirming BigTIFF, tiled 512 × 512, 24,933 × 50,000 uint16, a 72 dpi placeholder with no Make, Model or
+MakerNote (Software: "KEYENCE Microscope"). Until this run those figures were carried from the port and
+had not been re-checked on this branch, because that test skips when neither copy of the slide is present.
+
+**The debris rule against the real pixels.** Reproduced end to end on all eighteen wells at the run the
+table was built from: 101 of 145 labelled junk objects removed, the darkness arm removing 0 of 88 labelled
+cells and the size arm 5, at 73 s for the whole slide (2.2–6.8 s per well, 6.6 ms per detection). The 366
+objects were re-measured through the shipped `object_features`: `d_wall_px` to 0.0005 px, `p05_d` to a
+median of 0.0005 and a worst of 0.104, `dark_frac_d` to 0.053, **no verdict moved**, and four detections of
+10,976 came back unmeasured where the validation script clamped its fitted surface and measured anyway.
+
+**The whole workflow driven like an operator**, `python -m raman.app.gui_flows --flow slide_wells` on the
+real slide (2,518 MB on disk): **47/47 steps, exit 0**. Slide load 5 s, RSS 681 → 5,720 MB; Find Wells
+3.2 s with the **peak working set unmoved** at 8,163 MB — the memory argument for automatic detection, since
+it strides the resident plane into a ~15 MB overview rather than taking a second copy of the frame, which
+would cost 5,039 MB — against a blind spot the step prints rather than implies: 2,443 MB of headroom left
+by the load plus a 256 MB tolerance, so about 2.7 GB. The debris rule over 108 stand-in objects took under
+1 s and flagged exactly the eighteen deliberately debris-sized ones; Save Slide Wells (eighteen crops and
+eighteen bundles) took 109 s, RSS 5,757 → 9,320 MB. Eighteen rows came back in Gate and Counts with the
+no-value marker under Median Area (µm²), which is the correct reading on a slide that carries no pixel
+size, and the screenshot shows the one circle the flow dragged off its wall labelled "placed by hand". The
+flow's `--segment` branch, which runs the real Cellpose pass, was not exercised in that run.
+
+**The full test suite, once, on this branch's bytes.** `python -m pytest src -q` with `PYTHONPATH=src` and
+`QT_QPA_PLATFORM=offscreen`: **5,294 passed, 43 skipped, 0 failed, 40 warnings, in 958 s (15 min 58 s)**.
+Every skip is environmental and none is a slide-wells test: 30 in `src/test_gui_golden.py` (the golden
+suite needs a real desktop with GL and is opt-in through `RAMAN_GUI_GOLDEN=1`), 12 in
+`src/test_targeting_docks.py` (napari's GL canvas cannot initialise under the offscreen platform), and 1 in
+`src/test_analysis_seed.py` (`napari_explorer` constructs no seeded estimator). `test_no_conditional_state_restore`,
+which was red at HEAD before the prerequisite merge and which this build's `slide_region_wells` restore
+could have re-reddened, is green: that restore is unconditional by construction.
+
+**The static guards**, in one command over `test_codebase_metrics`, `test_no_dangling_globals`,
+`test_self_attrs_exist`, `test_ui_titlecase`, `test_targeting_surface`, `test_no_conditional_state_restore`,
+`test_no_bare_prints`, `raman/targeting/test_save_state`, `raman/app/test_gui_flows` and
+`test_research_notebook_toc`: **132 passed in 13.8 s**. The ratchets, read rather than assumed: the longest
+function is `napari_explorer.py:main` at **796 lines** against a ceiling of 803 (7 free), and the
+`_state[` / `art[` subscript count is **419** against a ceiling of 441 (22 free) — this branch spent 14 of
+the 36 that were free, and no ceiling was raised. (The guard list in the plan named `src/test_save_state.py`,
+which no longer exists at that path: it is `src/raman/targeting/test_save_state.py`, already in the list.)
+
+**The boot check**, because the fast suite never starts the app and this branch changed widget construction
+in two panels: `python -m raman.app.gui_capture --session data/targeting/sessions/Plate_A_Well_A1.zip`
+captured **6/6 modes with no `ERR` lines**. The Targeting Setup picture confirms what the placement test can
+only model: the **Slide Wells** group renders directly under **Fit Accuracy & Laser Spot**, above the fold,
+with Find Wells, the Circles/Rectangles choice, Expected wells, Place Boxes, Add One More Well and a
+Save Slide Wells button correctly greyed out with no experiment open.
+
+**The adversarial review**, over the branch against `main`, through a developer's lens and a data
+scientist's. The three checks the plan named all hold in the shipped code: a `debris` exclusion survives
+`_recompute_spatial_gates` (it is re-derived from the cell's own stored metrics and policy rather than
+cleared, and freed with an audit row only when the rule withdraws its verdict) and is drawn in the grey
+automatic-exclusion bucket, which lists the reason explicitly; every well id the grid can produce —
+A1 through D6, the plate's own rows and columns — matches `pointlist_results._WELL_RE`, and a larger grid is
+refused at Find Wells where the operator can still change it; and membership is shape-aware on every path
+that decides it (`region_of_point`, `assign_cells_to_regions`, `split_cells_by_region`, `stamp_wells`,
+`landmark_coverage`, `region_size_notice`, `write_slide_wells` and the membership-change report), each
+cleaning the shape map once and reading the cell's own `x`/`y`.
+
+The data-scientist lens was run as probes with DISTINCT values per well rather than by reading the code
+alone, because equal values hide a wrong binding: three records with different readouts, different areas,
+different exclusion reasons and different scales (a landmark fit at 0.5 µm/px, an image scale at 2.0, and
+no scale at all) produce the right per-well counts, the right debris count, medians of 50 and 8,000 µm²
+from their own scales, `None` for the well with no scale, and a pooled histogram that converts each well
+through its own scale and names the well it could not convert. A debris removal reaches every downstream
+statistic because it rides the same `excluded` flag the export planner, the analysis recipe builder, the
+Ask panel and the per-well view record all read.
+
+### What is still unmeasured
+
+Spec §9 carried forward, with what this build changed about it:
+
+1. **Detection on a SECOND well slide.** Still open, and now measured rather than merely untested. A second
+   real slide sits beside the first (`data/slide_wells_real/culture_array_9_20/`: a PDMS culture array of
+   about fifteen smaller wells, 3 × 5, radius ~1,536 px on a 25,020 × 15,268 frame, mapped by a standalone
+   script that day). Run today through the shipped detector: on `10x Full PDMS Culture Array.tif` it finds
+   **3 of 15** (reporting "found only 3 of the 15 expected wells — add the rest by hand"), and on the
+   better-focused re-export `…Attempt 3 Better Focus Channel.tif` it finds **0**, refusing with "none
+   accepted at a consensus radius of 344 parent px — place the wells by hand" after its candidate scan
+   proposed 50 circles and no free fit was good enough to set a consensus radius. So the detector fails
+   loudly and hands the operator the manual route rather than inventing wells, which is the right failure
+   mode, but it does not generalise to this layout at all. Nothing in this build addresses it.
+2. **The app's real memory and wall clock end to end on Herb's machine.** Partly measured now, through
+   `gui_flows --flow slide_wells` on the real slide (figures in the Verification section above and in
+   "Driving the well slide like an operator"), but with stand-in objects rather than a real Cellpose pass:
+   the full workflow including the 7.5-minute segmentation has never been timed through the app in one run.
+3. **Whether diameter 90 px generalises**, or whether the app should estimate it per slide from the
+   detected cell size. Judged on one slide.
+4. **Whether the debris rule still holds when the scale moves** from the objective default to the landmark
+   fit. The thresholds are pixels, so nothing re-labels on its own; what is untested is whether the same
+   pixel thresholds are the right ones at a materially different scale.
+
+Two more, specific to the debris rule: it has never been labelled end to end on a **diameter-90** run's
+detections, which is the population the app now produces (the 29-flag adjudication covers only what the
+rule flagged there), and the Remove Debris control of spec §3.3 is not built — the rule runs from a handler,
+and the flow's tripwire goes red when a widget carrying that label appears.
+
+And the three follow-on builds of spec §10 are **not started**: calibration for slide work (landmark
+guidance in the corner wells, a hold-out landmark, full affine at five or more landmarks, the N/(N−2)
+leave-one-out correction, per-well hull coverage, a landmark card for the microscope); per-well Raman export
+(per-well target files, well tags on banded exports, the `point_list_path` bug, per-well blank counts,
+reproducible per-well cell samples, an honest time estimate); and fluorescence on well slides (fitting the
+illumination model on well pixels only — a synthetic test puts the between-well bias at 11.8–14.3% against
+1.2–1.5% when non-well pixels are excluded — and the offset/vmax ordering bug). What a well slide can
+export today is what the export-unification work already built: ONE point list whose points carry a
+`{well}__` tag, plus one bundle per well from Save Slide Wells. Per-well target files, per-well blank counts
+and an honest per-well time estimate are the follow-on, not this build.
+
+### Not fixed (recorded)
+
+Findings from the review pass that were judged real and deliberately left, with the reason.
+
+- **Nothing in the repository derives 0.933 µm/px, and three code comments imply a derivation that gives a
+  different number.** `debris_exclusion`, `segment_mosaic` and `targeting_segmentation` each say the
+  objective formula gives 0.755 µm/px "while the fitted wells imply 0.933". The shipped detector's mean
+  fitted diameter is 6,557.0 px, which over a nominal 6.000 mm well implies **0.915** µm/px; 0.933 makes
+  these wells 6.12 mm. The scale was cross-calibrated during the 2026-09-17 investigation against the
+  three-well export's `.ktf` sidecar, and the app has no reader for that format, so the shorthand is the
+  only trace of it in the code. Left alone here because this task changes the notebook only, and because
+  correcting a measured number in three places should come with the calibration re-derived (or the wells
+  re-measured against a known length), not with a reworded comment. No verdict and no stored value moves
+  either way: every threshold is in pixels and only the µm labels beside them depend on this number.
+- **The Slide Wells panel still calls the wells "coverslips" in its own prose**, visible in the boot
+  screenshot: the group's introduction and the "Coverslips on this slide:" spin box keep the
+  multi-coverslip wording on a slide of circular wells, where the segmentation checkbox beside them
+  already switches to "Segment each well separately". Cosmetic, with no effect on any number; left because
+  the panel's rendered label set is pinned by `test_slide_wells_panel`, so the wording belongs in a change
+  that moves the test with it.
+- **`Fit Accuracy & Laser Spot` renders as "Fit Accuracy  Laser Spot"** — Qt takes the ampersand in a
+  `QGroupBox` title as a mnemonic and eats it. Pre-existing, outside this build, and recorded here only
+  because the boot check is where it is visible.
+
+---
 
 ## 2026-09-21 — Two Task 15 steps that could not fail, or claimed more than the run could show
 
