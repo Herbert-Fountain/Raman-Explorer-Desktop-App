@@ -404,6 +404,31 @@ def test_save_slide_wells_writes_each_wells_landmarks_in_its_own_frame(tmp_path,
     assert slide_lms[0]["pixel"] == [12.0, 8.0], "the live slide landmarks must not be mutated"
 
 
+def test_save_slide_wells_gives_every_well_the_slides_measurement_scale(tmp_path, monkeypatch):
+    """End to end on the route the cell size columns were added for: the scale reaches every record.
+
+    A PDMS well slide carries no fiducials, so no well this writes has a landmark fit and the slide's
+    own measurement scale — the operator's objective pick, or the file's metadata — is the only scale
+    those wells' cell areas can be reported at. Without it on the record, all four area columns in
+    Gate and Counts are blank for every well of the slide, and the footer's advice ("Pick the imaging
+    objective") names a fix that cannot reach them, because the field is well-scoped and is not
+    inherited when a well is opened. 0.75488 µm/px is the Keyence 10x objective.
+    """
+    from raman.session.well_gate import gate_wells
+    from raman.session.well_view import read_view_record
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    state["image_um_per_px"] = 0.75488
+    state["image_um_per_px_source"] = "objective"
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    recs = [read_view_record(str(tmp_path / "E.rexp" / "views" / f"{w}.npz")) for w in _SLIDE_REGIONS]
+    for rec, well in zip(recs, _SLIDE_REGIONS):
+        assert not np.isfinite(float(rec["um_per_px"])), f"{well}: control — no landmarks were fitted"
+        assert float(rec["image_um_per_px"]) == pytest.approx(0.75488), well
+        assert str(rec["um_per_px_source"]) == "objective", well
+    assert gate_wells(recs, threshold=0.0)["wells_without_scale"] == [],         "no well of the slide may be reported as having no pixel size"
+
+
 def test_save_slide_wells_records_the_origin_the_split_wrote_not_the_region_box(tmp_path, monkeypatch):
     """Both writers per well must read the origin ``write_slide_wells`` RECORDED beside the landmark
     pixels it shifted by it, never re-derive it from the region box — equal values would hide a wrong

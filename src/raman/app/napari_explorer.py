@@ -1740,7 +1740,13 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         report = _cs.write_slide_wells(work, regions=regions, shapes=shapes, parent_cells=cells,
                                        seg_params=(st.get("seg_params") or {}),
                                        landmarks=(st.get("landmarks") or []),
-                                       um_per_px=st.get("um_per_px"), materialize=materialize,
+                                       um_per_px=st.get("um_per_px"),
+                                       # The MEASUREMENT scale beside the REGISTRATION one: this slide
+                                       # has no fiducials, so the objective pick or the file's own
+                                       # metadata is the only scale each well's cell areas will have.
+                                       image_um_per_px=st.get("image_um_per_px"),
+                                       image_um_per_px_source=st.get("image_um_per_px_source"),
+                                       materialize=materialize,
                                        compute_readouts=lambda: None, save_well=save_well)
         try:
             _store.write_index(exp)

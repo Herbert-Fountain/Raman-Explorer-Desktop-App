@@ -19,14 +19,16 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-396 entries across 4 months, newest first — the same order as the notebook itself.
+398 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 39 entries
+### 2026-09 — 41 entries
 
 - 2026-09-20 — [A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement](#2026-09-20--a-second-find-wells-keeps-the-operators-well-assignments-and-the-wells-summary-stops-averaging-hand-drawn-outlines-into-a-measurement)
 - 2026-09-20 — [The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about](#2026-09-20--the-crop-stored-for-a-frame-clipped-well-was-a-window-no-reader-can-open-and-two-refusals-outlived-the-rows-they-were-about)
 - 2026-09-20 — [Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled](#2026-09-20--find-wells-is-quiesced-and-stamped-like-every-other-background-run-and-a-wells-row-stops-asserting-a-measurement-the-operator-has-since-overruled)
 - 2026-09-20 — [The Slide Wells panel: Find Wells on the plane the canvas holds, and the three ways a well used to vanish without a word](#2026-09-20--the-slide-wells-panel-find-wells-on-the-plane-the-canvas-holds-and-the-three-ways-a-well-used-to-vanish-without-a-word)
+- 2026-09-20 — [Making the new cell size and debris columns survive a record repair, and reach a well slide at all](#2026-09-20--making-the-new-cell-size-and-debris-columns-survive-a-record-repair-and-reach-a-well-slide-at-all)
+- 2026-09-20 — [Cell size statistics in Gate and Counts: which pixel scale an area may use, and why a debris removal is counted apart from the operator's own](#2026-09-20--cell-size-statistics-in-gate-and-counts-which-pixel-scale-an-area-may-use-and-why-a-debris-removal-is-counted-apart-from-the-operators-own)
 - 2026-09-20 — [Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out](#2026-09-20--remove-debris-hands-its-progress-surface-back-to-the-panel-that-will-own-it-the-shared-busy-indicator-the-cancel-method-it-needed-and-every-follow-up-they-generated-come-out)
 - 2026-09-20 — [A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated](#2026-09-20--a-stored-debris-verdict-can-now-actually-be-re-derived-the-record-is-read-back-through-one-inverse-and-a-fractional-area-cutoff-is-refused-instead-of-truncated)
 - 2026-09-20 — [The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned](#2026-09-20--the-debris-rules-366-labelled-objects-came-from-the-default-segmentation-run-not-the-diameter-90-one-a-false-provenance-claim-corrected-and-pinned)
@@ -895,6 +897,224 @@ this task does not own. (Corrected 2026-09-20: there were four, and the fourth w
 tooltip in `targeting_slide_regions.py`, this task's own file. It is renamed, with a test on the
 rendered tooltip. The remaining three were renamed later the same day - see the newest entry, which also
 adds the static guard that would have caught them.)
+## 2026-09-20 — Making the new cell size and debris columns survive a record repair, and reach a well slide at all
+
+### Motivation
+
+A spec-compliance review of the entry below found the three columns it had just added were reachable on
+the bench only in the one case the tests covered. Two routes blanked them, and each blanked them in the
+way that is worse than not having the column: the operator is shown a number, and the number is a
+measured-looking zero or an absence, rather than "not recorded".
+
+`view_repair.rebuild_view_record` is not an exotic path. It runs on File ▸ Open Experiment for every
+record with cells and no finite fluorescence, and that is exactly the shape Save Slide Wells writes — it
+passes `compute_readouts=lambda: None`, because a slide well is imaged and segmented before any Raman is
+collected. So a repair pass over a freshly saved slide was the ordinary case, not the recovery case.
+
+The second route is worse still: on a PDMS well slide, the new area columns could never be populated by
+any sequence of operator actions. `write_slide_wells` re-injected the landmark fit into each well's state
+and nothing else about scale, and a well slide has no landmark fit, so every record the save wrote stored
+no scale from any source — while the panel's own footer told the operator to "Pick the imaging objective",
+which is a well-scoped field and never reached those records.
+
+### What was implemented
+
+`view_repair.bundle_cells` now parses `excl_reason` out of the bundle's `mosaic_cells.csv`. The bundle has
+always stored that column (`slide_bundle.py`); the repair simply was not reading it, so a repaired record
+came back with the column present and all-empty. That is the one state the count cannot survive: `None`
+(the column is absent) prints as no value, but a present, empty column is a legitimate "no debris was
+removed", so the repair turned a real removal count into a measured zero.
+
+`view_repair._existing_provenance` now carries `image_um_per_px` and the record's `um_per_px_source`
+forward, and `rebuild_view_record` puts both into the state it hands `write_view_record`. Without them the
+rebuild's payload wrote NaN over the operator's objective pick and all four area columns went blank for a
+well that had reported sizes a moment earlier.
+
+`capture_split.write_slide_wells` takes the slide's `image_um_per_px` and `image_um_per_px_source` and
+sets them on each well beside `um_per_px`, and `napari_explorer.save_slide_wells` passes them from the
+slide's live state.
+
+### Methodological decisions
+
+**The source is carried back as the IMAGE's source, and `"landmark_fit"` is deliberately not carried.**
+A record stores one `um_per_px_source`: the RESOLVED preference. When that word is `"landmark_fit"` the
+record is not telling us where the image's own scale came from — it is telling us the fit won — and the
+fit itself is carried forward in `um_per_px`, where `measurement_scale` resolves the same preference
+again. Carrying the word into `image_um_per_px_source` would have attached the fit's provenance to a
+metadata or objective number, which is the substitution the 2026-09-07 scale/registration split exists to
+prevent. When a record's source is a real image source (`objective`, `image_metadata`) it is carried, and
+the repaired record reports the same scale and the same provenance it did before.
+
+**A crop does not change µm/px**, which is what makes the slide's measurement scale the well's measurement
+scale (stated in `imaging.image_scale`, and the reason a downsampled export is still handled correctly by
+the metadata route: the micron span and the pixel count come from the same file). The 18-well slide's
+wells are crops of one parent image taken at one objective, so re-injecting the parent's value is a
+statement about the optics, not an interpolation.
+
+**Recovering a value is the standard, not merely not losing one.** This is the same lesson the module's
+own docstring records from 2026-07-28, when a build recomputed `um_per_px` instead of carrying it and
+wrote NaN over three real records permanently, because a later faithful carry-forward preserves whatever
+it finds. A field that is dropped by a repair is not restored by the next repair.
+
+### How it was verified
+
+Four new tests, each with its control assertion run first so a guard that checks nothing cannot pass:
+a repair carries a debris reason forward and `gate_wells` still reports `n_debris == 1` out of two
+exclusions (`test_view_repair.py`); a repair keeps an objective-derived scale and the well stays out of
+`wells_without_scale`; a split well's state carries both scale fields (`test_capture_split.py`); and, end
+to end through the real controller and the real split, every view record Save Slide Wells writes carries
+the slide's 0.75488 µm/px and names it `objective` while its landmark fit is honestly absent
+(`test_napari_explorer_helpers.py`).
+
+All six new guards were mutation-proved by reverting one statement at a time — blanking the reason again,
+dropping either scale field from the rebuilt state, dropping the source carry-forward, and cutting the
+pass-through at each of its two ends — and each mutation turned exactly the intended test red.
+
+The `equal_nan` widening in `test_repairing_a_record_whose_picture_cannot_be_redrawn_is_idempotent` was
+re-checked once the dropped field survived, since a dropped field was the suspected cause: it is still
+needed, and for an honest reason. That test's record has no image scale at all, so `image_um_per_px` is
+NaN on both passes and `NaN != NaN` reported an absent value as having moved. Reverting the widening fails
+with exactly that message and nothing else, and a value that really changes still fails.
+
+## 2026-09-20 — Cell size statistics in Gate and Counts: which pixel scale an area may use, and why a debris removal is counted apart from the operator's own
+
+### Motivation
+
+Gate and Counts could say how many cells in a well were fluorescence-positive and could not say how big
+any of them were. For the multi-stain platform that is a real gap: cell area is the cheapest morphological
+covariate we have, it is already stored per cell as `area_px`, and a size difference between wells is one
+of the first things that would confound a stain comparison. Reporting it needed two things the per-well
+record did not carry, and both are about provenance rather than arithmetic.
+
+The first is the **pixel scale**. `state["um_per_px"]` is the WITec landmark fit and nothing else — four
+export interlocks read it as "is this mount registered", and the 2026-09-07 split exists so that a
+metadata scale can never be mistaken for a registration. A PDMS well slide has no landmarks, so on exactly
+the slides this build is for, the fit is absent and a cell area would have had no scale at all. The
+image's own scale (file metadata, or the operator's objective pick) lives in `image_um_per_px`, and until
+now a saved well record dropped it.
+
+The second is **why** a cell was excluded. The record stored `excluded` as a bare flag, which cannot tell
+a removal the debris rule made from one the operator made by hand. Those are different populations. A
+column labelled as the operator's removals that silently contained the rule's would misstate both.
+
+### What was implemented
+
+Three columns in the view record (`well_view.py`): `excl_reason`, `image_um_per_px`, and
+`um_per_px_source`. The payload only gains keys and `read_view_obs` skips absent ones, so every record
+written before today still reads — reporting no debris count and no image scale rather than inventing
+either.
+
+Per-well size statistics in `well_gate.py`: median, mean, standard deviation, minimum and maximum cell
+area, plus `n_debris`, `wells_without_scale`, and a new `pooled_values` that can pool a distribution over
+a quantity the gate is not set on.
+
+On the surface (`gate_panel.py`): five new columns — `Debris Removed` immediately right of `Omitted`,
+which already contains it, and four area columns in µm² — and a `Quantity` selector on the pooled
+histogram that can draw cell area instead of fluorescence.
+
+### Methodological decisions
+
+These affect the numbers, so they are stated explicitly.
+
+- **An area in µm² is `area_px × (µm/px)²`, and the scale is chosen by the same preference
+  `measurement_scale` already applies**: the landmark fit when there is one, otherwise the image's own
+  scale. `well_gate._area_scale` — the function every µm/px that multiplies an area in the table, the CSV
+  and the pooled histogram comes from — *calls* `measurement_scale`, passing it the record's two scale
+  columns with the provenance key renamed (`um_per_px_source` on a record, `image_um_per_px_source` on
+  live state) and deciding nothing else itself. It first shipped as a second copy of the preference,
+  which already differed: the copy rejected a non-finite scale and `measurement_scale` did not, so an
+  infinite µm/px would have been refused on a stored record and multiplied into every live area. The
+  rule now lives in one place, rejects non-positive AND non-finite values there, and
+  `test_well_gate.test_the_records_scale_preference_IS_measurement_scales_and_not_a_second_copy` pins
+  the record side against `measurement_scale` over the cases two copies could split on, so the claim
+  that the two cannot disagree is enforced rather than asserted. The chosen source is recorded in the
+  record, returned in the row as `area_scale_source`, and shown in the tooltip of every area cell
+  together with the µm/px itself — a number in microns whose scale cannot be named is not evidence.
+- **A well with no scale from any source reports no area at all**, not px² in the same column. One column
+  holding two units cannot be averaged, plotted or exported, and the failure would be silent. Those wells
+  are named in the footer with the three things that would fix it (pick the objective, load an image that
+  carries its own scale, or fit landmarks), and they contribute nothing to a pooled area distribution.
+- **The standard deviation uses ddof = 1.** The cells measured in a well are a sample of that well's
+  population, not the population.
+- **The size statistics are over the same cells the counts are, with one deliberate difference.** Excluded
+  cells are dropped, exactly as every other statistic in the app drops them. But a cell with no
+  *fluorescence reading* is KEPT, because it still has a size: the denominator of a size statistic is the
+  well's cells, not its readings. So the size columns can be populated for a well whose `Measured` count
+  is smaller, and that is correct rather than an inconsistency.
+- **`Debris Removed` is a subset of `Omitted`, not a sibling of it.** `Omitted` already contains the
+  rule's removals; the tooltip and the CSV legend both say so, because a reader who added the two would
+  otherwise double-count.
+- **`Omitted` is every pre-gating removal, whoever or whatever made it**, and the tooltip and the CSV
+  legend now enumerate them: a hand exclusion in Targeting Setup (`excl_reason = "manual"`), the debris
+  rule (`"debris"`), a cell inside an exclude region (`"region"`), a cell outside an include region
+  (`"outside_include"`), and a cell with no nucleus (`"no_nucleus"`). All five land in `n_excluded`, and
+  only the debris share is restated under `Debris Removed`. Both surfaces first named only the first two,
+  which is quantitatively misleading on any well with an exclude region drawn: 40 omitted cells of which
+  30 were region exclusions and 5 were debris read as 35 hand exclusions. A static test drives the
+  wording from the reasons `targeting_gating` and `debris_exclusion` actually write, so a sixth reason
+  added upstream fails rather than silently leaving one population unaccounted for.
+- **A record that stores no removal reasons reports `None`, not 0.** A zero in that column would read as a
+  measured absence of debris, and the records written before today cannot support that claim. It prints as
+  the no-value marker.
+- **Cell area is poolable but not gateable.** `POOLED_QUANTITIES` is deliberately a superset of
+  `QUANTITIES`, which `experiment.GATE_QUANTITIES` mirrors exactly: the histogram may *show* a size
+  distribution, but a recorded gate must never become settable on an area, because an area threshold is
+  not reproducible from the stain the gate claims to measure. Over an area axis the draggable threshold
+  line is therefore hidden rather than left in place, and the axis is not widened to reach the
+  fluorescence threshold; the quantity selector is deliberately not one of the three controls that may
+  rewrite the recorded gate.
+- The histogram's existing binning is unchanged and now applies to areas too: bins span the minimum to
+  the 99th percentile, with everything above that clipped into the last bin. Cell areas are right-skewed
+  for the same reason fluorescence is, so the full range would squeeze the bulk into the left of the plot.
+
+### How it was verified
+
+Test-first throughout, with each new guard mutation-proved by reverting one statement, watching the named
+test go red, and restoring: three guards in `well_view.py`, six in `well_gate.py`, and six on the panel.
+1,176 tests across the record, gate, panel, trends, figure-board, experiment, compare and timeline suites
+pass, plus the `src/` static guards (title case, codebase metrics, dangling globals, self-attrs, GUI
+golden). The built panel was also probed directly to confirm the selector lands between the note and the
+plot rather than after a trailing stretch, and that the cells render as `800.0` and `400.0 to 1,200.0`.
+
+Two regressions the plan did not anticipate were found only by running suites beyond the ones it named,
+and both are worth recording:
+
+- `test_view_repair`'s idempotence check compared two passes with `np.array_equal`, which reports
+  `NaN != NaN`. "Absent" is stored as NaN throughout a view record, so the moment a record carried a
+  newly-absent scale, a pass that changed nothing looked like one that had moved a value. The comparison
+  is now NaN-aware for the float columns; a value that really changes still fails it.
+- A static guard in `test_well_compare_dialog` reads the Gate and Counts readout menu out of
+  `gate_panel.py` by regex, to prove the two tabs spell one readout the same way. The new histogram
+  selector's items were keyed `"fl"` and `"area"`, so the guard matched the selector too and reported the
+  two tabs as disagreeing. The selector's items now carry axis choices of their own (`_HIST_FL`,
+  `_HIST_AREA`), which is the better design regardless: its fluorescence entry does not name a readout, it
+  resolves to whichever readout the gate is currently set on, and keying it like a readout made the two
+  indistinguishable in the source as well as in the head.
+
+Three errors in the plan's own text were corrected rather than implemented: a `-k` selector that matched
+none of the tests it claimed, an assertion that a record carrying a landmark fit should report an empty
+scale source (which contradicts the `_area_scale` in the same plan step), and tooltip prose plus an en
+dash in the area-range cell, both of which would have tripped this module's house guard forbidding a dash
+in any authored string — a dash cannot be told apart from the no-value marker. The range now reads
+"400.0 to 1,200.0". The plan's predicted red for one histogram mutation also no longer applied, because
+the pooled values now accept "area", so that guard was in fact untested; a new test pins that
+"Fluorescence" follows the readout the threshold actually cuts, asserted on the rendered bars rather than
+the view range, which is widened to keep the threshold in sight whichever column was binned.
+
+An adversarial review pass over this build then found three things the tests above did not cover, and all
+three are recorded in the methodological bullets they change. Two were one defect with two faces: the
+keep-mask that drops excluded cells was sized on the `fl` column rather than on the column it subsets, so
+selecting the raw readout on a record that carries no `fl_raw` raised an `IndexError` inside the histogram
+paint. In the panel that exception escaped the Readout combo's slot, which meant the table, the footer and
+the announcement never ran and the window showed the corrected readout's counts under an Uncorrected
+label with nothing saying so; in `gate_wells` the same line let a row report `n_cells = 0`, `n_measured =
+0` and a median area of 200 µm² side by side, a size statistic over a population the row said it did not
+count. The mask is now sized on the column being used in both places, so the counts and the size
+statistics are over one population by construction and a column a record does not carry degrades to
+"nothing to report" the way every other length mismatch in the module already does. The third was the
+scale-preference claim above, which was false for the code that actually converts the areas. Reproduced
+through the real panel offscreen before the fix, mutation-proved after it (seven mutations, each one
+statement, each named test red then restored), and the record, gate, panel and image-scale suites pass.
 
 ## 2026-09-20 — Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out
 

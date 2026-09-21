@@ -454,8 +454,17 @@ def test_the_csv_header_matches_the_table_and_defines_the_ambiguous_columns(tmp_
     rows = [r for r in csv.reader(text.splitlines()) if r and not r[0].startswith("#")]
     assert rows[0] == list(_COLUMNS)
     assert "Excluded" not in rows[0] and "% positive" not in rows[0]
-    assert rows[1] == ["A1", "8", "2", "5", "1", "4", "80.00", "1", "20.00", "5.0"], rows[1]
-    assert "# Omitted = cells excluded by the operator in Targeting Setup" in text
+    got = dict(zip(rows[0], rows[1]))
+    assert [got[c] for c in ("Well", "Cells", "Omitted", "Measured", "No Reading", "Positive",
+                             "% Positive of Measured", "Negative", "% Negative of Measured",
+                             "Median")] == \
+        ["A1", "8", "2", "5", "1", "4", "80.00", "1", "20.00", "5.0"]
+    assert got["Debris Removed"] == "" and got["Median Area (µm²)"] == "", \
+        "a record carrying neither reasons nor a scale exports empty fields, never zeros"
+    assert "# area unit: µm²" in text
+    assert "# Debris Removed counts exclusions the debris rule made" in text
+    assert "# Omitted = every cell left out before any gating" in text
+    assert "NOT cells that failed the gate" in text
     assert "# % Positive of Measured = Positive / Measured x 100" in text
     assert "# % Negative of Measured = Negative / Measured x 100" in text
     assert "# No Reading = cells with no fluorescence value at all" in text
@@ -1197,3 +1206,182 @@ def test_a_record_that_FAILED_is_not_reported_as_saved(_app):
     p._threshold.setValue(4321.0)
     assert not p._saved_lbl.text(), (
         "it claimed the gate was saved after the write raised: " + p._saved_lbl.text())
+
+
+# --- per-well size statistics on the surface ------------------------------------------------------
+
+def _bar_span(panel):
+    """(first edge, last edge) of the histogram's BARS, read off the rendered item.
+
+    The bars are what was binned; the view range is not, because it is widened to keep the threshold
+    line in sight whatever the bars hold.
+    """
+    import pyqtgraph as pg
+    bars = [it for it in panel._plot.getPlotItem().items if isinstance(it, pg.BarGraphItem)]
+    assert len(bars) == 1, f"expected one BarGraphItem, found {len(bars)}"
+    return float(bars[0].opts["x0"][0]), float(bars[0].opts["x1"][-1])
+
+
+def _sized_rec(well_id, fl, area_px, excluded=None, excl_reason=None, **scale):
+    rec = _rec(well_id, fl, excluded=excluded)
+    rec["area_px"] = np.asarray(area_px, dtype=float)
+    if excl_reason is not None:
+        rec["excl_reason"] = np.asarray(excl_reason, dtype=str)
+    rec.update(scale)
+    return rec
+
+
+def test_the_table_carries_the_size_columns_and_the_debris_count():
+    assert "Debris Removed" in _COLUMNS
+    for name in ("Median Area (µm²)", "Mean Area (µm²)", "Area SD (µm²)", "Area Range (µm²)"):
+        assert name in _COLUMNS, name
+    # "Debris Removed" restates part of "Omitted", so it sits immediately right of it — the same rule
+    # that puts each percentage beside the count it restates.
+    assert _COLUMNS.index("Debris Removed") == _COLUMNS.index("Omitted") + 1
+
+
+def test_a_well_with_a_scale_shows_its_sizes_and_one_without_shows_the_marker(_app):
+    p = _panel(_app, [_sized_rec("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=2.0),
+                      _sized_rec("A3", [1.0], [100.0])])
+    assert _cell(p, 0, "Median Area (µm²)") == "800.0"
+    # "to" and not a dash: this module's own house guard forbids a dash in any authored string,
+    # because a dash in a cell cannot be told apart from the no-value marker.
+    assert _cell(p, 0, "Area Range (µm²)") == "400.0 to 1,200.0"
+    assert _cell(p, 1, "Median Area (µm²)") == _NO_VALUE
+    assert "A3" in p._summary.text() and "pixel size" in p._summary.text()
+
+
+def test_the_area_cells_say_which_scale_they_used_where_the_number_is(_app):
+    p = _panel(_app, [_sized_rec("A1", [1.0, 2.0], [100.0, 200.0],
+                                image_um_per_px=0.75488, um_per_px_source="objective")])
+    tip = p._table.item(0, _header(p).index("Median Area (µm²)")).toolTip()
+    assert "0.755" in tip and "objective" in tip, \
+        "a number in microns whose scale cannot be named is not evidence"
+
+
+def test_the_omitted_tooltip_now_names_the_debris_rule_as_the_other_way_out(_app):
+    p = _panel(_app, [_sized_rec("A1", [1.0, 2.0], [100.0, 100.0], excluded=[0, 1],
+                                 excl_reason=["", "debris"])])
+    tip = p._table.horizontalHeaderItem(_header(p).index("Omitted")).toolTip()
+    assert "Targeting Setup" in tip and "NOT" in tip and "gate" in tip   # the original three
+    assert "debris" in tip and "Debris Removed" in tip
+    assert _cell(p, 0, "Debris Removed") == "1"
+    assert _cell(p, 0, "Omitted") == "1", "Debris Removed is inside Omitted, not beside it"
+
+    # The control for the "it does not know" case, which a `w["n_debris"] or 0` would print as a real
+    # zero: a record with NO excl_reason column must show the no-value marker instead.
+    q = _panel(_app, [_sized_rec("A1", [1.0, 2.0], [100.0, 100.0], excluded=[0, 1])])
+    assert _cell(q, 0, "Debris Removed") == _NO_VALUE
+
+
+def test_the_pooled_histogram_can_show_cell_area_and_hides_the_threshold_line_when_it_does(_app):
+    p = _panel(_app, [_sized_rec("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=2.0)])
+    # The selector offers axis choices, NOT readout keys: its fluorescence entry resolves to whichever
+    # readout the gate is set on (pinned separately), so spelling it "fl" would make the histogram's
+    # display choice and the gate's readout indistinguishable.
+    assert p._hist_quantity.itemData(0) == gate_panel_module._HIST_FL
+    assert p._hist_quantity.itemData(1) == gate_panel_module._HIST_AREA
+    from raman.session.well_gate import QUANTITIES
+    assert gate_panel_module._HIST_FL not in QUANTITIES
+    assert p._line.isVisible(), "fluorescence: the threshold is the control being set"
+    p._hist_quantity.setCurrentIndex(p._hist_quantity.findData(gate_panel_module._HIST_AREA))
+    assert not p._line.isVisible(), \
+        "a threshold line over an area axis reads as an area threshold, which cannot be set"
+    assert "µm²" in p._plot.getAxis("bottom").labelString()
+    assert p._result["threshold"] == 1000.0, "showing areas must not move the gate"
+
+
+def test_the_fluorescence_histogram_is_drawn_over_the_readout_the_threshold_cuts(_app):
+    """"Fluorescence" in the histogram selector means "whatever the gate is measured on", not the
+    literal corrected column. With the readout combo on Uncorrected, a picture drawn from `fl` would
+    put the threshold line on a distribution that is not the one it cuts, and the line is the control
+    the operator drags to choose that threshold."""
+    rec = _sized_rec("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=1.0)
+    rec["fl_raw"] = np.asarray([1000.0, 2000.0, 3000.0], dtype=float)
+    p = _panel(_app, [rec])
+    p._quantity.setCurrentIndex(p._quantity.findData("fl_raw"))
+    assert p._result["quantity"] == "fl_raw", "the control: the gate really is on the raw readout"
+    # The BARS, not the view range: the view is widened to keep the threshold in sight, so it reaches
+    # 1,000 whichever column was binned. The bars are the drawn data.
+    # The first bar edge is the binned column's own minimum: 1,000 on the raw column, 1.0 on the
+    # corrected one. The top edge is the 99th percentile and so is not a round number.
+    assert _bar_span(p)[0] == pytest.approx(1000.0), \
+        "the histogram is drawn over the corrected column, not the one the threshold cuts"
+
+
+def test_the_gate_on_record_does_not_move_when_the_histogram_changes_quantity(_app):
+    seen = []
+    p = _panel(_app, [_sized_rec("A1", [1.0, 2.0], [100.0, 200.0], um_per_px=1.0)],
+               on_change=seen.append)
+    p._hist_quantity.setCurrentIndex(p._hist_quantity.findData(gate_panel_module._HIST_AREA))
+    assert seen == [], "the histogram's own selector is not one of the three gate controls"
+
+
+# --- what "Omitted" actually holds, on both surfaces ----------------------------------------------
+
+#: Every ``excl_reason`` that lands in a row's Omitted count, and the operator-facing words the
+#: tooltip and the CSV legend must use for it. The reasons themselves are written in
+#: `targeting_gating` (region, outside_include, manual, no_nucleus) and `debris_exclusion.REASON`.
+_OMITTED_REASON_WORDS = {"region": "exclude region", "outside_include": "include region",
+                         "manual": "hand", "no_nucleus": "no nucleus", "debris": "debris"}
+
+
+def test_the_reasons_the_surfaces_explain_are_the_reasons_the_code_writes():
+    """Static control, run before the wording tests: a fifth exclusion reason added upstream must
+    make those tests fail rather than let Omitted quietly describe four of five populations."""
+    import re
+
+    from raman.imaging import debris_exclusion
+    from raman.targeting import targeting_gating
+    src = pathlib.Path(targeting_gating.__file__).read_text(encoding="utf-8")
+    written = set(re.findall(r'excl_reason"\]\s*=\s*"([a-z_]+)"', src)) | {debris_exclusion.REASON}
+    assert written == set(_OMITTED_REASON_WORDS), (
+        "the reasons the code writes and the reasons the surfaces explain have drifted: "
+        f"{sorted(written ^ set(_OMITTED_REASON_WORDS))}")
+
+
+def test_the_omitted_tooltip_names_every_way_a_cell_leaves_before_gating(_app):
+    """Omitted is every pre-gating removal, not just the operator's own.
+
+    A well with an exclude region drawn in Targeting Setup can put 30 of 40 omitted cells in
+    `excl_reason="region"`. A tooltip that names only hand exclusions and the debris rule tells the
+    operator they removed 35 cells by hand when they removed 5.
+    """
+    p = _panel(_app, [_rec("A1", [1.0])])
+    tip = p._table.horizontalHeaderItem(_header(p).index("Omitted")).toolTip()
+    for reason, words in _OMITTED_REASON_WORDS.items():
+        assert words in tip, f"the Omitted tooltip does not account for excl_reason={reason!r}"
+    assert "Debris Removed" in tip, "it must still say which share is counted again"
+
+
+def test_the_csv_legend_says_the_same_thing_about_omitted_as_the_tooltip(tmp_path, _app):
+    """The exported file carries its own legend, and it used to state that Omitted was the operator's
+    own exclusions while claiming nine lines later that the debris rule's removals were inside it."""
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])])
+    out = tmp_path / "counts.csv"
+    GatePanel.write_csv(str(out), p._result)
+    # Not startswith: the legend line holds commas, so csv.writer quotes the whole cell.
+    legend = [line for line in out.read_text(encoding="utf-8").splitlines()
+              if "# Omitted =" in line]
+    assert len(legend) == 1, f"expected one Omitted legend line, found {legend}"
+    for reason, words in _OMITTED_REASON_WORDS.items():
+        assert words in legend[0], f"the CSV legend does not account for excl_reason={reason!r}"
+
+
+def test_a_readout_the_records_do_not_carry_repaints_the_whole_surface(_app):
+    """Moving the Readout combo repaints every part of the panel or none of it.
+
+    A record can arrive with `fl` and no `fl_raw`: `read_view_obs` skips keys a record does not carry.
+    An IndexError raised while binning the histogram escapes the combo's slot, so the table, the
+    footer and the announcement never run and the panel shows the corrected readout's counts under an
+    Uncorrected label with nothing saying so.
+    """
+    rec = _sized_rec("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=1.0)
+    rec.pop("fl_raw")
+    p = _panel(_app, [rec])
+    p._quantity.setCurrentIndex(p._quantity.findData("fl_raw"))
+    assert p._result["quantity"] == "fl_raw", "the combo did not reach the recount"
+    assert _cell(p, 0, "Cells") == "0", (
+        "the table still shows the corrected readout's count under the raw readout")
+    assert _cell(p, 0, "Median Area (µm²)") == _NO_VALUE, (
+        "a size statistic survived over a population the row says it did not count")

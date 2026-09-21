@@ -36,6 +36,7 @@ pixel-size widget and ``image_um_per_px``.
 """
 from __future__ import annotations
 
+import math
 import re
 
 #: The pixel-size widget's SHIPPED DEFAULT (µm/px). It is a placeholder, not a measurement of
@@ -68,13 +69,15 @@ def measurement_scale(state):
     interlocks read ``state["um_per_px"]`` directly and must keep doing so.
 
     Takes any mapping (AppState or a plain dict), so a caller with a dict stand-in still works. A
-    non-positive or non-numeric scale is treated as absent rather than propagated into an area."""
+    non-positive, non-finite or non-numeric scale is treated as absent rather than propagated into an
+    area: an infinite µm/px would otherwise multiply every cell area into infinity silently, and this
+    is the ONE preference rule, so the record side reading it must not need a guard of its own."""
     def _pos(v):
         try:
             v = float(v)
         except (TypeError, ValueError):
             return None
-        return v if v > 0 else None
+        return v if math.isfinite(v) and v > 0 else None
     if state is None:
         return None, None
     fit = _pos(state.get("um_per_px"))

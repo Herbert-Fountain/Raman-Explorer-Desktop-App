@@ -56,7 +56,7 @@ def _bundle(path, cells, shape=(40, 40), *, with_fl=True, flatfield=None, fl_ima
     for c in cells:
         lines.append(",".join([
             str(c["id"]), str(c["x"]), str(c["y"]), str(c["area_px"]), '"[]"',
-            "true" if c.get("excluded") else "false", "",
+            "true" if c.get("excluded") else "false", str(c.get("excl_reason") or ""),
             '"' + json.dumps(c["fl"]).replace('"', '""') + '"',
             '"' + json.dumps(c["fl"]).replace('"', '""') + '"', "auto"]))
     manifest = {"fluorescence": {"channel_names": [""], "rot": rot,
@@ -315,12 +315,15 @@ def test_a_bundled_fluorescence_that_does_not_fit_is_dropped_not_stored(tmp_path
 # image the content signature is hashed over. Every one of those came back blank.
 
 def _saved_record(path, *, well_id="A1", capture_id="cap_001", origin=(1380, 80),
-                  um_per_px=0.65, shape=(60, 40), cells=None, with_fl=True):
+                  um_per_px=0.65, shape=(60, 40), cells=None, with_fl=True,
+                  image_um_per_px=None, image_um_per_px_source=None):
     """A record exactly as ``_write_active_view`` writes one for a well cut from a shared capture."""
     state = {"bf_img": np.zeros(shape, np.uint16),
              "mosaic_cells": cells if cells is not None else _cells(3),
              "labels": np.ones(shape, np.int32),
-             "um_per_px": um_per_px}
+             "um_per_px": um_per_px,
+             "image_um_per_px": image_um_per_px,
+             "image_um_per_px_source": image_um_per_px_source}
     if with_fl:
         state["fl"] = fl_state_from_planes({"0": np.zeros(shape, np.uint16)})
     write_view_record(state, str(path), well_id=well_id, capture_id=capture_id, origin=origin)
@@ -344,6 +347,58 @@ def test_a_repair_carries_the_shared_capture_and_the_scale_forward(tmp_path):
     assert str(rec["capture_id"]) == "cap_001"
     assert list(rec["origin"]) == [1380, 80]
     assert float(rec["um_per_px"]) == pytest.approx(0.65)
+
+
+def test_a_repair_carries_the_debris_reason_forward(tmp_path):
+    """A repaired record must still say WHICH rule removed a cell, not merely that one was removed.
+
+    The bundle stores ``excl_reason`` beside ``excluded``, so this is recoverable; a repair that read
+    only the flag wrote the column back all-empty, and "Debris Removed" then printed 0 — a measured
+    absence where the rule really had removed cells, which is the one reading the column's ``None``
+    case exists to prevent. The route is routine, not exotic: every record Save Slide Wells writes has
+    cells and no finite readout, which is exactly what ``record_needs_repair`` answers True to, so
+    File ▸ Open Experiment rebuilds them all.
+    """
+    from raman.session.well_gate import gate_wells
+    cells = [{"id": 1, "x": 1.0, "y": 2.0, "area_px": 300, "fl": {"0": 100.0}},
+             {"id": 2, "x": 2.0, "y": 2.0, "area_px": 40, "fl": {"0": 50.0},
+              "excluded": True, "excl_reason": "debris"},
+             {"id": 3, "x": 3.0, "y": 2.0, "area_px": 310, "fl": {"0": 70.0},
+              "excluded": True, "excl_reason": "manual"}]
+    view = _saved_record(tmp_path / "D1.npz", well_id="D1", cells=cells)
+    before = gate_wells([read_view_record(view)], threshold=0.0)["wells"][0]
+    assert (before["n_excluded"], before["n_debris"]) == (2, 1), "control: the record said so before"
+
+    bundle = _bundle(tmp_path / "D1.zip", cells, shape=(60, 40))
+    assert view_repair.rebuild_view_record(bundle, view, well_id="D1") == view
+    rec = read_view_record(view)
+    assert [str(v) for v in rec["excl_reason"]] == ["", "debris", "manual"]
+    after = gate_wells([rec], threshold=0.0)["wells"][0]
+    assert (after["n_excluded"], after["n_debris"]) == (2, 1)
+
+
+def test_a_repair_keeps_an_objective_derived_measurement_scale(tmp_path):
+    """A well with no landmark fit has no ``um_per_px``, and its cell areas are in µm² only because the
+    record carries the IMAGE's scale and names where it came from. Neither is in the bundle, so a
+    rebuild that does not carry them forward writes NaN over the operator's objective pick and every
+    area column in Gate and Counts goes blank for a well that had a scale a moment earlier.
+
+    Distinct probe values (the 10x Keyence scale, the source word) so the two fields cannot swap.
+    """
+    from raman.session.well_gate import gate_wells
+    view = _saved_record(tmp_path / "S1.npz", well_id="S1", um_per_px=None,
+                         image_um_per_px=0.75488, image_um_per_px_source="objective")
+    before = gate_wells([read_view_record(view)], threshold=0.0)["wells"][0]
+    assert before["area_median"] == pytest.approx(300 * 0.75488 ** 2), "control: areas had a scale"
+
+    bundle = _bundle(tmp_path / "S1.zip", _cells(3), shape=(60, 40))
+    assert view_repair.rebuild_view_record(bundle, view, well_id="S1") == view
+    rec = read_view_record(view)
+    assert float(rec["image_um_per_px"]) == pytest.approx(0.75488)
+    assert str(rec["um_per_px_source"]) == "objective"
+    after = gate_wells([rec], threshold=0.0)["wells"][0]
+    assert after["area_median"] == pytest.approx(300 * 0.75488 ** 2)
+    assert after["well_id"] not in gate_wells([rec], threshold=0.0)["wells_without_scale"]
 
 
 def test_the_comparability_verdict_survives_a_repair_pass(tmp_path):
@@ -518,7 +573,13 @@ def test_repairing_a_record_whose_picture_cannot_be_redrawn_is_idempotent(tmp_pa
     second = read_view_record(view)
     assert set(first) == set(second)
     for key in first:
-        assert np.array_equal(first[key], second[key]), f"{key} moved on the second pass"
+        # equal_nan for the float columns: "absent" is stored as NaN throughout a view record
+        # (`_as_float`), and NaN != NaN would report every absent scale and every unmeasured readout
+        # as having MOVED on a pass that did not touch it. A value that really changes still fails.
+        a, b = first[key], second[key]
+        same = (np.array_equal(a, b, equal_nan=True) if np.issubdtype(a.dtype, np.inexact)
+                else np.array_equal(a, b))
+        assert same, f"{key} moved on the second pass"
 
 
 # --- ...but only onto the SAME field of view -------------------------------------------------------
