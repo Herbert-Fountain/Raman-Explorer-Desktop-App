@@ -444,6 +444,19 @@ def unnamed_well_reason(win):
             f"remove the circle to leave its cells out; then export.")
 
 
+def outline_colour(n):
+    """The colour of the ``n``-th (0-based) outline on the Slide Wells panel: its circle or box, its
+    row's swatch, and its kept cells' dots (:func:`well_dot_brushes`).
+
+    The capture dialog's Okabe-Ito colours WITHOUT its grey. Every automatic exclusion, a cell outside
+    every well among them, is drawn grey, so a grey well's KEPT cells looked excluded: on the culture
+    array the 8th circle, B3, drew its 69 kept cells like the 749 cells excluded on the PDMS.
+    """
+    from raman.app.capture_split_dialog import _REGION_COLORS
+    palette = [c for c in _REGION_COLORS if len(set(c)) > 1]      # r == g == b is a grey
+    return palette[n % len(palette)]
+
+
 def well_dot_brushes(win, cells):
     """One brush per cell in ``cells``, in the colour of the well its centre is in, or ``None``.
 
@@ -1264,7 +1277,6 @@ class SlideRegionsMixin(_Base):
         import pyqtgraph as pg
         from qtpy.QtCore import QRectF
         from qtpy.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
-        from raman.app.capture_split_dialog import _REGION_COLORS
 
         rows = getattr(self, "_slide_region_rows", None)
         if rows is None:
@@ -1283,7 +1295,7 @@ class SlideRegionsMixin(_Base):
             x, y = self._free_region_spot(bw, bh)
             rect = (x, y, bw, bh)
 
-        color = _REGION_COLORS[len(rows) % len(_REGION_COLORS)]
+        color = outline_colour(len(rows))
         if circle is not None:
             d = 2.0 * float(circle["r"])
             bounds = QRectF(*circle_bounds(extent, d)) if extent is not None else None

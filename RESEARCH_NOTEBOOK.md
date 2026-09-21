@@ -595,6 +595,33 @@ were in.
   entry's motivation and the `well_outlines` docstring now say that Find Wells names circles by position,
   and that the exclusion stays keyed on geometry for any circle left unnamed.
 
+### No well is drawn grey (review, same day)
+
+The Slide Wells outlines took their colours from the capture dialog's eight-colour Okabe-Ito list, whose
+eighth entry is a dark grey (100, 100, 100) in place of Okabe-Ito's black. Colour by well then drew the
+kept cells of every eighth outline in that grey. On the culture array that is B3: its circle was grey and
+its 69 kept cells had the same symbol and size as the 749 cells excluded on the PDMS, which are drawn in
+the automatic-exclusion grey (150, 150, 150). The by-eye check this entry offers, which cells are kept and
+in which well, gave the wrong answer for that well.
+
+- **What changed.** The panel's outlines, their row swatches and so their cells' dots now cycle through
+  the seven chromatic colours only (`targeting_slide_regions.outline_colour`). The capture dialog keeps
+  its own list, since it draws no cells. The debris, gate and outside-every-well exclusions keep their
+  grey, so on a slide with wells grey now means excluded and nothing else. Nothing about which cells are
+  kept, excluded or exported changes. Colours are assigned when a row is built and are not saved, so a
+  reopened session takes the new colours.
+- **A limit, stated.** With seven colours, the first colour comes back at the eighth outline. On the
+  3 x 5 culture array no two neighbouring wells share a colour, diagonals included. On a 3 x 6 slide a
+  well shares its colour with the well one row down and one column right. Horizontal and vertical
+  neighbours still differ. The eight-colour list avoided that only by using the grey.
+- **Verification.** A new test in `test_exclude_outside_wells.py` runs the real Find Wells on 18 wells
+  (3 x 6, so the palette wraps twice). It reads the colours back off each circle's pen, each row and each
+  cell's dot brush, and requires that none is grey and that neighbouring outlines differ. It fails on the
+  old palette, naming Well 8 and Well 16. Two single-statement mutations, dropping the grey filter and
+  putting the panel back on the capture list, both turn it red. On the real culture array, with the cached
+  whole-slide Cellpose result (4,758 cells), the app drew 4,009 kept dots in 7 colours and 749 in the grey
+  bucket. No kept dot was grey, and B3's dots and circle are orange (230, 159, 0).
+
 ## 2026-09-21 — Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means
 
 ### Motivation

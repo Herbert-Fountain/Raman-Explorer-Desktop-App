@@ -417,6 +417,30 @@ def test_a_cell_carried_into_another_well_takes_that_wells_colour(_app):
     assert got[(148.0, 55.0)] == _COLOURS[2] and got[(250.0, 52.0)] == _COLOURS[1], got
 
 
+def test_no_well_and_no_kept_cell_is_drawn_in_the_grey_of_the_excluded_cells(_app, monkeypatch):
+    """Every automatic exclusion, a cell outside every well among them, is drawn grey. The Slide Wells
+    palette once gave its 8th outline a dark grey: on the culture array well B3's circle was grey and its
+    69 KEPT cells looked like the 749 excluded on the PDMS, so the one by-eye check of which cells are
+    kept gave the wrong answer. Found by the real Find Wells on 18 wells (3 x 6), so the palette wraps
+    twice, and read back off the ROI pens, the rows and the dot brushes."""
+    from raman.targeting.targeting_slide_regions import well_dot_brushes
+    from raman.targeting.test_slide_wells_panel import _find_wells
+    wells = [{"cx": 400.0 + 700.0 * c, "cy": 400.0 + 700.0 * r, "r": 300.0, "fit": dict(_FIT),
+              "row": r, "col": c} for r in range(3) for c in range(6)]
+    f, _cov, _host = _find_wells(_app, monkeypatch, wells=wells, expected=18)
+    rows = f._slide_region_rows
+    assert len(rows) == 18, "control: every well is on the panel"
+    pens = [tuple(roi.pen.color().getRgb()[:3]) for roi, _c, _r in rows]
+    assert pens == [tuple(row._region_color) for _r, _c, row in rows], "control: a row's swatch is its pen"
+    one_cell_per_well = [{"x": w["cx"], "y": w["cy"]} for w in wells]
+    dots = [b.color().getRgb()[:3] for b in well_dot_brushes(f, one_cell_per_well)]
+    assert dots == pens, "control: each well's kept cell takes its circle's colour"
+    grey = [f"Well {i}" for i, (r, g, b) in enumerate(pens, start=1) if r == g == b]
+    assert grey == [], f"drawn grey, like the excluded cells: {grey}"
+    assert len(set(pens)) > 1 and all(pens[i] != pens[i + 1] for i in range(17)), \
+        "neighbouring wells must still differ in colour"
+
+
 def test_with_no_wells_every_dot_keeps_the_one_layer_colour(_app):
     cells = _slide_cells()
     ns = _slide_ns(cells, [])
