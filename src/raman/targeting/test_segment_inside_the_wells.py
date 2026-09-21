@@ -1,0 +1,257 @@
+"""Segment Cells runs inside the wells Find Wells detected, named or not (notebook 2026-09-21, "Segment
+Cells stays inside the wells Find Wells found").
+
+What Herb saw on the 2026-09-20 culture array: Cellpose outlines all over the PDMS between the wells. The
+per-well pass ("Segment each well separately") only runs over ``state["slide_regions"]``, and a circle
+entered that map only once its row's well had been NAMED by hand. Find Wells named none, so after it the
+checkbox was disabled and unticked, and Segment Cells quietly segmented the whole slide.
+
+Driven through a REAL ``TargetingWindow`` on the synthetic slide of round wells that ``gui_flows`` writes
+(``make_well_slide``), with the real detector, wherever the claim is about what the operator's press
+does. Cellpose alone is stood in: the two segmentation engines are replaced by recorders, so a test can
+tell which one ran and over which wells.
+"""
+import numpy as np
+import pytest
+from qtpy.QtWidgets import QApplication
+
+from raman.session.experiment import plate_well_ids
+from raman.targeting import targeting_slide_regions as tsr
+
+
+@pytest.fixture(scope="module")
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+# ---- the pure rule: a circle's well from its grid position ----------------------------------------
+
+def test_each_found_circle_is_named_by_its_grid_position():
+    """Row A at the top, column 1 at the left, from the detector's own 0-based row and column. Probed
+    with a row and a column that differ (row 2, column 4 is C5), so a swapped pair cannot pass."""
+    found = [{"row": 0, "col": 0}, {"row": 0, "col": 2}, {"row": 1, "col": 0}, {"row": 2, "col": 4}]
+    named, unnamed = tsr.grid_well_ids(found, {}, plate_well_ids())
+    assert named == {0: "A1", 1: "A3", 2: "B1", 3: "C5"}
+    assert unnamed == []
+
+
+def test_a_name_the_operator_chose_is_kept_and_a_clash_with_it_is_left_unset_by_name():
+    found = [{"row": 0, "col": 0}, {"row": 0, "col": 1}]
+    # The operator's D6 on the first circle stands over its grid name, A1.
+    named, unnamed = tsr.grid_well_ids(found, {0: "D6"}, plate_well_ids())
+    assert named == {0: "D6", 1: "A2"} and unnamed == []
+    # The operator's A1 sits on the SECOND circle: the first circle's grid name clashes with it.
+    named, unnamed = tsr.grid_well_ids(found, {1: "A1"}, plate_well_ids())
+    assert named == {1: "A1"}, "the operator's choice must stand, and the clashing circle stay unset"
+    assert [i for i, _why in unnamed] == [0]
+    assert "A1" in unnamed[0][1] and "another circle" in unnamed[0][1], unnamed
+
+
+def test_two_circles_on_one_position_and_a_circle_off_the_grid_are_left_unset():
+    found = [{"row": 0, "col": 0}, {"row": 0, "col": 0},        # two circles would both be A1
+             {"row": 4, "col": 0}, {"row": 0, "col": 6},        # past D and past 6
+             {"cx": 1.0, "cy": 1.0},                            # no grid position at all
+             {"row": 1, "col": 1}]
+    named, unnamed = tsr.grid_well_ids(found, {}, plate_well_ids())
+    assert named == {5: "B2"}, "only the circle with a position of its own is named"
+    why = dict(unnamed)
+    assert sorted(why) == [0, 1, 2, 3, 4]
+    assert "A1" in why[0] and "A1" in why[1], why
+    assert all("off the grid" in why[i] for i in (2, 3, 4)), why
+
+
+def test_a_position_whose_well_is_not_offered_is_left_unset():
+    """A well already acquired in the experiment is not offered as a new destination, and naming a
+    circle after it would be refused only later, at Save Slide Wells."""
+    offered = [w for w in plate_well_ids() if w != "A2"]
+    named, unnamed = tsr.grid_well_ids([{"row": 0, "col": 0}, {"row": 0, "col": 1}], {}, offered)
+    assert named == {0: "A1"}
+    assert [i for i, _why in unnamed] == [1] and "acquired" in unnamed[0][1], unnamed
+
+
+# ---- the panel: Find Wells fills the combos --------------------------------------------------------
+
+def test_a_second_find_wells_keeps_a_name_the_operator_chose(_app, monkeypatch):
+    """Find Wells names by position; a well the operator then chose on a circle survives a re-run."""
+    from raman.targeting.test_slide_wells_panel import _WELLS, _find_wells, _find_wells_again
+    f, _cov, _host = _find_wells(_app, monkeypatch, expected=2)
+    combos = [c for _r, c, _w in f._slide_region_rows]
+    assert [c.currentData() for c in combos] == ["A1", "A2"], "control: named by position"
+    combos[0].setCurrentIndex(combos[0].findData("D6"))          # the operator's own choice
+    _find_wells_again(f, monkeypatch, [{**w, "cx": w["cx"] + 40.0} for w in _WELLS])
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["D6", "A2"], \
+        "a second Find Wells overwrote the well the operator had chosen"
+    assert sorted(f._state.get("slide_regions") or {}) == ["A2", "D6"]
+
+
+def test_a_circle_whose_position_clashes_with_the_operators_choice_is_left_unset_and_named(
+        _app, monkeypatch):
+    from raman.targeting.test_slide_wells_panel import _WELLS, _find_wells, _find_wells_again
+    f, _cov, _host = _find_wells(_app, monkeypatch, expected=2)
+    first, second = [c for _r, c, _w in f._slide_region_rows]
+    first.setCurrentIndex(first.findData(""))                    # "Choose a well"
+    second.setCurrentIndex(second.findData("A1"))                # the operator calls the second A1
+    f._logged.clear()
+    _find_wells_again(f, monkeypatch, [{**w, "cx": w["cx"] + 40.0} for w in _WELLS])
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["", "A1"]
+    said = [m for m in f._logged if "Well 1" in m and "A1" in m]
+    assert said, "the circle left unset was not named: " + " | ".join(f._logged)
+    assert "choose" in said[0].lower(), "and the operator must be told what to do: " + said[0]
+
+
+def test_find_wells_leaves_a_circle_unset_when_its_positions_well_is_acquired(_app, monkeypatch):
+    """What the combos OFFER is the list the grid names are checked against, not every plate id."""
+    from raman.targeting.test_slide_wells_panel import _find_wells
+
+    class _Exp:
+        @staticmethod
+        def well_status_of(wid):
+            return "acquired" if wid == "A2" else "empty"
+
+    f, _cov, _host = _find_wells(
+        _app, monkeypatch, expected=2,
+        before=lambda p: p._targeting_shared.update(get_experiment=lambda: _Exp()))
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["A1", ""]
+    assert any("Well 2" in m and "A2" in m and "acquired" in m for m in f._logged), f._logged
+
+
+# ---- the real window, on the synthetic slide of round wells ---------------------------------------
+
+def _well_slide_window(tmp_path, monkeypatch):
+    """A real TargetingWindow holding ``gui_flows.make_well_slide``'s 2 x 3 slide, Find Wells pressed
+    with the REAL detector. Returns ``(tw, logged)``; every log line the window writes lands in
+    ``logged``, and a modal warning fails the test instead of hanging it."""
+    from raman.app import dialogs, gui_flows
+    from raman.core import qt_worker
+    from raman.targeting.test_opening_a_slide_cut_well import _real_window
+    monkeypatch.setattr(qt_worker, "_SYNC", True)
+    monkeypatch.setattr(dialogs, "warn", lambda _p, msg, *a, **k: pytest.fail(f"a pop-up: {msg}"))
+    tw = _real_window()
+    logged = []
+    tw._log = lambda msg, color=None: logged.append(str(msg))
+    path = gui_flows.make_well_slide(tmp_path / "wells.tif", rows=2, cols=3, r=60)
+    tw._apply_bf_loaded(tw._read_bf_arrays(str(path)))
+    tw._slide_wells_shape_circles.setChecked(True)
+    tw._slide_wells_expected.setValue(6)
+    tw._on_find_wells()
+    assert len(tw._slide_region_rows) == 6, "control: the detector found the six wells"
+    return tw, logged
+
+
+def _position_names(tw):
+    """Each row's well by the circle's OWN centre — rows by y, columns by x — worked out here from the
+    geometry rather than read from the detector's row/column, so the test does not grade the rule by
+    the numbers the rule itself consumes."""
+    centres = [(i, row._well_circle["cx"], row._well_circle["cy"])
+               for i, (_roi, _c, row) in enumerate(tw._slide_region_rows)]
+    mid_y = float(tw._state["bf_img"].shape[0]) / 2.0
+    names = {}
+    for letter, band in (("A", [c for c in centres if c[2] < mid_y]),
+                         ("B", [c for c in centres if c[2] >= mid_y])):
+        for k, (i, _x, _y) in enumerate(sorted(band, key=lambda c: c[1]), start=1):
+            names[i] = f"{letter}{k}"
+    return [names[i] for i in range(len(centres))]
+
+
+def _record_engines(monkeypatch):
+    """Replace both segmentation engines with recorders. Returns the call log."""
+    from raman.imaging import segment_mosaic
+    calls = []
+
+    def _by_regions(image, regions, **kw):
+        calls.append(("wells", sorted(regions)))
+        return []
+
+    def _whole(read_block, W, H, **kw):
+        calls.append(("whole", (W, H)))
+        return []
+
+    monkeypatch.setattr(segment_mosaic, "run_segmentation_by_regions", _by_regions)
+    monkeypatch.setattr(segment_mosaic, "run_segmentation_job", _whole)
+    return calls
+
+
+def test_find_wells_names_every_circle_by_its_position_on_the_well_slide(_app, tmp_path, monkeypatch):
+    tw, logged = _well_slide_window(tmp_path, monkeypatch)
+    want = _position_names(tw)
+    assert sorted(want) == ["A1", "A2", "A3", "B1", "B2", "B3"], "control: the geometry is a 2 x 3 grid"
+    assert [c.currentData() for _r, c, _w in tw._slide_region_rows] == want, \
+        "each combo must hold the well at its circle's position"
+    assert sorted(tw._state.get("slide_regions") or {}) == sorted(want), \
+        "the circles must enter the split at once, with no naming left for the operator to do"
+    chk = tw._chk_seg_by_region
+    assert chk.isEnabled() and chk.isChecked() and chk.text() == "Segment each well separately", \
+        (chk.text(), chk.isEnabled(), chk.isChecked())
+    assert any("row A at the top" in m for m in logged), logged
+
+
+def test_segment_cells_segments_the_named_wells_and_names_the_circle_it_skipped(
+        _app, tmp_path, monkeypatch):
+    tw, logged = _well_slide_window(tmp_path, monkeypatch)
+    combo = tw._slide_region_rows[2][1]
+    skipped = combo.currentData()
+    combo.setCurrentIndex(combo.findData(""))                    # the operator unsets the third circle
+    calls = _record_engines(monkeypatch)
+    logged.clear()
+    tw._on_segment_mosaic()
+    named = sorted(set(_position_names(tw)) - {skipped})
+    assert calls == [("wells", named)], f"the named wells, and only them: {calls}"
+    said = [m for m in logged if "Well 3" in m]
+    assert said, "the circle that was not segmented must be named: " + " | ".join(logged)
+    assert "no well is chosen" in said[0] and "Segment Cells" in said[0], said[0]
+
+
+def test_segment_cells_on_circles_with_no_well_chosen_says_what_to_do_on_this_slide(
+        _app, tmp_path, monkeypatch):
+    tw, logged = _well_slide_window(tmp_path, monkeypatch)
+    for _r, combo, _w in tw._slide_region_rows:
+        combo.setCurrentIndex(combo.findData(""))
+    chk = tw._chk_seg_by_region
+    assert not (tw._state.get("slide_regions") or {}), "control: no circle names a well now"
+    assert chk.isEnabled() and chk.isChecked(), \
+        "with circles on the slide the box must not fall back to a whole-slide pass on its own"
+    assert chk.text() == "Segment each well separately", chk.text()
+    calls = _record_engines(monkeypatch)
+    logged.clear()
+    tw._on_segment_mosaic()
+    assert calls == [], f"nothing may be segmented: {calls}"
+    said = " | ".join(logged)
+    assert "Find Wells" in said and "circle" in said and "Segment Cells" in said, said
+    assert "coverslip" not in said.lower(), "a slide of circles is not a slide of coverslips: " + said
+
+
+def test_segmenting_the_whole_slide_of_wells_says_the_cells_outside_them_are_not_exported(
+        _app, tmp_path, monkeypatch):
+    tw, logged = _well_slide_window(tmp_path, monkeypatch)
+    calls = _record_engines(monkeypatch)
+    tw._chk_seg_by_region.setChecked(False)                      # the operator unticks it
+    logged.clear()
+    tw._on_segment_mosaic()
+    assert [c[0] for c in calls] == ["whole"], calls
+    said = [m for m in logged if "outside the wells" in m]
+    assert len(said) == 1 and "excluded from export" in said[0], " | ".join(logged)
+    # the control: ticked, nothing about the PDMS is said
+    tw._chk_seg_by_region.setChecked(True)
+    logged.clear()
+    tw._on_segment_mosaic()
+    assert not [m for m in logged if "outside the wells" in m], logged
+
+
+def test_segmenting_a_slide_without_wells_says_nothing_about_wells(_app, tmp_path, monkeypatch):
+    """The whole-slide note is for a slide of wells. A plain image gets the ordinary run, silently."""
+    import tifffile
+    from raman.app import dialogs
+    from raman.core import qt_worker
+    from raman.targeting.test_opening_a_slide_cut_well import _real_window
+    monkeypatch.setattr(qt_worker, "_SYNC", True)
+    monkeypatch.setattr(dialogs, "warn", lambda _p, msg, *a, **k: pytest.fail(f"a pop-up: {msg}"))
+    tw = _real_window()
+    logged = []
+    tw._log = lambda msg, color=None: logged.append(str(msg))
+    path = tmp_path / "plain.tif"
+    tifffile.imwrite(str(path), np.full((64, 96), 1000, np.uint16))
+    tw._apply_bf_loaded(tw._read_bf_arrays(str(path)))
+    calls = _record_engines(monkeypatch)
+    tw._on_segment_mosaic()
+    assert [c[0] for c in calls] == ["whole"]
+    assert not [m for m in logged if "outside the wells" in m], logged

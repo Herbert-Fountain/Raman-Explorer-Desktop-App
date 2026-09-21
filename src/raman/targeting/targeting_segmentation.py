@@ -913,7 +913,13 @@ class SegmentationMixin(_Base):
         else:
             # Single loaded image(s): build the source array for the chosen channel(s).
             if _by_region and not _regions:
-                self._log("Place a box over each coverslip first (Slide Wells), then re-run to "
+                # A slide of circles is told what to do on IT: the circles are on screen, so "place a
+                # box over each coverslip" sent the operator looking for a step that does not apply.
+                self._log("No circle on this slide has a well chosen, so there is no well to segment "
+                          "inside. Press Find Wells to pick each circle's well by its position, or "
+                          "choose them in the Slide Wells panel, then press Segment Cells again."
+                          if self._slide_has_circles() else
+                          "Place a box over each coverslip first (Slide Wells), then re-run to "
                           "segment each coverslip separately.", color="red")
                 return
             _bfc = _np.asarray(_bf).astype(_np.float32) if _bf is not None else None
@@ -965,6 +971,17 @@ class SegmentationMixin(_Base):
         if _by_region:
             self._log(f"Segmenting each of {len(_regions)} coverslip(s) on its own — Cellpose sees one "
                       f"coverslip at a time, never the whole slide.")
+            # The per-well pass covers the NAMED outlines only; the rest are said by the label on their
+            # row, never left to be noticed as a well with no cells (and never a reason to refuse).
+            _left_out = self._outlines_left_out()
+            if _left_out:
+                self._log("Not segmented: " + "; ".join(f"{lbl} — {why}" for lbl, why in _left_out)
+                          + ". Choose each one's well in the Slide Wells panel and press Segment Cells "
+                            "again to include it.", color="orange")
+        elif self._slide_has_circles():
+            self._log("Segmenting the whole slide, not each well: cells outside the wells will be found "
+                      "on the PDMS too, and they will be excluded from export. Tick “Segment each well "
+                      "separately” to segment inside the wells only.", color="orange")
         # Name the model in the loading message: cyto3 loads in the sidecar (subprocess start + cellpose 3
         # + the model, a few seconds longer than the in-app model), so "Loading Cellpose model" alone
         # reads as a hang. Only cyto3 differs from the shipped model, so it is the one worth naming. The

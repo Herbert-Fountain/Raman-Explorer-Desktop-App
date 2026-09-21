@@ -192,6 +192,51 @@ def carry_well_ids(found, previous):
     return carried, lost
 
 
+def grid_well_ids(found, carried, offered):
+    """Each found circle's well: the one the operator chose, else the one at its GRID POSITION.
+
+    ``found`` is the new records, each with the detector's 0-based ``row``/``col``; ``carried`` is
+    :func:`carry_well_ids`' ``{index: well_id}``; ``offered`` is what a row's combo lists. Returns
+    ``({index: well_id}, [(index, why)])`` — every circle left unnamed, with the reason in words.
+
+    Why this exists: a circle joins ``slide_regions`` only once its well is named, and "Segment each well
+    separately" runs over ``slide_regions`` alone. Find Wells named nothing, so on the 2026-09-20
+    culture array the box stayed disabled and Segment Cells segmented the whole slide, PDMS and all.
+    Row A is the top row and column 1 the left-hand one, which is the order the detector already numbers
+    its grid in (``well_detection._name_grid`` sorts rows by mean y and columns by mean x) and the order
+    an operator reads a slide in.
+
+    A well the operator chose stands: it is carried by GEOMETRY, and a grid name never overwrites it. A
+    circle whose position names a well another circle already holds, a position two circles share, a
+    circle off the A1..D6 grid, and a position whose well the combo does not offer (it is acquired) are
+    all left unset and said, because a guessed well files cells under a sample they were not taken from.
+    """
+    named = dict(carried)
+    grid = {}
+    unnamed = []
+    for i, rec in enumerate(found):
+        if i in carried:
+            continue
+        row, col = rec.get("row"), rec.get("col")
+        if not (isinstance(row, int) and isinstance(col, int)
+                and 0 <= row < MAX_WELL_ROWS and 0 <= col < MAX_WELL_COLS):
+            unnamed.append((i, "it is off the grid of wells this app can name (A1 to "
+                               f"{_PLATE_ROWS[-1]}{_PLATE_COL_NUMBERS[-1]})"))
+            continue
+        grid[i] = f"{_PLATE_ROWS[row]}{_PLATE_COL_NUMBERS[col]}"
+    held, shared = set(carried.values()), list(grid.values())
+    for i, wid in grid.items():
+        if wid in held:
+            unnamed.append((i, f"its position is {wid}, which you had already chosen for another circle"))
+        elif shared.count(wid) > 1:
+            unnamed.append((i, f"another circle sits at the same position, {wid}"))
+        elif wid not in offered:
+            unnamed.append((i, f"its position is {wid}, and {wid} is already acquired in this experiment"))
+        else:
+            named[i] = wid
+    return named, sorted(unnamed)
+
+
 def fit_verdict(fit, operator_edited=False):
     """``(verdict, why)`` for one well: ``"wall measured"``, ``"check this fit"`` or ``"placed by hand"``.
 
@@ -338,7 +383,7 @@ class SlideRegionsMixin(_Base):
             "① Press “Find Wells” for round PDMS wells, or say how many coverslips and press "
             "“Place Boxes” — a coloured outline appears <b>on the image</b> for each. Drag one by "
             "its middle to move it, by a corner or edge to resize, then pick that well from its "
-            "row below.<br>"
+            "row below (Find Wells picks each circle's well by position; check them).<br>"
             "② “Save Slide Wells” makes each coverslip a well (needs an open experiment). "
             "You can do this <b>before segmenting</b>.<br>"
             "③ Later: tick “Segment each coverslip separately” under Segment Cells, run it, and "
@@ -898,15 +943,26 @@ class SlideRegionsMixin(_Base):
                     in zip(getattr(self, "_slide_region_rows", []), self._region_rects())
                     if combo.currentData()]
         carried, lost = carry_well_ids(found, previous)
+        # ...and every other circle is named by its grid position, the way the operator would pick it,
+        # so the circles are in the split — and "Segment each well separately" has wells to run over —
+        # the moment they are on the image (:func:`grid_well_ids`).
+        named, unnamed = grid_well_ids(found, carried, self._slide_region_wells())
         self._clear_region_boxes()
         for i, well in enumerate(found):
-            self._add_region_box(circle=well, well_id=carried.get(i))
+            self._add_region_box(circle=well, well_id=named.get(i))
         self._sync_slide_regions_from_boxes()
         want = int(self._slide_wells_expected.value())
         note = "" if not want or want == len(found) else \
             f"  You expected {want} — the detector is reporting what it measured, not what it was told."
-        self._log(f"Found {len(found)} well(s) — {rows} row(s) by {cols} column(s). Drag a circle to "
-                  f"move it, drag its edge to resize, then choose each one's well below.{note}")
+        self._log(f"Found {len(found)} well(s) — {rows} row(s) by {cols} column(s). Each circle is given "
+                  f"the well at its position, row A at the top and column 1 at the left; change any "
+                  f"below. Drag a circle to move it, drag its edge to resize.{note}")
+        if unnamed:
+            # By row label, the "Well N" the operator reads beside each combo: a circle with no well is
+            # left out of the per-well segmentation, so which ones, and why, has to be said here.
+            self._log("Left without a well, so not segmented until you choose one: "
+                      + "; ".join(f"Well {i + 1} — {why}" for i, why in unnamed)
+                      + ". Choose each one's well below.", color="orange")
         if carried:
             self._log(f"Kept the wells you had already chosen, on the circles found in the same "
                       f"place: {', '.join(sorted(carried.values()))}.")
@@ -1451,9 +1507,18 @@ class SlideRegionsMixin(_Base):
             return
         state = self._state or {}
         regions = state.get("slide_regions") or {}
-        label, tip = _SEG_BY_REGION_WORDING[bool(state.get("slide_region_wells"))]
+        circles = self._slide_has_circles()
+        label, tip = _SEG_BY_REGION_WORDING[circles]
         chk.setText(label)
-        chk.setEnabled(bool(regions))
+        chk.setEnabled(bool(regions) or circles)
+        if not regions and circles:
+            # Circles on the image with no well chosen on any of them. The box is LEFT as it is: unticking
+            # it here turned the next Segment Cells into a whole-slide pass over the PDMS between the
+            # wells with nothing said, which is what the 2026-09-20 culture array got. Ticked, the run
+            # refuses and says what to do on this slide; unticked, it says what a whole-slide pass means.
+            chk.setToolTip("Choose each circle's well in the Slide Wells panel — Find Wells picks them "
+                           "by position — and each well is then segmented on its own.")
+            return
         if not regions:
             chk.setChecked(False)            # never leave a ticked box that would refuse to run
             chk.setToolTip("Place a box over each coverslip first — “Place Boxes”, in the "
@@ -1463,6 +1528,34 @@ class SlideRegionsMixin(_Base):
         # A well slide's measured defaults (this box ticked, and 90 px). Here because this is the one
         # method that runs on every change to the regions, and it is idempotent + one-shot per image.
         self._apply_well_slide_seg_defaults()
+
+    def _slide_has_circles(self):
+        """Is this a slide of circular wells — a circle on the image, named or not, or one on record?
+
+        The rows are asked as well as ``slide_region_wells`` because that map holds only the NAMED
+        circles, and a slide whose circles are unnamed is still a slide of wells: Segment Cells has to
+        know it to say what it will do with the PDMS between them."""
+        return bool(self._measured_wells()) or bool((self._state or {}).get("slide_region_wells"))
+
+    def _outlines_left_out(self):
+        """``[(row label, why)]`` for every outline on the image that is NOT in ``slide_regions``.
+
+        The per-well segmentation runs over ``slide_regions`` only, so these are exactly the outlines
+        it skips; Segment Cells names them rather than leave the operator to notice a well with no
+        cells. The label is the one the row shows beside its combo ("Well 3", "Coverslip 2")."""
+        dupes = set(getattr(self, "_slide_wells_duplicates", []) or [])
+        offframe = set(getattr(self, "_slide_wells_offframe", []) or [])
+        out = []
+        for i, (_roi, combo, row) in enumerate(getattr(self, "_slide_region_rows", []) or [], start=1):
+            wid = combo.currentData() or ""
+            label = f"{'Well' if getattr(row, '_well_circle', None) is not None else 'Coverslip'} {i}"
+            if not wid:
+                out.append((label, "no well is chosen for it"))
+            elif wid in dupes:
+                out.append((label, f"{wid} is chosen on another outline too"))
+            elif wid in offframe:
+                out.append((label, "its circle is entirely off the image"))
+        return out
 
     def _well_scale_text(self):
         """The pixel size IN FORCE and where it came from, then what the entered well diameter implies
