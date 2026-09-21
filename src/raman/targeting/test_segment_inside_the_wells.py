@@ -260,3 +260,65 @@ def test_segmenting_a_slide_without_wells_says_nothing_about_wells(_app, tmp_pat
     tw._on_segment_mosaic()
     assert [c[0] for c in calls] == ["whole"]
     assert not [m for m in logged if "outside the wells" in m], logged
+
+
+def test_one_progress_dialog_counts_the_wells_and_never_vanishes_between_them(_app, tmp_path, monkeypatch):
+    """Herb, 2026-09-21: with "Segment each well separately" the progress pop-up appeared and
+    disappeared for every well. One QProgressDialog was built for the whole run, but it hides itself
+    whenever its bar reaches the maximum (Qt's autoReset/autoClose), and the bar counted the BLOCKS of
+    the current well — so it reached 100% at the end of every well, vanished, and reappeared on the
+    next well's first block (minimumDuration is 0). The dialog must stay up for the whole run, and the
+    bar must count WELLS completed.
+    """
+    from qtpy.QtWidgets import QProgressDialog
+
+    from raman.app import dialogs
+    from raman.imaging import segment_mosaic
+    tw, logged = _well_slide_window(tmp_path, monkeypatch)
+    wells = sorted(tw._state.get("slide_regions") or {})
+    assert len(wells) == 6, f"control: the stand-in slide holds six named wells, got {wells}"
+
+    made, resets, seen = [], [], []
+    real_make = dialogs.make_progress
+
+    def _make(*a, **k):
+        d = real_make(*a, **k)
+        real_reset = d.reset
+        d.reset = lambda: (resets.append(d.value()), real_reset())[1]   # reset() is what hides it
+        made.append(d)
+        return d
+    monkeypatch.setattr(dialogs, "make_progress", _make)
+
+    def _by_regions(image, regions, *, progress=None, on_region=None, **kw):
+        order = sorted(regions)
+        for i, w in enumerate(order, 1):
+            for done in (1, 2, 3):                 # each well's own blocks, restarting per well
+                progress(done, 3)
+                d = made[-1]
+                seen.append((w, done, d.value(), d.maximum(), d.labelText()))
+            on_region(w, i, len(order), 7)
+            d = made[-1]
+            seen.append((w, "done", d.value(), d.maximum(), d.labelText()))
+        return []
+    monkeypatch.setattr(segment_mosaic, "run_segmentation_by_regions", _by_regions)
+
+    tw._on_segment_mosaic()
+
+    assert len(made) == 1, f"one dialog for the whole run, not {len(made)}"
+    d = made[0]
+    assert isinstance(d, QProgressDialog)
+    assert not d.autoReset() and not d.autoClose(), \
+        "a bar that reaches its maximum must not take the dialog down mid-run"
+    assert resets == [] or len(resets) == 1, \
+        f"the dialog was reset (hidden) {len(resets)} time(s) during the run: at values {resets}"
+    # the bar counts WELLS: it never goes backwards, and it is full only when the last well is done
+    values = [v for _w, _b, v, _m, _l in seen]
+    assert values == sorted(values), f"the bar went backwards between wells: {values}"
+    finals = [(w, v, m) for w, b, v, m, _l in seen if b == "done"]
+    for i, (w, v, m) in enumerate(finals, 1):
+        assert v * len(wells) == m * i, f"after {w} ({i} of {len(wells)} done) the bar read {v}/{m}"
+    labels = [l for w, b, _v, _m, l in seen if b == "done"]
+    assert "3 of 6" in labels[2] and "well" in labels[2].lower(), labels[2]
+    assert "coverslip" not in " ".join(l for *_x, l in seen).lower(), "these are wells, not coverslips"
+    said = " | ".join(logged)
+    assert "coverslip" not in said.lower(), "the log names wells on a slide of wells: " + said

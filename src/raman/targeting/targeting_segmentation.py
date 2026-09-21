@@ -968,9 +968,10 @@ class SegmentationMixin(_Base):
         # sentinel yield. Block size is chosen dynamically and verified by a
         # measured probe that backs off on GPU out-of-memory.
         margin = max(128, int(round(diam))) if diam else 128
+        _unit = "well" if _shapes else "coverslip"       # a slide of circles holds wells, not coverslips
         if _by_region:
-            self._log(f"Segmenting each of {len(_regions)} coverslip(s) on its own — Cellpose sees one "
-                      f"coverslip at a time, never the whole slide.")
+            self._log(f"Segmenting each of {len(_regions)} {_unit}(s) on its own — Cellpose sees one "
+                      f"{_unit} at a time, never the whole slide.")
             # The per-well pass covers the NAMED outlines only; the rest are said by the label on their
             # row, never left to be noticed as a well with no cells (and never a reason to refuse).
             _left_out = self._outlines_left_out()
@@ -998,8 +999,17 @@ class SegmentationMixin(_Base):
         dlg = _dialogs.make_progress(
             self, _dlg_msg, title="Segmenting cells",
             cancel_label="Cancel", minimum=0, maximum=0)
+        # ONE dialog for the whole run, taken down only by _teardown. Qt's default resets and hides a
+        # progress dialog the moment its bar reaches the maximum; per well the block counter restarts,
+        # so the dialog vanished at the end of every well and came back on the next one's first block.
+        dlg.setAutoReset(False)
+        dlg.setAutoClose(False)
         dlg.setValue(0)
         t0 = _t.time()
+        # Per well, the bar counts WELLS completed, with the current well's blocks as the fraction
+        # between them — one run, one bar, never backwards. _WELL_STEPS is its resolution per well.
+        _WELL_STEPS = 1000
+        _wells = {"total": len(_regions) if (_by_region and _regions) else 0, "done": 0}
 
         def _fmt_dur(s):
             """Human-readable duration: s -> '45s' / '3m 05s' / '2h 11m'."""
@@ -1014,6 +1024,16 @@ class SegmentationMixin(_Base):
 
         def _upd(done, total):
             el = _t.time() - t0
+            n = _wells["total"]
+            if n:
+                # The whole run's fraction: wells finished, plus how far the current one has got.
+                frac = (_wells["done"] + (done / total if total else 0.0)) / n
+                eta = (el / frac * (1.0 - frac)) if frac > 0 else 0.0
+                dlg.setMaximum(n * _WELL_STEPS)
+                dlg.setLabelText(f"{_unit.capitalize()}s completed: {_wells['done']} of {n}"
+                                 f"   elapsed {_fmt_dur(el)}   about {_fmt_dur(eta)} left")
+                dlg.setValue(min(n * _WELL_STEPS, int(round(frac * n * _WELL_STEPS))))
+                return
             eta = (el / done * (total - done)) if done else 0.0
             dlg.setMaximum(total)
             dlg.setLabelText(f"Block {done}/{total}   elapsed {_fmt_dur(el)}"
@@ -1103,8 +1123,10 @@ class SegmentationMixin(_Base):
                 _on_plan(msg[1], msg[2], msg[3])
             elif kind == "region":
                 _, well_id, index, count, n_cells = msg
-                self._log(f"  Coverslip {well_id} ({index}/{count}): {n_cells} cell(s).")
-                dlg.setLabelText(f"Segmenting coverslip {well_id} ({index}/{count})…")
+                self._log(f"  {_unit.capitalize()} {well_id} ({index}/{count}): {n_cells} cell(s).")
+                _wells["total"] = int(count) or _wells["total"]
+                _wells["done"] = int(index)
+                _upd(0, 0)                       # the bar and the count land exactly on this well
             elif kind == "dropped":
                 _, well_id, n = msg
                 self._log(f"  {well_id}: {n} detection(s) outside the well's circle were dropped "
