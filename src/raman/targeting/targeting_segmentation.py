@@ -969,6 +969,7 @@ class SegmentationMixin(_Base):
         # measured probe that backs off on GPU out-of-memory.
         margin = max(128, int(round(diam))) if diam else 128
         _unit = "well" if _shapes else "coverslip"       # a slide of circles holds wells, not coverslips
+        self._lock_well_outlines_for_segmentation()     # a drag inside a well must not move it from here on
         if _by_region:
             self._log(f"Segmenting each of {len(_regions)} {_unit}(s) on its own — Cellpose sees one "
                       f"{_unit} at a time, never the whole slide.")

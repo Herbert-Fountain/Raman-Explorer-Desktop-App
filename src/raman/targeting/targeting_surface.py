@@ -400,6 +400,8 @@ class _TargetingSurface(Protocol):
     def _on_save_slide_wells(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
     def _refresh_slide_regions_summary(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _sync_seg_by_region_enabled(self, *args: Any, **kwargs: Any) -> Any: ...     # SlideRegionsMixin
+    def _lock_well_outlines_for_segmentation(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
+    def _reset_well_lock(self, *args: Any, **kwargs: Any) -> Any: ...                     # SlideRegionsMixin
     def _slide_has_circles(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
     def _outlines_left_out(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
     def _on_add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin

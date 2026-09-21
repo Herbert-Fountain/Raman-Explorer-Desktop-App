@@ -322,3 +322,79 @@ def test_one_progress_dialog_counts_the_wells_and_never_vanishes_between_them(_a
     assert "coverslip" not in " ".join(l for *_x, l in seen).lower(), "these are wells, not coverslips"
     said = " | ".join(logged)
     assert "coverslip" not in said.lower(), "the log names wells on a slide of wells: " + said
+
+
+def _outline_state(tw):
+    """Per outline: can the body be dragged, and can its edge be grabbed to resize it."""
+    return [(bool(roi.translatable), any(h.isVisible() for h in roi.getHandles()))
+            for roi, _c, _r in tw._slide_region_rows]
+
+
+def test_the_well_outlines_lock_when_segmentation_starts_and_a_new_image_unlocks_them(
+        _app, tmp_path, monkeypatch):
+    """Herb, 2026-09-21: a click-and-drag inside a well moved its outline, unintentionally. Once
+    segmentation has started the outlines must stay put — a drag inside a well pans the image instead
+    (pyqtgraph ignores a drag on an ROI that is not ``translatable``, and the view takes it) — while an
+    operator who MEANS to adjust one can still unlock them. A new image starts unlocked: a lock carried
+    over from the previous slide would freeze circles nobody has segmented under.
+    """
+    from raman.app import gui_flows
+    tw, logged = _well_slide_window(tmp_path, monkeypatch)
+    lock = tw._chk_lock_wells
+    assert lock.text() == "Lock Well Outlines", lock.text()
+    # the control: freshly found, every outline can be moved and resized
+    assert not lock.isChecked()
+    assert _outline_state(tw) == [(True, True)] * 6, _outline_state(tw)
+
+    _record_engines(monkeypatch)
+    tw._on_segment_mosaic()
+    assert lock.isChecked(), "segmentation has started: the outlines must lock"
+    assert _outline_state(tw) == [(False, False)] * 6, \
+        f"a locked outline can still be dragged or resized: {_outline_state(tw)}"
+    assert any("locked" in m.lower() for m in logged), "the operator is told the outlines locked"
+
+    # an outline added while locked comes in locked
+    tw._add_region_box(circle={"cx": 50.0, "cy": 50.0, "r": 20.0})
+    assert _outline_state(tw)[-1] == (False, False), "a new outline ignored the lock"
+
+    # the operator MEANS to adjust one: unticking unlocks every outline
+    lock.setChecked(False)
+    assert all(s == (True, True) for s in _outline_state(tw)), _outline_state(tw)
+
+    # lock again, then load a NEW image: it starts unlocked
+    lock.setChecked(True)
+    path = gui_flows.make_well_slide(tmp_path / "second.tif", rows=2, cols=3, r=60)
+    tw._apply_bf_loaded(tw._read_bf_arrays(str(path)))
+    assert not lock.isChecked(), "the previous slide's lock reached a new image"
+
+
+def test_a_drag_on_a_locked_outline_goes_to_the_image_not_the_outline(_app, tmp_path, monkeypatch):
+    """The lock is only as good as pyqtgraph's reading of it, so drive pyqtgraph's own drag handler with
+    the start of a plain left-button drag: an unlocked outline takes the drag (it would move), a locked
+    one ignores it — and an ignored drag is what the view then pans with."""
+    from qtpy.QtCore import QPointF, Qt
+    tw, _logged = _well_slide_window(tmp_path, monkeypatch)
+    roi = tw._slide_region_rows[0][0]
+
+    class _Drag:
+        def __init__(self):
+            self.ignored = self.accepted = False
+        def isStart(self): return True
+        def isFinish(self): return False
+        def button(self): return Qt.MouseButton.LeftButton
+        def modifiers(self): return Qt.KeyboardModifier.NoModifier
+        def ignore(self): self.ignored = True
+        def accept(self): self.accepted = True
+        def scenePos(self): return QPointF(0.0, 0.0)
+        def buttonDownScenePos(self, *_a): return QPointF(0.0, 0.0)
+        def lastScenePos(self): return QPointF(0.0, 0.0)
+        def pos(self): return QPointF(0.0, 0.0)
+        def buttonDownPos(self, *_a): return QPointF(0.0, 0.0)
+
+    free = _Drag()
+    roi.mouseDragHandler.mouseDragEvent(free)
+    assert not free.ignored, "control: an unlocked outline takes a drag"
+    tw._chk_lock_wells.setChecked(True)
+    held = _Drag()
+    roi.mouseDragHandler.mouseDragEvent(held)
+    assert held.ignored and not held.accepted, "a locked outline took the drag instead of passing it on"

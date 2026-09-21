@@ -1548,6 +1548,7 @@ class DisplayMixin(_Base):
         # converted at that image's scale, and the placeholder push would otherwise re-derive it — 83.8
         # µm became 231 px through 0.363 µm/px on a slide with no scale at all.
         self._state["mosaic_cells"] = []
+        self._reset_well_lock()                         # a new image's outlines start unlocked
         _to_auto = getattr(self, "_return_well_slide_diameter_to_auto", None)
         if callable(_to_auto):
             _to_auto()

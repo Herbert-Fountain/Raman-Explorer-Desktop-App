@@ -553,7 +553,60 @@ class SlideRegionsMixin(_Base):
         self._slide_wells_diameter_mm = mm
         form.addRow("Well diameter in millimetres", mm)
         outer.addLayout(form)
+
+        # Herb, 2026-09-21: a click-and-drag inside a well moved its outline by accident. Locked, an
+        # outline can be neither dragged nor resized, and the drag pans the image instead. Ticked
+        # automatically when Segment Cells starts; unticking is the deliberate way to adjust one.
+        from qtpy.QtWidgets import QCheckBox
+        lock = QCheckBox("Lock Well Outlines")
+        lock.setToolTip("Locked: the well outlines cannot be dragged or resized, so a click-and-drag "
+                        "inside a well pans the image instead. Ticked automatically when Segment Cells "
+                        "starts. Untick it to adjust an outline on purpose — moving one re-files the "
+                        "cells between wells, and that is reported and recorded.")
+        lock.toggled.connect(self._on_lock_wells_toggled)
+        self._chk_lock_wells = lock
+        outer.addWidget(lock)
         return box
+
+    def _well_outlines_locked(self):
+        chk = getattr(self, "_chk_lock_wells", None)
+        return bool(chk is not None and chk.isChecked())
+
+    def _apply_well_lock(self, roi=None):
+        """Make one outline — or every outline — follow the lock. A locked outline is not
+        ``translatable`` (pyqtgraph then ignores a drag on it, and the view pans) and its resize handle
+        is hidden, so it cannot be grabbed."""
+        locked = self._well_outlines_locked()
+        rois = [roi] if roi is not None else [r for r, _c, _w in (getattr(self, "_slide_region_rows", []) or [])]
+        for r in rois:
+            r.translatable = not locked
+            for h in r.getHandles():
+                h.setVisible(not locked)
+
+    def _on_lock_wells_toggled(self, checked):
+        self._apply_well_lock()
+        if checked:
+            self._log("Well outlines locked: a click-and-drag inside a well now pans the image. Untick "
+                      "“Lock Well Outlines” to adjust one.")
+        else:
+            self._log("Well outlines unlocked: they can be dragged and resized. Moving one re-files the "
+                      "cells between wells, and that is reported.", color="orange")
+
+    def _lock_well_outlines_for_segmentation(self):
+        """Segment Cells has started on a slide with outlines: lock them, once, and say so."""
+        if getattr(self, "_slide_region_rows", None) and not self._well_outlines_locked():
+            self._chk_lock_wells.setChecked(True)          # the toggle applies the lock and logs it
+
+    def _reset_well_lock(self):
+        """A new image starts unlocked: a lock carried over would freeze circles nobody has segmented."""
+        chk = getattr(self, "_chk_lock_wells", None)
+        if chk is not None and chk.isChecked():
+            chk.blockSignals(True)
+            try:
+                chk.setChecked(False)
+            finally:
+                chk.blockSignals(False)
+            self._apply_well_lock()
 
     def _on_well_diameter_changed(self, *_a):
         """The operator stated the well size — the one act that may make the wells the slide's ruler.
@@ -1120,6 +1173,7 @@ class SlideRegionsMixin(_Base):
         roi.setZValue(12)                              # above the image, below the landmark dots
         self._plot.addItem(roi)
         roi.sigRegionChangeFinished.connect(self._sync_slide_regions_from_boxes)
+        self._apply_well_lock(roi)                     # an outline added while locked comes in locked
 
         row = QWidget()
         rl = QHBoxLayout(row)
