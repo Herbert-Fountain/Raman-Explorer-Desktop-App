@@ -1275,9 +1275,15 @@ def test_the_omitted_tooltip_now_names_the_debris_rule_as_the_other_way_out(_app
 
 def test_the_pooled_histogram_can_show_cell_area_and_hides_the_threshold_line_when_it_does(_app):
     p = _panel(_app, [_sized_rec("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=2.0)])
-    assert p._hist_quantity.itemData(0) == "fl" and p._hist_quantity.itemData(1) == "area"
+    # The selector offers axis choices, NOT readout keys: its fluorescence entry resolves to whichever
+    # readout the gate is set on (pinned separately), so spelling it "fl" would make the histogram's
+    # display choice and the gate's readout indistinguishable.
+    assert p._hist_quantity.itemData(0) == gate_panel_module._HIST_FL
+    assert p._hist_quantity.itemData(1) == gate_panel_module._HIST_AREA
+    from raman.session.well_gate import QUANTITIES
+    assert gate_panel_module._HIST_FL not in QUANTITIES
     assert p._line.isVisible(), "fluorescence: the threshold is the control being set"
-    p._hist_quantity.setCurrentIndex(p._hist_quantity.findData("area"))
+    p._hist_quantity.setCurrentIndex(p._hist_quantity.findData(gate_panel_module._HIST_AREA))
     assert not p._line.isVisible(), \
         "a threshold line over an area axis reads as an area threshold, which cannot be set"
     assert "µm²" in p._plot.getAxis("bottom").labelString()
@@ -1306,5 +1312,5 @@ def test_the_gate_on_record_does_not_move_when_the_histogram_changes_quantity(_a
     seen = []
     p = _panel(_app, [_sized_rec("A1", [1.0, 2.0], [100.0, 200.0], um_per_px=1.0)],
                on_change=seen.append)
-    p._hist_quantity.setCurrentIndex(p._hist_quantity.findData("area"))
+    p._hist_quantity.setCurrentIndex(p._hist_quantity.findData(gate_panel_module._HIST_AREA))
     assert seen == [], "the histogram's own selector is not one of the three gate controls"

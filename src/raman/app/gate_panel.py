@@ -254,6 +254,12 @@ _CSV_VALUE = {
 _Z_BARS = 0.0
 _Z_LINE = 20.0
 
+#: What the histogram's own selector may be drawn over. These are AXIS choices, not readout keys: the
+#: fluorescence one resolves to whichever readout the gate is currently set on, so it must not be
+#: spelled "fl" and be mistaken for that readout by a reader or by a static guard.
+_HIST_FL = "gated_readout"
+_HIST_AREA = "area"
+
 
 class GatePanel(QWidget):
     """Threshold + per-well counts for every well that carries fluorescence.
@@ -461,8 +467,14 @@ class GatePanel(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("Quantity:"))
         self._hist_quantity = QComboBox()
-        self._hist_quantity.addItem("Fluorescence", "fl")
-        self._hist_quantity.addItem("Cell Area", "area")
+        # The data values are AXIS choices, deliberately not the readout keys "fl"/"fl_raw". This
+        # selector does not name a readout: "Readout" picks which fluorescence column the gate is set
+        # on, and this picks what the picture is drawn over, resolving to that readout whichever one it
+        # is. Keying it on "fl" made the two indistinguishable, in the source as well as in the head:
+        # a static guard that reads the readout menu out of this file matched this combo too and
+        # reported the two tabs as spelling one readout two ways.
+        self._hist_quantity.addItem("Fluorescence", _HIST_FL)
+        self._hist_quantity.addItem("Cell Area", _HIST_AREA)
         self._hist_quantity.setToolTip(
             "What this picture is drawn over. The THRESHOLD is always a fluorescence threshold. "
             "Showing cell area here changes the picture and nothing else, and the threshold line is "
@@ -763,10 +775,12 @@ class GatePanel(QWidget):
         import numpy as np
         import pyqtgraph as pg
         from raman.session.well_gate import pooled_values
-        quantity = self._hist_quantity.currentData() or "fl"
-        is_fl = quantity != "area"
-        if is_fl:
-            quantity = result["quantity"]
+        choice = self._hist_quantity.currentData() or _HIST_FL
+        is_fl = choice != _HIST_AREA
+        # "Fluorescence" means the readout the THRESHOLD is on, not a fixed column: with the Readout
+        # menu on Raw, a picture binned from the corrected column would put the threshold line on a
+        # distribution it does not cut.
+        quantity = result["quantity"] if is_fl else _HIST_AREA
         got = pooled_values(self._records, quantity=quantity)
         self._plot.clear()
         self._plot.addItem(self._line)
