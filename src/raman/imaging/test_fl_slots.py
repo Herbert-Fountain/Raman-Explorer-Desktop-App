@@ -373,6 +373,24 @@ def test_a_none_readout_is_not_computed_but_a_nan_readout_is():
             == "Readouts: Blue not loaded \u00b7 Green not loaded \u00b7 Red \u2713")
 
 
+def test_kept_cells_added_since_the_compute_are_counted_and_never_shown_as_a_check():
+    """A well segmented again on its own (or a drawn outline) brings cells with no readout while the others keep
+    theirs. Only KEPT, OUTLINED cells count (Compute cannot measure a cell with no outline); NaN is a readout; a
+    color no cell has a readout for is "not computed"."""
+    fl = {}
+    fl_slots.ensure_channel(fl, RED)["plane"] = np.zeros((H, W), np.uint8)
+    sq = [[0, 0], [2, 0], [2, 2]]
+    cells = [{"id": 1, "outline": sq, "fl": {RED: 4.0}}, {"id": 2, "outline": sq, "fl": {RED: float("nan")}},
+             {"id": 3, "outline": sq}, {"id": 4, "outline": sq, "fl": {RED: None}},
+             {"id": 5, "outline": sq, "excluded": True, "excl_reason": "region"}, {"id": 6}]
+    assert [c["id"] for c in fl_slots.cells_missing_readout(cells, RED)] == [3, 4]
+    assert fl_slots.cells_missing_readout(cells, GREEN) == [], "no Green readouts at all: not computed"
+    assert (fl_slots.readout_status_text(fl, cells)
+            == "Readouts: Blue not loaded \u00b7 Green not loaded \u00b7 Red missing for 2 cells")
+    assert fl_slots.readout_status_text(fl, cells[:3]).endswith("Red missing for 1 cell")
+    assert fl_slots.readout_status_text(fl, cells[:2] + cells[4:]).endswith("Red \u2713")
+
+
 # ---- reading a file and selecting the row's plane ----------------------------------------------------------
 
 def _ramp(scale, offset, dtype=np.uint16):

@@ -165,6 +165,8 @@ class _TargetingSurface(Protocol):
     _chk_seg_clahe: "QCheckBox"          # CLAHE bright-field enhancement (segmentation only)
     _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
+    _seg_scope_combo: "QComboBox"        # "Apply to": All wells ("") or one named well's id
+    _seg_scope_row: "QWidget"            # the "Apply to" row, shown only on a slide with named wells
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
     _seg_fl_channel_combo: "QComboBox"   # which loaded color "Segment on" fluorescence uses (cid data)
     _seg_fl_choice: "str | None"         # the operator's chosen segmentation color (cid), kept across reloads
@@ -343,6 +345,8 @@ class _TargetingSurface(Protocol):
     def _redraw_include_polys(self, *args: Any, **kwargs: Any) -> Any: ...
     # The exclusions_log.csv audit writer; SlideRegionsMixin records a well-membership change through it
     def _append_region_log(self, *args: Any, **kwargs: Any) -> Any: ...              # GatingMixin
+    # ...and its per-cell rows; SegmentationMixin audits the decisions a one-well re-segmentation withdraws
+    def _append_exclusion_logs(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin
     def _do_reset_corners(self, *args: Any, **kwargs: Any) -> Any: ...
     def _update_corner_ui(self, *args: Any, **kwargs: Any) -> Any: ...
     def _place_scalebar_text(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -400,6 +404,8 @@ class _TargetingSurface(Protocol):
     def _on_save_slide_wells(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin
     def _refresh_slide_regions_summary(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _sync_seg_by_region_enabled(self, *args: Any, **kwargs: Any) -> Any: ...     # SlideRegionsMixin
+    def _choose_seg_scope(self, *args: Any, **kwargs: Any) -> Any: ...               # SegmentationMixin
+    def _apply_one_well_result(self, *args: Any, **kwargs: Any) -> Any: ...          # SegmentationMixin
     def _lock_well_outlines_for_segmentation(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _reset_well_lock(self, *args: Any, **kwargs: Any) -> Any: ...                     # SlideRegionsMixin
     def _slide_has_circles(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin

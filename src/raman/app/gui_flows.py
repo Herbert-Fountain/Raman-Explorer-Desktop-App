@@ -1035,6 +1035,87 @@ def find_wells_copy_verdict(base_mb, before_mb, before_pk, after_pk, after_mb):
                      "a second copy of it: run the flow against the real slide (--slide) for that")
 
 
+def _flow_find_more_in_one_well(tw, root, placed_per_well):
+    """Herb, 2026-09-21: "an easy way to find more cells on a per well basis." One well is chosen by clicking
+    its name in the Slide Wells panel, then the buttons he already knows: Find More Cells segments THAT well
+    again and no other, and Remove Debris judges that well alone.
+
+    On stand-in cells (``placed_per_well`` set) the engine is stood in as well, handing the well back the
+    same number of cells at shifted positions, one of them debris-sized, so the per-well table this flow
+    reads afterwards still counts what it placed. With ``--segment`` it is the real Cellpose, on one well.
+    """
+    import json
+
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QComboBox
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    from raman.imaging import segment_mosaic
+    from raman.session.capture_split import cells_in_well
+
+    combo = named(root, QComboBox, "cmb_seg_scope")
+    regions = dict((tw._state or {}).get("slide_regions") or {})
+    offered = [combo.itemText(i) for i in range(combo.count())]
+    step("'Apply to' offers All wells and every named well",
+         combo.isVisibleTo(root) and offered == ["All wells"] + [f"Well {w}" for w in sorted(regions)],
+         f"{offered}")
+    row = next(((c, r) for _roi, c, r in tw._slide_region_rows if c.currentData()), None)
+    if not step("a named well to choose", row is not None):
+        return
+    well = row[0].currentData()
+    QTest.mouseClick(row[1]._region_label, Qt.MouseButton.LeftButton)
+    step(f"clicking {well}'s name in the Slide Wells panel chooses it under 'Apply to'",
+         combo.currentData() == well, f"{combo.currentText()!r}")
+
+    def _in(w):
+        st = tw._state
+        return cells_in_well(st.get("mosaic_cells") or [], w, st.get("slide_regions"), st.get("slide_region_wells"))
+
+    def _frozen():
+        return json.dumps(sorted((c for w in sorted(regions) if w != well for c in _in(w)),
+                                 key=lambda c: c["id"]), sort_keys=True, default=str)
+
+    others, old_ids = _frozen(), {c.get("id") for c in (tw._state.get("mosaic_cells") or [])}
+    real_engine = segment_mosaic.run_segmentation_by_regions
+    if placed_per_well is not None:
+        def _stand_in(_image, regs, *, shapes=None, **_kw):
+            out = []
+            for w in sorted(regs):
+                cx, cy, r = (float(shapes[w][k]) for k in ("cx", "cy", "r"))
+                for k in range(placed_per_well):
+                    x, y, side = cx + r * 0.5 * (k / 5.0 - 0.5), cy + 0.2 * r, (24.0 if k else 4.0)
+                    h = side / 2
+                    out.append({"id": len(out) + 1, "x": x, "y": y, "area_px": side * side,
+                                "outline": [[x - h, y - h], [x + h, y - h], [x + h, y + h], [x - h, y + h]]})
+            return out
+        segment_mosaic.run_segmentation_by_regions = _stand_in
+    before = log_text(tw)
+    try:
+        with DialogRecorder() as rec:
+            click(root, "Find More Cells")
+            done = wait_for(lambda: not tw._segmentation_in_flight(), timeout_s=1800)
+            gui_probe.settle(300)
+    finally:
+        segment_mosaic.run_segmentation_by_regions = real_engine
+    new = _in(well)
+    said = text_added(before, log_text(tw))
+    step(f"Find More Cells segments {well} again, and only {well}, with new cell ids",
+         done and bool(new) and not ({c["id"] for c in new} & old_ids),
+         f"{len(new)} cells in {well}; messages={rec.texts}")
+    step("  ...every other well's cells are exactly as they were: ids, outlines, verdicts, exclusions",
+         _frozen() == others)
+    step("  ...and the log says what was replaced, and to press Remove Debris again for this well",
+         f"Well {well} segmented again" in said and "Remove Debris" in said, said[-400:])
+    with DialogRecorder() as rec_d:
+        click(root, "Remove Debris")
+        judged = wait_for(lambda: any(c.get("excl_reason") == "debris" for c in _in(well)), timeout_s=1800)
+    step(f"Remove Debris, with {well} chosen, judges {well} alone — the other wells' verdicts would refuse "
+         f"a whole-slide pass", judged and _frozen() == others, f"messages={rec_d.texts}")
+    select_combo(combo, "All wells")
+    step("'Apply to' goes back to All wells", combo.currentData() == "", f"{combo.currentText()!r}")
+
+
 def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False, wells=None,
                      shot=None, **_unused):
     """An operator with one slide of eighteen circular PDMS wells, start to finish.
@@ -1296,6 +1377,8 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
          "re-derivable and not just asserted",
          bool(flagged) and all(c.get("debris_metrics") and c.get("debris_policy") for c in flagged),
          f"{(flagged[0].get('debris_policy') if flagged else None)}")
+
+    _flow_find_more_in_one_well(tw, root, placed_per_well)
 
     if shot:                                    # what the operator will actually be looking at
         gui_probe.settle(500)

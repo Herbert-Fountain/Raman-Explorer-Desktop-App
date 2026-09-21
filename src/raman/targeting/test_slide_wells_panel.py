@@ -1307,14 +1307,18 @@ def _seg_readouts(f):
 _MM_AT_VALIDATED = 6.16   # over the fixture's 6,597.6 px wells: 0.93367 µm/px, the scale 90 px was measured at
 
 
-@pytest.mark.parametrize("scale_arrives, px", [("well diameter", 90), ("objective", 111)])
-def test_the_cell_diameter_default_arrives_with_the_first_scale_after_the_wells_are_named(
-        _app, monkeypatch, scale_arrives, px):
+@pytest.mark.parametrize("objective_first", [False, True], ids=["well_diameter", "objective_then_well_diameter"])
+def test_the_cell_diameter_default_arrives_with_the_first_measured_scale_after_the_wells_are_named(
+        _app, monkeypatch, objective_first):
     """The order gui_flows.flow_slide_wells itself uses — Find Wells, name the wells, THEN enter the
     diameter — offered the default with no scale in force, left it at auto, and never offered it again:
     measured in a fresh app (drive_order), the diameter stayed 0 with 0.9244 µm/px in force. The default
-    is now OWED to the image and paid at the first scale in force: 90 px at the validated 0.933, 111 at
-    the objective's 0.755."""
+    is now OWED to the image and paid at the first MEASURED scale in force: 90 px at the validated 0.933.
+
+    Until 2026-09-21 the objective's 0.755 paid it too, at 111 px. The objective pick is the table's number,
+    not a measurement (24% off the 18-well slide's measured scale), so now it pays nothing: the default stays
+    auto and owed, and the well diameter entered afterwards pays it."""
+    from raman.imaging.image_scale import measurement_scale
     f, _cov, _host = _find_wells(_app, monkeypatch, before=lambda g: (
         _scale_readouts(g), _seg_readouts(g)))
     f._slide_region_rows[0][1].setCurrentIndex(1)         # named, with no scale in force
@@ -1322,13 +1326,17 @@ def test_the_cell_diameter_default_arrives_with_the_first_scale_after_the_wells_
     f._refresh_slide_regions_summary()                    # a drag, a landmark: the panel refreshes...
     f._refresh_slide_regions_summary()
     assert sum("left at auto" in m for m in f._logged) == 1,         f"...and a debt with no scale to pay it is said once, not on every refresh: {f._logged}"
-    if scale_arrives == "well diameter":
-        f._slide_wells_diameter_mm.setValue(_MM_AT_VALIDATED)
-    else:
+    if objective_first:
         _pick_objective(f, "10× (0.3)")
-    assert f._seg_mosaic_diam.value() == px, "the default was not paid when the scale came into force"
+        assert measurement_scale(f._state)[1] == "objective", "control: the objective's scale is in force"
+        assert f._seg_mosaic_diam.value() == 0, "the objective's table value paid the cell diameter"
+        f._refresh_slide_regions_summary()
+        assert sum("left at auto" in m for m in f._logged) == 1, \
+            f"the debt is still owed, and said once, not again on every refresh under the objective: {f._logged}"
+    f._slide_wells_diameter_mm.setValue(_MM_AT_VALIDATED)
+    assert f._seg_mosaic_diam.value() == 90, "the default was not paid when a measured scale came into force"
     assert f._seg_mosaic_diam_um.value() == pytest.approx(84.0, abs=0.5)
-    assert any(f"cell diameter set to {px} px" in m for m in f._logged), f._logged
+    assert any("cell diameter set to 90 px" in m for m in f._logged), f._logged
 
 
 @pytest.mark.parametrize("field", ["µm", "px"])

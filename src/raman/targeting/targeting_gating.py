@@ -602,11 +602,23 @@ class GatingMixin(_Base):
         from raman.core import qt_worker as _qw
         from raman.imaging import debris_exclusion as _pre_dbx
         from raman.imaging.image_scale import measurement_scale as _ms_debris
+        from raman.targeting.targeting_segmentation import cells_of_well, chosen_well
         cells = self._state.get("mosaic_cells") or []
         bf = self._state.get("bf_img")
         if not cells or bf is None:
             self._log("Remove debris: load the bright field and segment the cells first.", color="red")
             return
+        # "Apply to" (Segment Cells): ONE well's objects are judged, snapshotted, checked and marked, and no
+        # other well's; so a well segmented again on its own can be judged again without restoring the
+        # verdicts every other well already carries.
+        well = chosen_well(self)
+        where = f" in well {well}" if well else " on this image"
+        if well:
+            cells = cells_of_well(self, well)
+            if not cells:
+                self._log(f"Remove debris: well {well} holds no cells. Segment it first, or choose another "
+                          f"well under “Apply to”.", color="red")
+                return
         # A second press on an image that already carries debris exclusions. `debris_exclusion.mark`
         # NEVER rewrites an existing debris record — deliberate, and tested, because that record is the
         # evidence the verdict was judged on — so the pass would re-judge every object for minutes and
@@ -625,10 +637,10 @@ class GatingMixin(_Base):
         # handler's own unjudged-darkness line says to "run it again to bring the darkness arm in".
         _already = sum(1 for c in cells if c.get("excl_reason") == _pre_dbx.REASON)
         if _already:
-            self._log(f"Remove debris: {_already} of {len(cells)} object(s) on this image are already "
+            self._log(f"Remove debris: {_already} of {len(cells)} object(s){where} are already "
                       f"excluded as debris, and a verdict already on record is never re-judged. Press "
                       f"Restore Debris Exclusions first, then Remove Debris again to run the rule over "
-                      f"every object.", color="orange")
+                      f"every object{where}.", color="orange")
             return
         self._set_debris_progress(0.0)      # the panel's own bar, up for the whole pass
         # Read on the GUI thread, before the worker starts — a widget must never be touched off it.
@@ -709,7 +721,7 @@ class GatingMixin(_Base):
                 _logger.warning("dropped stale debris verdicts: computed for %s, active is %s",
                                 for_well, active)
                 return
-            current = self._state.get("mosaic_cells") or []
+            current = cells_of_well(self, well) if well else (self._state.get("mosaic_cells") or [])
             if _identity(current) != judged:
                 self._log("Remove debris: the cells changed while the rule was running (a new "
                           "segmentation, a cell edit or another image), so its verdicts no longer "
@@ -757,7 +769,7 @@ class GatingMixin(_Base):
                 f" (the rule's {_min_um2:g} µm² at {float(_upp):.4f} µm/px"
                 + (f" from {pol['um_per_px_source']}" if pol.get("um_per_px_source") else "") + ")")
             self._log(f"Excluded {len(marked)} of {len(current)} "
-                      f"object(s) as debris (rule {pol.get('rule')}, minimum area "
+                      f"object(s){where if well else ''} as debris (rule {pol.get('rule')}, minimum area "
                       f"{pol.get('min_area_px')} px²{_at}{_dark}; the rule was validated at "
                       f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
                       f"point list and from every statistic; press Restore Debris Exclusions to undo.")
@@ -826,9 +838,14 @@ class GatingMixin(_Base):
 
     def _on_restore_debris(self):
         """Undo every debris exclusion, audited. Other reasons are untouched: a manual click and a
-        gate polygon are different decisions and Restore All is about this rule."""
+        gate polygon are different decisions and Restore All is about this rule.
+
+        With a well chosen under "Apply to" (Segment Cells), only that well's debris verdicts are undone —
+        the step Remove Debris names before it judges that well again."""
         from raman.imaging import debris_exclusion as _dbx
-        freed = _dbx.restore(self._state.get("mosaic_cells") or [])
+        from raman.targeting.targeting_segmentation import cells_of_well, chosen_well
+        well = chosen_well(self)
+        freed = _dbx.restore(cells_of_well(self, well) if well else (self._state.get("mosaic_cells") or []))
         if freed:
             self._mark_dirty()
         self._invalidate_sample_pts_cache()
@@ -850,7 +867,7 @@ class GatingMixin(_Base):
         self._rerender_coverage()
         self._refresh_cov_counts()
         self._apply_layer_display()
-        self._log(f"Restored {len(freed)} debris exclusion(s).")
+        self._log(f"Restored {len(freed)} debris exclusion(s)" + (f" in well {well}." if well else "."))
 
     def _refresh_blank_overlay(self):
         """Draw the stored blank pixel positions on the Targeting Setup BF as

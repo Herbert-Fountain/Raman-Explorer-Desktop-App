@@ -1377,8 +1377,14 @@ class SlideRegionsMixin(_Base):
         row._region_label = lbl                        # noqa: SLF001 - renumbered below
         row._region_color = color
         row._well_circle = dict(circle) if circle is not None else None
+        # A click on the name chooses this well under "Apply to" (Segment Cells), read from the row's combo
+        # at the moment of the click, so a well re-chosen in the row is the one chosen. (The "Apply to"
+        # tooltip says so; this label's own tooltip is the fit verdict's.)
+        from qtpy.QtCore import Qt
+        lbl.setCursor(Qt.CursorShape.PointingHandCursor)
         rl.addWidget(lbl)
         combo = QComboBox()
+        lbl.mousePressEvent = lambda _e, c=combo: self._choose_seg_scope(c.currentData() or "")
         combo.addItem("Choose a well", "")
         for wid in self._slide_region_wells(include=well_id):
             combo.addItem(wid, wid)
@@ -1973,6 +1979,11 @@ class SlideRegionsMixin(_Base):
                 "Split this slide's segmentation across the coverslips and save each as a well, so "
                 "the Experiment window can compare them.")
         self._sync_seg_by_region_enabled()
+        # "Apply to" lists the named wells, so it follows every change to them. getattr: the panel's test
+        # stand-ins bind this method without the Segment Cells half of the window.
+        _scope_sync = getattr(self, "_sync_seg_scope_combo", None)
+        if callable(_scope_sync):
+            _scope_sync()
         if not regions and not dupes and not offframe:
             summary.setVisible(False)
             coverage.setVisible(False)

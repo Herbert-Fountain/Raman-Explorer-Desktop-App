@@ -74,6 +74,14 @@ SCALE_SOURCE_WORDS = {
     SCALE_SOURCE_WELL_GEOMETRY: "the well diameter you entered",
 }
 
+#: The sources that MEASURED this image's pixel: its own metadata, the wells' moulded diameter over the
+#: diameter the detector measured, and the landmark fit. The objective pick is trusted (it can name its
+#: origin) but not measured — it is the Keyence table's number for the lens, and on these exports it has
+#: been the least trustworthy number in the chain: 0.755 µm/px on the 18-well slide, whose wells measure
+#: ~0.93, 24% off. A size converted into pixels on the operator's behalf, such as the well slide's validated
+#: cell diameter, is converted only at one of these.
+MEASURED_SCALE_SOURCES = frozenset({SCALE_SOURCE_FIT, SCALE_SOURCE_METADATA, SCALE_SOURCE_WELL_GEOMETRY})
+
 
 def measurement_scale(state):
     """The µm/px a MEASUREMENT may use and where it came from: ``(um_per_px, source)``.

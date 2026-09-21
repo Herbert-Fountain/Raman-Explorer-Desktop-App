@@ -1516,6 +1516,15 @@ class DisplayMixin(_Base):
         # against wells that are not on this image.
         self._state["slide_region_wells"] = {}
         self._clear_region_boxes()
+        # ...and "Apply to" names none of them any more: a new image starts at All wells, quietly (the next
+        # re-list of the wells would otherwise report the old slide's well as one that went away).
+        _scope = getattr(self, "_seg_scope_combo", None)
+        if _scope is not None:
+            _scope.blockSignals(True)
+            try:
+                _scope.setCurrentIndex(0)
+            finally:
+                _scope.blockSignals(False)
         self._bf_detail.clear()
         self._lod_detail_region["box"] = None   # stale crop must not be reused
         # A new/different BF is a different field of view, so EVERY color is stale: its plane, overlay

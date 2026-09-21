@@ -567,6 +567,54 @@ def outline_index_of_cells(cells, outlines):
     return idx
 
 
+def _in_well_mask(cells, well_id, regions, shapes):
+    """Per cell, is it FILED UNDER ``well_id``? The rule :func:`region_of_point` states — box and disc, every
+    edge inclusive, a tie between overlapping wells broken by sorted id — run vectorised
+    (:func:`outline_index_of_cells` over the wells in sorted order is exactly that rule)."""
+    regions = regions or {}
+    if well_id not in regions:
+        return [False] * len(cells)
+    order = sorted(regions)
+    shapes = normalize_well_shapes(shapes)
+    idx = outline_index_of_cells(cells, [(regions[w], shapes.get(w)) for w in order])
+    k = order.index(well_id)
+    return [int(i) == k for i in idx]
+
+
+def cells_in_well(cells, well_id, regions, shapes=None) -> list:
+    """The cells filed under ``well_id`` — the ones the export names for it and Save Slide Wells writes into
+    it — as the live objects, in their order. ``[]`` for a well that is not in ``regions``."""
+    cells = list(cells or [])
+    return [c for c, inside in zip(cells, _in_well_mask(cells, well_id, regions, shapes)) if inside]
+
+
+def replace_well_cells(cells, well_id, new_cells, regions, shapes=None, *, first_id) -> tuple:
+    """Segmenting ONE well again: its cells out, the new ones in, and nothing else touched.
+
+    Returns ``(merged, removed, added)``. ``merged`` keeps every cell NOT filed under ``well_id`` as the very
+    object it was — same id, outline, exclusion and verdict — in its order, followed by the new cells. Each
+    new cell is a copy renumbered from ``first_id`` upward, never an id already used: exclusions, debris
+    verdicts, the exclusion audit log, fluorescence readouts and a band plan are all keyed by cell id, and a
+    reused id would attach an old cell's record to a new one. ``removed`` are the replaced cells, for the
+    caller to withdraw and audit what hung off them.
+    """
+    cells = list(cells or [])
+    inside = _in_well_mask(cells, well_id, regions, shapes)
+    kept = [c for c, i in zip(cells, inside) if not i]
+    removed = [c for c, i in zip(cells, inside) if i]
+    added = [dict(c, id=n) for n, c in enumerate(new_cells or [], start=int(first_id))]
+    return kept + added, removed, added
+
+
+def well_seg_params(seg_params, well_id) -> dict:
+    """The segmentation record for ONE well: its own, when it was segmented again on its own (the record's
+    ``per_well`` map), else the slide-wide record it inherited. The map of every well's record is left out,
+    because the answer describes that well alone — as a well's saved bundle must."""
+    rec = dict(seg_params or {})
+    own = (rec.pop("per_well", None) or {}).get(well_id)
+    return dict(own) if isinstance(own, dict) else rec
+
+
 def assign_cells_to_regions(cells, regions: dict, shapes: dict | None = None) -> dict:
     """Split a parent-frame segmentation into per-coverslip buckets by CENTROID.
 
@@ -777,7 +825,8 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
         # first well of the real 18-well slide, 43.7 mm for the last, at fit RMS 0.000 µm.
         state["landmarks"] = _lmk.landmarks_shifted(landmarks, ox, oy)
         state["crop_origin"] = (ox, oy)          # what those pixels are relative to, recorded not implied
-        state["seg_params"] = dict(seg_params)
+        # THIS well's record: its own if it was segmented again on its own, else the slide-wide one.
+        state["seg_params"] = well_seg_params(seg_params, well_id)
         state["um_per_px"] = um_per_px
         state["image_um_per_px"] = image_um_per_px
         state["image_um_per_px_source"] = image_um_per_px_source

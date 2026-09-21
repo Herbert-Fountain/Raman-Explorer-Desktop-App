@@ -321,6 +321,22 @@ def readouts_changed_since(basis, fl, cells, cid) -> bool:
     return any(basis.get(k) is not None and basis.get(k) != live[k] for k in ("rot", "offset"))
 
 
+def cells_missing_readout(cells, cid) -> list:
+    """The KEPT (not excluded) outlined cells with no readout for ``cid`` while other cells have one: cells added
+    after the last Compute Per-Cell Readouts — a well segmented again on its own, a hand-drawn outline. Compute
+    gives every outlined cell a value (NaN counts as one), so a None on an outlined cell was never computed; a
+    cell with no outline is left out, because Compute cannot give it one. ``[]`` when no cell has a readout for
+    ``cid`` at all: that color is "not computed", said by its own rule. An excluded cell is not counted: no gate
+    targets it and its Raman is left out of analysis."""
+    def _has(c):
+        per = c.get("fl")
+        return isinstance(per, dict) and per.get(cid) is not None
+    cells = cells or []
+    if not any(_has(c) for c in cells):
+        return []
+    return [c for c in cells if not c.get("excluded") and c.get("outline") and not _has(c)]
+
+
 def readout_status_text(fl: dict, cells: list | None) -> str:
     """Per-color readout status line, e.g. ``"Readouts: Blue ✓ · Green out of date · Red not loaded"``.
 
@@ -331,7 +347,8 @@ def readout_status_text(fl: dict, cells: list | None) -> str:
     (Object mode)`` (the color's mode is Object — :func:`measures_intensity` — so Compute skips it: readouts
     it holds are from an earlier compute and never shown as ✓, and "out of date" would ask for a recompute
     it never gets), ``not computed`` (no cell has a non-None readout for it; NaN counts as computed;
-    provenance alone does not count), ``out of date`` (:func:`readouts_out_of_date`), else ``✓``.
+    provenance alone does not count), ``out of date`` (:func:`readouts_out_of_date`), ``missing for N
+    cells`` (:func:`cells_missing_readout`: kept cells added since the last compute), else ``✓``.
     ``"Readout Not Computed"`` when no channel record exists at all. ``readout_error`` is runtime-only
     (never persisted).
     """
@@ -358,6 +375,8 @@ def readout_status_text(fl: dict, cells: list | None) -> str:
             status = "not computed"
         elif readouts_out_of_date(fl, s.cid):
             status = "out of date"
+        elif missing := len(cells_missing_readout(cells, s.cid)):
+            status = f"missing for {missing} cell{'' if missing == 1 else 's'}"
         else:
             status = "✓"
         parts.append(f"{s.label} {status}")
