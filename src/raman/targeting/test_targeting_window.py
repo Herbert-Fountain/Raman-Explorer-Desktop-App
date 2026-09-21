@@ -4828,7 +4828,7 @@ def test_append_acquisition_sits_directly_above_fit_accuracy(_app):
 # Slide Regions panel repeated the very bug that guard was written for.
 
 def _slide_regions_panel(state=None):
-    """Build the REAL 'Slide Regions' group into a stand-in panel that mimics the live coverage
+    """Build the REAL 'Slide Wells' group into a stand-in panel that mimics the live coverage
     column — including the TRAILING STRETCH the focal-Z builder appends, which is the thing a plain
     addWidget() lands behind."""
     from qtpy.QtWidgets import QVBoxLayout, QWidget, QGroupBox
@@ -4885,11 +4885,11 @@ def test_slide_regions_is_not_stranded_after_the_trailing_stretch(_app):
     operator could not find the only entry point to the multi-coverslip workflow."""
     _f, cov, _h = _slide_regions_panel()
     titles = _cov_titles(cov)
-    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
-    idx = titles.index("Slide Regions")
+    assert "Slide Wells" in titles, f"panel not built at all: {titles}"
+    idx = titles.index("Slide Wells")
     stretches = [i for i in range(cov.count()) if cov.itemAt(i).spacerItem() is not None]
     assert stretches, "fixture must model the live column's trailing stretch"
-    assert idx < min(stretches), "Slide Regions must sit BEFORE the trailing stretch, not after it"
+    assert idx < min(stretches), "Slide Wells must sit BEFORE the trailing stretch, not after it"
 
 
 # ---- Slide Regions: the split survives a save/reload ----
@@ -5144,8 +5144,8 @@ def test_slide_regions_sits_directly_below_fit_accuracy(_app):
     # cues sit together" — the landmark-coverage warning it owns belongs next to the fit readout.
     _f, cov, _h = _slide_regions_panel()
     titles = _cov_titles(cov)
-    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
-    assert titles.index("Slide Regions") == titles.index("Fit Accuracy & Laser Spot") + 1
+    assert "Slide Wells" in titles, f"panel not built at all: {titles}"
+    assert titles.index("Slide Wells") == titles.index("Fit Accuracy & Laser Spot") + 1
 
 
 def test_append_is_greyed_out_until_a_cell_has_actually_been_measured(_app):

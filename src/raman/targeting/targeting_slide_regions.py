@@ -150,13 +150,13 @@ _SEG_BY_REGION_WORDING = {
 
 class SlideRegionsMixin(_Base):
     def _build_slide_regions_section(self, cov_layout):
-        """Build the Slide Regions panel — a draw button, a summary of the drawn regions, and the
-        landmark-coverage warning — and add it to the coverage column, just below the fit-accuracy
-        readout so the two calibration cues sit together."""
+        """Build the Slide Wells panel — Find Wells, a draw button, a summary of the drawn regions,
+        and the landmark-coverage warning — and add it to the coverage column, just below the
+        fit-accuracy readout so the two calibration cues sit together."""
         from qtpy.QtWidgets import (
             QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
         )
-        grp = QGroupBox("Slide Regions")
+        grp = QGroupBox("Slide Wells")
         grp.setToolTip(
             "For one stitched image that holds several coverslips: put a box on the image over each "
             "coverslip and say which well it is. The whole slide is then segmented and exported "
@@ -166,9 +166,10 @@ class SlideRegionsMixin(_Base):
             "One stitched slide holding several coverslips → segment once and split the results back "
             "to per-well coverslips. Fluorescence stays comparable across coverslips (the "
             "illumination is corrected once on the whole slide, never per crop).<br>"
-            "① Say how many coverslips and press “Place Boxes” — a coloured box appears "
-            "<b>on the image</b> for each. Drag one by its middle to move it, by a corner to "
-            "resize, then pick that coverslip's well from its row below.<br>"
+            "① Press “Find Wells” for round PDMS wells, or say how many coverslips and press "
+            "“Place Boxes” — a coloured outline appears <b>on the image</b> for each. Drag one by "
+            "its middle to move it, by a corner or edge to resize, then pick that well from its "
+            "row below.<br>"
             "② “Save Slide Wells” makes each coverslip a well (needs an open experiment). "
             "You can do this <b>before segmenting</b>.<br>"
             "③ Later: tick “Segment each coverslip separately” under Segment Cells, run it, and "
@@ -195,14 +196,15 @@ class SlideRegionsMixin(_Base):
         _cl.addStretch(1)
         v.addWidget(_count_row)
 
+        v.addWidget(self._build_find_wells_row())
         btn = QPushButton("Place Boxes")
         btn.setToolTip("Put one box on the image per coverslip, spread across the slide. Drag each "
                        "onto its coverslip, resize by a corner, then choose its well below.")
         btn.clicked.connect(self._on_place_region_boxes)
         self._slide_regions_btn = btn
         v.addWidget(btn)
-        add_btn = QPushButton("Add One More Box")
-        add_btn.setToolTip("Add a single extra box, the same size as the last one.")
+        add_btn = QPushButton("Add One More Well")
+        add_btn.setToolTip("Add a single extra well outline, the same size as the last one.")
         add_btn.clicked.connect(self._on_add_region_box)
         self._slide_regions_add_btn = add_btn
         v.addWidget(add_btn)
@@ -250,6 +252,153 @@ class SlideRegionsMixin(_Base):
             cov_layout.insertWidget(_stretch, grp)
         self._grp_slide_regions = grp          # so the left column can scroll the operator to it
         self._refresh_slide_regions_summary()
+
+    def _build_find_wells_row(self):
+        """"Find Wells", the shape choice and the expected count, stacked in a form layout.
+
+        A form layout and spelled-out labels, per the house rule: "Expected wells", not "N=". The
+        shape choice is two radio buttons rather than a combo because there are exactly two answers
+        and the operator should be able to see both without opening anything.
+        """
+        from qtpy.QtWidgets import (
+            QFormLayout, QHBoxLayout, QPushButton, QRadioButton, QSpinBox, QVBoxLayout, QWidget,
+        )
+        box = QWidget()
+        outer = QVBoxLayout(box)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+
+        find = QPushButton("Find Wells")
+        find.setToolTip("Find the wells automatically from the slide's own texture — the well floors "
+                        "are flat where the PDMS around them is not. Reads a reduced overview of the "
+                        "image already loaded, not the whole frame, so it costs seconds.")
+        find.clicked.connect(self._on_find_wells)
+        self._slide_wells_find_btn = find
+        outer.addWidget(find)
+
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(4)
+        shape_row = QWidget()
+        sl = QHBoxLayout(shape_row)
+        sl.setContentsMargins(0, 0, 0, 0)
+        self._slide_wells_shape_rects = QRadioButton("Rectangles")
+        self._slide_wells_shape_circles = QRadioButton("Circles")
+        self._slide_wells_shape_circles.setChecked(True)
+        self._slide_wells_shape_rects.setToolTip("Square or rectangular coverslips. There is no "
+                                                "detector for these — place them with “Place Boxes”.")
+        self._slide_wells_shape_circles.setToolTip("Round wells, such as 6 mm PDMS wells.")
+        sl.addWidget(self._slide_wells_shape_circles)
+        sl.addWidget(self._slide_wells_shape_rects)
+        sl.addStretch(1)
+        form.addRow("Shape", shape_row)
+
+        spin = QSpinBox()
+        spin.setRange(0, 24)                 # 0 = let the detector decide; 24 = the plate's own limit
+        spin.setValue(18)
+        spin.setToolTip("How many wells you expect. Zero lets the detector decide, which is the right "
+                        "answer when you do not know — it is a check on the detector, not an input "
+                        "to it, and a count that disagrees is reported rather than forced.")
+        spin.wheelEvent = lambda e: e.ignore()
+        self._slide_wells_expected = spin
+        form.addRow("Expected wells", spin)
+        outer.addLayout(form)
+        return box
+
+    # --- Find Wells ------------------------------------------------------------------------------
+
+    def _on_find_wells(self):
+        """Find the wells on the loaded slide, on a worker thread, from a strided overview.
+
+        The overview is Task 5's ``well_detection.overview_from_array`` over ``state["bf_img"]`` — the
+        plane the canvas shows — and NOT a re-read of ``bf_path``: when a slide-cut well is open,
+        ``bf_img`` is a CROP of that file (``well_swap`` reads it with ``roi=``), so circles found in
+        the file would be drawn displaced by the crop origin. Striding the resident plane is also one
+        ~15 MB owned copy and no I/O. This panel deliberately has no reader of its own:
+        ``well_detection`` owns the one overview path, with the pyramid-level and planar-axes guards a
+        copy would have to re-find.
+
+        Detection itself is seconds, so it goes through ``qt_worker.run_task``: a UI thread that stops
+        for several seconds is the failure this workflow has already shipped twice. ``plane`` is taken
+        here, on the UI thread, so a bright field loaded mid-detection cannot change what is detected.
+        """
+        from raman.app import dialogs
+        from raman.core import qt_worker
+        plane = (self._state or {}).get("bf_img")
+        if plane is None:
+            dialogs.warn(self, "Load the slide's bright field first, then press Find Wells.")
+            return
+        rects = getattr(self, "_slide_wells_shape_rects", None)
+        if rects is not None and rects.isChecked():
+            # The shape choice offers Rectangles and nothing detects them. Running the circle
+            # detector anyway would hand a coverslip slide a set of circles, and its per-well pass
+            # drops every detection outside the circle — cells lost with no message.
+            dialogs.warn(self, "Find Wells only finds round wells, by the flat floor inside each "
+                               "one. This slide is set to Rectangles, so place the outlines with "
+                               "“Place Boxes”, or choose Circles and press Find Wells again.")
+            return
+        want = int(self._slide_wells_expected.value())
+        self._slide_wells_find_btn.setEnabled(False)
+        self._log("Finding wells from a reduced overview of the slide…")
+
+        def _work(task=None):
+            from raman.imaging import well_detection
+            ov = well_detection.overview_from_array(plane)
+            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None))
+            return [self._well_record(w, ov.stride) for w in found]
+
+        qt_worker.run_task(_work, on_done=self._apply_found_wells,
+                           on_error=self._find_wells_failed,
+                           owner=self, name="find_wells", group="find_wells")
+
+    @staticmethod
+    def _well_record(well, stride):
+        """One detected ``Well`` as the panel's record, in FULL-RESOLUTION parent pixels.
+
+        The body is Task 5's ``well_detection.well_to_state`` — the ONE statement of the
+        ``slide_region_wells`` record, carrying the whole fit (``ang_coverage`` and
+        ``texture_cue_frac`` included) and the detector id the ``Well`` itself reports — plus what
+        only this panel needs: ``row``/``col``, by which ``_apply_found_wells`` refuses a grid it
+        cannot name, and ``overview_stride`` as provenance. ``_circle_state`` keeps only the geometry,
+        the fit and the detector, so neither extra is saved.
+        """
+        from raman.imaging.well_detection import well_to_state
+        return {**well_to_state(well), "row": int(well.row), "col": int(well.col),
+                "overview_stride": int(stride)}
+
+    def _find_wells_failed(self, exc):
+        from raman.app import dialogs
+        self._slide_wells_find_btn.setEnabled(True)
+        _logger.exception("well detection failed", exc_info=exc)
+        dialogs.warn(self, f"The wells could not be found automatically: {exc}\n\nPlace them by hand "
+                           f"with “Place Boxes”, or with “Add One More Well”.")
+
+    def _apply_found_wells(self, found):
+        """Put one circle per detected well on the image, or refuse a grid that cannot be named."""
+        from raman.app import dialogs
+        self._slide_wells_find_btn.setEnabled(True)
+        found = list(found or [])
+        if not found:
+            dialogs.warn(self, "No wells were found on this slide. Place them by hand with "
+                               "“Place Boxes”, or with “Add One More Well”.")
+            return
+        rows = 1 + max(int(w.get("row", 0)) for w in found)
+        cols = 1 + max(int(w.get("col", 0)) for w in found)
+        refusal = grid_refusal(rows, cols)
+        if refusal:
+            # Refused BEFORE anything is placed: a well id outside A1..D6 files its returned spectra
+            # under no well at all, and the operator can only fix that here.
+            dialogs.warn(self, refusal)
+            return
+        self._clear_region_boxes()
+        for well in found:
+            self._add_region_box(circle=well)
+        self._sync_slide_regions_from_boxes()
+        want = int(self._slide_wells_expected.value())
+        note = "" if not want or want == len(found) else \
+            f"  You expected {want} — the detector is reporting what it measured, not what it was told."
+        self._log(f"Found {len(found)} well(s) — {rows} row(s) by {cols} column(s). Drag a circle to "
+                  f"move it, drag its edge to resize, then choose each one's well below.{note}")
 
     # --- the boxes, drawn on the main image ------------------------------------------------------
 
@@ -328,7 +477,7 @@ class SlideRegionsMixin(_Base):
         want = int(spin.value()) if spin is not None else 1
         have = len(getattr(self, "_slide_region_rows", []))
         if have >= want:
-            self._log(f"{have} box(es) already on the slide; use “Add One More Box”, or Remove to "
+            self._log(f"{have} box(es) already on the slide; use “Add One More Well”, or Remove to "
                       f"take one off.")
             return
         extent = self._bf_extent()
@@ -350,8 +499,15 @@ class SlideRegionsMixin(_Base):
         y = (h - bh) / 2.0
         return (x, y, bw, bh)
 
-    def _add_region_box(self, rect=None, well_id=None):
-        """Add one box to the canvas plus its row. ``rect`` is ``(x, y, w, h)`` in PARENT pixels."""
+    def _add_region_box(self, rect=None, well_id=None, circle=None):
+        """Add one well outline to the canvas plus its row.
+
+        ``rect`` is ``(x, y, w, h)`` in PARENT pixels; ``circle`` is a well record
+        (``{"cx", "cy", "r", "fit", ...}``) and takes precedence. A circle is drawn as a
+        ``pg.CircleROI`` whose bounds ALLOW its centre outside the frame (:func:`circle_bounds`), and
+        its radius is read from the record rather than from the box: the box is derived and clipped,
+        the circle is the truth (design §4).
+        """
         import pyqtgraph as pg
         from qtpy.QtCore import QRectF
         from qtpy.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
@@ -361,7 +517,7 @@ class SlideRegionsMixin(_Base):
         if rows is None:
             rows = self._slide_region_rows = []
         extent = self._bf_extent()
-        if rect is None:
+        if rect is None and circle is None:
             if rows:                                   # copy the last box: coverslips match
                 last = rows[-1][0].size()
                 bw, bh = float(last[0]), float(last[1])
@@ -375,9 +531,15 @@ class SlideRegionsMixin(_Base):
             rect = (x, y, bw, bh)
 
         color = _REGION_COLORS[len(rows) % len(_REGION_COLORS)]
-        bounds = QRectF(0.0, 0.0, *extent) if extent is not None else None
-        roi = pg.RectROI([rect[0], rect[1]], [rect[2], rect[3]],
-                         pen=pg.mkPen(color, width=3), maxBounds=bounds)
+        if circle is not None:
+            d = 2.0 * float(circle["r"])
+            bounds = QRectF(*circle_bounds(extent, d)) if extent is not None else None
+            roi = pg.CircleROI([float(circle["cx"]) - d / 2.0, float(circle["cy"]) - d / 2.0],
+                               [d, d], pen=pg.mkPen(color, width=3), maxBounds=bounds)
+        else:
+            bounds = QRectF(0.0, 0.0, *extent) if extent is not None else None
+            roi = pg.RectROI([rect[0], rect[1]], [rect[2], rect[3]],
+                             pen=pg.mkPen(color, width=3), maxBounds=bounds)
         roi.setZValue(12)                              # above the image, below the landmark dots
         self._plot.addItem(roi)
         roi.sigRegionChangeFinished.connect(self._sync_slide_regions_from_boxes)
@@ -388,10 +550,11 @@ class SlideRegionsMixin(_Base):
         lbl = QLabel("")
         row._region_label = lbl                        # noqa: SLF001 - renumbered below
         row._region_color = color
+        row._well_circle = dict(circle) if circle is not None else None
         rl.addWidget(lbl)
         combo = QComboBox()
         combo.addItem("Choose a well", "")
-        for wid in self._slide_region_wells():
+        for wid in self._slide_region_wells(include=well_id):
             combo.addItem(wid, wid)
         if well_id:
             idx = combo.findData(well_id)
@@ -408,9 +571,16 @@ class SlideRegionsMixin(_Base):
         self._renumber_region_rows()
         return roi
 
-    def _slide_region_wells(self):
-        """Every plate well that is not already acquired. Needs no experiment: without one nothing is
-        acquired yet, and ``assign_regions`` refuses an acquired well again at commit time."""
+    def _slide_region_wells(self, include=None):
+        """Every plate well this row may be set to: the non-acquired ones, plus ``include``.
+
+        ``include`` is the well the row ALREADY holds, and it is why this argument exists. An acquired
+        well is (correctly) not offered as a NEW destination — ``assign_regions`` refuses it at commit
+        time — but dropping it from a row that is being RESTORED left that row's combo on "Choose a
+        well", and the next ``_sync_slide_regions_from_boxes`` then deleted the well's region from
+        state entirely. The operator saw a box on the image and an empty combo, and their split was
+        gone. A well already named by a row is therefore always in its own combo, and in no other's.
+        """
         from raman.session.capture_split import plate_well_ids
         exp_of = (self._targeting_shared or {}).get("get_experiment")
         exp = None
@@ -419,23 +589,40 @@ class SlideRegionsMixin(_Base):
         except Exception:
             _logger.debug("experiment unavailable while listing wells", exc_info=True)
         ids = list(plate_well_ids())
-        if exp is None:
-            return ids
-        try:
-            return [w for w in ids if exp.well_status_of(w) != "acquired"]
-        except Exception:
-            _logger.debug("well status unavailable; offering every well", exc_info=True)
-            return ids
+        if exp is not None:
+            try:
+                ids = [w for w in ids if exp.well_status_of(w) != "acquired"]
+            except Exception:
+                _logger.debug("well status unavailable; offering every well", exc_info=True)
+        if include and include not in ids:
+            ids = sorted([*ids, str(include)])
+        return ids
 
     def _renumber_region_rows(self):
-        """Label rows from their CURRENT position, with a swatch matching the box on the image."""
-        for i, (_roi, _combo, row) in enumerate(getattr(self, "_slide_region_rows", []), start=1):
+        """Label rows from their CURRENT position, with a swatch matching the outline on the image.
+
+        A circle's row carries what was MEASURED — its diameter, and whether its radius was fitted or
+        borrowed from the slide's consensus. "CHECK THIS FIT" is upper-case because it is the only
+        thing on this panel an operator must act on, and a lower-case verdict in a column of eighteen
+        identical rows is not read.
+        """
+        from raman.imaging.image_scale import measurement_scale
+        upp = measurement_scale(self._state)[0]
+        for i, (roi, _combo, row) in enumerate(getattr(self, "_slide_region_rows", []), start=1):
             lbl = getattr(row, "_region_label", None)
             if lbl is None:
                 continue
             r, g, b = getattr(row, "_region_color", (230, 159, 0))
-            lbl.setText(f'<span style="color:rgb({r},{g},{b}); font-size:15px;">&#9632;</span> '
-                        f'Coverslip {i}')
+            swatch = f'<span style="color:rgb({r},{g},{b}); font-size:15px;">&#9632;</span> '
+            circle = getattr(row, "_well_circle", None)
+            if circle is None:
+                lbl.setText(swatch + f"Coverslip {i}")
+                continue
+            radius = float(roi.size()[0]) / 2.0     # the outline on the image is the truth
+            verdict, why = fit_verdict(circle.get("fit"))
+            shown = verdict.upper() if verdict == "check this fit" else verdict
+            lbl.setText(swatch + f"Well {i}  {diameter_text(radius, upp)}  {shown}")
+            lbl.setToolTip(why)
 
     def _remove_region_box(self, roi, row_widget):
         rows = getattr(self, "_slide_region_rows", [])
@@ -460,33 +647,77 @@ class SlideRegionsMixin(_Base):
         self._renumber_region_rows()
 
     def _sync_slide_regions_from_boxes(self, *_a):
-        """The boxes are the truth; mirror them into ``_state`` and refresh everything gated on it.
+        """The outlines are the truth; mirror them into ``_state`` and refresh everything gated on it.
 
-        A box with no well chosen is simply not in the mapping yet — it is still on screen, so the
-        operator can place all the boxes first and name them afterwards.
+        A row with no well chosen is simply not in the mapping yet — it is still on screen, so the
+        operator can place every outline first and name them afterwards. A well named by TWO rows is
+        refused rather than collapsed (:func:`regions_from_rows`), and the refusal is reported in the
+        summary with the well's own name.
         """
-        regions = {}
-        for roi, combo, _row in getattr(self, "_slide_region_rows", []):
+        rows = getattr(self, "_slide_region_rows", [])
+        pairs, wells = [], {}
+        for roi, combo, row in rows:
             wid = combo.currentData() or ""
-            if not wid:
-                continue
             p, s = roi.pos(), roi.size()
-            regions[wid] = (float(p[0]), float(p[1]), float(s[0]), float(s[1]))
+            box = (float(p[0]), float(p[1]), float(s[0]), float(s[1]))
+            pairs.append((wid, box))
+            circle = getattr(row, "_well_circle", None)
+            if wid and circle is not None:
+                wells[wid] = self._circle_state(circle, box)
+        regions, duplicates = regions_from_rows(pairs)
+        wells = {w: rec for w, rec in wells.items() if w in regions}
+        self._slide_wells_duplicates = duplicates
         if regions != ((self._state or {}).get("slide_regions") or {}):
             self._state["slide_regions"] = regions
             self._mark_dirty()
+        if wells != ((self._state or {}).get("slide_region_wells") or {}):
+            self._state["slide_region_wells"] = wells
+            self._mark_dirty()
         self._refresh_slide_regions_summary()
 
+    @staticmethod
+    def _circle_state(circle, box):
+        """One circle's stored record, with its geometry taken from the OUTLINE ON THE IMAGE.
+
+        The fit and the detector ride along as provenance, but ``cx``/``cy``/``r`` come from the ROI,
+        because the operator is allowed to drag and resize it. A circle moved off the fitted geometry
+        is marked ``operator_edited`` and stops claiming the detector's RMS: a hand-placed circle with
+        a fitted well's "fit good" beside it would be a fabricated quality number.
+        """
+        x, y, w, _h = box
+        r = float(w) / 2.0
+        cx, cy = float(x) + r, float(y) + r
+        moved = (abs(cx - float(circle["cx"])) > 0.5 or abs(cy - float(circle["cy"])) > 0.5
+                 or abs(r - float(circle["r"])) > 0.5)
+        fit = dict(circle.get("fit") or {})
+        if moved:
+            fit = {"rms_px": None, "inlier_frac": None, "radius_fixed": False}
+        return {"kind": "circle", "cx": cx, "cy": cy, "r": r, "fit": fit,
+                "detector": str(circle.get("detector") or ""), "operator_edited": bool(moved)}
+
     def _restore_region_boxes(self):
-        """Rebuild the boxes on the image from ``_state`` — a session load, or a well swap."""
+        """Rebuild the outlines on the image from ``_state`` — a session load, or a well swap.
+
+        A well with a circle record is rebuilt from that record and NOT from its crop box. The box is
+        derived and CLIPPED to the frame (``apply_roi`` refuses an off-image window, and five of the
+        eighteen real wells extend past it), so a box is narrower than its own well whenever the well
+        is clipped; and ``CircleROI.setSize`` happily takes a non-square size, so nothing downstream
+        would have complained. Restoring from the box would have shrunk those five wells and dropped
+        every cell outside the shrunken circle from that well's data, silently.
+        """
         self._clear_region_boxes()
         if getattr(self, "_slide_regions_rows_l", None) is None:
             return                                     # panel not built yet
+        wells = (self._state or {}).get("slide_region_wells") or {}
         for wid, roi in sorted(((self._state or {}).get("slide_regions") or {}).items()):
             try:
-                self._add_region_box(rect=tuple(float(v) for v in tuple(roi)[:4]), well_id=wid)
+                circle = wells.get(wid)
+                if circle is not None:
+                    self._add_region_box(circle=dict(circle), well_id=wid)
+                else:
+                    self._add_region_box(rect=tuple(float(v) for v in tuple(roi)[:4]), well_id=wid)
             except Exception:
-                _logger.debug("could not restore the coverslip box for %s", wid, exc_info=True)
+                _logger.debug("could not restore the well outline for %s", wid, exc_info=True)
 
     def _on_save_slide_wells(self):
         """Distribute this slide's segmentation across the coverslips and save each as a well, via the
@@ -563,25 +794,54 @@ class SlideRegionsMixin(_Base):
         if summary is None or coverage is None:
             return
         regions = (self._state or {}).get("slide_regions") or {}
+        wells = (self._state or {}).get("slide_region_wells") or {}
+        dupes = list(getattr(self, "_slide_wells_duplicates", []) or [])
         save_btn = getattr(self, "_slide_regions_save_btn", None)
         if save_btn is not None:
-            save_btn.setEnabled(bool(regions))     # Save Slide Wells only once regions are drawn
+            # Only once regions are drawn — and never while a well is named twice, because neither of
+            # those two outlines is committed and saving would write a split the operator never chose.
+            save_btn.setEnabled(bool(regions) and not dupes)
             save_btn.setToolTip(
                 "Draw the coverslip regions first, then segment the slide."
                 if not regions else
                 "Split this slide's segmentation across the coverslips and save each as a well, so "
                 "the Experiment window can compare them.")
         self._sync_seg_by_region_enabled()
-        if not regions:
+        if not regions and not dupes:
             summary.setVisible(False)
             coverage.setVisible(False)
             return
         from raman.session.capture_split import landmark_coverage, region_size_notice
-        sizes = ", ".join(f"{wid}: {int(r[2])}×{int(r[3])} px"
-                          for wid, r in sorted(regions.items()))
-        note = region_size_notice(regions)
-        summary.setText(f"{len(regions)} coverslip(s) drawn — {sizes}."
-                        + (f"  {note}" if note else ""))
+        from raman.imaging.image_scale import measurement_scale
+        # The size rule is stated ONCE, in capture_split, and it is shape-aware: handed the circle map
+        # it judges each well against the median DIAMETER. Handed only the boxes — as this call site
+        # used to be — it compares integer crops, which differ by a pixel between any two
+        # independently fitted wells, so a slide of eighteen good fits carried a permanent warning.
+        note = region_size_notice(regions, wells or None)
+        parts = []
+        if regions and wells:
+            # Fitted circles differ from each other BY CONSTRUCTION (CV 0.88% measured on the real
+            # slide), so the honest summary of eighteen fits is their spread, as a number the operator
+            # can judge — in mm only when a scale was actually measured, never through a default.
+            upp = measurement_scale(self._state)[0]
+            diams = sorted(2.0 * float(rec.get("r") or 0.0) for rec in wells.values())
+            mean = sum(diams) / float(len(diams))
+            spread = (sum((d - mean) ** 2 for d in diams) / float(len(diams))) ** 0.5
+            cv = 100.0 * spread / mean if mean else 0.0
+            parts.append(f"{len(wells)} well(s) found — {diameter_text(mean / 2.0, upp)} across "
+                         f"(CV {cv:.2f}%). Drag a circle to move it, drag its edge to resize. "
+                         f"“Check this fit” means the edge was partly inferred.")
+        elif regions:
+            sizes = ", ".join(f"{wid}: {int(r[2])}×{int(r[3])} px"
+                              for wid, r in sorted(regions.items()))
+            parts.append(f"{len(regions)} coverslip(s) drawn — {sizes}.")
+        if note:
+            parts.append(note)
+        if dupes:
+            parts.append(", ".join(dupes) + (" is" if len(dupes) == 1 else " are")
+                         + " chosen twice. A well can only come from one outline, so neither outline "
+                           "is committed for it — change one of the rows.")
+        summary.setText("  ".join(parts))
         summary.setVisible(True)
         uncovered = landmark_coverage(regions, (self._state or {}).get("landmarks") or [])
         if uncovered:

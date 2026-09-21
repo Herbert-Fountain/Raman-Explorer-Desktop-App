@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-392 entries across 4 months, newest first — the same order as the notebook itself.
+393 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 35 entries
+### 2026-09 — 36 entries
 
+- 2026-09-20 — [The Slide Wells panel: Find Wells on the plane the canvas holds, and the three ways a well used to vanish without a word](#2026-09-20--the-slide-wells-panel-find-wells-on-the-plane-the-canvas-holds-and-the-three-ways-a-well-used-to-vanish-without-a-word)
 - 2026-09-20 — [Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out](#2026-09-20--remove-debris-hands-its-progress-surface-back-to-the-panel-that-will-own-it-the-shared-busy-indicator-the-cancel-method-it-needed-and-every-follow-up-they-generated-come-out)
 - 2026-09-20 — [A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated](#2026-09-20--a-stored-debris-verdict-can-now-actually-be-re-derived-the-record-is-read-back-through-one-inverse-and-a-fractional-area-cutoff-is-refused-instead-of-truncated)
 - 2026-09-20 — [The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned](#2026-09-20--the-debris-rules-366-labelled-objects-came-from-the-default-segmentation-run-not-the-diameter-90-one-a-false-provenance-claim-corrected-and-pinned)
@@ -426,6 +427,127 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — The Slide Wells panel: Find Wells on the plane the canvas holds, and the three ways a well used to vanish without a word
+
+### Motivation
+
+The 18-well PDMS slide has to be split into wells before anything downstream is per-well, and until now
+the only route was to place a rectangle over each well by hand and name it. Task 11 of the slide-wells
+plan adds the automatic route — a "Find Wells" button over the detector that landed in Task 5 — and, in
+the same pass, fixes three ways the existing rectangles panel could lose one of those wells with no
+message at all. The three are the point of this entry: each of them silently re-attributes or discards
+measurements, which is the failure mode that matters most in this app.
+
+### What was implemented
+
+**Find Wells.** A button, a shape choice (Circles / Rectangles) and an expected-well count sit at the top
+of the group, which is now titled "Slide Wells" rather than "Slide Regions". Pressing it runs
+`well_detection.find_wells` on a worker thread and puts one `pg.CircleROI` per detected well on the
+bright field, each row reporting that well's measured diameter and whether its fit is to be checked.
+
+**Three silent losses, closed.**
+
+1. *A well named by two rows collapsed into one.* The old sync built `regions[wid] = box` in a loop, so
+   two rows naming A2 left one entry and the operator's other outline simply vanished from the split —
+   with its cells attributed to the surviving outline's crop. `regions_from_rows` now returns the
+   duplicates alongside the mapping and leaves a duplicated well OUT of it entirely. Guessing either
+   outline would file measurements under a sample they were not taken from, so neither is committed,
+   the summary names the well, and Save Slide Wells is disabled until the operator changes a row.
+2. *An acquired well was dropped from its own row's combo.* `_slide_region_wells` correctly refuses an
+   acquired well as a NEW destination, but it was also used to populate the combo of a row being
+   RESTORED. That row came back on "Choose a well", and the very next sync then deleted that well's
+   region from state. It now takes an `include=` argument — the well the row already holds is always in
+   its own combo and in no other's.
+3. *A clipped circle was restored from its crop box.* The stored box is derived from the circle and
+   CLIPPED to the frame (five of the eighteen real wells extend past it), and `CircleROI.setSize`
+   accepts a non-square size, so restoring from the box shrank those five wells and dropped every cell
+   outside the shrunken circle. A well with a circle record is now rebuilt from `r`, not from the box.
+
+### Methodological decisions — the ones that touch the data
+
+- **Detection strides the plane the canvas is showing (`state["bf_img"]`), never a re-read of
+  `bf_path`.** When a slide-cut well is open, `bf_img` is a CROP of the file, so circles found by
+  re-reading the file would be in the parent frame and drawn displaced by the crop origin. Striding the
+  resident plane is also one ~15 MB owned copy and no I/O, against 1.4 s / 152 MB for a re-read of the
+  real slide. The panel deliberately has no reader of its own: `well_detection.overview_from_array` is
+  the one entry point, and the record it writes is `well_detection.well_to_state(well)` verbatim, so the
+  whole fit (`ang_coverage` and `texture_cue_frac` included) and the detector id the `Well` itself
+  reports ride along rather than being re-typed here. A test probes this with distinct values — a stride
+  of 7, which no default produces, plus a detector id and a `texture_cue_frac` no default carries — so a
+  wiring that passed a constant or hand-built the record cannot pass by coincidence.
+- **A diameter is shown in mm only when a scale was measured.** `diameter_text` goes through
+  `measurement_scale`, which returns `None` when no source supplied a scale, and falls back to pixels.
+  A 6,560 px well printed as "2.38 mm" at the shipped pixel-size default would be a fabricated physical
+  size, so the panel says "6,598 px" instead. A zero scale is treated as no scale, not as a 0 mm well.
+- **"CHECK THIS FIT" is what `radius_fixed` means, not a hedge.** That well's wall could not be followed
+  all the way round, so the radius was pinned to the slide's consensus and only the centre was solved.
+  Recovered is not measured, and three of the eighteen real wells are in that state, so the borrowed
+  radius is visible in the row rather than buried in a tooltip. A fit record with no numbers in it is
+  not called good either: silence about a fit is not evidence of one.
+- **A circle the operator drags stops claiming the detector's RMS.** `_circle_state` takes the geometry
+  from the outline on the image, because dragging and resizing are allowed, and marks a circle moved
+  more than 0.5 px off its fitted geometry as `operator_edited` with its fit numbers cleared. A
+  hand-placed circle carrying a fitted well's "fit good" would be a fabricated quality number.
+- **The per-well size summary is the spread of the fits, not a warning about it.** Eighteen
+  independently fitted circles differ by construction (diameter CV 0.88% measured through
+  `well_detection` on the real slide), and `region_size_notice` handed only the integer crop boxes fires
+  on a one-pixel difference — a notice that would be permanently on and therefore unread. The summary
+  now reports the mean diameter and the CV, and `region_size_notice` is called the way it was built to
+  be called, with the circle map, so it judges each well against the median diameter and still names a
+  crop that does not hold its whole well.
+- **A grid that cannot be named is refused before anything is placed.** `pointlist_results._WELL_RE` is
+  `^([A-D][1-6])__`, so a well outside A1..D6 files its returned spectra under no well at all instead of
+  raising. The limit is read off the plate (`PLATE_ROWS`/`PLATE_COLS`, the same source
+  `well_detection.MAX_GRID_ROWS` uses) rather than re-typed as 4 and 6, because a second copy of it
+  would go on accepting an unnameable grid for as long as nobody noticed the two had drifted.
+
+### Two decisions taken against the plan's text
+
+- **The plan left the "Rectangles" radio button inert.** Selecting it and pressing Find Wells would have
+  run the circle detector anyway and handed a coverslip slide a set of circles — and the per-well
+  segmentation pass drops every detection outside the circle, so that is cells lost with no message.
+  Find Wells now refuses on that setting and names "Place Boxes". The first version of the test for this
+  asserted only that the refusal mentioned "Place Boxes", and it passed with the guard disabled, because
+  the "no wells were found" refusal names the same button; the test now also stubs `find_wells` to fail
+  if it is called at all.
+- **The plan's summary rewrite would have hidden the duplicate refusal in the case it exists for.** With
+  two rows both naming A2, nothing commits, so `regions` is empty and the old early return fired before
+  the refusal could be written — leaving the label showing the *previous*, now-uncommitted region. The
+  early return now also checks for duplicates, and the Save gate checks them too, for the case where one
+  well is duplicated while others are fine.
+
+### Verification
+
+- `src/raman/targeting/test_slide_wells_panel.py`: 22 tests, all green, each written before its code.
+- Thirteen statement-level mutations, run one at a time and restored: the duplicate refusal (both
+  halves), the drag bounds, the grid limit, the `None`-fit guard, the mm/px switch, the frame-clipped
+  bounds, the grid refusal at Find Wells, the circle's square size, the re-read of the file, a constant
+  stride, a hand-built record, the Rectangles refusal, the `include=` combo fix (red on two tests), the
+  inline duplicate collapse, the restore-from-box, the wells summary branch, the duplicate-aware early
+  return and the duplicate-aware Save gate. Every one goes red on the named test, and the file was
+  verified green again afterwards.
+- `src/raman/targeting/test_targeting_window.py` + `test_well_slide_segmentation.py`: 323 passed.
+- Static guards: `test_ui_titlecase`, `test_codebase_metrics`, `test_no_dangling_globals`,
+  `test_self_attrs_exist`, `test_targeting_surface` (mypy), `test_no_conditional_state_restore`,
+  `test_no_bare_prints`, `test_save_state` — 77 passed. `test_gui_flows`: 27 passed.
+
+### A verification lesson worth keeping
+
+The first attempt at the mutation proof HUNG instead of going red. Reverting the overview call to a
+re-read made the stubbed reader raise inside the worker; `qt_worker` handed that to the panel's error
+callback, which calls `dialogs.warn` — a MODAL `QMessageBox`, which under `QT_QPA_PLATFORM=offscreen`
+blocks forever with no event loop to close it. Left as it was, a future regression in this worker would
+have hung the suite rather than failed it. Every test on this path now stubs `dialogs.warn`, and the
+strides test asserts that no refusal was raised at all, so the mutation names the fault in one line.
+
+### Still open
+
+Find Wells has not yet been run against the real slide through the panel. The detector's 18/18 on
+`data/slide_wells_real/Full Slide All Wells 10x.tif` is Task 5's measurement, made through
+`read_overview`; the panel path strides `bf_img` instead, and that end-to-end number is the one to
+record next. Four operator-facing messages elsewhere still send the operator to a panel called "Slide
+Regions" — they are listed in the handover for this task, in files it does not own.
 
 ## 2026-09-20 — Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out
 
