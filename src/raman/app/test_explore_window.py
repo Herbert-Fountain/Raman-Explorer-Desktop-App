@@ -1328,3 +1328,301 @@ def test_explore_names_colours_from_the_channel_records():
     got = explore_window.ExploreWindow._fl_cid_to_name_expl(fake_red)
     assert got == {"0": "Blue", "1": "Green", "2": "LaminB1"}, got
     assert got == GatingMixin._fl_cid_to_name(fake_red), "Explore and Targeting name the colours differently"
+
+
+# --- One well at a time (2026-09-21) -------------------------------------------------------------------
+#
+# Herb, on the 15-well culture array: "Things are very pixelated on this page and the plot appears to be for
+# all cells and not per well. I would like the option to select which well for the plot we are looking at."
+# The whole slide is drawn at an overview whose long side is capped at 5,000 px (ds = 6 on the 25,020-px
+# array), so a cell ~37 px across became a 6-px blob. A Well chooser now shows ONE well: the dot plot keeps
+# only its cells and the image is that well's box at FULL resolution.
+#
+# The slide below is 60 x 90 with two circular wells whose boxes sit at DISTINCT, non-zero x/y origins
+# (A1 at (10, 5), B2 at (50, 22)), so a crop drawn at (0, 0), or with x and y swapped, puts a different
+# cell -- or none -- under a given pixel. Cell 6 sits in A1's BOX corner but outside its DISC: the app's
+# one membership rule (capture_split.stamp_wells) leaves it in no well, and a box-only rule would not.
+# Every number a test reads is distinct: areas 11..16, and raw vs active (flat-field) readouts that differ
+# for cell 1, so a count read off the wrong readout changes.
+
+_SLIDE_WELLS = {"A1": (10, 5, 30, 30), "B2": (50, 22, 30, 30)}
+_SLIDE_SHAPES = {"A1": {"kind": "circle", "cx": 25.0, "cy": 20.0, "r": 15.0},
+                 "B2": {"kind": "circle", "cx": 65.0, "cy": 37.0, "r": 15.0}}
+#               id  row0 col0 size area   raw FL    active FL
+_SLIDE_CELLS = [(1, 15, 20, 5, 11.0, 65535.0, 50000.0),    # A1; raw at the ceiling, flat-field lowered it
+                (2, 20, 25, 5, 12.0, 1000.0, 1000.0),      # A1
+                (3, 30, 60, 5, 13.0, 64300.0, 64300.0),    # B2; >= 98 % of 65,535
+                (4, 35, 65, 5, 14.0, 65000.0, 65000.0),    # B2; diagonal neighbour of cell 3
+                (5, 50, 2, 5, 15.0, 65535.0, 65535.0),     # in no well (outside both boxes)
+                (6, 6, 11, 3, 16.0, 200.0, 200.0)]         # A1's box corner, outside its disc
+
+
+def _slide_state(plane_dtype="uint16"):
+    import numpy as np
+    from raman.core.app_state import AppState
+    from raman.imaging import fl_slots
+    H, W = 60, 90
+    labels = np.zeros((H, W), dtype=np.int32)
+    cells = []
+    for cid, r0, c0, n, area, raw, active in _SLIDE_CELLS:
+        labels[r0:r0 + n, c0:c0 + n] = cid
+        cells.append({"id": cid, "x": c0 + (n - 1) / 2.0, "y": r0 + (n - 1) / 2.0, "area_px": area,
+                      "fl": {"0": active}, "fl_raw": {"0": raw}})
+    st = AppState()
+    st["bf_img"] = np.arange(H * W, dtype=np.float32).reshape(H, W)     # distinct value per pixel
+    st["labels"] = labels
+    st["um_per_px"] = 1.0
+    st["mosaic_cells"] = cells
+    st["slide_regions"] = dict(_SLIDE_WELLS)
+    st["slide_region_wells"] = {k: dict(v) for k, v in _SLIDE_SHAPES.items()}
+    st["fl"] = {
+        "channels": {"0": dict(fl_slots.new_channel("0"), name="Viability",
+                               plane=np.zeros((H, W), dtype=plane_dtype))},
+        "gates": {"0": {"thresholds": [30000.0], "groups": [
+            {"name": "negative", "exclude": False, "target": False, "limit": 0},
+            {"name": "positive", "exclude": False, "target": True, "limit": 0}]}},
+        "gate_channel": "0", "readout_flatfield": {}}
+    return st
+
+
+def _choose_well(ew, well):
+    ew._well_combo.setCurrentIndex(ew._well_combo.findData(well))   # the real currentIndexChanged wiring
+
+
+def _item_rect(item):
+    """Where an ImageItem's array lands in IMAGE (view) coordinates -- what the operator sees."""
+    r = item.mapRectToParent(item.boundingRect())
+    return (r.x(), r.y(), r.width(), r.height())
+
+
+def test_well_chooser_lists_the_named_wells_and_hides_on_an_image_without_wells(_app):
+    ew = _built(_slide_state())
+    combo = ew._well_combo
+    assert [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())] == \
+        [("All wells", None), ("A1", "A1"), ("B2", "B2")]
+    assert combo.currentData() is None                         # a fresh image opens on All wells
+    assert not ew._well_row.isHidden()
+    ew_single = _built(_cells_only_state())                    # one image, no wells
+    assert ew_single._well_row.isHidden()
+
+
+def test_choosing_a_well_plots_only_that_wells_cells(_app):
+    import numpy as np
+    ew = _built(_slide_state())
+    _choose_well(ew, "B2")
+    xs, ys = ew._scat.getData()                                # the RENDERED dot plot
+    assert list(xs) == [13.0, 14.0] and list(ys) == [64300.0, 65000.0]
+    assert [int(d) for d in ew._scat.data["data"]] == [3, 4]
+    assert ew._well_count_lbl.text() == "2 cells in B2"
+    _choose_well(ew, "A1")                                     # cell 6: in A1's box, outside its disc
+    xs, _ys = ew._scat.getData()
+    assert list(xs) == [11.0, 12.0], "a cell outside the well's circle was plotted as the well's"
+    assert ew._well_count_lbl.text() == "2 cells in A1"
+    assert np.asarray(ew._art["ids"]).tolist() == [1, 2, 3, 4, 5, 6], "choosing a well changed the data"
+
+
+def test_choosing_a_well_draws_its_crop_at_full_resolution(_app):
+    import numpy as np
+    st = _slide_state()
+    ew = _built(st)
+    _choose_well(ew, "B2")
+    img = ew._ex_bf.image
+    assert img.shape == (30, 30), "the well was not drawn at full resolution (ds = 1)"
+    assert np.array_equal(img, st["bf_img"][22:52, 50:80])
+    assert _item_rect(ew._ex_bf) == (50.0, 22.0, 30.0, 30.0)
+    fills = ew._ex_cov.image
+    assert fills.shape == (30, 30, 4) and _item_rect(ew._ex_cov) == (50.0, 22.0, 30.0, 30.0)
+    assert fills[32 - 22, 62 - 50, 3] > 0                        # cell 3, at its own pixel
+    _choose_well(ew, "A1")
+    fills = ew._ex_cov.image
+    assert _item_rect(ew._ex_cov) == (10.0, 5.0, 30.0, 30.0)
+    assert fills[17 - 5, 22 - 10, 3] > 0                         # cell 1 is A1's: filled
+    assert fills[7 - 5, 12 - 10, 3] == 0, "cell 6 (outside A1's circle) was filled as one of A1's cells"
+
+
+def test_a_well_larger_than_the_budget_is_downsampled_only_as_much_as_needed_and_says_so(_app):
+    import numpy as np
+    from raman.core.app_state import AppState
+    H, W = 10001, 20                                           # long side 10,001 -> the slide at ds = 3
+    labels = np.zeros((H, W), dtype=np.int32)
+    labels[198:203, 8:13] = 1
+    st = AppState()
+    st["bf_img"] = np.zeros((H, W), dtype=np.uint8)
+    st["labels"] = labels
+    st["um_per_px"] = 1.0
+    st["mosaic_cells"] = [{"id": 1, "x": 10.0, "y": 200.0, "area_px": 25.0, "fl": {"c0": 5.0}}]
+    st["slide_regions"] = {"W1": (0, 100, 20, 6000)}             # a 6,000-px coverslip: ds = 2, not 3
+    ew = _built(st)
+    assert ew._ex_bf.image.shape == (3334, 7)                    # All wells: today's overview, ds = 3
+    _choose_well(ew, "W1")
+    assert ew._ex_bf.image.shape == (3000, 10)
+    assert _item_rect(ew._ex_bf) == (0.0, 100.0, 20.0, 6000.0)
+    assert ew._ex_cov.image.shape == (3000, 10, 4)
+    assert "1/2 resolution" in ew._well_count_lbl.text()
+
+
+class _Click:
+    def __init__(self, scene_pos):
+        self._p = scene_pos
+
+    def scenePos(self):
+        return self._p
+
+    def accept(self):
+        pass
+
+
+def _shown(ew):
+    from raman.core.qt_wait import wait_for
+    central = ew._explore_windows[0]
+    central.resize(1400, 900)
+    central.show()
+    wait_for(lambda: ew._bf_plot.getViewBox().width() > 0, timeout_s=5)
+
+
+def test_a_click_on_a_drawn_pixel_of_a_well_selects_the_cell_drawn_there(_app):
+    from qtpy.QtCore import QPointF
+    ew = _built(_slide_state())
+    _shown(ew)
+    _choose_well(ew, "B2")
+    # Crop pixel (row 12, col 14) is image pixel (34, 64): cell 3's corner, diagonal to cell 4's (35, 65).
+    # Click 0.7 of the way into THE DRAWN PIXEL (the fills item's own transform places it; the view box
+    # takes it to the screen): the pixel under the cursor is floor(), so this must be cell 3.
+    vb = ew._bf_plot.getViewBox()
+    ew._on_bf_click(_Click(vb.mapViewToScene(ew._ex_cov.mapToParent(QPointF(14.7, 12.7)))))
+    assert ew._sel["cid"] == 3
+    outline = ew._ex_sel_cov.image
+    assert outline.shape == (30, 30, 4) and _item_rect(ew._ex_sel_cov) == (50.0, 22.0, 30.0, 30.0)
+    assert outline[34 - 22, 64 - 50, 0] == 255                   # red membrane on cell 3's edge, in the crop
+    # A cell of ANOTHER well (cell 1, in A1) cannot be selected while B2 is shown.
+    ew._clear_selection()
+    ew._on_bf_click(_Click(vb.mapViewToScene(QPointF(22.2, 17.2))))
+    assert ew._sel["cid"] is None
+
+
+def test_all_wells_is_the_whole_slide_exactly_as_before(_app):
+    import numpy as np
+    st = _slide_state()
+    ew = _built(st)
+
+    def _view():
+        return ([np.asarray(a).tolist() for a in ew._scat.getData()],
+                [int(d) for d in ew._scat.data["data"]],
+                ew._ex_bf.image.shape, _item_rect(ew._ex_bf), ew._ex_cov.image.shape, _item_rect(ew._ex_cov))
+    before = _view()
+    assert before[1] == [1, 2, 3, 4, 5, 6] and before[2] == (60, 90) and before[3] == (0.0, 0.0, 90.0, 60.0)
+    _choose_well(ew, "B2")
+    _choose_well(ew, None)
+    assert _view() == before
+    assert np.array_equal(ew._ex_bf.image, st["bf_img"])
+    assert ew._well_count_lbl.text() == ""
+
+
+def test_the_threshold_stays_one_line_for_the_slide_and_the_wells_split_is_shown_beside_it(_app):
+    st = _slide_state()
+    ew = _built(st)
+    assert ew._thr_line.value() == 30000.0
+    slide_wide = ew._fl_count_lbl.text()
+    assert slide_wide.startswith("2 negative  /  4 positive"), slide_wide
+    _choose_well(ew, "B2")
+    assert ew._thr_line.value() == 30000.0, "choosing a well moved the slide's threshold line"
+    assert st["fl"]["gates"]["0"]["thresholds"] == [30000.0]
+    assert ew._gated == {1, 3, 4, 5}, "the gate was re-split on the well alone"
+    txt = ew._fl_count_lbl.text()
+    assert txt.startswith("2 negative  /  4 positive") and "B2: 0 negative / 2 positive" in txt, txt
+    _choose_well(ew, "A1")
+    assert "A1: 1 negative / 1 positive" in ew._fl_count_lbl.text()
+    assert "one line for the whole slide" in ew._fl_count_lbl.toolTip()
+    _choose_well(ew, None)
+    assert ew._fl_count_lbl.text() == slide_wide
+
+
+def test_a_polygon_gate_on_a_well_selects_only_that_wells_cells(_app):
+    ew = _built(_slide_state())
+    _choose_well(ew, "B2")
+    ew._gate["verts"] = [(-1.0, -1.0), (100.0, -1.0), (100.0, 1e6), (-1.0, 1e6)]   # around every dot
+    ew._rebuild_gate_outline_from_verts()
+    ew._apply_gate()
+    assert ew._gated == {3, 4}
+
+
+def test_saturation_note_counts_cells_at_the_camera_ceiling_from_the_raw_readout(_app):
+    import numpy as np
+    st = _slide_state()
+    ew = _built(st)
+    fl_before = np.array(ew._art["fl"]["Viability"], copy=True)
+    # Raw readouts at >= 98 % of 65,535: cells 1, 3, 4, 5 (cell 1's ACTIVE value is 50,000 -- flat-field).
+    assert ew._sat_lbl.text() == ("4 cells are at the camera's saturation limit — their fluorescence "
+                                  "is a lower bound, not a measurement.")
+    assert not ew._sat_lbl.isHidden()
+    _choose_well(ew, "B2")
+    assert ew._sat_lbl.text().startswith("2 cells are at the camera's saturation limit")
+    _choose_well(ew, "A1")
+    assert ew._sat_lbl.text() == ("1 cell is at the camera's saturation limit — its fluorescence "
+                                  "is a lower bound, not a measurement.")
+    assert np.array_equal(ew._art["fl"]["Viability"], fl_before), "the note changed a number"
+    assert st["fl"]["gates"]["0"]["thresholds"] == [30000.0]
+    # A float plane has no camera ceiling to compare against: no note.
+    ew_f = _built(_slide_state(plane_dtype="float32"))
+    assert ew_f._sat_lbl.isHidden()
+
+
+def test_the_chosen_well_survives_a_tab_switch_and_resets_on_a_new_image(_app):
+    import numpy as np
+    st = _slide_state()
+    ew = _built(st)
+    _choose_well(ew, "B2")
+    ew._maybe_autobuild()                      # entering Explore again (nothing changed: no rebuild)
+    ew._build_cells()                          # a rebuild of the SAME image (e.g. readouts recomputed)
+    assert ew._well_combo.currentData() == "B2"
+    assert ew._ex_bf.image.shape == (30, 30) and _item_rect(ew._ex_bf) == (50.0, 22.0, 30.0, 30.0)
+    assert [int(d) for d in ew._scat.data["data"]] == [3, 4]
+    st["bf_img"] = np.ones((60, 90), dtype=np.float32)          # a NEW image
+    ew._build_cells()
+    assert ew._well_combo.currentData() is None
+    assert ew._ex_bf.image.shape == (60, 90) and _item_rect(ew._ex_bf) == (0.0, 0.0, 90.0, 60.0)
+
+
+def test_a_band_results_build_on_a_slide_shows_one_well_too(_app):
+    import numpy as np
+    st = _state_with_blanks()
+    st["bf_img"] = np.arange(24, dtype=float).reshape(4, 6)
+    st["labels"] = np.array([[1, 1, 0, 0, 0, 0], [1, 1, 0, 0, 0, 0],
+                             [0, 0, 0, 0, 2, 2], [0, 0, 0, 0, 2, 2]], dtype=np.int32)
+    st["slide_regions"] = {"A1": (0, 0, 2, 2), "A2": (3, 1, 3, 3)}      # distinct x/y origins for A2
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    combo = ew._well_combo
+    assert [combo.itemData(i) for i in range(combo.count())] == [None, "A1", "A2"]
+    _choose_well(ew, "A2")
+    assert ew._ex_bf.image.shape == (3, 3) and _item_rect(ew._ex_bf) == (3.0, 1.0, 3.0, 3.0)
+    assert np.array_equal(ew._ex_bf.image, st["bf_img"][1:4, 3:6])
+    assert [int(d) for d in ew._scat.data["data"]] == [2]
+    ew._build_from_band_results(sync=True)                             # a rebuild of the same image
+    assert combo.currentData() == "A2"
+    assert ew._ex_bf.image.shape == (3, 3) and _item_rect(ew._ex_bf) == (3.0, 1.0, 3.0, 3.0)
+
+
+def test_wells_edited_in_targeting_setup_are_seen_on_return_without_a_rebuild(_app, monkeypatch):
+    st = _slide_state()
+    ew = _built(st)
+    _choose_well(ew, "B2")
+    builds = []
+    monkeypatch.setattr(ew, "_build_cells", lambda: builds.append("cells"))
+    # B2's circle nudged 4 px right and 3 px down in Targeting Setup, then back to Explore.
+    st["slide_regions"] = {"A1": (10, 5, 30, 30), "B2": (54, 25, 30, 30)}
+    st["slide_region_wells"] = {"A1": dict(_SLIDE_SHAPES["A1"]),
+                                "B2": {"kind": "circle", "cx": 69.0, "cy": 40.0, "r": 15.0}}
+    ew._maybe_autobuild()
+    assert builds == [], "the wells are not a build input; returning to Explore must not rebuild"
+    assert _item_rect(ew._ex_bf) == (54.0, 25.0, 30.0, 30.0), "the moved well was not redrawn"
+    # B2 removed in Targeting Setup: the chooser drops it and falls back to the whole slide.
+    st["slide_regions"] = {"A1": (10, 5, 30, 30)}
+    st["slide_region_wells"] = {"A1": dict(_SLIDE_SHAPES["A1"])}
+    ew._maybe_autobuild()
+    combo = ew._well_combo
+    assert [combo.itemData(i) for i in range(combo.count())] == [None, "A1"]
+    assert combo.currentData() is None
+    assert _item_rect(ew._ex_bf) == (0.0, 0.0, 90.0, 60.0)
+    assert [int(d) for d in ew._scat.data["data"]] == [1, 2, 3, 4, 5, 6]
