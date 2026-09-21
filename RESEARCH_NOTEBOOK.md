@@ -519,6 +519,14 @@ area under another. With no scale the run is **refused**, and the red line names
 - **A landmark fit still outranks it** (`measurement_scale`'s existing preference). The panel then says so
   and prints how far the two are apart, which makes the two independent measurements a check on each
   other rather than a silent override.
+- **The millimetres are put back on reopen, and the stored scale is not re-derived.** The entry is not part
+  of the session but the scale it produced is, so a reopened slide showed the 6.00 mm default beside a
+  scale derived from another well size — and the next nudge of a circle would have re-derived at 6.00,
+  silently rescaling every area. The two saved numbers invert exactly (`mm = µm/px × measured diameter ÷
+  1000`), so the entry is recovered from them, with the signal blocked: re-deriving through the entry's
+  two decimals would write 0.91676 µm/px back as 0.91667, a stored scale that moves by 0.01% because a
+  session was reopened. Only a `well_geometry` scale is inverted — file metadata and a landmark fit say
+  nothing about how big the wells were moulded.
 
 ### Verification
 
@@ -526,13 +534,32 @@ Test-first throughout, with each new guard mutation-proved by reverting one stat
 red: dropping the provenance from the stored policy (red), dropping it from the panel's write (red, in
 four tests), removing the no-scale refusal from the rule (red) and from the handler (red), computing the
 thresholds and not handing them to the rule (red), reading the well's radius as its diameter (red),
-truncating the conversion instead of rounding up (red), and making the wells overwrite a file's own
-metadata scale (red). Files run: `test_image_scale.py`, `test_debris_filter.py` (100 passed),
-`test_slide_wells_panel.py` (49), `test_debris_gating.py` (34), `test_gate_panel.py` (82),
-`test_well_gate.py`, `test_well_swap.py`, `test_well_slide_segmentation.py`, `test_targeting_window.py`
-(315), plus the static guards (`test_codebase_metrics`, `test_ui_titlecase`, `test_no_bare_prints`,
-`test_self_attrs_exist`, `test_body_identity`, `test_no_dangling_globals`, `test_targeting_surface`) and
-the `slide_wells` GUI flow, which drives the real window as an operator does.
+truncating the conversion instead of rounding up (red), making the wells overwrite a file's own metadata
+scale (red), skipping the reopen's recovery of the entry (red), and letting that recovery re-derive
+instead of only showing the number (red).
+
+One of those mutations exposed a **test that was green for the wrong reason**, which is worth recording
+because it is the second time this class of thing has been caught here: the guard that only a
+`well_geometry` scale may be inverted into a well size survived being deleted, because the metadata scale
+the test probed with inverted to 0.097 mm and the entry's own range refused it. The test now probes with
+0.698 µm/px — the real half-res montage's metadata scale, which inverts to 0.17 mm, well inside the range
+— and asserts that control explicitly.
+
+Files run: `test_image_scale.py`, `test_debris_filter.py` (100 passed), `test_slide_wells_panel.py` (51),
+`test_debris_gating.py` (34), `test_gate_panel.py` (82), plus whole packages: `src/raman/imaging` and
+`src/raman/session` (1,837) and `src/raman/targeting` (991). Static guards: `test_codebase_metrics`,
+`test_ui_titlecase`, `test_no_bare_prints`, `test_self_attrs_exist`, `test_body_identity`,
+`test_no_dangling_globals`, `test_targeting_surface`, `test_research_notebook_toc`.
+
+And the `slide_wells` GUI flow, which drives the real window as an operator does: 38/38 steps, with the
+derived scale on screen in the panel's own summary, the stored policy carrying `um_per_px_source:
+'well_geometry'` beside the converted `min_area_px`, and a median cell area of **484.1 µm²** in a Gate and
+Counts table that had nothing to put in that column before. The flow's synthetic slide is a 1/27-scale
+model (r = 120 px where the real slide fits ~3,280), so it is now told what it stands for — the diameter
+entry is set to the millimetres that put it at the scale the rule was validated at — and a step asserts
+that the converted cutoff lands within 5% of the shipped 517 px². Run it against the real slide with
+`--slide "data/slide_wells_real/Full Slide All Wells 10x.tif" --wells 18`, where 6.00 mm is the default and
+no such adjustment applies.
 
 ## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
 
