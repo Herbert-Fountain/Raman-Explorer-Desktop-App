@@ -505,16 +505,21 @@ they are not.
 **One unreadable record costs its own cell, never the table.** Each field is parsed inside the reader's
 existing per-field `try/except` + `_log.debug` idiom. A corrupted record degrades that one cell to "cannot
 be re-derived" — kept, and reported in orange — instead of raising into the outer handler, which would
-append `"cells"` to the bundle's `skipped` list and lose the whole per-cell table. On the real slide that is
-9,088 cells lost to one bad field.
+append `"cells"` to the bundle's `skipped` list and lose the whole per-cell table — which holds every
+detection of the slide, not the in-well subset, so on the real 18-well slide one bad field would cost the
+whole population counted in that day's entry "The debris rule's 366 labelled objects came from the default
+segmentation run, not the diameter-90 one".
 
 **The limitation recorded in three earlier entries is now WITHDRAWN.** It was disclosed in
 "2026-09-20 — Clicking a debris-excluded cell now restores it, instead of quietly turning it into a manual
 exclusion", in "2026-09-20 — The debris rule now runs over every detection of a slide, measured on the real
 18 wells", and in "2026-09-18 — A debris exclusion is re-derived from its own record, drawn on the image,
 audited, and computed off the interface thread" — three entries, not the two Task 17's text names. Each
-says the stored evidence does not survive a save; none of them is true any longer, and this paragraph is
-what a later reader should find when they follow one of those sentences.
+says the stored evidence does not survive a save; none of them is true any longer. Each of the three
+passages now carries the notebook's own in-place marker — **Withdrawn 2026-09-20**, pointing at this entry
+by title — so a reader who arrives at one of those sentences by search, rather than through this entry, is
+not left believing something false about what a saved dataset carries. The original sentences are left
+standing: they are still the record of what was true when they were written.
 
 ### How it was verified
 
@@ -2654,7 +2659,9 @@ Persisting the two records is out of this change's scope and was owned by no tas
 now **Task 17** of `docs/superpowers/plans/2026-09-17-slide-wells.md`, written out with the round-trip test it
 needs (a saved-and-reopened debris cell must re-derive to `True` through `debris_filter.is_debris` and must
 draw no orange warning) and with the back-compatibility case that an older session still fails closed. Until
-that task lands, the limitation stays stated here and in the two entries below.
+that task lands, the limitation stays stated here and in the two entries below. **Withdrawn 2026-09-20** —
+see "A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen"
+at the top: Task 17 landed, and `mosaic_cells.csv` now carries both records through a save.
 
 ### How it was verified
 
@@ -2849,7 +2856,9 @@ Static guards green: `test_codebase_metrics`, `test_no_dangling_globals`, `test_
   slide_wells` drives.
 - The stored evidence still does not survive a save (`mosaic_cells.csv` keeps `excluded` and `excl_reason`,
   not `debris_metrics`/`debris_policy`), so after a reopen every debris exclusion is kept but cannot be
-  re-derived. Unchanged by this entry; it belongs to the session format.
+  re-derived. Unchanged by this entry; it belongs to the session format. **Withdrawn 2026-09-20** — see
+  "A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen"
+  at the top: the session format now writes and reads both records.
 - The rule is not cancellable mid-run. A second press supersedes the first through `qt_worker`'s group, but
   the superseded worker finishes its ~73 s and its result is dropped.
 
@@ -3026,7 +3035,9 @@ not built. The no-nucleus change affects the display only.
 - **The stored evidence does not survive a save.** `mosaic_cells.csv` keeps `excluded` and `excl_reason`,
   but not `debris_metrics` or `debris_policy`. After a reopen, every debris exclusion cannot be re-derived.
   It is kept, so the data are safe, but the orange message repeats on every gate recompute. Persisting the
-  two records belongs to the session format and is not part of this change.
+  two records belongs to the session format and is not part of this change. **Withdrawn 2026-09-20** — see
+  "A debris verdict's evidence now survives a save, so the re-derivation guarantee holds across a reopen"
+  at the top: the two records are now appended columns of that table, and a reopened verdict re-derives.
 - The driver `debris_filter.classify_cells` does not exist yet. Until it lands, `_on_remove_debris` reports
   "The debris rule could not be run" and excludes nothing.
 - A click in Exclude mode on a debris-excluded cell turns it into a manual exclusion rather than restoring
