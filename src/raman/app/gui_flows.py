@@ -1058,7 +1058,8 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     """
     import time
 
-    from qtpy.QtWidgets import QCheckBox, QPushButton, QRadioButton, QSpinBox, QWidget
+    from qtpy.QtWidgets import (QAbstractButton, QCheckBox, QPushButton, QRadioButton, QSpinBox,
+                                QWidget)
     from raman.app import gui_probe
     from raman.core.qt_wait import wait_for
 
@@ -1256,23 +1257,21 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
              f"{len(fake)} cells across {len(wells)} wells")
 
     # --- the debris rule -------------------------------------------------------------------------
-    # Spec §3.3's Remove Debris panel has NOT been built — ``GatingMixin._on_remove_debris`` carries
-    # that deferral in its own docstring — so nothing on screen presses it, and this flow reaches the
-    # rule the only way anything in the app can. Asserted as a TRIPWIRE rather than passed over in
-    # silence: a step that "found a Remove Debris control" by matching some other label would be the
-    # exact failure this harness exists to catch. When the panel lands this step goes red, and its
-    # detail says what to do about it — press the control here instead of calling the handler. Searched
-    # over any WIDGET carrying the label, not just buttons: §3.3 draws a GROUP headed "Remove Debris"
-    # with an "Enabled" checkbox inside it, and this app builds groups as ``QGroupBox``, which is not a
-    # ``QAbstractButton``. A button-only search would stay green through the very panel it watches for.
+    # Spec §3.3's Remove Debris group is BUILT, so this flow presses it the way Herb does instead of
+    # calling the handler behind it. It used to be a tripwire the other way round — asserting the rule
+    # had no control at all rather than pretending to press one — and the panel landing is what flipped
+    # it. Searched over any WIDGET carrying the label, not just buttons: §3.3 draws a GROUP headed
+    # "Remove Debris", and this app builds groups as ``QGroupBox``, which is not a ``QAbstractButton``,
+    # so a button-only search could not see the group at all.
     ctrls = find_widgets(root, QWidget, "Remove Debris")
-    step("the debris rule still has no control of its own, and this flow says so rather than "
-         "pretending to press one", not ctrls,
-         f"found={len(ctrls)}; spec 3.3's panel is not built, so the handler is called directly — "
-         f"when it lands, drive the rule through it here instead")
+    presses = find_widgets(root, QAbstractButton, "Remove Debris")
+    step("the debris rule has a control of its own, and this flow presses THAT rather than the "
+         "handler behind it", bool(ctrls) and len(presses) == 1,
+         f"widgets labelled Remove Debris={len(ctrls)} (the group and its button); "
+         f"pressable={len(presses)}")
     t0 = time.time()
     with DialogRecorder() as rec_d:
-        tw._on_remove_debris()
+        presses[0].click()
         judged = wait_for(lambda: any(c.get("excl_reason") == "debris"
                                       for c in (tw._state.get("mosaic_cells") or [])), timeout_s=1800)
     cells = list(tw._state.get("mosaic_cells") or [])

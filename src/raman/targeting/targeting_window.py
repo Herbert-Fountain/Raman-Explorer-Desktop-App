@@ -611,6 +611,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
 
+        # Spec section 3.3: the debris rule's own group, anchored directly under Segment Cells — which
+        # is why grp_seg is handed over, and why this call comes AFTER it is in the column.
+        self._build_remove_debris_section(left_layout, grp_seg)
+
         chk_show_nuclei, chk_show_nuc_points = \
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
 
@@ -1539,6 +1543,98 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         pts_per_cell_spin.valueChanged.connect(self._on_ppc_changed)
         return grp_seg, grp_seg_layout, chk_show_outlines, chk_preview_pts, btn_segment_mosaic
+
+    def _build_remove_debris_section(self, left_layout, anchor=None):
+        """Build the "Remove Debris" group (design spec section 3.3): the two buttons that reach the
+        debris rule, and the progress bar this group OWNS.
+
+        The rule itself shipped on 2026-09-18 and has been re-derivable, auditable and reversible ever
+        since — but nothing in the interface reached either handler, so it could not be run at all: the
+        operator's cell counts kept their junk and the Experiment window's "Debris removed" column read
+        0 for every well. Two buttons are what was missing.
+
+        The thresholds the rule is steered by (minimum area, darkness) are deliberately NOT exposed
+        here. They are the numbers the rule was validated on against blind-labelled objects, the stored
+        policy record already carries them so a verdict re-derives rather than being silently
+        re-labelled, and an operator who edits them is running an unvalidated rule. The buttons are what
+        Herb is blocked on; knobs can follow when there is evidence for a second setting.
+
+        Anchored to the Segment Cells group with insertWidget, never appended. The left column ends in a
+        trailing stretch (``open`` adds one after the status box), and a bare ``addWidget()`` lands
+        BEHIND that stretch and strands the panel at the very bottom of the scroll — which is exactly
+        how the Slide Wells panel went missing (notebook 2026-09-07, "The multi-coverslip Slide Regions
+        panel was rendering below the fold"). NEVER pass a None anchor to ``indexOf``: a spacer's
+        ``widget()`` is nullptr, so on PyQt5 ``None`` MATCHES the trailing stretch and returns its index,
+        re-creating the very bug this guards against. Test for None first, as the Slide Wells builder
+        does.
+        """
+        from qtpy.QtWidgets import QGroupBox, QProgressBar, QPushButton, QVBoxLayout
+        grp = QGroupBox("Remove Debris")
+        grp.setToolTip(
+            "Remove the objects the segmentation found that are not cells — crumbs, wall marks and "
+            "debris — using the rule validated on blind-labelled objects from this slide.")
+        v = QVBoxLayout(grp)
+
+        btn_remove = QPushButton("Remove Debris")
+        btn_remove.setToolTip(
+            "Judge every detection on this image and exclude the ones the rule calls debris. Takes "
+            "minutes on a whole slide, and runs in the background — the bar below shows how far it "
+            "has got. An excluded object's Raman is dropped from the point list and from every "
+            "statistic, and every exclusion is written to exclusions_log.csv.")
+        btn_remove.clicked.connect(self._on_remove_debris)
+        self._btn_remove_debris = btn_remove
+        v.addWidget(btn_remove)
+
+        btn_restore = QPushButton("Restore Debris Exclusions")
+        btn_restore.setToolTip(
+            "Undo every exclusion this rule made, and only those: a cell you excluded by hand, or that "
+            "a region polygon keeps out, is left exactly as it is. Press this before running the rule "
+            "again, because a verdict already on record is never re-judged.")
+        btn_restore.clicked.connect(self._on_restore_debris)
+        self._btn_restore_debris = btn_restore
+        v.addWidget(btn_restore)
+
+        # This group's OWN progress surface. A whole-slide pass is 73 s of numpy (notebook 2026-09-20,
+        # "The debris rule now runs over every detection of a slide") and used to show nothing at all.
+        # Its own bar, not the window's one cached dialogs.Busy: that indicator is SHARED, and a
+        # bright-field decode of a multi-gigabyte image may be its current owner — driving it from here
+        # is what the 2026-09-20 revert took back out.
+        bar = QProgressBar()
+        bar.setObjectName("debris_progress")
+        bar.setRange(0, 100)
+        bar.setVisible(False)               # nothing is running yet
+        self._debris_progress = bar
+        v.addWidget(bar)
+
+        _anchor = left_layout.indexOf(anchor) if anchor is not None else -1
+        if _anchor >= 0:
+            left_layout.insertWidget(_anchor + 1, grp)
+        else:                       # no anchor: land before the trailing stretch, never after it
+            _stretch = next((i for i in range(left_layout.count())
+                             if left_layout.itemAt(i).spacerItem() is not None), left_layout.count())
+            left_layout.insertWidget(_stretch, grp)
+        self._grp_remove_debris = grp
+
+    def _set_debris_progress(self, frac):
+        """Show this group's progress bar at ``frac`` (0..1); ``None`` means idle, so put it away.
+
+        The one surface ``GatingMixin._on_remove_debris`` reports through, which is why it lives here
+        and not there: the panel owns the widget, the handler owns the run. A missing bar is a no-op
+        rather than an AttributeError — the handler is also driven headlessly by the gui_flows harness
+        and by unit tests, and a raise on the final callback would lose a finished 73 s pass.
+
+        The fraction is CLAMPED. ``classify_cells`` promises ~100 calls ending at 1.0, but a driver that
+        over- or under-counted its objects would otherwise hand QProgressBar a value outside its range,
+        which Qt draws as an empty bar mid-run.
+        """
+        bar = getattr(self, "_debris_progress", None)
+        if bar is None:
+            return
+        if frac is None:
+            bar.setVisible(False)
+            return
+        bar.setVisible(True)
+        bar.setValue(max(0, min(100, int(round(100.0 * float(frac))))))
 
     def _build_nucleus_segmentation_section(self, left_layout, _targeting_shared):
         """Build the 'Segment nuclei (brightfield, aiSEGcell)' group: the segment button (disabled with an

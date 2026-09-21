@@ -235,9 +235,8 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
 def _quiet_result(_snap, _img, shapes=None, progress=None, um_per_px=None, cancelled=None,
                   _seen=None, **_kw):
     """A driver stand-in that finds nothing — and reads the cancel flag the way the real one does, so
-    what the handler wires up is what gets exercised. It keeps the real driver's ``progress`` parameter
-    (and drives it when given one) although the handler passes none today: that sink belongs to the
-    Remove Debris panel, which has not landed."""
+    what the handler wires up is what gets exercised. It drives the real driver's ``progress`` sink when
+    given one: that sink now has a reader, the Remove Debris group's own progress bar."""
     if _seen is not None:
         _seen["cancelled"] = cancelled
         _seen["stopped"] = bool(cancelled is not None and cancelled())
@@ -269,19 +268,144 @@ def test_remove_debris_hands_the_driver_the_tasks_OWN_cancel_flag(monkeypatch, f
 
 
 def test_remove_debris_creates_no_widget_and_drives_no_shared_indicator(monkeypatch):
-    """The handler is widget-free ON PURPOSE (plan Task 10, Step 6): the progress and Cancel surface
-    belongs to the Remove Debris panel, which knows its own button's modality. It briefly drove the
-    Targeting window's busy indicator instead, and that indicator is SHARED — one cached
-    ``dialogs.Busy`` for the whole window, which an un-quiesced bright-field decode may be the current
-    owner of — so a handler that puts it up and takes it down is reaching into another worker's
-    surface. Static, over the dispatch itself, because a MagicMock namespace answers any attribute and
-    would let a re-introduced call pass unnoticed."""
+    """The handler still creates no widget, and the only progress surface it drives is the panel's OWN.
+
+    It briefly drove the Targeting window's busy indicator instead, and that indicator is SHARED — one
+    cached ``dialogs.Busy`` for the whole window, which an un-quiesced bright-field decode may be the
+    current owner of — so a handler that puts it up and takes it down is reaching into another worker's
+    surface. That is what the 2026-09-20 revert removed, and it stays forbidden. What has CHANGED is
+    that the Remove Debris group of spec section 3.3 now exists and owns a progress bar, so the handler
+    reports a 73 s pass through that group's one method — and through nothing else.
+
+    Static, over the dispatch itself, because a MagicMock namespace answers any attribute and would let
+    a re-introduced call pass unnoticed."""
     import ast
     import inspect
     body = ast.unparse(ast.parse(inspect.getsource(GatingMixin._on_remove_debris).lstrip()))
-    for forbidden in ("_show_loading", "_hide_loading", "_set_load_progress", "on_progress"):
+    for forbidden in ("_show_loading", "_hide_loading", "_set_load_progress"):
         assert forbidden not in body, \
             f"the debris handler drives {forbidden}; the panel owns that surface, not this handler"
+    assert "_set_debris_progress" in body, \
+        "the handler reports no progress; a 73 s pass that shows nothing is what the panel exists to fix"
+    for widgety in ("QProgressBar", "QPushButton", "QGroupBox", "setVisible", "setValue"):
+        assert widgety not in body, f"the handler builds or drives a widget ({widgety}) itself"
+
+
+def test_a_second_press_is_REFUSED_and_names_the_button_to_press_first(monkeypatch):
+    """`debris_exclusion.mark` never rewrites an existing debris record — deliberate, and tested in
+    test_debris_exclusion.py, because that record is the evidence the verdict was judged on. So a
+    second press used to spend minutes re-judging every object and then report "Excluded 0 of N
+    object(s) as debris", which an operator reads as "the rule found nothing on this image".
+
+    Refused before the dispatch, not warned-and-run: the pass is 73 s on a real well and re-judges
+    nothing already on record. Refused rather than restore-then-run, because freeing the exclusions
+    first and THEN dispatching an async pass loses them outright whenever that pass is cancelled or its
+    verdicts are discarded (a well swap, a re-segmentation) — the handler's own three discard paths.
+
+    The refusal states the RECORD RULE and does not predict an outcome, because the outcome it used to
+    predict ("this pass would take minutes and exclude nothing") is false whenever the image holds an
+    object no verdict names — object 1 here, and in the app a cell drawn by hand after the pass, or
+    EVERY object on an image whose wells had not been fitted when the rule first ran (with no well
+    circle the darkness arm judges nothing at all: test_debris_filter.py, unwalled → unjudged_dark ==
+    len(cells)). `mark` skips only the cells that already carry the record; a re-run judges the rest and
+    can exclude more. Predicting otherwise contradicts the handler's own advice two log lines earlier —
+    "Detect the well circles and run it again to bring the darkness arm in".
+    """
+    called = []
+    cells = [_handler_cells()[0], _debris_cell()]
+    ns = _remove_ns(cells)
+    _patch_rule_and_worker(monkeypatch, lambda *a, **kw: called.append(1) or _quiet_result(*a, **kw))
+    ns._on_remove_debris()
+
+    assert called == [], "the rule was run again over an image whose debris is already excluded"
+    assert cells[1]["excl_reason"] == "debris" and cells[1]["debris_metrics"], "the record was touched"
+    assert _audited(ns) == []
+    ns._mark_dirty.assert_not_called()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "already excluded as debris" in said, f"the operator was not told why: {said!r}"
+    assert "Restore Debris Exclusions" in said, \
+        f"the refusal does not name the button to press first: {said!r}"
+    assert "1 of 2" in said, f"the refusal does not say how many are already out: {said!r}"
+    assert "never re-judged" in said, f"the refusal does not state the record rule: {said!r}"
+    assert cells[0].get("excl_reason") is None, "premise: this image holds an object never judged"
+    for claim in ("exclude nothing", "excludes nothing", "nothing would be excluded"):
+        assert claim not in said, (
+            f"the refusal predicts an outcome the rule contradicts: object {cells[0]['id']} carries no "
+            f"verdict, so a re-run judges it and can exclude it — {said!r}")
+
+
+def test_the_only_progress_surface_the_handler_drives_is_the_panels_own_bar(monkeypatch):
+    """The 73 s pass showed the operator nothing at all, and the driver's ``progress`` sink had no
+    reader (~100 fractions computed for nobody). Three claims, because each can break alone: the
+    driver is handed a sink, that sink rides the task's own ``report`` so the fraction is delivered on
+    the MAIN thread (a widget touched off it is a crash, not a glitch), and the group's method is what
+    receives it — put up at the dispatch and put away when the run ends."""
+    task = _FakeTask()
+    ns = _remove_ns(_handler_cells())
+    captured = _patch_rule_and_worker(monkeypatch, _quiet_result, task=task)
+    ns._on_remove_debris()
+
+    assert task.reported == [0.5, 1.0], \
+        f"the driver's fractions did not reach the task's own report(): {task.reported}"
+    assert captured.get("on_progress") is ns._set_debris_progress, \
+        "the fractions are delivered to something other than the Remove Debris group's bar"
+    fracs = [c.args[0] for c in ns._set_debris_progress.call_args_list]
+    assert fracs and fracs[0] == 0.0, f"the bar was never put up at the dispatch: {fracs}"
+    assert fracs[-1] is None, f"the bar was left on screen after the run ended: {fracs}"
+
+
+def test_a_debris_run_that_RAISES_still_puts_the_progress_bar_away(monkeypatch):
+    """The error path logs one red line; without this the bar sits at whatever fraction the driver
+    reached, so the next press has no visible effect and the operator cannot tell a stalled run from a
+    finished one."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch, lambda *a, **kw: (_ for _ in ()).throw(ValueError("boom")))
+    ns._on_remove_debris()
+
+    assert ns._set_debris_progress.call_args_list[-1].args[0] is None, \
+        "a failed run left its progress bar up"
+
+
+def _cancel_ns():
+    """A namespace carrying the REAL ``cancel_debris_run``; everything it touches is a MagicMock."""
+    ns = MagicMock()
+    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+    return ns
+
+
+def test_cancelling_a_debris_run_puts_ITS_progress_bar_AWAY_and_says_the_pass_stopped(monkeypatch):
+    """A cancelled task delivers NO terminal callback (``qt_worker.Task._deliver_terminal`` returns
+    before ``on_done`` when the flag is set), and the bar is taken down only in ``_apply`` / ``_err``.
+    So the active-well swap, which cancels this group, used to leave the Remove Debris bar frozen
+    mid-run — on the NEW well, indefinitely, with nothing said. Whatever a cancelled task was holding
+    has to be released by hand; this is the ``cancel_find_wells`` precedent, which hands the Find Wells
+    button back for exactly the same reason."""
+    from raman.core import qt_worker as qw
+    seen = []
+    monkeypatch.setattr(qw, "cancel_group", lambda g: seen.append(g) or object())
+    ns = _cancel_ns()
+    ns.cancel_debris_run()
+
+    assert seen == ["debris_filter"], f"the group the pass runs under was not cancelled: {seen}"
+    fracs = [c.args[0] for c in ns._set_debris_progress.call_args_list]
+    assert fracs and fracs[-1] is None, \
+        f"the cancelled pass left its progress bar up on the well the operator moved to: {fracs}"
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "stopped" in said.lower(), f"the operator was not told the pass was stopped: {said!r}"
+    assert "Remove Debris" in said, f"the line does not name what stopped: {said!r}"
+
+
+def test_cancelling_when_no_debris_run_is_in_flight_TOUCHES_NOTHING(monkeypatch):
+    """The control, and the reason ``cancel_group`` returns the Task it cancelled: the cleanup here is
+    NOT private to the cancelled task. A swap with no pass running that took the bar down anyway would
+    tear down whatever is on screen, and a swap that logged anyway would report a run that never was."""
+    from raman.core import qt_worker as qw
+    monkeypatch.setattr(qw, "cancel_group", lambda g: None)
+    ns = _cancel_ns()
+    ns.cancel_debris_run()
+
+    ns._set_debris_progress.assert_not_called()
+    ns._log.assert_not_called()
 
 
 def test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass(monkeypatch):
@@ -350,7 +474,13 @@ def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch
     exclusions_log.csv row for a cell already excluded as debris, must not mark the session dirty
     again, and must not report a removal that did not happen. Measured through this handler before
     the fix: audit calls ['excluded_debris', 'excluded_debris'], _mark_dirty twice, and "Excluded 1
-    of 2 object(s) as debris" logged for both presses."""
+    of 2 object(s) as debris" logged for both presses.
+
+    Driven end to end through two real presses, which is why it stays beside the refusal test above:
+    that one starts from an image that already carries a debris record, this one CREATES the record with
+    a press and then presses again, so the two together cover the state the operator actually reaches.
+    The second press used to answer "Excluded 0 of 2 object(s) as debris" after minutes of numpy — true
+    but unreadable; it is now refused before the dispatch instead."""
     cells = _handler_cells()
     ns = _remove_ns(cells)
     _patch_rule_and_worker(
@@ -364,7 +494,9 @@ def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch
     assert [a for _c, a in _audited(ns)] == ["excluded_debris"]
     ns._mark_dirty.assert_called_once()
     last = str(ns._log.call_args_list[-1])
-    assert "Excluded 0 of 2" in last, f"the second press claimed a removal: {last!r}"
+    assert "as debris" in last and "already" in last, \
+        f"the second press claimed a removal instead of explaining itself: {last!r}"
+    assert "Excluded" not in last, f"the second press still reports a pass it did not make: {last!r}"
 
 
 def test_remove_debris_says_how_many_objects_were_too_large_to_measure(monkeypatch):
