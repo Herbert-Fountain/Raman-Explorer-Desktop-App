@@ -633,8 +633,11 @@ class SegmentationMixin(_Base):
         # so a count of "195 excluded as debris" would have nothing behind it to look at. Both
         # "debris" and "no_nucleus" were missing; cell_fill.cell_status already colours any
         # non-manual reason 5, so the vector status fills were right and only the dots were not.
+        # "outside_wells" (a cell outside every well on a well slide) is automatic too, and listed here
+        # for the same reason: missing, the PDMS objects it excludes would vanish instead of greying.
+        from raman.session.capture_split import OUTSIDE_WELLS as _OUT
         exr = [c for c in shown if c.get("excluded")
-               and c.get("excl_reason") in ("region", "outside_include", "debris", "no_nucleus")]
+               and c.get("excl_reason") in ("region", "outside_include", "debris", "no_nucleus", _OUT)]
 
         def _outline_xy(subset):
             # Concatenate each cell polygon (closed) with a NaN break between
@@ -650,8 +653,17 @@ class SegmentationMixin(_Base):
                 ox.append(float("nan")); oy.append(float("nan"))          # break
             return _np.array(ox, dtype=float), _np.array(oy, dtype=float)
 
-        self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
-                                   [c["y"] / fac for c in inc])
+        # On a well slide each kept cell's dot is drawn in ITS WELL's colour — the colour the Slide Wells
+        # panel gives that well's circle and row — so which well a cell is counted into can be checked by
+        # eye. None off a well slide, and then the call is exactly what it always was.
+        from raman.targeting.targeting_slide_regions import well_dot_brushes as _wdb
+        _brushes = _wdb(self, inc)
+        if _brushes is None:
+            self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
+                                            [c["y"] / fac for c in inc])
+        else:
+            self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
+                                            [c["y"] / fac for c in inc], brush=_brushes)
         self._mosaic_excl_dots_item.setData([c["x"] / fac for c in exc],
                                        [c["y"] / fac for c in exc])
         self._mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
@@ -666,9 +678,10 @@ class SegmentationMixin(_Base):
         self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
         self._mosaic_measured_outlines_item.setData(*_outline_xy(meas))
         _n_exc = sum(1 for c in cells if c.get("excluded"))
-        self._lbl_seg_count.setText(
-            f"{len(cells)} cells segmented"
-            + (f" ({_n_exc} excluded)" if _n_exc else ""))
+        _n_out = sum(1 for c in cells if c.get("excluded") and c.get("excl_reason") == _OUT)
+        _excl_said = (f" ({_n_exc} excluded"
+                      + (f", {_n_out} of them outside every well" if _n_out else "") + ")")
+        self._lbl_seg_count.setText(f"{len(cells)} cells segmented" + (_excl_said if _n_exc else ""))
         self._lbl_seg_count.setStyleSheet("color: black;")
         # Live cell-count changed (exclude / restore / region / include) →
         # refresh the acquisition time estimate's no-bands fallback count.
@@ -981,12 +994,12 @@ class SegmentationMixin(_Base):
                           + ". Choose each one's well in the Slide Wells panel and press Segment Cells "
                             "again to include it.", color="orange")
         elif self._slide_has_circles():
-            # Says only what is true of THIS build: nothing here keeps a cell found on the PDMS out of
-            # the export, so the line must not promise that it will be — it would be the operator's only
-            # warning that PDMS debris is about to become laser targets.
-            self._log("Segmenting the whole slide, not each well: cells will be found on the PDMS "
-                      "between the wells too, and they would be exported as targets. Tick “Segment each "
-                      "well separately” to segment inside the wells only.", color="orange")
+            # A cell found on the PDMS is excluded as "outside_wells" by the gate recompute, and the export
+            # never writes one untagged (targeting_slide_regions.well_outlines), so the line says exactly
+            # that — "would be exported" was true only before that exclusion existed.
+            self._log("Segmenting the whole slide, not each well: cells outside the wells will be found "
+                      "on the PDMS too, and they will be excluded from export. Tick “Segment each well "
+                      "separately” to segment inside the wells only.", color="orange")
         # Name the model in the loading message: cyto3 loads in the sidecar (subprocess start + cellpose 3
         # + the model, a few seconds longer than the in-app model), so "Loading Cellpose model" alone
         # reads as a hang. Only cyto3 differs from the shipped model, so it is the one worth naming. The

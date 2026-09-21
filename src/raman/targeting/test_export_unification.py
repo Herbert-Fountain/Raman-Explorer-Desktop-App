@@ -323,7 +323,10 @@ def _run_slide(tmp_path, sub, cells, regions, shapes=None):
     return _exported_wells(out)
 
 
-def test_export_leaves_a_cell_in_a_circle_wells_box_corner_untagged(tmp_path):
+def test_export_never_writes_a_cell_in_a_circle_wells_box_corner(tmp_path):
+    """The corner of a circular well's box is PDMS. Such a cell used to export UNTAGGED — a laser target
+    whose spectrum reached no sample; on a slide with wells it is now excluded as outside every well
+    (test_exclude_outside_wells), so it is not in the point list at all."""
     # A1's disc inside A1's box, with numbers distinct from the box's; everything is in the hull.
     regions = {"A1": (20.0, 20.0, 60.0, 60.0)}
     shapes = {"A1": {"kind": "circle", "cx": 50.0, "cy": 50.0, "r": 30.0}}
@@ -332,8 +335,8 @@ def test_export_leaves_a_cell_in_a_circle_wells_box_corner_untagged(tmp_path):
     # The control, run first: with no circles recorded the corner cell IS exported as A1, so the
     # result below has to come from the export reading the disc.
     assert _run_slide(tmp_path, "boxes", cells, regions) == {1: "A1", 2: "A1"}
-    assert _run_slide(tmp_path, "discs", cells, regions, shapes) == {1: "A1", 2: None}, (
-        "the export tagged a cell outside A1's disc as A1; Save Slide Wells files it as unassigned")
+    assert _run_slide(tmp_path, "discs", cells, regions, shapes) == {1: "A1"}, (
+        "a cell outside A1's disc reached the point list; Save Slide Wells files it under no well")
 
 
 def test_export_tags_a_cell_in_one_wells_box_corner_by_the_disc_it_is_really_in(tmp_path):

@@ -407,21 +407,25 @@ def test_segment_cells_on_circles_with_no_well_chosen_says_what_to_do_on_this_sl
     assert "coverslip" not in said.lower(), "a slide of circles is not a slide of coverslips: " + said
 
 
-def test_segmenting_the_whole_slide_of_wells_warns_the_cells_on_the_pdms_would_be_exported(
+def test_segmenting_the_whole_slide_of_wells_warns_the_cells_on_the_pdms_will_be_excluded(
         _app, tmp_path, monkeypatch):
-    """Nothing in this build keeps a cell found on the PDMS out of the export, so the warning must say
-    they WOULD be exported. It first promised they "will be excluded from export" — true only once the
-    separate exclusion work lands, and on its own the operator's one warning that debris between the
-    wells was about to become laser targets would have told them the opposite."""
+    """A cell found on the PDMS is excluded as "outside_wells" and never exported (notebook 2026-09-21,
+    "A cell outside every well is excluded"), so the warning says so. Before that exclusion was merged the
+    line read "they would be exported as targets", which was true then; kept after the merge, it would
+    tell the operator the opposite of what the export does (on the real culture array 749 PDMS cells are
+    excluded and none exported)."""
     tw, logged = _well_slide_window(tmp_path, monkeypatch)
     calls = _record_engines(monkeypatch)
     tw._chk_seg_by_region.setChecked(False)                      # the operator unticks it
     logged.clear()
     tw._on_segment_mosaic()
     assert [c[0] for c in calls] == ["whole"], calls
-    said = [m for m in logged if "between the wells" in m]
-    assert len(said) == 1 and "would be exported" in said[0], " | ".join(logged)
-    assert "excluded" not in said[0], "must not promise an exclusion this build does not make: " + said[0]
+    said = [m for m in logged if "outside the wells" in m]
+    assert len(said) == 1, " | ".join(logged)
+    assert ("cells outside the wells will be found on the PDMS too, and they will be excluded from "
+            "export") in said[0], said[0]
+    assert "would be exported" not in said[0], "the export excludes them; it must not say otherwise: " \
+        + said[0]
     # the control: ticked, nothing about the PDMS is said
     tw._chk_seg_by_region.setChecked(True)
     logged.clear()
