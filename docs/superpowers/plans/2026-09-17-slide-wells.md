@@ -7769,9 +7769,19 @@ the flow says so rather than asserting them:
   is a blank rectangle.
 
 The real slide was driven from the repo-local copy, `data/slide_wells_real/Full Slide All Wells 10x.tif`,
-not the `E:` path above; the two files are the same export. Results: **46/46 steps** on the real slide,
-**34/34** on the synthetic one, with the timings and memory figures in the research-notebook entry
-"Driving the well slide like an operator". `--segment` was not exercised.
+not the `E:` path above; the two files are the same export. `--segment` was not exercised.
+
+**Two rounds of spec-compliance fixes then landed on top, so read the code rather than the snippet above
+for these three steps.** The snippet's memory step compared a sampled RSS (it compares the peak working set
+now, with a 256 MB tolerance and the blind spot printed as headroom plus tolerance); its Remove Debris
+tripwire searched buttons only; its synthetic slide sat at an easier texture ratio than the real one; its
+`rows > 0` let a partial detection through and its expected count was read off the file name (`--wells`
+states it now, and the count is asserted); and its `all(rows_txt)` checked that row 0's three figures were
+non-empty strings rather than that they were the numbers placed — which the centroid-only stand-in the first
+bullet above describes passed with a zero in every count. Every row's Cells and Debris Removed are compared
+to the placed numbers now. Results on the current bytes: **47/47 steps** on the real slide, **35/35** on the
+synthetic one, with the timings and memory figures in the research-notebook entry "Driving the well slide
+like an operator".
 
 ---
 
