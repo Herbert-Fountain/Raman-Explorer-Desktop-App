@@ -525,6 +525,48 @@ def _well_at(regions: dict, x, y, shapes: dict) -> str | None:
     return sorted(hits)[0] if hits else None
 
 
+#: The ``excl_reason`` of a cell whose centre lies outside every well on a slide that has wells — the PDMS
+#: between the wells, which is debris and not sample, and which no exported point could be filed under.
+#: Named once, beside the membership rule that decides it, because it has to match in four places: the
+#: gate recompute that derives it, the canvas's grey bucket, the export planner's count and the audit
+#: log's actions (``excluded_outside_wells`` / ``restored_outside_wells``).
+OUTSIDE_WELLS = "outside_wells"
+
+
+def outline_index_of_cells(cells, outlines):
+    """For each cell, the index of the FIRST outline in ``outlines`` holding its centre, else ``-1``.
+
+    ``outlines`` is ``[(box, shape), ...]`` — a region's ``(x, y, w, h)`` box and its CLEANED circle
+    (:func:`normalize_well_shapes`), or ``None`` for a rectangle. The test is :func:`_region_contains`,
+    inclusive of every edge and of the rim, vectorised: the gate recompute and the canvas run it over
+    every cell on the slide at every finished drag, and ~9,000 cells times 18 wells through the scalar
+    function is a pause the operator feels. The same float64 operations in the same order, so a centre
+    on a boundary falls on the side :func:`region_of_point` puts it (pinned against it in
+    test_exclude_outside_wells, boundaries included). With the regions in SORTED id order, first-hit is
+    exactly :func:`region_of_point`'s tie-break. A cell with no usable centre is in no outline.
+    """
+    import numpy as np
+    xs, ys = [], []
+    for cell in cells:
+        try:
+            x, y = float(cell.get("x")), float(cell.get("y"))
+        except (TypeError, ValueError):
+            x = y = math.nan
+        xs.append(x)
+        ys.append(y)
+    x, y = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+    idx = np.full(x.shape, -1, dtype=int)
+    for i, (box, shape) in enumerate(outlines):
+        rx, ry, rw, rh = (float(v) for v in tuple(box)[:4])
+        hit = (rx <= x) & (x <= rx + rw) & (ry <= y) & (y <= ry + rh)
+        if shape is not None:
+            dx, dy = x - float(shape["cx"]), y - float(shape["cy"])
+            r = float(shape["r"])
+            hit &= dx * dx + dy * dy <= r * r
+        idx[(idx < 0) & hit] = i
+    return idx
+
+
 def assign_cells_to_regions(cells, regions: dict, shapes: dict | None = None) -> dict:
     """Split a parent-frame segmentation into per-coverslip buckets by CENTROID.
 

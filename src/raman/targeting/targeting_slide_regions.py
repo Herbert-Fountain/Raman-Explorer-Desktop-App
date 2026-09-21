@@ -21,6 +21,7 @@ keep working, and the operator frames each coverslip against the real image at r
 """
 from __future__ import annotations
 
+from collections import namedtuple
 from typing import TYPE_CHECKING as _TC
 
 from raman.session.experiment import PLATE_COLS as _PLATE_COLS, PLATE_ROWS as _PLATE_ROWS
@@ -296,6 +297,127 @@ def diameter_text(radius_px, um_per_px=None):
     except (TypeError, ValueError):
         upp = 0.0
     return f"{d * upp / 1000.0:.2f} mm" if upp > 0 else f"{d:,.0f} px"
+
+
+#: One well outline, as the outside-the-wells exclusion, the canvas and the export read it. ``box`` and
+#: ``shape`` are what ``capture_split.outline_index_of_cells`` takes; ``kind`` is ``"committed"`` (a
+#: well in ``slide_regions``: the export files its cells under ``well``), ``"circle"`` (a circle recorded
+#: with no region — a well opened from a slide) or ``"drawn"`` (an outline on the Slide Wells panel,
+#: named or not); ``color`` is the outline's colour on the image, ``None`` when no row draws it; ``label``
+#: is its row's name on the panel ("Well 3"), ``None`` when it has no row.
+WellOutline = namedtuple("WellOutline", "box shape kind well color label")
+
+
+def well_outlines(state, rows=(), extent=None):
+    """Every well on this slide, as :data:`WellOutline` records, in the order membership is decided.
+
+    GEOMETRY decides whether a cell is in a well, not naming. Find Wells places a circle on every well
+    and leaves each row on "Choose a well", so a slide whose wells are all on screen and none named is
+    still a slide of wells, and a cell inside one of those circles is inside a well.
+
+    1. The COMMITTED wells — ``slide_regions`` with their circles — in sorted well order, first: a cell
+       in one is judged against exactly the well the export files it under, tie-break included
+       (``capture_split.region_of_point`` breaks a tie by sorted id).
+    2. A circle recorded with NO region. A well opened from a slide carries its own circle, in its own
+       frame, and no ``slide_regions``; the corners of its crop are PDMS all the same.
+    3. Every outline on the image, from the panel's ``rows`` (``(roi, combo, row)``), named or not. A
+       circle's disc is read off its ROI, as the sync reads it, and cut to its CROP (the same clipped
+       window a committed well has); a circle with no crop lies wholly off the image and holds no cell.
+
+    ``rows`` and ``extent`` are ``()`` and ``None`` for a reader with no panel (the headless harness,
+    or a state not yet shown), which then sees the committed wells and the recorded circles only.
+    """
+    from raman.session.capture_split import circle_box, normalize_well_shapes
+    state = state or {}
+    regions = state.get("slide_regions") or {}
+    shapes = normalize_well_shapes(state.get("slide_region_wells"))
+    drawn, colour_of, label_of = [], {}, {}
+    for n, (roi, combo, row) in enumerate(list(rows or []), start=1):
+        p, s = roi.pos(), roi.size()
+        box = (float(p[0]), float(p[1]), float(s[0]), float(s[1]))
+        shape = None
+        if getattr(row, "_well_circle", None) is not None:
+            r = box[2] / 2.0                               # the outline on the image is the truth
+            shape = {"kind": "circle", "cx": box[0] + r, "cy": box[1] + r, "r": r}
+            box = circle_crop(shape, extent)
+            if box is None:
+                continue
+        well = (combo.currentData() if combo is not None else None) or None
+        colour = getattr(row, "_region_color", None)
+        label = f"{'Well' if shape is not None else 'Coverslip'} {n}"
+        if well:
+            colour_of.setdefault(well, colour)
+            label_of.setdefault(well, label)
+        drawn.append(WellOutline(box, shape, "drawn", well, colour, label))
+    committed = [WellOutline(tuple(float(v) for v in tuple(regions[w])[:4]), shapes.get(w), "committed",
+                             w, colour_of.get(w), label_of.get(w)) for w in sorted(regions)]
+    recorded = [WellOutline(circle_box(shapes[w]), shapes[w], "circle", w, None, None)
+                for w in sorted(shapes) if w not in regions]
+    return committed + recorded + drawn
+
+
+def window_well_outlines(win):
+    """:func:`well_outlines` for a TargetingWindow or any stand-in for one: its state, the rows on its
+    Slide Wells panel and its bright field's extent. The one reader the gate recompute, the canvas and
+    the export block go through, so the three cannot disagree about where the wells are. Read with
+    ``getattr``: the headless export harnesses stand up a window with no panel, which has no rows."""
+    rows = list(getattr(win, "_slide_region_rows", None) or [])
+    return well_outlines(getattr(win, "_state", None), rows, win._bf_extent() if rows else None)
+
+
+def unnamed_well_reason(win):
+    """Why the export is refused because a kept cell sits in a well that is not committed, else ``None``.
+
+    On a slide, every point is named for its well (``'{well}__'``) and that tag is the ONLY thing that
+    routes a returned spectrum back to its sample. A cell inside a circle whose row says "Choose a well"
+    — or names a well another row names too — has no well to be filed under: exported untagged its
+    spectra would reach no well, and excluded, a cell that IS in a well would be dropped. So the export
+    waits for the operator to name that circle, or to remove it and leave its cells out.
+
+    Only on a SLIDE: a single image, and a well opened from a slide, export as the one well the session
+    is, untagged, exactly as before.
+    """
+    from raman.session.capture_split import outline_index_of_cells
+    state = getattr(win, "_state", None) or {}
+    if not (state.get("slide_regions") or getattr(win, "_slide_region_rows", None)):
+        return None
+    outlines = window_well_outlines(win)
+    kept = [c for c in (state.get("mosaic_cells") or []) if not c.get("excluded")]
+    if not outlines or not kept:
+        return None
+    idx = outline_index_of_cells(kept, [(o.box, o.shape) for o in outlines])
+    stray = [outlines[i] for i in idx if i >= 0 and outlines[i].kind != "committed"]
+    if not stray:
+        return None
+    where = sorted({o.label for o in stray if o.label}, key=lambda s: (len(s), s)) or ["an outline"]
+    n = len(stray)
+    return (f"{n} cell{'' if n == 1 else 's'} lie{'s' if n == 1 else ''} inside {', '.join(where)} on "
+            f"the Slide Wells panel, {'which is' if len(where) == 1 else 'which are'} not assigned to a "
+            f"plate well yet, so {'its' if n == 1 else 'their'} spectra could not be filed under any "
+            f"well. Choose each circle's well in its row (a well can be chosen for one circle only), or "
+            f"remove the circle to leave its cells out; then export.")
+
+
+def well_dot_brushes(win, cells):
+    """One brush per cell in ``cells``, in the colour of the well its centre is in, or ``None``.
+
+    The colour is the one the Slide Wells panel already gives that well's circle and row, so an operator
+    can check by eye which well each kept cell is counted into. ``None`` — the dots keep the layer's one
+    colour, exactly as before — off a well slide, and whenever any cell has no coloured outline to take
+    one from (a well opened from a slide draws no circle): a mixed picture would read as two kinds of
+    cell. One brush object per colour, so pyqtgraph draws each well's dots from one cached symbol.
+    """
+    from raman.session.capture_split import outline_index_of_cells
+    outlines = window_well_outlines(win)
+    if not outlines or not cells:
+        return None
+    idx = outline_index_of_cells(cells, [(o.box, o.shape) for o in outlines])
+    colours = [outlines[i].color if i >= 0 else None for i in idx]
+    if any(c is None for c in colours):
+        return None
+    import pyqtgraph as pg
+    brush = {c: pg.mkBrush(*c, 180) for c in set(colours)}   # 180: the layer's own dot alpha
+    return [brush[c] for c in colours]
 
 
 #: The per-region checkbox's wording once regions exist, keyed by "does the slide have circular
@@ -1248,6 +1370,7 @@ class SlideRegionsMixin(_Base):
             self._mark_dirty()
         self._renumber_region_rows()        # the labels quote the records just re-derived above
         self._report_membership_change(prev_regions, prev_shapes)
+        self._regate_cells_for_wells()      # the wells moved, so which cells lie outside them did too
         # The circles just changed, so the scale they imply has too — before the summary states it. This
         # runs on a slide with no circles as well, and derives nothing there.
         self._apply_well_geometry_scale()
@@ -1298,6 +1421,38 @@ class SlideRegionsMixin(_Base):
         audit += f"; {left} left every well" if left else ""
         audit += f"; {joined} joined a well" if joined else ""
         self._append_region_log(audit + ")", None)
+
+    def _regate_cells_for_wells(self):
+        """The wells just changed: re-derive which cells lie outside every one of them, and redraw.
+
+        Runs at the end of every sync — a circle found, placed, dragged, resized, named or removed — so a
+        segmentation that ALREADY exists is gated the moment its slide has wells, with nothing re-run.
+        The gate recompute is the one place the exclusion is derived and audited
+        (``GatingMixin._recompute_spatial_gates``); nothing else triggers it when only the wells change.
+        What follows an exclusion change is what follows every other one (the click, Remove and Restore
+        Debris): the point caches that draw measured cells' dots, the status fills and the coverage
+        tally. Redrawn even when no exclusion moved, because a dot is drawn in its well's colour and a
+        drag can carry a cell from one well into another.
+
+        Before segmentation there is nothing to gate or draw, and that is the common case: the wells
+        are placed and named first.
+        """
+        cells = (self._state or {}).get("mosaic_cells") or []
+        if not cells:
+            return
+        before = [(bool(c.get("excluded")), c.get("excl_reason")) for c in cells]
+        self._recompute_spatial_gates()
+        changed = before != [(bool(c.get("excluded")), c.get("excl_reason")) for c in cells]
+        if changed:
+            self._mark_dirty()                           # the saved cell set changed
+            self._state.acquisition.acquired_points_disp = None
+            self._state.segmentation.nucleus_point_disp = None
+        self._show_mosaic_cells()
+        if changed:
+            self._refresh_nucleus_points()
+            self._rerender_coverage()
+            self._refresh_cov_counts()
+            self._apply_layer_display()
 
     @staticmethod
     def _circle_state(circle, box):

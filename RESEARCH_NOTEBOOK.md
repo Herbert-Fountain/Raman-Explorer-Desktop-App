@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-417 entries across 4 months, newest first — the same order as the notebook itself.
+418 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 60 entries
+### 2026-09 — 61 entries
 
+- 2026-09-21 — [A cell outside every well is excluded, and each kept cell is drawn in its well's colour](#2026-09-21--a-cell-outside-every-well-is-excluded-and-each-kept-cell-is-drawn-in-its-wells-colour)
 - 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
 - 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
 - 2026-09-21 — [Every exported point names its well, and the run-time estimate is the file's own count](#2026-09-21--every-exported-point-names-its-well-and-the-run-time-estimate-is-the-files-own-count)
@@ -451,6 +452,123 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — A cell outside every well is excluded, and each kept cell is drawn in its well's colour
+
+### Motivation
+
+On the 2026-09-20 culture array, Herb saw Cellpose outlines all over the PDMS between the wells. A
+whole-slide segmentation finds objects there: fibres, bubbles, debris. Nothing kept them out afterwards.
+The per-well segmentation ("Segment each well separately") drops detections outside a well's circle, but it
+only runs when the wells are *named*. Find Wells places a circle on every well and leaves each row on
+"Choose a well". So a slide with its wells on screen but unnamed was segmented whole. Every object on the
+PDMS then became a laser target, exported **untagged** because it belonged to no well. An untagged point's
+spectrum reaches no sample when the result is read back into the wells. Herb asked whether to run the model
+only inside the wells or to exclude what lies outside afterwards. The answer being built is both. This entry
+is the second half: whatever segmentation exists, a cell whose centre lies outside every well is excluded,
+and the operator can see which well each kept cell belongs to.
+
+### What was changed
+
+**A new exclusion reason, `outside_wells`, derived in the gate recompute.** `_recompute_spatial_gates` is
+the one place the app re-derives exclusions from their sources: the exclude and include polygons, the
+debris rule's stored verdicts and the no-nucleus status. It now also reads the slide's wells. A cell whose
+centre is inside none of them gets `excluded = True, excl_reason = "outside_wells"`. Like a gate polygon, the
+exclusion is re-derived on every recompute, so it is never written once and left stale.
+
+- **Which outlines count as wells.** Geometry decides, not naming (`targeting_slide_regions.well_outlines`).
+  The wells are: the committed wells in `slide_regions` with their circles; a circle recorded with no
+  region (a well opened from a slide carries its own circle in its own frame); and every outline on the
+  Slide Wells panel, named or not, read off the ROI on the image. A cell inside a circle whose row still
+  says "Choose a well" is inside a well, and is not excluded for lacking a name.
+- **Membership.** A circle counts only inside its disc: the corners of its bounding box are PDMS. The test
+  is the same inclusive rule the export files cells by (`capture_split._region_contains`), vectorised as
+  `capture_split.outline_index_of_cells`. A test pins the vectorised rule against the scalar one on 4,000
+  random points and on the boundary cases.
+- **When the exclusion is applied.** Every change to the wells runs `_sync_slide_regions_from_boxes`, and
+  that sync now ends by re-deriving the exclusions (`_regate_cells_for_wells`). This covers Find Wells, a
+  drag, a resize, choosing a well and Remove. An existing segmentation is therefore gated the moment its
+  slide has wells, with no re-segmentation. A session open, a segmentation and a cell edit already ran the
+  recompute. The change marks the session dirty and propagates like any other exclusion change: point
+  caches, status fills, coverage tally.
+- **Reversible and audited.** A circle that moves over an excluded cell frees it. Removing every well frees
+  every cell. Nothing is deleted. Each direction is written to `exclusions_log.csv`, in one open of the log
+  per action: `excluded_outside_wells` and `restored_outside_wells`. A freed cell that another gate still
+  holds out is written as `restored_outside_wells_but_gated`. A line in the status box says how many cells
+  were excluded or returned, and what to do if one belongs to a well.
+- **Blanks are not touched.** Blanks are not cells. A blank placed between wells is a deliberate substrate
+  measurement: it is still exported, untagged, as before.
+
+**The export never writes an untagged cell on a slide with wells.** In `_plan_targets`, a cell on a slide
+that is still untagged after well stamping is excluded on its copy with the same reason. The planner
+therefore counts it with the other `outside_wells` cells instead of writing it. The live exclusion makes
+this unreachable in the running app; the planner check makes the invariant hold there too. A kept cell
+inside a well that is not committed (an unnamed circle, or one whose well is chosen on two rows) cannot be
+filed under any well. Excluding it would drop a cell that is really in a well. So `_export_block` now
+refuses the export and names the circle: "… lie inside Well 3 on the Slide Wells panel, which is not
+assigned to a plate well yet … Choose each circle's well in its row … or remove the circle to leave its
+cells out; then export." A single image, and a well opened from a slide, export as before, untagged. The
+refusal applies to slides only.
+
+**Each kept cell's dot is drawn in its well's colour.** This is the colour the Slide Wells panel already
+gives that well's circle and row (`well_dot_brushes`), so an operator can check by eye which well a cell was
+counted into. Cells outside every well go in the grey automatic-exclusion style with the debris and gate
+exclusions, so they are shown, not hidden. Off a well slide the dots keep the layer's one colour, and the
+drawing call is unchanged. The segmentation count reads, for example, "4021 cells segmented (66 excluded,
+66 of them outside every well)".
+
+### Methodological decisions — what changes in the data
+
+- **Which cells are measured.** On a slide with wells, a cell whose centre lies outside every well is no
+  longer a laser target and is dropped from every analysis at the existing choke point
+  (`analysis_ingest`'s `excluded_ids`). Before this change such a cell was exported untagged. Its spectrum
+  was acquired but reached no well's data. A single image with no wells is unaffected: its point list is
+  byte for byte what it was (pinned by a test recorded on the commit before this one).
+- **Precedence.** The operator's click ("manual"), a debris verdict still supported by its stored record,
+  and a missing nucleus keep their own reason for a cell outside the wells. Among the geometry-derived
+  reasons, "outside every well" is checked before the exclude and include polygons. A cell off every well
+  is outside the sample whatever else is drawn over it. Each excluded cell carries exactly one reason, so
+  the counts per reason add up.
+- **Provenance.** The export manifest's `counts` gains `excluded_outside_wells`, written only when it is
+  non-zero, so an image with no wells keeps its manifest. `excluded_manual` no longer silently includes
+  these cells. The Gate and Counts help text lists "outside every well" among the rules behind *Omitted*.
+  The Debris Removed count reads only the debris reason, so these cells never inflate it. A cell outside
+  every well is in no well's bundle (Save Slide Wells files it as unassigned). It reaches the table only
+  when a well opened from a slide is re-segmented and its crop corners hold objects.
+- **What this does not decide.** A debris pass over a slide still judges the cells outside the wells and
+  relabels one as debris when the rule says so. The debris verdict is about the object and survives a later
+  well change. The outside-the-wells reason is about the geometry and returns when the debris verdict is
+  withdrawn.
+
+### Verification
+
+- `src/raman/targeting/test_exclude_outside_wells.py`, 21 tests: a synthetic slide with two named circles, one
+  unnamed circle, a PDMS cell, a box-corner cell and an operator-excluded cell. The tests cover exclusion
+  with its own reason and audit rows, the unnamed circle counting as a well, a moved circle freeing and
+  excluding (with the audit rows, the log line, the dirty flag and the cache propagation), removing every
+  well freeing every cell, precedence against an exclude region, the state-only and opened-well cases, dot
+  colours read back off a real `ScatterPlotItem`, the grey bucket and the count line. On the export side
+  they cover no untagged cell and the manifest count, blanks between wells still exported, the unnamed-well
+  refusal and naming lifting it, the opened-well export unchanged, the focal-band route, and the
+  byte-identical single-image export. `test_export_unification`'s corner-cell test, which pinned the untagged
+  path this removes, now asserts that the corner cell is not exported. Every new guard was mutation-proved:
+  31 single-statement reverts, each run against its test, all red, every file restored byte for byte.
+- **Real data.** The real app was driven headless (`gui_flows`) on the culture array: *Attempt 3 Better
+  Focus Channel*, 25,020 x 15,268 px. Find Wells placed 15 circles, none named. The dry run's cached real
+  Cellpose result of this image (4,021 cells, segmented per well) was then applied through
+  `_apply_segmentation_result`. All 4,021 cells were kept, and every dot took its circle's colour. Naming
+  the 15 wells by position moved nothing. Removing B3 with its own Remove button excluded its 66 cells as
+  `outside_wells` and logged both lines. Dragging A1 200 px excluded 4 more, and dragging it back freed
+  them. The screenshots are in the session scratchpad (`outside_wells/colour_by_well_*.png`). No
+  whole-slide Cellpose run was repeated here; that is the slow path the per-well segmentation avoids. Since
+  the cached cells were segmented per well, the real-data check of cells left outside the wells is the
+  removed well and the dragged circle. Cells scattered across the PDMS are covered by the synthetic tests.
+- **Cost, measured on that run.** The recompute (membership over 15 outlines, plus the audit) took 2 ms at
+  4,021 cells and 4 ms at 8,042. The per-cell colours took 1.5 ms. The full cell redraw had a median of
+  54 ms with colouring and 53 ms without at 4,021 cells, and 115 ms against 112 ms at 8,042 (the cells
+  duplicated, standing in for the 18-well slide's ~9,000). The colouring is within the redraw's noise; the
+  redraw's cost is the existing outline assembly and the export-preview refresh. Naming one well
+  (sync, recompute, redraw) took 25–99 ms; Remove and a drag took about 0.3 s end to end.
 
 ## 2026-09-21 — Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan
 

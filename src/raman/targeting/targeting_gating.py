@@ -57,6 +57,40 @@ def _audit_rows(cells, action):
     return rows
 
 
+def _audit_outside_wells(win, cells, was_out):
+    """Audit, and say, what one gate recompute did to the cells OUTSIDE EVERY WELL.
+
+    ``was_out`` is the cells that carried the reason before the recompute. Every cell that gained it is
+    written as ``excluded_outside_wells`` and every cell that lost it as ``restored_outside_wells`` —
+    suffixed ``_but_gated`` when another gate still keeps it out (:func:`_audit_action`) — in one open
+    of the log per action, because the first recompute over a whole-slide segmentation excludes
+    thousands at once. Silent when nothing moved, so a recompute triggered by an unrelated click writes
+    nothing and says nothing. The line says how many and what to do about one that belongs to a well.
+    """
+    from raman.session.capture_split import OUTSIDE_WELLS
+    was = {id(c) for c in was_out}
+    gained = [c for c in cells if c.get("excl_reason") == OUTSIDE_WELLS and id(c) not in was]
+    lost = [c for c in was_out if c.get("excl_reason") != OUTSIDE_WELLS]
+    if gained:
+        win._append_exclusion_logs(gained, "excluded_outside_wells")
+    for act, group in _audit_rows(lost, "restored_outside_wells").items():
+        win._append_exclusion_logs(group, act)
+    back = [c for c in lost if not c.get("excluded")]
+    said = []
+    if gained:
+        n = len(gained)
+        said.append(f"{n} cell{'' if n == 1 else 's'} lie{'s' if n == 1 else ''} outside every well "
+                    f"and {'is' if n == 1 else 'are'} now excluded: left out of the point list and "
+                    f"every analysis, and drawn grey. If one belongs to a well, drag or add a circle "
+                    f"over it.")
+    if back:
+        n = len(back)
+        said.append(f"{n} cell{'' if n == 1 else 's'} a well now covers "
+                    f"{'is' if n == 1 else 'are'} back in the point list and every analysis.")
+    if said:
+        win._log(" ".join(said), color="orange" if gained else None)
+
+
 class GatingMixin(_Base):
     def _recompute_spatial_gates(self):
         """Re-derive each cell's exclusion from the saved gate sources so they
@@ -64,7 +98,8 @@ class GatingMixin(_Base):
         is preserved; a "no_nucleus" exclusion persists ONLY while the cell still
         has no nucleus (positive nucleus evidence — e.g. a hand-drawn nucleus
         flipping its status off "none" — voids it, so an annotated cell re-enters
-        acquisition/analysis); otherwise a cell is excluded if it is inside any
+        acquisition/analysis); otherwise a cell is excluded if, on a slide with
+        wells, its centre is outside every well ("outside_wells"), or it is inside any
         EXCLUDE polygon, or (when any INCLUDE polygon exists) it is outside all of
         them. Idempotent — clearing one gate never wrongly re-includes a cell that
         is still gated out by another. Called after every gate change / re-segment
@@ -83,6 +118,19 @@ class GatingMixin(_Base):
             include_ids = set()
             for p in include_polys:
                 include_ids |= _flcg.cells_in_polygon(cells, p)
+        # OUTSIDE EVERY WELL. On a slide with wells a cell whose centre is in none of them is on the PDMS
+        # between them — debris, not sample — and no exported point could be filed under a well for
+        # it. Derived like a gate polygon, from the wells on the image NAMED OR NOT (geometry decides,
+        # not naming: window_well_outlines), so a circle added, moved, resized or removed frees or
+        # excludes cells here, and both directions are audited below. No wells, no gate: a single image
+        # comes through this untouched. Checked BEFORE the polygons, because a cell outside every well
+        # is outside the sample whatever else is drawn over it.
+        from raman.session.capture_split import OUTSIDE_WELLS as _OUT, outline_index_of_cells as _oic
+        from raman.targeting.targeting_slide_regions import window_well_outlines as _wwo
+        _outlines = _wwo(self)
+        _outside = ({i for i, k in enumerate(_oic(cells, [(o.box, o.shape) for o in _outlines]))
+                     if k < 0} if _outlines else set())
+        _was_out = [c for c in cells if c.get("excl_reason") == _OUT]
         _nuc_status = self._state.get("nucleus_cell_status") or {}
         # Cells with POSITIVE nucleus evidence (any status other than "none"). int-keyed to
         # match _on_exclude_no_nucleus, because nucleus_cell_status keys may be JSON strings
@@ -107,7 +155,7 @@ class GatingMixin(_Base):
             _decide = _dbf.is_debris
         _dbg_stuck = 0
         _dbg_freed = []
-        for c in cells:
+        for _i, c in enumerate(cells):
             reason = c.get("excl_reason")
             if reason == "manual":
                 continue          # a manual click-exclude always wins + persists
@@ -127,7 +175,9 @@ class GatingMixin(_Base):
             # (e.g. hand-drawn) -> re-derive so the annotation is honored and the cell re-enters
             # acquisition + analysis, UNLESS a region/include gate still excludes it.
             cid = c.get("id")
-            if cid in region_ids:
+            if _i in _outside:
+                c["excluded"] = True; c["excl_reason"] = _OUT
+            elif cid in region_ids:
                 c["excluded"] = True; c["excl_reason"] = "region"
             elif include_ids is not None and cid not in include_ids:
                 c["excluded"] = True; c["excl_reason"] = "outside_include"
@@ -141,6 +191,7 @@ class GatingMixin(_Base):
         # the whole log to check its header.
         for _act, _cs in _audit_rows(_dbg_freed, "restored_debris_rederived").items():
             self._append_exclusion_logs(_cs, _act)
+        _audit_outside_wells(self, cells, _was_out)
         if _dbg_stuck:
             self._log(f"{_dbg_stuck} debris exclusion(s) could not be re-derived (no stored metrics "
                       f"or an unreadable policy) and were kept as they are. Press Restore Debris "

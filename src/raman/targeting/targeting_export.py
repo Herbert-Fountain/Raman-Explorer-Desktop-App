@@ -78,6 +78,9 @@ class PlanSummary:
     # Counted apart from n_excluded_manual so the provenance record can tell a threshold's verdict from
     # the operator's own: the two are re-derived, audited and undone by different routes, and a methods
     # section has to be able to say how many objects each one removed.
+    n_excluded_outside_wells: int = 0   # dropped because their centre is outside every well on a well
+    # slide (excl_reason "outside_wells"): the slide's geometry, apart from both the debris rule and the
+    # operator. Written to the manifest only when non-zero, so an image with no wells keeps its manifest.
 
 
 @dataclass(frozen=True)
@@ -261,10 +264,12 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         return _re.sub(r"[^A-Za-z0-9]+", "_", l2n(label)).strip("_")
 
     from raman.imaging.debris_exclusion import REASON as _DEBRIS
+    from raman.session.capture_split import OUTSIDE_WELLS as _OUT
     n_input = len(cells)
     kept = [c for c in cells if not c.get("excluded")]
     n_excluded_debris = sum(1 for c in cells if c.get("excluded") and c.get("excl_reason") == _DEBRIS)
-    n_excluded_manual = n_input - len(kept) - n_excluded_debris
+    n_excluded_outside_wells = sum(1 for c in cells if c.get("excluded") and c.get("excl_reason") == _OUT)
+    n_excluded_manual = n_input - len(kept) - n_excluded_debris - n_excluded_outside_wells
     n_matched = len(kept)
     if order_seed is not None:                       # stat-6: randomise the within-visit order
         kept = _seeded_shuffle(kept, order_seed)
@@ -344,6 +349,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         max_per_well=int(max_per_well or 0),
         hull_dropped_by_well=hull_dropped_by_well,
         n_excluded_debris=n_excluded_debris,
+        n_excluded_outside_wells=n_excluded_outside_wells,
     )
     return TargetPlan(tuple(files), summary)
 
@@ -629,6 +635,11 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
             # The debris rule's removals, apart from the operator's: a threshold verdict and a click are
             # different provenance, and a count that merged them could not be reported as either.
             "excluded_debris": s.n_excluded_debris,
+            # ...and the cells outside every well on a well slide, apart from both: the slide's geometry
+            # decided those, not a threshold and not a click. Only when there are any, so an image with
+            # no wells writes the manifest it always did; absent reads as none.
+            **({"excluded_outside_wells": s.n_excluded_outside_wells}
+               if s.n_excluded_outside_wells else {}),
             "matched": s.n_matched,
             "dropped_outside_hull": s.n_dropped_outside_hull,
             # ...and WHERE, per coverslip. A dataset whose per-well counts are unevenly clipped has
