@@ -6011,6 +6011,11 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 > * A notebook entry WAS written, contrary to step 9: every other task commit on this branch carries
 >   one, CLAUDE.md requires one for a significant change, and the `landmark_coverage` wiring changes a
 >   displayed scientific cue.
+> * **Do not copy step 4's `gap = delta["unassigned"]["delta"]` line.** A review found it reports a NET
+>   change while phrasing it as a count of cells, so a mixed edit told the operator one cell had left
+>   every well where two had. Fixed 2026-09-20 (commit "Count the cells a well edit pushed out of every
+>   well, not the net"): the shipped method counts the `moved` triples whose new well, or old well, is
+>   `None`.
 
 **Files:**
 - Modify `src/raman/session/capture_split.py` (add `membership_delta`, at the end of the membership section after `stamp_wells` at `:317`)
