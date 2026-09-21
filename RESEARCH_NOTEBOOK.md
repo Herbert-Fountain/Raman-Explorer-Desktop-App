@@ -19,13 +19,15 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-421 entries across 4 months, newest first — the same order as the notebook itself.
+423 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 64 entries
+### 2026-09 — 66 entries
 
 - 2026-09-21 — [A whole-slide re-segmentation now withdraws the focal-band plan, which named the cells before it](#2026-09-21--a-whole-slide-re-segmentation-now-withdraws-the-focal-band-plan-which-named-the-cells-before-it)
 - 2026-09-21 — [Find Wells names each circle as the view shows it, and writes each well on its circle](#2026-09-21--find-wells-names-each-circle-as-the-view-shows-it-and-writes-each-well-on-its-circle)
 - 2026-09-21 — [A cell outside every well is excluded, and each kept cell is drawn in its well's colour](#2026-09-21--a-cell-outside-every-well-is-excluded-and-each-kept-cell-is-drawn-in-its-wells-colour)
+- 2026-09-21 — [Explore's saturation note counts every cell with saturated pixels in its readout, not only the cells whose mean sits at the ceiling](#2026-09-21--explores-saturation-note-counts-every-cell-with-saturated-pixels-in-its-readout-not-only-the-cells-whose-mean-sits-at-the-ceiling)
+- 2026-09-21 — [Explore shows one well at a time: the well at full resolution, a dot plot of only its cells, one threshold line for the slide, and a note on cells pinned at the camera's ceiling](#2026-09-21--explore-shows-one-well-at-a-time-the-well-at-full-resolution-a-dot-plot-of-only-its-cells-one-threshold-line-for-the-slide-and-a-note-on-cells-pinned-at-the-cameras-ceiling)
 - 2026-09-21 — [Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means](#2026-09-21--segment-cells-stays-inside-the-wells-find-wells-found-each-circle-is-named-by-its-position-and-a-whole-slide-pass-on-a-well-slide-says-what-it-means)
 - 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
 - 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
@@ -774,6 +776,178 @@ in which well, gave the wrong answer for that well.
   putting the panel back on the capture list, both turn it red. On the real culture array, with the cached
   whole-slide Cellpose result (4,758 cells), the app drew 4,009 kept dots in 7 colours and 749 in the grey
   bucket. No kept dot was grey, and B3's dots and circle are orange (230, 159, 0).
+## 2026-09-21 — Explore's saturation note counts every cell with saturated pixels in its readout, not only the cells whose mean sits at the ceiling
+
+### Motivation
+
+The note added in the entry below said "79 cells are at the camera's saturation limit — their fluorescence is
+a lower bound, not a measurement." It counted cells whose mean raw readout was at least 98 % of 65,535. An
+independent check on the 15-well culture array, using the loaded uint16 plane and the cell labels, found that
+this was a small subset of the affected cells. 130 cells had at least a quarter of their pixels at 65,535,
+and 1,143 had at least one such pixel. Of the cells with a quarter or more clipped, 53 were left out of the
+count, with raw means from 36,457 to 64,223; their values are lower bounds too. Because the note named only
+79 cells, it implied the rest were true measurements. That matters most where the continuous readout is used
+as a machine-learning target. Those 53 cells all lie above the slide's line (23,633.8), so their side of it is
+not in doubt. Cells with only a few clipped pixels do lie below it: 213 of them, none more than 11 % clipped
+(same check). For those, the side of the line is not certain either, since a cell's true value is higher
+than its reading.
+
+### What was changed
+
+- For every cell on the plot, Explore now measures the **share of the pixels its readout averaged that are at
+  the camera's saturation limit**. The pixels are the readout's own. The cell's outline is shifted by the
+  alignment offset the readouts were sampled at: the one recorded in their provenance, or the channel's
+  offset when none was recorded. That shifted outline goes to the same `fl_channels.compute_cell_readouts`
+  that produced the readout, run on a true/false plane marking saturated pixels. Everything else is as
+  before: a cell with no readout on the shown colour is not counted, a float plane gets no note, and the
+  result is cached against the readouts, so a threshold drag does not recompute it.
+- The note now reads, for example: "1,212 cells have pixels at the camera's saturation limit (166 with a
+  quarter or more of the cell) — their fluorescence is a lower bound." It counts the cells the plot shows,
+  either the whole slide or the chosen well. A tooltip explains that a partly clipped cell also reads low,
+  and reads further low the more of it is clipped.
+
+### Methodological decisions
+
+1. **Any saturated pixel makes the cell's mean a lower bound.** This is exact: a clipped pixel recorded less
+   light than reached it, so the mean of the recorded values cannot exceed the mean of the true ones. The
+   headline count therefore needs no threshold.
+2. **The "quarter or more" figure is context, not a cut.** It separates cells that are barely touched from
+   cells that are substantially clipped. The value 25 % was chosen for presentation and has not been
+   validated.
+3. **Pixel cut: 98 % of the plane's integer ceiling** (64,225 and up for 16-bit). This is the cut
+   `estimate_flatfield` already uses to drop saturated pixels, applied to pixels as it was defined. On this
+   array the Blue plane is the one-third-resolution Keyence export resampled 1.5x. Interpolated pixels at the
+   edge of a clipped patch fall just under 65,535 and are counted. Our counts are therefore a little higher
+   than a strict "equals 65,535" test on the label mask: 1,212 against 1,143 cells, and 166 against 130.
+4. **The readout's pixels, not the label mask.** The note describes the numbers on screen, so it counts the
+   pixels those numbers were averaged over, at the offset they were sampled at.
+5. **Still display only.** No readout, gate or export changes. The exported readout carries no per-cell
+   saturation flag yet. Recording one would mean changing the readout computation, which this change does
+   not touch.
+
+### Verification
+
+- Three tests in `src/raman/app/test_explore_window.py` replace the old one. They check the rendered label
+  text on the slide, in B2 and in A1, all four wordings, and the tooltip. The fixture's plane disagrees on
+  purpose with its stored means, so the tests show the count follows the pixels and not the mean. Cell 2 has
+  a mean of 1,000 and one clipped pixel, and is counted. Cell 4 has a mean of 65,000 and one pixel at 64,224,
+  and is not counted. Cell 3 has exactly 5 of 20 readout pixels saturated, which is 0.25, plus a saturated
+  pixel inside its label but outside its outline, which is not counted. A readout sampled at offset (1, 2),
+  on a channel nudged since to (5, 5), is counted at (1, 2); with no recorded offset, the channel's is used.
+  A cell with no readout is not counted. A plane with no saturated pixel, or a float plane, shows no note.
+- **Mutation-proved:** 16 mutants, each changing one statement, and all 16 turned the tests red. They covered
+  the pixel rule (equals the ceiling, instead of at least 98 % of it), the 98 % and 25 % constants, `>`
+  against `>=`, the offset (ignored, swapped, taken from the channel instead of the provenance, no fallback),
+  the well mask, the no-readout guard, both clauses, visibility, the float-plane guard and the tooltip.
+- **On the real file** (the culture array with its Blue channel; Find Wells, Segment Cells with 2,154 cells,
+  Compute Per-Cell Readouts, Explore):
+  - The whole slide reads 1,212 cells, 166 of them a quarter or more saturated. B5 reads 404 and 50. Each
+    count equals an independent re-rasterisation of the outlines against the plane, written separately in
+    the check script.
+  - The readouts were sampled at offset (0, 0).
+  - Cost: the first computation takes 0.72 s and peaks at 389 MB, the true/false plane. A refresh after that
+    takes 0.1 ms.
+  - The gate split is unchanged: 1,077 / 1,077 at 23,633.8, and B5 340 / 424.
+
+## 2026-09-21 — Explore shows one well at a time: the well at full resolution, a dot plot of only its cells, one threshold line for the slide, and a note on cells pinned at the camera's ceiling
+
+### Motivation
+
+Herb, testing Explore on the 15-well PDMS culture array: "Things are very pixelated on this page and the plot
+appears to be for all cells and not per well. I would like the option to select which well for the plot we
+are looking at."
+
+Both observations were correct. Explore draws the bright field, the cell fills and the selection outline at an
+overview whose long side is capped at 5,000 px, `ds = ceil(max(H, W) / 5000)`. On the 15,268 x 25,020 array
+that is ds = 6: every drawn pixel stands for 6 x 6 image pixels, so a cell about 37 px across became a blob of
+about 6 drawn pixels, and zooming in fetched no detail. The fills are deliberately never re-downsampled per
+zoom frame (`autoDownsample=False`, because re-striding a gigapixel RGBA on every frame was the old hang), so
+the overview is all there was. The dot plot was the whole slide because Explore had no idea of wells.
+
+### What was changed
+
+- **A Well chooser** directly above the dot plot: "All wells" plus every named well of the slide
+  (`slide_regions`, in natural order: A2 before A10). It is hidden on an image with no wells.
+- **With a well chosen**, the dot plot shows only that well's cells, and the line beside the chooser says so
+  ("764 cells in B5"). The image shows that well's box at full resolution: bright field, fills and selection
+  outline. The window is the well's box clipped to the image, `capture_split.clip_box`, the same crop rule used
+  everywhere else. Its stride is computed from the well's own long side against the same 5,000 px budget, so a
+  3,132 px well is drawn at ds = 1. A well larger than the budget is strided only as much as it needs, and the
+  count line says so ("image shown at 1/2 resolution").
+- **One coordinate frame.** A drawn window is placed with `setRect` at its origin in full-image pixels, on
+  every draw including ds = 1. Everything that reads the view keeps using full-image coordinates: the click,
+  the outline and the blank markers. Nothing subtracts the crop origin, so nothing can subtract it wrongly.
+  Setting the rectangle on every draw also clears a well's transform when the operator returns to All wells.
+  Before, the rectangle was set only when ds > 1, which is the stale-transform bug Targeting Setup fixed on
+  2026-09-18.
+- **Clicks and gates stay inside the well.** A click selects only a cell of the chosen well. A polygon gate
+  drawn on one well's plot gates only that well's cells. The pixel under the cursor is now `floor()`, not
+  `round()`: pixel (r, c) covers [c, c+1) x [r, r+1), so `round()` picked the neighbouring pixel for the far
+  half of every pixel. That half-pixel error was invisible at ds = 6 but can be seen at full resolution.
+- **All wells** is today's view: the same overview, the same data and the same stride. The tests pin this
+  against the view captured before any well was chosen.
+- **The choice is remembered** across tab switches and rebuilds of the same image, and resets to All wells on a
+  new image. A different bright-field object means a new image; the check holds it by weak reference, so a
+  replaced slide is not kept in memory. Wells edited in Targeting Setup (moved, renamed, removed) are
+  re-listed when the operator returns to Explore. That return does not rebuild, because the wells are not a
+  build input. A moved well is redrawn; otherwise the operator's zoom is kept.
+
+### Methodological decisions
+
+1. **Well membership is the app's one rule, reused rather than rewritten.** A cell belongs to a well by its own
+   `well` tag if it carries one. Otherwise `capture_split.stamp_wells` decides: the cell's centre must be
+   inside the well's box and, on a slide of circles, inside its disc. That is the same function the export
+   uses to name every point by its well. So the cells in a well's plot are exactly the cells whose spectra
+   come back under that well's name. A cell in a box corner outside the disc (PDMS, not sample) belongs to no
+   well. It is in no well's plot and is not filled in the crop, and it still appears under All wells.
+2. **The threshold stays one line for the whole slide.** Every well on the slide has the same stain and the
+   same exposure. A line placed per well would make the wells incomparable: a well with brighter cells would
+   get a higher line and look like it had fewer positives. So choosing a well never moves, re-applies or
+   re-saves the gate. The readout shows the slide-wide split and then the well's own split under the same line
+   ("1077 negative / 1077 positive (line = 23633.8) · B5: 340 negative / 424 positive"). The tooltip says why.
+3. **Saturation is a note, not a correction.** A cell is counted as at the camera's saturation limit when its
+   RAW readout (`fl_raw`, the outline mean before any flat-field division) is at least 98 % of the fluorescence
+   plane's integer ceiling (65,535 for 16-bit). The flat-field-corrected value is divided by the illumination
+   field, so it no longer sits at the ceiling and would hide these cells. 98 % is the cut `estimate_flatfield`
+   already uses to drop saturated pixels. A float plane has no ceiling, so no note is shown. The note appears
+   under the plot only when fluorescence is on an axis, and it counts the cells the plot shows. It changes no
+   number, gate or export.
+   **Its limit, stated plainly:** the readout is a mean over the cell. A cell with only some saturated pixels
+   is also biased low, but its mean can sit well below 98 %. The count is therefore a floor on the number of
+   affected cells, not the full number.
+   *(Superseded the same day: the note now counts every cell with saturated pixels in its readout. See
+   the entry above.)*
+4. **Display contrast.** A well is drawn with the whole slide's display levels, so wells can be compared by eye.
+   This is display only.
+
+### Verification
+
+- 12 new tests in `src/raman/app/test_explore_window.py` use a 60 x 90 slide with two circular wells. The
+  wells' boxes sit at distinct, non-zero x and y origins, (10, 5) and (50, 22), and every area and readout in
+  the fixture is distinct. The tests cover: the chooser's list, and the chooser hidden without wells; the
+  rendered dot-plot data (`ScatterPlotItem.getData()` and the point ids); the cell outside A1's disc left out
+  of A1; the ImageItem array shape (30 x 30 at ds = 1), its exact pixels and its rectangle in image coordinates,
+  for the bright field, fills and outline; a 6,000 px well strided at 2 while its 10,001 px slide is strided
+  at 3; a click 0.7 of the way into a drawn crop pixel selecting the cell drawn there and not its diagonal
+  neighbour, while another well's cell cannot be selected; All wells identical to the view before any choice;
+  the threshold line and gate untouched by a well choice, with the well split shown beside the slide split; a
+  polygon gate on one well; the saturation count from raw, not corrected, readouts (4 on the slide, 2 in B2,
+  1 in A1, and none on a float plane); the choice surviving a re-entry and a rebuild and resetting on a new
+  image; wells edited in Targeting Setup redrawn on return without a rebuild; and the band-results (Raman)
+  build path.
+- **Mutation-proved:** 30 single-statement mutants of the new code, each one reverting one guarded statement,
+  every one RED; the unmutated code is GREEN.
+- **On the real file**, driving the real app with `QT_API=pyside6`: the culture array (15,268 x 25,020 BF plus
+  the Blue FL, resampled to a 15,268 x 25,020 uint16 plane), then Find Wells (15 named), Segment Cells (2,154
+  cells in 97 s), Compute Per-Cell Readouts, and Explore.
+  - All wells: drawn at 2,545 x 4,170 (ds = 6), as before.
+  - B5: drawn at 3,132 x 3,132 (ds = 1) at (21,420, 5,454); the switch took 0.47 s. The plot holds 764 dots,
+    which equals an independent disc-and-box count of B5's cells (764).
+  - A click on cell 754 at (23,101, 5,495) selected cell 754, with its outline inside the crop.
+  - Saturation: 8.6 % of the plane's pixels are at 65,535. The largest raw readout is 65,535, and 49 cells
+    are exactly at it, meaning every pixel under them is saturated. The note reports 79 cells on the slide
+    and 31 in B5.
+  - Returning to All wells restored the ds = 6 view with all 2,154 dots.
 
 ## 2026-09-21 — Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means
 

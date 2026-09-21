@@ -107,6 +107,10 @@ class ExploreWindow:
     _row_gate: "QWidget"                        # _row(...) -> QWidget
     _row_grp: "QWidget"                         # _row(...) -> QWidget
     _row_grp2: "QWidget"                        # _row(...) -> QWidget
+    _well_row: "QWidget"                        # "Well" chooser row; hidden on an image with no wells
+    _well_combo: "QComboBox"                    # All wells + each named well of the slide (itemData = id)
+    _well_count_lbl: "QLabel"                   # "312 cells in B5" (+ a downsample note when one applies)
+    _sat_lbl: "QLabel"                          # camera-saturation note under the dot plot
 
     # ── pyqtgraph plot widgets + scene items (open()) ───────────────────────────
     _bf_plot: "pg.PlotWidget"
@@ -156,6 +160,21 @@ class ExploreWindow:
     _hist_fit: dict[str, Any]                  # histogram view-fit hints
     _build_busy: dict[str, Any]                # async band-build busy state
     _AXIS_MENU: list[tuple[str, str]]          # (key, label) scatter-axis menu
+    _well_sel: dict[str, Any]                  # {"well": id | None (All wells), "img": weakref to its BF,
+                                               #  "drawn": the (x0, y0, w, h, ds) window last drawn}
+    _bf_levels: Any                            # (lo, hi) the last build drew the bright field with
+    _outline_ids: set[Any]                     # cids the selection outline currently traces
+    _view_memo: dict[str, Any]                 # name -> (value key, value): per-cell well / saturation
+
+    #: Longest side, in drawn pixels, of the bright field / fills / outline Explore draws. The whole slide
+    #: is strided down to it (a gigapixel RGBA re-downsampled per zoom frame was the old hang); one well
+    #: fits inside it and is drawn at full resolution.
+    _VIEW_LONG_SIDE_PX = 5000
+    #: A pixel of the FL plane at least this fraction of its integer ceiling is at the camera's saturation
+    #: limit -- the same 98 % cut estimate_flatfield uses to drop saturated pixels from its background.
+    _SATURATION_FRACTION = 0.98
+    #: The saturation note also counts the cells with at least this share of their readout pixels saturated.
+    _HEAVILY_SATURATED_SHARE = 0.25
 
     def __init__(self, *, cfg, viewer, cluster_palette, explore_ops,
                  precompute_embeddings, targeting_bridge, targeting_shared):
@@ -168,6 +187,11 @@ class ExploreWindow:
         self._targeting_shared = targeting_shared
         # Singleton registry — was a main() local; nothing outside the builder referenced it.
         self._explore_windows = []
+        # One well at a time: the chosen well (None = All wells) and the image it was chosen on.
+        self._well_sel = {"well": None, "img": None, "drawn": None}
+        self._bf_levels = None
+        self._outline_ids = set()
+        self._view_memo = {}
 
     def _get_cmap(self, name):
         import matplotlib
@@ -627,21 +651,291 @@ class ExploreWindow:
         except Exception as _exc:
             _logger.debug(f"[Explore] colorbar level update failed: {_exc}")
 
+    # ── One well at a time (2026-09-21) ───────────────────────────────────────────────────────────────
+    # A slide of wells is shown whole at an overview stride, or ONE well at full resolution with a dot
+    # plot of only its cells. The choice is a VIEW: the data, the gate and every export are unchanged.
+
+    def _memo(self, name, key, compute):
+        """``compute()``, cached under ``name`` for as long as ``key`` -- a VALUE (bytes, reprs), never an
+        id() -- is unchanged. Keeps per-cell lookups off the 60 fps threshold-line drag."""
+        hit = self._view_memo.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        val = compute()
+        self._view_memo[name] = (key, val)
+        return val
+
+    @staticmethod
+    def _mosaic_by_id(st):
+        """``{cell id: mosaic cell}`` over the segmentation, every cell (excluded ones too)."""
+        out = {}
+        for c in st.get("mosaic_cells") or []:
+            try:
+                out[int(c.get("id"))] = c
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    @staticmethod
+    def _well_sort_key(well):
+        """Natural order for the chooser: A2 before A10."""
+        import re
+        return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", str(well))]
+
+    def _cell_wells(self):
+        """Object array over ``art['ids']``: each cell's well id, or None for a cell in no well; None when
+        the image has no wells.
+
+        Membership is the app's ONE rule, not a second one: the cell's own ``well`` tag when it carries
+        one, else ``capture_split.stamp_wells`` -- its centre inside the well's box and, on a slide of
+        circles, its disc -- over the SAME segmentation cells the export stamps. A cell without a mosaic
+        record falls back to the art's centroid. Cached on the ids, centroids and well geometry by value,
+        so an edit to the wells in Targeting Setup is seen on the next redraw without any rebuild."""
+        import numpy as _np
+        st = self._targeting_bridge.state or {}
+        regions = st.get("slide_regions") or {}
+        ids = self._art.get("ids")
+        if ids is None or not regions:
+            return None
+        shapes = st.get("slide_region_wells") or None
+        n = len(ids)
+        xs, ys = self._art.get("xs"), self._art.get("ys")
+        xs = _np.full(n, _np.nan) if xs is None else _np.asarray(xs, dtype=float)
+        ys = _np.full(n, _np.nan) if ys is None else _np.asarray(ys, dtype=float)
+        key = (_np.asarray(ids).tobytes(), xs.tobytes(), ys.tobytes(),
+               repr(sorted(regions.items())), repr(sorted((shapes or {}).items())))
+
+        def _compute():
+            from raman.session.capture_split import stamp_wells as _stamp
+            by_id = self._mosaic_by_id(st)
+            rows = [by_id.get(int(cid)) or {"x": xs[k], "y": ys[k]} for k, cid in enumerate(ids)]
+            stamped = _stamp(rows, regions, shapes)
+            return _np.array([r.get("well") or s.get("well") for r, s in zip(rows, stamped)], dtype=object)
+        return self._memo("wells", key, _compute)
+
+    def _well_mask(self):
+        """Bool mask over ``art['ids']`` of the chosen well's cells, or None for All wells."""
+        import numpy as _np
+        well = self._well_sel["well"]
+        if well is None:
+            return None
+        wells = self._cell_wells()
+        return None if wells is None else _np.asarray(wells == well, dtype=bool)
+
+    def _view_window(self, H, W):
+        """``(x0, y0, w, h, ds)``: the window of the H x W image Explore draws, and its stride, in IMAGE px.
+
+        All wells: the whole image, strided so its long side is at most ``_VIEW_LONG_SIDE_PX`` -- exactly
+        the overview Explore has always drawn. A chosen well: its box clipped to the image (the crop rule
+        everywhere else, ``capture_split.clip_box``), at FULL resolution unless its own long side exceeds
+        the same budget, and then strided only as much as that needs."""
+        import math
+        box = None
+        well = self._well_sel["well"]
+        if well is not None:
+            roi = ((self._targeting_bridge.state or {}).get("slide_regions") or {}).get(well)
+            if roi is not None:
+                from raman.session.capture_split import clip_box as _clip
+                box = _clip(roi, W, H)
+        x0, y0, w, h = box if box is not None else (0, 0, int(W), int(H))
+        ds = max(1, int(math.ceil(max(h, w) / float(self._VIEW_LONG_SIDE_PX))))
+        return int(x0), int(y0), int(w), int(h), ds
+
+    def _draw_bf_view(self, bf, ov=None):
+        """Draw the bright field in the window ``_view_window`` picks. ``ov`` is the whole-slide overview
+        when a build already made it. The drawn array is mapped onto its box in IMAGE pixels on EVERY
+        draw -- ds == 1 included, because setImage never resets the item's transform -- so the view, the
+        fills, the selection outline and a click all share ONE frame, the full image's, whichever window
+        is on screen (a well's crop sits at its origin; nothing downstream subtracts it)."""
+        import numpy as _np
+        from qtpy.QtCore import QRectF as _QRectF
+        if bf is None or self._bf_levels is None:
+            return
+        x0, y0, w, h, ds = self._view_window(int(bf.shape[0]), int(bf.shape[1]))
+        if ov is None:
+            ov = _np.ascontiguousarray(bf[y0:y0 + h:ds, x0:x0 + w:ds])
+        self._ex_bf.setOpts(autoDownsample=False)
+        self._ex_bf.setImage(ov, levels=self._bf_levels, autoLevels=False)
+        self._ex_bf.setRect(_QRectF(float(x0), float(y0), float(w), float(h)))
+        self._bf_plot.getViewBox().setRange(xRange=(x0, x0 + w), yRange=(y0, y0 + h), padding=0.02)
+        self._well_sel["drawn"] = (x0, y0, w, h, ds)
+
+    def _sync_well_chooser(self):
+        """Refill the Well chooser from the slide's named wells (``slide_regions``) and hide it on an image
+        with none. A NEW bright field -- a different image object, held by weak reference so a replaced
+        slide is not kept alive -- resets the choice to All wells; the same image keeps it (a rebuild, a
+        return to this tab). A chosen well no longer on the slide falls back to All wells. Returns True
+        when the choice changed."""
+        import weakref
+        st = self._targeting_bridge.state or {}
+        bf = st.get("bf_img")
+        prev = self._well_sel["well"]
+        ref = self._well_sel.get("img")
+        if ref is None or ref() is not bf:
+            self._well_sel["well"] = None
+            try:
+                self._well_sel["img"] = weakref.ref(bf)
+            except TypeError:                  # no image, or a type without weak references
+                self._well_sel["img"] = None
+        wells = sorted(st.get("slide_regions") or {}, key=self._well_sort_key)
+        if self._well_sel["well"] not in wells:
+            self._well_sel["well"] = None
+        combo = self._well_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("All wells", None)
+        for w in wells:
+            combo.addItem(str(w), w)
+        combo.setCurrentIndex(0 if self._well_sel["well"] is None
+                              else max(0, combo.findData(self._well_sel["well"])))
+        combo.blockSignals(False)
+        self._well_row.setVisible(bool(wells))
+        return self._well_sel["well"] != prev
+
+    def _on_well_changed(self, _index=None):
+        """The operator chose a well, or All wells."""
+        self._well_sel["well"] = self._well_combo.currentData()
+        self._show_well_view()
+
+    def _show_well_view(self):
+        """Redraw everything the Well choice decides: the image window, the fills and selection outline in
+        it, the dot plot and the split readout. Never the gate -- the threshold line stays ONE line for the
+        whole slide -- and never the data."""
+        bf = (self._targeting_bridge.state or {}).get("bf_img")
+        if bf is not None:
+            self._draw_bf_view(bf)
+            self._apply_explore_orient()
+        self._redraw_bf_fills()
+        self._set_selection_outline(self._outline_ids)
+        self._recompute_scatter()
+        self._refresh_split_label()
+        self._fit_view_to_axes()
+
+    def _split_text(self, yv, t, nneg, npos):
+        """The threshold readout: the slide-wide split (``nneg`` / ``npos`` over every cell, under the ONE
+        line) and, with a well chosen, that well's own split under the SAME line beside it."""
+        import numpy as _np
+        from raman.analysis import gating as _gating
+        neg = self._neg_name_w.text().strip() or "negative"
+        pos = self._pos_name_w.text().strip() or "positive"
+        txt = f"{nneg} {neg}  /  {npos} {pos}   (line = {t:.1f})"
+        m = self._well_mask()
+        if m is not None:
+            _, _, wpos, wneg = _gating.threshold_split(_np.asarray(yv)[m], _np.asarray(self._art["ids"])[m], t)
+            txt += f"   ·   {self._well_sel['well']}: {wneg} {neg} / {wpos} {pos}"
+        return txt
+
+    def _refresh_split_label(self):
+        """Re-state the split for the line where it stands, WITHOUT re-gating: a change of well must not
+        move, re-apply or re-save the slide's one threshold."""
+        if not self._thr_line.isVisible() or self._art.get("ids") is None:
+            return
+        _, yv = self._axis_values(self._axis_state["y"])
+        if yv is None:
+            return
+        t = float(self._thr_line.value())
+        if self._fl_log_y():                              # line is in log10 units
+            t = 10.0 ** t
+        from raman.analysis import gating as _gating
+        _, _, npos, nneg = _gating.threshold_split(yv, self._art["ids"], t)
+        self._fl_count_lbl.setText(self._split_text(yv, t, nneg, npos))
+
+    def _saturated_shares(self):
+        """Float array over ``art['ids']``: the share of the pixels each cell's readout for the shown colour
+        averaged that are at the camera's saturation limit (at least ``_SATURATION_FRACTION`` of the FL
+        plane's integer ceiling -- 65,535 for a 16-bit capture). Any such pixel makes the cell's mean a
+        lower bound, whatever the mean itself is. The pixels are the readout's own: the cell's outline
+        shifted by the alignment offset the readouts were sampled at (their provenance; else the channel's
+        offset), rasterised by the same ``fl_channels.compute_cell_readouts``. NaN for a cell with no
+        readout or no outline. None when not knowable: no colour, no plane loaded, or a float plane,
+        which has no ceiling. DISPLAY only."""
+        import numpy as _np
+        from raman.imaging import fl_channels as _flc
+        from raman.imaging import fl_slots as _fls
+        ch, cid = self._current_fl_channel(), self._current_fl_cid()
+        ids = self._art.get("ids")
+        vals = (self._art.get("fl") or {}).get(ch) if ch else None
+        if ids is None or cid is None or vals is None:
+            return None
+        st = self._targeting_bridge.state or {}
+        fl = st.get("fl") or {}
+        try:
+            plane = _fls.plane(fl, cid)
+        except (TypeError, ValueError):                   # a cid that is not a colour slot
+            return None
+        dt = getattr(plane, "dtype", None)
+        if dt is None or not _np.issubdtype(dt, _np.integer):
+            return None
+        # An integer cut (64,225 for 16 bits) keeps the whole-plane comparison in the plane's own dtype.
+        cut = int(_np.ceil(self._SATURATION_FRACTION * float(_np.iinfo(dt).max)))
+        prov = (fl.get("readout_flatfield") or {}).get(cid)
+        off = prov.get("offset") if isinstance(prov, dict) else None
+        if off is None:
+            off = (_fls.channel(fl, cid) or {}).get("offset")
+        try:
+            off = (int(off[0]), int(off[1]))
+        except (TypeError, ValueError, IndexError):
+            off = (0, 0)
+        vals = _np.asarray(vals, dtype=float)
+        key = (cid, cut, tuple(plane.shape), off, _np.asarray(ids).tobytes(), vals.tobytes())
+
+        def _compute():
+            by_id = self._mosaic_by_id(st)
+            cells = [by_id[int(i)] for i in ids if int(i) in by_id]
+            share = {int(k): v for k, v in
+                     _flc.compute_cell_readouts(cells, plane >= cut, offset=off).items()}
+            out = _np.array([share.get(int(i), _np.nan) for i in ids], dtype=float)
+            return _np.where(_np.isfinite(vals), out, _np.nan)
+        return self._memo("saturation", key, _compute)
+
+    def _refresh_well_notes(self):
+        """The chooser's count line ("312 cells in B5", plus the stride when the well had to be strided)
+        and the saturation note under the dot plot, both for the cells the plot shows."""
+        import numpy as _np
+        m = self._well_mask()
+        txt = ""
+        if m is not None:
+            n = int(m.sum())
+            txt = f"{n} cell{'' if n == 1 else 's'} in {self._well_sel['well']}"
+            bf = (self._targeting_bridge.state or {}).get("bf_img")
+            ds = 1 if bf is None else self._view_window(int(bf.shape[0]), int(bf.shape[1]))[4]
+            if ds > 1:
+                txt += (f" — image shown at 1/{ds} resolution: the well is larger than "
+                        f"{self._VIEW_LONG_SIDE_PX:,} px")
+        self._well_count_lbl.setText(txt)
+        share = None
+        if "fluor" in (self._axis_state["x"], self._axis_state["y"]):
+            share = self._saturated_shares()
+        if share is not None and m is not None:
+            share = share[m]
+        n_sat = 0 if share is None else int(_np.sum(share > 0))            # NaN compares False
+        n_heavy = 0 if share is None else int(_np.sum(share >= self._HEAVILY_SATURATED_SHARE))
+        if n_sat == 1:
+            self._sat_lbl.setText("1 cell has pixels at the camera's saturation limit"
+                                  + (" (a quarter or more of it)" if n_heavy else "")
+                                  + " — its fluorescence is a lower bound.")
+        elif n_sat:
+            self._sat_lbl.setText(f"{n_sat:,} cells have pixels at the camera's saturation limit"
+                                  + (f" ({n_heavy:,} with a quarter or more of the cell)" if n_heavy else "")
+                                  + " — their fluorescence is a lower bound.")
+        self._sat_lbl.setVisible(bool(n_sat))
 
     def _set_selection_outline(self, ids):
         """Trace the membrane (label boundary) of the given cells over the
         BF; clears the overlay when nothing is selected. Built at OVERVIEW
         resolution and mapped onto the full-res box (like the fills) so a
-        selection never forces a full-res re-downsample on every zoom."""
+        selection never forces a full-res re-downsample on every zoom. Drawn in the Well choice's window
+        (``_view_window``): one well is traced at full resolution."""
         import numpy as _np
+        self._outline_ids = {int(i) for i in (ids or ())}   # redrawn as-is when the well changes
         labels = (self._targeting_bridge.state or {}).get("labels")
         if labels is None or not ids:
             self._ex_sel_cov.clear(); return
         from scipy import ndimage as _ndi
         from qtpy.QtCore import QRectF as _QRectF
         H, W = int(labels.shape[0]), int(labels.shape[1])
-        ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
-        lab = labels[::ds, ::ds] if ds > 1 else labels
+        x0, y0, w, h, ds = self._view_window(H, W)
+        lab = labels[y0:y0 + h:ds, x0:x0 + w:ds]
         sel = _np.isin(lab, [int(i) for i in ids])
         if not sel.any():
             self._ex_sel_cov.clear(); return
@@ -654,7 +948,7 @@ class ExploreWindow:
         rgba = _np.zeros(sel.shape + (4,), dtype=_np.uint8)
         rgba[border] = (255, 0, 0, 255)        # red selection outline
         self._ex_sel_cov.setImage(rgba)
-        self._ex_sel_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+        self._ex_sel_cov.setRect(_QRectF(float(x0), float(y0), float(w), float(h)))
 
 
     def _apply_spins_to_regions(self):
@@ -867,11 +1161,23 @@ class ExploreWindow:
         # Draw the fills at OVERVIEW resolution and map onto the full-res box
         # (same ds the BF overview uses), so zooming never re-downsamples a
         # gigapixel RGBA. Striding the label mask BEFORE the LUT lookup keeps
-        # every allocation overview-sized instead of full-resolution.
+        # every allocation overview-sized instead of full-resolution. With a well chosen the window is that
+        # well at full resolution (``_view_window``), and only ITS cells are filled -- the same cells its
+        # dot plot shows; a cell in the box corner outside the well's circle stays unfilled.
         from qtpy.QtCore import QRectF as _QRectF
         H, W = int(labels.shape[0]), int(labels.shape[1])
-        ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
-        lab = labels[::ds, ::ds] if ds > 1 else labels
+        x0, y0, w, h, ds = self._view_window(H, W)
+        lab = labels[y0:y0 + h:ds, x0:x0 + w:ds]
+        _wm = self._well_mask()
+        _rect = _QRectF(float(x0), float(y0), float(w), float(h))
+
+        def _only_the_well(lut):
+            if _wm is not None:
+                keep = _np.zeros(lut.shape[0], dtype=bool)
+                _in = _np.asarray(self._art["ids"], dtype=int)[_wm]
+                keep[_in[(_in > 0) & (_in <= maxL)]] = True
+                lut[~keep] = 0
+            return lut
 
         if self._heat["on"]:
             a, _ = self._band_means()
@@ -892,8 +1198,8 @@ class ExploreWindow:
                         t = (v - vmin) / (vmax - vmin)
                         r, g, b, _al = cmap(float(_np.clip(t, 0.0, 1.0)))
                         lut[ci] = (int(r * 255), int(g * 255), int(b * 255), 190)
-            self._ex_cov.setImage(lut[lab])
-            self._ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+            self._ex_cov.setImage(_only_the_well(lut)[lab])
+            self._ex_cov.setRect(_rect)
             self._update_colorbar()
             return
 
@@ -918,8 +1224,8 @@ class ExploreWindow:
                 if 0 < ci <= maxL:
                     lut[ci] = (180, 30, 30, 160)    # positive → red
         lut[0] = (0, 0, 0, 0)                        # background transparent
-        self._ex_cov.setImage(lut[lab])
-        self._ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+        self._ex_cov.setImage(_only_the_well(lut)[lab])
+        self._ex_cov.setRect(_rect)
 
 
     @staticmethod
@@ -990,6 +1296,10 @@ class ExploreWindow:
         xk, yk = self._axis_state["x"], self._axis_state["y"]
         xl, xv = self._axis_values(xk)
         yl, yv = self._axis_values(yk)
+        # One well at a time: with a well chosen the plot keeps ONLY its cells (_wm masks every per-cell
+        # array below); All wells (_wm None) is the whole slide, unchanged.
+        _wm = self._well_mask()
+        self._refresh_well_notes()
         # Blank/background squares are re-derived below in the normal-scatter branch; clear them here so
         # every early return (degenerate axes / histogram) leaves no stale orange squares behind.
         _sb = getattr(self, "_scat_blanks", None)
@@ -1016,6 +1326,8 @@ class ExploreWindow:
         if x_count or y_count:                      # histogram of the metric
             metric_label, vals = (yl, yv) if x_count else (xl, xv)
             self._scat.setData([], []); self._scat_top.setData([], [])
+            if vals is not None and _wm is not None:
+                vals = _np.asarray(vals)[_wm]
             v = vals[_np.isfinite(vals)] if vals is not None else _np.array([])
             metric_is_x = y_count                   # vertical hist → metric on X
             mlog = self._fl_log_x() if metric_is_x else self._fl_log_y()
@@ -1088,13 +1400,17 @@ class ExploreWindow:
             return out
         xs_ = _axlog(xv) if _lx else xv
         ys_ = _axlog(yv) if _ly else yv
-        self._scat.setData(xs_, ys_, data=list(self._art["ids"]), brush=self._point_brushes(True))
+        _ids, _brushes = self._art["ids"], self._point_brushes(True)
+        if _wm is not None:
+            xs_, ys_, _ids = _np.asarray(xs_)[_wm], _np.asarray(ys_)[_wm], _np.asarray(_ids)[_wm]
+            _brushes = [b for b, k in zip(_brushes, _wm) if k]
+        self._scat.setData(xs_, ys_, data=list(_ids), brush=_brushes)
         # Draw the selected / gated point(s) again on the TOP layer so they
         # are never hidden behind other dots.
         sel = self._gated if self._gated else (
             {int(self._sel["cid"])} if self._sel["cid"] is not None else set())
         if sel:
-            m = _np.array([int(c) in sel for c in self._art["ids"]])
+            m = _np.array([int(c) in sel for c in _ids], dtype=bool)
             self._scat_top.setData(_np.asarray(xs_)[m], _np.asarray(ys_)[m])
         else:
             self._scat_top.setData([], [])
@@ -1348,12 +1664,20 @@ class ExploreWindow:
         labels = (self._targeting_bridge.state or {}).get("labels")
         if labels is None:
             return
+        # The view is in full-image pixels whichever window is drawn (a well's crop sits at its origin),
+        # so the label under the cursor is read straight off the full mask. Pixel (r, c) is drawn over
+        # [c, c+1) x [r, r+1): the pixel under the cursor is the FLOOR -- round() picked the neighbour
+        # for the far half of every pixel, which a well at full resolution makes visible.
+        import math
         p = self._bf_plot.getViewBox().mapSceneToView(ev.scenePos())
-        x = int(round(p.x())); y = int(round(p.y()))
+        x = int(math.floor(p.x())); y = int(math.floor(p.y()))
         H, W = labels.shape[0], labels.shape[1]
         if 0 <= y < H and 0 <= x < W:
             cid = int(labels[y, x])
-            if cid > 0 and cid in {int(c) for c in self._art["ids"]}:
+            _ids, _wm = self._art["ids"], self._well_mask()
+            if _wm is not None:                   # only the chosen well's cells are on screen
+                _ids = _ids[_wm]
+            if cid > 0 and cid in {int(c) for c in _ids}:
                 self._select_cell(cid)
         ev.accept()
 
@@ -1385,8 +1709,11 @@ class ExploreWindow:
         verts = _np.array([(h.pos().x() + rp.x(), h.pos().y() + rp.y())
                            for h in handles])
         from raman.analysis import gating as _gating
+        _ids, _wm = self._art["ids"], self._well_mask()
+        if _wm is not None:                       # a gate drawn on one well's plot gates only its cells
+            xv, yv, _ids = _np.asarray(xv)[_wm], _np.asarray(yv)[_wm], _np.asarray(_ids)[_wm]
         self._gated.clear()
-        self._gated.update(_gating.select_in_polygon(verts, xv, yv, self._art["ids"]))
+        self._gated.update(_gating.select_in_polygon(verts, xv, yv, _ids))
         self._sel["cid"] = None
         self._spec_curve.setData([], []); self._clear_pt_overlay()
         self._highlight_gated()
@@ -1414,10 +1741,9 @@ class ExploreWindow:
         self._gated.update(positive_ids)
         self._sel["cid"] = None
         self._recompute_scatter()                     # recolor dots (cheap)
-        self._fl_count_lbl.setText(
-            f"{nneg} {self._neg_name_w.text().strip() or 'negative'}  /  "
-            f"{npos} {self._pos_name_w.text().strip() or 'positive'}   "
-            f"(line = {t:.1f})")
+        # The split is over EVERY cell (one line for the whole slide); a chosen well's own split under that
+        # same line is added beside it (_split_text).
+        self._fl_count_lbl.setText(self._split_text(yv, t, nneg, npos))
         if finalize:                             # expensive BF recolor
             # Persist the gate config + refresh the export summary only on RELEASE.
             # During a drag these ran on EVERY pixel (dict rebuild + widget scans)
@@ -1602,9 +1928,8 @@ class ExploreWindow:
                       "the BF overlay.")
             except Exception as _re:
                 _logger.debug(f"[Explore] mask reconstruction skipped: {_re}")
-        from qtpy.QtCore import QRectF as _QRectF
         H, W = int(bf.shape[0]), int(bf.shape[1])
-        _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+        _ds = max(1, int(_np.ceil(max(H, W) / float(self._VIEW_LONG_SIDE_PX))))   # == _view_window, All wells
         _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
         _lv = (self._targeting_bridge.state or {}).get("bf_base_levels")
         if _lv:
@@ -1613,11 +1938,11 @@ class ExploreWindow:
             lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
             if hi <= lo:
                 hi = lo + 1.0
-        self._ex_bf.setOpts(autoDownsample=False)
-        self._ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
-        if _ds > 1:
-            self._ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
-        self._bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+        # The whole slide's levels, kept for a chosen well too so the wells stay comparable by eye. A new
+        # image resets the Well chooser to All wells; the same image keeps the chosen well's full-res view.
+        self._bf_levels = (lo, hi)
+        self._sync_well_chooser()
+        self._draw_bf_view(bf, _ov if self._well_sel["well"] is None else None)
         self._apply_explore_orient()      # match Targeting Setup's flip/rotate
 
         ids = _np.array([int(c["id"]) for c in cells], dtype=int)
@@ -1780,7 +2105,6 @@ class ExploreWindow:
         so callers that read `art` on the very next line — Results snapshot /
         Results-mode entry — get a fully-populated `art`. The band-load and
         Explore-entry paths use the default async build for responsiveness."""
-        from qtpy.QtCore import QRectF as _QRectF
         import numpy as _np
         from raman.session import raman_dataset as _rds
         from raman.analysis import analysis_ingest as _ai
@@ -1844,14 +2168,11 @@ class ExploreWindow:
             # _set_mode_raman preserves the user's chosen axis on a refresh and
             # clears art["fl"] (repopulated below from the FL join).
             self._set_mode_raman()
-            self._ex_bf.setOpts(autoDownsample=False)
-            self._ex_bf.setImage(payload["ov"], levels=(payload["lo"], payload["hi"]),
-                            autoLevels=False)
-            if payload["ds"] > 1:
-                self._ex_bf.setRect(_QRectF(0.0, 0.0, float(payload["W"]),
-                                       float(payload["H"])))
-            self._bf_plot.getViewBox().setRange(
-                xRange=(0, payload["W"]), yRange=(0, payload["H"]), padding=0.02)
+            # Same drawing as the cells build: the slide's levels kept, the chooser synced (a new image
+            # resets it), then the whole-slide overview -- or the chosen well at full resolution.
+            self._bf_levels = (payload["lo"], payload["hi"])
+            self._sync_well_chooser()
+            self._draw_bf_view(bf, payload["ov"] if self._well_sel["well"] is None else None)
             # ONE round selector, in Targeting Setup, decides which acquisition round's data is FED to
             # Explore and Results. Applied HERE, where the art is built, rather than at the bridge:
             # Explore's own plots read self._art directly while Results/Ask/Clustering pull through
@@ -1981,7 +2302,7 @@ class ExploreWindow:
                 # by `_recipe`, so the build's inputs are exactly those the signature hashed.
                 out = _ai.build_art_from_merged(_recipe)
                 H, W = int(bf.shape[0]), int(bf.shape[1])
-                ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+                ds = max(1, int(_np.ceil(max(H, W) / float(self._VIEW_LONG_SIDE_PX))))
                 ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
                 _lv = _base_levels
                 if _lv:
@@ -2157,6 +2478,8 @@ class ExploreWindow:
             _expect = _recipe_from_state(st, self._cfg).signature()
             if _expect != self._art.get("built_from"):
                 self._build_from_band_results(sync=sync)
+            else:
+                self._refresh_well_choice()
             self._update_counts()
             return
         # No banded Raman → the cell/FL dot plot. `scan_path` no longer drives an Explore build
@@ -2171,6 +2494,22 @@ class ExploreWindow:
         token = _recipe_from_state(st, self._cfg).signature()
         if cells and self._art.get("built_from") != token:
             self._build_cells()
+        else:
+            self._refresh_well_choice()
+
+    def _refresh_well_choice(self):
+        """Explore re-entered WITHOUT a rebuild: the wells may have been renamed, moved or removed in
+        Targeting Setup meanwhile (they are not a build input). Re-list them, and redraw only when the
+        choice fell back to All wells or the chosen well's window moved -- otherwise the operator's zoom
+        into the well survives the tab switch."""
+        if self._art.get("ids") is None:
+            return
+        changed = self._sync_well_chooser()
+        bf = (self._targeting_bridge.state or {}).get("bf_img")
+        moved = (bf is not None and self._well_sel["well"] is not None
+                 and self._view_window(int(bf.shape[0]), int(bf.shape[1])) != self._well_sel.get("drawn"))
+        if changed or moved:
+            self._show_well_view()
 
 
     @staticmethod
@@ -2489,6 +2828,24 @@ class ExploreWindow:
         scat_lbl = QLabel("Two-Band Scatter")
         self._scat_lbl = scat_lbl   # Phase-B wave promotion
         right_l.addWidget(scat_lbl)
+        # One well at a time: the chooser sits directly above the dot plot it filters. Hidden until an image
+        # with named wells is built (_sync_well_chooser); "All wells" is the whole slide.
+        well_combo = QComboBox()
+        self._well_combo = well_combo
+        well_combo.addItem("All wells", None)
+        well_combo.setToolTip(
+            "Show one well of the slide: the dot plot keeps only that well's cells and the image shows the "
+            "well at full resolution. The threshold line stays one line for the whole slide. All wells "
+            "shows the whole slide.")
+        well_count_lbl = QLabel("")
+        self._well_count_lbl = well_count_lbl
+        well_count_lbl.setStyleSheet("color:#555;")
+        well_row = self._row(QLabel("Well:"), well_combo, well_count_lbl)
+        well_row.layout().addStretch(1)
+        self._well_row = well_row
+        well_row.setVisible(False)
+        right_l.addWidget(well_row)
+        well_combo.currentIndexChanged.connect(self._on_well_changed)
         scat_plot = _pg.PlotWidget()
         self._scat_plot = scat_plot   # Phase-B batch promotion
         scat_plot.setBackground('w')
@@ -2557,6 +2914,20 @@ class ExploreWindow:
         _thr_line.setVisible(False)
         scat_plot.addItem(_thr_line)
         right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
+        # A visible note only (it changes no number, gate or export): cells with readout pixels at the
+        # camera's ceiling. See _saturated_shares.
+        sat_lbl = QLabel("")
+        self._sat_lbl = sat_lbl
+        sat_lbl.setToolTip(
+            "A cell's fluorescence readout averages the pixels inside its outline. A pixel at the camera's "
+            "saturation limit (98 % of the top of its range or more — 64,225 and up on a 16-bit capture) "
+            "recorded less light than reached it, so a cell with any such pixel reads low: its value is a "
+            "lower bound, and the more of the cell is saturated, the further below the truth it is. This "
+            "note changes no number, gate or export.")
+        sat_lbl.setWordWrap(True)
+        sat_lbl.setStyleSheet("color:#aa4400;")
+        sat_lbl.setVisible(False)
+        right_l.addWidget(sat_lbl)
 
         # Gating + grouping (NovoCyte-style polygon gate on the scatter). btn_gate / btn_name_group /
         # btn_reset_grp / grp_name_edit are promoted so the Include-Blanks lockout can disable them (with
@@ -2628,6 +2999,11 @@ class ExploreWindow:
         fl_box_l.addWidget(chk_combine)
         fl_count_lbl = QLabel("—")
         self._fl_count_lbl = fl_count_lbl   # Phase-B wave promotion
+        fl_count_lbl.setWordWrap(True)
+        fl_count_lbl.setToolTip(
+            "The threshold is one line for the whole slide: every well has the same stain and the same "
+            "exposure, so a separate line per well would make the wells incomparable. With a well chosen, "
+            "that well's own split under the same line is shown after the slide-wide split.")
         fl_box_l.addWidget(fl_count_lbl)
         lbl_export = QLabel("")
         self._lbl_export = lbl_export   # Phase-B batch promotion
