@@ -530,8 +530,12 @@ def test_a_second_find_wells_names_the_wells_it_could_not_carry_forward(_app, mo
                   "row": 0, "col": 0}]
     _find_wells_again(f, monkeypatch, elsewhere)
     assert len(f._slide_region_rows) == 1
-    assert (f._state.get("slide_regions") or {}) == {}, \
-        "the new circle stands where no named well stood, so it carries no well yet"
+    # The new circle stands where no named well stood, so nothing is CARRIED onto it — it is given the
+    # well at its own grid position instead, as every circle Find Wells places now is (notebook
+    # 2026-09-21, "Segment Cells stays inside the wells Find Wells found"). What the operator had
+    # chosen is still gone, and still has to be said.
+    assert sorted(f._state.get("slide_regions") or {}) == ["A1"], \
+        "the new circle is named by its position (row 0, column 0), not by what stood elsewhere"
     said = [m for m in f._logged if "A1" in m and "A2" in m]
     assert said, "the wells that were dropped were not named: " + " | ".join(f._logged)
     assert "choose" in said[0].lower(), "a message about lost work has to say what to do next"
