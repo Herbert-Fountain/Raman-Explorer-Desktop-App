@@ -458,7 +458,8 @@ reachable from a fixture.
 each circle, drags one off its wall, puts cells inside the wells, runs the debris rule, presses Save Slide
 Wells, and then reads the per-well numbers off the Gate and Counts table the operator reads, ending with the
 screenshot they would be looking at. It takes `--slide` (a real export instead of the synthetic stand-in),
-`--save-wells` and `--shot`, like the coverslip flow beside it, plus a new `--segment`.
+`--save-wells` and `--shot`, like the coverslip flow beside it, plus a new `--segment` and a new `--wells`
+(how many wells the slide holds, so the flow can assert that a circle landed on each).
 
 `gui_flows.make_well_slide` writes the fast stand-in: a full-resolution slide of round wells with a flat,
 low-texture floor inside a high-texture machined-PDMS surround and the dark band just inside each wall — the
@@ -476,13 +477,29 @@ a wiring check on one stopped at the first step.
   per-well crop and write against the real 2.5 GB image, and the real statistics — and not segmentation
   quality. A harness that quietly stood in for Cellpose and then reported "eighteen wells, six cells each"
   would be reporting its own arithmetic.
-- **A stand-in cell carries `x`/`y`, never `centroid`.** Every membership function on this path reads the
-  cell's own `x`/`y` (`capture_split._well_at`, `_translated_cell`), so an object carrying only a centroid
-  belongs to no well at all. It would still have produced a full green run — eighteen wells registered,
-  eighteen rows in the table — with a truthful zero in every cell count, over cells nothing had placed. The
-  flow asserts the count per well for that reason. (`flow_slide_regions` builds its own stand-ins with
-  `centroid` and does not read any per-well count, so its steps are unaffected; left alone here rather than
-  changed in a task that is not about it.)
+- **A stand-in cell carries `x`/`y`, never `centroid`, and the per-well count is asserted as a NUMBER.**
+  Every membership function on this path reads the cell's own `x`/`y` (`capture_split._well_at`,
+  `_translated_cell`), so an object carrying only a centroid belongs to no well at all. It would still have
+  produced a full green run — eighteen wells registered, eighteen rows in the table — with a truthful zero
+  in every cell count, over cells nothing had placed. The flow now asserts the count per well for that
+  reason, and the first version of that assertion did not: it read row 0's three figures and checked that
+  the strings were non-empty, which `"0"` is. Reverting the stand-in to a centroid-only object and re-running
+  gave a fully green 34/34 with `['0', '0', '—']` printed in the detail — the failure the step is named for,
+  passing. It now compares every row's Cells and Debris Removed against the numbers the flow placed in that
+  well (six, one of them debris-sized), and the same mutation makes it red with `got [('0', '0')]`. Only the
+  area columns keep the "or a marker saying why not" tolerance, because on a slide with no pixel size the
+  marker is the honest reading there and a number would be fabricated. (`flow_slide_regions` builds its own
+  stand-ins with `centroid` and does not read any per-well count, so its steps are unaffected; left alone
+  here rather than changed in a task that is not about it.)
+- **How many wells the slide holds is stated, not inferred, and the circle count is compared to it.** The
+  step named "Find Wells puts a circle on every well" asserted only that *some* circle was found, which
+  stays green through a partial detection — and a partial detection is not hypothetical on this slide:
+  `raman.imaging.well_detection`'s own docstring records the three days it returned 16 of these 18 wells.
+  The expectation was also being read off the file name, so the synthetic stand-in's six was set on every
+  real export whose name did not match, the three-well slide included. `--wells` states the count, the flow
+  asserts equality against it, and with no `--wells` on a real slide the detector decides and the count is
+  reported rather than asserted. Because extras are trimmed to the expected count upstream, the equality
+  bites exactly where the history is: under-detection.
 - **The debris rule has no control of its own yet, and the flow says so instead of pretending to press
   one.** Spec §3.3's Remove Debris panel has not been built — `GatingMixin._on_remove_debris` carries that
   deferral in its own docstring — so the flow calls the handler and asserts, as a tripwire, that no *widget*
@@ -509,27 +526,33 @@ a wiring check on one stopped at the first step.
 
 ### Verification
 
-Seven unit tests in `src/raman/app/test_gui_flows.py` pin this flow: the registration, the flow's keyword
-set and the `--segment` flag's route from `main` into the flow; that the Find Wells memory step is asserted
-on the peak working set and not on a sampled RSS, with the mechanism itself demonstrated (a committed and
-freed 1 GB leaves the resident figure where it was and raises the peak by the whole gigabyte); that the
-Remove Debris tripwire's search class would match a `QGroupBox` carrying that title; and that the synthetic
-well slide detects 18-well-style wells at the real slide's texture ratio, measured off the written file.
-Each was mutation-proved red (drop `slide_wells` from `FLOWS`; drop `segment=args.segment` from `main`'s
-call; rename the flow's `segment` parameter; put the memory step back on `after_mb - before_mb`; narrow the
-tripwire back to `QAbstractButton`; put the floor's local SD back to the old easy value) and restored. The
-whole file is 33 tests, all green.
+Eleven unit tests in `src/raman/app/test_gui_flows.py` pin this flow: the registration, the flow's keyword
+set and the route of `--segment` and `--wells` from `main` into the flow (an absent `--wells` must arrive as
+nothing, not as a number); that the circle count is compared to the stated well count and no file name is
+read for it; that the per-well step compares the counts to the numbers placed, in every row rather than row
+0; that the Find Wells memory step is asserted on the peak working set and not on a sampled RSS, with the
+mechanism itself demonstrated (a committed and freed 1 GB leaves the resident figure where it was and raises
+the peak by the whole gigabyte) and its blind spot printed as headroom plus tolerance; that the Remove
+Debris tripwire's search class would match a `QGroupBox` carrying that title; and that the synthetic well
+slide detects 18-well-style wells at the real slide's texture ratio, measured off the written file. Each was
+mutation-proved red (drop `slide_wells` from `FLOWS`; drop `segment=args.segment` and then `wells=args.wells`
+from `main`'s call; rename the flow's `segment` parameter; weaken the circle count back to `rows > 0`; put
+the file-name inference back; weaken the per-well counts back to non-emptiness, then back to row 0 alone;
+put the memory step back on `after_mb - before_mb`, its tolerance back to 1,500 MB and its printed blind
+spot back to the headroom alone; narrow the tripwire back to `QAbstractButton`; put the floor's local SD
+back to the old easy value) and restored. The whole file is 37 tests, all green, and the function-length
+guard in `src/test_codebase_metrics.py` still passes over the longer flow.
 
-Then the flow itself, twice. On the synthetic six-well slide: **34/34 steps**, six wells found in 0.9 s,
+Then the flow itself, twice. On the synthetic six-well slide: **35/35 steps**, six wells found in 0.9 s,
 six wells saved, six rows in Gate and Counts. On the **real** 18-well slide (2,518 MB on disk, 24,933 ×
-50,000 uint16): **46/46 steps**, with these figures, which nothing else records:
+50,000 uint16): **47/47 steps**, with these figures, which nothing else records:
 
 | | |
 |---|---|
-| Slide load | 5 s; RSS 657 → 5,691 MB |
-| Find Wells | 3.3 s; **peak working set unmoved, 8,135 → 8,135 MB**; resident 5,691 → 5,707 MB |
+| Slide load | 5 s; RSS 681 → 5,720 MB |
+| Find Wells | 3.2 s; **peak working set unmoved, 8,163 → 8,163 MB**; resident 5,720 → 5,734 MB |
 | Debris rule over 108 stand-ins | under 1 s; 18 flagged, exactly the one deliberately debris-sized object per well |
-| Save Slide Wells (18 crops + 18 bundles) | 109 s; RSS 5,730 → 9,273 MB |
+| Save Slide Wells (18 crops + 18 bundles) | 109 s; RSS 5,757 → 9,320 MB |
 
 The unmoved peak is the memory argument for automatic detection: Find Wells strides the resident plane into
 one ~15 MB overview rather than taking a second copy of the frame, and this is the first measurement of that
@@ -540,11 +563,17 @@ freed inside the pass, which is precisely the allocation the step exists to rule
 also noisy run to run (11 to 16 MB over four runs) where the peak is a bound.
 
 What the peak can bound is limited in turn, and the flow now prints that limit instead of implying there
-isn't one: loading the slide left a high-water mark of 8,135 MB against a resident 5,691 MB, so a transient
-under about 2.4 GB would hide beneath it. A second copy of *this* frame is ~5 GB and would not, so the step
-does rule out the thing it is named for — but on a slide whose load leaves more headroom than the frame
-itself costs, that step's silence would mean less, and the printed headroom is what tells a reader which
-case they are in.
+isn't one. Two things set it, not one: the headroom the load already left (8,163 MB high-water against a
+resident 5,720 MB, so 2,443 MB) **and** the step's own tolerance, since a peak that moves by less than the
+tolerance fails nothing either. The tolerance was 1,500 MB, slack carried over from the version that
+compared resident figures and needed room for a noisy delta; a peak delta does not, and on both slides it is
+0. It is now 256 MB, which sits above the honest cost of a detection pass — the strided overview plus the
+whole-image cue maps derived from it, both measured in `raman.imaging.well_detection`'s module docstring —
+and far under the allocation the step is named for. So the blind spot on this slide is 2,443 + 256 ≈ 2.7 GB,
+which is what the step prints, against a second copy of this frame at 5,039 MB (the load's own cost, printed
+beside it). The step does rule out the thing it is named for, with 2.3 GB to spare rather than the 2.6 GB a
+headroom-only sentence implied — and on a slide whose load leaves more headroom than the frame itself costs,
+that step's silence would mean less, which is why the sum is printed rather than inferred.
 
 Detection through the app reproduced the detector's own recorded result exactly — 18/18 wells, 3 × 6, the
 mean fitted diameter and the three wells sized by the slide's consensus that `raman.imaging.well_detection`'s

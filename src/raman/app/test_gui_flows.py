@@ -387,7 +387,7 @@ def test_every_registered_flow_accepts_the_options_main_passes():
     assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
-                                   segment=False, shot=None, rss={})
+                                   segment=False, wells=None, shot=None, rss={})
 
 
 def test_the_slide_wells_flow_is_registered_and_takes_the_shared_keyword_set():
@@ -405,6 +405,58 @@ def test_main_passes_the_segment_flag_through(monkeypatch):
     seen.clear()
     gui_flows.main(["--flow", "slide_wells"])
     assert seen["segment"] is False
+
+
+def test_main_passes_the_expected_well_count_through(monkeypatch):
+    """How many wells the slide holds is the operator's to state, because the only thing the flow could
+    infer it from is the file name — and it did, which put the synthetic stand-in's six on any real export
+    not called "Full Slide". Absent the flag the flow must receive nothing, not a number."""
+    seen = {}
+    monkeypatch.setitem(gui_flows.FLOWS, "slide_wells", lambda objs, workdir, **kw: seen.update(kw))
+    monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
+    assert gui_flows.main(["--flow", "slide_wells", "--wells", "18"]) == 0
+    assert seen["wells"] == 18
+    seen.clear()
+    gui_flows.main(["--flow", "slide_wells"])
+    assert seen["wells"] is None, "an unstated count must stay unstated, not become the stand-in's"
+
+
+def test_find_wells_asserts_the_circle_count_against_the_count_the_slide_holds():
+    """``rows > 0`` stays green through a partial detection, and a partial detection is not hypothetical
+    here: this module found 16 of the slide's 18 wells for three days (``raman.imaging.well_detection``'s
+    module docstring records both the regression and the repair). The detector trims EXTRAS down to the
+    expected count, so an equality bites exactly where the history is: under-detection."""
+    src = inspect.getsource(gui_flows.flow_slide_wells)
+    guard = src.split("Find Wells puts a circle on every well")[1][:400]
+    assert "rows == want_wells" in guard, f"the count must be asserted, not just its sign: {guard[:200]}"
+    body = src.split('"""')[2]          # past the docstring, whose example command names the file legitimately
+    assert "Full Slide" not in body, "the expected count must be stated (--wells), not read off a file name"
+
+
+def test_the_per_well_count_step_asserts_the_number_placed_and_not_a_non_empty_string():
+    """The failure this flow exists to catch: stand-ins that belong to no well leave a truthful zero in
+    every per-well count, and ``all(texts)`` passes on "0" because "0" is a non-empty string. Only the
+    area columns may be satisfied by a marker — this slide carries no pixel size, so their marker is the
+    honest reading — and every row must be read, not only the one the flow nudged."""
+    src = inspect.getsource(gui_flows.flow_slide_wells)
+    tail = src.split("the table carries the per-well counts and size columns")[1]
+    assert "pair == want_txt" in tail, f"the counts must be compared to the placed numbers: {tail[:300]}"
+    assert "for r in range(n_rows)" in tail, "every row, not row 0"
+    assert "gate._table.item(0," not in src, "reading row 0 alone leaves seventeen wells unchecked"
+
+
+def test_the_find_wells_copy_guard_states_the_blind_spot_it_actually_has():
+    """The tolerance is part of the blind spot: the step fails only above (peak headroom + tolerance), so
+    a detail printing the headroom alone understates what can hide under it. The 1,500 MB slack came from
+    the RSS-era version of this step, where the measurement itself was noisy run to run; a peak delta is
+    not, and the honest cost of a detection pass is the overview plus its cue maps."""
+    assert 0.0 < gui_flows.FIND_WELLS_PEAK_SLACK_MB <= 512.0
+    src = inspect.getsource(gui_flows.flow_slide_wells)
+    assert "blind_mb = before_pk - before_mb + FIND_WELLS_PEAK_SLACK_MB" in src, \
+        "the blind spot is the load's headroom PLUS the tolerance"
+    guard = src.split("without allocating another copy of the slide")[1][:900]
+    assert "FIND_WELLS_PEAK_SLACK_MB" in guard, "the tolerance must be the named, documented one"
+    assert "{blind_mb:" in guard, "and the step must PRINT it, since the printed sentence is what gets quoted"
 
 
 def test_a_freed_second_copy_is_invisible_to_a_sampled_rss_and_visible_in_the_peak():

@@ -26,11 +26,11 @@ and "Remove" — a flow presses the one widget with that ``objectName`` inside t
 Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``):
 
     python -m raman.app.gui_flows --flow slide_regions
-    python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png --slide <slide.tif>
+    python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png --wells 18 \n        --slide <slide.tif>
     python -m raman.app.gui_flows --flow fl_channels
 
 Every flow is called as ``flow(objs, workdir, **options)`` with the same option set (``slide``, ``bf``,
-``fl``, ``save_wells``, ``segment``, ``shot``, ``rss``), so a flow takes the ones it uses and
+``fl``, ``save_wells``, ``segment``, ``wells``, ``shot``, ``rss``), so a flow takes the ones it uses and
 ``**_unused``.
 
 Exit code is non-zero if any step fails, so this is usable as a validation gate.
@@ -489,7 +489,13 @@ _WELL_RIM_DROP = 0.55             # the dark band just inside each wall: a const
                                   # enough for cue A to read a dip, not a measured band depth
 
 
-def make_well_slide(path, rows=2, cols=3, r=120, seed=0):
+#: The stand-in slide's grid. Named because a flow that writes the stand-in then has to say how many
+#: wells it expects Find Wells to return, and the two must be the same number by construction rather
+#: than by a constant repeated at the other end of the module.
+WELL_SLIDE_GRID = (2, 3)
+
+
+def make_well_slide(path, rows=WELL_SLIDE_GRID[0], cols=WELL_SLIDE_GRID[1], r=120, seed=0):
     """A synthetic slide of round PDMS wells, written at FULL resolution.
 
     ``make_slide``'s coverslips are bright RECTANGLES and nothing detects those, so Find Wells on one
@@ -975,16 +981,31 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
 
 # --- the well-slide flow -----------------------------------------------------------------------
 
-def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False, shot=None,
-                     **_unused):
+#: How far the Find Wells step lets the PEAK working set move, in MB. It has to sit above the honest
+#: cost of a detection pass — one strided overview plus the whole-image cue maps derived from it, both
+#: measured in ``raman.imaging.well_detection``'s module docstring — and far below the allocation the
+#: step is named for, a second copy of the frame, which is thousands of MB on a real slide. It is also
+#: part of the step's blind spot, which is why the step prints it: the peak is a high-water mark, so
+#: nothing under (the headroom the load already left) + (this slack) can move it at all. The 1,500 MB
+#: this started at was slack for a noisy resident-RSS delta; a peak delta does not need it.
+FIND_WELLS_PEAK_SLACK_MB = 256.0
+
+
+def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False, wells=None,
+                     shot=None, **_unused):
     """An operator with one slide of eighteen circular PDMS wells, start to finish.
 
     Load the slide, press Find Wells, nudge a circle, segment inside the wells, let the debris rule
     run, read the per-well statistics, press Save Slide Wells, and take the screenshot they would be
     looking at. Run it against the REAL slide:
 
-        python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png \\
+        python -m raman.app.gui_flows --flow slide_wells --save-wells --shot wells.png --wells 18 \\
             --slide "data/slide_wells_real/Full Slide All Wells 10x.tif"
+
+    ``wells`` is how many wells the slide HOLDS, and it is the caller's to state: with it, the flow
+    asserts that Find Wells put a circle on every one of them. Without a slide the flow writes the
+    stand-in itself and the number is known by construction; with a real slide and no ``wells``, the
+    detector decides and the circle count is reported rather than asserted.
 
     ``segment`` runs the app's REAL Cellpose pass over the wells — 7.5 minutes measured on this slide
     at diameter 90. Without it the flow places stand-in cells inside the fitted circles, which still
@@ -1028,7 +1049,8 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     step("  ...and that message can actually be SHOWN", not rec0.errors, f"{rec0.errors}")
 
     # --- load the slide --------------------------------------------------------------------------
-    if slide:
+    real_slide = bool(slide)
+    if real_slide:
         print(f"    using the REAL slide: {slide}  ({os.path.getsize(slide) / 1e6:.0f} MB)", flush=True)
     else:
         slide = make_well_slide(Path(workdir) / "harness_well_slide.tif")
@@ -1044,9 +1066,15 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     step("the shape choice offers Circles", shape is not None)
     if shape is not None:
         shape.setChecked(True)
+    # How many wells this slide holds. Stated by the caller for a real export, because the only thing the
+    # flow could infer it from is the file name — which it did, matching one name and falling back to the
+    # SYNTHETIC stand-in's six for every other real slide, the three-well export included. 0 means "let
+    # the detector decide", and then the circle count below is reported instead of asserted.
+    want_wells = int(wells) if wells is not None else (0 if real_slide else WELL_SLIDE_GRID[0]
+                                                      * WELL_SLIDE_GRID[1])
     spin = next((w for w in find_widgets(root, QSpinBox) if w is tw._slide_wells_expected), None)
     if spin is not None:
-        spin.setValue(18 if slide and "Full Slide" in str(slide) else 6)
+        spin.setValue(want_wells)
 
     before_mb, before_pk, t0 = rss_mb(), peak_rss_mb(), time.time()
     with DialogRecorder() as rec1:
@@ -1055,20 +1083,31 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
         gui_probe.settle(400)
     find_s, after_mb, after_pk = time.time() - t0, rss_mb(), peak_rss_mb()
     rows = len(getattr(tw, "_slide_region_rows", []))
-    step("Find Wells puts a circle on every well", found and rows > 0,
-         f"{find_s:.1f}s; circles={rows}; messages={rec1.texts}")
+    # The COUNT, not just its sign: 16 of 18 is a regression this detector has actually had (its own
+    # module docstring records it) and "more than nothing" stays green straight through it. Extras are
+    # trimmed to the expected count upstream, so the equality bites where the history is: under-detection.
+    if want_wells:
+        step("Find Wells puts a circle on every well", found and rows == want_wells,
+             f"{find_s:.1f}s; circles={rows} of the {want_wells} this slide holds; "
+             f"messages={rec1.texts}")
+    else:
+        step("Find Wells puts circles on the wells it can see (how many is the detector's call here — "
+             "pass --wells to assert a count)", found and rows > 0,
+             f"{find_s:.1f}s; circles={rows}; messages={rec1.texts}")
     step("  ...without a pop-up in the way", not rec1.errors, f"{rec1.errors}")
     # The whole memory argument for detection: a strided overview, not a second copy of the frame. Read
     # off the PEAK working set, because a copy taken and freed inside the pass leaves a sampled RSS
     # exactly where it started — and that transient is the thing this step is here to rule out. The peak
     # is a high-water mark, though, so what it can rule out is bounded by the headroom the LOAD already
-    # left above the resident frame — the detail prints that headroom, and the copy this step is named
-    # for is the whole frame, which is larger than it.
+    # left above the resident frame PLUS this step's own tolerance, and the detail prints that sum rather
+    # than the headroom alone: the tolerance is as much a part of the blind spot as the headroom is.
+    blind_mb = before_pk - before_mb + FIND_WELLS_PEAK_SLACK_MB
     step("  ...and without allocating another copy of the slide",
-         after_pk - before_pk < 1500.0,
-         f"peak {before_pk:.0f}->{after_pk:.0f} MB, resident {before_mb:.0f}->{after_mb:.0f} MB; a "
-         f"transient under {before_pk - before_mb:.0f} MB would hide under the load's own high-water "
-         f"mark, a second copy of the real frame (~5,000 MB) would not")
+         after_pk - before_pk < FIND_WELLS_PEAK_SLACK_MB,
+         f"peak {before_pk:.0f}->{after_pk:.0f} MB (allowed +{FIND_WELLS_PEAK_SLACK_MB:.0f}), resident "
+         f"{before_mb:.0f}->{after_mb:.0f} MB; a transient under {blind_mb:.0f} MB would hide here — "
+         f"{before_pk - before_mb:.0f} MB of headroom left by the load, plus the tolerance — while a "
+         f"second copy of the frame, which the load itself cost {before_mb - base_mb:.0f} MB, would not")
     if not rows:
         return
     labels = [r[2]._region_label.text() for r in tw._slide_region_rows]
@@ -1127,14 +1166,18 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
         step("segmentation runs per well on the real slide", done,
              f"{(time.time() - t0) / 60:.1f} min; cells={len(tw._state.get('mosaic_cells') or [])}; "
              f"messages={rec2.texts}; peak {peak_rss_mb():.0f} MB")
+        placed_per_well = debris_per_well = None    # Cellpose decided; nothing here knows the numbers
     else:
         print("    NOT segmenting (pass --segment for the real 7.5-minute pass). Standing in with "
               "cells placed inside the fitted circles: this validates the split, the debris rule "
               "and the statistics, NOT segmentation quality.", flush=True)
+        # The numbers the per-well table is checked against further down, so they are stated once here
+        # and placed from the same variables.
+        placed_per_well, debris_per_well = 6, 1
         fake, cid = [], 1
         for _wid, rec in sorted(wells.items()):
             cx, cy, r = float(rec["cx"]), float(rec["cy"]), float(rec["r"])
-            for k in range(6):
+            for k in range(placed_per_well):
                 x = cx + r * 0.5 * (k / 5.0 - 0.5)
                 side = 24.0 if k else 4.0        # one deliberately debris-sized object per well
                 # ``x``/``y``, never ``centroid``: every membership function on this path reads the
@@ -1146,7 +1189,8 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
                                          [x + side / 2, cy + side / 2], [x - side / 2, cy + side / 2]]})
                 cid += 1
         tw._state["mosaic_cells"] = fake
-        step("stand-in cells placed inside the fitted circles", len(fake) == 6 * len(wells),
+        step("stand-in cells placed inside the fitted circles",
+             len(fake) == placed_per_well * len(wells),
              f"{len(fake)} cells across {len(wells)} wells")
 
     # --- the debris rule -------------------------------------------------------------------------
@@ -1228,11 +1272,33 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     step("the table carries the per-well counts and size columns",
          {"Cells", "Debris Removed", "Median Area (µm²)", "Area Range (µm²)"} <= set(header),
          f"{header}")
-    step("  ...with a row per saved well", gate._table.rowCount() == len(saved),
-         f"{gate._table.rowCount()} rows for {len(saved)} wells")
-    rows_txt = [gate._table.item(0, header.index(c)).text() for c in ("Cells", "Debris Removed",
-                                                                     "Median Area (µm²)")]
-    step("  ...and real numbers in them, or a marker saying why not", all(rows_txt), f"{rows_txt}")
+    n_rows = gate._table.rowCount()
+    step("  ...with a row per saved well", n_rows == len(saved), f"{n_rows} rows for {len(saved)} wells")
+
+    def _cell_text(r, column):
+        item = gate._table.item(r, header.index(column))
+        return item.text() if item is not None else ""
+
+    # Only the SIZE columns may be satisfied by a marker instead of a number, and on this slide that
+    # marker is the honest reading: no pixel size is tagged and none has been supplied, so an area here
+    # would be fabricated.
+    areas = [_cell_text(r, "Median Area (µm²)") for r in range(n_rows)]
+    step("  ...a size reading in every row, or the marker that says why there is none",
+         bool(n_rows) and all(areas), f"{sorted(set(areas))}")
+    counted = [(_cell_text(r, "Cells"), _cell_text(r, "Debris Removed")) for r in range(n_rows)]
+    if placed_per_well is None:
+        step("  ...and a count in every row (Cellpose decided how many, so only their presence can be "
+             "asserted here)", bool(n_rows) and all(all(pair) for pair in counted), f"{counted}")
+    else:
+        # The VALUE, in EVERY row, not a non-empty string in the one row the flow nudged: stand-ins that
+        # belonged to no well would leave a truthful zero in every count, and "0" is non-empty. That is
+        # the exact failure this flow was written to catch, so it is the thing the flow has to assert.
+        want_txt = (f"{placed_per_well}", f"{debris_per_well}")
+        step(f"  ...and every row counts the {placed_per_well} cells this flow placed in that well, "
+             f"{debris_per_well} of them debris-sized",
+             bool(n_rows) and all(pair == want_txt for pair in counted),
+             f"wanted (Cells, Debris Removed) == {want_txt} in all {n_rows} rows, "
+             f"got {sorted(set(counted))}")
     csv_path = Path(workdir) / "gate_counts.csv"
     gate.write_csv(str(csv_path), gate._result)
     text = csv_path.read_text(encoding="utf-8")
@@ -1929,6 +1995,10 @@ def main(argv=None):
     ap.add_argument("--segment", action="store_true",
                     help="slide_wells: run the REAL per-well Cellpose pass (7.5 min measured on the "
                          "18-well slide) instead of standing in with placed cells")
+    ap.add_argument("--wells", type=int, default=None,
+                    help="slide_wells: how many wells the slide HOLDS, so the flow can assert that Find "
+                         "Wells put a circle on every one (18 for the full slide). Left out, the "
+                         "detector decides and the count is reported rather than asserted")
     ap.add_argument("--shot", default=None,
                     help="save a screenshot of the window at the flow's main checkpoint")
     ap.add_argument("--rss-steady-mb", type=float, default=None,
@@ -1950,7 +2020,8 @@ def main(argv=None):
         try:
             FLOWS[args.flow](objs, workdir, slide=args.slide, bf=args.bf,
                              fl={"blue": args.fl_blue, "green": args.fl_green, "red": args.fl_red},
-                             save_wells=args.save_wells, segment=args.segment, shot=args.shot,
+                             save_wells=args.save_wells, segment=args.segment, wells=args.wells,
+                             shot=args.shot,
                              rss={"steady": args.rss_steady_mb, "peak": args.rss_peak_mb,
                                   "release_slack": args.rss_release_slack_mb,
                                   "reopen_peak": args.rss_reopen_peak_mb})
