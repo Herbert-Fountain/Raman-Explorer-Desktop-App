@@ -36,28 +36,31 @@ of the landmarks the fit interpolates; outside, an angular error is multiplied b
 clustered in one well would leave every other well outside the hull, ~20 mm away, where a 0.1° error is
 **35 µm** — comparable to a cell. Corner wells put every other well inside.
 
-## 2. 🔴 WHERE in the corner well you click matters more than which wells you use
+## 2. Landmark placement inside the corner well — a replication, not a new finding
 
-Measured on the culture array's 3,544 segmented cells, with the app's own hull code:
+This was already measured on 2026-09-18, on the 18-well slide, and the recipe chosen then is **two cells
+per corner well, at that well's outward X and Y extremes** — 8 landmarks, 93% of the well area kept by the
+export hull against 54% for centre-of-well landmarks. I re-derived the question on the culture array before
+finding that record, so this section is a replication of a settled decision rather than a new result. The
+replication is still worth having, because it is a second slide with a different geometry:
 
-| landmarks placed at | cells inside the hull |
+| landmarks (culture array, 3,544 cells, the app's own hull code) | cells inside the hull |
 |---|---|
-| the **centres** of the four corner wells | **38.2%** |
-| half-way to those wells' outer edges | 66.5% |
-| **0.85 of the way to the outer edge** | **79.2%** |
-| right at the outer edge | 84.0% |
-| four corners **plus both mid-row edge wells**, at 0.85 r | 80.5% |
-| six wells along the top and bottom rows, at 0.85 r | 81.5% |
+| the **centres** of the four corner wells | 38.2% |
+| one cell 0.85 of the way to each corner well's outer edge (4 landmarks) | 79.2% |
+| **two cells per corner well at the outward X and Y extremes (8 landmarks)** | **91.8%** |
 
-The corner wells are ~3 mm across, and a hull drawn through their *centres* cuts through the wells
-themselves — including the corner wells' own cells. **Clicking a cell near the outer edge of each corner
-well more than doubles the coverage**, from 38% to 79%, while adding two more landmark wells buys about one
-percent. The instruction to the operator is therefore not "use the corner wells" but "use a cell in the
-**outer** part of each corner well".
+The established recipe reproduces on the second slide — 91.8% here against 93% there — and it beats the
+single-outward-point version by 13 points, because two points per well push the hull out along both axes
+instead of only along the diagonal. **No change is needed: the recipe already in the build is the right
+one.** What this adds is the confirmation that it transfers to a slide with different wells, and the
+reason it works, which is worth stating in the operator instruction: the point of the two clicks is to put
+the hull edge *outside* the wells, not merely far apart.
 
 ## 3. 🔴 The strict in-or-out hull rule is too strict for a well slide
 
-Even with ideal placement, 21% of cells fall outside the hull and `cells_inside_hull` would discard them.
+With the 8-landmark recipe 8% of cells still fall outside the hull (21% with four landmarks), and
+`cells_inside_hull` would discard them.
 So the question is how badly those cells are actually extrapolated:
 
 * the hull spans 25,593 px; cells outside it lie a median of **1.14%** and at most **3.67%** of that span
