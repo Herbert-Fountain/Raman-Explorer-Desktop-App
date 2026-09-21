@@ -1161,6 +1161,59 @@ def test_classify_cells_stops_when_it_is_told_the_run_was_superseded(monkeypatch
     assert 1.0 not in seen, "a cancelled run must not report itself complete"
 
 
+# --------------------------------- the rule's areas on a slide whose pixels are a different size
+
+def test_the_rules_areas_become_the_shipped_pixel_counts_at_the_scale_it_was_VALIDATED_at():
+    """The conversion is not a new rule, it is the SAME rule stated in the units it was validated in.
+    At 0.933 µm/px it must return the two shipped integers exactly, so the 18-well slide — the slide the
+    366 labelled objects came from — is judged by the very numbers it was judged by before."""
+    assert dbf.thresholds_for_scale(VALIDATED_UM_PER_PX) == {"min_area_px": MIN_AREA_PX,
+                                                            "large_area_px": LARGE_AREA_PX}
+    assert (dbf.MIN_AREA_UM2, dbf.LARGE_AREA_UM2) == (450.0, 2000.0)
+
+
+def test_a_coarser_slide_spends_FEWER_pixels_on_the_same_physical_area():
+    """Why this exists at all: the 2026-09-20 culture array samples at roughly half the density, so its
+    pixels cover ~4x the area and 517 px² there is ~4x the debris cutoff the rule was validated with.
+    Holding the µm² fixed and converting is what makes one rule apply to both slides."""
+    coarse = dbf.thresholds_for_scale(2.0 * VALIDATED_UM_PER_PX)
+    assert coarse == {"min_area_px": 130, "large_area_px": 575}      # ceil(450/1.866²), ceil(2000/…)
+    # A whole number every time, because the record stores these exactly (``_whole_px`` refuses a
+    # fraction) and ``area < 129.24`` and ``area < 130`` select the same pixel-counted objects.
+    for upp in (0.4048, 0.755, 0.933, 1.87):
+        got = dbf.thresholds_for_scale(upp)
+        assert all(isinstance(v, int) for v in got.values()), (upp, got)
+        assert policy(**got)["min_area_px"] == got["min_area_px"], upp
+
+
+def test_no_pixel_size_is_REFUSED_and_the_refusal_names_the_control_to_use():
+    """The rule's cutoffs are 450 µm² and 2,000 µm². With no scale they cannot be turned into pixels at
+    all, and the alternative — quietly using the numbers validated on ANOTHER slide's pixels — is a
+    cutoff nobody chose. So it refuses, and names where the operator sets a pixel size."""
+    for absent in (None, 0.0, -1.0, float("nan"), float("inf"), "coarse"):
+        with pytest.raises(ValueError, match="well diameter") as got:
+            dbf.thresholds_for_scale(absent)
+        assert "450" in str(got.value) and "millimetre" in str(got.value), str(got.value)
+
+
+def test_the_record_names_WHERE_the_scale_behind_its_thresholds_came_from():
+    """A derived scale is a fact about the slide's geometry, not a measurement of the optics, and a
+    reader of a stored verdict has to be able to tell the two apart: the same 517 px² means one physical
+    area under a landmark fit and another under a well-diameter entry. The verdict re-derives from the
+    pixel thresholds either way, so this field is provenance and nothing else depends on it — which is
+    exactly why it would go missing unnoticed."""
+    derived = dbf.thresholds_for_scale(0.914634)
+    rec = policy(**derived, um_per_px=0.914634, um_per_px_source="well_geometry")
+    assert rec["um_per_px_source"] == "well_geometry"
+    assert rec["um_per_px"] == pytest.approx(0.914634)
+    assert rec["validated_um_per_px"] == 0.933, "the scale the RULE was validated at never moves"
+    # ...and the thresholds that scale produced round-trip, so a re-derived verdict matches.
+    assert classify_settings(rec)["min_area_px"] == derived["min_area_px"] == 538
+    assert classify_settings(rec)["large_area_px"] == derived["large_area_px"] == 2391
+    # An unrecorded origin stays None rather than being named the usual one (image_scale's rule).
+    assert policy(um_per_px=0.914634)["um_per_px_source"] is None
+
+
 def test_the_debris_rule_never_imports_matplotlib():
     """classify_cells runs on a Qt worker thread, and numpy + matplotlib.path on a worker thread has
     segfaulted this app with no catchable error (_on_compute_readouts says so). The outlines are

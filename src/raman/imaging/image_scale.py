@@ -10,7 +10,10 @@ source belongs in ``state["image_um_per_px"]`` and is read back through :func:`m
 Writing a metadata scale into ``um_per_px`` would let a re-mounted slide export stage coordinates
 built on the previous mount's fit (measured, 2026-09-07 — see the research notebook).
 
-Three sources. :func:`measurement_scale` prefers them in this order:
+Four sources. :func:`measurement_scale` prefers the landmark fit, then whatever the loaders and the
+panels wrote into ``image_um_per_px`` (sources 2–4, which share that one slot — each writer says which
+of them it was, and the well-geometry writer in ``targeting_slide_regions`` states its own precedence
+against a scale already standing there):
 
 1. **A WITec landmark fit** (``abs(cal.transform.a)``) — the only source that is also a registration.
    It lives in ``state["um_per_px"]``; the other two never do. It is preferred not because it is
@@ -30,6 +33,11 @@ Three sources. :func:`measurement_scale` prefers them in this order:
 3. **The objective magnification** (a Keyence-style S₁₁ table) — a fallback for images with no embedded
    scale. µm/px = ``(S₁₁ = K/magnification) × binning / zoom × downsample``. The operator supplies the
    objective; binning/zoom/downsample default to 1.
+
+4. **The slide's own moulded geometry** (:func:`well_geometry_um_per_px`) — for a slide of circular
+   PDMS wells, the well diameter the operator states in millimetres over the diameter the detector
+   measured in pixels. Measured on the image in hand, which source 3 is not: on both real well slides
+   the 10× formula gives 0.755 µm/px where the fitted wells imply ~0.93.
 
 This is pure (regex, a division, and a dict read); the loaders call it and push the result into the
 pixel-size widget and ``image_um_per_px``.
@@ -53,6 +61,7 @@ PIXEL_SIZE_DEFAULT_UM = 0.363
 SCALE_SOURCE_FIT = "landmark_fit"          # paired landmarks: a scale AND a registration
 SCALE_SOURCE_METADATA = "image_metadata"   # the file's own embedded physical field size
 SCALE_SOURCE_OBJECTIVE = "objective"       # the operator's objective pick, via the S₁₁ table
+SCALE_SOURCE_WELL_GEOMETRY = "well_geometry"   # a moulded well diameter over its measured one
 
 
 def measurement_scale(state):
@@ -110,6 +119,38 @@ def keyence_um_per_px(magnification, binning=1.0, zoom=1.0, downsample=1.0):
     if mag <= 0 or zoom <= 0:
         raise ValueError("magnification and zoom must be positive")
     return (KEYENCE_S11_K / mag) * float(binning) / zoom * float(downsample)
+
+
+def well_geometry_um_per_px(diameter_mm, diameter_px):
+    """µm/px from a well's MOULDED diameter in mm over its MEASURED diameter in pixels.
+
+    **The wells are a ruler.** Both real well slides carry no scale at all — no embedded metadata, no
+    ``.ktf`` sidecar — and source 3 above is measurably wrong on them: the 10× objective formula gives
+    0.755 µm/px where the fitted wells imply ~0.93. What those files DO carry is the moulded geometry of
+    the slide itself: a 6 mm well, which ``well_detection`` fits to within ~1.6% of its diameter. The
+    operator states the well size (they bought the slide), the detector measures it in pixels, and the
+    ratio is a scale measured on the image in hand rather than looked up in a table.
+
+    It is a SCALE and never a registration, so its place is ``image_um_per_px`` under
+    :data:`SCALE_SOURCE_WELL_GEOMETRY`; see this module's header for why writing it into
+    ``um_per_px`` would be a laser-safety bug.
+
+    Raises ``ValueError`` on a non-positive or non-finite diameter either side — including a
+    non-numeric one — rather than returning inf, 0 or NaN: this number multiplies every cell area on
+    the slide and converts the debris rule's µm² cutoffs into pixels, so a typo in the well size has to
+    stop here rather than silently rescale a published area."""
+    def _pos(name, value):
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            out = float("nan")
+        if not (math.isfinite(out) and out > 0):
+            raise ValueError(f"a well's {name} must be a positive number, not {value!r}; a scale "
+                             f"derived from it would scale every cell area on the slide.")
+        return out
+    mm = _pos("moulded diameter in millimetres", diameter_mm)
+    px = _pos("measured diameter in pixels", diameter_px)
+    return mm * 1000.0 / px
 
 
 def _xml_num(desc, tag):
