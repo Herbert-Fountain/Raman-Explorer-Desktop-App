@@ -2,7 +2,7 @@
 
 Layers (the heading used to say "three" and has listed four for a while; it is five now):
   1. Unit tests over lightweight fakes: state reads, confirm, quiesce (cancel_build +
-     cancel_debris_run + cancel_group), capture/restore delegation, and the load ORDER
+     cancel_group), capture/restore delegation, and the load ORDER
      (_load_session_path → forced-sync rebuild).
   2. The pumped save-wait: proves it PUMPS the event loop (a queued clear settles it) and TIMES OUT
      (returns False) rather than deadlocking / hanging.
@@ -56,9 +56,6 @@ class _FakeTW:
 
     def _hide_loading(self):
         self._log.append(("hide_loading",))
-
-    def cancel_debris_run(self):
-        self._log.append(("cancel_debris_run",))
 
 
 class _FakeEW:
@@ -114,14 +111,12 @@ def test_quiesce_cancels_the_band_build_via_cancel_build_and_the_groups(monkeypa
     # band-build goes through cancel_build (NOT cancel_group) — BLOCKER-FIX B.
     assert ("cancel_build",) in log
     assert "band-build" not in cancelled_groups
-    # ...and the debris run through cancel_debris_run, for the same reason: both cancel AND un-strand
-    # what a suppressed terminal callback would otherwise leave behind (a busy flag; a modal dialog).
-    assert ("cancel_debris_run",) in log
-    assert "debris_filter" not in cancelled_groups
-    # the remaining grouped compute workers are cancel_group'd.
+    # ...every other grouped compute worker is cancel_group'd, the debris run among them: it has no
+    # shared surface of its own to un-strand, so a bare cancel is the whole of what a swap owes it.
+    assert "debris_filter" in cancelled_groups
     assert set(cancelled_groups) == set(WellSwapDriver.CANCEL_GROUPS)
     assert set(WellSwapDriver.QUIESCED_GROUPS) == set(WellSwapDriver.CANCEL_GROUPS) | {
-        "band-build", "debris_filter"}, "a group is claimed quiesced that nothing here cancels"
+        "band-build"}, "a group is claimed quiesced that nothing here cancels"
 
 
 def test_capture_and_restore_delegate_to_the_explore_window():
@@ -830,10 +825,11 @@ class _BlockedRule:
     ``release()`` lets it hand back its verdicts — so a test can act (swap wells) at a moment when a
     real 73 s pass would still be running, and only then let the result arrive.
 
-    It deliberately never reads the ``cancelled`` callable it is given. The real driver does, and stops
-    at its next detection — but a run whose numpy has already finished, or whose result is already on
-    the queued hop to the main thread, cannot notice a later cancel. That is the worst case a swap has
-    to survive, and the one qt_worker's callback suppression is there to cover.
+    It RECORDS what the ``cancelled`` probe said in ``saw_cancelled`` but deliberately does not obey
+    it. The real driver obeys and stops at its next detection — but a run whose numpy has already
+    finished, or whose result is already on the queued hop to the main thread, cannot notice a later
+    cancel. That is the worst case a swap has to survive, and the one qt_worker's callback suppression
+    is there to cover, so this rule hands its verdicts back either way.
     """
 
     def __init__(self, verdicts, policy):
@@ -841,12 +837,12 @@ class _BlockedRule:
         self._policy = policy
         self.started = threading.Event()
         self._release = threading.Event()
+        self.saw_cancelled = None        # what the task's own flag said by the time the pass ended
 
     def __call__(self, snapshot, bf, shapes=None, um_per_px=None, progress=None, cancelled=None):
         self.started.set()
         assert self._release.wait(20.0), "the test never released the rule"
-        if progress is not None:
-            progress(1.0)                # the run drives the SHARED busy indicator through this
+        self.saw_cancelled = bool(cancelled is not None and cancelled())
         return {"verdicts": dict(self._verdicts), "policy": dict(self._policy),
                 "refused": [], "cancelled": False}
 
@@ -854,20 +850,16 @@ class _BlockedRule:
         self._release.set()
 
 
-def _debris_tw(cells, dest_cells=None, *, wells=None, quiesce=True):
-    """A TargetingWindow stand-in that runs the REAL Remove Debris handler and the REAL
-    ``cancel_debris_run`` over a shared ``_state``, with every repaint/audit/dirty call recorded by
-    MagicMock (the pattern ``test_debris_gating._remove_ns`` uses). Its ``_load_session_path`` does to
-    the state this test watches what production's does: it replaces the active well's cells with the
-    destination well's.
+def _debris_tw(cells, dest_cells=None, *, wells=None):
+    """A TargetingWindow stand-in that runs the REAL Remove Debris handler over a shared ``_state``,
+    with every repaint/audit/dirty call recorded by MagicMock (the pattern
+    ``test_debris_gating._remove_ns`` uses). Its ``_load_session_path`` does to the state this test
+    watches what production's does: it replaces the active well's cells with the destination well's.
 
     ``wells=(from_id, to_id)`` also publishes the ACTIVE-WELL POINTER the app keeps in the state,
     pointing at the outgoing well now and re-pointed by the load — which is what ``_open_well`` does
     with ``_publish_title_context`` the moment ``swap_active`` returns. Left out, the pointer is absent
-    and the handler's ``for_well`` stamp is inert, so a test can isolate the quiesce layer.
-
-    ``quiesce=False`` leaves ``cancel_debris_run`` as the bare MagicMock: a route that changes the
-    resident well WITHOUT the swap's worker quiesce (File ▸ Open session, and anything added later)."""
+    and the handler's ``for_well`` stamp is inert, so a test can isolate the quiesce layer."""
     from raman.targeting.targeting_gating import GatingMixin
     ns = MagicMock()
     ns._state = {"mosaic_cells": cells, "bf_img": np.zeros((40, 40), np.uint16),
@@ -875,8 +867,6 @@ def _debris_tw(cells, dest_cells=None, *, wells=None, quiesce=True):
     if wells:
         ns._state["active_well_id"] = wells[0]
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
-    if quiesce:
-        ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
     if dest_cells is not None:
         def _load(_path):
             ns._state["mosaic_cells"] = dest_cells
@@ -916,32 +906,28 @@ def test_the_debris_rules_verdicts_DO_land_when_no_swap_intervenes(_app, monkeyp
     arrived at all — a harness that dropped the callback, a rule that was never called — would read
     exactly like a swap that protected the new well.
 
-    It also pins the one thing only the REAL ``run_task`` can show: that the rule is given the task
-    HANDLE. ``qt_worker._call_fn`` hands it over only to a work function with a required positional
-    parameter, so a ``def _compute(task=None)`` is called with none — and then its ``progress`` sink is
-    ``None`` and its ``cancelled`` probe is a constant ``False``, which is a 73 s pass that can neither
-    report nor be stopped. The fraction arriving at ``_set_load_progress`` is the proof it got the
-    handle; the debris file's own tests cannot see this, because a fake ``run_task`` there calls the
-    work itself."""
+    It is also the uncancelled arm of the TASK-HANDLE proof, which only the REAL ``run_task`` can show:
+    ``qt_worker._call_fn`` hands the handle over only to a work function with a required positional
+    parameter, so a ``def _compute(task=None)`` is called with none and its ``cancelled`` probe is then
+    a constant ``False`` — a 73 s pass that cannot be stopped. Here the flag is clear and the rule saw
+    it clear; the cancelled arm is the quiesce test below. The debris file's own tests cannot see either,
+    because a fake ``run_task`` there calls the work itself."""
     cells = _debris_cells("A1")
     ns = _debris_tw(cells)
-    _run_debris_async(ns, _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY), monkeypatch)
+    rule = _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY)
+    _run_debris_async(ns, rule, monkeypatch)
     assert cells[1]["excluded"] is True and cells[1]["excl_reason"] == "debris"
     assert cells[0].get("excluded") is not True, "object 1 was not judged debris"
     assert ns._mark_dirty.call_count == 1 and ns._append_exclusion_logs.call_count == 1
-    assert ns._hide_loading.call_count == 1, "the run dismisses its own indicator when it completes"
-    assert ns._set_load_progress.call_args_list, \
-        "the rule got no task handle from run_task, so its progress sink was None"
-    assert ns._set_load_progress.call_args_list[-1].args[0] == 100.0
+    assert rule.saw_cancelled is False, "control: nothing cancelled this run"
 
 
 def _debris_touches(ns):
     """Every window call the debris run's completion would make, counted. Snapshotted right after the
-    swap and compared after the result arrives, so the quiesce's OWN dismissal of the indicator is
-    inside the baseline and only a LATE touch moves a number."""
+    swap and compared after the result arrives, so only a LATE touch moves a number."""
     return {name: getattr(ns, name).call_count for name in (
         "_mark_dirty", "_append_exclusion_logs", "_show_mosaic_cells", "_refresh_cov_counts",
-        "_hide_loading", "_set_load_progress", "_log")}
+        "_log")}
 
 
 def test_a_debris_result_that_arrives_after_a_swap_does_not_land_on_the_new_well(_app, monkeypatch):
@@ -949,15 +935,18 @@ def test_a_debris_result_that_arrives_after_a_swap_does_not_land_on_the_new_well
     ASYNC mode (so the callback is a genuine queued main-thread hop), a real ``swap_active`` through the
     real ``WellSwapDriver``, and the rule held mid-pass so its result arrives strictly AFTER the swap.
 
-    Nothing of the run may touch well B: no object excluded, no audit row, no dirty mark, no repaint —
-    and not its progress or its indicator either, both of which go through the ONE busy dialog the
-    window owns and would otherwise drive and then destroy the indicator of whatever the destination
-    well is doing. Well B's objects share well A's cell identities on purpose (see ``_debris_cells``),
-    so the handler's own "did the cells change?" check cannot be what makes this pass.
+    Nothing of the run may touch well B: no object excluded, no audit row, no dirty mark, no repaint, no
+    log line. Well B's objects share well A's cell identities on purpose (see ``_debris_cells``), so the
+    handler's own "did the cells change?" check cannot be what makes this pass.
 
     LAYER 1 IN ISOLATION: no active-well pointer is published into the state here, so the handler's
     ``for_well`` stamp is inert and what is being proved is the QUIESCE. The stamp's own layer — the one
-    that holds for a route that never calls ``cancel_debris_run`` at all — is the test below it.
+    that holds for a route that never cancels the group at all — is the test below it.
+
+    It is also the CANCELLED arm of the task-handle proof: the rule records what the task's own flag
+    said by the time its pass ended, and that flag is the only thing that can stop the numpy driver
+    mid-slide. A ``def _compute(task=None)`` gets no handle from ``qt_worker._call_fn``, and its probe
+    is then a constant ``False`` — the swap would suppress the callback but the 73 s pass would run on.
     """
     cells, dest = _debris_cells("A1"), _debris_cells("B1")
     ns = _debris_tw(cells, dest_cells=dest)
@@ -972,8 +961,11 @@ def test_a_debris_result_that_arrives_after_a_swap_does_not_land_on_the_new_well
         assert ns._state["mosaic_cells"] is dest, "premise: the swap put well B's objects in the state"
         seen["after_swap"] = _debris_touches(ns)
 
-    _run_debris_async(ns, _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY), monkeypatch, between=_swap)
+    rule = _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY)
+    _run_debris_async(ns, rule, monkeypatch, between=_swap)
 
+    assert rule.saw_cancelled is True, \
+        "the rule got no live task handle, so a swap cannot stop the pass at its next detection"
     assert [c for c in dest if c.get("excluded")] == [], \
         "well A's debris verdicts excluded well B's objects"
     assert not any("debris" in str(c.get("excl_reason")) for c in dest)
@@ -990,22 +982,24 @@ def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesce
     really does arrive at the window with well B resident — and the handler's ``for_well`` stamp is what
     keeps the verdicts off well B's objects.
 
-    This is not a hypothetical route. ``quiesce_workers`` is the only caller of ``cancel_debris_run``,
-    so anything else that changes the resident well leaves the run alive: File ▸ Open session
+    This is not a hypothetical route. ``quiesce_workers`` is the only thing that cancels this group, so
+    anything else that changes the resident well leaves the run alive: File ▸ Open session
     (``_load_session`` → ``_apply_session``), ``_materialize_fresh_well`` reached from elsewhere, or a
     route added later — the same argument ``test_stale_segmentation_guard`` makes for stamping a
-    segmentation result rather than only refusing the swap. Modelled here by leaving
-    ``cancel_debris_run`` a no-op while the real ``swap_active`` runs.
+    segmentation result rather than only refusing the swap. Modelled here by taking ``debris_filter``
+    out of the driver's ``CANCEL_GROUPS`` while the real ``swap_active`` runs.
 
     What layer 2 does and does not cover, stated so the two are not confused: NO DATA CHANGE lands on
     well B — no object excluded, no audit row into well B's ``exclusions_log.csv``, no dirty mark, no
-    repaint. The run's PROGRESS and the dismissal of the one shared busy indicator do still arrive, and
-    the assertion on ``_hide_loading`` below requires it: that is what proves the result was delivered
-    rather than quietly dropped, and it is also exactly why the quiesce (layer 1) exists.
+    repaint. The result itself DOES arrive, and the assertion that the window was told about it requires
+    that: it is what proves the result was delivered rather than quietly dropped, and it is also exactly
+    why the quiesce (layer 1) exists.
     """
     from raman.core.qt_wait import in_flight_task_names
     cells, dest = _debris_cells("A1"), _debris_cells("B1")
-    ns = _debris_tw(cells, dest_cells=dest, wells=("A1", "B1"), quiesce=False)
+    ns = _debris_tw(cells, dest_cells=dest, wells=("A1", "B1"))
+    monkeypatch.setattr(WellSwapDriver, "CANCEL_GROUPS",
+                        tuple(g for g in WellSwapDriver.CANCEL_GROUPS if g != "debris_filter"))
     d = WellSwapDriver(ns, _FakeEW(), confirm=lambda *a, **k: True)
     e = new_experiment("swap", experiment_id="exp-debris-stamp")
     e.add_well(WellHandle("A1", bundle_path="/a.zip")); e.set_active("A1")
@@ -1016,15 +1010,17 @@ def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesce
         assert swap_active(e, "B1", d) is not None and e.active_well_id == "B1"
         assert ns._state["mosaic_cells"] is dest, "premise: the swap put well B's objects in the state"
         assert ns._state["active_well_id"] == "B1", "premise: the active-well pointer moved with it"
-        # Premise: the pass is still alive. The driver did ask (defensively, and it is recorded), but on
-        # this route the ask stops nothing — which is what the assertion on _hide_loading below turns
-        # into a fact, since qt_worker suppresses every terminal callback for a task that WAS cancelled.
+        # Premise: the pass is still alive, so its result really will be delivered — which the assertion
+        # that the window was told below turns into a fact, since qt_worker suppresses every terminal
+        # callback for a task that WAS cancelled.
         assert "debris_filter" in in_flight_task_names(), "premise: the run was not stopped"
         seen["after_swap"] = _debris_touches(ns)
 
-    _run_debris_async(ns, _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY), monkeypatch, between=_swap)
+    rule = _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY)
+    _run_debris_async(ns, rule, monkeypatch, between=_swap)
 
-    assert ns._hide_loading.call_count > seen["after_swap"]["_hide_loading"], \
+    assert rule.saw_cancelled is False, "premise: nothing on this route stopped the pass"
+    assert ns._log.call_count > seen["after_swap"]["_log"], \
         "the result never reached the window, so this proves nothing about the stamp"
     assert [c for c in dest if c.get("excluded")] == [], \
         "well A's debris verdicts excluded well B's objects"
@@ -1037,15 +1033,14 @@ def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesce
         f"the operator was not told which well the discarded verdicts belonged to: {said!r}"
 
 
-def test_the_swap_driver_quiesces_the_debris_run_through_the_window_that_owns_it():
-    """Anti-drift for the indirection the behavioural test above depends on: the driver calls a method
-    that EXISTS on the mixin. ``quiesce_workers`` calls it defensively (a display that cannot be
-    quiesced must not abort a swap), so a rename would otherwise be swallowed and the test above would
-    then be proving that a cancel which never happened protected the new well."""
-    from raman.targeting.targeting_gating import GatingMixin
-    assert callable(getattr(GatingMixin, "cancel_debris_run", None)), \
-        "WellSwapDriver.quiesce_workers calls TargetingWindow.cancel_debris_run"
-    assert "debris_filter" in WellSwapDriver.QUIESCED_GROUPS
+def test_the_swap_driver_cancels_THE_group_the_debris_run_is_dispatched_under():
+    """Anti-drift for the name the behavioural test above depends on: the group the handler dispatches
+    under is the group the driver cancels. ``quiesce_workers`` cancels defensively (a worker that cannot
+    be quiesced must not abort a swap), so a second spelling on either side would be swallowed and the
+    test above would then be proving that a cancel which never happened protected the new well."""
+    from raman.targeting import targeting_gating as tg
+    assert tg._DEBRIS_GROUP in WellSwapDriver.CANCEL_GROUPS, \
+        "the swap cancels no group the Remove Debris pass actually runs under"
 
 
 # --------------------------------------------------------------------------------------------------

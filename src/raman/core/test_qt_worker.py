@@ -283,10 +283,9 @@ def test_cancel_group_cancels_current_task_and_suppresses_on_done(_app, _sync_of
 
 def test_cancel_group_is_a_noop_for_an_absent_group(_app, _sync_off):
     # No group registered under this name → cancel_group must not raise, and must SAY it cancelled
-    # nothing. That return value is load-bearing for a caller whose cleanup is shared with other
-    # work: TargetingWindow.cancel_debris_run dismisses the window's ONE busy indicator, which a
-    # concurrent (un-quiesced, documented-safe) bf-load/fl-load decode may be the current owner of,
-    # so it may only do so when a debris task really was in flight.
+    # nothing. That return value is what a caller has to gate cleanup on when the cleanup is shared
+    # with other work — releasing the Targeting window's ONE busy indicator, say, which a concurrent
+    # (un-quiesced, documented-safe) bf-load/fl-load decode may be the current owner of.
     assert qt_worker.cancel_group("no-such-group") is None   # must be a silent no-op
 
 

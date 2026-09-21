@@ -226,8 +226,10 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
 
 def _quiet_result(_snap, _img, shapes=None, progress=None, um_per_px=None, cancelled=None,
                   _seen=None):
-    """A driver stand-in that finds nothing — and reports progress and reads the cancel flag the way
-    the real one does, so what the handler wires up is what gets exercised."""
+    """A driver stand-in that finds nothing — and reads the cancel flag the way the real one does, so
+    what the handler wires up is what gets exercised. It keeps the real driver's ``progress`` parameter
+    (and drives it when given one) although the handler passes none today: that sink belongs to the
+    Remove Debris panel, which has not landed."""
     if _seen is not None:
         _seen["cancelled"] = cancelled
         _seen["stopped"] = bool(cancelled is not None and cancelled())
@@ -258,33 +260,20 @@ def test_remove_debris_hands_the_driver_the_tasks_OWN_cancel_flag(monkeypatch, f
         f"the handler's flag does not follow the task's own (task.cancelled={flag})"
 
 
-def test_remove_debris_reports_its_progress_and_shows_that_it_is_working(monkeypatch):
-    """The driver computes ~100 progress fractions; without `on_progress=` qt_worker drops every one
-    (`_deliver_progress` returns immediately when there is no callback) and a 73 s run showed nothing
-    at all — which is what made a second press, and the starvation above, the natural thing to do.
-    The busy indicator is this window's own (`_show_loading`/`_set_load_progress`/`_hide_loading`, as
-    the session load drives it from a worker task): app-modal, so it both reports the run and keeps a
-    second press from happening, and dismissed on the way out whichever way the run ends."""
-    task = _FakeTask()
-    ns = _remove_ns(_handler_cells())
-    captured = _patch_rule_and_worker(monkeypatch, _quiet_result, task=task)
-    ns._on_remove_debris()
-
-    assert task.reported and task.reported[-1] == 1.0, "the driver was given no progress sink"
-    assert callable(captured.get("on_progress")), \
-        "run_task was given no on_progress, so every fraction the driver computes is dropped"
-    captured["on_progress"](0.42)
-    assert ns._set_load_progress.called, "the fraction reaches nothing the operator can see"
-    ns._show_loading.assert_called_once()
-    ns._hide_loading.assert_called_once()
-
-    failed = _remove_ns(_handler_cells())
-
-    def _boom(*_a, **_kw):
-        raise RuntimeError("no background could be fitted anywhere")
-    _patch_rule_and_worker(monkeypatch, _boom)
-    failed._on_remove_debris()
-    assert failed._hide_loading.call_count == 1, "a failed run must not leave the indicator up"
+def test_remove_debris_creates_no_widget_and_drives_no_shared_indicator(monkeypatch):
+    """The handler is widget-free ON PURPOSE (plan Task 10, Step 6): the progress and Cancel surface
+    belongs to the Remove Debris panel, which knows its own button's modality. It briefly drove the
+    Targeting window's busy indicator instead, and that indicator is SHARED — one cached
+    ``dialogs.Busy`` for the whole window, which an un-quiesced bright-field decode may be the current
+    owner of — so a handler that puts it up and takes it down is reaching into another worker's
+    surface. Static, over the dispatch itself, because a MagicMock namespace answers any attribute and
+    would let a re-introduced call pass unnoticed."""
+    import ast
+    import inspect
+    body = ast.unparse(ast.parse(inspect.getsource(GatingMixin._on_remove_debris).lstrip()))
+    for forbidden in ("_show_loading", "_hide_loading", "_set_load_progress", "on_progress"):
+        assert forbidden not in body, \
+            f"the debris handler drives {forbidden}; the panel owns that surface, not this handler"
 
 
 def test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass(monkeypatch):
@@ -303,62 +292,6 @@ def test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass(monke
     said = " ".join(str(c) for c in ns._log.call_args_list)
     assert "as debris" not in said, f"a cancelled run claimed a pass over the image: {said!r}"
     assert "cancel" in said.lower(), f"the operator was not told the run stopped: {said!r}"
-    ns._hide_loading.assert_called_once()
-
-
-def test_cancel_debris_run_cancels_THE_group_the_run_was_dispatched_under(monkeypatch):
-    """What the active-well swap calls (``WellSwapDriver.quiesce_workers``). A pass that finishes after
-    the operator has opened another well would exclude objects in THAT well's cells, audit a row for
-    each and mark it dirty, and an excluded cell's Raman leaves the point list and every statistic.
-
-    Two claims. The group cancelled is the group the run was dispatched under — read off the dispatch
-    itself, so a second spelling of the name on either side fails here rather than becoming a cancel
-    that silently stops nothing. And the indicator is dismissed: `_done` is the ONLY place that happens
-    and qt_worker delivers no terminal callback for a cancelled task, so a bare cancel_group would leave
-    the app-modal "Finding debris in N object(s) …" dialog up with nothing left to close it, and the
-    operator could not use the window they had just swapped into.
-    """
-    from raman.core import qt_worker as qw
-    ns = _remove_ns(_handler_cells())
-    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
-    captured = _patch_rule_and_worker(monkeypatch, _quiet_result, task=_FakeTask())
-    ns._on_remove_debris()
-    assert ns._hide_loading.call_count == 1, "control: a run that completes dismisses its own indicator"
-
-    cancelled = []
-    # The double returns a task, because the real cancel_group hands back WHAT it cancelled and the
-    # indicator is dismissed only when that is not None — see the companion test below.
-    stopped = _FakeTask()
-    monkeypatch.setattr(qw, "cancel_group", lambda g: (cancelled.append(g), stopped)[1])
-    ns.cancel_debris_run()
-    assert cancelled == [captured["group"]], (cancelled, captured["group"])
-    assert ns._hide_loading.call_count == 2, "a cancelled run would leave its modal dialog on screen"
-
-
-def test_cancel_debris_run_leaves_the_indicator_ALONE_when_no_debris_run_was_in_flight(monkeypatch):
-    """The busy indicator this dismisses is NOT the debris run's own — ``_show_loading``/``_hide_loading``
-    share the ONE ``dialogs.Busy`` the whole Targeting window owns (a single cached ``self._busy``;
-    ``Busy.close`` is reset + close + deleteLater), and two workers that are deliberately NOT quiesced
-    hold it across their run: the ``bf-load`` decode of a possibly multi-GB image and the ``fl-load``
-    decode, both classified documented-safe in ``test_well_swap._UNGROUPED_CLASSIFICATION``. Nothing
-    refuses a swap during either — ``_open_well`` refuses only for a segmentation in flight.
-
-    So on exactly the routes that justify this cancel at all (``gui_flows``' ``btn.click()``,
-    ``scripts/bench_swap.py`` calling ``swap_active`` directly), a swap with NO debris run in flight
-    used to destroy the decode's dialog mid-read, with nothing left to re-show it and the app-modal
-    block it was providing for the rest of the decode gone with it — the "window working with its
-    indicator gone" failure this feature already shipped once (984c501). Measured here before the fix:
-    ``_hide_loading`` called once for a cancel that stopped nothing.
-    """
-    from raman.core import qt_worker as qw
-    ns = _remove_ns(_handler_cells())
-    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
-
-    cancelled = []
-    monkeypatch.setattr(qw, "cancel_group", lambda g: (cancelled.append(g), None)[1])
-    ns.cancel_debris_run()
-    assert cancelled, "the cancel must still be ATTEMPTED — it is what reports whether anything ran"
-    ns._hide_loading.assert_not_called()
 
 
 def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkeypatch):
@@ -856,31 +789,6 @@ def test_an_empty_bulk_audit_does_not_create_a_log_at_all(tmp_path, monkeypatch)
     monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(path))
     _log_ns()._append_exclusion_logs([], "excluded_debris")
     assert not path.exists()
-
-
-def test_remove_debris_keeps_the_busy_indicator_up_until_the_work_is_finished(monkeypatch):
-    """`_done` dismissed the indicator FIRST and then did the work — marking, one audit row per marked
-    cell, both point caches, the repaint and the coverage tally. On the real slide that is ~3,000 audit
-    rows through a writer whose cost is quadratic in the log's length (14.6 s at 3,000 rows, measured),
-    so the app froze with nothing on screen to say why. The indicator is app-modal, which is also what
-    keeps a second press from starting a second 73 s run, so it stays up for the whole of it.
-
-    The control that it still comes down on every way out is
-    test_remove_debris_reports_its_progress_and_shows_that_it_is_working (success and error) and
-    test_a_cancelled_debris_run_excludes_nothing_and_does_not_claim_a_pass (the early return)."""
-    cells = _handler_cells()
-    ns = _remove_ns(cells)
-    _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
-            "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
-    ns._on_remove_debris()
-
-    order = [c[0] for c in ns.mock_calls]
-    assert "_hide_loading" in order and "_append_exclusion_logs" in order, f"control: {order}"
-    for earlier in ("_append_exclusion_logs", "_show_mosaic_cells", "_rerender_coverage",
-                    "_refresh_cov_counts", "_apply_layer_display"):
-        assert order.index("_hide_loading") > order.index(earlier), \
-            f"the indicator was dismissed before {earlier}, so the app froze with it already gone"
 
 
 def test_remove_debris_does_not_quote_a_darkness_threshold_nothing_was_judged_by(monkeypatch):

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-391 entries across 4 months, newest first — the same order as the notebook itself.
+392 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 34 entries
+### 2026-09 — 35 entries
 
+- 2026-09-20 — [Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out](#2026-09-20--remove-debris-hands-its-progress-surface-back-to-the-panel-that-will-own-it-the-shared-busy-indicator-the-cancel-method-it-needed-and-every-follow-up-they-generated-come-out)
 - 2026-09-20 — [A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated](#2026-09-20--a-stored-debris-verdict-can-now-actually-be-re-derived-the-record-is-read-back-through-one-inverse-and-a-fractional-area-cutoff-is-refused-instead-of-truncated)
 - 2026-09-20 — [The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned](#2026-09-20--the-debris-rules-366-labelled-objects-came-from-the-default-segmentation-run-not-the-diameter-90-one-a-false-provenance-claim-corrected-and-pinned)
 - 2026-09-20 — [The tracemalloc order dependence was in four tests, not one, and the leak that triggers it was the one left unfixed](#2026-09-20--the-tracemalloc-order-dependence-was-in-four-tests-not-one-and-the-leak-that-triggers-it-was-the-one-left-unfixed)
@@ -425,6 +426,118 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out
+
+### Motivation
+
+This is a scope correction, not a bug fix, and it is recorded because the cost is worth remembering.
+
+Task 10 of the slide-wells plan built the two Remove Debris handlers and said, in its own step 6, that it
+would build **no widget**: the `Remove Debris` group of spec section 3.3 belongs to a later panel task,
+and keeping the handlers widget-free meant the task made no construction change at all. A follow-up
+ignored that. A whole-slide pass is 73 s of numpy and showed nothing, so `_on_remove_debris` was given
+the Targeting window's busy indicator — `_show_loading`, `_set_load_progress`, `_hide_loading`.
+
+That indicator is not a run's private property. It is the ONE cached `dialogs.Busy` the whole Targeting
+window shares, and two workers that a well swap deliberately does **not** cancel hold it across their
+run: the `bf-load` decode of a possibly multi-gigabyte image and the `fl-load` decode. Everything that
+followed came out of that one line:
+
+- the run froze the window with its indicator already dismissed, because `_done` took the indicator down
+  before doing the marking, the audit rows, the repaint and the coverage tally (commit 984c501);
+- `cancel_debris_run` had to exist at all — a cancelled task delivers no terminal callback, so the
+  app-modal dialog would have been left on screen with nothing to close it;
+- that cancel then tore down a bright-field decode's dialog whenever it fired with no debris run in
+  flight, so it had to become conditional on what `cancel_group` reported (commit b28fcf0);
+- and because the dialog was app-modal, the justification for cancelling the run on a well swap had to be
+  re-measured: an interactive click on another well is *blocked* while an app-modal dialog is up (measured
+  0 times through, 1 time once it closed), which left only programmatic routes and a long docstring
+  explaining them.
+
+All of that guards a run **no operator can start**: nothing connects `_on_remove_debris` to a button yet.
+A grep over `src/` for either handler name finds the two definitions, the two `targeting_surface`
+declarations and some comments — no `clicked.connect`. The panel that would own the button has not
+landed, and — corrected in the plan today — no task owns it: Task 11 is the Slide Wells panel, not this
+one, and the plan's own Task 10 follow-up paragraph already noted the Remove Debris panel was unowned.
+So the reachability argument the whole cancel path rested on would have had to be rewritten a third time
+once a real button with a real modality existed.
+
+### What was implemented
+
+Removal, plus one genuine simplification.
+
+- **`_on_remove_debris` is widget-free again.** No `_show_loading`, no `_hide_loading`, no
+  `on_progress=`. `_done` is gone entirely — `on_done=_apply` is dispatched directly, because the only
+  thing `_done` added was the indicator teardown. The error path logs one red line, as it always did.
+- **No `progress=` sink is passed to the driver.** `debris_filter.classify_cells` still accepts one; the
+  handler passes none, because a sink with nothing on the other end is ~100 fractions computed for no
+  reader. The panel that owns a progress surface will pass it.
+- **`cancel_debris_run` is deleted** (61 lines, 57 of them docstring, for two statements), and with it the
+  `WellSwapDriver.quiesce_workers` indirection through the Targeting window. `debris_filter` is now an
+  ordinary member of `WellSwapDriver.CANCEL_GROUPS`, cancelled by `qt_worker.cancel_group` like every
+  other grouped compute worker. It needed the indirection only because it had a shared surface to put
+  back; it no longer has one. `QUIESCED_GROUPS` is back to `("band-build",) + CANCEL_GROUPS` — the
+  band-build is the one remaining special case, because a bare cancel would strand its busy flag.
+- **The deferred reasoning is written down where it can be settled.** The plan's Task 10 step 6 note now
+  carries what was measured about the app-modal dialog, and states plainly that the modal-reachability
+  question cannot be answered until a real control exists, because the answer depends entirely on that
+  control's modality: with an app-modal indicator an interactive well click is unreachable, with no
+  indicator at all it is reachable again.
+
+### Methodological decisions
+
+**No quantitative result changes.** Nothing here touches the debris rule, its thresholds, the stored
+record, or which objects are excluded. The two layers that keep one well's verdicts off another well's
+cells are untouched and still tested on the real async path:
+
+1. the swap cancels the `debris_filter` group, and the numpy driver reads the task's own flag and stops at
+   its next detection; and
+2. the handler's `for_well` stamp discards verdicts computed for a well that is no longer active — the
+   layer that holds for routes which cancel nothing at all (File ▸ Open session, and anything added
+   later).
+
+**What the operator loses until the panel lands:** any sign that a 73 s pass is running, and the
+app-modal block that stopped a second press. The block was never the thing that made a second press safe.
+That was fixed separately and stays: the `group=` supersedes the first run, and the driver reads the
+superseded task's flag and stops at its next detection, so N presses are no longer N concurrent numpy
+runs each holding its own snapshot and mask cache. The panel will add the progress readout and a Cancel
+control together, which is the right place for both.
+
+### Verification
+
+- `src/raman/targeting/test_debris_gating.py` — 32 passed. Three indicator tests deleted (the progress /
+  show-and-hide test, and the two `cancel_debris_run` tests), one indicator assertion dropped from the
+  cancelled-run test, and the dismissal-order test deleted with the thing it ordered. One test **added**:
+  `test_remove_debris_creates_no_widget_and_drives_no_shared_indicator`, a static check over the
+  handler's own source for `_show_loading` / `_hide_loading` / `_set_load_progress` / `on_progress`.
+  Static on purpose — the MagicMock namespace these tests use answers any attribute, so a re-introduced
+  call would pass unnoticed behaviourally. Mutation-proved by putting `self._show_loading(...)` back
+  before the dispatch: RED.
+- `src/raman/app/test_well_swap.py` — 45 passed. The real-path async tests for the
+  quiesce (layer 1) and the `for_well` stamp (layer 2) are kept in full; what changed is what they read.
+  The proof that the work function really receives the task handle used to be "a progress fraction reached
+  `_set_load_progress`", which only existed because of the indicator. It now rides on the thing the handle
+  is actually for: `_BlockedRule` records what the `cancelled` probe said by the time its pass ended, and
+  layer 1 asserts it said **True** — so a `def _compute(task=None)`, which `qt_worker._call_fn` calls with
+  no handle, fails there. Mutation-proved: defaulting that parameter turns exactly that one test RED.
+  Layer 2's "the result really did arrive" premise now reads the log call count instead of the indicator,
+  and models a route that cancels nothing by taking `debris_filter` out of `CANCEL_GROUPS` for the test;
+  proved live by removing that line and watching the premise fire.
+- Dropping `"debris_filter"` from `CANCEL_GROUPS`: 4 RED, including the anti-drift test (rewritten to
+  assert the group the handler dispatches under — `targeting_gating._DEBRIS_GROUP` — is the group the
+  driver cancels) and the behavioural layer-1 test.
+- `src/raman/core/test_qt_worker.py` — 32 passed. `cancel_group`'s return value is still explained and
+  still tested; its docstring no longer names a method that no longer exists.
+- Static guards: `src/test_codebase_metrics.py`, `src/test_no_dangling_globals.py`,
+  `src/test_self_attrs_exist.py`, `src/test_no_bare_prints.py`, `src/test_targeting_surface.py` — 52
+  passed. No `gui_capture` boot re-run is needed, which is the point of the widget-free contract.
+- Net: 188 lines removed across the six files (334 deleted, 146 added). Per file:
+  `targeting_gating.py` 1,250 to 1,176, `test_debris_gating.py` 921 to 829, `well_swap.py` 489 to
+  474, `test_well_swap.py` 1,344 to 1,339 — that last file barely shrinks because its behavioural
+  debris tests are kept in full and only what they read changed.
+
+---
 
 ## 2026-09-20 — A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated
 

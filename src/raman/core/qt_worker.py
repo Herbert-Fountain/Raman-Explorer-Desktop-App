@@ -91,15 +91,14 @@ def cancel_group(group):
     supersede can't be clobbered — cancelling is all the caller asked for.
 
     RETURNS the ``Task`` that was cancelled, or ``None`` when the group held nothing — i.e. whether this
-    call actually stopped anything. That answer is load-bearing for a caller whose post-cancel cleanup is
-    NOT private to the cancelled task: ``GatingMixin.cancel_debris_run`` has to dismiss the busy
-    indicator by hand (a cancelled task delivers no terminal callback, so nothing else would), but that
-    indicator is the whole Targeting window's single shared ``dialogs.Busy``, which an un-quiesced
-    ``bf-load``/``fl-load`` decode may be the current owner of. Hiding it on a cancel that stopped
-    nothing would tear down another worker's indicator mid-read. Note that ``_GROUPS`` is emptied by the
-    terminal delivery on the main thread, so a main-thread caller reading this gets a truthful "was a
-    task of mine still in flight?"; a task already cancelled but not yet woken is still reported, which
-    is correct (it was in flight, and its indicator is still up)."""
+    call actually stopped anything. That answer is what a caller has to gate any post-cancel cleanup on
+    when the cleanup is NOT private to the cancelled task: a cancelled task delivers no terminal
+    callback, so a shared surface it was holding (the Targeting window's single ``dialogs.Busy``, say)
+    has to be released by hand — and releasing it on a cancel that stopped nothing would tear down
+    whatever OTHER worker is currently holding it. Note that ``_GROUPS`` is emptied by the terminal
+    delivery on the main thread, so a main-thread caller reading this gets a truthful "was a task of
+    mine still in flight?"; a task already cancelled but not yet woken is still reported, which is
+    correct (it was in flight)."""
     task = _current_group_task(group)
     if task is not None:
         task.cancel()
