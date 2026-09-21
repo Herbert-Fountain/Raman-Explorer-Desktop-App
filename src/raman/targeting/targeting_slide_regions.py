@@ -44,9 +44,11 @@ WELL_DRAG_PAD_DIAMETERS = 1.0
 _PLATE_COL_NUMBERS = list(_PLATE_COLS)
 MAX_WELL_ROWS, MAX_WELL_COLS = len(_PLATE_ROWS), len(_PLATE_COL_NUMBERS)
 
-#: The worker group Find Wells runs under, named ONCE: ``WellSwapDriver`` quiesces it by this string and
-#: the worker-quiesce guard test resolves this constant, so a rename cannot leave behind a cancel that
-#: stops nothing. Mirrors ``targeting_gating._DEBRIS_GROUP``.
+#: The worker group Find Wells runs under. Both sides of the run resolve it from here — the dispatch in
+#: :meth:`SlideRegionsMixin._on_find_wells` and the cancel in :meth:`cancel_find_wells` — and the
+#: worker-quiesce guard test resolves this constant too, so a rename cannot leave behind a cancel that
+#: stops nothing. ``WellSwapDriver.QUIESCED_GROUPS`` does spell the string a second time, which that
+#: guard is what catches. Mirrors ``targeting_gating._DEBRIS_GROUP``.
 _FIND_WELLS_GROUP = "find_wells"
 
 
@@ -145,7 +147,10 @@ def well_size_summary(wells):
     mean_r = sum(radii) / float(len(radii))
     if n_fit < 2 or not mean_r:
         return n_fit, n_hand, mean_r, None
-    # Population spread, and of the RADII: the CV of the radii is the CV of the diameters.
+    # Population spread, and of the RADII: the CV of the radii is the CV of the diameters. Population and
+    # not a sample SD because these circles ARE the wells on this image, not a draw from a larger set; it
+    # follows that this number sits a little under the sample (ddof=1) CV the detector's own real-slide
+    # measurement is recorded with, and the two do not have to agree to the second decimal.
     spread = (sum((r - mean_r) ** 2 for r in radii) / float(len(radii))) ** 0.5
     return n_fit, n_hand, mean_r, 100.0 * spread / mean_r
 
@@ -1097,6 +1102,12 @@ class SlideRegionsMixin(_Base):
         if save_btn is not None:
             # Only once regions are drawn — and never while a well is named twice, because neither of
             # those two outlines is committed and saving would write a split the operator never chose.
+            # An OFF-FRAME circle does NOT block the save, although the summary below reports the two
+            # refusals side by side and they read alike: a circle dragged off the image is an incomplete
+            # row, like a row with no well chosen, not a contradiction the way one well named on two
+            # outlines is. Blocking the save would hold every other well on the slide hostage to it.
+            # Argued in the notebook entry "The crop stored for a frame-clipped well was a window no
+            # reader can open" (2026-09-20).
             save_btn.setEnabled(bool(regions) and not dupes)
             save_btn.setToolTip(
                 "Draw the coverslip regions first, then segment the slide."
@@ -1117,12 +1128,13 @@ class SlideRegionsMixin(_Base):
         note = region_size_notice(regions, wells or None)
         parts = []
         if regions and wells:
-            # Fitted circles differ from each other BY CONSTRUCTION (CV 0.88% measured on the real
-            # slide), so the honest summary of eighteen fits is their spread, as a number the operator
-            # can judge — in mm only when a scale was actually measured, never through a default. Over
-            # the FITTED circles only, and with the hand-placed ones counted separately: the aggregate
-            # has to agree with the rows, where a dragged circle already reads "placed by hand"
-            # (:func:`well_size_summary`).
+            # Fitted circles differ from each other BY CONSTRUCTION (the measured diameter CV of the real
+            # slide's eighteen wells is in ``well_detection``'s module docstring, which is the one place
+            # that number is kept), so the honest summary of eighteen fits is their spread, as a number
+            # the operator can judge — in mm only when a scale was actually measured, never through a
+            # default. Over the FITTED circles only, and with the hand-placed ones counted separately:
+            # the aggregate has to agree with the rows, where a dragged circle already reads "placed by
+            # hand" (:func:`well_size_summary`).
             upp = measurement_scale(self._state)[0]
             n_fit, n_hand, mean_r, cv = well_size_summary(wells)
             said = (f"{n_fit} well(s) measured" if n_fit else f"{n_hand} well(s) placed by hand")

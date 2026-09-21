@@ -1,6 +1,7 @@
 """well_gate.py — apply ONE fluorescence threshold across many wells. Pure: numpy, plus the µm/px
 preference rule itself (``raman.imaging.image_scale.measurement_scale``, which is pure too), because
-a second copy of that rule is how a stored record and the live app come to disagree.
+a second copy of that rule is how a stored record and the live app come to disagree, and the debris
+reason (``raman.imaging.debris_exclusion.REASON``, pure as well) for the same reason.
 
 The operator's requirement, in their words: *"set the FL intensity threshold across all the wells at
 the same time so I can be consistent about my comparisons — if I say above 5000 FL is SA-B-Gal
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from raman.imaging.debris_exclusion import REASON as DEBRIS_REASON
 from raman.imaging.image_scale import measurement_scale
 from raman.session.well_compare import fl_comparability
 
@@ -87,6 +89,16 @@ def _area_stats(record, keep):
     ``keep`` is the boolean mask of cells that were not excluded — the same population every other
     number in the row is over. A cell with no fluorescence READING still has a size and is included:
     the size statistic's denominator is the well's cells, not its readings.
+
+    The conversion is ``area_px * upp²``, which treats ``upp`` as one ISOTROPIC scale. It is
+    ``measurement_scale``'s ``um_per_px``, the magnitude of the landmark fit's linear part, so an
+    anisotropic or sheared fit (different scales along x and y) would bias an area in µm² even where a
+    length in µm is right. Nothing here demonstrates such a fit on real data; the assumption is noted
+    where the multiplication happens so a reader checking a µm² number knows what it rests on.
+
+    ``keep`` is the gated readout's exclusion mask, not ``area_px``'s: see :func:`pooled_values`, which
+    masks the pooled AREA histogram on ``area_px``'s own column, for why the picture and this row can
+    describe slightly different sets of cells on a record whose columns disagree in length.
     """
     upp, source = _area_scale(record)
     out = {"area_unit": AREA_UNIT, "area_um_per_px": upp, "area_scale_source": source,
@@ -120,7 +132,9 @@ def _n_debris(record, excluded):
     reasons = np.asarray(reasons, dtype=str)
     if reasons.size != excluded.size:
         return None
-    return int((excluded & (reasons == "debris")).sum())
+    # The word itself comes from the module that stamps it, never re-typed here: a second spelling of it
+    # would report 0 debris for every well for as long as nobody noticed the two had drifted.
+    return int((excluded & (reasons == DEBRIS_REASON)).sum())
 
 
 def pooled_values(records, *, quantity: str) -> dict:
@@ -143,7 +157,9 @@ def pooled_values(records, *, quantity: str) -> dict:
         # The mask is compared against the column being CONVERTED. A record whose exclusions do not
         # line up with its areas contributes nothing and is named: pooling cells the operator excluded
         # is the one thing this module refuses (see the module docstring), and the operator's fix is
-        # the same as for a well with no scale, so the same list carries it.
+        # the same as for a well with no scale, so the same list carries it. This is deliberately NOT
+        # the mask _area_stats uses for the table's area columns, which is sized on the gated readout's
+        # column: the picture is about areas, the row is about the cells the counts beside it are over.
         excluded = np.asarray(rec.get("excluded", np.zeros(px.size)), dtype=bool)
         if upp is None or excluded.size != px.size:
             without.append(str(rec.get("well_id", "")))
@@ -160,12 +176,12 @@ def _excluded_mask(record, quantity):
 
     ``quantity`` is required, with no default: a default is what let three call sites size one mask on
     ``fl`` and then subset a different column with it. Sized to the column it will subset, never to a
-    fixed one. ``read_view_obs`` skips keys a record
-    does not carry, so a record can hold ``fl`` and no ``fl_raw``; a mask sized on ``fl`` and indexed
-    into an absent ``fl_raw`` raises IndexError inside whatever is painting the number, and in the Gate
-    and Counts panel that escapes the Readout combo's slot and leaves the table showing the other
-    readout's counts with nothing saying so. A length mismatch degrades to "nothing excluded", which
-    is what :func:`_kept` has always done for a record written before exclusions travelled.
+    fixed one. ``read_view_obs`` skips keys a record does not carry, so a record can hold ``fl`` and no
+    ``fl_raw``; a mask sized on ``fl`` and indexed into an absent ``fl_raw`` raises IndexError inside
+    whatever is painting the number, and in the Gate and Counts panel that escapes the Readout combo's
+    slot and leaves the table showing the other readout's counts with nothing saying so. A length
+    mismatch degrades to "nothing excluded", which is what :func:`_kept` has always done for a record
+    written before exclusions travelled.
     """
     n = _column(record, quantity).size
     excluded = np.asarray(record.get("excluded", np.zeros(n)), dtype=bool)
@@ -186,7 +202,8 @@ def gate_wells(records, *, threshold: float, quantity: str = "fl") -> dict:
     ``threshold`` is a **strict** lower bound: a cell exactly on it is not above it. That is the
     operator's own wording ("above 5000"), and a silent ``>=`` would move every borderline cell.
 
-    Returns ``{threshold, quantity, wells, pooled, wells_without_readings, comparability}``.
+    Returns ``{threshold, quantity, wells, pooled, wells_without_readings, wells_without_scale,
+    comparability}``.
     """
     if quantity not in QUANTITIES:
         raise ValueError(f"unknown quantity {quantity!r}; expected one of {QUANTITIES}")

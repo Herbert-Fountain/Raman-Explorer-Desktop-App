@@ -671,8 +671,9 @@ def test_a_circle_restores_from_its_radius_and_not_from_its_clipped_box(_app):
 
 def test_the_summary_does_not_nag_about_a_one_pixel_difference_between_fitted_circles(_app):
     """region_size_notice, handed only the boxes, fires on a 1 px difference. Eighteen independently
-    fitted circles differ by construction (CV 0.83% measured), so that notice would be permanently on
-    and permanently useless."""
+    fitted circles differ by construction (the measured diameter CV of the real slide is in
+    ``well_detection``'s module docstring, which is where that number is kept), so that notice would be
+    permanently on and permanently useless."""
     wells = {f"A{c}": {"kind": "circle", "cx": 4000.0 * c, "cy": 3785.5, "r": 3298.8 + c,
                        "fit": {"rms_px": 16.0, "inlier_frac": 0.99, "radius_fixed": False},
                        "detector": "well_detection/1"} for c in (1, 2, 3)}

@@ -93,12 +93,15 @@ def cancel_group(group):
     RETURNS the ``Task`` that was cancelled, or ``None`` when the group held nothing — i.e. whether this
     call actually stopped anything. That answer is what a caller has to gate any post-cancel cleanup on
     when the cleanup is NOT private to the cancelled task: a cancelled task delivers no terminal
-    callback, so a shared surface it was holding (the Targeting window's single ``dialogs.Busy``, say)
-    has to be released by hand — and releasing it on a cancel that stopped nothing would tear down
-    whatever OTHER worker is currently holding it. Note that ``_GROUPS`` is emptied by the terminal
-    delivery on the main thread, so a main-thread caller reading this gets a truthful "was a task of
-    mine still in flight?"; a task already cancelled but not yet woken is still reported, which is
-    correct (it was in flight)."""
+    callback, so anything it was holding has to be released by hand — and releasing it on a cancel that
+    stopped nothing would tear down whatever OTHER worker is currently holding it, or report a run that
+    was never in flight. The live caller is
+    ``targeting_slide_regions.SlideRegionsMixin.cancel_find_wells``: it re-enables the Find Wells button
+    (whose only other re-enable is the terminal callback this suppresses) and says so in the status box,
+    and does neither on a swap with no detection running. Note that ``_GROUPS`` is emptied by the
+    terminal delivery on the main thread, so a main-thread caller reading this gets a truthful "was a
+    task of mine still in flight?"; a task already cancelled but not yet woken is still reported, which
+    is correct (it was in flight)."""
     task = _current_group_task(group)
     if task is not None:
         task.cancel()

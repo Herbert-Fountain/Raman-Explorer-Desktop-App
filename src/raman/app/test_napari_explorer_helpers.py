@@ -426,7 +426,8 @@ def test_save_slide_wells_gives_every_well_the_slides_measurement_scale(tmp_path
         assert not np.isfinite(float(rec["um_per_px"])), f"{well}: control — no landmarks were fitted"
         assert float(rec["image_um_per_px"]) == pytest.approx(0.75488), well
         assert str(rec["um_per_px_source"]) == "objective", well
-    assert gate_wells(recs, threshold=0.0)["wells_without_scale"] == [],         "no well of the slide may be reported as having no pixel size"
+    assert gate_wells(recs, threshold=0.0)["wells_without_scale"] == [], \
+        "no well of the slide may be reported as having no pixel size"
 
 
 def test_save_slide_wells_records_the_origin_the_split_wrote_not_the_region_box(tmp_path, monkeypatch):

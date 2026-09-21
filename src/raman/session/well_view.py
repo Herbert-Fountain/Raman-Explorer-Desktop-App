@@ -364,7 +364,13 @@ def _as_float(v):
 
 
 def _measurement_source(state) -> str:
-    """Which scale an area in this record may be converted with, named. ``""`` when there is none."""
+    """Which scale an area in this record may be converted with, named. ``""`` when there is none.
+
+    Imported inside the function, like ``fl_slots`` and for the same reason: this module's import
+    surface is numpy + hashlib + the logger (see the module docstring), and a reader of that line has to
+    be able to trust it. ``well_gate`` imports the same pure rule at module level because it makes no
+    such promise. Either way the rule itself is asked, never copied.
+    """
     from raman.imaging.image_scale import measurement_scale
     return measurement_scale(state)[1] or ""
 

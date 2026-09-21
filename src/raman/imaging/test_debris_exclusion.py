@@ -9,8 +9,6 @@ choke-point, so the per-cell metrics AND the policy that judged them are stored 
 scale change must RE-DERIVE the verdict, never silently re-label it, and must never quietly re-admit
 debris either.
 """
-import pytest
-
 from raman.imaging import debris_exclusion as dbx
 
 _POLICY = {"rule": "debris/1", "min_area_px": 517, "dark_p05": 0.70,

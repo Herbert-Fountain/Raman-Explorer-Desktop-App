@@ -114,8 +114,11 @@ _NUMERIC = tuple(c for c in _COLUMNS if c != "Well")
 #: the header alone cannot say which. Keyed by header text; a static test pins the two in step.
 _COLUMN_HELP = {
     "Well": "The well this row counts, named as it is on the plate.",
-    "Cells": "Every cell segmented in this well, omitted ones included. This is the starting "
-             "population. Cells = Omitted + Measured + No Reading.",
+    "Cells": "Every cell segmented in this well that the readout named in Measured on was stored for, "
+             "omitted ones included. This is the starting population. Cells = Omitted + Measured + No "
+             "Reading. A well whose record holds only one of the two readouts reports 0 cells on the "
+             "other one, with the no value marker in its area columns for the same reason; switch "
+             "Measured on to see which readout it holds.",
     "Omitted": "Every cell left out before any gating happened, and therefore left out of every "
                "other count in this row. Some you left out by hand in Targeting Setup. The rest a "
                "rule left out: debris, a cell inside an exclude region, a cell outside an include "
@@ -149,9 +152,12 @@ _COLUMN_HELP = {
     "Area SD (µm²)": "The standard deviation of those areas, over n-1: these cells are a sample of "
                      "the well's population, not the population.",
     "Area Range (µm²)": "The smallest and largest of those areas. The no value marker in any area "
-                        "column means this well has no pixel size from any source, so its areas "
-                        "cannot be put in microns. They are not shown in pixels here, because one "
-                        "column holding two units cannot be averaged or plotted.",
+                        "column means this well has no area to report. Either it has no pixel size "
+                        "from any source, so its areas cannot be put in microns, or none of its cells "
+                        "was left in to measure. The footer says which wells have no pixel size, and "
+                        "each area cell of a well that has one names the µm per pixel it used. Areas "
+                        "are never shown in pixels here, because one column holding two units cannot "
+                        "be averaged or plotted.",
 }
 
 #: Shown where a number would mislead. A well with nothing measured has no percentage and no median,
@@ -182,8 +188,9 @@ def _median(value) -> str:
 
 
 def _area(value) -> str:
-    """An area, ONE decimal and thousands separated, matching how the median is printed."""
-    return _NO_VALUE if value is None else f"{float(value):,.1f}"
+    """An area, printed by :func:`_median`, because "matching how the median is printed" is the rule and
+    a second copy of the format string is how two columns of this table come to round differently."""
+    return _median(value)
 
 
 def _threshold_text(value) -> str:
@@ -282,9 +289,6 @@ class GatePanel(QWidget):
         self._load_records = load_records
         self._on_change = on_change
         self._records = []
-        #: Wells that contributed nothing to a POOLED AREA because they carry no pixel size. Kept
-        #: beside the drawn distribution so what the picture leaves out is recoverable from the panel.
-        self._hist_missing = []
         self._result = None
         #: The well ids the gate ON RECORD names, restored from the stored gate and rewritten only
         #: when the operator applies a new one. Empty means the record does not narrow to a set.
@@ -816,7 +820,11 @@ class GatePanel(QWidget):
             upper = max(hi, float(result["threshold"]) * 1.05) if is_fl else hi
             self._plot.setXRange(lo, upper, padding=0.02)
         self._line.setValue(float(result["threshold"]))
-        self._hist_missing = list(got["wells_without_scale"])
+        # ``got["wells_without_scale"]`` is deliberately not stored on the panel: the footer already
+        # names the wells with no pixel size, off the table's own result (:meth:`_paint_summary`), and an
+        # attribute nothing reads would only go stale. The pooled list is a SUPERSET of that one (it also
+        # holds a record whose exclusions and areas differ in length), so surfacing it would be a new
+        # sentence to write and not a copy of one already on screen.
 
     def _paint_table(self, result):
         rows = result["wells"]

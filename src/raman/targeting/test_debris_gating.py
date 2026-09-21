@@ -729,12 +729,12 @@ def _count_opens(monkeypatch, path):
 
 def test_a_bulk_audit_writes_its_rows_in_one_open_and_writes_the_SAME_rows(tmp_path, monkeypatch):
     """`_ensure_exclusion_log` re-READS the whole exclusions_log.csv to compare its header, so writing a
-    bulk decision a row at a time is quadratic in the log's length: measured through this helper, 500
-    rows 1.7 s, 1,000 4.1 s, 2,000 8.9 s, 3,000 14.6 s. The real slide is ~10,976 detections with ~28%
-    judged debris in the published validation (101 of 366), so one Remove Debris press is ~3,000 rows —
-    on an append-only log that keeps growing across presses and slides. So the batch opens the file once
-    however many rows it writes, which is what the two counts below compare: the per-row helper's cost
-    grows with the rows and the batch's does not.
+    bulk decision a row at a time is quadratic in the log's length, and one Remove Debris press over a
+    whole slide writes thousands of rows onto an append-only log that keeps growing across presses and
+    slides (the timings, and the detections the thousands are extrapolated from, are in
+    `_append_exclusion_logs`' own docstring). So the batch opens the file once however many rows it
+    writes, which is what the two counts below compare: the per-row helper's cost grows with the rows
+    and the batch's does not.
 
     And the rows have to be the SAME rows. The bulk path writes most of this file and nothing else pins
     its format, so this compares a 5-row batch byte for byte against the same five rows written one at a

@@ -28,6 +28,11 @@ _logger = _get_logger("debris")
 REASON = "debris"
 
 #: Exclusion reasons :func:`mark` never relabels: each persists only while it is written on the cell.
+#: This list is :func:`mark`'s alone. The recompute that KEEPS these reasons
+#: (``targeting_gating.GatingMixin._recompute_spatial_gates``) tests them one at a time and not against
+#: this tuple, because what it does with each differs: "manual" always wins, while "no_nucleus" holds
+#: only while the cell still has no nucleus. A reason added here therefore needs a branch added there
+#: too, or it will be re-derived away on the operator's next gate change.
 _STICKY_REASONS = ("manual", "no_nucleus")
 
 

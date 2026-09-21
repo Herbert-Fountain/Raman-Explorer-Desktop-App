@@ -5847,6 +5847,16 @@ Then, in `_refresh_slide_regions_summary` (line 422), replace the block from `fr
         summary.setVisible(True)
 ```
 
+> **How this shipped (recorded 2026-09-21, cosmetic pass).** The snippet above is the step as planned;
+> two of its lines are no longer what the code does, and it is left as written rather than rewritten so
+> the record of what was asked for stays readable. `region_size_notice` is now called **with the shapes**
+> — `region_size_notice(regions, wells or None)` — because handed only the integer crop boxes it fires on
+> a one-pixel difference (Task 7 made it shape-aware; Task 12's own note records the same correction for
+> `landmark_coverage`). And the inline mean/spread arithmetic moved into the pure helper
+> `well_size_summary(wells)`, which averages the FITTED circles only and withholds the CV for a
+> hand-placed set. The CV figure quoted in the snippet's comment is stale: the measurement is kept in one
+> place, `well_detection`'s module docstring, and the shipped comment cites it instead of restating it.
+
 and make the Save button honour a duplicate, by replacing the `save_btn.setEnabled(bool(regions))` line with:
 
 ```python

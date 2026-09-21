@@ -370,10 +370,12 @@ class GatingMixin(_Base):
 
         It exists because the header check is not free: :meth:`_ensure_exclusion_log` re-READS the whole
         log to compare its header, so a row-at-a-time bulk write is quadratic in the log's length.
-        Measured through this helper: 500 rows 1.7 s, 1,000 4.1 s, 2,000 8.9 s, 3,000 14.6 s. The real
-        slide is ~10,976 detections of which ~28% are judged debris in the published validation (101 of
-        366), so one Remove Debris press is ~3,000 rows — and the log is append-only, so it goes on
-        growing across presses and slides and the next press is slower again.
+        Measured through this helper: 500 rows 1.7 s, 1,000 4.1 s, 2,000 8.9 s, 3,000 14.6 s. One Remove
+        Debris press over a whole slide writes THOUSANDS of rows, and the log is append-only, so it goes
+        on growing across presses and slides and the next press is slower again. The detection count and
+        the debris rate those thousands are extrapolated from — and which population each of the two was
+        measured on, which is not the same population — are in the notebook entry "Remove Debris, second
+        code-quality pass" (2026-09-20).
         """
         import os as _osx, csv as _csvx
         cells = list(cells or [])
@@ -614,9 +616,9 @@ class GatingMixin(_Base):
                           color="orange")
                 return
             marked = _dbx.mark(current, res["verdicts"], policy=res["policy"])
-            # Audited like every manual click, but in ONE open: ~28% of the real slide's ~10,976
-            # detections are judged debris in the published validation, and the per-row helper re-reads
-            # the whole log to check its header (14.6 s for 3,000 rows, measured).
+            # Audited like every manual click, but in ONE open: a press over a whole slide excludes
+            # thousands of cells, and the per-row helper re-reads the whole log to check its header. The
+            # timings, and where those thousands come from, are in :meth:`_append_exclusion_logs`.
             self._append_exclusion_logs(marked, "excluded_debris")
             if marked:
                 self._mark_dirty()                                 # the saved cell set changed

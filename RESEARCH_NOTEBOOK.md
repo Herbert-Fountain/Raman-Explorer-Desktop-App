@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-401 entries across 4 months, newest first — the same order as the notebook itself.
+402 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 44 entries
+### 2026-09 — 45 entries
 
+- 2026-09-21 — [A cosmetic pass over three reviewers' notes: one home for the well-diameter CV, and two µm² caveats written down](#2026-09-21--a-cosmetic-pass-over-three-reviewers-notes-one-home-for-the-well-diameter-cv-and-two-µm-caveats-written-down)
 - 2026-09-21 — [Refusing Auto-Pick Blanks on an image it would need a hundred gigabytes for](#2026-09-21--refusing-auto-pick-blanks-on-an-image-it-would-need-a-hundred-gigabytes-for)
 - 2026-09-20 — [The membership report counts the cells that left every well, instead of the net change to the unassigned total](#2026-09-20--the-membership-report-counts-the-cells-that-left-every-well-instead-of-the-net-change-to-the-unassigned-total)
 - 2026-09-20 — [A well outline edited after segmentation now says which cells it moved, and the landmark-coverage warning starts judging a round well by its disc](#2026-09-20--a-well-outline-edited-after-segmentation-now-says-which-cells-it-moved-and-the-landmark-coverage-warning-starts-judging-a-round-well-by-its-disc)
@@ -435,6 +436,68 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — A cosmetic pass over three reviewers' notes: one home for the well-diameter CV, and two µm² caveats written down
+
+### Motivation
+
+Three reviewers left 38 cosmetic findings across the slide-wells tasks 10, 11 and 14 — wording, a
+duplicated formatter, an attribute nothing read, a hardcoded literal with a definition elsewhere, a
+docstring listing a key it no longer returns. None of them is a defect in the data, so this pass changes
+no behaviour at all; it exists because several of the notes are about numbers, and a number in two places
+is a number that will eventually disagree with itself. One of them already had: the real slide's fitted
+well diameter CV was quoted as 0.88% in the panel's comment, 0.83% in a new test's docstring and 0.884%
+in the detector's own docstring, all three tracing to real measurements taken at different times.
+
+### What was implemented
+
+Comment, docstring and tooltip changes only, plus two deletions of dead code (a protocol entry for a
+method with no cross-mixin caller, and an unread `GatePanel._hist_missing`), one collapsed duplicate
+formatter (`gate_panel._area` now prints through `_median` rather than carrying a second copy of the
+format string), and one hardcoded literal replaced by the constant that defines it
+(`well_gate._n_debris` now compares against `debris_exclusion.REASON`). Twenty-one distinct findings were
+addressed (24 of the 38 listed entries; three were the same finding twice). The rest were skipped as
+already fixed by a later task, as behaviour changes that do not belong in a cosmetic pass, or as notes
+with nothing to change. Which is which is recorded in the commit message.
+
+### Methodological decisions — the three that touch the numbers
+
+- **The fitted-diameter CV of the real slide now lives in exactly one place**, `well_detection`'s module
+  docstring, which is the module that measures it. The Slide Wells panel's comment and the panel test's
+  docstring cite that docstring instead of restating the figure. This is the same rule the project
+  applies to every measured number, and it is the rule the three disagreeing copies broke: the figure
+  moved from 0.834% to 0.884% when cue B's threshold was fixed on 2026-09-20, and only the measuring
+  module's own copy moved with it.
+- **The panel's CV is a population SD and the recorded one is a sample SD (ddof=1), deliberately.** The
+  circles in the summary ARE the wells on the image, not a draw from a larger population, so the
+  population spread is the right statistic for what the summary claims. It follows that the panel's
+  number sits a little under the detector's recorded CV, which `test_well_detection` computes with
+  `ddof=1` over the same radii, and the two are not expected to agree to the second decimal. Written
+  down rather than reconciled: changing either would change a reported number, which a cosmetic pass
+  must not do.
+- **An area in µm² assumes an isotropic scale, and now says so where it multiplies.** `_area_stats`
+  converts with `area_px × um_per_px²`, where `um_per_px` is the magnitude of the landmark fit's linear
+  part. A fit that was anisotropic or sheared would bias a µm² area even where a µm length is right.
+  This is pre-existing in `measurement_scale` and is not demonstrated on any real fit here; the caveat is
+  recorded beside the multiplication so a reader checking a µm² number can see what it rests on.
+
+Two tooltips were also widened rather than left subtly wrong. The area columns' help explained a dash as
+"this well has no pixel size from any source", but a well that HAS a scale and whose every cell was
+omitted shows the same dash; and the `Cells` column's help said "every cell segmented in this well" when
+the count is the length of the selected readout's column, so a record holding only one of the two
+readouts reports 0 cells on the other. Both now name the second cause and point at the surface that
+distinguishes them.
+
+### Verification
+
+Ran the tests of every file touched: `test_qt_worker`, `test_debris_exclusion`, `test_debris_gating`,
+`test_well_gate`, `test_well_view`, `test_gate_panel`, `test_napari_explorer_helpers`,
+`test_slide_wells_panel`, `test_well_slide_segmentation` — 431 pass with the two static guards below. `src/test_targeting_surface.py`
+(the mypy self-surface guard) was re-run because a protocol entry was deleted, and it passes; the guard
+itself was proved live by temporarily adding an undeclared `self._zzz_probe_undeclared()` call to
+`GatingMixin` and confirming mypy reports `"GatingMixin" has no attribute`, then reverting it. No test
+assertion was rewritten to accommodate a wording change: the two test docstrings that changed carried
+the stale CV figure, and the one assertion edited was a whitespace repair to its message string.
 
 ## 2026-09-21 — Refusing Auto-Pick Blanks on an image it would need a hundred gigabytes for
 
