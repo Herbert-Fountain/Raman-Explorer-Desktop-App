@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-408 entries across 4 months, newest first — the same order as the notebook itself.
+409 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 51 entries
+### 2026-09 — 52 entries
 
+- 2026-09-21 — [A well slide's pixel size comes from the wells themselves, and the debris rule is converted at it rather than borrowed](#2026-09-21--a-well-slides-pixel-size-comes-from-the-wells-themselves-and-the-debris-rule-is-converted-at-it-rather-than-borrowed)
 - 2026-09-20 — [What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports](#2026-09-20--what-a-pdms-well-actually-looks-like-to-a-detector-four-measurements-that-each-overturned-an-assumption-and-a-detector-that-finds-every-well-on-all-four-real-exports)
 - 2026-09-20 — [The second slide's wells, cell by cell: a seeding gradient across the columns, and why giving Cellpose the fluorescence channel does not improve segmentation](#2026-09-20--the-second-slides-wells-cell-by-cell-a-seeding-gradient-across-the-columns-and-why-giving-cellpose-the-fluorescence-channel-does-not-improve-segmentation)
 - 2026-09-21 — [Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics](#2026-09-21--circular-pdms-wells-on-one-slide-detection-per-well-segmentation-a-validated-debris-rule-and-per-well-size-statistics)
@@ -442,6 +443,96 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — A well slide's pixel size comes from the wells themselves, and the debris rule is converted at it rather than borrowed
+
+### Motivation
+
+Both real well slides carry no pixel size at all. The 18-well export has no MakerNote and no `.ktf`
+sidecar; the 2026-09-20 culture array has neither either. Two things were broken by that, and the second
+is quantitative.
+
+Every area column in Gate and Counts read "—" for such a slide, because `well_gate._area_stats` refuses
+to report µm² without a scale (rightly: one column carrying two units cannot be averaged or plotted).
+
+Worse, the debris rule's cutoffs are **absolute**: remove below 450 µm², and the large-object clause at
+2,000 µm². The shipped constants `MIN_AREA_PX = 517` and `LARGE_AREA_PX = 2298` are those two numbers at
+**one** scale — the 0.933 µm/px the rule was validated at on the 18-well slide — and the app applied them
+to whatever image was in front of it. The culture array samples at roughly half that density, so on it
+517 px² is nearly **four times** the physical cutoff that was validated. The 2026-09-20 analysis had to
+improvise around exactly this, and the improvisation is defensible for an analysis but must not be what
+the app does silently.
+
+The obvious fix is the wrong one. The objective formula (the Keyence S₁₁ table) gives 0.755 µm/px on these
+files where the fitted wells imply ~0.93 — a 19% error in length and 35% in area — so "pick your
+objective" is not a repair for this slide.
+
+### What was implemented
+
+**The wells are a ruler.** The detector measures a well's diameter in pixels to within ~1.6%, and the
+operator knows what the wells were moulded to (6 mm on both real slides). The Slide Wells panel now asks:
+*Well diameter in millimetres*, defaulting to 6.00. `image_scale.well_geometry_um_per_px()` divides the
+moulded micrometres by the measured pixels, over the mean of the **fitted** circles only — a circle the
+operator dragged carries no measurement, and averaging it in would derive the slide's scale partly from a
+drag.
+
+That number is a **measurement scale and never a registration**. It is written to
+`state["image_um_per_px"]` under a new provenance tag `SCALE_SOURCE_WELL_GEOMETRY = "well_geometry"`, and
+`um_per_px` — the landmark fit, which four export interlocks read as "is this mount registered" — is left
+untouched. A well size typed into a spin box must not unblock a stage-coordinate export.
+
+`debris_filter.thresholds_for_scale()` is now the one place that turns the rule into thresholds for the
+image at hand. The verdicts are still judged, stored and re-derived in **pixels** — that has not changed,
+and it is what keeps a later scale change from silently re-labelling anything — but what those pixels are
+is computed once per run from the µm² the rule was stated in. The stored policy records the scale **and
+its source** beside them, because the same 538 px² is 450 µm² under one scale and a different physical
+area under another. With no scale the run is **refused**, and the red line names the control to use.
+
+### Methodological decisions
+
+- **At the validated scale the conversion is a no-op, exactly.** `thresholds_for_scale(0.933)` returns 517
+  and 2298 — the shipped integers, bit for bit, because 450/0.933² = 516.95 and the conversion rounds up.
+  So the slide the 366 blind-labelled objects came from is judged by the very numbers it was judged by
+  before, and the 2026-09-17 validation is untouched. What moves is only a slide at another sampling
+  density, where the *physical* rule is now what is held fixed instead of the pixel count. A test pins
+  that equality; truncating instead of rounding up breaks it.
+- **The 200 px wall margin is NOT converted.** It is the distance at which the darkness measurement stops
+  being trustworthy in the wall's shadow, and it was measured in pixels on the image. Converting it would
+  dress a pixel measurement as a physical one.
+- **No scale is a refusal, not a fallback.** Judging at another slide's pixel counts is a cutoff nobody
+  chose, and on the culture array it is a ~4x error in the physical area removed. Task 19 of the plan left
+  this open between refusing and offering a proportional fallback; refusing is what shipped, because the
+  well-diameter control makes the honest answer one entry away. The refusal names it, and so does the Gate
+  and Counts footer, which previously offered only the objective pick — the one route that is wrong here.
+- **File metadata wins over the wells; the objective formula does not.** Embedded metadata divides a
+  physical field size by the same image's pixel count, so it is authoritative and downsample-proof, and
+  the wells are reported beside it with the disagreement rather than replacing it. The objective formula
+  is a lookup from a dropdown and is measurably wrong on these files, so a measurement of the slide in
+  hand replaces it — and the log says which number it replaced.
+- **The derived number is shown, with what it was derived from.** A wrong well size does not fail; it
+  silently multiplies every cell area on the slide. So the panel states the µm/px, the millimetres
+  entered and the pixels measured, in one sentence, next to the wells.
+- **While this scale stands, well diameters are reported in pixels.** Printing "6.00 mm across" through a
+  scale derived from that same diameter would echo the operator's entry back as though the app had
+  measured it. Through a landmark fit or file metadata the mm reading is a real cross-check and is still
+  shown — on a slide where metadata stands, a 6 mm well reading 2.67 mm is the disagreement made visible.
+- **A landmark fit still outranks it** (`measurement_scale`'s existing preference). The panel then says so
+  and prints how far the two are apart, which makes the two independent measurements a check on each
+  other rather than a silent override.
+
+### Verification
+
+Test-first throughout, with each new guard mutation-proved by reverting one statement and watching it go
+red: dropping the provenance from the stored policy (red), dropping it from the panel's write (red, in
+four tests), removing the no-scale refusal from the rule (red) and from the handler (red), computing the
+thresholds and not handing them to the rule (red), reading the well's radius as its diameter (red),
+truncating the conversion instead of rounding up (red), and making the wells overwrite a file's own
+metadata scale (red). Files run: `test_image_scale.py`, `test_debris_filter.py` (100 passed),
+`test_slide_wells_panel.py` (49), `test_debris_gating.py` (34), `test_gate_panel.py` (82),
+`test_well_gate.py`, `test_well_swap.py`, `test_well_slide_segmentation.py`, `test_targeting_window.py`
+(315), plus the static guards (`test_codebase_metrics`, `test_ui_titlecase`, `test_no_bare_prints`,
+`test_self_attrs_exist`, `test_body_identity`, `test_no_dangling_globals`, `test_targeting_surface`) and
+the `slide_wells` GUI flow, which drives the real window as an operator does.
 
 ## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
 

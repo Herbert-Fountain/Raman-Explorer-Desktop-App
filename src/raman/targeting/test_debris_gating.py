@@ -149,11 +149,19 @@ def _handler_cells():
             {"id": 2, "x": 20.0, "y": 20.0, "area_px": 300, "outline": [[19.0, 19.0]]}]
 
 
-def _remove_ns(cells):
+def _remove_ns(cells, **state):
+    """The handler's namespace, on a slide that HAS a pixel size.
+
+    The scale is part of the fixture because the rule's cutoffs are 450 µm² and 2,000 µm²: with no scale
+    the handler refuses before it dispatches (``test_remove_debris_refuses_a_slide_with_no_pixel_size``),
+    so every test here about what the run does needs one. 0.933 is the scale the rule was validated at,
+    which is the one value that leaves the converted thresholds equal to the shipped pixel constants —
+    so these tests keep saying what they said, and only the new ones probe another scale.
+    """
     import numpy as np
     ns = MagicMock()
     ns._state = {"mosaic_cells": cells, "bf_img": np.zeros((40, 40), np.uint16),
-                 "slide_region_wells": {}}
+                 "slide_region_wells": {}, "um_per_px": 0.933, **state}
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
     return ns
 
@@ -213,7 +221,7 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
     cells = _handler_cells()
     ns = _remove_ns(cells)
     captured = _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
     ns._on_remove_debris()
 
@@ -225,7 +233,7 @@ def test_remove_debris_computes_OFF_the_ui_thread_and_marks_on_it(monkeypatch):
 
 
 def _quiet_result(_snap, _img, shapes=None, progress=None, um_per_px=None, cancelled=None,
-                  _seen=None):
+                  _seen=None, **_kw):
     """A driver stand-in that finds nothing — and reads the cancel flag the way the real one does, so
     what the handler wires up is what gets exercised. It keeps the real driver's ``progress`` parameter
     (and drives it when given one) although the handler passes none today: that sink belongs to the
@@ -319,7 +327,7 @@ def test_both_debris_handlers_drop_the_point_caches_and_refresh_the_tally(monkey
         ns._state["nucleus_point_disp"] = [(20.0, 20.0, "nuc")]
         if press == "remove":
             _patch_rule_and_worker(
-                monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+                monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
                     "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
             ns._on_remove_debris()
         else:
@@ -346,7 +354,7 @@ def test_a_second_remove_debris_press_audits_nothing_new_and_says_so(monkeypatch
     cells = _handler_cells()
     ns = _remove_ns(cells)
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)})
     ns._on_remove_debris()
     assert [a for _c, a in _audited(ns)] == ["excluded_debris"], \
@@ -368,7 +376,7 @@ def test_remove_debris_says_how_many_objects_were_too_large_to_measure(monkeypat
     cells = _handler_cells()
     ns = _remove_ns(cells)
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
             "verdicts": {}, "policy": dict(_POLICY),
             "refused": [{"id": 1, "window_px": 43560000, "object_px": None, "over": "window"},
                         {"id": 2, "window_px": 9000, "object_px": 700000, "over": "object"}]})
@@ -381,7 +389,7 @@ def test_remove_debris_says_how_many_objects_were_too_large_to_measure(monkeypat
 
     quiet = _remove_ns(_handler_cells())
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
             "verdicts": {}, "policy": dict(_POLICY), "refused": []})
     quiet._on_remove_debris()
     assert "too large" not in " ".join(str(c) for c in quiet._log.call_args_list), \
@@ -398,7 +406,7 @@ def test_remove_debris_discards_verdicts_for_cells_that_changed_while_it_ran(mon
     renumbered = [{"id": 1, "x": 55.0, "y": 5.0, "area_px": 1200},
                   {"id": 2, "x": 70.0, "y": 30.0, "area_px": 1500}]
     _patch_rule_and_worker(
-        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+        monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
             "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)},
         between=lambda: ns._state.__setitem__("mosaic_cells", renumbered))
     ns._on_remove_debris()
@@ -438,7 +446,7 @@ def test_remove_debris_discards_verdicts_computed_for_ANOTHER_WELL(monkeypatch):
             ns._state["mosaic_cells"] = other
             ns._state["active_well_id"] = well_after
         _patch_rule_and_worker(
-            monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+            monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
                 "verdicts": {2: {"area_px": 300, "p05_d": 0.93}}, "policy": dict(_POLICY)},
             between=_swapped)
         ns._on_remove_debris()
@@ -465,7 +473,7 @@ def test_remove_debris_reports_a_failed_rule_and_excludes_nothing(monkeypatch):
     cells = _handler_cells()
     ns = _remove_ns(cells)
 
-    def _boom(snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None):
+    def _boom(snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw):
         raise RuntimeError("no background could be fitted anywhere")
     _patch_rule_and_worker(monkeypatch, _boom)
     ns._on_remove_debris()
@@ -509,12 +517,61 @@ def test_remove_debris_runs_the_real_driver_on_the_state_it_reads(monkeypatch):
     ns._on_remove_debris()
 
     assert crumb["excluded"] is True and crumb["excl_reason"] == "debris"
-    assert crumb["debris_policy"] == dbf.policy(um_per_px=0.61)
+    assert crumb["debris_policy"] == dbf.policy(**dbf.thresholds_for_scale(0.61), um_per_px=0.61,
+                                                um_per_px_source="landmark_fit")
     assert crumb["debris_policy"]["um_per_px"] == 0.61 and dbf.policy()["um_per_px"] is None, \
         "the scale in force at the decision, not the module's None"
     assert crumb["debris_metrics"]["area_px"] == 256.0
     assert not cell.get("excluded"), "control: the ordinary cell is kept"
     assert _audited(ns) == [(crumb, "excluded_debris")]
+    # The result line says where the pixel cutoff came from. "1210 px², validated at 0.933 µm/px" would
+    # read as if 1210 had been validated here; it is the rule's 450 µm² at THIS image's 0.61.
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "1210 px²" in said and "450 µm² at 0.6100 µm/px" in said and "landmark_fit" in said, said
+
+
+def test_remove_debris_refuses_a_slide_with_no_pixel_size_and_names_the_control(monkeypatch):
+    """The rule removes objects below 450 µm². On a capture with no scale that cutoff cannot be turned
+    into pixels at all, and the alternative — judging at the pixel counts validated on ANOTHER slide —
+    is a cutoff nobody chose: on the 2026-09-20 culture array, whose pixels are about twice the size,
+    517 px² is nearly four times the validated physical area. So it refuses before it dispatches, and
+    the line names where a well slide gets a pixel size, because that is the control the operator has."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells, um_per_px=None)
+    _patch_rule_and_worker(monkeypatch, lambda *_a, **_kw: pytest.fail(
+        "the rule was run on an image whose pixels have no size"))
+    ns._on_remove_debris()
+
+    assert all(not c.get("excluded") for c in cells)
+    assert _audited(ns) == []
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "450" in said and "well diameter in millimetres" in said.lower(), said
+    assert "Slide Wells" in said, "the refusal must name the panel the control is on"
+
+
+def test_remove_debris_converts_the_rules_areas_at_THIS_slides_scale(monkeypatch):
+    """The scale reaches the thresholds, not just the record. Probed at the well-geometry scale of the
+    real 18-well slide (0.914634 µm/px, from 6 mm over 6,560 px), which is distinct from the 0.933 the
+    rule was validated at — so a handler that passed the shipped constants, or echoed the validated
+    scale, fails. The provenance travels with it: the same 538 px² means one physical area under a scale
+    measured from the slide's own wells and another under a landmark fit."""
+    from raman.imaging import debris_filter as dbf
+    seen = {}
+
+    def _record_call(_snap, _img, **kw):
+        seen.update(kw)
+        return {"verdicts": {}, "policy": dict(_POLICY), "refused": [], "cancelled": False}
+
+    ns = _remove_ns(_handler_cells(), um_per_px=None, image_um_per_px=0.914634,
+                    image_um_per_px_source="well_geometry")
+    _patch_rule_and_worker(monkeypatch, _record_call)
+    ns._on_remove_debris()
+
+    assert seen["min_area_px"] == 538 and seen["large_area_px"] == 2391
+    assert seen["min_area_px"] == dbf.thresholds_for_scale(0.914634)["min_area_px"]
+    assert seen["min_area_px"] != dbf.MIN_AREA_PX, "control: this scale is NOT the validated one"
+    assert seen["um_per_px"] == pytest.approx(0.914634)
+    assert seen["um_per_px_source"] == "well_geometry"
 
 
 def test_remove_debris_never_touches_the_fluorescence_readouts():
@@ -806,7 +863,7 @@ def test_remove_debris_does_not_quote_a_darkness_threshold_nothing_was_judged_by
         cells = _handler_cells()
         ns = _remove_ns(cells)
         _patch_rule_and_worker(
-            monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None: {
+            monkeypatch, lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
                 "verdicts": {}, "policy": dict(_POLICY), "refused": [], "unjudged_dark": unjudged})
         ns._on_remove_debris()
         return " ".join(str(c) for c in ns._log.call_args_list), ns

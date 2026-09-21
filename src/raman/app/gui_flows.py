@@ -1170,6 +1170,33 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
          summary is not None and not summary.isHidden() and "across" in summary.text(),
          f"{summary.text() if summary is not None else None}")
 
+    # --- the wells are a ruler: this slide's pixel size, from its own geometry --------------------
+    # The operator states the moulded diameter and the fitted circles supply the pixels. On a REAL slide
+    # that is 6 mm, the shipped default. The stand-in is a 1/27-SCALE MODEL of one — r=120 px where the
+    # real slide fits ~3,280 — so 6 mm here would mean 25 µm pixels, and the debris rule's 450 µm² would
+    # come out under one pixel: the flow would then be checking the rule at a cutoff no slide has. So the
+    # model is told what it stands for, which is the same slide at the scale the rule was VALIDATED at.
+    mm_spin = getattr(tw, "_slide_wells_diameter_mm", None)
+    step("the operator can state the well diameter in millimetres", mm_spin is not None,
+         f"default {mm_spin.value() if mm_spin is not None else None} mm")
+    if mm_spin is not None and not real_slide:
+        from raman.imaging.debris_filter import VALIDATED_UM_PER_PX
+        _fit_d = 2.0 * float(next(iter(sorted(wells.items())))[1]["r"])
+        mm_spin.setValue(round(_fit_d * VALIDATED_UM_PER_PX / 1000.0, 2))
+        gui_probe.settle(200)
+    from raman.imaging.image_scale import measurement_scale as _ms_flow
+    _upp, _src = _ms_flow(tw._state)
+    step("the wells give the slide a pixel size, under its own provenance",
+         _upp is not None and _src == "well_geometry" and (tw._state or {}).get("um_per_px") is None,
+         f"{_upp} µm/px from {_src}; um_per_px (the landmark fit / registration) left at "
+         f"{(tw._state or {}).get('um_per_px')!r}")
+    from raman.imaging.debris_filter import MIN_AREA_PX, thresholds_for_scale as _thr_flow
+    _areas = _thr_flow(_upp) if _upp else {}
+    step("  ...and the debris rule's 450 µm² becomes a pixel count AT THAT SCALE",
+         bool(_areas) and abs(_areas["min_area_px"] - MIN_AREA_PX) < 0.05 * MIN_AREA_PX,
+         f"{_areas} against the shipped {MIN_AREA_PX} px² (450 µm² at 0.933): this slide stands in for "
+         f"the validated one, so the two must agree to within the 2 dp the millimetres are entered to")
+
     roi0, wid0 = tw._slide_region_rows[0][0], sorted(regions)[0]
     before = dict(((tw._state or {}).get("slide_region_wells") or {}).get(wid0) or {})
     roi0.translate([-40.0, -25.0])              # translate(), the way a DRAG moves an ROI

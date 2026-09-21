@@ -1251,6 +1251,27 @@ def test_a_well_with_a_scale_shows_its_sizes_and_one_without_shows_the_marker(_a
     assert "A3" in p._summary.text() and "pixel size" in p._summary.text()
 
 
+def test_a_well_slides_own_geometry_populates_the_area_columns(_app):
+    """The measurement that was missing. A well slide's file carries no scale, so every area column on
+    this tab read "—" for it; a pixel size derived from the wells' moulded diameter reaches the table
+    through ``measurement_scale`` like any other, and says it was the wells that gave it."""
+    p = _panel(_app, [_sized_rec("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0],
+                                 image_um_per_px=2.0, um_per_px_source="well_geometry")])
+    assert _cell(p, 0, "Median Area (µm²)") == "800.0", "a derived scale is still a scale"
+    assert _cell(p, 0, "Area Range (µm²)") == "400.0 to 1,200.0"
+    tip = p._table.item(0, _header(p).index("Median Area (µm²)")).toolTip()
+    assert "well_geometry" in tip, "an area in microns must be able to name the scale behind it"
+
+
+def test_a_well_slide_with_no_scale_is_told_about_the_well_diameter_control(_app):
+    """The footer names the ways out, and for a well slide the objective pick is the one that is
+    measurably WRONG (0.755 µm/px where the wells imply ~0.93). So it names the control that works."""
+    p = _panel(_app, [_sized_rec("A3", [1.0], [100.0])])
+    said = p._summary.text()
+    assert "A3" in said and "pixel size" in said
+    assert "well diameter in millimetres" in said and "Slide Wells" in said, said
+
+
 def test_the_area_cells_say_which_scale_they_used_where_the_number_is(_app):
     p = _panel(_app, [_sized_rec("A1", [1.0, 2.0], [100.0, 200.0],
                                 image_um_per_px=0.75488, um_per_px_source="objective")])

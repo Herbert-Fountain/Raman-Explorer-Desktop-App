@@ -221,6 +221,40 @@ def fit_verdict(fit, operator_edited=False):
             f"wall RMS {float(rms):.1f} px, {100.0 * float(inlier):.0f}% of the rays on the wall")
 
 
+#: The moulded well diameter the panel offers first, in millimetres. Both real slides are 6 mm wells
+#: (the 18-well PDMS slide and the 2026-09-20 culture array), so it is the answer far more often than
+#: not — and it is the operator's statement about their own slide, never a measurement by the app.
+WELL_DIAMETER_MM_DEFAULT = 6.00
+
+
+def well_scale_decision(diameter_mm, mean_radius_px, standing=None, standing_source=None):
+    """``(um_per_px, adopt)`` — what this slide's wells imply about its pixel size, and whether to use it.
+
+    ``(None, False)`` when there is nothing to derive it from: no fitted circle, or a well size that is
+    not a positive number. A coverslip slide therefore gets no scale at all, which is right — the boxes
+    the operator drew are a framing choice, not a moulded dimension.
+
+    **Which scale wins, and why it is not symmetric.** The image's OWN metadata stands (``adopt`` is
+    False): it divides a physical field size by the same image's pixel count, so it is authoritative and
+    downsample-proof, and replacing it would overwrite a measurement of the file with a measurement of
+    the slide. The objective formula does NOT stand — it is a table lookup from a dropdown, and on both
+    real well slides it gives 0.755 µm/px where the fitted wells imply ~0.93, so the wells replace it and
+    the panel says so. A scale with no recorded origin is replaced too: a number that cannot name its
+    source is not evidence (the 2026-07-29 withdrawal), and this one can.
+
+    The landmark fit is not considered here at all. It lives in ``um_per_px``, ``measurement_scale``
+    prefers it over everything in this slot, and this function never writes it: a scale is not a
+    registration."""
+    from raman.imaging.image_scale import SCALE_SOURCE_METADATA, well_geometry_um_per_px
+    if mean_radius_px is None:
+        return None, False
+    try:
+        upp = well_geometry_um_per_px(diameter_mm, 2.0 * float(mean_radius_px))
+    except (TypeError, ValueError):
+        return None, False
+    return upp, not (standing and (standing_source or "") == SCALE_SOURCE_METADATA)
+
+
 def diameter_text(radius_px, um_per_px=None):
     """A well's MEASURED diameter — in mm through the current scale, in pixels when there is none.
 
@@ -368,7 +402,8 @@ class SlideRegionsMixin(_Base):
         and the operator should be able to see both without opening anything.
         """
         from qtpy.QtWidgets import (
-            QFormLayout, QHBoxLayout, QPushButton, QRadioButton, QSpinBox, QVBoxLayout, QWidget,
+            QDoubleSpinBox, QFormLayout, QHBoxLayout, QPushButton, QRadioButton, QSpinBox,
+            QVBoxLayout, QWidget,
         )
         box = QWidget()
         outer = QVBoxLayout(box)
@@ -410,8 +445,85 @@ class SlideRegionsMixin(_Base):
         spin.wheelEvent = lambda e: e.ignore()
         self._slide_wells_expected = spin
         form.addRow("Expected wells", spin)
+
+        # The RULER. A well slide's file carries no pixel size, which left every cell area reading "—"
+        # and the debris rule's µm² cutoffs inapplicable — but the wells are moulded to a known size and
+        # the detector measures them to ~1.6%, so the operator states the millimetres and the slide's own
+        # geometry supplies the scale (:func:`well_scale_decision`).
+        mm = QDoubleSpinBox()
+        mm.setRange(0.10, 50.00)
+        mm.setDecimals(2)
+        mm.setSingleStep(0.50)
+        mm.setSuffix(" mm")
+        mm.setValue(WELL_DIAMETER_MM_DEFAULT)
+        mm.setToolTip("The diameter the wells were moulded to, in millimetres — 6 mm on the PDMS "
+                      "slides. With the diameter the detector measures in pixels this gives the whole "
+                      "slide its pixel size, so cell areas are reported in µm² and the debris rule's "
+                      "450 µm² cutoff can be applied. Every cell area on the slide is scaled by it: "
+                      "the derived µm/px is shown below the wells so a wrong entry is visible.")
+        mm.wheelEvent = lambda e: e.ignore()
+        # Re-derives on the spot, so the operator sees the number move with what they typed rather than
+        # having to detect the wells again.
+        mm.valueChanged.connect(self._on_well_diameter_changed)
+        self._slide_wells_diameter_mm = mm
+        form.addRow("Well diameter in millimetres", mm)
         outer.addLayout(form)
         return box
+
+    def _on_well_diameter_changed(self, *_a):
+        """The operator restated the well size: re-derive the scale and re-state it in the summary."""
+        self._apply_well_geometry_scale()
+        self._refresh_slide_regions_summary()
+
+    def _measured_wells(self):
+        """Every circle on the image as a ``{name: record}`` map — the outlines are the truth.
+
+        Read off the ROWS and not off ``state["slide_region_wells"]``, which holds only the wells that
+        have been NAMED: the scale is a property of the slide's geometry and is wanted the moment the
+        wells are found, long before the operator has said which well is which.
+        """
+        out = {}
+        for i, (_roi, _combo, row) in enumerate(getattr(self, "_slide_region_rows", []) or []):
+            circle = getattr(row, "_well_circle", None)
+            if circle is not None:
+                out[str(i)] = circle
+        return out
+
+    def _apply_well_geometry_scale(self):
+        """Derive this slide's pixel size from the wells on it, and adopt it unless something better
+        stands. Returns ``(um_per_px, adopted)`` so the summary can state the number either way.
+
+        The MEASUREMENT scale (``image_um_per_px``), never ``um_per_px``: the wells give a scale, not a
+        registration, and four export interlocks read ``um_per_px`` as "is this mount registered" — a
+        well size typed into a spin box must not satisfy them (``image_scale``'s header).
+
+        Only over the FITTED circles, through :func:`well_size_summary`: a circle the operator dragged
+        carries no measurement, and averaging it in would derive the slide's scale partly from a drag.
+        """
+        from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC
+        spin = getattr(self, "_slide_wells_diameter_mm", None)
+        if spin is None:
+            return None, False
+        st = self._state or {}
+        standing, standing_src = st.get("image_um_per_px"), st.get("image_um_per_px_source")
+        _n_fit, _n_hand, mean_r, _cv = well_size_summary(self._measured_wells())
+        upp, adopt = well_scale_decision(spin.value(), mean_r, standing=standing,
+                                         standing_source=standing_src)
+        if upp is None or not adopt:
+            return upp, False
+        if standing is not None and float(standing) == float(upp) and standing_src == _WELL_SRC:
+            return upp, True                 # already exactly this, so no write and no dirty flag
+        self._state["image_um_per_px"] = float(upp)
+        self._state["image_um_per_px_source"] = _WELL_SRC
+        self._mark_dirty()
+        # A replaced scale is never silent: it moves every cell area on the slide, and the number it
+        # replaced is the one the operator may have set themselves from the objective dropdown.
+        _was = ("" if standing is None else
+                f" It replaces the {standing_src or 'unrecorded'} scale of {float(standing):.4f} µm/px.")
+        self._log(f"Pixel size {float(upp):.4f} µm/px, derived from the {spin.value():.2f} mm well "
+                  f"diameter you entered over the {2.0 * float(mean_r):,.0f} px the wells measure. Cell "
+                  f"areas on this slide are reported in µm² through it.{_was}")
+        return upp, True
 
     # --- Find Wells ------------------------------------------------------------------------------
 
@@ -807,8 +919,13 @@ class SlideRegionsMixin(_Base):
         thing on this panel an operator must act on, and a lower-case verdict in a column of eighteen
         identical rows is not read.
         """
-        from raman.imaging.image_scale import measurement_scale
-        upp = measurement_scale(self._state)[0]
+        from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WG, measurement_scale
+        upp, upp_src = measurement_scale(self._state)
+        if upp_src == _WG:
+            # The scale in force was DERIVED from these wells' diameters, so quoting a diameter in mm
+            # through it would print the millimetres the operator typed back as if measured. The pixels
+            # are what this panel measured; the summary states the derived µm/px once, in its own words.
+            upp = None
         for i, (roi, _combo, row) in enumerate(getattr(self, "_slide_region_rows", []), start=1):
             lbl = getattr(row, "_region_label", None)
             if lbl is None:
@@ -923,6 +1040,9 @@ class SlideRegionsMixin(_Base):
             self._mark_dirty()
         self._renumber_region_rows()        # the labels quote the records just re-derived above
         self._report_membership_change(prev_regions, prev_shapes)
+        # The circles just changed, so the scale they imply has too — before the summary states it. This
+        # runs on a slide with no circles as well, and derives nothing there.
+        self._apply_well_geometry_scale()
         self._refresh_slide_regions_summary()
 
     def _report_membership_change(self, prev_regions, prev_shapes):
@@ -1082,6 +1202,47 @@ class SlideRegionsMixin(_Base):
         # method that runs on every change to the regions, and it is idempotent + one-shot per image.
         self._apply_well_slide_seg_defaults()
 
+    def _well_scale_text(self):
+        """The pixel size these wells imply, where it came from, and what is using it. ``""`` if none.
+
+        Shown because a wrong well size does not fail — it silently multiplies every cell area on the
+        slide. So the derived number, the millimetres it was derived from, and any scale that disagrees
+        with it are all in front of the operator, who is the only one who knows how big the wells are.
+        """
+        from raman.imaging.image_scale import measurement_scale
+        spin = getattr(self, "_slide_wells_diameter_mm", None)
+        if spin is None:
+            return ""
+        st = self._state or {}
+        _n_fit, _n_hand, mean_r, _cv = well_size_summary(self._measured_wells())
+        upp, adopt = well_scale_decision(spin.value(), mean_r, standing=st.get("image_um_per_px"),
+                                         standing_source=st.get("image_um_per_px_source"))
+        if upp is None:
+            return ""
+        from_entry = (f"These wells imply {upp:.4f} µm/px, from the {spin.value():.2f} mm diameter you "
+                      f"entered over the {2.0 * float(mean_r):,.0f} px they measure")
+        if not adopt:
+            # Not adopted, and not silent either: on a slide that carries both, one of the two is wrong
+            # about something, and only the operator can say which.
+            standing = float(st.get("image_um_per_px"))
+            return (f"This image carries its own pixel size of {standing:.4f} µm/px "
+                    f"({st.get('image_um_per_px_source')}), which stands. {from_entry} — "
+                    f"{100.0 * abs(upp - standing) / standing:.0f}% away from it, so check the well "
+                    f"diameter you entered, and the image.")
+        in_force, source = measurement_scale(st)
+        if in_force is not None and source != "well_geometry":
+            # A landmark fit outranks every scale in this slot (``measurement_scale``), so what the areas
+            # actually use is STATED and not implied — this sentence used to claim the derived scale was
+            # in use while the fit was. The two are also an independent check on each other: one measures
+            # the imaging path in place, the other the slide's moulded geometry.
+            return (f"{from_entry}. The landmark fit ({float(in_force):.4f} µm/px) is what cell areas "
+                    f"and the debris rule use while it stands — "
+                    f"{100.0 * abs(upp - float(in_force)) / float(in_force):.0f}% from what these wells "
+                    f"imply, which is a check on both.")
+        return (f"{from_entry}. Every cell area on this slide is reported in µm² through it, and the "
+                f"debris rule's 450 µm² cutoff is converted with it, so correct the millimetres if "
+                f"these wells are not {spin.value():.2f} mm.")
+
     def _refresh_slide_regions_summary(self):
         """Refresh the region summary and the landmark-coverage warning from ``_state``.
 
@@ -1135,16 +1296,23 @@ class SlideRegionsMixin(_Base):
             # default. Over the FITTED circles only, and with the hand-placed ones counted separately:
             # the aggregate has to agree with the rows, where a dragged circle already reads "placed by
             # hand" (:func:`well_size_summary`).
-            upp = measurement_scale(self._state)[0]
+            upp, upp_src = measurement_scale(self._state)
             n_fit, n_hand, mean_r, cv = well_size_summary(wells)
             said = (f"{n_fit} well(s) measured" if n_fit else f"{n_hand} well(s) placed by hand")
-            said += f" — {diameter_text(mean_r, upp)} across"
+            # In PIXELS while the scale in force was derived from these very wells: printed in mm
+            # through it, the diameter would echo the millimetres the operator typed back at them as
+            # though the app had measured it. Through any OTHER scale the mm is a real cross-check.
+            from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WG
+            said += f" — {diameter_text(mean_r, None if upp_src == _WG else upp)} across"
             if cv is not None:
                 said += f" (CV {cv:.2f}%)"
             if n_fit and n_hand:
                 said += f"; {n_hand} placed by hand"
             parts.append(said + ". Drag a circle to move it, drag its edge to resize. "
                                 "“Check this fit” means the edge was partly inferred.")
+            _scale_said = self._well_scale_text()
+            if _scale_said:
+                parts.append(_scale_said)
         elif regions:
             sizes = ", ".join(f"{wid}: {int(r[2])}×{int(r[3])} px"
                               for wid, r in sorted(regions.items()))

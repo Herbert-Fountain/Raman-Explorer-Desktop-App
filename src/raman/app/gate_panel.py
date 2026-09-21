@@ -891,7 +891,9 @@ class GatePanel(QWidget):
             # Names the wells AND what to do about it: a size column full of dashes with no reason
             # given leaves the operator unable to tell a missing objective pick from a broken record.
             note += (f" No pixel size recorded in {', '.join(no_scale)}, so their cell sizes are not "
-                     f"reported. Pick the imaging objective, load an image that carries its own "
+                     f"reported. On a slide of round PDMS wells, enter the well diameter in "
+                     f"millimetres under Slide Wells and the wells themselves give the scale; "
+                     f"otherwise pick the imaging objective, load an image that carries its own "
                      f"scale, or fit landmarks.")
         self._summary.setText(note)
 
