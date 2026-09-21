@@ -20,6 +20,8 @@ the original tiles via the stitch plan).
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 try:
@@ -405,14 +407,36 @@ MODEL_DEFAULTS = {
 #: captured whole (auto: 9%), cells already captured went 85% -> 90%, 18 wells took 7.5 min instead
 #: of 26, and debris-sized objects fell from 177 to 16. Two blind judges, 93% agreement.
 #:
-#: In PIXELS on purpose. The objective formula gives 0.755 µm/px here while the fitted wells imply
-#: 0.933, so a µm-valued threshold would move by 35% in AREA between the two. The scale it was
-#: validated at is recorded beside it and shown to the operator; the number itself does not move.
-#: NOT yet shown to generalise — item 3 of the spec's "what must be measured before this is done".
+#: Recorded in PIXELS because pixels are what was measured, beside the scale they were measured at. The
+#: app does not apply the pixel count to another image: it converts the cell size it stands for
+#: (:data:`WELL_SLIDE_DIAMETER_UM`) at the scale in force (:func:`well_slide_diameter_px`), which is 90
+#: again at the validated scale. NOT yet shown to generalise — item 3 of the spec's "what must be
+#: measured before this is done".
 WELL_SLIDE_DIAMETER_PX = 90
 
 #: The µm/px the constant above was validated at (the fitted-well scale, not the objective formula).
 WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933
+
+#: What the two constants above MEASURED: a cell size, 84 µm. That, and not the pixel count, is what
+#: carries to another image — on the 2026-09-20 culture array a fixed 90 px gave 30% fewer objects than
+#: auto and near-empty edge wells, because its pixels are not this slide's.
+WELL_SLIDE_DIAMETER_UM = WELL_SLIDE_DIAMETER_PX * WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX
+
+
+def well_slide_diameter_px(um_per_px):
+    """The measured well-slide cell size in THIS image's pixels, or 0 (Cellpose's auto) with no scale.
+
+    ``um_per_px`` is the scale in force; give it only a trusted one (``image_scale.SCALE_SOURCE_WORDS``).
+    At the validated 0.933 µm/px it returns the shipped 90 exactly. With no usable scale it returns 0
+    rather than 90: a pixel count is a cell size only through a pixel size, and guessing one would hand
+    Cellpose a diameter nobody measured for this image."""
+    try:
+        upp = float(um_per_px)
+    except (TypeError, ValueError):
+        return 0
+    if not (math.isfinite(upp) and upp > 0):
+        return 0
+    return int(round(WELL_SLIDE_DIAMETER_UM / upp))
 
 
 def model_defaults(model):

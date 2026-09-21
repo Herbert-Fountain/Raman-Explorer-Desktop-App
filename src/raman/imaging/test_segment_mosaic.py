@@ -1137,6 +1137,22 @@ def test_the_well_slide_diameter_default_is_a_named_measured_constant():
     assert WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX == 0.933
 
 
+def test_the_well_slide_diameter_is_the_validated_microns_at_the_scale_it_is_given():
+    """The measured default is a CELL SIZE — 90 px at 0.933 µm/px, 84 µm — so another image is given
+    those microns in its own pixels. At the validated scale it must be the shipped 90 exactly; with no
+    usable scale it is 0 (Cellpose's auto), never 90 guessed through a pixel size nobody measured."""
+    from raman.imaging.segment_mosaic import (
+        WELL_SLIDE_DIAMETER_PX, WELL_SLIDE_DIAMETER_UM, WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX,
+        well_slide_diameter_px,
+    )
+    assert WELL_SLIDE_DIAMETER_UM == pytest.approx(83.97)
+    assert well_slide_diameter_px(WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX) == WELL_SLIDE_DIAMETER_PX
+    assert well_slide_diameter_px(0.755) == 111          # the 10x objective's table scale
+    assert well_slide_diameter_px(1.9157) == 44          # 6 mm over the culture array's 3,132 px wells
+    for no_scale in (None, 0.0, -0.5, float("nan"), float("inf")):
+        assert well_slide_diameter_px(no_scale) == 0, no_scale
+
+
 def test_run_segmentation_by_regions_reads_an_unreadable_shape_as_a_rectangle(monkeypatch):
     """A shape entry the canonical reader refuses (here: no radius) means "this well is a rectangle",
     as it does everywhere else in capture_split. Read raw, it would raise a KeyError AFTER the wells

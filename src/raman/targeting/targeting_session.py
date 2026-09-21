@@ -318,6 +318,7 @@ class SessionMixin(_Base):
             # derived from it is NOT saved: it is re-derived on reopen from these millimetres over the
             # circles above, which reproduces the same number exactly. Without the entry that re-derive
             # happened at the 6.00 mm default instead, silently rescaling every cell area on the slide.
+            # 0.0 is the entry's "Not set" (WELL_DIAMETER_MM_NOT_SET): it reopens to no wells scale.
             "well_diameter_mm": float(self._slide_wells_diameter_mm.value()),
             # The origin this session's landmark PIXELS are relative to, when its image is a crop of a
             # larger capture. Carried through the ordinary save too: a slide well reopened, edited and
@@ -1274,8 +1275,8 @@ class SessionMixin(_Base):
         self._restore_seg_params(manifest.get("seg_params"))
         # The well diameter BEFORE the wells: _restore_slide_regions rebuilds the outlines and adopts the
         # pixel size they imply, and it has to do that at the millimetres the operator stated rather than
-        # at the 6.00 mm default. SIGNALS BLOCKED, because this is restoring a statement and not the
-        # operator making one: at this point in the load the rows still hold the PREVIOUS session's
+        # at whatever the entry held before. SIGNALS BLOCKED, because this is restoring a statement and
+        # not the operator making one: at this point in the load the rows still hold the PREVIOUS session's
         # outlines (_restore_region_boxes clears them), so a live valueChanged would derive THIS slide's
         # scale from the last slide's wells. A session saved before this key existed simply has none.
         if manifest.get("well_diameter_mm") is not None:
