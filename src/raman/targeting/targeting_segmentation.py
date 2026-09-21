@@ -219,7 +219,10 @@ class SegmentationMixin(_Base):
         * the replaced ids' nucleus status is dropped; every other well's is kept;
         * a focal-band plan is withdrawn: it was computed over the cells before, so it holds cells that are
           gone and none of the new ones (the withdrawal a change of Maximum cells per well makes);
-        * the new cells carry no readouts, and the readouts indicator says so.
+        * the new cells carry no fluorescence readouts, so a gate targets none of them until Compute Per-Cell
+          Readouts runs again: the log line says so when any cell had readouts, the readouts indicator counts
+          them (``fl_slots.cells_missing_readout``: "Blue missing for N cells", never ✓), and the export's gate
+          warning names how many and in which wells.
 
         The settings are recorded as THIS well's (``seg_params["per_well"]``). Discarded, and said, when the
         run belongs to a well swapped away from, or ``well`` is no longer one of the slide's wells.
@@ -268,6 +271,9 @@ class SegmentationMixin(_Base):
         if n_meas:
             said += (f" {n_meas} of the replaced cells had Raman measured; those spectra now name no cell "
                      f"on screen.")
+        if added and any(v is not None for c in removed + merged for v in (c.get("fl") or {}).values()):
+            said += (" Its new cells have no fluorescence readouts, so a fluorescence gate targets none of "
+                     "them — press Compute Per-Cell Readouts.")
         said += " Every other well's cells are unchanged."
         if self._state.get("band_plan") is not None:
             self._state.acquisition.band_plan = None
@@ -287,7 +293,7 @@ class SegmentationMixin(_Base):
             f"{n[_dbx.REASON]} debris and {n['no_nucleus']} no_nucleus exclusions dropped)", None)
         self._recompute_spatial_gates()      # the new cells answer to the wells and the polygons
         self._show_mosaic_cells()
-        self._refresh_readouts_indicator()   # the new cells carry no readouts
+        self._refresh_readouts_indicator()   # the new cells carry no readouts: "missing for N cells"
         self._log(said)
 
     def _point_on_cell(self, x, y):
@@ -864,13 +870,13 @@ class SegmentationMixin(_Base):
                   f"{d['flow_threshold']:.2f}, detection {d['cellprob_threshold']:.2f}, {diam_txt}.")
 
     def _refresh_readouts_indicator(self):
-        """Per-color readout status (fl_slots.readout_status_text): ✓ / out of date / failed / not
-        (re)computed (Object mode) / not computed / not loaded / file missing for Blue, Green and Red.
-        Orange when any loaded color is out of date, its last compute failed, or it holds readouts that
-        Compute no longer updates (Object mode); green when every loaded color is current, gray
-        otherwise. Also re-syncs the two dropdowns that list colors ("Fluorescence channel" for
-        segmentation, "Gate used for targeting") — this refresher already runs after every per-color
-        load, remove, restore and well swap (well_swap.OVERLAY_REFRESHERS)."""
+        """Per-color readout status (fl_slots.readout_status_text): ✓ / out of date / missing for N cells /
+        failed / not (re)computed (Object mode) / not computed / not loaded / file missing for Blue, Green and
+        Red. Orange when any loaded color is out of date, its last compute failed, it holds readouts that
+        Compute no longer updates (Object mode), or kept cells added since its compute have none; green when
+        every loaded color is current, gray otherwise. Also re-syncs the two dropdowns that list colors
+        ("Fluorescence channel" for segmentation, "Gate used for targeting") — this refresher already runs
+        after every per-color load, remove, restore and well swap (well_swap.OVERLAY_REFRESHERS)."""
         from raman.imaging import fl_slots as _fls
         cells = self._state.get("mosaic_cells") or []
         fl = self._state.get("fl") or {}
@@ -880,6 +886,7 @@ class SegmentationMixin(_Base):
         stale = [cid for cid in loaded
                  if (_fls.channel(fl, cid) or {}).get("readout_error")
                  or _fls.readouts_out_of_date(fl, cid)
+                 or _fls.cells_missing_readout(cells, cid)
                  or (not _fls.measures_intensity(fl, cid)
                      and any((c.get("fl") or {}).get(cid) is not None for c in cells))]
         if stale:
@@ -2142,7 +2149,12 @@ class SegmentationMixin(_Base):
             _tgt["provenance"] = "manual"
             self._log(f"Redrew cell {_sel} (now manual).")
         else:
-            _nc = _ce.make_manual_cell(_verts, _ce.next_cell_id(_cells))
+            # Past every id EVER used, not just the ones on screen: a cell a per-well run replaced is still
+            # named by an audit row, a verdict or a spectrum. The high-water mark then holds it too.
+            _nc = _ce.make_manual_cell(_verts, _next_cell_id(self._state))
+            _rec = self._state.get("seg_params")
+            if isinstance(_rec, dict):           # no record, no segmentation: no id was ever replaced
+                self._state["seg_params"] = dict(_rec, last_cell_id=_nc["id"])
             _cells.append(_nc)
             self._state["cell_edit_selected"] = _nc["id"]
             self._log(f"Added manual cell {_nc['id']} "

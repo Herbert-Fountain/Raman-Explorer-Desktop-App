@@ -334,6 +334,109 @@ def test_the_chooser_is_locked_while_a_segmentation_runs(_app, tmp_path, monkeyp
     assert tw._seg_scope_combo.isEnabled(), "Apply to stayed locked after the run"
 
 
+def test_a_one_well_run_that_lands_after_another_well_was_opened_is_discarded(_app, tmp_path, monkeypatch):
+    """The opened well changed mid-run, and the well now open ALSO names an A2 among its wells, so the later
+    "no longer one of this slide's wells" check cannot catch it: only the well stamp on the run does."""
+    from raman.core import qt_worker
+    tw, logged, _calls = _segmented(tmp_path, monkeypatch)
+    tw._state["active_well_id"] = "W1"             # this slide is one well of an experiment
+    _choose(tw, "A2")
+    held = {}
+    monkeypatch.setattr(qt_worker, "run_task", lambda work, on_done=None, **kw: held.update(
+        work=work, on_done=on_done) or type("T", (), {"is_alive": lambda self: True})())
+    tw._on_segment_mosaic()
+    assert held, "control: the run launched"
+    before = _frozen(tw._state["mosaic_cells"])
+    tw._state["active_well_id"] = "W2"             # another well opened while the run was in flight
+    assert "A2" in (tw._state.get("slide_regions") or {}), "control: the open well also has an A2"
+    logged.clear()
+    held["on_done"](held["work"](type("T", (), {"report": lambda self, m: None})()))
+    assert _frozen(tw._state["mosaic_cells"]) == before, "W1's A2 cells were written into W2"
+    assert any("Discarded" in m and "W1" in m and "W2" in m for m in logged), logged
+
+
+def test_a_drawn_cell_never_takes_the_id_of_a_replaced_cell(_app, tmp_path, monkeypatch):
+    """The well holding the highest ids comes back empty, and its cells are then drawn by hand: the drawn cell
+    must not take an id a replaced cell carried (an audit row, a spectrum, a verdict still names it)."""
+    from raman.imaging import segment_mosaic
+    tw, _logged, _calls = _segmented(tmp_path, monkeypatch)
+    ever = max(c["id"] for c in tw._state["mosaic_cells"])
+    assert ever in {c["id"] for c in _in_well(tw, "B3")}, "control: B3 holds the highest ids"
+    _choose(tw, "B3")
+    monkeypatch.setattr(segment_mosaic, "run_segmentation_by_regions", lambda *a, **k: [])
+    tw._on_segment_mosaic()
+    assert _in_well(tw, "B3") == [], "control: B3 came back empty"
+    cx, cy = (float(tw._state["slide_region_wells"]["B3"][k]) for k in ("cx", "cy"))
+    tw._state["cell_draw_purpose"] = "add"
+    tw._region_inprog["verts"] = _square(cx, cy, 6.0)
+    tw._commit_cell_draw()
+    drawn = _in_well(tw, "B3")
+    assert len(drawn) == 1, f"control: the drawn cell is filed under B3: {drawn}"
+    assert drawn[0]["id"] > ever, f"the drawn cell took id {drawn[0]['id']}, which a replaced cell carried"
+    assert tw._state["seg_params"]["last_cell_id"] == drawn[0]["id"], \
+        "the drawn cell's id is not remembered: removing it would hand the id out again"
+
+
+def test_a_gated_well_segmented_again_says_its_new_cells_have_no_readouts(_app, tmp_path, monkeypatch):
+    """A gate chosen for targeting and readouts computed; then one well is segmented again. Its new cells have
+    no readout, so the gate targets none of them — the log line, the readouts indicator and the export's gate
+    warning must each say so, with the count and the well."""
+    import numpy as np
+    from raman.imaging import fl_slots
+    tw, logged, _calls = _segmented(tmp_path, monkeypatch)
+    fl = tw._state["fl"] = {"gates": {}, "readout_flatfield": {}}
+    fl_slots.ensure_channel(fl, "0")["plane"] = np.zeros(tw._state["bf_img"].shape[:2], np.uint16)
+    fl["readout_flatfield"]["0"] = {"applied": False, "method": None, "scope": None, "rot": 0, "offset": [0, 0]}
+    fl["gates"]["0"] = {"thresholds": [50.0], "groups": [{"name": "negative"}, {"name": "positive", "target": True}]}
+    fl["gate_channel"] = "0"
+    for k, c in enumerate(tw._state["mosaic_cells"]):
+        c["fl"], c["fl_raw"] = {"0": 10.0 + 17.0 * k}, {"0": 10.0 + 17.0 * k}
+    tw._refresh_readouts_indicator()
+    assert tw._gate_warning_text() == "", "control: every cell has a readout, so there is nothing to warn"
+    assert "Blue ✓" in tw._lbl_readouts.text(), "control: " + tw._lbl_readouts.text()
+    assert "#0a8a0a" in tw._lbl_readouts.styleSheet(), "control: every loaded color current reads green"
+    # an exclude polygon over the left of A2, so some of the new cells are excluded — and only kept ones count
+    cx, cy = (float(tw._state["slide_region_wells"]["A2"][k]) for k in ("cx", "cy"))
+    tw._state["region_polys"] = [[[cx - 30, cy - 20], [cx - 20, cy - 20], [cx - 20, cy], [cx - 30, cy]]]
+    _choose(tw, "A2")
+    logged.clear()
+    tw._on_segment_mosaic()
+    new_a2 = [c for c in _in_well(tw, "A2") if not c.get("excluded")]
+    assert new_a2 and all((c.get("fl") or {}).get("0") is None for c in new_a2), "control: no readouts yet"
+    assert len(new_a2) < len(_in_well(tw, "A2")), "control: the polygon excluded some of the new cells"
+    n = len(new_a2)
+    said = " | ".join(m for m in logged if "Well A2 segmented again" in m)
+    assert "no fluorescence readouts" in said and "Compute Per-Cell Readouts" in said, said
+    warning = tw._gate_warning_text()
+    assert f"{n} kept cells" in warning and "A2" in warning and "Compute Per-Cell Readouts" in warning, warning
+    assert tw._export_gate_warning_lbl.text() == warning, "the export preview shows a stale gate warning"
+    shown = tw._lbl_readouts.text()
+    assert "Blue ✓" not in shown and f"Blue missing for {n} cells" in shown, shown
+    assert "#c65d00" in tw._lbl_readouts.styleSheet(), "the indicator must read orange, not green"
+    # an Object-mode color is not measured by Compute: the next step says to set it to Intensity first
+    fl_slots.channel(fl, "0")["mode"] = "object"
+    assert "set it to Intensity and press Compute Per-Cell Readouts" in tw._gate_warning_text()
+    fl_slots.channel(fl, "0")["mode"] = "intensity"
+    # computing the readouts again makes all three quiet
+    for c in tw._state["mosaic_cells"]:
+        c.setdefault("fl", {})["0"] = 5.0
+    tw._refresh_readouts_indicator()
+    assert tw._gate_warning_text() == "" and "Blue ✓" in tw._lbl_readouts.text()
+
+
+def test_the_line_names_the_missing_readouts_when_only_the_replaced_cells_had_them(_app, tmp_path, monkeypatch):
+    """Readouts on A2's cells alone (the other wells' cells were never computed): after A2 is segmented again no
+    cell on the slide has a readout, and the line must still say the new cells have none."""
+    tw, logged, _calls = _segmented(tmp_path, monkeypatch)
+    for c in _in_well(tw, "A2"):
+        c["fl"] = {"0": 7.0 + c["id"]}
+    _choose(tw, "A2")
+    logged.clear()
+    tw._on_segment_mosaic()
+    said = " | ".join(m for m in logged if "Well A2 segmented again" in m)
+    assert "no fluorescence readouts" in said and "Compute Per-Cell Readouts" in said, said
+
+
 def test_a_stale_choice_refuses_and_names_the_next_step(_app, tmp_path, monkeypatch):
     tw, logged, calls = _segmented(tmp_path, monkeypatch)
     combo = tw._seg_scope_combo

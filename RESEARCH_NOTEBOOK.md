@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-420 entries across 4 months, newest first — the same order as the notebook itself.
+421 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 63 entries
+### 2026-09 — 64 entries
 
+- 2026-09-21 — [A well segmented again says its new cells have no fluorescence readouts, and a hand-drawn cell never takes a replaced cell's id](#2026-09-21--a-well-segmented-again-says-its-new-cells-have-no-fluorescence-readouts-and-a-hand-drawn-cell-never-takes-a-replaced-cells-id)
 - 2026-09-21 — [Find More Cells in one chosen well: "Apply to" re-segments that well alone, with new cell ids and its own settings record, and an objective's table scale no longer sets the well-slide cell diameter](#2026-09-21--find-more-cells-in-one-chosen-well-apply-to-re-segments-that-well-alone-with-new-cell-ids-and-its-own-settings-record-and-an-objectives-table-scale-no-longer-sets-the-well-slide-cell-diameter)
 - 2026-09-21 — [A cell outside every well is excluded, and each kept cell is drawn in its well's colour](#2026-09-21--a-cell-outside-every-well-is-excluded-and-each-kept-cell-is-drawn-in-its-wells-colour)
 - 2026-09-21 — [Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means](#2026-09-21--segment-cells-stays-inside-the-wells-find-wells-found-each-circle-is-named-by-its-position-and-a-whole-slide-pass-on-a-well-slide-says-what-it-means)
@@ -455,6 +456,131 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-21 — A well segmented again says its new cells have no fluorescence readouts, and a hand-drawn cell never takes a replaced cell's id
+
+### Motivation
+
+A review of the per-well Find More Cells change (the entry below) found three faults before it was merged.
+
+**A gated export could silently leave out a whole re-segmented well.** With a fluorescence gate chosen for
+targeting and readouts computed, segmenting one well again gives that well new cells with no readout. A gate
+selects cells by their readout, so it targets none of them. On the 2 x 3 test slide, well A2 went from 1 of 1
+cells targeted to 0 of 4 kept cells targeted. Nothing said so. The readouts indicator still read "Blue ✓",
+because it showed ✓ while any cell had a readout. The export's gate warning was empty, because it only fired
+when no cell at all had a readout. The "Well A2 segmented again" line said nothing about readouts. (A run over
+All wells does not have this fault: every cell is new, no cell has a readout, and the existing "has no per-cell
+readouts" warning fires.) The entry below had claimed the indicator said so; it did not.
+
+**A hand-drawn cell could take the id of a replaced cell.** Adding a cell by hand took the highest id on screen
+plus one (`cell_edit.next_cell_id`). It ignored the high-water mark and the measured ids that the per-well
+change had introduced. On the real window, after the well holding the highest ids (B3, ids 16–18) was segmented
+again and came back empty, a cell drawn in B3 got id 16, and the audit row `withdrawn_well_resegmented 16
+manual` then named the drawn cell. Had cell 16 been measured, the analysis ingest, which joins spectra to cells
+by id, would have attached the old spectrum to the drawn cell. The sequence is a plausible one: a well comes back
+empty at a bad diameter, and the operator draws its cells by hand.
+
+**One new guard was not proven by any test.** The check that discards a one-well result landing after another
+well was opened could be deleted with every test still passing.
+
+### What was changed
+
+**One rule for "cells added since the last compute"** (`fl_slots.cells_missing_readout(cells, cid)`): the kept,
+outlined cells with no readout for a color while other cells have one. It has three readers.
+
+- The readouts indicator gains a status, "missing for N cells" (for example "Readouts: Blue missing for 4
+  cells · Green not loaded · Red not loaded"). It ranks after "out of date" and before ✓, so such a color never
+  reads ✓, and the indicator turns orange.
+- The export's gate warning gains a line when the targeting color has such cells: "4 kept cells in well A2 have
+  no Blue readout, so its gate targets none of them — press Compute Per-Cell Readouts before exporting." For a
+  color in Object mode, which Compute does not measure, the next step reads "set it to Intensity and press
+  Compute Per-Cell Readouts".
+- The "Well A2 segmented again" line adds, when any cell had a readout before the run (a replaced cell or a
+  kept one): "Its new cells have no fluorescence readouts, so a fluorescence gate targets none of them — press
+  Compute Per-Cell Readouts."
+
+The same rule covers a cell drawn by hand after the compute, which also has no readout. For that cell the export's
+gate warning updates at once; the readouts indicator updates at its next refresh (see "Not done").
+
+**A hand-drawn cell takes its id by the per-well rule** (`targeting_segmentation._next_cell_id`): one past the
+highest id on screen, among the measured cells, and in `seg_params["last_cell_id"]`. The drawn cell's id then
+becomes the high-water mark, so deleting it does not free its id for the next cell either. When the image has no
+segmentation record, none is created: no segmentation means no cell was ever replaced, and a record's presence is
+what stops the well-slide defaults from being offered over a segmentation.
+
+**The stale-well discard of a one-well result is pinned by a test.** A one-well run is launched with the work
+held; before it lands, the opened well changes to another that also has a well called A2. The result must be
+discarded, said, and must leave every cell as it was.
+
+### Methodological decisions
+
+- **The new cells' readouts are not computed automatically; the operator is told to press Compute Per-Cell
+  Readouts.** Compute measures every cell, not only the new ones. The raw readout of a cell whose outline did not
+  change comes out the same. A flat-field-corrected readout fitted over the image itself can move slightly,
+  because the illumination model is fitted to the background with every cell masked out, and the mask has
+  changed. A well cut from a slide carries the model fitted over the whole capture, and its corrected readouts do
+  not move. Keeping Compute as the operator's own logged step means every readout on the slide comes from one
+  compute, with one model.
+- **Which cells count as missing a readout:** kept cells with an outline whose readout is None. A NaN is a
+  readout: it is what Compute records for a cell whose outline sampled nothing. Excluded cells are not counted,
+  because no gate targets them and their Raman is left out of analysis. A cell with no outline is not counted,
+  because Compute cannot measure it, and counting it would ask for a compute that never clears the warning.
+- **The warning does not block the export**, like every other gate warning. It makes the gap visible, with the
+  count and the wells, before instrument time is spent.
+- **Cell ids stay unique for the life of the slide's segmentation, hand-drawn cells included.** No new cell
+  takes an id that an exclusion, a verdict, an audit row, a readout or a spectrum may still name.
+
+### Verification
+
+- `test_find_more_per_well.py` (now 26 tests), four new, each driving the real `TargetingWindow` on the 2 x 3
+  slide (the fourth is described under the real-slide run below):
+  - a gate, readouts on every cell, an exclude polygon over part of A2, then A2 segmented again: the log line
+    names the missing readouts and Compute Per-Cell Readouts; the gate warning counts only the kept new cells and
+    names A2; the rendered export label matches it; the indicator reads "Blue missing for N cells" in orange,
+    and the Object-mode wording differs; after the readouts are filled in, all three go quiet;
+  - B3 (highest ids) segmented again with an engine that returns nothing, then a cell drawn in it: its id is
+    above every id used before, and it is recorded as the high-water mark (before the fix: id 16, the id of a
+    replaced cell);
+  - the stale-well discard, as described above.
+- `test_fl_slots.py`: one new test of the rule (kept, outlined, NaN counts, nothing computed gives nothing) and
+  of the status text, singular and plural.
+- Every new guard was mutation-proved: 13 single-statement reverts (the discard, the drawn id, its high-water
+  mark, the log line and its replaced-cells clause, the orange colour, the status, each of the three conditions
+  of the rule, the gate line, its wells and its Object-mode wording), each turning its test red, each restored.
+- Named test files pass: `test_find_more_per_well`, `test_fl_slots`, `test_readout_status_object_mode`,
+  `test_cell_edit`, `test_band_plan_remembers_its_readouts`, `test_cell_edit_lock`, `test_crop_frame_interlock`,
+  `test_export_gate_warning_follows_alignment_and_readouts`, `test_find_more_cells`,
+  `test_migrated_readouts_go_out_of_date`, `test_object_mode_readouts_not_shown_current`,
+  `test_per_color_gating`, `test_per_color_readouts`, `test_resegment_invalidation`,
+  `test_seg_fl_channel_choice_survives_reload`, `test_segmentation_records_its_input`,
+  `test_stale_segmentation_guard`, `test_targeting_window`, `test_well_slide_segmentation`,
+  `test_segment_inside_the_wells`, `test_exclude_outside_wells`, `test_opening_a_slide_cut_well`,
+  `test_slide_wells_panel`, and the static guards `test_codebase_metrics`, `test_no_dangling_globals`,
+  `test_self_attrs_exist`, `test_no_bare_prints`, `test_targeting_surface` and `test_no_silent_duplicates`.
+  The full suite was not run.
+- **Real culture array** (`10x Full PDMS Culture Array Attempt 3 Better Focus Channel.tif`, the real app on
+  this branch's code, real Cellpose-SAM, 10 of 10 steps). Find Wells named all 15 wells. A1 and then B5 were
+  segmented alone at 90 px (6 cells in 13.2 s; 1,037 cells in 11.6 s). A Blue gate was chosen for targeting and
+  every cell given a stand-in readout (this slide has no fluorescence file); the indicator read "Blue ✓" in green
+  and the gate warning was empty. Find More Cells on B5 (13.1 s) gave 1,126 cells, all kept. The line read "Well
+  B5 segmented again: 1037 cells replaced by 1126 (new ids 1044–2169). Its new cells have no fluorescence
+  readouts, so a fluorescence gate targets none of them — press Compute Per-Cell Readouts. Every other well's
+  cells are unchanged." The export's gate warning, on screen and as computed, read "1126 kept cells in well B5
+  have no Blue readout, so its gate targets none of them — press Compute Per-Cell Readouts before exporting."
+  (6 ms to compute). The indicator read "Blue missing for 1126 cells", in orange. A cell drawn in B5 took id
+  2,170, one past the highest id used (2,169), and the high-water mark became 2,170.
+- A first real run, with B5 the only well segmented, showed one more gap: every cell holding a readout had just
+  been replaced, so no cell on the slide had one, and the line said nothing about readouts (the gate warning
+  and the indicator did, as "has no per-cell readouts" and "not computed"). The line now also counts the
+  replaced cells' readouts, and a fourth test pins it
+  (`test_the_line_names_the_missing_readouts_when_only_the_replaced_cells_had_them`, red with the replaced cells
+  left out of the condition).
+
+### Not done, and why
+
+- **Drawing a cell does not refresh the readouts indicator itself.** The cell-edit resync
+  (`_resync_after_cell_edit`) never called it, before or after this change; the export's gate warning, which is
+  what stands between the gap and an export, does update at once. Left for its own change.
+
 ## 2026-09-21 — Find More Cells in one chosen well: "Apply to" re-segments that well alone, with new cell ids and its own settings record, and an objective's table scale no longer sets the well-slide cell diameter
 
 ### Motivation
@@ -526,12 +652,16 @@ so. The label mask is cleared for its lazy rebuild, as after any segmentation. T
 is dropped, and every other well's is kept. A focal-band plan is withdrawn and the operator told to press
 Compute Bands again: it was computed over the cells before, so it holds cells that are gone and none of the new
 ones. This is the same withdrawal a change of Maximum cells per well makes. The new cells carry no
-fluorescence readouts, and the readouts indicator says so.
+fluorescence readouts, so a fluorescence gate targets none of them until Compute Per-Cell Readouts is pressed
+again. (As first written, this entry said the readouts indicator showed this. It did not: the indicator showed
+✓ while any cell had a readout, and nothing else said it. The entry above, "A well segmented again says its new
+cells have no fluorescence readouts", made the log line, the indicator and the export's gate warning say it.)
 
 **New cells get new ids, never reused ones.** Exclusions, debris verdicts, the exclusion audit log, the
 fluorescence readouts and a band plan are all keyed by cell id; a reused id would attach an old record to a new
 cell. The first new id is one past the highest id on screen, among the measured cells, and in the high-water
-mark `seg_params["last_cell_id"]`, which each one-well run records. The high-water mark is what keeps a
+mark `seg_params["last_cell_id"]`, which each one-well run records (and, since the entry above, each
+hand-drawn cell, which takes its id by the same rule). The high-water mark is what keeps a
 well re-segmented twice from reusing ids. Without it, a well that came back empty and was then segmented again
 would hand out the ids of the cells it had replaced, because those were the highest on the slide. A run over All
 wells renumbers every cell from 1, as it always has.
@@ -566,8 +696,10 @@ back to auto, owed again, with an orange line saying so.
   differ in cell count and size distribution by method as well as by biology. The culture-array counts above
   (4,021 against 2,154 by diameter alone) show how large that effect can be.
 - **Cell ids are no longer contiguous after a one-well run.** They are unique for the life of the slide's
-  segmentation, and a replaced cell's id is never given to another cell. Any analysis that assumed ids run
-  1…n must use the ids themselves.
+  segmentation, and a replaced cell's id is never given to another cell. (As first written this held for
+  segmented cells only: a hand-drawn cell took the highest id on screen plus one, so a cell drawn in a well
+  that had come back empty could take a replaced cell's id. Corrected in the entry above.) Any analysis that
+  assumed ids run 1…n must use the ids themselves.
 - **Decisions on replaced cells are withdrawn, not carried over.** A manual exclusion or a debris verdict
   belongs to an outline that no longer exists, so it is not transferred to a new cell at the same place. The
   operator re-applies them: Remove Debris for that well, and clicks for manual exclusions. The audit log keeps

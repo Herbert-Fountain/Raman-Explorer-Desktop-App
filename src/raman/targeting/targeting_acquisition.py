@@ -994,9 +994,24 @@ class AcquisitionMixin(_Base):
         else:
             label = _fls.channel_label(fl, gc)
             cells = self._state.get("mosaic_cells") or []
+            missing = _fls.cells_missing_readout(cells, gc)
             if not any((c.get("fl") or {}).get(gc) is not None for c in cells):
                 lines.append(f"{label} has no per-cell readouts, so its gate selects and excludes "
                              f"nothing — compute per-cell readouts first.")
+            elif missing:
+                # Cells added since the compute (a well segmented again, a drawn outline) have no value,
+                # so the gate targets none of them: a whole well can drop out of a gated export.
+                from raman.session.capture_split import assign_cells_to_regions
+                by_well = assign_cells_to_regions(missing, self._state.get("slide_regions") or {},
+                                                  self._state.get("slide_region_wells"))["by_well"]
+                wells = sorted(w for w, cs in by_well.items() if cs)
+                n = len(missing)
+                lines.append(f"{n} kept cell{'' if n == 1 else 's'}"
+                             + (f" in well{'' if len(wells) == 1 else 's'} {', '.join(wells)}" if wells else "")
+                             + f" {'has' if n == 1 else 'have'} no {label} readout, so its gate targets "
+                               f"none of them — "
+                             + ("" if _fls.measures_intensity(fl, gc) else "set it to Intensity and ")
+                             + "press Compute Per-Cell Readouts before exporting.")
             if (_fls.channel(fl, gc) or {}).get("readout_error"):
                 lines.append(f"Computing {label} readouts failed — the gate uses the readouts from an "
                              f"earlier compute.")
