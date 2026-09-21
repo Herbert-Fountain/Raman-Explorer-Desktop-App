@@ -1029,6 +1029,53 @@ def test_a_slide_with_no_fitted_wells_is_given_NO_pixel_size(_app):
     assert f._state.get("image_um_per_px_source") is None
 
 
+def test_a_reopened_slide_puts_the_MILLIMETRES_BACK_and_does_not_rescale_at_the_default(_app):
+    """The entry is not saved; the scale it produced is (``image_um_per_px`` is a savable key). So a
+    reopened session would show the 6.00 mm default beside a scale derived from another size, and the
+    next circle nudge would re-derive AT 6.00 and silently rescale every cell area on the slide. The two
+    saved numbers invert exactly, so the entry is put back from them."""
+    circle = {"kind": "circle", "cx": 400.0, "cy": 400.0, "r": 120.0,
+              "fit": {"rms_px": 0.2, "inlier_frac": 1.0, "radius_fixed": False}}
+    f, _cov, _host = _panel({"slide_regions": {"A1": (280, 280, 240, 240)},
+                             "slide_region_wells": {"A1": circle},
+                             "image_um_per_px": 0.9167638980474095,
+                             "image_um_per_px_source": "well_geometry"})
+    f._restore_region_boxes()
+    assert f._slide_wells_diameter_mm.value() == pytest.approx(0.22), \
+        "the millimetres that produced the restored scale must come back with it"
+    # The saved scale is the one that judged the data, and reopening must not move it AT ALL — not even
+    # by the 0.01% that re-deriving it through the entry's two decimals would cost.
+    assert f._state["image_um_per_px"] == 0.9167638980474095
+    # An edit to the geometry is the operator acting, and re-derives at the millimetres now shown: the
+    # entry's own granularity, which is 0.02% in area and far inside the ~1.6% the diameter is fitted to.
+    f._sync_slide_regions_from_boxes()
+    assert f._state["image_um_per_px"] == pytest.approx(0.9167638980474095, rel=1e-3)
+    assert f._state["image_um_per_px_source"] == "well_geometry"
+
+
+def test_a_restored_scale_from_ANOTHER_source_leaves_the_entry_alone(_app):
+    """Only a well-geometry scale can be inverted into a well size. A landmark fit or a file's own
+    metadata says nothing about how big the wells were moulded, so reading a diameter out of one would
+    invent an entry the operator never made.
+
+    0.698 µm/px is the real half-res stitched montage's own metadata scale, and it is chosen so the
+    inversion WOULD land inside the entry's range (0.698 x 240 px = 0.17 mm). With a scale whose
+    inversion falls outside that range the range check alone keeps the entry at 6.00, and this test would
+    pass for a panel that had no source guard at all — measured: removing the guard left it green."""
+    circle = {"kind": "circle", "cx": 400.0, "cy": 400.0, "r": 120.0,
+              "fit": {"rms_px": 0.2, "inlier_frac": 1.0, "radius_fixed": False}}
+    f, _cov, _host = _panel({"slide_regions": {"A1": (280, 280, 240, 240)},
+                             "slide_region_wells": {"A1": circle},
+                             "image_um_per_px": 0.698,
+                             "image_um_per_px_source": "image_metadata"})
+    spin = f._slide_wells_diameter_mm
+    assert spin.minimum() <= 0.698 * 240.0 / 1000.0 <= spin.maximum(), \
+        "control: the inversion this guard refuses is one the entry could otherwise hold"
+    f._restore_region_boxes()
+    assert spin.value() == pytest.approx(6.00)
+    assert f._state["image_um_per_px"] == pytest.approx(0.698), "and that scale still stands"
+
+
 def test_the_well_scale_decision_keeps_provenance_out_of_the_panel(_app):
     """The pure half, probed with DISTINCT values so a swapped argument cannot round-trip: 6 mm over a
     3,000 px RADIUS is 1.0 µm/px, and reading the radius as the diameter would give 2.0."""

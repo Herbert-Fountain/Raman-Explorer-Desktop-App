@@ -1139,6 +1139,40 @@ class SlideRegionsMixin(_Base):
                     self._add_region_box(rect=tuple(float(v) for v in tuple(roi)[:4]), well_id=wid)
             except Exception:
                 _logger.debug("could not restore the well outline for %s", wid, exc_info=True)
+        self._restore_well_diameter_entry()
+
+    def _restore_well_diameter_entry(self):
+        """Put the MILLIMETRES back in the entry when the restored scale was derived from these wells.
+
+        The entry is not part of the session; the scale it produced is (``image_um_per_px`` is savable).
+        So a reopened slide showed the 6.00 mm default beside a scale derived from another well size, and
+        the next nudge of a circle re-derived AT 6.00 — silently rescaling every cell area on the slide.
+        The two saved numbers invert exactly: ``mm = um_per_px × measured diameter ÷ 1000``.
+
+        Only a ``well_geometry`` scale is inverted. A landmark fit or a file's own metadata says nothing
+        about how big the wells were moulded, so reading a diameter out of one would put an entry in front
+        of the operator that they never made.
+        """
+        from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC
+        spin = getattr(self, "_slide_wells_diameter_mm", None)
+        st = self._state or {}
+        if spin is None or st.get("image_um_per_px_source") != _WELL_SRC:
+            return
+        _n_fit, _n_hand, mean_r, _cv = well_size_summary(self._measured_wells())
+        try:
+            mm = float(st["image_um_per_px"]) * 2.0 * float(mean_r) / 1000.0
+        except (TypeError, ValueError, KeyError):
+            return
+        if spin.minimum() <= mm <= spin.maximum():
+            # SIGNALS BLOCKED: this is presentation, not a new statement by the operator. Left live,
+            # setValue would re-derive from the entry's two decimals and write 0.9167 back as 0.9167
+            # rounded through 0.22 mm — a stored scale that moves by 0.01% merely because the session was
+            # reopened. The saved number is the one that judged the data; the entry is shown beside it.
+            spin.blockSignals(True)
+            try:
+                spin.setValue(mm)
+            finally:
+                spin.blockSignals(False)
 
     def _on_save_slide_wells(self):
         """Distribute this slide's segmentation across the coverslips and save each as a well, via the
