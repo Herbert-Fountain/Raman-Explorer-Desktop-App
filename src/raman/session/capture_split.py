@@ -624,7 +624,8 @@ def stamp_wells(cells, regions: dict, shapes: dict | None = None) -> list:
 
 
 def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
-                      materialize, compute_readouts, save_well, shapes=None) -> dict:
+                      materialize, compute_readouts, save_well, shapes=None,
+                      image_um_per_px=None, image_um_per_px_source=None) -> dict:
     """Distribute ONE parent-frame segmentation to its coverslip wells and write each. Qt-free: every
     app action is INJECTED, so the orchestration is testable without the live window.
 
@@ -649,6 +650,12 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
     ``shapes`` is the optional ``{well_id: circle}`` sibling map, passed to
     :func:`split_cells_by_region`: on a well slide a cell outside a well's disc is not written into
     that well, and is counted in ``unassigned`` instead.
+
+    ``image_um_per_px`` / ``image_um_per_px_source`` are the slide's MEASUREMENT scale and the name of
+    where it came from, re-injected alongside ``um_per_px`` for the same reason and carrying more of
+    the weight: a PDMS well slide has no fiducials, so there is no fit, and the image's own scale is
+    the only one its cell areas can be reported at. A crop does not change µm/px
+    (:mod:`raman.imaging.image_scale`), so the slide's value is the well's value.
     """
     split = split_cells_by_region(parent_cells, regions, shapes)
     by_well = {}
@@ -666,6 +673,8 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
         state["crop_origin"] = (ox, oy)          # what those pixels are relative to, recorded not implied
         state["seg_params"] = dict(seg_params)
         state["um_per_px"] = um_per_px
+        state["image_um_per_px"] = image_um_per_px
+        state["image_um_per_px_source"] = image_um_per_px_source
         compute_readouts()
         save_well(well_id)
         by_well[well_id] = len(cells)

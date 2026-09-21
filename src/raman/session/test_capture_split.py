@@ -452,7 +452,8 @@ def _slide_lms():
             {"label": "L2", "pixel": [550.0, 40.0], "stage": [333.0, 444.0], "z": None}]
 
 
-def _split_one_slide(parent_cells, landmarks, seg_params=None):
+def _split_one_slide(parent_cells, landmarks, seg_params=None, *, um_per_px=0.5,
+                     image_um_per_px=None, image_um_per_px_source=None):
     """Run ``write_slide_wells`` over :func:`_slide_regions` and return ``(saved, report)``: per well,
     what that well was holding at the moment it was written, plus the function's own summary.
 
@@ -480,11 +481,14 @@ def _split_one_slide(parent_cells, landmarks, seg_params=None):
                           "cells": [dict(c) for c in state["mosaic_cells"]],
                           "crop_origin": state.get("crop_origin"),
                           "um_per_px": state.get("um_per_px"),
+                          "image_um_per_px": state.get("image_um_per_px"),
+                          "image_um_per_px_source": state.get("image_um_per_px_source"),
                           "seg_params": dict(state.get("seg_params") or {})}
 
     report = write_slide_wells(
         state, regions=_slide_regions(), parent_cells=parent_cells, seg_params=dict(seg_params or {}),
-        landmarks=landmarks, um_per_px=0.5,
+        landmarks=landmarks, um_per_px=um_per_px, image_um_per_px=image_um_per_px,
+        image_um_per_px_source=image_um_per_px_source,
         materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
     return saved, report
 
@@ -557,6 +561,27 @@ def test_write_slide_wells_records_the_origin_each_wells_landmark_pixels_are_rel
         origin = saved[well]["crop_origin"]
         assert isinstance(origin, tuple), f"{well}: a tuple, not the list the JSON side would give"
         assert all(isinstance(v, float) for v in origin), f"{well}: floats, not the ints regions carry"
+
+
+def test_write_slide_wells_carries_the_images_own_measurement_scale_onto_each_well():
+    """The scale a well's cell AREAS may be reported at travels onto every well, not just the fit.
+
+    A PDMS well slide carries no fiducials, so there is no landmark fit and ``um_per_px`` is absent for
+    every well this writes. The image's own scale — its file metadata, or the operator's objective pick
+    — is then the ONLY scale those areas have, and a crop does not change µm/px (see
+    ``imaging.image_scale``), so it belongs on each well exactly as the fit does. Left behind, every
+    well of the slide the size columns were added for reports no cell size at all, and the panel tells
+    the operator to pick an objective they may already have picked on the slide session.
+
+    Distinct probes: a scale no other number in this module shares, and a source word, so the value
+    and its provenance cannot swap.
+    """
+    saved, _ = _split_one_slide([_seg_cell(1, 70, 95)], _slide_lms(), um_per_px=None,
+                                image_um_per_px=0.75488, image_um_per_px_source="objective")
+    for well in ("A2", "A4"):
+        assert saved[well]["um_per_px"] is None, f"{well}: control — this slide has no landmark fit"
+        assert saved[well]["image_um_per_px"] == pytest.approx(0.75488), well
+        assert saved[well]["image_um_per_px_source"] == "objective", well
 
 
 def test_write_slide_wells_computes_readouts_on_the_wells_cells_before_saving():

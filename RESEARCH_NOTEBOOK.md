@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-393 entries across 4 months, newest first — the same order as the notebook itself.
+394 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 36 entries
+### 2026-09 — 37 entries
 
+- 2026-09-20 — [Making the new cell size and debris columns survive a record repair, and reach a well slide at all](#2026-09-20--making-the-new-cell-size-and-debris-columns-survive-a-record-repair-and-reach-a-well-slide-at-all)
 - 2026-09-20 — [Cell size statistics in Gate and Counts: which pixel scale an area may use, and why a debris removal is counted apart from the operator's own](#2026-09-20--cell-size-statistics-in-gate-and-counts-which-pixel-scale-an-area-may-use-and-why-a-debris-removal-is-counted-apart-from-the-operators-own)
 - 2026-09-20 — [Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out](#2026-09-20--remove-debris-hands-its-progress-surface-back-to-the-panel-that-will-own-it-the-shared-busy-indicator-the-cancel-method-it-needed-and-every-follow-up-they-generated-come-out)
 - 2026-09-20 — [A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated](#2026-09-20--a-stored-debris-verdict-can-now-actually-be-re-derived-the-record-is-read-back-through-one-inverse-and-a-fractional-area-cutoff-is-refused-instead-of-truncated)
@@ -427,6 +428,85 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — Making the new cell size and debris columns survive a record repair, and reach a well slide at all
+
+### Motivation
+
+A spec-compliance review of the entry below found the three columns it had just added were reachable on
+the bench only in the one case the tests covered. Two routes blanked them, and each blanked them in the
+way that is worse than not having the column: the operator is shown a number, and the number is a
+measured-looking zero or an absence, rather than "not recorded".
+
+`view_repair.rebuild_view_record` is not an exotic path. It runs on File ▸ Open Experiment for every
+record with cells and no finite fluorescence, and that is exactly the shape Save Slide Wells writes — it
+passes `compute_readouts=lambda: None`, because a slide well is imaged and segmented before any Raman is
+collected. So a repair pass over a freshly saved slide was the ordinary case, not the recovery case.
+
+The second route is worse still: on a PDMS well slide, the new area columns could never be populated by
+any sequence of operator actions. `write_slide_wells` re-injected the landmark fit into each well's state
+and nothing else about scale, and a well slide has no landmark fit, so every record the save wrote stored
+no scale from any source — while the panel's own footer told the operator to "Pick the imaging objective",
+which is a well-scoped field and never reached those records.
+
+### What was implemented
+
+`view_repair.bundle_cells` now parses `excl_reason` out of the bundle's `mosaic_cells.csv`. The bundle has
+always stored that column (`slide_bundle.py`); the repair simply was not reading it, so a repaired record
+came back with the column present and all-empty. That is the one state the count cannot survive: `None`
+(the column is absent) prints as no value, but a present, empty column is a legitimate "no debris was
+removed", so the repair turned a real removal count into a measured zero.
+
+`view_repair._existing_provenance` now carries `image_um_per_px` and the record's `um_per_px_source`
+forward, and `rebuild_view_record` puts both into the state it hands `write_view_record`. Without them the
+rebuild's payload wrote NaN over the operator's objective pick and all four area columns went blank for a
+well that had reported sizes a moment earlier.
+
+`capture_split.write_slide_wells` takes the slide's `image_um_per_px` and `image_um_per_px_source` and
+sets them on each well beside `um_per_px`, and `napari_explorer.save_slide_wells` passes them from the
+slide's live state.
+
+### Methodological decisions
+
+**The source is carried back as the IMAGE's source, and `"landmark_fit"` is deliberately not carried.**
+A record stores one `um_per_px_source`: the RESOLVED preference. When that word is `"landmark_fit"` the
+record is not telling us where the image's own scale came from — it is telling us the fit won — and the
+fit itself is carried forward in `um_per_px`, where `measurement_scale` resolves the same preference
+again. Carrying the word into `image_um_per_px_source` would have attached the fit's provenance to a
+metadata or objective number, which is the substitution the 2026-09-07 scale/registration split exists to
+prevent. When a record's source is a real image source (`objective`, `image_metadata`) it is carried, and
+the repaired record reports the same scale and the same provenance it did before.
+
+**A crop does not change µm/px**, which is what makes the slide's measurement scale the well's measurement
+scale (stated in `imaging.image_scale`, and the reason a downsampled export is still handled correctly by
+the metadata route: the micron span and the pixel count come from the same file). The 18-well slide's
+wells are crops of one parent image taken at one objective, so re-injecting the parent's value is a
+statement about the optics, not an interpolation.
+
+**Recovering a value is the standard, not merely not losing one.** This is the same lesson the module's
+own docstring records from 2026-07-28, when a build recomputed `um_per_px` instead of carrying it and
+wrote NaN over three real records permanently, because a later faithful carry-forward preserves whatever
+it finds. A field that is dropped by a repair is not restored by the next repair.
+
+### How it was verified
+
+Four new tests, each with its control assertion run first so a guard that checks nothing cannot pass:
+a repair carries a debris reason forward and `gate_wells` still reports `n_debris == 1` out of two
+exclusions (`test_view_repair.py`); a repair keeps an objective-derived scale and the well stays out of
+`wells_without_scale`; a split well's state carries both scale fields (`test_capture_split.py`); and, end
+to end through the real controller and the real split, every view record Save Slide Wells writes carries
+the slide's 0.75488 µm/px and names it `objective` while its landmark fit is honestly absent
+(`test_napari_explorer_helpers.py`).
+
+All six new guards were mutation-proved by reverting one statement at a time — blanking the reason again,
+dropping either scale field from the rebuilt state, dropping the source carry-forward, and cutting the
+pass-through at each of its two ends — and each mutation turned exactly the intended test red.
+
+The `equal_nan` widening in `test_repairing_a_record_whose_picture_cannot_be_redrawn_is_idempotent` was
+re-checked once the dropped field survived, since a dropped field was the suspected cause: it is still
+needed, and for an honest reason. That test's record has no image scale at all, so `image_um_per_px` is
+NaN on both passes and `NaN != NaN` reported an absent value as having moved. Reverting the widening fails
+with exactly that message and nothing else, and a value that really changes still fails.
 
 ## 2026-09-20 — Cell size statistics in Gate and Counts: which pixel scale an area may use, and why a debris removal is counted apart from the operator's own
 

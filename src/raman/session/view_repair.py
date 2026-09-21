@@ -69,6 +69,7 @@ import zipfile
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.imaging.image_scale import SCALE_SOURCE_FIT
 from raman.session.well_view import fl_state_from_planes, write_view_record
 
 _logger = _get_logger("view_repair")
@@ -137,6 +138,10 @@ def bundle_cells(bundle_path: str) -> list:
             "fl": _json_or_none(row.get("fl")),
             "fl_raw": _json_or_none(row.get("fl_raw")),
             "excluded": str(row.get("excluded", "")).strip().lower() == "true",
+            # WHY it was left out, not merely THAT it was. The bundle stores this column, so a repair
+            # can recover it — and must: "Debris Removed" reads it, and a repair that wrote the column
+            # back empty turned a rule's real removals into a measured-looking zero.
+            "excl_reason": str(row.get("excl_reason") or "").strip(),
         })
     return out
 
@@ -375,8 +380,9 @@ def record_needs_repair(view_path: str) -> bool:
 def _existing_provenance(view_path: str) -> dict:
     """What a rebuild must carry forward from the record it is about to overwrite.
 
-    Returns any of ``capture_id``, ``origin``, ``um_per_px``, ``signature`` and ``has_fl_image`` the
-    file actually carries. None of the four can be recovered from a bundle:
+    Returns any of ``capture_id``, ``origin``, ``um_per_px``, ``image_um_per_px``,
+    ``um_per_px_source``, ``signature`` and ``has_fl_image`` the file actually carries. None of them
+    can be recovered from a bundle:
 
     * ``capture_id`` and ``origin`` are the EXPERIMENT's knowledge — which shared capture this well
       was cut from and where — and a bundle is one well's own data. ``capture_id`` is the recorded
@@ -392,6 +398,14 @@ def _existing_provenance(view_path: str) -> dict:
       field instead of carrying it, writing ``NaN`` over three of the operator's real records, and
       because a later carry-forward faithfully preserves whatever it finds, the NaN would have been
       permanent with no way back. A repair must be able to recover a value, not only avoid losing it.
+    * ``image_um_per_px`` and ``um_per_px_source`` are the IMAGE's own scale (file metadata, or the
+      operator's objective pick) and the name of where the record's areas got their scale. On a well
+      slide there is no landmark fit, so these two are the ONLY scale the cell areas have, and the
+      bundle carries neither. A rebuild that dropped them wrote NaN over the objective pick and
+      blanked all four area columns for a well that had reported sizes a moment earlier. The source
+      is carried back as the IMAGE's source, so ``"landmark_fit"`` is not carried: that word is the
+      resolved preference, and the fit it names is carried forward in ``um_per_px`` anyway, where
+      :func:`raman.imaging.image_scale.measurement_scale` will resolve it again.
     * ``signature`` is a token over inputs including the label image, which a rebuild never loads —
       see ``write_view_record``'s ``signature`` argument for why minting a new one is wrong.
 
@@ -405,10 +419,15 @@ def _existing_provenance(view_path: str) -> dict:
             for key in ("capture_id", "signature"):
                 if key in names:
                     out[key] = str(z[key])
-            if "um_per_px" in names:
-                val = float(z["um_per_px"])
-                if np.isfinite(val):          # a NaN is not provenance worth carrying forward
-                    out["um_per_px"] = val
+            for key in ("um_per_px", "image_um_per_px"):
+                if key in names:
+                    val = float(z[key])
+                    if np.isfinite(val):      # a NaN is not provenance worth carrying forward
+                        out[key] = val
+            if "um_per_px_source" in names:
+                source = str(z["um_per_px_source"])
+                if source and source != SCALE_SOURCE_FIT:
+                    out["image_um_per_px_source"] = source
             for key in ("origin", "full_shape"):
                 if key in names:
                     out[key] = tuple(int(n) for n in np.asarray(z[key]).ravel())
@@ -896,6 +915,11 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
         "mosaic_cells": bundle_cells(bundle_path),
         # The record first, the bundle manifest second. Never NaN when either can answer.
         "um_per_px": prior.get("um_per_px") or _manifest_um_per_px(manifest),
+        # The measurement scale a well with no landmark fit reports its cell areas at, and the name of
+        # where it came from. Carried for the same reason as the fit above, and needed more often: the
+        # slide this build exists for has no landmarks at all.
+        "image_um_per_px": prior.get("image_um_per_px"),
+        "image_um_per_px_source": prior.get("image_um_per_px_source", ""),
         "fl": fl_state_from_planes(bundled["planes"], names=bundled["names"],
                                    readout_flatfield=bundled["readout_flatfield"]),
     }
