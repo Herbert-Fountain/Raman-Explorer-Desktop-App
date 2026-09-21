@@ -1148,7 +1148,7 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     step("every row states the well's MEASURED diameter",
          all(states_a_diameter(t) for t in labels), f"{labels[:3]}")
     step("a borrowed radius is visible as CHECK THIS FIT, not buried",
-         all(("fit good" in t or "CHECK THIS FIT" in t) for t in labels),
+         all(("wall measured" in t or "CHECK THIS FIT" in t) for t in labels),
          f"{sum('CHECK THIS FIT' in t for t in labels)} of {len(labels)} flagged")
 
     # --- name the wells, then NUDGE one circle ---------------------------------------------------

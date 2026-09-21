@@ -235,14 +235,63 @@ def test_finds_every_well_of_a_regular_grid_with_its_row_and_column():
         assert abs(well.r - r * STRIDE) < 0.02 * r * STRIDE
 
 
-def test_finds_a_well_whose_dark_rim_is_gone_using_the_texture_onset():
-    """The real slide has three of these; without the second cue they are simply not found."""
-    wells = find_wells(_three_in_a_row(rim_gaps=[None, (0.0, 359.9), None]), stride=STRIDE)
-    assert len(wells) == 3, "the rim-less middle well was lost"
-    middle = _at(wells, 0, 1)
-    assert middle is not None
-    assert abs(middle.cx - 218.0 * STRIDE) < 2 * STRIDE and abs(middle.cy - 112.0 * STRIDE) < 2 * STRIDE
-    assert middle.texture_cue_frac > 0.9, "its rim points must come from the texture cue, not a dip"
+#: A 2 x 3 grid, the smallest scene with enough unambiguous wells for the lattice to be fitted
+#: (``_arbitrate_on_the_lattice`` needs four), which is what recovers a well whose wall is gone.
+GRID_2X3 = [(80.0, 90.0, R_OV), (218.0, 96.0, R_OV), (356.0, 86.0, R_OV),
+            (84.0, 232.0, R_OV), (220.0, 238.0, R_OV), (358.0, 228.0, R_OV)]
+
+
+def test_finds_a_well_whose_dark_rim_is_gone_from_the_lattice_the_others_define():
+    """The real slide has three of these — two with no wall left at all — and this is what recovers them.
+
+    A wall that is not there casts no edge vote, so the missing well produces no candidate of its own. What
+    finds it is the grid the other five imply: a position the lattice predicts is judged at the confirming
+    bar (``ON_GRID_STRENGTH``) rather than the discovering one, and the flat floor still there is enough to
+    confirm it. Recovered is not measured, so it comes back flagged ``radius_fixed`` — which is exactly what
+    "check this fit" means in the panel.
+
+    In a 2 x 3 grid and not three in a row, because two neighbours cannot tell you the pitch between them:
+    with a middle well missing from a row of three the measured step is twice the truth and the lattice
+    predicts nothing where the well is. That is a stated limit of this detector, not an accident of the
+    scene (:func:`~raman.imaging.well_detection._arbitrate_on_the_lattice`).
+    """
+    wells = find_wells(_slide(GRID_2X3, shape=(320, 440),
+                              rim_gaps=[None, (0.0, 359.9), None, None, None, None]), stride=STRIDE)
+    assert len(wells) == 6, "the rim-less well was lost"
+    missing = _at(wells, 0, 1)
+    assert missing is not None
+    assert abs(missing.cx - 218.0 * STRIDE) < 3 * STRIDE and abs(missing.cy - 96.0 * STRIDE) < 3 * STRIDE
+    assert missing.radius_fixed is True, "a well recovered from the lattice must say so"
+    # And its fit numbers are ABSENT, not zero. Nothing read this circle's wall, and an rms of 0.0 px
+    # saved into ``slide_region_wells`` reads as a PERFECT fit to every later reader of that record and
+    # to any methods table quoting it. The convention this codebase already uses for a circle nobody
+    # fitted is None (``targeting_slide_regions._circle_state``: silence about a fit is not evidence of
+    # one). ``fit_verdict`` short-circuits on ``radius_fixed``, so this is invisible in the panel and
+    # shows up only where it is persisted — which is why nothing caught it.
+    assert missing.rms_px is None and missing.inlier_frac is None, \
+        "a wall nobody read must not be saved as a wall followed perfectly"
+    assert missing.ang_coverage is None and missing.texture_cue_frac is None
+    assert well_to_state(missing)["fit"]["rms_px"] is None, \
+        "and the stored record must not float() that absence back into a 0.0"
+    measured = _at(wells, 0, 0)
+    assert measured is not None and type(measured.rms_px) is float, \
+        "the control: a well whose wall WAS read still carries its residual, as a plain float"
+
+
+def test_the_expected_trim_ranks_a_circle_with_no_wall_reading_last_among_equals():
+    """The trim's tie-break is the wall residual, and a circle nothing measured has none.
+
+    Ordered as ``math.inf`` and not as the 0.0 the absence used to be stored as: 0.0 sorted an unmeasured
+    circle AHEAD of every measured well, so an ``expected`` trim kept the guesses and dropped the
+    measurements. ``sorted`` reaches the tie-break only on equal cue strength, which is also the one place
+    a ``None`` in the key raises instead of sorting.
+    """
+    from raman.imaging.well_detection import _trim_rank
+    measured = {"score": 5.0, "rms": 12.0}
+    unmeasured = {"score": 5.0, "rms": None}
+    assert sorted([unmeasured, measured], key=_trim_rank) == [measured, unmeasured]
+    assert _trim_rank({"score": 9.0, "rms": None}) < _trim_rank(measured), \
+        "cue strength still decides first: a strong unmeasured circle outranks a weak measured one"
 
 
 def _one_well(r, gap_deg, shape_mult=6, seed=0):
@@ -426,142 +475,67 @@ def test_the_plateau_ignores_the_rays_in_its_dark_tail_and_is_the_plain_median_w
         "dropped and the estimate stays down there — this is the limit, not a bug to paper over")
 
 
-def test_recovers_a_well_whose_free_fit_is_rejected_by_pinning_the_radius():
-    """A broad shadow inside the wall over half the circumference drags a free fit to a radius 6-7% small
-    with 3-4% RMS — outside the acceptance gate. Re-fitting with the radius pinned to the slide consensus
-    recovers it, and it comes back flagged so the panel can say "check this fit"."""
+def test_one_radius_for_the_slide_stops_a_shadowed_well_reporting_its_own_wrong_size():
+    """A broad dark shadow inside the wall over half the circumference is what pulled a per-well radius 6-7%
+    small, and on the real slide a thick rim pulled one 12.5% LARGE — a failure Herb caught by eye in a
+    figure when no number had flagged it.
+
+    Pinning is what removes the whole class: the slide has one radius, agreed by its wells, and every circle
+    carries it, so a shadow on one well cannot change the size of that well or of any other. Measured on its
+    neighbours' agreement here, not on its own rim.
+    """
     wells = find_wells(_three_in_a_row(shadow_arcs=[None, (0.0, 180.0), None]), stride=STRIDE)
     assert len(wells) == 3, "the shadowed middle well was lost"
     middle = _at(wells, 0, 1)
-    assert middle is not None and middle.radius_fixed is True
-    assert abs(middle.r - R_OV * STRIDE) < 0.02 * R_OV * STRIDE
+    assert middle is not None
+    assert abs(middle.r - R_OV * STRIDE) < ACCEPT_RADIUS_TOL * R_OV * STRIDE
     assert abs(middle.cx - 218.0 * STRIDE) < 2 * STRIDE
+    assert len({round(w.r, 6) for w in wells}) == 1, "the shadowed well reported a size of its own"
 
 
-def test_a_smooth_patch_on_the_pdms_is_not_a_well():
-    img = _smooth_patch(_slide([(80.0, 110.0, R_OV), (356.0, 104.0, R_OV)], shape=(240, 440)),
-                        218.0, 112.0, R_OV)
+def test_a_smooth_patch_off_the_grid_is_not_a_well():
+    """A flat patch with no wall at all, where the lattice says no well belongs — the anatomy of the smooth
+    zones between the real slide's wells, which plain Hough turned into circles.
+
+    What rejects it is the lattice and not a threshold, so the scene needs a grid to be off: on a frame with
+    fewer than four unambiguous wells there is nothing to arbitrate with, and by the flatness cue alone a
+    well-sized flat patch IS a well. That limit is stated at
+    :func:`~raman.imaging.well_detection._arbitrate_on_the_lattice` rather than papered over here.
+    """
+    img = _smooth_patch(_slide(GRID_2X3, shape=(320, 440)), 160.0, 160.0, R_OV)
     wells = find_wells(img, stride=STRIDE)
-    assert len(wells) == 2, "a textureless patch with no wall was accepted as a well"
-    assert all(abs(w.cx - 218.0 * STRIDE) > R_OV * STRIDE for w in wells)
+    assert len(wells) == 6, "the off-grid flat patch changed the count"
+    for well in wells:
+        assert math.hypot(well.cx - 160.0 * STRIDE, well.cy - 160.0 * STRIDE) > R_OV * STRIDE, \
+            "a textureless patch with no wall, off the grid, was accepted as a well"
 
 
-def test_a_circle_the_detector_calls_unfittable_does_not_set_the_slide_consensus():
-    """The consensus radius is what every ``radius_fixed`` well REPORTS as its diameter, so only a circle
-    the detector would itself accept may vote on it.
+@pytest.mark.parametrize("scene,why", [
+    ("leftover_flat_area", "some wells are probably a different size"),
+    ("no_radius_agreement", "do not agree on a size"),
+])
+def test_every_refusal_reaches_the_operator_and_names_the_next_action(scene, why):
+    """An empty list is not a refusal, and the difference is invisible in the return value.
 
-    The smooth patch is the case that separates the two gates. It is support-rich and fully covered — 98.9%
-    of its rays end up inliers, over all 36 angular bins — while fitting terribly: r = 49.42 overview px at
-    an RMS of 6.3% of that radius, three times the 2% (``ACCEPT_RMS_FRAC``) the acceptance gate allows. A
-    strong set that asked only for support and coverage therefore let a circle the detector was about to
-    refuse into the vote that sizes every other well.
+    So both channels are asserted, for BOTH of the two refusals this detector has: the ``notes`` list a panel
+    shows, and this module's own WARNING log for a caller that passes no ``notes``. Returning nothing without
+    a word is what let one frame read as an empty slide. Each sentence has to name what the operator should
+    do NEXT, because the operator is the only one who can act on it.
 
-    With three real wells the median hides that, and every other scene in this file has at least two, which
-    is why this went unseen. With ONE real well it does not hide: the consensus came out at the median of
-    60.21 and 49.42, so the single genuine well was re-fitted with its radius pinned to 54.81 — 8.6% under
-    the true radius, and 9.0% under its own excellent free fit of 60.21 — and handed back flagged
-    ``radius_fixed``, as though its rim had been inferred rather than measured.
+    The second scene reaches the agreement refusal through a search range that excludes its wells, which is
+    one route to it rather than the only one — what is under test here is the channels, not the cause.
     """
-    from raman.imaging.well_detection import (
-        ACCEPT_RMS_FRAC, STRONG_ANG_COVERAGE, STRONG_INLIER_FRAC, _fit_candidates, _refine, _rim_cue_maps,
-        _scan_candidates)
-    ov = _smooth_patch(_slide([(80.0, 110.0, R_OV)], shape=(240, 440)), 218.0, 112.0, R_OV)
-    r_dom, cands = _scan_candidates(ov, float(STRIDE), None, None)
-    # The control first, at the seam and from the candidate the scan really produced: the patch has to be
-    # support-strong AND fit badly, or this scene stops exercising the gate and the test would pass for the
-    # wrong reason (the patch dropping out as a candidate, or failing to fit at all).
-    maps = _rim_cue_maps(ov)
-    patch = [_refine(ov, x, y, r_dom, maps=maps)
-             for x, y, _sc in cands if math.hypot(x - 218.0, y - 112.0) < 5.0]
-    assert patch and patch[0] is not None, "the smooth patch is no longer a candidate that fits at all"
-    assert (patch[0]["inlier_frac"] >= STRONG_INLIER_FRAC
-            and patch[0]["ang_coverage"] >= STRONG_ANG_COVERAGE), \
-        "the patch is no longer support-strong, so this scene no longer reaches the consensus gate"
-    assert patch[0]["rms"] >= ACCEPT_RMS_FRAC * patch[0]["r"], \
-        "and the detector must still consider this circle unfittable"
-    _fits, consensus = _fit_candidates(ov, cands, r_dom)
-    assert abs(consensus - R_OV) < 0.02 * R_OV, (
-        f"the slide consensus came out at {consensus:.2f} overview px against a true {R_OV}, so a circle "
-        f"the acceptance gate refuses was allowed to vote on the diameter every pinned well reports")
-    wells = find_wells(ov, stride=STRIDE)
-    assert len(wells) == 1, "the smooth patch was accepted as a well"
-    assert abs(wells[0].cx - 80.0 * STRIDE) < 2 * STRIDE, "the surviving circle is the real well"
-    assert abs(wells[0].r - R_OV * STRIDE) < 0.02 * R_OV * STRIDE, (
-        f"the one real well reported a radius of {wells[0].r / STRIDE:.2f} overview px against a true "
-        f"{R_OV}, having been pinned to a consensus an unfittable circle helped set")
-    assert wells[0].radius_fixed is False, \
-        "a well whose own free fit is good must not come back flagged as inferred"
-
-
-def test_a_frame_with_no_strong_fit_is_sized_by_the_free_fits_the_gate_would_accept():
-    """With no "clearly good" fit on the frame, the consensus used to fall back to the matched filter's
-    scanned radius ``r_dom`` — and that radius is not a measurement. Measured on this file's own scenes it
-    runs 13-17% small on a well with a dark rim (50.99 against a true 60, 33.27 against 40, 76.48 against
-    90), which is three times ``ACCEPT_RADIUS_TOL``: no free fit can agree with it, and the refit pinned to it
-    fails too. So a frame whose only wells are clipped by its border came back EMPTY, even when a well's own
-    free fit was excellent, and nothing said so.
-
-    This scene is the smallest such frame: one well hanging 40% of its radius off the top. Its free fit
-    comes back at r = 60.17 with an RMS of 0.40% of it, which passes every arm of the acceptance gate, but
-    its angular coverage of 0.72 is under the strong gate's 0.85 because the frame cut the rest of its rim
-    away — so it could not set the consensus, the consensus fell to r_dom = 52.30, and the well was refused.
-    """
-    from raman.imaging.well_detection import (
-        ACCEPT_ANG_COVERAGE, ACCEPT_INLIER_FRAC, ACCEPT_RMS_FRAC, STRONG_ANG_COVERAGE, STRONG_INLIER_FRAC,
-        _refine, _rim_cue_maps, _scan_candidates)
-    ov = _slide([(120.0, 0.6 * R_OV, R_OV)], shape=(240, 240))
-    r_dom, cands = _scan_candidates(ov, float(STRIDE), None, None)
-    # The control first, at the seam and from the candidates the scan really produced: no free fit may be
-    # strong (or this scene never reaches the fallback), one must pass every acceptance arm (or there is
-    # nothing it could be sized by), and r_dom must be too far off to accept that fit (or the old fallback
-    # would have worked and this test would pass for the wrong reason).
-    maps = _rim_cue_maps(ov)
-    free = [f for f in (_refine(ov, x, y, r_dom, maps=maps) for x, y, _sc in cands) if f is not None]
-
-    def good(f):
-        return math.isfinite(f["r"]) and f["rms"] < ACCEPT_RMS_FRAC * f["r"]
-
-    assert free and not any(good(f) and f["inlier_frac"] >= STRONG_INLIER_FRAC
-                            and f["ang_coverage"] >= STRONG_ANG_COVERAGE for f in free), \
-        "a free fit on this frame is strong, so the scene no longer exercises the fallback"
-    passing = [f for f in free if good(f) and f["inlier_frac"] >= ACCEPT_INLIER_FRAC
-               and f["ang_coverage"] >= ACCEPT_ANG_COVERAGE]
-    assert len(passing) == 1, "the clipped well's free fit no longer passes the acceptance arms"
-    assert abs(r_dom / passing[0]["r"] - 1) >= ACCEPT_RADIUS_TOL, \
-        "r_dom is close enough to the truth here that the old fallback would have accepted the well"
-    wells = find_wells(ov, stride=STRIDE)
-    assert len(wells) == 1, (f"the frame-clipped well was refused: its free fit of r = "
-                             f"{passing[0]['r']:.2f} could not agree with a consensus of r_dom = {r_dom:.2f}")
-    well = wells[0]
-    assert abs(well.r / STRIDE - passing[0]["r"]) < 0.02 * passing[0]["r"], "it is sized by its own fit"
-    assert abs(well.r - R_OV * STRIDE) < 0.02 * R_OV * STRIDE
-    assert abs(well.cx - 120.0 * STRIDE) < 2 * STRIDE and abs(well.cy - 0.6 * R_OV * STRIDE) < 2 * STRIDE
-    assert well.radius_fixed is False, "a radius measured from the well's own rim is not an inferred one"
-
-
-def test_a_frame_nothing_can_size_warns_instead_of_returning_an_empty_slide_silently():
-    """One well whose free fit is refused (a broad shadow drags it 7% small at 3.5% RMS) and nothing else on
-    the frame to size it by: the consensus can only be the scanned ``r_dom``, which is biased small, and the
-    detector returns no wells. That outcome is honest — nothing here measured the radius — but it used to be
-    SILENT when no ``expected`` count was given, so the caller read an empty list as an empty slide. Both
-    halves must now be said: that the consensus fell back to the scanned radius, and that nothing was found.
-    """
-    from raman.imaging.well_detection import (
-        ACCEPT_ANG_COVERAGE, ACCEPT_INLIER_FRAC, ACCEPT_RMS_FRAC, _refine, _rim_cue_maps, _scan_candidates)
-    ov = _slide([(120.0, 120.0, R_OV)], shape=(240, 240), shadow_arcs=[(0.0, 180.0)])
-    r_dom, cands = _scan_candidates(ov, float(STRIDE), None, None)
-    # The control: the scene really has a candidate, and no free fit the acceptance gate would take.
-    maps = _rim_cue_maps(ov)
-    free = [f for f in (_refine(ov, x, y, r_dom, maps=maps) for x, y, _sc in cands) if f is not None]
-    assert free, "the shadowed well is no longer a candidate that fits at all"
-    assert not any(math.isfinite(f["r"]) and f["rms"] < ACCEPT_RMS_FRAC * f["r"]
-                   and f["inlier_frac"] >= ACCEPT_INLIER_FRAC and f["ang_coverage"] >= ACCEPT_ANG_COVERAGE
-                   for f in free), "a free fit now passes the gate, so this scene no longer reaches r_dom"
-    found = []
-    said = _warnings_from(lambda: found.extend(find_wells(ov, stride=STRIDE)))
-    assert found == []
-    assert "scanned radius" in said, "the consensus fell back to r_dom without a word"
-    assert "found no wells" in said, "an empty result was handed back as though the slide were empty"
+    if scene == "leftover_flat_area":
+        img, kw = _neg_two_sizes(), {}
+    else:
+        img, kw = _three_in_a_row(), {"min_diameter_px": 3000.0, "max_diameter_px": 5000.0}
+    notes, found = [], []
+    said = _warnings_from(lambda: found.extend(find_wells(img, stride=1, notes=notes, **kw)))
+    assert found == [], f"{scene} was expected to refuse"
+    assert any(why in str(n) for n in notes), f"{scene}: notes were {notes!r}"
+    assert any("press Find Wells again" in str(n) for n in notes), \
+        f"{scene}: the refusal names no next action: {notes!r}"
+    assert why in said, f"{scene}: the refusal was not logged either"
 
 
 def _fit(cx, cy, r=60.0, score=1.0):
@@ -616,9 +590,20 @@ def test_the_expected_trim_drops_the_worst_fit_and_not_the_dimmest_candidate():
 
 
 def test_refuses_a_grid_larger_than_the_well_ids_can_name():
-    img = _slide([(60.0, 55.0 + i * 98.0, 40.0) for i in range(5)], shape=(510, 130))
+    """Asserted on the naming step itself, which both detection paths share: a well id outside A1..D6 files
+    its returned spectra under no well at all, so the grid has to be refused rather than quietly renamed.
+
+    Not driven through ``find_wells`` on a five-row scene any more, because what such a scene exercises is
+    whichever radius the sweep settles on — it refused on the leftover-flat check instead and never reached
+    the naming step, so the test passed for a reason that had nothing to do with well ids.
+    """
+    from raman.imaging.well_detection import _name_grid
+    five_rows = [_fit(60.0, 55.0 + i * 98.0, r=40.0) for i in range(5)]
     with pytest.raises(ValueError, match="A1..D6"):
-        find_wells(img, stride=STRIDE)
+        _name_grid(five_rows, 40.0)
+    seven_cols = [_fit(55.0 + i * 98.0, 60.0, r=40.0) for i in range(7)]
+    with pytest.raises(ValueError, match="A1..D6"):
+        _name_grid(seven_cols, 40.0)
 
 
 def test_two_runs_on_the_same_overview_return_identical_wells():
@@ -636,9 +621,16 @@ def test_well_geometry_is_plain_python_floats():
     """A numpy scalar here is a latent bug, not a loud one: json.dumps accepts np.float64 because it
     subclasses float, but yaml.safe_dump raises RepresenterError on it."""
     well = find_wells(_slide([(80.0, 110.0, R_OV)], shape=(240, 240)), stride=STRIDE)[0]
-    for name in ("cx", "cy", "r", "rms_px", "inlier_frac", "score"):
+    for name in ("cx", "cy", "r", "score"):
         assert type(getattr(well, name)) is float, f"{name} is {type(getattr(well, name))}"
     assert type(well.row) is int and type(well.radius_fixed) is bool
+    # This scene's lone well comes back with no wall reading at all (``radius_fixed``), so its four
+    # measured numbers are ABSENT here rather than zero — pinned, because a 0.0 in this record is what
+    # reads as a wall followed perfectly. Their float-ness where they ARE measured is asserted on the
+    # lattice scene's measured well, which is the well that has a wall to read.
+    assert well.radius_fixed is True, "the control for the four assertions below"
+    for name in ("rms_px", "inlier_frac", "ang_coverage", "texture_cue_frac"):
+        assert getattr(well, name) is None, f"{name} is {getattr(well, name)!r}, not absent"
 
 
 def test_expected_drops_the_weakest_extras_but_never_invents_a_well():
@@ -687,13 +679,15 @@ def test_find_wells_refuses_a_diameter_bound_that_is_not_a_positive_size(kwargs)
         find_wells(img, stride=STRIDE, **kwargs)
 
 
-def test_the_diameter_bounds_steer_the_candidate_scan_and_do_not_clamp_the_fitted_radius():
-    """What the two public bounds actually do, so the panel does not label them as a size constraint.
+def test_the_diameter_bounds_narrow_the_radius_sweep_and_a_range_that_excludes_the_wells_refuses():
+    """What the two public bounds actually do, so a panel wiring them does not label them as a well size.
 
-    They bound the radius the matched filter SCANS for candidate centres. The answer comes from the rim
-    fit afterwards, so a bound range that excludes the true well still returns the true radius — loudly,
-    because a fitted diameter outside an explicitly requested range is warned about rather than clamped
-    (clamping would mis-size a well, and dropping it would throw away a well that is really there).
+    They narrow the radii the flatness sweep VISITS. The answer still comes from the darkness sweep, which
+    reaches out to 1.9x what flatness found, so a range a little off still lands on the truth — but a range
+    that excludes the wells outright leaves the sweep with nothing to agree on, and the detector REFUSES and
+    asks for one circle instead of reporting a size no well has. That is a change from the previous detector,
+    which returned the true wells and logged that the range was wrong; nothing in the app passes these bounds
+    yet, and being asked for one circle is a better answer than a number the request contradicts.
     """
     img = _three_in_a_row()
     true_r = R_OV * STRIDE
@@ -701,14 +695,14 @@ def test_the_diameter_bounds_steer_the_candidate_scan_and_do_not_clamp_the_fitte
     quiet = _warnings_from(lambda: inside.extend(find_wells(
         img, stride=STRIDE, min_diameter_px=1.6 * true_r, max_diameter_px=2.4 * true_r)))
     assert len(inside) == 3                                  # the control: bounds that DO hold the wells
-    assert all(abs(w.r - true_r) < 0.02 * true_r for w in inside)
-    assert "outside the requested" not in quiet, "a range that holds the wells must say nothing"
-    wrong = []
+    assert all(abs(w.r - true_r) < ACCEPT_RADIUS_TOL * true_r for w in inside)
+    assert "do not agree" not in quiet, "a range that holds the wells must not refuse"
+    notes, wrong = [], []
     said = _warnings_from(lambda: wrong.extend(find_wells(
-        img, stride=STRIDE, min_diameter_px=3000.0, max_diameter_px=5000.0)))
-    assert len(wrong) == 3, "the scan bounds must not be able to lose a well that is there"
-    assert all(abs(w.r - true_r) < 0.02 * true_r for w in wrong), "the fitted radius is not clamped"
-    assert "outside the requested" in said, "and the mismatch must be said out loud"
+        img, stride=STRIDE, min_diameter_px=3000.0, max_diameter_px=5000.0, notes=notes)))
+    assert wrong == [], "a range that excludes the wells must not report a size instead"
+    assert "do not agree on a size" in said
+    assert any("Draw one circle" in str(n) for n in notes), f"notes were {notes!r}"
 
 
 def test_find_wells_refuses_diameter_bounds_that_cross_over():
@@ -791,71 +785,38 @@ REAL_SLIDE_PATHS = (
 )
 REAL_SLIDE = next((p for p in REAL_SLIDE_PATHS if p.exists()), REAL_SLIDE_PATHS[0])
 
-#: (row, col) -> (cx, cy, r) in parent px: THIS detector's own output on the real slide, re-recorded on
-#: 2026-09-20 when the cue-B plateau was fixed (``_plateau_sd``). It is a regression record and not an
-#: independent survey of the slide — the detector is deterministic, so what the tolerances below are for is
-#: failing on a change nobody meant to make.
+#: (row, col) -> (cx, cy) in PARENT px: this detector's own output on the real 18-well slide, re-cut on
+#: 2026-09-21 when the generalising two-cue engine replaced the matched-filter-plus-rim-fit one. It is a
+#: regression record and not an independent survey — the detector is deterministic, so what the tolerance
+#: below is for is failing on a change nobody meant to make.
 #:
-#: What it replaced was the 2026-09-17 record of the cv2 prototype this module was ported from, and the
-#: fifteen wells whose rim is intact barely moved: their centres agree with that record to a median of 2.6
-#: and a maximum of 36.2 parent px. The three that moved materially are the ones whose dark rim is gone,
-#: where the centre rests on the texture cue alone — r0c1 by 53.7 px, r1c1 by 72.7, r2c1 by 36.2. Two of
-#: those three are an improvement and one is a regression. An earlier version of this comment claimed
-#: "none of those three is a regression"; that was wrong, and it was wrong because it read the 73 px spread
-#: at r1c1 as four estimates disagreeing when 65 of those 73 px are this detector's own offset.
+#: There is no per-well radius in it any more, and that is the substantive change rather than a tidy-up: the
+#: slide has ONE radius, agreed by its wells and carried by every circle (3,204 parent px here, a diameter of
+#: 6,408 against the 6,557 the previous detector reported and the 6,500 the validated 2026-09-17 result gives
+#: — -1.4% of validated, inside ``ACCEPT_RADIUS_TOL``). A per-well radius is what let a thick rim size one
+#: well 12.5% large on this slide, caught by eye in a figure when no number had flagged it.
 #:
-#: Four estimates of each of those centres exist: this detector, the prototype, a cue-free arbiter that
-#: slides a circle of the consensus radius over the overview to enclose as little log-texture as it can,
-#: and the prototype's recorded fixed-radius refit of the rim at stride 4 on the full-resolution file.
-#: Every pair, re-measured 2026-09-20, in parent px (det = this detector, pro = prototype, arb = arbiter,
-#: s4 = stride-4 refit):
-#:
-#:     r0c1   det-pro  53.7   det-arb  53.4   det-s4  104.9   pro-arb 107.0   pro-s4 158.2   arb-s4 51.6
-#:     r1c1   det-pro  72.7   det-arb  64.8   det-s4   65.2   pro-arb   8.9   pro-s4   8.0   arb-s4  6.5
-#:     r2c1   det-pro  36.2   det-arb  36.3   det-s4   31.8   pro-arb  40.3   pro-s4  16.1   arb-s4 24.3
-#:
-#: At r0c1 the three references genuinely disagree — by up to 158 px, 4.8% of r — and this detector is the
-#: closest to both of the two it was not recorded from: 53 px from the arbiter where the prototype is 107,
-#: 105 px from the stride-4 refit where the prototype is 158. At r2c1 all four sit inside 40 px and nothing
-#: moved materially in either direction (closer to the arbiter, 36 against 40; further from the refit, 32
-#: against 16). r1c1 is the exception and the open item: there the three references agree with EACH OTHER
-#: to 8.9 px, and this detector sits 65–73 px from all three — 2.0% of r, about 60 um at 6 mm / 6557 px.
-#: Its centre moved 56 px further from the arbiter and 57 px further from the stride-4 refit than the
-#: prototype's centre was. That is a centre-accuracy regression at this one well, not an ill-determined
-#: centre, and it is why r1c1 comes back flagged ``radius_fixed``: the flag is the interface saying "check
-#: this fit", and this is the case it exists for.
-#:
-#: The direction is evidenced, the true centre is not settled, because neither reference is clean. The
-#: arbiter is evaluated on the overview grid, so its resolution is one overview px = 18 parent px, and it
-#: was searched within ±252 px of THIS detector's centre — biased toward this detector if anything, and it
-#: still moved 65 px toward the prototype. The stride-4 refit was seeded at the prototype's centre and held
-#: at the consensus radius, and at r1c1 it kept only 42.8% inlier rim support with 58.6% of that coming
-#: from the texture cue, so little pulled it off its seed; its 8 px agreement with the prototype is partly
-#: by construction. What is NOT the explanation is the smooth patch that broke cue B: measured, the
-#: arbiter's 65 px displacement points 113° away from the centre of r1c1's smooth sector, not into it.
-#:
-#: The 25 px centre tolerance asserted below therefore pins r1c1 at THIS value. An improvement back toward
-#: the other three estimates will fail this test until the record is re-cut — the intended cost of keeping
-#: a regression record, and the reason it is written down here rather than left for the next reader.
-REAL_FITS = {
-    (0, 0): (4194.9, 3785.1, 3298.3),    (0, 1): (12547.0, 3912.7, 3279.9),
-    (0, 2): (20832.2, 3729.5, 3259.3),   (0, 3): (30033.1, 3164.8, 3283.3),
-    (0, 4): (38200.6, 3068.8, 3258.6),   (0, 5): (46553.1, 3400.3, 3228.0),
-    (1, 0): (4185.8, 12753.7, 3279.9),   (1, 1): (12391.9, 12743.0, 3279.9),
-    (1, 2): (21016.3, 12274.9, 3279.9),  (1, 3): (29652.0, 11912.5, 3309.7),
-    (1, 4): (38078.5, 12038.8, 3251.1),  (1, 5): (46917.7, 11733.8, 3245.0),
-    (2, 0): (4526.4, 21483.5, 3309.0),   (2, 1): (12571.4, 21374.0, 3241.9),
-    (2, 2): (21001.1, 20754.2, 3278.6),  (2, 3): (29996.6, 21685.1, 3349.7),
-    (2, 4): (38669.4, 21227.6, 3284.0),  (2, 5): (46957.8, 20701.4, 3297.0),
+#: The tolerance is 80 parent px, a little over two engine pixels. The engine runs on a view of the overview
+#: decimated to a ~1,000 px short side (36 parent px per engine px here) and refines centres at a 2-px step,
+#: so 72 parent px is this detector's own centre granularity — 1.1% of a well diameter, on a circle the
+#: operator can drag. Asking for less would be asking the record to be finer than the measurement.
+REAL_CENTRES = {
+    (0, 0): (3996.0, 3528.0),    (0, 1): (12348.0, 3636.0),   (0, 2): (20556.0, 3996.0),
+    (0, 3): (29700.0, 3276.0),   (0, 4): (38160.0, 3024.0),   (0, 5): (46260.0, 3204.0),
+    (1, 0): (3816.0, 12816.0),   (1, 1): (12204.0, 12384.0),  (1, 2): (20700.0, 12528.0),
+    (1, 3): (29304.0, 11808.0),  (1, 4): (38088.0, 12024.0),  (1, 5): (46908.0, 11736.0),
+    (2, 0): (4752.0, 21672.0),   (2, 1): (12276.0, 21096.0),  (2, 2): (20700.0, 20592.0),
+    (2, 3): (29700.0, 21744.0),  (2, 4): (38664.0, 21240.0),  (2, 5): (46944.0, 20340.0),
 }
+REAL_RADIUS_PX = 3204.0
 
-#: The wells the fixed-radius refit had to size, and so the wells the panel flags. It is NOT the three
-#: rim-less wells of column 1, which is what this test asserted until 2026-09-20: r2c1's rim survives over
-#: enough of its circumference to free-fit (37% of its inlier rim points come from the texture cue, against
-#: 95% and 99% for the other two), and r1c2 — which has a rim, and whose free fit is fine on support and
-#: coverage — is the one that fails the strong gate on RMS and gets pinned instead. Which wells land here
-#: is a property of this detector's gates, not a fact about the slide.
-REAL_RADIUS_FIXED = {(0, 1), (1, 1), (1, 2)}
+#: The wells the panel flags "check this fit", and under this detector that means one thing: the well was
+#: RECOVERED FROM THE LATTICE, so nothing measured its wall. They are the two wells of column 1 whose dark
+#: rim is gone — 95% and 99% of their rim points came from the texture cue under the previous detector — and
+#: a wall that is not there casts no edge vote, so they produce no candidate of their own and the grid the
+#: other sixteen define is what puts them back. That the recovered set is exactly those two, and not a
+#: neighbour, is the end-to-end evidence for the lattice on real data.
+REAL_RADIUS_FIXED = {(0, 1), (1, 1)}
 
 
 @pytest.mark.skipif(not REAL_SLIDE.exists(), reason="the real 18-well slide is not mounted")
@@ -866,21 +827,16 @@ def test_detects_all_eighteen_wells_of_the_real_slide():
     assert len(wells) == 18
     assert sorted({w.row for w in wells}) == [0, 1, 2]
     assert sorted({w.col for w in wells}) == [0, 1, 2, 3, 4, 5]
-    diam = np.array([2 * w.r for w in wells])
-    assert abs(diam.mean() - 6557.0) < 0.02 * 6557.0
-    # A spread bound on the DETECTOR, not on the manufactured parts: 3 of these 18 radii were pinned
-    # to the slide consensus by the fixed-radius refit, so they cannot evidence a part-to-part
-    # tolerance. Over the 15 free fits alone the CV is 0.974%, over all 18 it is 0.884%; the 1.5%
-    # bound holds under either framing, which is why it is the bound asserted here.
-    assert 100 * diam.std(ddof=1) / diam.mean() < 1.5, "the detector's 18 radii scattered by more than 1.5%"
-    for (row, col), (cx, cy, r) in REAL_FITS.items():
+    for (row, col), (cx, cy) in REAL_CENTRES.items():
         well = _at(wells, row, col)
         assert well is not None, f"well at row {row} col {col} missing"
-        assert math.hypot(well.cx - cx, well.cy - cy) < 25.0
-        assert abs(well.r - r) < ACCEPT_RADIUS_TOL * r
+        assert math.hypot(well.cx - cx, well.cy - cy) < 80.0
+        assert well.r == REAL_RADIUS_PX, "every circle on a slide carries the one radius its wells agreed"
     assert {(w.row, w.col) for w in wells if w.radius_fixed} == REAL_RADIUS_FIXED
-    # 5 wells extend past the frame; every crop box is still inside it
-    assert sum(clipped_by_frame(w, ov.frame_hw) for w in wells) == 5
+    # 4 wells extend past the frame; every crop box is still inside it. It was 5 under the previous
+    # detector: this one reports 3,204 px where that reported a mean 3,278, and at the smaller radius
+    # r0c3 no longer reaches the edge. The circle is the truth and only the box clips, either way.
+    assert sum(clipped_by_frame(w, ov.frame_hw) for w in wells) == 4
     for well in wells:
         x, y, w_, h_ = crop_box(well, ov.frame_hw)
         assert x >= 0 and y >= 0 and x + w_ <= 50000 and y + h_ <= 24933
@@ -890,42 +846,288 @@ def test_detects_all_eighteen_wells_of_the_real_slide():
 def test_the_real_slide_yields_eighteen_wells_and_not_one_circle_more():
     """The other direction, which counting to 18 does not prove: nothing that is not a well is accepted.
 
-    A detector recovered from finding 16 of 18 could have been loosened into finding 18 by taking a smooth
-    patch and losing a real well somewhere else, and the count would read the same. So this asserts what a
-    false positive would have to break: the candidate scan never proposes a circle away from a well, the
-    smooth zones between the wells score BELOW the candidate threshold rather than merely losing to the
-    wells, no two accepted circles overlap, and the only circles running past the frame are the five that
-    genuinely do.
+    A detector could be loosened into finding 18 by taking a smooth patch and losing a real well somewhere
+    else, and the count would read the same. So this asserts what a false positive would have to break: no
+    candidate is proposed away from a well, the smooth zones BETWEEN the wells score below the bar a circle
+    off the lattice has to clear, no two accepted circles overlap, and the only circles running past the
+    frame are the five that genuinely do.
     """
     from raman.imaging.well_detection import (
-        CANDIDATE_DOWNSAMPLE, CANDIDATE_SCORE_FRAC, _log_local_sd, _matched_score, _scan_candidates)
+        ACCEPT_STRENGTH, N_SEEDS, TEXTURE_WINDOW_PX, _background, _engine_stride, _hough_seeds, _local_sd,
+        _pick_radius, _refine_candidates, _strength)
+    from skimage.feature import canny
     ov = read_overview(REAL_SLIDE)
     wells = find_wells(ov.image, stride=ov.stride, expected=18)
     assert len(wells) == 18
-    r_dom, cands = _scan_candidates(ov.image, float(ov.stride), None, None)
-    assert len(cands) == 18, "the matched filter proposed something that is not one of the 18 wells"
-    for x, y, _sc in cands:
-        near = min(math.hypot(x * ov.stride - w.cx, y * ov.stride - w.cy) for w in wells)
-        assert near < 0.25 * min(w.r for w in wells), (
-            f"candidate at ({x * ov.stride:.0f},{y * ov.stride:.0f}) is {near:.0f} parent px from any "
-            f"accepted well")                                  # measured: the worst is 328 px, 0.10 r
+    # Re-derived at the seam rather than re-run, so the candidates asserted on are the ones find_wells saw.
+    k = _engine_stride(min(ov.image.shape))
+    es = ov.stride * k
+    eng = np.ascontiguousarray(ov.image[::k, ::k])
+    lo, hi = np.percentile(eng, [1, 99])
+    norm = np.clip((eng - lo) / max(float(hi - lo), 1e-6), 0, 1).astype(np.float32)
+    tex = _local_sd(norm, TEXTURE_WINDOW_PX)
+    edges = canny(norm, sigma=2.0, low_threshold=0.08, high_threshold=0.2)
+    r, _dark, agree, _c = _pick_radius(norm, tex, edges, 18)
+    assert agree == 1.0, f"the 18 wells no longer agree on one radius ({100 * agree:.0f}%)"
+    seeds = _hough_seeds(edges, r, max(N_SEEDS, 36))
+    thr = _background(norm, tex, r, avoid=seeds)
+    cands = _refine_candidates(norm, tex, seeds, r, thr)
+    strong = [c for c in cands if c[2] >= ACCEPT_STRENGTH]
+    assert len(strong) == 16, ("the candidate stage proposed something that is not one of the 16 wells "
+                              f"whose wall votes for it (got {len(strong)})")
+    for x, y, _s, _lat in strong:
+        near = min(math.hypot(x * es - w.cx, y * es - w.cy) for w in wells)
+        assert near < 0.25 * REAL_RADIUS_PX, (
+            f"candidate at ({x * es:.0f},{y * es:.0f}) is {near:.0f} parent px from any accepted well")
     # the smooth, textureless patches between the wells: what plain Hough turned into circles
-    oh, ow = ov.image.shape
-    cd = CANDIDATE_DOWNSAMPLE
-    logsd = _log_local_sd(ov.image)
-    small = logsd[:oh // cd * cd, :ow // cd * cd].reshape(oh // cd, cd, ow // cd, cd).mean(axis=(1, 3))
-    score = _matched_score(small, r_dom / cd)
-    cut = CANDIDATE_SCORE_FRAC * max(sc for _x, _y, sc in cands)
     for (ra, ca), (rb, cb) in (((1, 2), (1, 3)), ((2, 2), (2, 3))):
         a, b = _at(wells, ra, ca), _at(wells, rb, cb)
-        mx, my = 0.5 * (a.cx + b.cx) / ov.stride, 0.5 * (a.cy + b.cy) / ov.stride
-        here = float(score[int(round(my / cd)), int(round(mx / cd))])
-        assert here < cut, (f"the smooth zone between r{ra}c{ca} and r{rb}c{cb} scores {here:.3f}, at or "
-                            f"above the candidate cut of {cut:.3f}")   # measured: -0.118 and -0.494
+        mx, my = 0.5 * (a.cx + b.cx) / es, 0.5 * (a.cy + b.cy) / es
+        here = float(_strength(norm, tex, mx, my, float(r), thr))
+        assert here < ACCEPT_STRENGTH, (
+            f"the smooth zone between r{ra}c{ca} and r{rb}c{cb} scores {here:.2f} on its better cue, at or "
+            f"above the {ACCEPT_STRENGTH} a circle off the lattice must clear")
     for i, a in enumerate(wells):
         for b in wells[i + 1:]:
             gap = math.hypot(a.cx - b.cx, a.cy - b.cy) / (a.r + b.r)
             assert gap > 1.0, (f"r{a.row}c{a.col} and r{b.row}c{b.col} overlap ({gap:.3f} of the summed "
-                               f"radii apart)")                        # measured: the closest is 1.228
+                               f"radii apart)")
     assert {(w.row, w.col) for w in wells if clipped_by_frame(w, ov.frame_hw)} == {
-        (0, 3), (0, 4), (1, 5), (2, 3), (2, 5)}
+        (0, 4), (1, 5), (2, 3), (2, 5)}
+
+
+
+# ------------------------------------------------------- the generalising detector: synthetic negatives
+# The negative examples ported from ``data/slide_wells_real/detector_negatives.py`` (2026-09-20 notebook
+# entry "What a PDMS well actually looks like to a detector"). All four real exports pass, so nothing on
+# disk exercises the refusals, and a threshold with no negative example is a guess. Each frame is built to
+# look like the real ones where it matters — a flat mid-grey floor, a dark wall, a brighter STRIPED
+# surround, which is what the culture array's PDMS is — and to break exactly one assumption:
+#
+#   one_size (the control)  a plain regular grid             -> 6/6, or the negatives prove nothing
+#   two_sizes               wells of two different radii     -> no one well size; MUST refuse
+#   off_grid                a grid plus a TEXTURED dark disc -> the disc is off the grid; MUST be rejected
+#
+# The control runs first, and these three are a REGRESSION guard rather than a new capability: the shipped
+# detector already passed all three, and its weakness was the real culture array, not these.
+NEG_HW = (1400, 2400)
+NEG_FLOOR, NEG_WALL, NEG_PDMS = 0.55, 0.18, 0.80
+NEG_R = 150
+
+
+def _neg_canvas(rng):
+    """The bright, strongly STRIPED surround. A uniform surround is not what broke the flatness cue."""
+    y = np.arange(NEG_HW[0])[:, None]
+    return (NEG_PDMS + 0.05 * np.sin(y / 7.0) + 0.02 * rng.normal(size=NEG_HW)).astype(np.float32)
+
+
+def _neg_well(img, cx, cy, r, rng, wall=6):
+    yy, xx = np.mgrid[0:NEG_HW[0], 0:NEG_HW[1]]
+    d = np.hypot(xx - cx, yy - cy)
+    img[d < r] = NEG_FLOOR + 0.01 * rng.normal(size=img.shape)[d < r]   # a flat floor, faintly noisy
+    img[(d >= r - wall) & (d < r + wall)] = NEG_WALL
+    return img
+
+
+def _neg_one_size(seed=7):
+    rng = np.random.default_rng(seed)
+    img = _neg_canvas(rng)
+    for cy in (350, 1050):
+        for cx in (400, 1200, 2000):
+            _neg_well(img, cx, cy, NEG_R, rng)
+    return img
+
+
+def _neg_two_sizes(seed=7):
+    rng = np.random.default_rng(seed)
+    img = _neg_canvas(rng)
+    for cx, r in ((400, NEG_R), (1200, NEG_R), (2000, 90)):
+        _neg_well(img, cx, 350, r, rng)
+    for cx, r in ((400, 90), (1200, NEG_R), (2000, 90)):
+        _neg_well(img, cx, 1050, r, rng)
+    return img
+
+
+def _neg_off_grid(seed=7):
+    rng = np.random.default_rng(seed)
+    img = _neg_one_size(seed)
+    yy, xx = np.mgrid[0:NEG_HW[0], 0:NEG_HW[1]]
+    # TEXTURED, deliberately: the real false positives are dark stripes in striped PDMS, not flat discs.
+    # Drawn as a uniformly flat dark disc this is a second kind of WELL, and the detector refuses on it —
+    # correctly. Asking it to reject a flat disc of well size would be asking it to be wrong.
+    disc = np.hypot(xx - 1600, yy - 700) < NEG_R
+    img[disc] = (NEG_WALL + 0.06 + 0.05 * np.sin(yy[disc] / 7.0)
+                 + 0.02 * rng.normal(size=int(disc.sum())))
+    return img
+
+
+def test_a_ring_mostly_outside_the_frame_is_not_a_measurement_and_a_clipped_well_still_is():
+    """``RING_IN_FRAME_FRAC``, at the level where it acts, with the control first.
+
+    A circle hugging a frame corner keeps about 29% of its ring, and everything the engine decides rests on
+    ring means: scored on that sliver a circle can land thousands of pixels from any well and still look
+    good, which on an export whose wells span the full width is how the prototype's exhaustive scan produced
+    a well 8,000 px from one. A GENUINELY clipped well — the 18-well slide has four — keeps 67% here and must
+    still be measurable, which is the control and the reason the bar is a half rather than higher.
+
+    Proved at this level and not end to end on purpose: the phantom above came from the exhaustive centre
+    scan, which this port does not run (:func:`~raman.imaging.well_detection._hough_seeds`), and lowering
+    this constant to an eighth was checked against all four real exports and moved none of them. So the
+    end-to-end failure is not available to assert, and claiming it would be claiming evidence this port
+    does not have.
+    """
+    from raman.imaging.well_detection import _ring_mean
+    img = np.ones((200, 200), np.float32)
+    assert not math.isnan(_ring_mean(img, 20.0, 60.0, 40.0)), \
+        "a well clipped by one edge keeps two thirds of its ring and must still be measured"
+    assert math.isnan(_ring_mean(img, 5.0, 5.0, 40.0)), \
+        "a circle hugging the corner keeps under a third of its ring and is not a measurement"
+
+
+def test_the_negatives_control_a_plain_grid_of_one_size_is_found():
+    """THE CONTROL, and it runs first: a negative test whose control fails is evidence of nothing."""
+    wells = find_wells(_neg_one_size(), stride=1, expected=6)
+    assert len(wells) == 6, f"the control frame's six wells came back as {len(wells)}"
+    assert sorted({w.row for w in wells}) == [0, 1]
+    assert sorted({w.col for w in wells}) == [0, 1, 2]
+    for well in wells:
+        assert abs(well.r - NEG_R) < 0.05 * NEG_R, f"r={well.r:.0f} against a drawn {NEG_R}"
+
+
+def test_wells_of_two_different_sizes_are_refused_and_not_returned_as_a_subset():
+    """The worst failure this code can have, and the one the leftover-flat-area check exists for.
+
+    Six wells, three at r=150 and three at r=90. Every other check in the detector judges the circles that
+    were FOUND, and none of them can see a well that never became a candidate: the prototype returned the
+    three large wells and reported 100% agreement, silently dropping half the slide at full confidence. So
+    a refusal here is the pass and any non-empty answer is the failure — a plausible-looking three
+    included.
+    """
+    notes = []
+    wells = find_wells(_neg_two_sizes(), stride=1, expected=6, notes=notes)
+    assert wells == [], (f"returned {len(wells)} well(s) on a frame holding two well sizes: "
+                         f"{[(w.row, w.col, round(w.r)) for w in wells]}")
+    assert any("different size" in str(n) for n in notes), \
+        f"the refusal must name what the operator should do next, got {notes!r}"
+
+
+def test_a_textured_dark_disc_off_the_grid_is_rejected_and_the_real_wells_are_kept():
+    """The lattice arbitrates: a dark patch that is not on the grid is not a well however dark it is.
+
+    A regression guard rather than a proof of the lattice's rejection arm, and the distinction is worth
+    stating. Turning the lattice off entirely (2026-09-21) leaves this test green and the culture array at
+    15/15 — the distractor here, and the striped PDMS there, are both already below the bar a circle off the
+    lattice has to clear under this port's Hough seeding. What the lattice demonstrably does here is RECOVER:
+    off, the 18-well slide drops to 16 and the rim-less synthetic well is lost. The prototype's five false
+    wells on the array came from a candidate list its exhaustive scan flooded, which this port does not run.
+    """
+    wells = find_wells(_neg_off_grid(), stride=1, expected=6)
+    assert len(wells) == 6, f"the off-grid distractor changed the count to {len(wells)}"
+    for well in wells:
+        assert math.hypot(well.cx - 1600, well.cy - 700) > NEG_R, \
+            f"the off-grid distractor at (1600, 700) came back as a well at ({well.cx}, {well.cy})"
+
+
+# ------------------------------------------------------------- the generalising detector: real exports
+#: The four real Keyence exports, git-ignored and local. Same skip-if-absent idiom as ``REAL_SLIDE``: a
+#: machine without the files skips, and a machine with them must pass.
+#:
+#: The two WHOLE-SLIDE exports are found automatically. ``truth_r`` is the validated wall radius in PARENT
+#: px — the 18-well slide's from the 2026-09-17 validated 18-circle result, the culture array's from the
+#: 15-circle fit Herb corrected twice by eye — and the detector must land within ``ACCEPT_RADIUS_TOL`` of
+#: it. Measured 2026-09-21: 3,204 px (-1.4%) and 1,566 px (+2.0%).
+REAL_DIR = Path(__file__).resolve().parents[3] / "data" / "slide_wells_real"
+REAL_SLIDES = {
+    "18well": (REAL_SLIDE, 18, (3, 6), 3250.0),
+    "array": (REAL_DIR / "culture_array_9_20"
+              / "10x Full PDMS Culture Array Attempt 3 Better Focus Channel.tif", 15, (3, 5), 1536.0),
+}
+
+#: The two CROPS, in which one well nearly fills the frame, and where the detector REFUSES and asks for one
+#: circle. That is not a shortcoming of the port, it is what the flatness cue can and cannot see: flatness
+#: compares a ring at 0.85 r with one at 1.15 r, and a ring has to be at least half inside the frame to be
+#: a measurement (``RING_IN_FRAME_FRAC``), so on a crop whose well spans ~96% of the short side the OUTER
+#: ring of the true radius is never measurable and the search cue is structurally blind to it. Measured on
+#: the single-well export: at the true radius the sweep has one usable candidate and scores ``nan``.
+#:
+#: The prototype returned 1/1 here, and that was luck rather than a measurement — its winning radius scored
+#: 0.06816 against 0.06766 for a radius seven times too small, a margin of 0.7%, and at this module's
+#: overview stride the coin lands the other way. A refusal costs the operator one circle; a radius seven
+#: times wrong costs a run, so refusing is the answer this port keeps.
+#:
+#: Given one circle both crops are found, and for the 3-well export that holds across a RANGE of operator
+#: radii, which was checked rather than assumed (2026-09-20 notebook entry).
+REAL_CROPS = {
+    "3well": (REAL_DIR / "3 Wells 10x.tif", 3, (3, 1), (7200.0, 7350.0, 7500.0)),
+    "single": (REAL_DIR / "Untreated pHDF 10x Single 6 mm PDMS Well.tif", 1, (1, 1), (8177.0,)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(REAL_SLIDES))
+def test_the_generalising_detector_finds_every_well_of_each_real_slide(name):
+    path, count, grid, truth_r = REAL_SLIDES[name]
+    if not path.exists():
+        pytest.skip(f"the real {name} export is not mounted")
+    ov = read_overview(path)
+    wells = find_wells(ov.image, stride=ov.stride, expected=count)
+    assert len(wells) == count, (f"{name}: {len(wells)} wells, expected {count} — "
+                                 f"{[(w.row, w.col) for w in wells]}")
+    rows, cols = len({w.row for w in wells}), len({w.col for w in wells})
+    assert (rows, cols) == grid, f"{name}: grid {rows}x{cols}, expected {grid[0]}x{grid[1]}"
+    # One radius per slide, every circle pinned to it: a spread here would mean the pin was not applied,
+    # and the pin is what stopped a thick rim sizing one well 12.5% large.
+    assert len({round(w.r, 6) for w in wells}) == 1, \
+        f"{name}: the wells came back at {sorted({round(w.r) for w in wells})} different radii"
+    got = wells[0].r
+    assert abs(got - truth_r) < ACCEPT_RADIUS_TOL * truth_r, \
+        f"{name}: radius {got:.0f} parent px is {100 * (got - truth_r) / truth_r:+.1f}% off validated"
+    # No two accepted circles overlap: counting to the right number does not prove that on its own.
+    for i, a in enumerate(wells):
+        for b in wells[i + 1:]:
+            assert math.hypot(a.cx - b.cx, a.cy - b.cy) > a.r + b.r, \
+                f"{name}: r{a.row}c{a.col} and r{b.row}c{b.col} overlap"
+
+
+@pytest.mark.parametrize("name", sorted(REAL_CROPS))
+def test_a_crop_whose_well_fills_the_frame_refuses_and_then_works_from_one_operator_circle(name):
+    """A refusal is a route to an answer, not a dead end — so both halves are asserted together."""
+    path, count, grid, radii = REAL_CROPS[name]
+    if not path.exists():
+        pytest.skip(f"the real {name} export is not mounted")
+    ov = read_overview(path)
+    notes = []
+    assert find_wells(ov.image, stride=ov.stride, expected=count, notes=notes) == [], \
+        f"{name}: a frame whose search cue cannot see the true radius must not report one"
+    assert any("Draw one circle" in str(n) for n in notes), \
+        f"the refusal must name the next action, got {notes!r}"
+    for radius_px in radii:
+        wells = find_wells(ov.image, stride=ov.stride, expected=count, radius_px=radius_px)
+        assert len(wells) == count, f"{name} radius_px={radius_px:.0f}: {len(wells)} wells, want {count}"
+        rows, cols = len({w.row for w in wells}), len({w.col for w in wells})
+        assert (rows, cols) == grid, f"{name}: grid {rows}x{cols}, expected {grid[0]}x{grid[1]}"
+        assert all(abs(w.r - radius_px) < 1e-6 for w in wells), \
+            "an operator-supplied radius is the answer, not a starting guess"
+
+
+def test_an_operator_supplied_radius_skips_the_radius_sweep_entirely():
+    """Asserted on a SPY and not on the result: a sweep that ran and was then overruled would return the
+    same wells at the same radius, so the result alone cannot tell the two apart."""
+    from raman.imaging import well_detection as wd
+    calls = []
+    real = wd._pick_radius
+
+    def _spy(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+
+    wd._pick_radius = _spy
+    try:
+        with_sweep = find_wells(_neg_one_size(), stride=1, expected=6)
+        assert calls, "the control run did not reach the radius sweep at all"
+        calls.clear()
+        pinned = find_wells(_neg_one_size(), stride=1, expected=6, radius_px=float(NEG_R))
+    finally:
+        wd._pick_radius = real
+    assert calls == [], "radius_px was given and the radius sweep ran anyway"
+    assert len(pinned) == len(with_sweep) == 6
+    assert all(w.r == float(NEG_R) for w in pinned)

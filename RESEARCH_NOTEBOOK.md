@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-408 entries across 4 months, newest first — the same order as the notebook itself.
+409 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 51 entries
+### 2026-09 — 52 entries
 
+- 2026-09-21 — [The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess](#2026-09-21--the-generalising-well-detector-in-the-application-what-survived-the-port-what-was-dropped-as-unsafe-and-the-two-crops-that-now-refuse-rather-than-guess)
 - 2026-09-20 — [What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports](#2026-09-20--what-a-pdms-well-actually-looks-like-to-a-detector-four-measurements-that-each-overturned-an-assumption-and-a-detector-that-finds-every-well-on-all-four-real-exports)
 - 2026-09-20 — [The second slide's wells, cell by cell: a seeding gradient across the columns, and why giving Cellpose the fluorescence channel does not improve segmentation](#2026-09-20--the-second-slides-wells-cell-by-cell-a-seeding-gradient-across-the-columns-and-why-giving-cellpose-the-fluorescence-channel-does-not-improve-segmentation)
 - 2026-09-21 — [Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics](#2026-09-21--circular-pdms-wells-on-one-slide-detection-per-well-segmentation-a-validated-debris-rule-and-per-well-size-statistics)
@@ -442,6 +443,224 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess
+
+### Motivation
+
+The shipped detector found 18 of 18 wells on the slide it was built against and, on the 2026-09-20 culture
+array — the slide Herb has cells on — **nothing at all**. Re-measured here through the app's own overview
+path (stride 9, 1697 × 2780) it proposed 50 candidate circles, fitted none of them well enough to set a
+consensus radius, and returned zero wells at a scanned radius of 344 parent px against a validated 1,536.
+The "3 of 15" recorded on 2026-09-20 was measured at a different overview stride; through the application it
+is 0 of 15. Herb is blocked from collecting data on that slide, so this is the port of the prototype whose
+measurements the 2026-09-20 entry "What a PDMS well actually looks like to a detector" records, from a
+script beside the slides into `raman.imaging.well_detection` with tests, a refusal contract and a progress
+sink.
+
+### What the ported detector does, and what each step is worth
+
+`find_wells` keeps its signature and every existing caller, and its body is now the two-cue engine. A well
+is accepted on **either** cue — the wall as the darkest ring measured against the floor it encloses, or the
+floor as a flat disc in a textured surround — each scored against ~300 places on the **same** frame that are
+not wells, so the threshold calibrates itself per image instead of carrying a constant between slides.
+Flatness **searches** the radius over 5–55% of the frame's short side, the candidate centre is refined **on
+flatness first**, each candidate then finds its own wall by a fine 1-D **darkness** sweep, the slide's radius
+is their median and **every circle is pinned to it**, and the **lattice arbitrates** — fitted to the
+unambiguous wells and extrapolated beyond them, so a missed edge column can be recovered.
+
+Every one of those was mutation-proved rather than taken on trust. Reverting one statement at a time, on the
+real files:
+
+| step reverted | what happened |
+|---|---|
+| the leftover-flat-area check | the two-sizes negative returned **4 of 6 wells at 100% agreement** — the silent-subset failure |
+| the flatness centre refine before the darkness sweep | the synthetic control's radius fell from 150 to **134 (−10.7%)** and the 18-well slide lost three wells |
+| searching with darkness instead of flatness | the 18-well slide dropped to **15 wells** and refused; the culture array still passed, reproducing the "two green slides are not evidence" finding exactly |
+| the ≥60% radius-agreement refusal | the 3-well crop reported **3 wells at a radius 6% large** instead of asking for one circle |
+| the lattice | the 18-well slide dropped to **16** (its two wall-less wells) and the rim-less synthetic well was lost |
+
+Two guards did **not** go red, and that is recorded rather than glossed. **The lattice's rejection arm** has
+no failing example here: with the lattice off the culture array still returns 15/15 and the off-grid
+distractor is still rejected, because both sit below the bar a circle off the lattice has to clear under this
+port's seeding. The prototype's five false wells on the array came from a candidate list its exhaustive scan
+had flooded, and this port does not run that scan. **The ≥50%-in-frame ring rule** likewise: lowered to an
+eighth it moved none of the four real exports, so it is proved at the level where it acts — a ring centred on
+a frame corner keeps 29% and must not be a measurement, while a genuinely clipped well keeps 67% and must be
+— and the end-to-end phantom the prototype saw is attributed to the scan, not claimed here.
+
+### Three deliberate deviations from the prototype
+
+**The exhaustive centre scan is gone, not merely demoted.** The prototype ran it when Hough seeded fewer
+than three unambiguous circles. Every version of it manufactures wells. Run routinely it gave the 18-well
+slide 22 "strong" candidates instead of 18, and the junk between the rows chained three rows into two, so
+the detector returned **12** wells. As a fallback it put **8** wells on a synthetic frame holding three, and
+gating its finds at the unambiguous threshold rather than the confirming one did not fix that — the reason is
+structural, because both thresholds are multiples of what a non-well place scores on the same frame, and
+where the surround is near-uniform noise that denominator is tiny, so an extreme of the noise over a thousand
+grid positions clears any fixed multiple of it. A scan has no edge vote to keep it honest and no threshold
+can supply one. All four real exports are unchanged by its removal, and what recovers a well whose wall is
+gone — the case it existed for — is the lattice.
+
+**The engine runs on a view decimated to a ~1,000 px short side.** `find_wells` receives whatever overview
+its caller strided, and the cost that size drives is the Hough seeding: 21 accumulators over the app's own
+overview cost 19 s on the 18-well slide and 37 s on the array, the whole budget spent before the sweep has an
+answer. Decimating to the size every prototype measurement was made at brings those to about 2 and 5 s.
+Radii and centres are scaled back, and the wall quality the panel shows is read on the caller's overview, not
+on this view. The cost of this is centre granularity: 36 parent px per engine pixel on the 18-well slide, and
+the centre is refined at a 2-px step, so **72 parent px** — 1.1% of a well diameter, on a circle the operator
+can drag.
+
+**Two of the four real exports now refuse.** The 3-well crop refused in the prototype too (50% agreement, a
+faint wall). The **single-well** crop did not, and its pass there was luck rather than a measurement: its
+winning radius scored 0.06816 against 0.06766 for a radius seven times too small, a margin of 0.7%, and at
+this module's overview stride the coin lands the other way. The underlying fact is structural and worth
+stating for the methods: flatness compares a ring at 0.85 r with one at 1.15 r, and a ring must be at least
+half inside the frame to be a measurement, so **on a crop whose well spans ~96% of the short side the outer
+ring of the true radius is never measurable and the search cue is blind to it**. Refusing costs the operator
+one circle; a radius seven times wrong costs a run. Given one circle (`radius_px=`) both crops are found, and
+for the 3-well export that holds across 7,200–7,500 px. What refusing also costs is stated plainly in
+"Corrections after review" below: on both of those crops the **shipped** detector returned a measured answer,
+so this is a trade and not a pure gain, and the circle the refusal asks for is only useful because the panel
+now actually passes it.
+
+### Methodological decisions that touch the numbers
+
+- **One radius per slide is now what the app reports.** Every circle carries the radius the slide's wells
+  agreed on, so a well no longer has an independently fitted diameter. This is the point rather than a side
+  effect — a per-well radius is what let a thick rim size well C3 12.5% large, a failure Herb caught by eye
+  in a figure when no number had flagged it. The consequence for anything quoting the app: **the per-well
+  diameter spread is no longer a measurement of the manufactured parts.** The panel therefore no longer
+  prints "CV 0.00%", which read as eighteen parts identical to four decimal places; it says one radius for
+  every well, and that the detector sizes the slide rather than each well. The 18 independently fitted radii
+  measured on 2026-09-20 (diameters 6,456.0–6,699.4 px, a range of 3.7% of the median) remain the figure to
+  quote for part-to-part uniformity, and they are kept as a fixture in `session/test_capture_split.py`, which
+  is where the rule that consumes them lives.
+- **The 18-well slide's reported diameter moves from 6,557 to 6,408 parent px**, −1.4% of the validated
+  6,500 and inside the 5% tolerance, against +0.9% for the previous detector. Every circle is therefore about
+  74 px inside the wall rather than on it, which crops slightly small — the safe direction, since a crop that
+  overruns the wall puts PDMS into a per-well area.
+- **`radius_fixed` — the panel's "check this fit" — has a new and narrower meaning.** It no longer means "the
+  rim was partly inferred by a pinned refit"; it means **nothing measured this circle's wall**, either
+  because the well was recovered from the lattice or because the wall could not be read at the slide's
+  radius. On the real slide that is exactly the two wells of column 1 whose dark rim is gone, and nothing
+  else — which is the end-to-end evidence for the lattice on real data. The wall RMS beside it is larger than
+  before (47–425 px against a fitted circle's tens of pixels) for the same reason the diameter moved: the
+  circle carries the slide's radius, not one fitted to that well's own rim, so the residuals are of the
+  reported circle rather than of a best fit to it.
+- **The two public diameter bounds now refuse rather than overriding themselves.** They narrow the radii the
+  flatness sweep visits; a range that excludes the wells leaves nothing for the candidates to agree on and
+  the detector asks for one circle. Previously it returned the true wells and logged that the range was
+  wrong. Nothing in the app passes these bounds yet, and being asked for one circle is a better answer than a
+  number the request contradicts.
+- **Every refusal reaches the operator.** An empty list is not a refusal and the difference is invisible in
+  the return value, so both refusals append a sentence to `notes` and log it, and each sentence names what to
+  do next. As first written this held for the detector and **not** for the panel, which discarded every note
+  on an empty result — corrected below, and now the sentence the detector wrote is the sentence the operator
+  reads. The radius sweep also drives a progress sink, ticking per radius, because the run is 4–15 s on a
+  worker thread.
+
+### Results
+
+| export | before | after | radius vs validated | time |
+|---|---|---|---|---|
+| 18-well slide | 18/18 | **18/18**, 3 × 6 | 3,204 px, −1.4% | 4.3 s |
+| culture array | **0/15** | **15/15**, 3 × 5 | 1,566 px, +2.0% | 9.0 s |
+| 3-well crop | **3/3** at 7,571 / 7,594 / 7,616 px, 2.3 s | **refuses**, then 3/3 from one circle | no validated radius for this crop | 14.3 s |
+| single-well crop | **1/1** at 8,149 px, 3.9 s | **refuses**, then 1/1 from one circle | no validated radius for this crop | 3.6 s |
+| synthetic, two sizes | refuses | **refuses** | — | — |
+| synthetic, off-grid distractor | 6/6, rejected | **6/6, rejected** | — | — |
+| synthetic, plain grid (control) | 6/6 | **6/6** | — | — |
+
+Peak RSS over the ~160 MB the overview read itself accounts for: **1–5 MB**. The whole detection after the
+strided read happens on a ~1,000 px view, so the budget is set by the read, not by the detector.
+
+### What was left standing, and why
+
+The previous engine's helpers are still in `well_detection.py` and still under test, but `find_wells` no
+longer calls any of them: the matched filter, its candidate scan, the free and pinned circle fits, and the
+old acceptance gate. They were kept so this port is one line from being reverted if a real slide regresses,
+and the module docstring now opens with a map of which half runs. Deleting them, and the tests that cover
+them alone, is the immediate follow-up. What is still live from that half is the rim sampler and its two
+calibrated cues, which measure the wall around the circle the new engine returns, plus the grid-naming step
+that refuses a grid the well ids cannot name.
+
+### Corrections after review, the same day
+
+An adversarial read of the port found four things. All four are fixed on this branch, and two of them are
+corrections to what this entry originally claimed.
+
+**The escape hatch the refusals promise is now wired, and the "before" for the two crops was never "—".**
+Both refusals tell the operator to draw one circle on one well and press Find Wells again — and `radius_px`,
+the parameter that makes the second press different from the first, was passed by no caller in the
+application: `grep` found it only in `well_detection.py` and its tests, so pressing Find Wells again re-ran
+the identical sweep and refused identically. Re-measured here with both engines in one process over the same
+overview path, the **shipped** detector returned **3/3 wells at 7,571 / 7,594 / 7,616 px in 2.3 s** on the
+3-well crop and **1/1 at 8,149 px in 3.9 s** on the single-well crop, while this port returns nothing on both
+(50% radius agreement at a scanned 7,272 px after 12.6 s; 38% at 1,036 px after 3.6 s). The three old radii
+agree with one another to 0.6%, which is a consistency check and not an accuracy one: this repository has no
+validated radius for either crop, and the 0.933 µm/px figure is a recorded external calibration rather than
+something the code re-derives (see "A cosmetic pass over three reviewers' notes"). So the honest statement of
+the trade is that the port **gives up two automatic answers the shipped detector produced, in exchange for
+one operator circle** — not that nothing was lost. At the bench the cost of getting that wrong is real: a
+hand-drawn outline carries no fit, so every per-well area and debris count on such a slide would rest on a
+dragged circle. `_on_find_wells` now reads the radius of the ONE outline on the image when there is exactly
+one and passes it as `radius_px`, and says in the status box that the size came from that outline. With
+several outlines the sweep runs as before, because those circles are a previous run's own output and pinning
+to whichever row is first would silently size the slide from it.
+
+**The refusal the detector wrote is now the refusal the operator reads.** `_apply_found_wells` returned early
+on an empty result with a fixed "No wells were found on this slide", and the loop that shows `notes` sits
+after the placement code — so on the two-sizes case the operator was told nothing was found when six wells
+HAD been found and suppressed for being a different size, and on the crops the specific diagnosis and the
+next action never left the log. The notes are now logged and shown in the dialog before that return.
+
+**A well nothing measured no longer stores a perfect fit.** A circle recovered from the lattice, or one whose
+wall could not be read at the slide's radius, was saved with `rms_px 0.0, inlier_frac 0.0, ang_coverage 0.0,
+texture_cue_frac 0.0` — on the real 18-well slide, wells (0,1) and (1,1), the two whose dark rim is gone.
+Zero does not read as "unmeasured", it reads as a wall followed perfectly, and this record is persisted into
+`slide_region_wells` and carried through a save, where a later reader or a methods table would see a wall RMS
+of **0.0 px for a circle whose wall was never read**. Those four numbers are now `None`, which is what this
+codebase already means by a circle nobody fitted (`_circle_state`: silence about a fit is not evidence of
+one). Nothing on screen changes, because `fit_verdict` already says "check this fit" for both; what changes
+is what a saved session and anything quoting it now say, which is nothing rather than zero.
+
+**The panel no longer calls an ungated residual "fit good".** That phrase was written against the previous
+engine's acceptance gate — a returned fit had passed `ACCEPT_RMS_FRAC`, a wall RMS under 2% of the radius — and
+this engine has no such gate: it pins every circle to the slide's one radius and reports that circle's
+distance from the measured rim. Those residuals are 47–425 px against a 3,204 px radius, up to 13% of it, so
+rows were rendering as "Well N  6,408 px  fit good" beside a number six times the bound the phrase stood for.
+A measured circle's verdict is now **"wall measured"**, with the distance and the ray fraction in its tooltip
+as before, and "CHECK THIS FIT" still means nothing measured this circle's wall. **For anyone comparing wall
+RMS across entries: the two numbers are not on the same scale.** Before the port it was the residual of a
+circle fitted to that well's own rim and gated at 2% of the radius; now it is the distance from the slide's
+one radius to the rim that was measured, so 47–425 px on this slide is the expected range and not a
+degradation — the 0.884%-CV era's tens of pixels cannot be compared with it directly.
+
+### Verification
+
+Named tests only, on the exact staged bytes: `imaging/test_well_detection.py` (60), plus
+`targeting/test_slide_wells_panel.py`, `app/test_gui_flows.py`, `session/test_capture_split.py` and
+`test_codebase_metrics.py` — 262 passed. The three synthetic negatives were written and run against the
+**shipped** detector first, as a control, and are green before and after the port; the two-sizes frame's
+refusal message was the one thing it did not yet supply, which is the refusal contract this port adds. Each
+of the four real exports is a test, required-if-present, skipped where the files are absent. The real-slide
+GUI flow `python -m raman.app.gui_flows --flow slide_wells --wells 18 --slide "…/Full Slide All Wells
+10x.tif"` passes 21/21, putting a circle on all 18 wells in 6.7 s with no second copy of the 5 GB frame, and
+flagging 2 of 18 as "check this fit". Every number in this entry is a measurement on a real export or a
+named synthetic scene; the mutation table was produced by reverting one statement at a time and restoring it
+before the next.
+
+The four corrections above were driven the same way, named tests only, with each new guard mutation-proved by
+reverting ONE statement and watching its test go red before restoring it: the 0.0 fallback for a wall nobody
+read, `well_to_state`'s `float()` over that absence, the trim's rank (which raises on a `None` rather than
+sorting, so the absence is ordered as `math.inf`), the exactly-one-outline rule for the operator radius, the
+refusal dialog's text, and the verdict string itself. `imaging/test_well_detection.py` (61) is green with all
+four real exports mounted, including both crops refusing and then being found from one operator radius, and
+`targeting/test_slide_wells_panel.py`, `app/test_gui_flows.py`, `session/test_capture_split.py` and
+`test_codebase_metrics.py` with it. The old-versus-new comparison quoted above was measured by loading the
+shipped `well_detection.py` from this branch's tip alongside the ported one and running both over the same
+overview of each crop, so the two answers differ by engine and not by input.
 
 ## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
 

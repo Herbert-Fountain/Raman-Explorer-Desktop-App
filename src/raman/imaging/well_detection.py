@@ -5,6 +5,28 @@ slide this was built against) and needs the app to find them so Cellpose runs on
 the counts split per well. The frame is a 2.52 GB BigTIFF, 50000 x 24933 uint16, with NO scale in the
 file, so everything here is in PIXELS and the caller converts for display.
 
+READ THIS FIRST — WHICH HALF OF THIS FILE RUNS (2026-09-21)
+    :func:`find_wells` is driven by the GENERALISING TWO-CUE ENGINE, whose section begins at
+    :data:`RADIUS_FRAC` and whose design and measurements are the 2026-09-20 notebook entry "What a PDMS
+    well actually looks like to a detector". It exists because the pipeline described below found 18 of 18
+    wells on the slide it was built against and NOTHING AT ALL on the 2026-09-20 culture array — the slide
+    Herb has cells on — whose PDMS is strongly striped and whose better-focused floors carry their own
+    texture. In short: flatness SEARCHES the radius, darkness REFINES it, the slide has one radius that
+    every circle is pinned to, the lattice arbitrates, and a slide that cannot agree on a size REFUSES and
+    asks for one operator circle rather than guessing.
+
+    The previous engine's helpers are still in this file and still under test, but ``find_wells`` no longer
+    calls them. Live from that half: :func:`_local_sd`, :func:`_rim_cue_maps`, :func:`_rim_points`,
+    :func:`_first_rise`, :func:`_plateau_sd`, :func:`_mad_keep` (all reached through
+    :func:`_wall_quality`, which measures the wall around the circle the new engine returns) and
+    :func:`_name_grid`. No longer reached: :func:`_log_local_sd`, :func:`_disc`, :func:`_masked_mean`,
+    :func:`_matched_score`, :func:`_peaks`, :func:`_scan_candidates`, :func:`_fit_circle`,
+    :func:`_robust_fit`, :func:`_fixed_r_fit`, :func:`_refine`, :func:`_passes_fit_quality`,
+    :func:`_fit_candidates`, :func:`_accept_and_grid`. They were kept rather than deleted so this port
+    is one line from being reverted if a real slide regresses; deleting them, and the tests that cover
+    them alone, is the follow-up. Everything from here to the end of the "the rim fit" section describes
+    that previous engine, not what ``find_wells`` does now.
+
 Anatomy, measured on that slide (2026-09-17, contrasts re-measured 2026-09-20): the well floor is flat
 glass and the surrounding PDMS is machined, so the local standard deviation inside a well is several times
 lower — in the 9 px window the candidate scan reads, a median of 447 against 3657 over the 18 wells, 7.2x.
@@ -55,13 +77,14 @@ plateaus 1014 to 4156 (median 1399), a contrast of 3.4x to 14x. A threshold of 8
 is 167% of the median well's plateau: cue B would not have fired at all over most of that slide. It worked
 only because the wells that NEEDED it are the three with the most texture around them (2866 to 4156).
 
-Measured on the real slide through this module, re-measured 2026-09-20 after the cue-B plateau fix
+Measured on the real slide through THE PREVIOUS ENGINE, re-measured 2026-09-20 after the cue-B plateau fix
 below: 18/18 wells, 3 x 6, mean diameter 6557.0 parent px, diameter CV 0.884%, three wells sized by the
 fixed-radius refit, 1.33 s to read the overview and 3.33 s to detect, 223 MB peak RSS against 115 MB at
 rest (155 MB of that peak is reached by the read alone). The 3.33 s replaces an 8.6 s measured before the
 two whole-image cue maps were hoisted out of the per-candidate loop (:func:`_rim_cue_maps`), and the
 "appreciably under 8.6 s" that stood here in its place was an inference from a synthetic scene; it is now
-a measurement.
+a measurement. What the engine that now runs measures on the same file is at :func:`find_wells`: also
+18/18 and 3 x 6, at one diameter of 6408 parent px for the whole slide, in 4.3 s.
 
 Between 2026-09-17 and 2026-09-20 this module found 16 of those 18. The port off cv2 changed how cue B's
 threshold is set, and a plain median over rays let the smooth patches beside the wells at column 1 drag it
@@ -156,16 +179,20 @@ class Well:
     consensus and only the centre was solved), which is what "check this fit" means in the interface.
     ``texture_cue_frac`` is the fraction of inlier rim points that came from the texture-onset cue
     rather than the dark-band step — 1.0 on a well whose dark rim is gone.
+
+    The four measured numbers are ``None`` — not 0.0 — on a well NOTHING measured: one recovered from the
+    lattice, or one whose wall could not be read at the slide's radius. Zero would read as a wall followed
+    perfectly, and these numbers are persisted into ``slide_region_wells`` and quoted in methods tables.
     """
     cx: float
     cy: float
     r: float
     row: int
     col: int
-    rms_px: float
-    inlier_frac: float
-    ang_coverage: float
-    texture_cue_frac: float
+    rms_px: float | None
+    inlier_frac: float | None
+    ang_coverage: float | None
+    texture_cue_frac: float | None
     radius_fixed: bool
     score: float
     detector: str = DETECTOR_ID
@@ -745,6 +772,18 @@ def _accept_and_grid(fits, consensus, want=None, notes=None):
         ok = _passes_fit_quality(f) and abs(f["r"] / consensus - 1) < ACCEPT_RADIUS_TOL
         if ok and not any(math.hypot(f["cx"] - g["cx"], f["cy"] - g["cy"]) < f["r"] for g in acc):
             acc.append(f)
+    return _name_grid(acc, consensus, want, notes)
+
+
+def _name_grid(acc, consensus, want=None, notes=None, rank=None):
+    """Trim to ``want``, cluster into rows and columns, and refuse a grid that cannot be NAMED:
+    ``(kept fits, row_of, col_of, n_rows, n_cols)``.
+
+    Shared by both detection paths, because "which grid can this app name" is a fact about the WELL IDS
+    (``A1``..``D6``) and not about how the circles were found. ``rank`` orders the circles best-first for
+    the ``want`` trim; it defaults to the rim fit's own quality, and the generalising engine passes its
+    per-circle cue strength instead.
+    """
     if want is not None and len(acc) > want:
         _logger.warning("well detection accepted %d circles but %d were expected — dropping the %d "
                         "weakest", len(acc), want, len(acc) - want)
@@ -756,7 +795,7 @@ def _accept_and_grid(fits, consensus, want=None, notes=None):
             notes.append(f"{len(acc)} wells were found but {want} were expected, so the {dropped} "
                          f"worst-fitting circle(s) were dropped. If a well is missing, set the expected "
                          f"count to zero and detect again to see every circle that was found.")
-        acc = sorted(acc, key=lambda f: (-f["inlier_frac"], f["rms"] / f["r"]))[:want]
+        acc = sorted(acc, key=rank or (lambda f: (-f["inlier_frac"], f["rms"] / f["r"])))[:want]
     if want is not None and len(acc) < want:
         _logger.warning("well detection found only %d of the %d expected wells — add the rest by hand",
                         len(acc), want)
@@ -780,9 +819,450 @@ def _accept_and_grid(fits, consensus, want=None, notes=None):
     return acc, row_of, col_of, len(rows), len(cols)
 
 
+# ----------------------------------------------------------------- the generalising two-cue engine
+# Ported from the prototype proved against both real slides (``data/slide_wells_real/detector_v4.py``);
+# every measurement behind it is in the 2026-09-20 notebook entry "What a PDMS well actually looks like
+# to a detector", and every constant below cites the failure it exists for. What the matched filter above
+# leads with — a flat disc against textured PDMS — is ONE cue, and on the 2026-09-20 culture array it
+# found nothing at all: that slide's PDMS is strongly striped and its better-focused floors carry their
+# own texture, so the filter's strongest response sat at the smallest radius searched (344 parent px
+# against a validated 1,536).
+#
+# A well is therefore accepted on EITHER cue, each scored against ~300 places on the SAME slide that are
+# not wells, so the threshold calibrates itself per image instead of carrying a constant between slides.
+
+#: A well's radius as a fraction of the frame's SHORT side. The four real exports sit at 13%, 10%, 44%
+#: and 48% — the last two are crops in which one well nearly fills the frame. A range fitted to the two
+#: multi-well slides alone (4-20%) excluded both crops, after which the sweep picked a radius six to
+#: eight times too small.
+RADIUS_FRAC = (0.05, 0.55)
+RADIUS_SWEEP_STEPS = 21
+#: Short side, in pixels, the two-cue engine runs at — the size every one of its measurements was made at
+#: (:func:`_engine_stride`).
+OVERVIEW_SHORT = 1000
+FLOOR_RING_FRAC = 0.85           # the ring the floor is read on, inside the wall
+OUTER_RING_FRAC = 1.15           # the ring the surround is read on, outside the wall
+RING_SAMPLES = 720
+#: A ring must be at least this much inside the frame to count as a MEASUREMENT. It was an eighth, and on
+#: an export whose wells span the full width a circle hugging the frame edge kept only the arc that
+#: crosses the real well's wall, scored well on it, and landed 8,000 px from any well. A genuinely clipped
+#: well — the 18-well slide has five — still keeps far more than half its ring.
+RING_IN_FRAME_FRAC = 0.5
+ACCEPT_STRENGTH = 1.5            # off the grid, a well must beat the slide's own non-well p95 by this
+STRONG_STRENGTH = 3.0            # unambiguous enough to fit the lattice from
+ON_GRID_STRENGTH = 1.2           # on a position the lattice predicts, confirming is a lower bar
+N_BACKGROUND = 300               # non-well places sampled on the same slide
+N_SEEDS = 24                     # candidate centres carried into the radius sweep
+#: The share of candidates whose own wall sits within ``ACCEPT_RADIUS_TOL`` of the agreed radius, below
+#: which the detector returns NO wells and asks for one circle. Measured on the four real exports: 89%,
+#: 73%, 67% and 100% — all four of those succeed, so this threshold has no negative example behind it and
+#: is a judgement, not a calibration. It sits below the worst real export with room to spare, on the view
+#: that a wrong refusal costs the operator one circle while wrong wells cost a whole run.
+MIN_RADIUS_AGREEMENT = 0.60
+#: How much well-shaped flat area may be left uncovered by the circles returned, as a multiple of one
+#: well's area. Without this check the detector returned THREE OF SIX wells at 100% confidence on a frame
+#: holding two well sizes — the worst failure this code can have, because every other check judges the
+#: circles that were FOUND and none of them can see a well that never became a candidate.
+MAX_UNCOVERED_WELLS = 0.50
+LEFTOVER_FLAT_PCTILE = 35        # "flat" = local SD under this percentile of the frame's own
+LEFTOVER_OPEN_PX = 9             # opened by this much, so single pixels are not a well
+EXPECTED_HINT_DEFAULT = 20       # how many candidates to carry when the operator gave no count
+
+
+def _ring_angles(n, _cache={}):
+    """``(cos, sin)`` for ``n`` angles round a circle, built once. The sweeps below evaluate hundreds of
+    thousands of rings, and rebuilding the table per ring was a third of the prototype's whole run."""
+    if n not in _cache:
+        t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        _cache[n] = (np.cos(t), np.sin(t))
+    return _cache[n]
+
+
+def _ring_mean(img, cx, cy, r, n=RING_SAMPLES):
+    """Mean of ``img`` on the circle(s) ``(cx, cy, r)``, or ``nan`` where too little of a ring is in frame.
+
+    ``cx``/``cy``/``r`` broadcast against each other and the answer has their common shape, because the
+    sweeps evaluate rings in their hundreds of thousands and one Python call per ring cost 16 s on the
+    culture array. Evaluated in chunks so the index arrays stay inside the detector's memory budget: a
+    whole sweep at once would be a 780 MB int array.
+    """
+    cos, sin = _ring_angles(n)
+    cxb, cyb, rb = np.broadcast_arrays(np.asarray(cx, np.float64), np.asarray(cy, np.float64),
+                                       np.asarray(r, np.float64))
+    shape = cxb.shape
+    cxf, cyf, rf = cxb.reshape(-1), cyb.reshape(-1), rb.reshape(-1)
+    H, W = img.shape
+    out = np.empty(cxf.size, np.float64)
+    chunk = max(1, 4096)
+    for lo in range(0, cxf.size, chunk):
+        hi = min(lo + chunk, cxf.size)
+        xi = np.rint(cxf[lo:hi, None] + rf[lo:hi, None] * cos).astype(np.int32)
+        yi = np.rint(cyf[lo:hi, None] + rf[lo:hi, None] * sin).astype(np.int32)
+        ok = (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
+        vals = img[np.clip(yi, 0, H - 1), np.clip(xi, 0, W - 1)]
+        cnt = ok.sum(axis=1)
+        tot = np.where(ok, vals, 0.0).sum(axis=1)
+        out[lo:hi] = np.where(cnt >= n * RING_IN_FRAME_FRAC, tot / np.maximum(cnt, 1), np.nan)
+    return out.reshape(shape) if shape else float(out[0])
+
+
+def _finite(v):
+    """``nan`` (a ring too far out of frame to measure) reads as "not a well here", never as a score."""
+    return np.where(np.isnan(v), -np.inf, v)
+
+
+def _darkness(norm, cx, cy, r):
+    """The wall is the darkest ring, measured against the FLOOR IT ENCLOSES.
+
+    Measured on both slides: floor 0.49 / 0.74, wall minimum 0.22 at 0.98 r / 0.29 at 1.02 r, outside the
+    wall 0.60 / 0.85. So "bright inside minus dark outside" is not what a well is on either slide — it
+    scored the 18-well slide's true radius NEGATIVE — and this is.
+    """
+    r = np.asarray(r, np.float64)
+    return _finite(_ring_mean(norm, cx, cy, r * FLOOR_RING_FRAC) - _ring_mean(norm, cx, cy, r))
+
+
+def _flatness(tex, cx, cy, r):
+    """The floor is flat and the machined surround is not: texture outside the wall minus inside it."""
+    r = np.asarray(r, np.float64)
+    return _finite(_ring_mean(tex, cx, cy, r * OUTER_RING_FRAC)
+                   - _ring_mean(tex, cx, cy, r * FLOOR_RING_FRAC))
+
+
+def _background(norm, tex, r, avoid):
+    """``(darkness p95, flatness p95)`` at places on THIS slide that are not wells.
+
+    Seeded, so the same slide gives the same thresholds; the answer is a 95th percentile over ~300 places,
+    so which places exactly is immaterial. Centres are drawn from the whole frame and not from the box that
+    keeps a ring wholly inside it: when one well fills the frame that box collapses to a sliver and the
+    background would then be measured on a thin strip at the edge.
+    """
+    rng = np.random.default_rng(0)
+    H, W = norm.shape
+    lo = 0.25 * r
+    xs = rng.uniform(lo, max(W - lo, lo + 1.0), N_BACKGROUND)
+    ys = rng.uniform(lo, max(H - lo, lo + 1.0), N_BACKGROUND)
+    if avoid:
+        ax = np.array([a[0] for a in avoid], np.float64)
+        ay = np.array([a[1] for a in avoid], np.float64)
+        far = np.hypot(xs[:, None] - ax[None, :], ys[:, None] - ay[None, :]).min(axis=1) >= 1.2 * r
+        xs, ys = xs[far], ys[far]
+    if xs.size == 0:
+        return 1e-3, 1e-3
+    d = _darkness(norm, xs, ys, np.full(xs.shape, float(r)))
+    f = _flatness(tex, xs, ys, np.full(xs.shape, float(r)))
+    d, f = d[np.isfinite(d)], f[np.isfinite(f)]
+    return (max(float(np.percentile(d, 95)) if d.size else 0.0, 1e-3),
+            max(float(np.percentile(f, 95)) if f.size else 0.0, 1e-3))
+
+
+def _strength(norm, tex, cx, cy, r, thr):
+    """How far past this slide's own non-well background a circle is, ON ITS BETTER CUE.
+
+    Neither cue finds every well and which one fails is slide-specific: darkness misses 2 of the 18-well
+    slide's wells, where column 2 borders a smooth zone with no visible wall and scores 0.00, and flatness
+    is the cue that is thin on the striped array. So the maximum, not a sum and not a vote.
+    """
+    r = np.full(np.shape(np.asarray(cx, np.float64) + np.asarray(cy, np.float64)), float(r)) \
+        if np.isscalar(r) or np.ndim(r) == 0 else np.asarray(r, np.float64)
+    return np.maximum(_darkness(norm, cx, cy, r) / thr[0], _flatness(tex, cx, cy, r) / thr[1])
+
+
+def _offset_grid(span, step):
+    """The ``(dx, dy)`` offsets of a square search, as two flat arrays."""
+    d = np.arange(-span, span + 1, step, dtype=np.float64)
+    dx, dy = np.meshgrid(d, d, indexing="xy")
+    return dx.reshape(-1), dy.reshape(-1)
+
+
+def _best_offset(score_fn, cx, cy, span, step):
+    """``(best score, x, y)`` over a square offset search around ``(cx, cy)``."""
+    dx, dy = _offset_grid(span, step)
+    s = np.asarray(score_fn(cx + dx, cy + dy), np.float64)
+    k = int(np.argmax(np.where(np.isfinite(s), s, -np.inf)))
+    return float(s[k]), float(cx + dx[k]), float(cy + dy[k])
+
+
+def _engine_stride(short):
+    """How much further to decimate the caller's overview before the two-cue engine runs on it.
+
+    The engine's own measurements were all made at a short side of about 1,000 px, and the cost that fixes
+    is the Hough seeding: its accumulator is built per radius over the whole frame, so 21 of them cost 19 s
+    on the 18-well slide's stride-18 overview and 37 s on the culture array's stride-9 one — the entire time
+    budget spent before the sweep has an answer. Decimating to the size the algorithm was proved at brings
+    those to about 2 and 5 s. The factor is the integer that lands closest to that short side, so an
+    overview already near it is left alone.
+
+    Nothing measured is lost to this: every radius and centre the engine returns is scaled back, and the
+    rim quality the panel shows is read on the caller's own overview, not on this view.
+    """
+    short = int(short)
+    return max(1, min(range(1, max(2, short // 200)),
+                      key=lambda k: abs(short / float(k) - OVERVIEW_SHORT)))
+
+
+def _hough_seeds(edges, r, n):
+    """The ``n`` strongest circle centres of radius ``r`` an edge map votes for: ``[(x, y)]``.
+
+    The ONLY seed for the candidate stage, and it is the seed the prototype's measurements were made with.
+    An exhaustive scan of the strength cue over a grid was tried both routinely and as a fallback and is
+    not used, because every version of it MANUFACTURES wells:
+
+    * routinely, it floods the candidate list, and the lattice below is only as good as the wells it is
+      fitted to — with 22 candidates past ``STRONG_STRENGTH`` instead of 18, the junk between the rows
+      chained the 18-well slide's three rows into two and the detector returned 12 of its 18 wells;
+    * as a fallback when Hough seeds fewer than three unambiguous circles, it put EIGHT wells on a
+      synthetic frame holding three, and gating its finds at ``STRONG_STRENGTH`` instead of
+      ``ACCEPT_STRENGTH`` did not fix that. The reason is structural: both thresholds are multiples of what
+      a non-well place scores on the same frame, and on a frame whose surround is near-uniform noise that
+      denominator is tiny, so an extreme of the noise over a thousand grid positions clears any fixed
+      multiple of it. The scan has no edge vote to keep it honest and the threshold cannot supply one.
+
+    All four real exports are unaffected by its removal (measured 2026-09-21), and what recovers a well
+    whose wall is gone — the case the fallback was there for — is the lattice, which is what recovers the
+    18-well slide's two wall-less wells. The honest limit that leaves is written down at
+    :func:`_arbitrate_on_the_lattice`: on a frame with fewer than four unambiguous wells there is no
+    lattice, so a rim-less well among only two or three is not found, and a well-sized flat patch among
+    them is not rejected. The operator sees every circle on the image before anything is segmented.
+    """
+    from skimage.transform import hough_circle, hough_circle_peaks
+    _acc, cx, cy, _rad = hough_circle_peaks(hough_circle(edges, [int(r)]), [int(r)],
+                                            total_num_peaks=int(n),
+                                            min_xdistance=int(0.7 * r), min_ydistance=int(0.7 * r))
+    return [(float(x), float(y)) for x, y in zip(cx, cy)]
+
+
+def _sweep_radii(short, r_lo=None, r_hi=None):
+    """The radii the coarse flatness sweep visits, in overview px, log-spaced.
+
+    ``r_lo``/``r_hi`` are the caller's search range when it gave one; they narrow the sweep and never
+    clamp the answer, and a range that leaves nothing to sweep falls back to the detector's own.
+    """
+    lo = max(float(r_lo) if r_lo else RADIUS_FRAC[0] * short, 4.0)
+    hi = float(r_hi) if r_hi else RADIUS_FRAC[1] * short
+    if not hi > lo:
+        lo, hi = max(RADIUS_FRAC[0] * short, 4.0), RADIUS_FRAC[1] * short
+    out = np.unique(np.geomspace(lo, max(hi, lo * 1.05), RADIUS_SWEEP_STEPS).astype(int))
+    return out[out >= 4]
+
+
+def _pick_radius(norm, tex, edges, expect, progress=None, r_lo=None, r_hi=None):
+    """``(radius, darkness score, agreement, [(x, y)])`` — the slide's ONE well radius, in overview px.
+
+    Two passes, because the two cues have very different shapes. MEASURED half-maximum peak width at a
+    true well centre, as a fraction of the true radius:
+
+    ==========  =======  =====  ======  ======
+    cue         18-well  array  3-well  single
+    ==========  =======  =====  ======  ======
+    darkness      0%       5%     0%      0%
+    flatness      5%      10%    25%      0%
+    ==========  =======  =====  ======  ======
+
+    Darkness is a razor-sharp peak — on the 3-well export it reads 0.002 at 0.96 of the radius and 0.238
+    at 1.01 — so it is an excellent REFINER and a hopeless search: a coarse sweep steps straight past it.
+    An earlier version that searched with darkness alone reported 18/18 and 15/15 and looked finished; it
+    was landing within 2% of the answer by luck of where its grid fell, and on the third export the same
+    code picked a radius more than six times too small. Two green slides were not evidence the search
+    worked. Flatness is broad enough to be found by a coarse sweep, but its peak sits at 0.85-0.95 of the
+    true radius, because it compares a ring at 0.85 r with one at 1.15 r and is largest just as the outer
+    ring clears the wall. So flatness SEARCHES and darkness REFINES.
+
+    Then each candidate centre is refined ON FLATNESS before the darkness sweep, and skipping that step
+    biases every radius low by 5-11% (-5.4, -6.8, -6.7, -11.3 against -0.8, +1.9, +5.5, +0.6 with it): a
+    seed sits several percent off the well's centre, and an off-centre circle reaches its darkest ring at a
+    SMALLER radius, inside the shadow ring rather than on the wall.
+
+    Each candidate then finds its OWN wall by a 1-D darkness sweep and the slide's radius is their median.
+    That sweep spans a wide range on purpose: narrowed to 0.8-1.6x the coarse estimate it could not
+    represent a well of a different size at all, so on a frame with wells at two radii the smaller three
+    fell outside every candidate's sweep, nothing disagreed, and the detector returned the three large
+    wells at 100% agreement. The range must be wide enough for disagreement to EXIST.
+    """
+    coarse = _sweep_radii(min(norm.shape), r_lo, r_hi)
+    best_r, best_score = int(coarse[0]), -np.inf
+    for i, r in enumerate(coarse):
+        # Flatness is measured AT CENTRES A CIRCLE OF THIS RADIUS IS VOTED FOR, and the vote is what makes
+        # the sweep work on a crop where one well nearly fills the frame. Scored instead at the flattest
+        # places an exhaustive grid could find, the single-well export's sweep peaked at the SMALLEST radius
+        # it searched: inside one 8,000 px well any small ring-pair sits on flat floor and scores higher
+        # (0.069) than the well's own wall does (0.050), so the radius came out seven times too small
+        # (2026-09-21). An edge vote is the circularity prior that rules those places out.
+        vals = sorted((v for v in (_best_offset(
+            lambda ax, ay: _flatness(tex, ax, ay, float(r)), x, y, 6, 2)[0]
+            for x, y in _hough_seeds(edges, float(r), N_SEEDS)) if np.isfinite(v)), reverse=True)
+        score = float(np.median(vals[:max(expect, 3)])) if vals else -np.inf
+        if score > best_score:
+            best_r, best_score = int(r), score
+        if progress is not None:
+            progress(0.05 + 0.55 * (i + 1) / len(coarse))
+    r_flat = best_r
+    span_c = max(6, int(0.10 * r_flat))
+    grid = np.unique(np.arange(0.55 * r_flat, 1.90 * r_flat, max(1.0, 0.012 * r_flat)).astype(int))
+    grid = grid[grid >= 3]
+    per_well, centres = [], []
+    for x, y in _hough_seeds(edges, float(r_flat), N_SEEDS):
+        _s2, cx, cy = _best_offset(lambda ax, ay: _flatness(tex, ax, ay, float(r_flat)),
+                                   x, y, span_c, 3)
+        centres.append((cx, cy))
+        vals = [(_best_offset(lambda ax, ay: _darkness(norm, ax, ay, float(rr)), cx, cy, 4, 2)[0], int(rr))
+                for rr in grid]
+        vals = [v for v in vals if np.isfinite(v[0]) and v[0] > 0]
+        if vals:
+            per_well.append(max(vals))
+    if progress is not None:
+        progress(0.70)
+    if not per_well:
+        return int(r_flat), -np.inf, 0.0, centres
+    # Only candidates whose wall is at least half as clear as the best one get a vote. At a quarter, the
+    # junk circles a sparse image proposes each find a "wall" somewhere and outvote the real wells; at a
+    # half they drop out, while a genuinely differently sized well — whose wall is just as clear as any
+    # other — keeps its vote. Agreement is then judged over every voter, not over the strongest few: the
+    # wells that disagree are exactly the ones a "top N by strength" list drops.
+    cut = max(p for p, _ in per_well) * 0.50
+    top = [v for v in per_well if v[0] >= cut]
+    radii = [rr for _p, rr in top]
+    r = int(round(float(np.median(radii))))
+    agree = sum(1 for v in radii if abs(v - r) <= ACCEPT_RADIUS_TOL * r) / float(len(radii))
+    return r, float(np.median([p for p, _ in top])), agree, centres
+
+
+def _lattice_positions(centres, r, shape):
+    """Every position of the grid the found wells imply, EXTRAPOLATED to fill the frame.
+
+    Extrapolation is the point: a whole edge column can be missed, and a lattice built only from the rows
+    and columns that were found cannot invent one.
+    """
+    H, W = shape
+    out = []
+    for axis, limit in ((0, W), (1, H)):
+        vals = np.sort(np.array([c[axis] for c in centres], np.float64))
+        groups = [[vals[0]]]
+        for v in vals[1:]:
+            (groups[-1].append(v) if v - groups[-1][-1] < 1.1 * r else groups.append([v]))
+        cent = np.array([np.median(g) for g in groups], np.float64)
+        if len(cent) >= 2:
+            step = float(np.median(np.diff(cent)))
+            if step > 0.5 * r:                      # a step under half a well is clustering noise
+                lo = cent[0]
+                while lo - step > 0.15 * r:
+                    lo -= step
+                    cent = np.r_[lo, cent]
+                hi = cent[-1]
+                while hi + step < limit - 0.15 * r:
+                    hi += step
+                    cent = np.r_[cent, hi]
+        out.append(cent)
+    return [(float(x), float(y)) for y in out[1] for x in out[0]]
+
+
+def _uncovered_flat_wells(tex, kept, r):
+    """The largest flat region left UNCOVERED by the circles returned, in units of one well's area.
+
+    This is the only check that can see a well which never became a candidate — every other one judges the
+    circles that were found. A well floor is a large flat region whatever its size, so what is left over
+    after the accepted circles are erased is a well-shaped thing that was missed.
+    """
+    flat = ndi.binary_opening(tex < np.percentile(tex, LEFTOVER_FLAT_PCTILE),
+                              np.ones((LEFTOVER_OPEN_PX, LEFTOVER_OPEN_PX)))
+    yy, xx = np.ogrid[0:flat.shape[0], 0:flat.shape[1]]
+    for cx, cy in kept:
+        flat[(xx - cx) ** 2 + (yy - cy) ** 2 < (1.15 * r) ** 2] = False
+    lab, n_lab = ndi.label(flat)
+    if n_lab == 0:
+        return 0.0
+    biggest = int(np.bincount(lab.ravel())[1:].max())
+    return biggest / (math.pi * r * r)
+
+
+def _wall_quality(ov, cx, cy, r, maps):
+    """How well the circle this detector is RETURNING follows the wall: rms / support / coverage / cue mix.
+
+    Measured, not fitted. The circle is already decided — its centre by the strength refine the lattice
+    confirmed, its radius by what the slide's wells agreed on — so this re-reads the rim with the two-cue
+    sampler above and reports the residuals of THAT circle. ``None`` when the wall could not be read at
+    all, which is what makes the well come back flagged ``radius_fixed``, i.e. "check this fit".
+    """
+    pts, n_frame = _rim_points(ov, cx, cy, r, maps=maps)
+    if len(pts) < MIN_RIM_POINTS:
+        return None
+    res = np.hypot(pts[:, 1] - cx, pts[:, 2] - cy) - r
+    keep = _mad_keep(res, np.ones(len(res), bool), 0.75)
+    if keep.sum() < MIN_INLIERS:
+        return None
+    bins = np.unique((pts[keep, 0] / (2 * np.pi) * 36).astype(int))
+    return {"rms": float(np.sqrt(np.mean(res[keep] ** 2))),
+            "inlier_frac": float(keep.sum() / max(n_frame, 1)),
+            "ang_coverage": float(len(bins) / 36),
+            "texture_cue_frac": float(pts[keep, 3].mean())}
+
+
+def _refine_candidates(norm, tex, seeds, r, thr):
+    """Each seed refined on STRENGTH and de-duplicated: ``[(x, y, strength, from_lattice)]``."""
+    out = []
+    for x, y, *_ in seeds:
+        s, nx, ny = _best_offset(lambda ax, ay: _strength(norm, tex, ax, ay, float(r), thr), x, y, 6, 2)
+        if not np.isfinite(s) or any(math.hypot(nx - k[0], ny - k[1]) < 1.4 * r for k in out):
+            continue
+        out.append((nx, ny, s, False))
+    return out
+
+
+def _arbitrate_on_the_lattice(norm, tex, cands, r, thr):
+    """``([(x, y, strength, from_lattice)], n_recovered, n_rejected_off_grid)``.
+
+    A moulded slide's wells sit on a regular grid, so a dark patch that is NOT on the grid is not a well
+    however dark it is — which is exactly what striped PDMS produces. The grid is fitted from the
+    candidates that are unambiguous, and then every grid position is judged at a LOWER bar, because a
+    position the grid predicts needs only confirming, not discovering. Without this the culture array gains
+    five false wells: its weakest true well scores 1.4x the slide's own background, so no single threshold
+    both admits that well and excludes a dark stripe.
+
+    Fewer than four unambiguous wells and there is no lattice to fit, so the answer is every candidate that
+    beat the slide's own background. That is this detector's honest limit and it cuts both ways: on such a
+    frame a well whose wall is gone casts no edge vote and is not found, and a well-sized flat patch is not
+    rejected either. Four and not three, because two neighbours cannot tell you the pitch between them — a
+    missing middle well leaves a step twice its true size, and the lattice then predicts nothing where the
+    missing well is.
+    """
+    strong = [c for c in cands if c[2] >= STRONG_STRENGTH]
+    if len(strong) < 4:
+        return [c for c in cands if c[2] >= ACCEPT_STRENGTH], 0, 0
+    kept, filled = [], 0
+    for x, y in _lattice_positions([(c[0], c[1]) for c in strong], float(r), norm.shape):
+        near = [c for c in cands if math.hypot(x - c[0], y - c[1]) < 0.6 * r]
+        if near:
+            best = max(near, key=lambda c: c[2])
+            if best[2] >= ON_GRID_STRENGTH:
+                kept.append(best)
+            continue
+        s, nx, ny = _best_offset(lambda ax, ay: _strength(norm, tex, ax, ay, float(r), thr), x, y, 10, 2)
+        if s >= ON_GRID_STRENGTH and not any(math.hypot(nx - k[0], ny - k[1]) < 1.4 * r for k in kept):
+            kept.append((nx, ny, s, True))
+            filled += 1
+    off_grid = len([c for c in cands if c[2] >= ACCEPT_STRENGTH]) - len([k for k in kept if not k[3]])
+    return kept, filled, off_grid
+
+
 def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_diameter_px=None,
-               notes=None):
+               notes=None, radius_px=None, progress=None):
     """Detect circular wells in a strided overview; return :class:`Well`s in PARENT pixels, row-major.
+
+    Measured on the four real exports, 2026-09-21 (overview read excluded; peak RSS over a ~160 MB resident
+    baseline that the read itself accounts for):
+
+    ================  =======================  ==============  ======  ======
+    export            automatic result         radius vs val.  time    +RSS
+    ================  =======================  ==============  ======  ======
+    18-well slide     18/18, 3 x 6             3,204  -1.4%    4.3 s   5 MB
+    culture array     15/15, 3 x 5             1,566  +2.0%    9.0 s   3 MB
+    3-well crop       REFUSES, then 3/3        —               14.3 s  1 MB
+    single-well crop  REFUSES, then 1/1        —               3.6 s   2 MB
+    ================  =======================  ==============  ======  ======
+
+    The previous engine found 18/18 on the first and NOTHING on the second. Both crops refuse because the
+    search cue cannot see a radius whose outer ring leaves the frame, and both are then found from one
+    operator circle (``radius_px``); the reasoning is with ``REAL_CROPS`` in this module's tests.
 
     ``stride`` is the overview's decimation factor (see :class:`Overview`). ``expected`` is a HINT: when
     more wells are accepted than expected, the worst-FITTING extras are dropped; when fewer are found
@@ -792,19 +1272,25 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     a ``ValueError`` naming ``expected``, including for a non-finite value, which is why finiteness is
     tested before the conversion rather than left to it.
 
-    ``min_diameter_px``/``max_diameter_px`` bound the radius the matched filter SCANS, in PARENT pixels.
-    They are a search range and NOT a constraint on the answer: the radius returned comes from the rim fit
-    and the consensus gate, so a range that excludes the real wells still returns their true radius and
-    logs a warning. That is the deliberate choice — clamping the fit would mis-size a well and gating the
-    acceptance on the range would discard a well that is really there, and being told the range was wrong
-    is better than either. A caller wiring these to an operator control must therefore label them as a
-    search range, not as a well size. A bound that is not a positive size is refused, as are bounds that
-    cross over.
+    ``radius_px`` is a well radius the OPERATOR has given, in parent pixels, by drawing one circle on one
+    well: it skips the radius sweep entirely rather than seeding it, because a moulded slide's wells are the
+    same size, so one circle is the whole answer. It is the route out of every refusal below.
 
-    ``notes`` is an optional list the detector APPENDS operator-facing sentences to: facts a caller
-    cannot recover from the return value. At present there is one — that more wells were accepted than
-    ``expected`` and the extras were dropped, which the returned count cannot show BECAUSE it was trimmed
-    to match. A caller with a status area should show them; the same facts are logged either way.
+    ``min_diameter_px``/``max_diameter_px`` narrow the radii the flatness sweep VISITS, in PARENT pixels.
+    They are a search range and not a clamp — the answer comes from the darkness sweep, which reaches to
+    1.9x what flatness found — but a range that excludes the wells outright leaves nothing for the sweep's
+    candidates to agree on, and the detector then REFUSES and asks for one circle rather than reporting a
+    size the request contradicts. A caller wiring these to an operator control must label them as a search
+    range, not as a well size. A bound that is not a positive size is refused, as are bounds that cross over.
+
+    ``notes`` is an optional list the detector APPENDS operator-facing sentences to: facts a caller cannot
+    recover from the return value. Two kinds reach it — every REFUSAL, because an empty list otherwise reads
+    as an empty slide, and the trim that drops circles to match ``expected``, which the returned count cannot
+    show because it was trimmed to match. A caller with a status area should show them; the same facts are
+    logged either way. Each sentence names what the operator should do next.
+
+    ``progress`` is an optional callable taking a fraction from 0 to 1. The cost is dominated by the radius
+    sweep, so it ticks per radius, which is what makes a 4-15 s run legible on a worker thread.
 
     Raises ``ValueError`` when the clustered grid cannot be named — larger than ``MAX_GRID_ROWS`` x
     ``MAX_GRID_COLS``, or with two wells landing in one cell — because a well id outside A1..D6 silently
@@ -838,34 +1324,143 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
         raise ValueError(f"min_diameter_px ({min_diameter_px}) must be below max_diameter_px "
                          f"({max_diameter_px})")
 
-    r_dom, cands = _scan_candidates(ov, s, min_diameter_px, max_diameter_px)
-    fits, consensus = _fit_candidates(ov, cands, r_dom)
-    acc, row_of, col_of, n_rows, n_cols = _accept_and_grid(fits, consensus, want, notes)
+    if radius_px is not None and not float(radius_px) > 0:
+        raise ValueError(f"radius_px must be a positive well radius in parent pixels, or None to search "
+                         f"for one, got {radius_px!r}")
+    # The engine runs on a view of the caller's overview at the short side its measurements were made at,
+    # and ``es`` is the one factor that takes anything it returns back to PARENT pixels.
+    k = _engine_stride(min(ov.shape))
+    eng = np.ascontiguousarray(ov[::k, ::k])
+    es = s * k
+    lo, hi = np.percentile(eng, [1, 99])
+    # Contrast-normalised per image, because both cues are differences of grey levels and the threshold they
+    # are judged against is measured on this same image: an absolute level would not carry between slides.
+    norm = np.clip((eng - lo) / max(float(hi - lo), 1e-6), 0, 1).astype(np.float32)
+    tex = _local_sd(norm, TEXTURE_WINDOW_PX)
+    from skimage.feature import canny
+    edges = canny(norm, sigma=2.0, low_threshold=0.08, high_threshold=0.2)
+    if progress is not None:
+        progress(0.05)
+    n_hint = want or EXPECTED_HINT_DEFAULT
+    if radius_px is not None:
+        # One circle drawn on one well is enough, because a moulded slide's wells are the same size — so an
+        # operator radius is the ANSWER and the sweep is skipped, not merely seeded.
+        r = float(radius_px) / es
+        agree = 1.0
+    else:
+        r, _dark, agree, _seed_centres = _pick_radius(
+            norm, tex, edges, n_hint, progress=progress,
+            r_lo=(float(min_diameter_px) / 2 / es) if min_diameter_px else None,
+            r_hi=(float(max_diameter_px) / 2 / es) if max_diameter_px else None)
+        if agree < MIN_RADIUS_AGREEMENT:
+            return _refuse(
+                notes, f"The wells on this image do not agree on a size — only {100 * agree:.0f}% of the "
+                       f"circles found fit a radius of {r * es:.0f} px, and "
+                       f"{100 * MIN_RADIUS_AGREEMENT:.0f}% is needed. Draw one circle on one well and press "
+                       f"Find Wells again; the rest are the same size.")
+    if _bounds_exclude(r * es, min_diameter_px, max_diameter_px):
+        _logger.warning("well detection settled on a diameter of %.0f parent px, outside the requested "
+                        "search range — the range steers the radius sweep only, so this is the measured "
+                        "answer and not a clamped one", 2 * r * es)
+    seeds = _hough_seeds(edges, r, max(N_SEEDS, 2 * n_hint))
+    thr = _background(norm, tex, r, avoid=seeds)
+    cands = _refine_candidates(norm, tex, seeds, r, thr)
+    if progress is not None:
+        progress(0.85)
+    kept, filled, off_grid = _arbitrate_on_the_lattice(norm, tex, cands, r, thr)
+    if not kept:
+        return _refuse(notes, f"No wells were found on this slide at a radius of {r * es:.0f} px. Place "
+                              f"them by hand, or draw one circle on a well and press Find Wells again.")
+    uncovered = _uncovered_flat_wells(tex, [(c[0], c[1]) for c in kept], r)
+    if uncovered > MAX_UNCOVERED_WELLS:
+        return _refuse(
+            notes, f"{len(kept)} well(s) were found at a radius of {r * es:.0f} px, but a flat area "
+                   f"{uncovered:.1f}x the size of one of them is left over, so some wells are probably a "
+                   f"different size. Draw one circle on a well that was missed and press Find Wells again.")
+    # The wall around the circle this detector is about to RETURN, read on the CALLER's overview and not on
+    # the decimated engine view, so the residuals are in the finest pixels available. Built once for the
+    # slide: neither cue map depends on the circle.
+    maps = _rim_cue_maps(ov)
+    fits = []
+    for cx, cy, strength, from_lattice in kept:
+        wall = None if from_lattice else _wall_quality(ov, cx * k, cy * k, r * k, maps)
+        # None and not 0.0 where there is no wall reading: a zero rms is indistinguishable from a wall
+        # followed perfectly, and this record is saved and quoted. Absence is the codebase's own
+        # convention for a circle nobody fitted (``targeting_slide_regions._circle_state``).
+        fits.append({"cx": cx, "cy": cy, "r": r, "score": float(strength),
+                     "rms": float(wall["rms"]) if wall else None,
+                     "inlier_frac": float(wall["inlier_frac"]) if wall else None,
+                     "ang_coverage": float(wall["ang_coverage"]) if wall else None,
+                     "texture_cue_frac": float(wall["texture_cue_frac"]) if wall else None,
+                     # Every circle carries the slide's ONE radius, so what this flag reports is whether
+                     # THIS well's own wall was read at that radius. False means it was, and the numbers
+                     # beside it are that measurement; True means the well was recovered from the lattice
+                     # or its wall could not be followed, which is what "check this fit" means.
+                     "radius_fixed": wall is None})
+    acc, row_of, col_of, n_rows, n_cols = _name_grid(fits, r, want, notes, rank=_trim_rank)
     if not acc:
-        # Said out loud even without ``expected``: an empty list otherwise reads as an empty slide.
-        _logger.warning("well detection found no wells: %d candidate circle(s), none accepted at a consensus "
-                        "radius of %.0f parent px — place the wells by hand", len(cands), consensus * s)
-        return []
+        return _refuse(notes, f"No wells were found on this slide at a radius of {r * es:.0f} px. Place "
+                              f"them by hand, or draw one circle on a well and press Find Wells again.")
     out = []
     for i in sorted(range(len(acc)), key=lambda i: (row_of[i], col_of[i])):
         f = acc[i]
-        out.append(Well(cx=float(f["cx"] * s), cy=float(f["cy"] * s), r=float(f["r"] * s),
-                        row=int(row_of[i]), col=int(col_of[i]), rms_px=float(f["rms"] * s),
-                        inlier_frac=float(f["inlier_frac"]), ang_coverage=float(f["ang_coverage"]),
-                        texture_cue_frac=float(f["texture_cue_frac"]),
+        # Geometry is in ENGINE px and scales by ``es``; the wall RMS was measured on the caller's own
+        # overview (:func:`_wall_quality`), so it scales by ``s`` — the two are not the same factor.
+        out.append(Well(cx=float(f["cx"] * es), cy=float(f["cy"] * es), r=float(f["r"] * es),
+                        row=int(row_of[i]), col=int(col_of[i]),
+                        rms_px=None if f["rms"] is None else float(f["rms"] * s),
+                        inlier_frac=_or_none(f["inlier_frac"]),
+                        ang_coverage=_or_none(f["ang_coverage"]),
+                        texture_cue_frac=_or_none(f["texture_cue_frac"]),
                         radius_fixed=bool(f["radius_fixed"]), score=float(f["score"])))
-    _logger.info("well detection: %d wells, %d rows x %d cols, mean diameter %.0f parent px",
-                 len(out), n_rows, n_cols, float(np.mean([2 * w.r for w in out])))
-    if min_diameter_px or max_diameter_px:
-        lo_d = float(min_diameter_px) if min_diameter_px else 0.0
-        hi_d = float(max_diameter_px) if max_diameter_px else float("inf")
-        stray = [2 * w.r for w in out if not lo_d <= 2 * w.r <= hi_d]
-        if stray:
-            _logger.warning("%d of %d wells fitted a diameter outside the requested search range of "
-                            "%.0f to %.0f parent px (%.0f to %.0f found) — the range steers the candidate "
-                            "scan only, so these are the measured fits, not clamped values",
-                            len(stray), len(out), lo_d, hi_d, min(stray), max(stray))
+    if progress is not None:
+        progress(1.0)
+    _logger.info("well detection: %d wells, %d rows x %d cols, diameter %.0f parent px (%d recovered from "
+                 "the lattice, %d rejected off-grid, %.0f%% of the circles agreed on the radius, %.2f "
+                 "wells of flat area left uncovered)", len(out), n_rows, n_cols,
+                 float(np.mean([2 * w.r for w in out])), filled, off_grid, 100 * agree, uncovered)
     return out
+
+
+def _refuse(notes, said):
+    """Log an operator-facing refusal, append it to ``notes``, and return no wells.
+
+    A refusal is not an empty slide, and the difference is invisible in the return value — so it is said
+    in both channels: ``notes`` reaches the panel's status box, the log reaches the session log. Every one
+    of these sentences names what the operator should do next, because the operator is the only one who
+    can act on it.
+    """
+    _logger.warning("well detection: %s", said)
+    if notes is not None:
+        notes.append(said)
+    return []
+
+
+def _trim_rank(f):
+    """Best-first order for the ``expected`` trim: strongest cue first, then the closest wall.
+
+    A circle NOTHING measured ranks last among equals. Its wall residual is ``None``, and ``sorted``
+    compares the second element only on a tie — which is exactly where a ``None`` raises instead of
+    sorting — so the absence is ordered as ``math.inf``, the far end of "how far is the wall".
+    """
+    return (-f["score"], math.inf if f["rms"] is None else f["rms"])
+
+
+def _or_none(v):
+    """``float(v)``, or ``None`` when there is no measurement to convert. Plain float, never np.float32."""
+    return None if v is None else float(v)
+
+
+def _bounds_exclude(radius_px, min_diameter_px, max_diameter_px) -> bool:
+    """Did the radius the slide settled on fall outside the diameter range the caller asked to search?
+
+    The bounds steer the sweep and do NOT clamp the answer: a range that excludes the real wells still
+    returns their true radius, and a warning saying the range was wrong is better than either a mis-sized
+    well or a well discarded for being the size it is.
+    """
+    d = 2.0 * float(radius_px)
+    return bool((min_diameter_px and d < float(min_diameter_px))
+                or (max_diameter_px and d > float(max_diameter_px)))
 
 
 # --------------------------------------------------------------------------------- circle <-> crop box
@@ -903,11 +1498,16 @@ def circle_contains(cx, cy, r, x, y) -> bool:
 
 
 def well_to_state(well) -> dict:
-    """The ``state["slide_region_wells"][well_id]`` record for a well. Plain Python, no numpy scalars."""
+    """The ``state["slide_region_wells"][well_id]`` record for a well. Plain Python, no numpy scalars.
+
+    A measurement that was never made is written as ``None`` and NOT ``float()``-ed into a 0.0: this record
+    is what a session save carries and what a later reader quotes, and a wall RMS of 0.0 px for a circle
+    whose wall was never read is a fabricated quality number.
+    """
     return {"kind": "circle", "cx": float(well.cx), "cy": float(well.cy), "r": float(well.r),
-            "fit": {"rms_px": float(well.rms_px), "inlier_frac": float(well.inlier_frac),
-                    "ang_coverage": float(well.ang_coverage),
-                    "texture_cue_frac": float(well.texture_cue_frac),
+            "fit": {"rms_px": _or_none(well.rms_px), "inlier_frac": _or_none(well.inlier_frac),
+                    "ang_coverage": _or_none(well.ang_coverage),
+                    "texture_cue_frac": _or_none(well.texture_cue_frac),
                     "radius_fixed": bool(well.radius_fixed)},
             "detector": str(well.detector)}
 

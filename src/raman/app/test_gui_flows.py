@@ -456,11 +456,11 @@ def test_the_diameter_step_reads_the_diameter_and_not_the_labels_own_styling():
     swatch_src = next(ln for ln in panel.splitlines() if "swatch = " in ln)
     assert "px" in swatch_src, f"the control for this guard is gone; re-read the label: {swatch_src}"
     swatch = '<span style="color:rgb(230,159,0); font-size:15px;">&#9632;</span> '
-    assert gui_flows.states_a_diameter(swatch + f"Well 1  {diameter_text(3299.0)}  fit good")
+    assert gui_flows.states_a_diameter(swatch + f"Well 1  {diameter_text(3299.0)}  wall measured")
     assert gui_flows.states_a_diameter(swatch + f"Well 2  {diameter_text(3299.0, 0.93)}  CHECK THIS FIT")
     assert not gui_flows.states_a_diameter(swatch + "Coverslip 1"), \
         "the rectangle branch states no diameter, and this guard must go red on it"
-    assert not gui_flows.states_a_diameter(swatch + "Well 1  fit good")
+    assert not gui_flows.states_a_diameter(swatch + "Well 1  wall measured")
     assert "all(states_a_diameter(t) for t in labels)" in inspect.getsource(gui_flows.flow_slide_wells), \
         "the flow's step must read the labels through this, not through a substring of its own"
 
@@ -570,8 +570,13 @@ def test_the_synthetic_well_slide_sits_in_the_real_slides_texture_regime_and_det
     pdms = float(np.median(sd[edge & (near > 1.2 * r) & (near < 1.5 * r)]))
     assert 5.0 < pdms / floor < 11.0, f"floor {floor:.0f} vs PDMS {pdms:.0f} is {pdms / floor:.1f}x"
     wells = wd.find_wells(ov.image, stride=ov.stride, expected=6)
-    assert len(wells) == 6 and not any(w.radius_fixed for w in wells)
+    assert len(wells) == 6
     assert all(abs(w.r - r) < 0.05 * r for w in wells), [round(w.r, 1) for w in wells]
+    # ``radius_fixed`` is deliberately NOT asserted here. Under the generalising detector (2026-09-21) it
+    # reports whether this circle's own wall could be READ at the slide's radius, and on a 120 px-diameter
+    # stand-in well that reading is marginal — it says nothing about the wiring this flow checks. What the
+    # flag means on a real slide is pinned where there is a real wall to read, in
+    # ``imaging/test_well_detection.py::test_detects_all_eighteen_wells_of_the_real_slide``.
 
 
 def test_same_values_is_nan_aware_and_strict_about_keys_and_missing_readouts():

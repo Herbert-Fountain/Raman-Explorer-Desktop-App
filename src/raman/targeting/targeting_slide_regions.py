@@ -193,7 +193,17 @@ def carry_well_ids(found, previous):
 
 
 def fit_verdict(fit, operator_edited=False):
-    """``(verdict, why)`` for one well: ``"fit good"``, ``"check this fit"`` or ``"placed by hand"``.
+    """``(verdict, why)`` for one well: ``"wall measured"``, ``"check this fit"`` or ``"placed by hand"``.
+
+    It says "wall measured" and not "fit good" because nothing gates the number it prints. Under the
+    previous engine a returned fit had passed ``well_detection.ACCEPT_RMS_FRAC`` — a wall RMS below 2% of
+    the radius — so "good" was a claim the detector had made. The generalising engine pins every circle to
+    the slide's ONE radius and then reports that circle's residual against the measured rim; it never
+    accepts or rejects on it. On the real 18-well slide those residuals run 47–425 px against a radius of
+    3,204 px — up to 13% of it (notebook, "The generalising well detector in the application") — so rows read
+    "fit good" beside a number six times the bound the phrase was written against. The residual is a
+    DISTANCE from the circle to the wall, so the verdict states it instead of judging it, and the one
+    thing the operator must act on stays the circle nothing measured.
 
     "check this fit" is not a hedge, it is what ``radius_fixed`` MEANS: that well's wall could not be
     followed all the way round, so it was re-fitted with the radius pinned to the slide's consensus
@@ -217,8 +227,10 @@ def fit_verdict(fit, operator_edited=False):
         return ("check this fit",
                 "the radius was pinned to the slide's consensus because the wall could not be "
                 "followed all the way round")
-    return ("fit good",
-            f"wall RMS {float(rms):.1f} px, {100.0 * float(inlier):.0f}% of the rays on the wall")
+    return ("wall measured",
+            f"this circle carries the slide's one radius, and the wall sits {float(rms):.1f} px from it "
+            f"on average, with {100.0 * float(inlier):.0f}% of the rays on the wall — a measured "
+            f"distance, not a fit the detector accepted")
 
 
 def diameter_text(radius_px, um_per_px=None):
@@ -448,6 +460,12 @@ class SlideRegionsMixin(_Base):
                                "“Place Boxes”, or choose Circles and press Find Wells again.")
             return
         want = int(self._slide_wells_expected.value())
+        radius_px = self._operator_radius_px()
+        if radius_px:
+            from raman.imaging.image_scale import measurement_scale
+            self._log(f"Taking the well size from the one outline on the image — "
+                      f"{diameter_text(radius_px, measurement_scale(self._state)[0])} across — and "
+                      f"looking for the other wells at that size.")
         # WHAT these circles will describe, captured here on the UI thread: the well that is open, and
         # the plane they are measured on. This is layer 2 of the standard this branch set for the debris
         # run (plan Task 10, step 6) — quiescing on a swap is the predictable behaviour, the stamp is
@@ -465,16 +483,55 @@ class SlideRegionsMixin(_Base):
             # circles to match ``expected``. After such a trim the count agrees with what the operator
             # typed, so nothing else on this path can tell them a well was thrown away.
             notes = []
-            found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None),
-                                              notes=notes)
+            # The detector's cost is the radius sweep, which takes 4-15 s on the real exports, so it ticks
+            # per radius and those ticks go to the task's progress sink. Without them the button sits
+            # disabled with nothing moving for long enough to look hung.
+            found = well_detection.find_wells(
+                ov.image, stride=ov.stride, expected=(want or None), notes=notes,
+                radius_px=radius_px,
+                progress=(task.report if task is not None else None))
             return [self._well_record(w, ov.stride) for w in found], notes
 
         def _done(result):
             records, notes = result
             self._apply_found_wells(records, for_well=for_well, plane=plane, notes=notes)
 
+        self._slide_wells_told = 0
+
+        def _tick(frac):
+            # At quarters and not at every tick: the detector reports about two dozen times, and two dozen
+            # lines in the status box would bury the notes the same box has to show at the end.
+            try:
+                pct = int(100.0 * float(frac)) // 25 * 25
+            except (TypeError, ValueError):
+                return
+            if pct > self._slide_wells_told:
+                self._slide_wells_told = pct
+                self._log(f"Finding wells… {pct}% done.")
+
         qt_worker.run_task(_work, on_done=_done, on_error=self._find_wells_failed,
-                           owner=self, name="find_wells", group=_FIND_WELLS_GROUP)
+                           on_progress=_tick, owner=self, name="find_wells", group=_FIND_WELLS_GROUP)
+
+    def _operator_radius_px(self):
+        """The well radius the operator has already put on the image, in PARENT pixels, or None.
+
+        This is the escape hatch both of the detector's refusals name — "draw one circle on one well and
+        press Find Wells again". Nothing passed ``radius_px``, so that second press re-ran the identical
+        radius sweep and refused identically; on the 3-well and single-well exports, whose true radius the
+        flatness cue cannot see, the operator was left with an outline they had eyeballed and which
+        carries no fit at all, and every per-well area on that slide then rested on it.
+
+        Exactly ONE outline, because that is the case where it is unambiguous: a moulded slide's wells are
+        the same size, so one outline over one well sizes the slide. With several, the operator is
+        re-running detection over circles a previous run placed, and the radius it settled on is already
+        theirs — so the sweep runs again rather than being pinned to whichever row happens to be first.
+        Half the outline's WIDTH, the same reading :meth:`_renumber_region_rows` prints as its diameter.
+        """
+        rows = getattr(self, "_slide_region_rows", [])
+        if len(rows) != 1:
+            return None
+        r = float(rows[0][0].size()[0]) / 2.0
+        return r if r > 0 else None                # a zero-width outline is no measurement to pin to
 
     def cancel_find_wells(self):
         """Stop an in-flight Find Wells and GIVE ITS BUTTON BACK. The active-well swap's quiesce hook.
@@ -560,8 +617,17 @@ class SlideRegionsMixin(_Base):
             return
         found = list(found or [])
         if not found:
-            dialogs.warn(self, "No wells were found on this slide. Place them by hand with "
-                               "“Place Boxes”, or with “Add One More Well”.")
+            # The detector's own sentences, BEFORE the early return. An empty result is the one path
+            # where they matter most and the one path that used to discard them: the ``notes`` loop sits
+            # after the placement code below, so a slide holding two sizes of well was told "no wells
+            # were found" when six had been found and suppressed, and the next action the refusal named
+            # never left the log. Each sentence says what to do, so it replaces the generic one.
+            said = [str(s) for s in (notes or [])]
+            for one in said:
+                self._log(one, color="orange")
+            dialogs.warn(self, "\n\n".join(said) or
+                         "No wells were found on this slide. Place them by hand with “Place Boxes”, "
+                         "or with “Add One More Well”.")
             return
         rows = 1 + max(int(w.get("row", 0)) for w in found)
         cols = 1 + max(int(w.get("col", 0)) for w in found)
@@ -977,8 +1043,8 @@ class SlideRegionsMixin(_Base):
 
         The fit and the detector ride along as provenance, but ``cx``/``cy``/``r`` come from the ROI,
         because the operator is allowed to drag and resize it. A circle moved off the fitted geometry
-        is marked ``operator_edited`` and stops claiming the detector's RMS: a hand-placed circle with
-        a fitted well's "fit good" beside it would be a fabricated quality number.
+        is marked ``operator_edited`` and stops claiming the detector's RMS: a hand-placed circle with a
+        measured well's "wall measured" beside it would be a fabricated quality number.
         """
         x, y, w, _h = box
         r = float(w) / 2.0
@@ -1139,8 +1205,14 @@ class SlideRegionsMixin(_Base):
             n_fit, n_hand, mean_r, cv = well_size_summary(wells)
             said = (f"{n_fit} well(s) measured" if n_fit else f"{n_hand} well(s) placed by hand")
             said += f" — {diameter_text(mean_r, upp)} across"
-            if cv is not None:
+            if cv is not None and cv > 0.0:
                 said += f" (CV {cv:.2f}%)"
+            elif cv is not None:
+                # A CV of exactly zero is not a finding about the wells, it is the detector's own doing:
+                # the generalising detector (2026-09-21) gives a slide ONE radius, agreed by its wells, and
+                # pins every circle to it. Printed as "CV 0.00%" that read as eighteen parts identical to
+                # four decimal places, which is a claim nothing here measured.
+                said += ", one radius for every well — the detector sizes the slide, not each well"
             if n_fit and n_hand:
                 said += f"; {n_hand} placed by hand"
             parts.append(said + ". Drag a circle to move it, drag its edge to resize. "
