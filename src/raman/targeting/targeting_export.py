@@ -62,6 +62,8 @@ class PlanSummary:
     # holds, not what the operator intended, or the provenance record can claim 40 blanks
     # for a file that contains none.
     groups: dict = field(default_factory=dict)   # display-name -> cell count
+    n_dropped_over_cap: int = 0  # cells not targeted because their well was already at max_per_well
+    max_per_well: int = 0        # the per-well sample size in force (0 = every cell, the default)
     hull_dropped_by_well: dict = field(default_factory=dict)
     # ``{well: (n_dropped, n_in_scope)}`` for the wells the hull clip cost cells, and ONLY those.
     # On a multi-coverslip slide the aggregate ``n_dropped_outside_hull`` is not one loss but N very
@@ -155,10 +157,56 @@ def _tile_files(cell_tgts, blanks, suffix, tile_um):
             for (c, r), cellpts, blpts in kept]
 
 
+def _well_subsample_seed(order_seed, well) -> int:
+    """A per-well seed for the sample-size draw, derived from the export's seed and the well id.
+
+    Per WELL, so the same relative positions are not selected in every well; sha256 rather than
+    ``hash()``, which is salted per process, for the reason ``acquisition_session.round_target_seed``
+    gives: a hash()-derived seed would draw a different subsample on every launch, and a re-export
+    has to replay the one already acquired. ``order_seed=None`` (no draft round) still yields a fixed
+    seed, so the draw is reproducible even on a first visit."""
+    import hashlib as _hashlib
+    key = f"{'' if order_seed is None else int(order_seed)}:{well}".encode()
+    return int.from_bytes(_hashlib.sha256(key).digest()[:4], "big")
+
+
+def _cap_cells_per_well(cells, max_per_well, order_seed):
+    """Keep at most ``max_per_well`` cells from each well, drawn at RANDOM within the well, and
+    return ``(kept, n_dropped)``. ``max_per_well <= 0`` keeps everything.
+
+    Random within the well, not the first N: cells arrive in ``combine_region_segmentations`` order,
+    which is segmentation-label order and correlates with size and position, so a head-of-list cap
+    would select on exactly the properties under study — silently, and in every well at once. Cells
+    with no ``well`` are treated as ONE well (the whole sample), so the setting bounds an ordinary
+    single-coverslip run too.
+
+    The SURVIVORS keep their incoming order. The cap is a filter, not a shuffle: the stage-visit
+    order the caller established (the seeded within-round shuffle, or plain input order) has to
+    survive it, and ``_tile_files`` reads that order downstream.
+    """
+    if max_per_well <= 0:
+        return list(cells), 0
+    by_well = {}
+    for c in cells:
+        by_well.setdefault(str(c.get("well") or ""), []).append(c)
+    keep = set()
+    for well, group in by_well.items():
+        if len(group) <= max_per_well:
+            keep.update(id(c) for c in group)
+            continue
+        drawn = _seeded_shuffle(group, _well_subsample_seed(order_seed, well))[:max_per_well]
+        keep.update(id(c) for c in drawn)
+    # id() is safe here and nowhere near the memoisation hazard it is elsewhere: these are the very
+    # dicts in `cells`, alive for the whole comprehension, and nothing is cached past it.
+    kept = [c for c in cells if id(c) in keep]
+    return kept, len(cells) - len(kept)
+
+
 def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        blanks=None, fac=1.0, combine=True,
                        label_to_name: Optional[Callable[[str], str]] = None,
-                       sampler: Optional[Callable] = None, order_seed=None):
+                       sampler: Optional[Callable] = None, order_seed=None,
+                       max_per_well=0):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -226,6 +274,13 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     n_gate_excluded = len(g_excl)
     kept = [c for c in kept if c.get("id") not in g_excl]
 
+    # 3b. per-well sample size. Applied HERE, after the hull clip and the gate exclusion, so the
+    # number the operator sets is the number of cells the laser actually visits in that well rather
+    # than a budget two later filters spend. Nothing else bounded a well-slide run: cap_gate_targets
+    # needs a fluorescence gate and a PDMS well slide has none, so "every cell" was the only option
+    # — ~8,400 in-hull points on the real 18-well slide, which is not a day at the instrument.
+    kept, n_dropped_over_cap = _cap_cells_per_well(kept, int(max_per_well or 0), order_seed)
+
     files = []
     groups = {}
     if g_targets:
@@ -275,6 +330,8 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         n_total_spectra=n_cell_points + n_blank_written,
         groups=groups,
         n_blanks_written=n_blank_written,
+        n_dropped_over_cap=n_dropped_over_cap,
+        max_per_well=int(max_per_well or 0),
         hull_dropped_by_well=hull_dropped_by_well,
     )
     return TargetPlan(tuple(files), summary)
@@ -476,12 +533,20 @@ def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
 
 def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
                         scope: str, gate_desc: str, blanks_placed: int,
-                        pre_clipped: bool = False):
+                        pre_clipped: bool = False, seconds_per_spectrum=None):
     """Human-readable preview LINES for the export panel, rendered straight from
     a plan's own summary (never recomputed). ``summary`` may be None when not
     calibrated. ``pre_clipped=True`` (a focal band, whose cells are already
     hull-clipped by the band plan) shows a plain cell count instead of the
-    trust-region "→ outside hull →" clause. Returns list[str]."""
+    trust-region "→ outside hull →" clause.
+
+    ``seconds_per_spectrum`` (integration × accumulations, from the Acquisition group) adds the run's
+    estimated duration — the point of it is that the operator reads this BEFORE pressing Export, not
+    discovers it at the instrument. ``None`` or 0 adds no line: an integration time that was never
+    typed must not be turned into a number. Like the Acquisition group's own estimate this is
+    SPECTROMETER INTEGRATION ONLY and says so — stage travel, CCD readout and per-band refocusing are
+    instrument- and operator-dependent and were never measured, so it is an honest lower bound rather
+    than a wall-clock prediction. Returns list[str]."""
     lines = [f"Scope: {scope}", f"Gate: {gate_desc}"]
     if not calibrated or summary is None:
         lines.append("Not calibrated — place ≥3 complete landmarks (pixel + "
@@ -495,6 +560,8 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
                  f"outside hull")
         if s.n_gate_excluded:
             trust += f", {s.n_gate_excluded} gate-excluded"
+        if s.n_dropped_over_cap:
+            trust += (f", {s.n_dropped_over_cap} over the cap of {s.max_per_well}/well")
         trust += f" → {s.n_cells_exported} exported"
         lines.append(trust)
     # Both numbers, always. "Blanks placed" is the operator's intent; the export writes a
@@ -512,6 +579,12 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
     # real blank COUNT (as dummy points), so this already reflects per-group
     # duplication + tiling — the exact number of spectra the export will write.
     lines.append(f"Total spectra to acquire: {s.n_total_spectra}")
+    if seconds_per_spectrum:
+        from raman.core.acquisition_time import format_duration as _fmt_dur
+        lines.append(f"Estimated acquisition time: "
+                     f"{_fmt_dur(float(seconds_per_spectrum) * s.n_total_spectra)} "
+                     f"(spectrometer integration only — excludes stage travel, readout "
+                     f"and refocusing)")
     if rms_um is not None and rms_um > rms_max:
         lines.append(f"⚠ Fit RMS {rms_um:.2f} µm exceeds {rms_max:.1f} µm — "
                      f"export blocked; recheck a landmark/coordinate.")
@@ -552,6 +625,11 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
             "dropped_outside_hull_by_well": {w: {"dropped": int(d), "in_scope": int(n)}
                                              for w, (d, n) in s.hull_dropped_by_well.items()},
             "gate_excluded": s.n_gate_excluded,
+            # What the per-well sample size cost, and what it was set to. Provenance for a bounded
+            # run: without both numbers a later reader cannot tell a well that HELD 40 cells from a
+            # well that held 400 and was sampled down to 40.
+            "over_per_well_cap": s.n_dropped_over_cap,
+            "max_cells_per_well": s.max_per_well,
             "cells_exported": s.n_cells_exported,
             "cell_points": s.n_cell_points,
             "blanks": s.n_blanks,

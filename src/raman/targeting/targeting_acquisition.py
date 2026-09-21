@@ -684,7 +684,33 @@ class AcquisitionMixin(_Base):
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
-                    sampler=self._cached_sample_points, order_seed=_seed)
+                    sampler=self._cached_sample_points, order_seed=_seed,
+                    max_per_well=self._max_cells_per_well())
+
+    def _max_cells_per_well(self):
+        """The per-well sample size the operator set, or 0 = every cell (the decided default).
+
+        ``getattr`` because the headless export harnesses stand a window up from the widgets the
+        export path reads, and a window with no such control has no cap — not a cap of nothing.
+        """
+        spin = getattr(self, "_max_per_well_spin", None)
+        return int(spin.value()) if spin is not None else 0
+
+    def _seconds_per_spectrum(self):
+        """Integration × accumulations, or None when no integration time has been typed.
+
+        None rather than 0 so the preview shows NO duration instead of "0 s": an operator who has
+        not stated an integration time must not be handed a fabricated number."""
+        integ = getattr(self, "_integration_spin", None)
+        accum = getattr(self, "_accum_spin", None)
+        if integ is None or accum is None:
+            return None
+        from raman.core.acquisition_time import time_per_spot_s as _tps
+        try:
+            return _tps(float(integ.value()), int(accum.value())) or None
+        except ValueError:                 # a nonsensical accumulation count is the group's problem
+            _logger.debug("no export time estimate: bad integration/accumulation", exc_info=True)
+            return None
 
     def _write_plan(self, plan, out_path, *, scope="all gated cells"):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
@@ -1537,7 +1563,8 @@ class AcquisitionMixin(_Base):
                 prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
                 rms_max=prev["max_rms"], scope=prev["scope"],
                 gate_desc=prev["gate_desc"], blanks_placed=prev["blanks_placed"],
-                pre_clipped=(prev.get("band_idx") is not None))))
+                pre_clipped=(prev.get("band_idx") is not None),
+                seconds_per_spectrum=self._seconds_per_spectrum())))
         reason = self._export_block(prev)
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
@@ -2655,6 +2682,13 @@ class AcquisitionMixin(_Base):
             self._tbl_acq_sens.setVisible(True)
         except Exception as _e:
             _logger.debug(f"[acq-time] estimate failed: {_e}")
+        # The export preview carries the SAME integration time as its own run estimate, and a number
+        # that only updates in one of the two places is the one the operator reads at the wrong moment.
+        try:
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh after a time-estimate change skipped",
+                          exc_info=True)
 
     def _select_band(self, band_idx):
         """Highlight a band WITHOUT exporting — INSTANT: just restyle the row

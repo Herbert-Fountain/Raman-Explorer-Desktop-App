@@ -282,3 +282,189 @@ def test_the_manifest_records_the_per_well_hull_loss():
                                 timestamp="t", git_commit="g")
     assert man["counts"]["dropped_outside_hull_by_well"] == {
         "A1": {"dropped": 2, "in_scope": 4}, "A2": {"dropped": 1, "in_scope": 4}}
+
+
+# --------------------------------------------------------------------------- #
+# 4. a per-well sample size, and the time the run will take, BEFORE the export #
+# --------------------------------------------------------------------------- #
+# Nothing bounded a well-slide run. The planner's only cap was fl_channels.cap_gate_targets, which
+# needs a fluorescence gate, and a PDMS well slide has no fluorescence — so "every cell" was the only
+# option. debris_filter records 9,104 in-well detections on this slide at diameter 90; after the hull
+# clip that is ~8,400 points, and at 1 s integration plus stage and readout overhead it is not a day's
+# work. Two things were decided for this programme: all cells per well by default with a per-well
+# sample size to lower it, and the estimate shown before the export rather than discovered during it.
+#
+# The subsample has to be RANDOM within each well. Cells arrive in combine_region_segmentations order,
+# which is segmentation-label order and correlates with size and position, so taking the first N per
+# well would select on exactly the properties under study — and unlike an interrupted run, it would do
+# so silently and in every well at once.
+
+def _capped(max_per_well, *, wells=3, per_well=4, seed=None):
+    from raman.targeting.targeting_export import plan_gated_targets
+    spec = {f"A{w + 1}": [(10.0 + 3 * i, 10.0 + 2 * i) for i in range(per_well)]
+            for w in range(wells)}
+    return plan_gated_targets(_well_cells(spec), None, {}, _identity_transform(),
+                              max_per_well=max_per_well, order_seed=seed)
+
+
+def _ids_by_well(plan):
+    out = {}
+    for f in plan.files:
+        for t in f.targets:
+            if t.kind == "cell":
+                out.setdefault(t.name.split("__")[0], set()).add(int(t.source_label))
+    return out
+
+
+def test_the_per_well_cap_takes_that_many_cells_from_every_well():
+    plan = _capped(2)
+    assert {w: len(ids) for w, ids in _ids_by_well(plan).items()} == {"A1": 2, "A2": 2, "A3": 2}
+    assert plan.summary.n_cells_exported == 6
+    assert plan.summary.n_dropped_over_cap == 6
+    assert plan.summary.max_per_well == 2
+
+
+def test_no_cap_is_the_default_and_exports_every_cell():
+    """The control, and the decided default: all cells per well unless the operator lowers it."""
+    plan = _capped(0)
+    assert plan.summary.n_cells_exported == 12
+    assert plan.summary.n_dropped_over_cap == 0
+    assert plan.summary.max_per_well == 0
+
+
+def test_a_cap_above_the_population_changes_nothing():
+    plan = _capped(99)
+    assert plan.summary.n_cells_exported == 12 and plan.summary.n_dropped_over_cap == 0
+
+
+def test_the_subsample_is_reproducible_so_a_re_export_replays_it():
+    """A re-export after adding a landmark must target the SAME cells, or the operator acquires a
+    different subsample of the same well and cannot tell which cells the earlier file named."""
+    assert _ids_by_well(_capped(2)) == _ids_by_well(_capped(2))
+
+
+def test_the_subsample_is_not_the_first_n_cells_in_segmentation_order():
+    """Segmentation-label order correlates with size and position; taking the head of each well would
+    select on the properties under study. 18 wells of 20 cells capped to 5 — at least one well must
+    reach past its first five, or the 'cap' is a systematic head-of-list filter."""
+    plan = _capped(5, wells=18, per_well=20)
+    by_well = _ids_by_well(plan)
+    # ids are assigned well-major in _well_cells, so a well's first five are its five lowest ids.
+    reached_past_the_head = 0
+    for _w, ids in by_well.items():
+        lo = min(ids)                            # a well's cells are a contiguous id block
+        if ids != set(range(lo, lo + 5)):
+            reached_past_the_head += 1
+    assert reached_past_the_head >= 10, (
+        f"only {reached_past_the_head} of 18 wells selected past their first five cells")
+
+
+def test_a_single_well_session_is_bounded_too():
+    """Cells with no 'well' are one well — the whole sample — so the setting bounds an ordinary
+    single-coverslip run as well as a slide."""
+    from raman.targeting.targeting_export import plan_gated_targets
+    cells = [{"id": i, "x": float(i), "y": float(i)} for i in range(1, 21)]
+    plan = plan_gated_targets(cells, None, {}, _identity_transform(), max_per_well=7)
+    assert plan.summary.n_cells_exported == 7 and plan.summary.n_dropped_over_cap == 13
+
+
+def test_the_cap_does_not_reorder_what_survives():
+    """The cap is a filter, not a shuffle: the visit order the seeded shuffle (or the input order)
+    established has to survive it, or an un-seeded export starts travelling the stage at random."""
+    plan = _capped(3, wells=2, per_well=5)
+    seen = [int(t.source_label) for f in plan.files for t in f.targets if t.kind == "cell"]
+    assert seen == sorted(seen), seen
+
+
+# ---- the estimate the operator reads before pressing Export ---------------- #
+
+def test_the_preview_states_the_acquisition_time_before_the_export():
+    from raman.targeting.targeting_export import format_plan_preview
+    s = _capped(0).summary                                   # 12 cells, 1 point each
+    lines = format_plan_preview(s, calibrated=True, rms_um=0.0, rms_max=5.0, scope="all gated cells",
+                               gate_desc="No fluorescence gate", blanks_placed=0,
+                               seconds_per_spectrum=30.0)
+    est = [ln for ln in lines if "acquisition time" in ln.lower()]
+    assert est, lines
+    assert "6 min" in est[0], est                             # 12 spectra x 30 s
+    assert "integration" in est[0].lower(), "the estimate has to say what it excludes"
+
+
+def test_no_integration_time_no_estimate_line():
+    """The control: an operator who has not typed an integration time is shown no number rather than
+    a fabricated one."""
+    from raman.targeting.targeting_export import format_plan_preview
+    lines = format_plan_preview(_capped(0).summary, calibrated=True, rms_um=0.0, rms_max=5.0,
+                                scope="all gated cells", gate_desc="No fluorescence gate",
+                                blanks_placed=0)
+    assert not [ln for ln in lines if "acquisition time" in ln.lower()]
+
+
+def test_the_preview_says_how_many_cells_the_cap_dropped():
+    from raman.targeting.targeting_export import format_plan_preview
+    lines = format_plan_preview(_capped(2).summary, calibrated=True, rms_um=0.0, rms_max=5.0,
+                                scope="all gated cells", gate_desc="No fluorescence gate",
+                                blanks_placed=0)
+    assert any("6" in ln and "cap" in ln.lower() for ln in lines), lines
+
+
+def test_the_export_button_path_honours_the_spin_box(tmp_path):
+    """End to end through the REAL export: the window's per-well setting reaches the written CSV."""
+    from raman.targeting.test_export_unification import _StubWindow, _Spin
+    st = {"bf_img": np.zeros((512, 512), dtype=np.uint8),
+          "landmarks": [{"label": "L0", "pixel": [0.0, 0.0], "stage": [0.0, 0.0], "z": None},
+                        {"label": "L1", "pixel": [100.0, 5.0], "stage": [100.0, 5.0], "z": None},
+                        {"label": "L2", "pixel": [95.0, 100.0], "stage": [95.0, 100.0], "z": None},
+                        {"label": "L3", "pixel": [3.0, 96.0], "stage": [3.0, 96.0], "z": None}],
+          "mosaic_cells": _well_cells({"A1": [(10, 10), (20, 20), (30, 30), (40, 40)],
+                                       "B1": [(60, 60), (61, 61), (62, 62), (63, 63)]}),
+          "fl": {"gates": {}}}
+    out = os.path.join(str(tmp_path), "slide.csv")
+    win = _StubWindow(st, out)
+    win._max_per_well_spin = _Spin(2)
+    msg = win._export_gated_targets()
+    assert not msg.startswith("ERROR"), msg
+    with open(out, newline="", encoding="latin-1") as f:
+        names = [row[0] for row in csv.reader(f) if row]
+    per_well = {}
+    for n in names:
+        per_well[n.split("__")[0]] = per_well.get(n.split("__")[0], 0) + 1
+    assert per_well == {"A1": 2, "B1": 2}, per_well
+
+
+def _preview_win(cells, *, max_per_well=0, integration=0.0, accum=1):
+    """A window stood up with the real export-panel LABEL, so the operator-visible text can be read
+    back rather than the return value of a formatter. pyqtgraph-style discipline: the assertion is on
+    the rendered widget, not on what we passed in."""
+    from qtpy.QtWidgets import QLabel, QPushButton
+    from raman.targeting.test_export_unification import _StubWindow, _Spin
+    st = {"bf_img": np.zeros((512, 512), dtype=np.uint8),
+          "landmarks": [{"label": "L0", "pixel": [0.0, 0.0], "stage": [0.0, 0.0], "z": None},
+                        {"label": "L1", "pixel": [100.0, 5.0], "stage": [100.0, 5.0], "z": None},
+                        {"label": "L2", "pixel": [95.0, 100.0], "stage": [95.0, 100.0], "z": None},
+                        {"label": "L3", "pixel": [3.0, 96.0], "stage": [3.0, 96.0], "z": None}],
+          "mosaic_cells": cells, "fl": {"gates": {}}}
+    win = _StubWindow(st, "unused.csv")
+    win._export_preview_lbl = QLabel()
+    win._export_btn = QPushButton()
+    win._max_per_well_spin = _Spin(max_per_well)
+    win._integration_spin = _Spin(float(integration))
+    win._accum_spin = _Spin(int(accum))
+    win._refresh_gate_channel_combo = lambda: None
+    win._refresh_export_gate_warning = lambda: None
+    win._refresh_export_preview()
+    return win._export_preview_lbl.text()
+
+
+def test_the_export_panel_the_operator_reads_shows_the_time_and_the_cap(_app):
+    cells = _well_cells({f"A{w + 1}": [(10.0 + i, 20.0 + i) for i in range(10)] for w in range(3)})
+    text = _preview_win(cells, max_per_well=4, integration=2.0, accum=3)
+    # 3 wells x 4 cells x 1 point = 12 spectra, at 2 s x 3 accumulations = 6 s each -> 1 min 12 s.
+    assert "Estimated acquisition time: 1 min 12 s" in text, text
+    assert "18 over the cap of 4/well" in text, text
+
+
+def test_the_export_panel_shows_no_time_when_no_integration_was_typed(_app):
+    """The control: the estimate appears because an integration time exists, not unconditionally."""
+    cells = _well_cells({"A1": [(10.0, 20.0)]})
+    assert "acquisition time" not in _preview_win(cells, integration=0.0)
