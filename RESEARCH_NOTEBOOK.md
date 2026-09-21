@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-409 entries across 4 months, newest first — the same order as the notebook itself.
+410 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 52 entries
+### 2026-09 — 53 entries
 
+- 2026-09-21 — [The derived well scale was announced but never adopted on a reopen, and a hand-placed circle could become the slide's ruler](#2026-09-21--the-derived-well-scale-was-announced-but-never-adopted-on-a-reopen-and-a-hand-placed-circle-could-become-the-slides-ruler)
 - 2026-09-21 — [A well slide's pixel size comes from the wells themselves, and the debris rule is converted at it rather than borrowed](#2026-09-21--a-well-slides-pixel-size-comes-from-the-wells-themselves-and-the-debris-rule-is-converted-at-it-rather-than-borrowed)
 - 2026-09-20 — [What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports](#2026-09-20--what-a-pdms-well-actually-looks-like-to-a-detector-four-measurements-that-each-overturned-an-assumption-and-a-detector-that-finds-every-well-on-all-four-real-exports)
 - 2026-09-20 — [The second slide's wells, cell by cell: a seeding gradient across the columns, and why giving Cellpose the fluorescence channel does not improve segmentation](#2026-09-20--the-second-slides-wells-cell-by-cell-a-seeding-gradient-across-the-columns-and-why-giving-cellpose-the-fluorescence-channel-does-not-improve-segmentation)
@@ -444,6 +445,114 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-21 — The derived well scale was announced but never adopted on a reopen, and a hand-placed circle could become the slide's ruler
+
+### Motivation
+
+Three review findings against the well-scale work of earlier the same day. Two of them are about the
+number that multiplies every cell area on the slide, and the first is the kind of bug that is worse than
+having no feature at all: the app told the operator a scale was in force while nothing used it.
+
+**The reopen path never adopted the scale.** The live sync (`_sync_slide_regions_from_boxes`) calls
+`_apply_well_geometry_scale()` before it refreshes the summary. The restore path — `_restore_slide_regions`
+→ `_restore_region_boxes` → `_refresh_slide_regions_summary` — did not, and the targeting manifest saved
+neither the derived µm/px nor the millimetres it was derived from. So a panel restored from a real saved
+session had `measurement_scale(state) == (None, None)` while its own summary read *"These wells imply
+25.0000 µm/px, from the 6.00 mm diameter you entered … Every cell area on this slide is reported in µm²
+through it, and the debris rule's 450 µm² cutoff is converted with it."* At the bench that is: Herb reopens
+his well slide, the Slide Wells panel says the scale is being used, Gate and Counts shows "—" in every area
+column, and Remove Debris refuses because *this image has no pixel size*. Two messages contradicting each
+other, and the debris rule dead until he happens to nudge a circle or the spin box. It also meant the guard
+added the same morning — only a `well_geometry` scale may be inverted back into a well size — could never
+fire on the path it was written for, because nothing on that path had a `well_geometry` scale to invert.
+
+**A hand-placed circle could become the ruler.** `well_size_summary` returns the mean over the *fitted*
+circles and falls back to the mean over the operator-edited ones (`group = fitted or recs`), deliberately:
+"how big are these" is still an honest question about outlines somebody drew, and the panel prints the
+answer. But `_apply_well_geometry_scale` did not look at the `n_fit` it was handed, so with every circle
+dragged it wrote that fallback to `image_um_per_px` under provenance `well_geometry` — a scale derived from
+where the operator let go of the mouse, recorded as a measurement, contradicting both its own docstring and
+this notebook's claim that only fitted circles are averaged. Reachable on the real single-well export
+(`Untreated pHDF 10x Single 6 mm PDMS Well.tif`): one detected circle, the operator drags its edge out to
+the wall, and the slide has no fit left.
+
+**A measured number was restated and disagreed with its source.** Two new test docstrings attributed
+6,560 px to "the real slide's mean fitted diameter" and derived 0.914634 µm/px from it. The recorded
+measurement is a mean fitted diameter of **6,557.0 px**, which over a 6.000 mm punch implies **0.915053**
+µm/px (the 2026-09-20 detector entry). 6,560 px is one well's row label from an older entry, not the mean —
+and this is the number a methods section would quote as the slide's pixel size.
+
+### What was implemented
+
+`_restore_region_boxes` now ends by adopting the scale its own wells imply, exactly as the live sync does —
+but **only into an empty slot**, that is, when `image_um_per_px` is None. The manifest gained
+`well_diameter_mm`, the millimetres the operator stated, and `_restore_params` puts them back in the entry
+**before** the wells and the regions restore, with the spin box's signals blocked. The derived µm/px is
+still not saved.
+
+`_fitted_mean_radius()` is the new single gate between the outlines and the slide's pixel size: it returns
+the mean radius over the fitted circles, or None when nothing was fitted. Both the writer
+(`_apply_well_geometry_scale`) and the sentence the operator reads (`_well_scale_text`) go through it, so a
+slide with no fit gets no scale and states none — the same answer a coverslip slide already gets.
+`_well_scale_text` also stops claiming the areas and the cutoff are converted through a scale nothing has
+adopted: it says "nothing is using it yet" and names what to press.
+
+The two cited numbers now cite the recorded measurement (6,557.0 px → 0.915053 µm/px). The only assertion
+that moved with them is the debris-gating probe's large-object cutoff, 2,391 → 2,389 px²; the 538 px²
+minimum is the same at both scales and still distinct from the shipped 517, which is what that test exists
+to show.
+
+### Methodological decisions
+
+- **A reopen fills an empty slot; it never replaces a standing scale.** A reopen is not the operator
+  restating the well size, so it must not overrule a scale the image itself carries — and it must not
+  re-derive a `well_geometry` scale that is already standing, because the entry holds two decimals and
+  re-deriving through them moves the stored number by ~0.01% merely because a session was reopened. The
+  saved scale is the one the data was judged by. That drift is what `_restore_well_diameter_entry` exists
+  to prevent, and the empty-slot condition is what keeps this addition from reintroducing it: mutating it
+  to `if True` turns that earlier test red.
+- **The millimetres are saved, not the derived µm/px.** The operator's statement is the primary datum, and
+  the derived scale is `mm × 1000 ÷ measured diameter`, so re-deriving from the saved millimetres over the
+  saved circles reproduces the same float exactly — the reopened slide is judged by the number the save was
+  judged by, and the entry in front of the operator is the one they typed rather than a 6.00 mm default.
+  Saving both would put one measurement in two places and let the two disagree.
+- **The restore of that entry is signal-blocked, and that is load-bearing.** At that point in a session
+  load the canvas still holds the *outgoing* slide's outlines (`_restore_region_boxes` clears them, and it
+  runs afterwards), so a live `valueChanged` would derive the incoming slide's pixel size from the last
+  slide's wells and leave it standing — which would then also block the honest derivation at the end of the
+  restore, since that one only fills an empty slot.
+- **No fitted circle is no ruler.** A drag is a framing action, not a measurement, and a scale taken from
+  it would rest every cell area on the slide, and the converted 450 µm² debris cutoff, on the operator's
+  mouse while calling it `well_geometry`. What does *not* change: the panel still reports the mean over
+  hand-placed outlines as their size, and a `well_geometry` scale already adopted from a fit is **not**
+  revoked when the operator later drags that circle — it was derived from a fit at the time it was derived,
+  which is exactly what its provenance claims. Only the derivation of a *new* scale is refused.
+- **The measured diameter lives in the notebook entry that measured it.** Code cites 6,557.0 px and derives
+  from it rather than carrying a second copy of the number.
+
+### Verification
+
+TDD throughout: six new tests in `test_slide_wells_panel.py`, written first and watched fail — the reopen
+adoption failed with `(None, None)`, the manifest round trip with a `KeyError` — then the implementation.
+
+Every new guard was mutation-proven, one statement reverted at a time, the named test seen red, the
+statement restored: the `n_fit` gate (`return mean_r if n_fit else None` → `return mean_r`), the new
+`_apply_well_geometry_scale()` call on the restore, its empty-slot condition (→ `if True`), the "nothing is
+using it yet" branch (→ `if False`), the manifest key, the entry's restore, and the `blockSignals(True)`
+around it. Each turned red exactly the test written for it, and nothing else that was not also about it.
+
+Files run: `test_slide_wells_panel.py` (56 passed), then `test_targeting_window.py`,
+`test_crop_frame_interlock.py`, `test_well_swap.py` and `test_well_slide_segmentation.py` (392 together),
+and `test_debris_gating.py` with `test_image_scale.py` (50). Static guards: `test_codebase_metrics`,
+`test_ui_titlecase`, `test_no_bare_prints`, `test_self_attrs_exist`, `test_no_dangling_globals`,
+`test_body_identity`, `test_no_conditional_state_restore`, `test_targeting_surface` — which caught the
+undeclared `_slide_wells_diameter_mm` on `SessionMixin`, now declared in the surface contract — and
+`test_research_notebook_toc`.
+
+And the `slide_wells` GUI flow against the real window, unchanged at **38/38 steps**: its stand-in slide
+keeps five fitted circles after the flow's nudge, so the new "no fit, no ruler" rule correctly does not
+fire there.
+
 ## 2026-09-21 — A well slide's pixel size comes from the wells themselves, and the debris rule is converted at it rather than borrowed
 
 ### Motivation
@@ -555,8 +664,9 @@ And the `slide_wells` GUI flow, which drives the real window as an operator does
 derived scale on screen in the panel's own summary, the stored policy carrying `um_per_px_source:
 'well_geometry'` beside the converted `min_area_px`, and a median cell area of **484.1 µm²** in a Gate and
 Counts table that had nothing to put in that column before. The flow's synthetic slide is a 1/27-scale
-model (r = 120 px where the real slide fits ~3,280), so it is now told what it stands for — the diameter
-entry is set to the millimetres that put it at the scale the rule was validated at — and a step asserts
+model (r = 120 px against the real slide's recorded mean fitted diameter of 6,557.0 px), so it is now told
+what it stands for — the diameter entry is set to the millimetres that put it at the scale the rule was
+validated at — and a step asserts
 that the converted cutoff lands within 5% of the shipped 517 px². Run it against the real slide with
 `--slide "data/slide_wells_real/Full Slide All Wells 10x.tif" --wells 18`, where 6.00 mm is the default and
 no such adjustment applies.

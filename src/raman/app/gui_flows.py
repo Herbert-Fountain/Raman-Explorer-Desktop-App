@@ -1172,10 +1172,11 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
 
     # --- the wells are a ruler: this slide's pixel size, from its own geometry --------------------
     # The operator states the moulded diameter and the fitted circles supply the pixels. On a REAL slide
-    # that is 6 mm, the shipped default. The stand-in is a 1/27-SCALE MODEL of one — r=120 px where the
-    # real slide fits ~3,280 — so 6 mm here would mean 25 µm pixels, and the debris rule's 450 µm² would
-    # come out under one pixel: the flow would then be checking the rule at a cutoff no slide has. So the
-    # model is told what it stands for, which is the same slide at the scale the rule was VALIDATED at.
+    # that is 6 mm, the shipped default. The stand-in is a 1/27-SCALE MODEL of one — r = 120 px where the
+    # real slide's recorded mean fitted diameter is 6,557.0 px — so 6 mm here would mean 25 µm pixels, and
+    # the debris rule's 450 µm² would come out under one pixel: the flow would then be checking the rule at
+    # a cutoff no slide has. So the model is told what it stands for, which is the same slide at the scale
+    # the rule was VALIDATED at.
     mm_spin = getattr(tw, "_slide_wells_diameter_mm", None)
     step("the operator can state the well diameter in millimetres", mm_spin is not None,
          f"default {mm_spin.value() if mm_spin is not None else None} mm")

@@ -122,8 +122,10 @@ def test_a_moulded_well_diameter_over_its_measured_one_is_a_scale():
     """Both real well slides carry no scale at all, and the objective formula is WRONG on them (0.755
     µm/px where the wells imply ~0.93 — measured, see the notebook). What the slide does carry is
     eighteen 6 mm wells, fitted to ~1.6%, so the moulded size over the measured diameter IS a scale."""
-    # 6.00 mm moulded over the real slide's mean fitted diameter of 6,560 px.
-    assert isc.well_geometry_um_per_px(6.0, 6560.0) == pytest.approx(0.914634, abs=1e-6)
+    # 6.00 mm moulded over the real 18-well slide's mean fitted diameter, which is 6,557.0 px — the
+    # measurement is recorded once, in the 2026-09-20 detector entry, and cited here rather than
+    # restated. (6,560 px is one well's row label from an older entry, not the mean.)
+    assert isc.well_geometry_um_per_px(6.0, 6557.0) == pytest.approx(0.915053, abs=1e-6)
     # Exactly inverse in the diameter: the second real slide's wells are about half as many pixels
     # across, so its pixels are about twice the size (culture_array_9_20 — no scale tag either).
     assert isc.well_geometry_um_per_px(6.0, 3072.0) == pytest.approx(1.953125, abs=1e-9)

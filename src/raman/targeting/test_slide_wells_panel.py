@@ -1076,6 +1076,170 @@ def test_a_restored_scale_from_ANOTHER_source_leaves_the_entry_alone(_app):
     assert f._state["image_um_per_px"] == pytest.approx(0.698), "and that scale still stands"
 
 
+def test_a_reopened_slide_ADOPTS_the_scale_its_own_wells_imply(_app):
+    """The state the manifest ACTUALLY produces: the circles and the millimetres come back, the derived
+    µm/px was never saved. Nothing on the reopen path adopted it, so ``measurement_scale`` returned
+    (None, None) — every area column in Gate and Counts "—" and Remove Debris refusing for want of a
+    pixel size — while this panel's summary told the operator the scale was in force and the debris
+    cutoff converted through it. The live sync adopts it after every edit to the outlines; a reopen has
+    to do the same, or the rule is dead until the operator happens to nudge a circle.
+
+    4.80 mm is DISTINCT from the 6.00 mm default (and gives a round 20 µm/px over these 240 px), so a
+    reopen that re-derives at the default fails here instead of passing on the default's own number.
+    """
+    from raman.imaging.image_scale import measurement_scale
+    from raman.targeting.targeting_session import SessionMixin
+    circle = {"kind": "circle", "cx": 400.0, "cy": 400.0, "r": 120.0,
+              "fit": {"rms_px": 0.2, "inlier_frac": 1.0, "radius_fixed": False}}
+    f, _cov, _host = _panel()
+    assert measurement_scale(f._state) == (None, None), \
+        "control: the manifest carries no scale keys at all, so the reopen starts with none"
+    f._slide_wells_diameter_mm.setValue(4.80)          # the millimetres the manifest does carry
+    # Driven through the REAL restorers, in the order _restore_params calls them.
+    SessionMixin._restore_slide_wells(f, {"A1": dict(circle)})
+    SessionMixin._restore_slide_regions(f, {"A1": [280, 280, 240, 240]})
+    assert measurement_scale(f._state) == (pytest.approx(20.0), "well_geometry")
+    assert "20.0000 µm/px" in f._slide_regions_summary_lbl.text()
+
+
+def test_the_summary_does_not_claim_a_scale_is_in_force_while_nothing_uses_it(_app):
+    """What the panel may say when the wells imply a scale that nothing has adopted. The two messages an
+    operator sees have to agree: a summary reading "every cell area on this slide is reported in µm²
+    through it" beside a Gate and Counts table of "—" and a Remove Debris refusal teaches them to
+    distrust the panel, and it is the panel that is wrong."""
+    circle = {"kind": "circle", "cx": 400.0, "cy": 400.0, "r": 120.0,
+              "fit": {"rms_px": 0.2, "inlier_frac": 1.0, "radius_fixed": False}}
+    f, _cov, _host = _panel({"slide_regions": {"A1": (280, 280, 240, 240)},
+                             "slide_region_wells": {"A1": circle}})
+    f._slide_wells_diameter_mm.setValue(4.80)
+    f._restore_region_boxes()
+    # Put the slide back to having no scale, which is the only way to reach the sentence now that a
+    # reopen adopts one: the text is what a state with no scale in it may say.
+    f._state["image_um_per_px"] = None
+    f._state["image_um_per_px_source"] = None
+    said = f._well_scale_text()
+    assert "20.0000 µm/px" in said and "4.80 mm" in said, said
+    assert "nothing is using it yet" in said, said
+    assert "450 µm² cutoff is converted with it" not in said, \
+        "a scale no area is computed through must not be described as converting the cutoff"
+    # The control: with that same scale adopted, the sentence DOES claim the areas and the cutoff.
+    f._apply_well_geometry_scale()
+    assert "450 µm² cutoff is converted with it" in f._well_scale_text()
+
+
+def test_a_slide_whose_every_circle_WAS_PLACED_BY_HAND_is_given_no_pixel_size(_app):
+    """A drag is not a ruler. ``well_size_summary`` falls back to the mean over hand-placed circles —
+    the honest answer to "how big are these" — but a scale derived from it puts every cell area on the
+    slide, and the debris rule's converted 450 µm² cutoff, on where the operator let go of the mouse,
+    recorded as a measurement under provenance ``well_geometry``. Reachable on the real single-well file
+    (``Untreated pHDF 10x Single 6 mm PDMS Well.tif``): one detected circle, the operator drags its edge
+    out to the wall, and the slide has no fitted circle left."""
+    byhand = {"kind": "circle", "cx": 400.0, "cy": 400.0, "r": 120.0, "operator_edited": True,
+              "fit": {"rms_px": None, "inlier_frac": None, "radius_fixed": False}}
+    f, _cov, _host = _panel({"slide_regions": {"A1": (280, 280, 240, 240)},
+                             "slide_region_wells": {"A1": byhand}})
+    f._restore_region_boxes()
+    assert f._state.get("image_um_per_px") is None, "a hand-placed outline is not a measured diameter"
+    assert f._state.get("image_um_per_px_source") is None
+    assert f._well_scale_text() == "", "and the summary states no scale it cannot derive"
+    # The control: the SAME outline with its fit intact IS a ruler, so this test cannot pass for a
+    # panel that derives no scale at all.
+    fitted = {**byhand, "operator_edited": False,
+              "fit": {"rms_px": 0.2, "inlier_frac": 1.0, "radius_fixed": False}}
+    g, _cov2, _host2 = _panel({"slide_regions": {"A1": (280, 280, 240, 240)},
+                               "slide_region_wells": {"A1": fitted}})
+    g._restore_region_boxes()
+    assert g._state["image_um_per_px"] == pytest.approx(25.0)
+    assert g._state["image_um_per_px_source"] == "well_geometry"
+
+
+def test_the_well_DIAMETER_the_operator_STATED_survives_a_save_and_reload(_app, tmp_path, monkeypatch):
+    """The entry is the operator's statement about their own slide, and nothing else in a saved session
+    can reconstruct it — the derived µm/px is not in the manifest either. So a reopened slide re-derived
+    at the 6.00 mm default, silently rescaling every cell area on it.
+
+    Asserted on the manifest the REAL ``_save_session`` assembles and then back through the REAL
+    ``_restore_params``, not on source text: a source match is still satisfied by a commented-out line.
+    The restore half also pins the ORDER — the millimetres have to be in the entry before the regions
+    restore adopts a scale from them, or the reopen adopts at the default after all.
+
+    5.50 mm is DISTINCT from the default, so an entry that never round-tripped fails here."""
+    import json
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    from raman.core import app_state as _app_state, qt_worker as _qw
+    from raman.targeting.targeting_session import SessionMixin
+
+    pf, _pcov, _phost = _panel()             # a REAL well-diameter entry, kept alive by _phost
+    spin = pf._slide_wells_diameter_mm
+    spin.setValue(5.50)
+
+    bf = tmp_path / "slide_bright_field.png"
+    bf.write_bytes(b"")          # only its existence is checked here; the byte read is the worker's job
+    ns = MagicMock()
+    ns._state = _app_state.AppState()
+    ns._state["bf_img"] = np.zeros((120, 100), dtype=float)
+    ns._state["bf_path"] = str(bf)
+    ns._state["session_path"] = str(tmp_path / "slide.zip")   # already named, so no Save-As dialog
+    ns._slide_wells_diameter_mm = spin
+    # The zip write is the one part of a save that leaves this process; inline, the assertion reads the
+    # manifest the main-thread half actually built.
+    monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
+    SessionMixin._save_session(ns)
+    manifest = ns._write_session_zip.call_args[0][0]["manifest"]
+    assert manifest["well_diameter_mm"] == pytest.approx(5.50)
+
+    # ...and back in, through JSON (it is serialised into the bundle) and the real restore.
+    reopened = MagicMock()
+    reopened._state = _app_state.AppState()
+    reopened._slide_wells_diameter_mm = spin
+    spin.setValue(6.00)                      # the default a reopen would otherwise derive at
+    when_regions = {}
+    reopened._restore_slide_regions = lambda _rec: when_regions.setdefault("mm", spin.value())
+    serialised = json.loads(json.dumps({"well_diameter_mm": manifest["well_diameter_mm"]}))
+    SessionMixin._restore_params(reopened, {}, serialised, [], str(bf))
+    assert spin.value() == pytest.approx(5.50), "the millimetres the operator stated must come back"
+    assert when_regions["mm"] == pytest.approx(5.50), \
+        "and be in the entry BEFORE the regions restore derives this slide's scale from them"
+
+
+def test_restoring_the_millimetres_does_not_rescale_by_the_OUTGOING_slides_wells(_app):
+    """Why that restore is signal-blocked. At that point in the load the canvas still holds the
+    PREVIOUS session's outlines — ``_restore_region_boxes`` clears them, and it runs afterwards — so a
+    live ``valueChanged`` would derive THIS slide's pixel size from the LAST slide's wells and leave it
+    standing, which then also blocks the honest derivation at the end of the restore.
+
+    The outgoing well is r = 500 px against the incoming 3.00 mm, so the wrong answer (3.0000 µm/px) is
+    nowhere near any right one."""
+    import json
+    from unittest.mock import MagicMock
+
+    from raman.core import app_state as _app_state
+    from raman.targeting.targeting_session import SessionMixin
+
+    pf, _pcov, _phost = _panel()
+    spin = pf._slide_wells_diameter_mm
+    prev = {"kind": "circle", "cx": 800.0, "cy": 800.0, "r": 500.0,
+            "fit": {"rms_px": 0.2, "inlier_frac": 1.0, "radius_fixed": False}}
+    SessionMixin._restore_slide_wells(pf, {"A1": prev})
+    SessionMixin._restore_slide_regions(pf, {"A1": [300, 300, 1000, 1000]})
+    assert pf._state["image_um_per_px"] == pytest.approx(6.0), "control: that slide had a scale of its own"
+    # The incoming session: its own bright field is loaded first, and a file with no scale leaves none
+    # (targeting_display._apply_bf_loaded assigns it unconditionally).
+    pf._state["image_um_per_px"] = None
+    pf._state["image_um_per_px_source"] = None
+    reopened = MagicMock()
+    reopened._state = pf._state                       # the same AppState the panel writes into
+    reopened._slide_wells_diameter_mm = spin
+    SessionMixin._restore_params(reopened, {}, json.loads('{"well_diameter_mm": 3.0}'), [], "p")
+    assert spin.value() == pytest.approx(3.00)
+    assert pf._state.get("image_um_per_px") is None, \
+        "the entry was restored against the outgoing slide's outlines and scaled this slide by them"
+    assert isinstance(pf._state, _app_state.AppState)  # a routed key set to None, never popped
+
+
 def test_the_well_scale_decision_keeps_provenance_out_of_the_panel(_app):
     """The pure half, probed with DISTINCT values so a swapped argument cannot round-trip: 6 mm over a
     3,000 px RADIUS is 1.0 µm/px, and reading the radius as the diameter would give 2.0."""

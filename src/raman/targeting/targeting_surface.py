@@ -99,6 +99,9 @@ class _TargetingSurface(Protocol):
     _slide_regions_save_btn: "QPushButton"     # SlideRegionsMixin
     _slide_regions_summary_lbl: "QLabel"       # SlideRegionsMixin
     _slide_regions_coverage_lbl: "QLabel"      # SlideRegionsMixin
+    # The well diameter the operator states, which is this slide's ruler: SlideRegionsMixin derives
+    # image_um_per_px from it, and SessionMixin saves and restores the millimetres.
+    _slide_wells_diameter_mm: "QDoubleSpinBox"  # SlideRegionsMixin + SessionMixin
     _lbl_fb_status: "QLabel"
     _lbl_focus_accuracy: "QLabel"
     _lbl_laser_spot: "QLabel"

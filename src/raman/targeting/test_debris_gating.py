@@ -551,10 +551,11 @@ def test_remove_debris_refuses_a_slide_with_no_pixel_size_and_names_the_control(
 
 def test_remove_debris_converts_the_rules_areas_at_THIS_slides_scale(monkeypatch):
     """The scale reaches the thresholds, not just the record. Probed at the well-geometry scale of the
-    real 18-well slide (0.914634 µm/px, from 6 mm over 6,560 px), which is distinct from the 0.933 the
-    rule was validated at — so a handler that passed the shipped constants, or echoed the validated
-    scale, fails. The provenance travels with it: the same 538 px² means one physical area under a scale
-    measured from the slide's own wells and another under a landmark fit."""
+    real 18-well slide — 0.915053 µm/px, which is 6.00 mm over the mean fitted diameter of 6,557.0 px
+    recorded in the 2026-09-20 detector entry — and that is distinct from the 0.933 the rule was
+    validated at, so a handler that passed the shipped constants, or echoed the validated scale, fails.
+    The provenance travels with it: the same 538 px² means one physical area under a scale measured from
+    the slide's own wells and another under a landmark fit."""
     from raman.imaging import debris_filter as dbf
     seen = {}
 
@@ -562,15 +563,15 @@ def test_remove_debris_converts_the_rules_areas_at_THIS_slides_scale(monkeypatch
         seen.update(kw)
         return {"verdicts": {}, "policy": dict(_POLICY), "refused": [], "cancelled": False}
 
-    ns = _remove_ns(_handler_cells(), um_per_px=None, image_um_per_px=0.914634,
+    ns = _remove_ns(_handler_cells(), um_per_px=None, image_um_per_px=0.915053,
                     image_um_per_px_source="well_geometry")
     _patch_rule_and_worker(monkeypatch, _record_call)
     ns._on_remove_debris()
 
-    assert seen["min_area_px"] == 538 and seen["large_area_px"] == 2391
-    assert seen["min_area_px"] == dbf.thresholds_for_scale(0.914634)["min_area_px"]
+    assert seen["min_area_px"] == 538 and seen["large_area_px"] == 2389
+    assert seen["min_area_px"] == dbf.thresholds_for_scale(0.915053)["min_area_px"]
     assert seen["min_area_px"] != dbf.MIN_AREA_PX, "control: this scale is NOT the validated one"
-    assert seen["um_per_px"] == pytest.approx(0.914634)
+    assert seen["um_per_px"] == pytest.approx(0.915053)
     assert seen["um_per_px_source"] == "well_geometry"
 
 
