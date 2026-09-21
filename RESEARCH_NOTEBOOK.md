@@ -19,13 +19,14 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-416 entries across 4 months, newest first — the same order as the notebook itself.
+417 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 59 entries
+### 2026-09 — 60 entries
 
 - 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
 - 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
 - 2026-09-21 — [Every exported point names its well, and the run-time estimate is the file's own count](#2026-09-21--every-exported-point-names-its-well-and-the-run-time-estimate-is-the-files-own-count)
+- 2026-09-21 — [The image scale no longer changes behind the operator's back: an untouched well diameter is not a measurement, and the well-slide cell diameter is a size in µm, not 90 px](#2026-09-21--the-image-scale-no-longer-changes-behind-the-operators-back-an-untouched-well-diameter-is-not-a-measurement-and-the-well-slide-cell-diameter-is-a-size-in-µm-not-90-px)
 - 2026-09-21 — [The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess](#2026-09-21--the-generalising-well-detector-in-the-application-what-survived-the-port-what-was-dropped-as-unsafe-and-the-two-crops-that-now-refuse-rather-than-guess)
 - 2026-09-21 — [The derived well scale was announced but never adopted on a reopen, and a hand-placed circle could become the slide's ruler](#2026-09-21--the-derived-well-scale-was-announced-but-never-adopted-on-a-reopen-and-a-hand-placed-circle-could-become-the-slides-ruler)
 - 2026-09-21 — [A well slide's pixel size comes from the wells themselves, and the debris rule is converted at it rather than borrowed](#2026-09-21--a-well-slides-pixel-size-comes-from-the-wells-themselves-and-the-debris-rule-is-converted-at-it-rather-than-borrowed)
@@ -858,6 +859,250 @@ must say which well it belongs to, and a number on screen must be the number the
 - Not run: the full suite (by rule), and the opt-in GUI goldens. The `targeting_setup` and
   `targeting_bands_computed` tree goldens record the old headline ("… spots × …") and note text and will
   need re-blessing.
+## 2026-09-21 — The image scale no longer changes behind the operator's back: an untouched well diameter is not a measurement, and the well-slide cell diameter is a size in µm, not 90 px
+
+### Motivation
+
+A headless dry run drove the real application through the 2026-09-20 culture array (15 wells) and
+checked every exported stage coordinate against a known ground-truth transform. The coordinates were
+right. The pixel size behind every cell area was not under the operator's control, and three
+adversarial verifiers reproduced it in the running app:
+
+- The operator picked **Imaging objective 10×**, which puts the Keyence table's **0.754884 µm/px** in
+  force under provenance `objective`. Pressing **Find Wells** then replaced it with **1.9157 µm/px**
+  (`well_geometry`) — the Slide Wells panel's *untouched* 6.00 mm default diameter over the 3,132 px the
+  wells measure. That was announced only as one status-log line; the green scale label and the hidden
+  pixel-size widget (which draws the scale bar and converts the segmentation diameter) kept reading 0.755.
+- Re-picking the objective restored 0.755, and the **next** Find Wells silently put 1.9157 back.
+- After the re-pick the panel's summary still said *"These wells imply 1.9157 µm/px … Every cell area on
+  this slide is reported in µm² through it"* while 0.754884 was in force: its words were computed from
+  the wells, not from `measurement_scale`, which is what the areas actually use.
+
+The consequence for the data: every area moves by (1.9157 / 0.754884)² = **6.44×**, and on this slide the
+debris rule removed **10 objects instead of 805**. Herb does not know this slide's well diameter, so the
+6.00 mm was nobody's statement about it.
+
+The same run found the same fault in a second place — a pixel count standing in for a physical size. The
+well-slide segmentation default was a fixed **90 px**, validated on the 18-well slide at 0.933 µm/px
+(84 µm of cell). On the culture array it gave **2,821** objects against **4,021** at Cellpose's auto
+diameter — 30% fewer — and emptier edge wells (A1: 6 against 21; C1: 2 against 26).
+
+### What was implemented
+
+**The well-diameter entry starts "Not set"** (its minimum, 0.0, shown as the words "Not set"), and a
+wells scale is only ever derived from a diameter the operator entered. The rule for when that scale is
+in force (`targeting_slide_regions._apply_well_geometry_scale`):
+
+- **Entering the diameter is the request.** With fitted wells on the image, the wells' scale goes into
+  force at once — replacing the objective's, which the log and the panel both name. With no wells yet
+  (the form filled in before Find Wells is pressed, the natural order), the request is **held**, stamped
+  with the scale standing in the slot and the image it was made on; Find Wells carries it out, **unless
+  the slot has changed in between** — an objective picked after the diameter is the operator's later
+  word. A held request is carried out once.
+- **Find Wells, and any other change to the circles, asks for nothing.** It never replaces the objective,
+  and never fills an empty slot from an entry made on another image. The one thing it does is re-derive a
+  wells scale that is *already* in force, because that scale is defined as the entry over the wells and
+  the wells were just re-measured; the source stays the operator's choice.
+- **Setting the entry back to "Not set" withdraws** the scale derived from it, and puts back what it
+  replaced on the same image — the objective is re-stated by its own handler, so slot, label and widget
+  agree. With nothing to put back the slide has no pixel size, and says so.
+- **What shows a scale follows it.** Adopting the wells' scale now also writes the green scale label
+  (*"Scale: 1.9157 µm/px (from the 6.00 mm well diameter you entered)"*) and the hidden pixel-size widget,
+  as the objective and metadata writers already did — except on a reopen (below).
+
+**The summary describes the scale in force** (`_well_scale_text`), from `measurement_scale`, with its
+source named from one table (`image_scale.SCALE_SOURCE_WORDS`) — *"Pixel size in force: 0.7549 µm/px,
+from the imaging objective you picked"* — and is re-stated the moment the scale is written, an objective
+pick included (see *Corrections after adversarial review*, below). When an entered diameter and another source both exist it adds
+the disagreement as a number: with the objective in force, *"Cross-check: the 6.00 mm well diameter you
+entered over the 3,132 px these wells measure implies 1.9157 µm/px, 154% away"*; with the wells in force,
+*"It replaced the 0.7549 µm/px from the imaging objective you picked, 154% away — check the well diameter
+you entered, and whether the image was saved at full resolution."* With no scale at all it says so and
+names the two controls that give one. Where it sends the operator back to the entry, it names a gesture
+the entry responds to: *"type 0 in the well diameter so it reads Not set, then enter the diameter
+again"*.
+
+**The well-slide cell diameter is a physical size.** `segment_mosaic.WELL_SLIDE_DIAMETER_UM` = 90 px ×
+0.933 µm/px = **83.97 µm**, and `well_slide_diameter_px(um_per_px)` converts it at the scale in force.
+It is offered (once per image, only over an auto diameter, never over a recorded segmentation — all as
+before) at a **trusted** scale, meaning one whose source is recorded: the landmark fit, the image's own
+metadata, the objective the operator picked, or the well diameter they entered. With none in force the
+diameter stays **0 (auto)** and is **owed** to the image: it is set at the first moment a trusted scale
+comes into force, unless the operator has chosen a diameter in between, and the log says so. The log line
+states the diameter in px and µm and where the µm/px came from. A new image takes back a diameter the
+*app* set, so one image's default is never re-derived through the next image's pixel size.
+
+### Methodological decisions
+
+- **A default is not a measurement.** A number the operator never typed cannot become the scale of every
+  area on a slide. The entry's emptiness is also saved: a session saved with it "Not set" stores 0.0 and
+  reopens with no wells scale. So is *which* scale was in force (below). *Sessions saved before this
+  change* carry neither, and reopen as they always did — the wells' scale derived from whatever the entry
+  held, usually the 6.00 mm default — because a reopen cannot tell an untouched default from a typed
+  6.00, and that is the scale those sessions' data were judged by.
+- **The objective the operator picked is trusted, and the cross-check is what catches it being wrong.**
+  The two sources disagree on both real well slides: 0.755 against 0.936 on the 18-well slide (6 mm over
+  the 6,408 px the generalising detector measures), a real 24%; 0.755 against 1.9157 on the culture array
+  *if* its wells are 6 mm, a 2.54× factor. A factor that size is what a save-time downsample produces
+  (this project has measured a 4.5× one on another Keyence export), and it would equally be produced by
+  wells that are not 6 mm. This change does not decide which: it puts the number in front of the operator.
+- **The percentage is always taken against the non-wells scale**, so the cross-check reads the same
+  whichever of the two is in force (0.936 against 0.755 is 24%, not 19%).
+- **The metadata rule is unchanged:** a file's own embedded scale stands over the wells even when the
+  operator enters a diameter; the wells are shown beside it with the disagreement.
+- **A reopen puts back the scale that was in force, and no other** (corrected the same day — the first
+  version of this paragraph described a reopen that derived the wells' scale from the saved entry
+  whenever it was set, which is the second blocker below). The manifest records the source of the scale
+  in force, `image_um_per_px_source`, and its value, `image_um_per_px` — except for a wells scale, whose
+  value is left out: it is the saved millimetres over the saved circles, re-derived from them exactly,
+  and one measured number lives in one place. On reopen a wells scale is re-derived; the objective's, or
+  the file's own metadata's, is put back as saved, and its origin named on the green label; no scale
+  saved is no scale. A reopen does not move the pixel-size widget: it is saved with the session and the
+  recorded segmentation diameter is restored against it, and it already equals the scale restored beside
+  it. A dragged circle is still not a ruler — the scale is derived over fitted circles only, as before.
+- **Withdrawing to nothing leaves the widget alone**, for the same reason in the other direction: moving
+  it to the 0.363 placeholder would silently turn the operator's µm diameter into a very different pixel
+  count through a pixel size nobody measured.
+- **The 90 px default is unchanged where it was validated, and now moves with the scale everywhere
+  else.** At 0.933 µm/px the conversion returns exactly 90; on the 18-well slide at 6 mm over 6,408 px
+  (0.9363 µm/px) it is still 90. At the culture array's objective scale it is **111 px**; at 6 mm over its
+  wells, **44 px**. *Not measured:* segmentation was not re-run on the culture array at 111 or 44 px, so
+  whether either beats auto there is open — and 111 px is further from auto than the 90 px that already
+  lost 30% of the objects, which is one more reason the objective scale on that file deserves the
+  cross-check above.
+- **The default no longer holds its pixels across a scale change.** It used to be pinned in pixels (so
+  "90 px at both scales"); as a physical size it follows the ordinary rule, keeping the µm and
+  re-deriving the pixels. Measured in the real app: offered at 111 px (83.8 µm) under the objective, it
+  became 44 px when the 6.00 mm entry put 1.9157 in force, and 111 px again when the objective was
+  re-picked — 83.8 µm throughout.
+- **An unrecorded scale is not trusted.** `measurement_scale` still returns a value whose origin nobody
+  recorded, but the segmentation default does not convert through it.
+
+### Verification
+
+Test-first. Ten new or rewritten tests in `test_slide_wells_panel.py` (the entry starts "Not set";
+Find Wells never replaces a picked objective, twice; the entry puts the wells in force and the panel says
+what it replaced, with the label and widget following; a re-picked objective survives the next Find Wells
+and the summary describes it; a diameter entered before Find Wells is carried out once, and not over an
+objective picked afterwards; a wells scale in force follows re-measured wells; clearing withdraws and
+restores; a replacement on another image is neither claimed nor put back; a reopen adopts without moving
+the widget; a slide with no scale says what to do), five in `test_well_slide_segmentation.py` and one pure
+test in `test_segment_mosaic.py`. The objective pick in these tests goes through the window's real
+`_build_imaging_scale_section` and `_on_imaging_scale_changed`. Each was seen to fail for the stated
+reason first. Existing tests that relied on the 6.00 mm default now enter it, as an operator would; the
+one that pinned "the objective formula yields to the wells on Find Wells" pinned the bug and was removed.
+
+Mutation-proved, one statement at a time, each against the test written for it — 29 mutants, all red:
+the entry's starting value and its "Not set" text; the asked gate, its wells-in-force clause, the held
+request, its standing-scale stamp, its consumption, and the hold itself; the withdrawal, its slot write
+and its objective re-statement; the replaced scale's image stamp; the widget push, the label, and the
+reopen exemption; the reopen's `asked=True`; the summary's source (wells vs in force), the percentage's
+denominator, the "replaced" clause, the cross-check, and the no-scale message; the trusted-source gate,
+auto-not-90 with no scale, a fixed 90 px, the pixel anchor re-added, the unnamed source; truncating the
+conversion and dropping its finiteness check. One first-draft mutant stayed green because it edited a line
+the no-scale path never reaches; it was replaced with one that does. A guard found unreachable while
+planning the mutants (a second no-scale test behind the trusted-source gate) was deleted rather than kept
+unprovable.
+
+Files run: `test_slide_wells_panel.py`, `test_well_slide_segmentation.py`, `test_segment_mosaic.py`,
+`test_image_scale.py`, `test_per_well_export.py`, `test_session_carryover.py`, `test_save_state.py`,
+`test_find_more_cells.py`, `test_segmentation_records_its_input.py`, `test_targeting_window.py`,
+`test_targeting_export.py`, `test_stale_segmentation_guard.py`, `test_resegment_invalidation.py`,
+`test_cell_edit_lock.py`, `test_no_conditional_state_restore.py`. Static guards: `test_codebase_metrics`,
+`test_no_dangling_globals`, `test_self_attrs_exist`, `test_no_bare_prints`, `test_targeting_surface`,
+`test_ui_titlecase`, `test_research_notebook_toc`.
+
+In the running application: the `slide_wells` GUI flow, **25/25**, with a new step asserting that Find
+Wells alone did not make the wells the slide's scale; the flow now types the diameter, as an operator
+would. And the dry run's own reproduction re-driven against this code on the **real culture-array file**:
+after 10× and Find Wells the objective's 0.754884 stayed in force (label, widget and summary all 0.7549);
+naming the wells offered 111 px (83.8 µm at 0.7549, "from the imaging objective you picked"); a re-pick
+and a second Find Wells left it there; entering 6.00 mm put 1.9157 in force with the summary naming the
+replaced 0.7549 and the 154% between them, and the diameter became 44 px; re-picking the objective and a
+third Find Wells left the objective in force with the wells as the cross-check; clearing the entry
+withdrew the wells' scale and restored the objective.
+
+### Corrections after adversarial review
+
+Three adversarial verifiers drove this change in the running application before it was merged and
+reproduced five defects in it, each with a script and its JSON output. All five were fixed on the same
+branch; what each was, as measured, and what changed:
+
+1. **A reopen replaced the scale the operator had chosen with the wells' (blocker).** Nothing saved which
+   scale was in force — only the entry — and the reopen derived the wells' scale into the empty slot
+   whenever the entry was set. Measured: 0.22 mm entered on the stand-in slide, then 10× re-picked, so the
+   objective's 0.7549 µm/px was in force with the entry as its cross-check; saved and reopened, the wells'
+   0.9244 was in force (every area ×1.50; on the culture array this is exactly the 0.7549 → 1.9157, 6.44×
+   switch the item exists to stop), beside a pixel-size widget still at 0.755, so the segmentation
+   diameter read 111 px / 83.8 µm while being 103 µm at the scale in force. A second case: an entry
+   carried from slide one, saved on slide two with *no* scale in force, reopened with 0.9244 in force and
+   labelled "from the 0.22 mm well diameter you entered". Fixed as described under *Methodological
+   decisions* (the reopen paragraph): the source of the scale in force is saved, the wells' scale is
+   re-derived on reopen only when it was the one saved, and an objective or metadata scale is put back as
+   saved — over what the decoded bright field's own metadata puts in the slot, because an objective picked
+   over a file's scale is what the data were judged by.
+2. **The summary described a scale that was not in force (blocker).** The objective handler never
+   re-rendered it, so after a re-pick it still read *"Pixel size in force: 0.9244 µm/px, from the 0.22 mm
+   well diameter you entered … It replaced the 0.7549 µm/px …"* while `measurement_scale` returned the
+   objective's 0.754884. The test written for it read the summary only after a Find Wells, which refreshes
+   the panel, so it could not see this. The objective handler now re-renders the summary. The other writers
+   of the image scale already did, at every call site: a bright-field load through `_update_corner_ui` →
+   `_refresh_fit_accuracy`, and the wells' adoption and withdrawal through each of their callers.
+3. **The cell-diameter default was decided once, before any scale existed (important).** Naming the wells
+   offers it; in the order the GUI flow itself uses — Find Wells, name, *then* type the millimetres — no
+   scale was in force at that moment, the diameter was left at auto, and it stayed at auto: measured, 0 px
+   with 0.9244 µm/px in force, where on the 18-well slide the validated 90 px captured 59% of the missed
+   cells against auto's 9%. The log told the operator to type 84 into the µm field by hand. Now the offer
+   records that the diameter is **owed** to the image (a routed per-image state key, cleared with the
+   others), and the first write of a trusted scale pays it — the well diameter entered, the objective
+   picked, a landmark fit — provided the operator has not chosen a diameter in between; typing either
+   field, even a deliberate 0, settles the debt. Measured in the running app, name-then-enter now gives
+   91 px at 0.9244 µm/px in a fresh process and 90 px at 0.9322 on a second slide, and in the tests 90 px
+   at 0.933 and 111 px at the objective's 0.755.
+4. **One slide's default reached the next as 231 px (important).** Loading a second image with no scale
+   put the 0.363 µm/px placeholder in the pixel-size widget, and the carried 83.8 µm was re-derived through
+   it: 231 px, 2.5× the validated cell, with no scale in force and nothing in the log. The finding offered
+   two fixes; this one takes back, on a new image, a diameter the *app* set (the default is marked as the
+   app's until the operator touches the diameter), returning it to auto before the widget moves, so the new
+   image is offered its own default. The other — never converting µm through the placeholder — was not
+   taken: it would also have stopped converting a size the operator typed, which carries across images by
+   design. That a typed µm is still converted through the placeholder on an image with no scale is
+   unchanged and outside this item.
+5. **The way back to the wells named a gesture the entry ignores (important).** The summary said *"clear
+   the well diameter and enter it again"*. Measured with key events: select all, Delete, Enter puts the
+   same value straight back with no `valueChanged`, and retyping the same number emits nothing — so an
+   operator following it believed the wells were now the ruler and nothing had changed. Of the three fixes
+   offered (treat a re-typed value as a request; a dedicated button; name the gesture that works), the
+   last was taken as the smallest correct one: both sentences now say *"type 0 in the well diameter so it
+   reads Not set, then enter the diameter again"*, which the test drives with key events.
+
+Verification. Test-first: in `test_slide_wells_panel.py`, the re-pick test now reads the summary with
+nothing between the pick and the read; a save through the real `_save_session` and a reopen through the
+real `_restore_params` with the objective in force (also over a metadata scale in the slot), and with no
+scale in force — with the wells-in-force save as the control, a pre-change manifest reopening as before,
+and neither an unrecorded origin nor a source without its number put back; the diameter default arriving
+with the first scale after naming (90 px with the entry, 111 px with the objective), and never over an
+operator's choice in either field; the summary's gesture, driven with key events from the objective in
+force and from no scale. In `test_well_slide_segmentation.py`, slide one keeping its default through a
+real `_apply_bf_loaded` with the µm/px wiring live (0 with no scale, then 90 once one is given), and a
+typed diameter carried. The `slide_wells` GUI flow gained a step asserting the diameter after the
+millimetres are entered (**26/26**; with the payment removed that step fails, 0 px against 91). Mutation-proved one statement at a time: **25 mutants, all red** —
+the summary refresh; the saved source, the wells' value left out, the pre-change branch, the wells branch,
+the put-back, its not-only-into-an-empty-slot rule, its trusted-origin and has-a-number checks, its
+label, and the `wells_scale` gate with both of its hand-offs; the debt's payment, its recording, its
+no-scale guard, and its settlement by either field; the take-back on a new image, its app-only guard, the
+default's mark and its removal by an operator edit; both sentences' wording. Three statements are not
+observable by any test and are kept for what they state rather than for a test: the payment clearing the
+debt itself (the default's own write already settles it through the diameter handler), the bright-field
+load clearing the debt with the other per-image keys (a debt is always re-recorded or settled by the
+image's own offer before anything reads it), and the reopen leaving the pixel-size widget alone (the
+widget saved with an objective or metadata scale already equals it). The reviewers' own reproductions,
+re-driven against the fixed code: *drive_reopen* reopens with the objective's 0.754884 in force, the
+label naming it, the widget at 0.755 and the diameter 111 px / 83.8 µm; *drive_order* ends at 91 px /
+84.1 µm when 0.22 mm is entered after naming, and the summary names the objective the moment it is
+picked; *drive_scale* shows 0 px (not 231) after each new image, 90 px on name-then-enter, the
+wells-in-force session reopening with the wells, and the session saved with an unused entry reopening
+with no scale; the reviewers' failing scratch test passes.
 
 ## 2026-09-21 — The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess
 

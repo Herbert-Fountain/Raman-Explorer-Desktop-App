@@ -1411,9 +1411,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_seg_layout.addWidget(_seg_diam_um_row)
         seg_mosaic_diam.valueChanged.connect(self._on_seg_diam_px_changed)
         seg_mosaic_diam_um.valueChanged.connect(self._on_seg_diam_um_changed)
-        # A new pixel size (objective picked / metadata read) re-derives the pixel diameter from the µm
-        # anchor — except while a well slide's 90 px default stands, which ships in pixels and keeps
-        # them (_on_pixel_size_changed_for_diam). _pxsz_spin is built by
+        # A new pixel size (objective picked / metadata read / well diameter entered) re-derives the
+        # pixel diameter from the µm anchor (_on_pixel_size_changed_for_diam). _pxsz_spin is built by
         # _build_pipeline_params_section, which open() runs before this.
         if getattr(self, "_pxsz_spin", None) is not None:
             self._pxsz_spin.valueChanged.connect(self._on_pixel_size_changed_for_diam)

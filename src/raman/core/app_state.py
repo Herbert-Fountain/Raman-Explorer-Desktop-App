@@ -398,6 +398,12 @@ class SegmentationState:
     # to (well_scoped_keys derives from _ROUTED); _apply_bf_loaded clears it too. Kept for the whole
     # process, a second well slide opened in the same run never got the defaults.
     _well_slide_defaults_offered: object = None
+    # True while THIS image's well-slide cell diameter is still OWED: the defaults were offered with no
+    # trusted scale in force, so the diameter was left at auto, and it is paid at the first moment one
+    # is (targeting_segmentation._pay_owed_well_slide_diameter) — unless the operator chooses a diameter
+    # first. Routed and cleared per image for the same reason as the key above: a debt to one slide is
+    # not owed to the next.
+    _well_slide_diameter_owed: object = None
 
 
 @dataclass
@@ -632,7 +638,7 @@ class AppState(MutableMapping):
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
             "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp",
-            "_well_slide_defaults_offered")},
+            "_well_slide_defaults_offered", "_well_slide_diameter_owed")},
         # E11 display slice (view_* scalars 2026-07-12; layer_display/scale_bar dicts 2026-07-12, A1): the
         # DisplayState fields already existed with to_dict/from_dict, but the runtime accesses went to _extra
         # — a duplicate source of truth. Route them so DisplayState is the single source. Verified route-safe:

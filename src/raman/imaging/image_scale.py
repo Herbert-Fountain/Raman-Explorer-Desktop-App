@@ -63,6 +63,17 @@ SCALE_SOURCE_METADATA = "image_metadata"   # the file's own embedded physical fi
 SCALE_SOURCE_OBJECTIVE = "objective"       # the operator's objective pick, via the S₁₁ table
 SCALE_SOURCE_WELL_GEOMETRY = "well_geometry"   # a moulded well diameter over its measured one
 
+#: How each source is named to the operator ("0.7549 µm/px, from the imaging objective you picked") —
+#: one table, so every sentence that says where a scale came from says it the same way. Its keys are
+#: also the TRUSTED sources: a scale that can name its origin. ``measurement_scale`` still returns a
+#: value whose source was never recorded, but nothing may be derived through it as though it could.
+SCALE_SOURCE_WORDS = {
+    SCALE_SOURCE_FIT: "the landmark fit",
+    SCALE_SOURCE_METADATA: "the image file's own metadata",
+    SCALE_SOURCE_OBJECTIVE: "the imaging objective you picked",
+    SCALE_SOURCE_WELL_GEOMETRY: "the well diameter you entered",
+}
+
 
 def measurement_scale(state):
     """The µm/px a MEASUREMENT may use and where it came from: ``(um_per_px, source)``.
