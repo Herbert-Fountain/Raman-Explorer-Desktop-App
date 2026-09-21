@@ -387,6 +387,11 @@ def normalize_well_shapes(raw) -> dict:
             shape["fit"] = dict(rec["fit"])        # rms_px / inlier_frac / radius_fixed: the panel's cue
         if rec.get("detector"):
             shape["detector"] = str(rec["detector"])
+        if rec.get("operator_edited"):
+            # Provenance, and the strongest kind here: this circle is where the operator put it, not
+            # where anything was fitted. Dropped, it reached no reader downstream of this normalizer and
+            # no experiment index, so a hand-placed well was indistinguishable from a measured one.
+            shape["operator_edited"] = True
         out[str(well_id)] = shape
     return out
 

@@ -71,10 +71,12 @@ class WellSwapDriver:
                                 # dirty, so well A's verdicts must not land on well B (the handler's
                                 # for_well stamp is the second layer, for routes that never get here)
     )
-    # The full set of worker groups a swap quiesces. The band-build is not in CANCEL_GROUPS because a
-    # bare cancel_group would STRAND something a suppressed terminal callback was the only thing that
-    # cleared: it goes through ExploreWindow.cancel_build (its busy flag).
-    QUIESCED_GROUPS = ("band-build",) + CANCEL_GROUPS
+    # The full set of worker groups a swap quiesces. Neither the band-build nor Find Wells is in
+    # CANCEL_GROUPS, because for both a bare cancel_group would STRAND something a suppressed terminal
+    # callback was the only thing that cleared: they go through ExploreWindow.cancel_build (its busy
+    # flag) and SlideRegionsMixin.cancel_find_wells (the Find Wells button, which its on_done and
+    # on_error are the only places that re-enable).
+    QUIESCED_GROUPS = ("band-build", "find_wells") + CANCEL_GROUPS
 
     def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None,
                  get_captures=None):
@@ -143,7 +145,8 @@ class WellSwapDriver:
         """Cancel every in-flight compute worker that could apply well-A's result onto well-B.
 
         The band-build goes through :meth:`ExploreWindow.cancel_build` (cancel + un-strand the busy
-        flag); every other grouped worker via :func:`qt_worker.cancel_group`. Un-grouped Targeting /
+        flag) and Find Wells through :meth:`SlideRegionsMixin.cancel_find_wells` (cancel + give its
+        button back); every other grouped worker via :func:`qt_worker.cancel_group`. Un-grouped Targeting /
         perplexity workers are NOT reached here — they are classified documented-safe by the
         worker-quiesce guard test (see ``test_well_swap.py``); the forced-sync destination rebuild
         overwrites ``_art`` regardless, and the fully fail-safe per-swap epoch stamp is deferred (plan
@@ -158,6 +161,13 @@ class WellSwapDriver:
             self._ew.cancel_build()
         except Exception:
             _logger.debug("cancel_build during quiesce failed", exc_info=True)
+        # Find Wells: cancel AND re-enable its button, for the same reason. Its on_done writes savable
+        # slide_regions / slide_region_wells and marks the session dirty, and it raises no modal
+        # indicator, so an interactive click on another well mid-detection is reachable.
+        try:
+            self._tw.cancel_find_wells()
+        except Exception:
+            _logger.debug("cancel_find_wells during quiesce failed", exc_info=True)
         for group in self.CANCEL_GROUPS:
             try:
                 _qw.cancel_group(group)

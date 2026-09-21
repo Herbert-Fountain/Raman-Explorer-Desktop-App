@@ -63,6 +63,18 @@ def test_a_fixed_radius_says_check_this_fit_and_a_free_one_reports_its_numbers()
         == "check this fit", "a fit with no numbers cannot be called good"
 
 
+def test_the_fit_verdict_tells_a_hand_placed_circle_from_a_consensus_refit():
+    """An edited circle's fit numbers are cleared, so "no numbers" stopped meaning one thing. Keyed off
+    the absence alone, the panel told the operator their own outline had been "pinned to the slide's
+    consensus" — a provenance they can see is false, on the one row they know the history of."""
+    verdict, why = tsr.fit_verdict({"rms_px": None, "inlier_frac": None, "radius_fixed": False},
+                                   operator_edited=True)
+    assert verdict != "fit good"
+    assert "hand" in why.lower() and "consensus" not in why
+    # the SAME empty fit, not edited, still reports the one reason it does know about
+    assert "consensus" in tsr.fit_verdict({"rms_px": None, "inlier_frac": None})[1]
+
+
 def test_the_diameter_is_shown_in_mm_when_a_scale_is_known_and_in_pixels_when_it_is_not():
     assert tsr.diameter_text(3280.0, 0.933) == "6.12 mm"
     assert tsr.diameter_text(3280.0, None) == "6,560 px"
@@ -284,6 +296,188 @@ def test_a_frame_clipped_circle_can_still_be_dragged_into_place(_app, monkeypatc
         "the drag was clamped: a well hanging off the frame cannot be nudged onto its wall"
 
 
+def test_resizing_a_circle_updates_its_rows_diameter_and_withdraws_the_fit_good_verdict(
+        _app, monkeypatch):
+    """The row's label quotes a MEASUREMENT — the number an operator writes down for a well.
+
+    The sync never refreshed the row, so after resizing a well the label still read "6,598 px  fit
+    good" with the detector's RMS in its tooltip while the state held the new radius and no fit numbers
+    at all: the displayed diameter and the displayed quality were both the opposite of the truth.
+    Step 17's own comment says the outline on the image is the truth; the label has to follow it.
+    """
+    f, _cov, _host = _find_wells(_app, monkeypatch)
+    roi, _combo, row = f._slide_region_rows[0]
+    assert "6,598 px" in row._region_label.text() and "fit good" in row._region_label.text()
+    roi.setSize([7000.0, 7000.0])                     # the operator drags the circle's edge outwards
+    f._sync_slide_regions_from_boxes()
+    text, tip = row._region_label.text(), row._region_label.toolTip()
+    assert "7,000 px" in text, "the label must report the outline on the image, not the detector's fit"
+    assert "fit good" not in text, "a hand-sized circle carries no measured fit to call good"
+    assert "16.8" not in tip, "and must stop quoting the wall RMS of a circle nobody fitted"
+    assert row._well_circle["r"] == pytest.approx(3500.0)
+
+
+def test_a_hand_placed_circle_keeps_saying_so_through_a_save_and_a_reload(_app, monkeypatch):
+    """``operator_edited`` is provenance, and provenance that evaporates is worse than none.
+
+    Two ways it used to evaporate: ``moved`` is computed against the record the row already holds — the
+    EDITED one after the first sync and after a reload — so the next sync rewrote the flag back to
+    False; and ``normalize_well_shapes``, which every reader of a stored shape map cleans through, did
+    not carry the key at all, so no downstream reader or experiment index ever saw it.
+    """
+    from raman.session.capture_split import normalize_well_shapes
+    f, _cov, _host = _find_wells(_app, monkeypatch)
+    roi, combo, row = f._slide_region_rows[0]
+    combo.setCurrentIndex(combo.findData("A1"))
+    roi.setSize([7000.0, 7000.0])
+    f._sync_slide_regions_from_boxes()
+    rec = (f._state.get("slide_region_wells") or {})["A1"]
+    assert rec["operator_edited"] is True
+    tip = row._region_label.toolTip()
+    assert "hand" in tip.lower() and "consensus" not in tip, tip
+    stored = normalize_well_shapes({"A1": rec})
+    assert stored["A1"].get("operator_edited") is True, \
+        "the flag must survive the one normalizer every reader of a stored shape map goes through"
+    # Now come back the way a session load does: from the stored record and its clipped crop box.
+    f._state["slide_region_wells"] = stored
+    f._state["slide_regions"] = {"A1": (rec["cx"] - rec["r"], rec["cy"] - rec["r"],
+                                        2 * rec["r"], 2 * rec["r"])}
+    f._restore_region_boxes()
+    f._sync_slide_regions_from_boxes()
+    assert (f._state.get("slide_region_wells") or {})["A1"]["operator_edited"] is True, \
+        "the first sync after a reload re-attributed a hand-placed circle to the detector"
+
+
+# ---- a well swap while Find Wells is in flight ----------------------------------------------------
+#
+# The two layers this branch already requires of a background run that writes savable state (plan
+# Task 10, step 6): the swap CANCELS the run, and the handler STAMPS what it computed with the well it
+# computed it for. Cancelling is the predictable behaviour; the stamp is the guarantee, because it holds
+# for any route that re-points the active well without knowing to cancel this group. Find Wells raises
+# no modal indicator at all — it only disables its own button — so an interactive click on another well
+# mid-detection is reachable here, more reachable than in the debris run the standard was set for.
+
+
+def test_a_swap_cancels_find_wells_and_gives_its_button_back(_app, monkeypatch):
+    """Layer 1, on the real asynchronous path.
+
+    A bare ``qt_worker.cancel_group`` is not enough: a cancelled task delivers no terminal callback,
+    and ``_apply_found_wells`` / ``_find_wells_failed`` are the only two places Find Wells is
+    re-enabled — so a bare cancel would leave the button dead for the rest of the session. That is the
+    ``ExploreWindow.cancel_build`` stranding, in a second place.
+    """
+    import threading
+    import numpy as np
+    from raman.app import dialogs
+    from raman.core import qt_worker
+    from raman.core.qt_wait import in_flight_task_names, wait_for
+    from raman.imaging import well_detection
+    said = []
+    monkeypatch.setattr(dialogs, "warn", lambda _parent, msg: said.append(msg))
+    f, _cov, _host = _panel({"bf_img": np.zeros((300, 600), np.float32)})
+    started, release = threading.Event(), threading.Event()
+
+    def _blocking(image, **_kw):
+        started.set()
+        release.wait(10.0)                          # still running when the operator swaps wells
+        return [_as_well(w) for w in _WELLS]
+
+    monkeypatch.setattr(well_detection, "find_wells", _blocking)
+    # A genuine worker thread and a genuine queued main-thread callback: the whole suite runs with
+    # RAMAN_SYNC_COMPUTE=1, under which run_task is inline and there is no "in flight" to cancel.
+    prev = qt_worker.set_synchronous(False)
+    try:
+        f._on_find_wells()
+        assert wait_for(started.is_set, 10.0), "premise: the detector never started"
+        assert not f._slide_wells_find_btn.isEnabled(), "premise: the run disables its own button"
+        f.cancel_find_wells()                       # what WellSwapDriver.quiesce_workers calls
+        assert f._slide_wells_find_btn.isEnabled(), \
+            "a cancelled run delivers no callback, so the cancel itself must give the button back"
+    finally:
+        release.set()
+        assert wait_for(lambda: "find_wells" not in in_flight_task_names(), 10.0), \
+            "the cancelled detection never delivered"
+        qt_worker.set_synchronous(prev)
+    assert f._slide_region_rows == [], "a cancelled detection must place nothing"
+    assert not (f._state.get("slide_regions") or {}), "and must write nothing to the session"
+    assert not said, said
+
+
+def test_cancelling_find_wells_when_nothing_is_running_touches_nothing(_app):
+    """The control for the one above: the re-enable is gated on the cancel having really stopped
+    something, per ``qt_worker.cancel_group``'s own rule. A swap with no detection in flight must not
+    reach into this panel and say a run was stopped."""
+    f, _cov, _host = _panel()
+    f._slide_wells_find_btn.setEnabled(False)       # some other reason, not a Find Wells run
+    f.cancel_find_wells()
+    assert not f._slide_wells_find_btn.isEnabled()
+    assert f._logged == [], f._logged
+
+
+def test_wells_found_for_another_well_are_discarded_instead_of_drawn_onto_it(_app, monkeypatch):
+    """Layer 2. The failure this refuses, measured on the shape of the real workflow: press Find Wells
+    on the parent slide, then click well A1 on the plate while the detection runs. ``_apply_found_wells``
+    cleared A1's restored outline, drew the parent slide's circles on A1's cropped frame, and the sync
+    overwrote A1's own ``slide_regions`` and marked the session dirty."""
+    import numpy as np
+    from raman.app import dialogs
+    from raman.core import qt_worker
+    from raman.imaging import well_detection
+    monkeypatch.setattr(dialogs, "warn",
+                        lambda _p, msg: pytest.fail(f"a stale result must not open a dialog: {msg}"))
+    f, _cov, _host = _panel({"bf_img": np.zeros((300, 600), np.float32),
+                             "active_well_id": "A1",
+                             "slide_regions": {"A1": (0.0, 0.0, 100.0, 100.0)}})
+    f._restore_region_boxes()
+    marks = []
+    f._mark_dirty = lambda: marks.append(1)
+
+    def _swap_mid_detection(image, **_kw):
+        f._state["active_well_id"] = "A3"           # the operator clicked another well on the plate
+        return [_as_well(w) for w in _WELLS]
+
+    monkeypatch.setattr(well_detection, "find_wells", _swap_mid_detection)
+    monkeypatch.setattr(qt_worker, "_SYNC", True)
+    f._on_find_wells()
+    assert len(f._slide_region_rows) == 1, "the open well's own outline must still be the only one"
+    assert (f._state.get("slide_regions") or {}) == {"A1": (0.0, 0.0, 100.0, 100.0)}, \
+        "the open well's region was overwritten by a detection made for another well"
+    assert not marks, "nothing was applied, so nothing may mark the session dirty"
+    assert any("A1" in m and "A3" in m for m in f._logged), f._logged
+    assert f._slide_wells_find_btn.isEnabled(), "the run ended, so the button comes back either way"
+
+
+def test_wells_found_on_a_bright_field_that_has_since_been_replaced_are_discarded(_app, monkeypatch):
+    """The same layer for the other half of the identity: the PLANE the circles were measured on.
+
+    A session load or another Load Bright Field puts a different image under the canvas, and circles
+    measured on the old one are wrong by the new frame's origin. Compared with ``is not``, never
+    ``!=``: comparing two arrays gives an array, and a frame replaced by one of the same shape and
+    values would compare equal anyway. No ``active_well_id`` here, so the well check is inert and this
+    can only pass on the plane check.
+    """
+    import numpy as np
+    from raman.app import dialogs
+    from raman.core import qt_worker
+    from raman.imaging import well_detection
+    monkeypatch.setattr(dialogs, "warn",
+                        lambda _p, msg: pytest.fail(f"a stale result must not open a dialog: {msg}"))
+    f, _cov, _host = _panel({"bf_img": np.zeros((300, 600), np.float32)})
+    marks = []
+    f._mark_dirty = lambda: marks.append(1)
+
+    def _reload_mid_detection(image, **_kw):
+        f._state["bf_img"] = np.zeros((300, 600), np.float32)      # same shape, different array
+        return [_as_well(w) for w in _WELLS]
+
+    monkeypatch.setattr(well_detection, "find_wells", _reload_mid_detection)
+    monkeypatch.setattr(qt_worker, "_SYNC", True)
+    f._on_find_wells()
+    assert f._slide_region_rows == [], "circles measured on a replaced bright field must not be placed"
+    assert not marks
+    assert any("bright field" in m for m in f._logged), f._logged
+
+
 def test_a_grid_bigger_than_the_plate_is_refused_at_find_wells(_app, monkeypatch):
     wide = [{"cx": 1000.0 * (c + 1), "cy": 1000.0 * (r + 1), "r": 300.0,
              "fit": {"rms_px": 1.0, "inlier_frac": 1.0, "radius_fixed": False}, "row": r, "col": c}
@@ -310,10 +504,15 @@ def test_an_acquired_wells_row_keeps_its_own_well_in_the_combo(_app):
     "Choose a well" — and the very next sync deleted that well's region from state. The well the row
     ALREADY holds is always offered; every other acquired well still is not."""
     f, _cov, _host = _panel({"slide_regions": {"A2": (0, 0, 100, 100)}}, experiment=_Exp())
+    # A row that names nothing, built FIRST. Without it the comprehension below scans an empty list and
+    # the second half of the fix — that include= widens one row's combo and no other's — is not tested
+    # at all, which is the half that keeps assign_regions' refusal of an acquired well meaningful.
+    f._add_region_box(rect=(200.0, 0.0, 100.0, 100.0))
     roi = f._add_region_box(rect=(0.0, 0.0, 100.0, 100.0), well_id="A2")
     combo = f._slide_region_rows[-1][1]
     assert combo.currentData() == "A2", "the row must come back on the well it was saved with"
     assert combo.findData("A4") >= 0, "a well that is NOT acquired is still offered"
+    assert f._slide_region_rows[:-1], "the fixture must have a row to scan, or the claim below is empty"
     assert "A2" not in [c[1].itemText(i) for c in f._slide_region_rows[:-1]
                         for i in range(c[1].count())], "other rows must not be offered A2"
     assert roi is not None
@@ -404,6 +603,18 @@ def test_the_slide_wells_group_is_anchored_and_not_stranded_after_the_stretch(_a
     assert stretches, "the fixture must model the live column's trailing stretch"
     assert titles.index("Slide Wells") < min(stretches)
     assert titles.index("Slide Wells") == titles.index("Fit Accuracy & Laser Spot") + 1
+
+
+def test_the_disabled_per_region_checkbox_names_the_panel_it_is_actually_in(_app):
+    """This task renamed the panel to "Slide Wells", and this message — in the renamed panel's own
+    file — went on sending the operator to a group called "Slide Regions", which is not a title on
+    screen any more. Asserted on the RENDERED tooltip, which is the thing an operator reads."""
+    from qtpy.QtWidgets import QCheckBox
+    f, _cov, _host = _panel()
+    f._chk_seg_by_region = QCheckBox("")
+    f._sync_seg_by_region_enabled()                    # no regions drawn: the disabled-state tooltip
+    tip = f._chk_seg_by_region.toolTip()
+    assert "Slide Wells" in tip and "Slide Regions" not in tip, tip
 
 
 def test_every_new_label_on_this_panel_follows_the_house_style(_app):

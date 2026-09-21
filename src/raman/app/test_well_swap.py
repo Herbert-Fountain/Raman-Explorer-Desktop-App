@@ -57,6 +57,9 @@ class _FakeTW:
     def _hide_loading(self):
         self._log.append(("hide_loading",))
 
+    def cancel_find_wells(self):
+        self._log.append(("cancel_find_wells",))
+
 
 class _FakeEW:
     """Stands in for the ExploreWindow: records cancel_build / _maybe_autobuild / capture / restore."""
@@ -111,12 +114,16 @@ def test_quiesce_cancels_the_band_build_via_cancel_build_and_the_groups(monkeypa
     # band-build goes through cancel_build (NOT cancel_group) — BLOCKER-FIX B.
     assert ("cancel_build",) in log
     assert "band-build" not in cancelled_groups
+    # Find Wells goes through cancel_find_wells for the same reason: its on_done and on_error are the
+    # only two places its button is re-enabled, so a bare cancel would leave the button dead.
+    assert ("cancel_find_wells",) in log
+    assert "find_wells" not in cancelled_groups
     # ...every other grouped compute worker is cancel_group'd, the debris run among them: it has no
     # shared surface of its own to un-strand, so a bare cancel is the whole of what a swap owes it.
     assert "debris_filter" in cancelled_groups
     assert set(cancelled_groups) == set(WellSwapDriver.CANCEL_GROUPS)
     assert set(WellSwapDriver.QUIESCED_GROUPS) == set(WellSwapDriver.CANCEL_GROUPS) | {
-        "band-build"}, "a group is claimed quiesced that nothing here cancels"
+        "band-build", "find_wells"}, "a group is claimed quiesced that nothing here cancels"
 
 
 def test_capture_and_restore_delegate_to_the_explore_window():

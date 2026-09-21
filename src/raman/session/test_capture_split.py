@@ -692,6 +692,16 @@ def test_normalize_well_shapes_keeps_a_readable_circle_and_its_provenance():
     assert out["A1"]["detector"] == "well_detection/1"
 
 
+def test_normalize_well_shapes_keeps_the_operator_edited_flag():
+    """A circle the operator placed or resized by hand is not a measurement, and this is the only place
+    that says so. Dropped here it reached no downstream reader and no experiment index, which left a
+    hand-placed well indistinguishable from a fitted one everywhere but the panel it was drawn in."""
+    out = normalize_well_shapes({"A1": {**_CIRCLE, "operator_edited": True},
+                                 "A2": {**_CIRCLE, "operator_edited": False}})
+    assert out["A1"]["operator_edited"] is True
+    assert "operator_edited" not in out["A2"], "a fitted circle carries no such claim either way"
+
+
 @pytest.mark.parametrize("bad", [
     None, "nonsense", {"kind": "square", "cx": 1, "cy": 1, "r": 1},
     {"kind": "circle", "cx": 1, "cy": 1}, {"kind": "circle", "cx": 1, "cy": 1, "r": 0},

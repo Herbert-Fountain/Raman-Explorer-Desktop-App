@@ -44,6 +44,11 @@ WELL_DRAG_PAD_DIAMETERS = 1.0
 _PLATE_COL_NUMBERS = list(_PLATE_COLS)
 MAX_WELL_ROWS, MAX_WELL_COLS = len(_PLATE_ROWS), len(_PLATE_COL_NUMBERS)
 
+#: The worker group Find Wells runs under, named ONCE: ``WellSwapDriver`` quiesces it by this string and
+#: the worker-quiesce guard test resolves this constant, so a rename cannot leave behind a cancel that
+#: stops nothing. Mirrors ``targeting_gating._DEBRIS_GROUP``.
+_FIND_WELLS_GROUP = "find_wells"
+
 
 def regions_from_rows(rows):
     """``(regions, duplicates)`` from ``[(well_id, box), ...]``. A well named TWICE is refused.
@@ -95,15 +100,25 @@ def grid_refusal(n_rows, n_cols):
             f"smaller area of the slide, or split it into two experiments.")
 
 
-def fit_verdict(fit):
-    """``(verdict, why)`` for one well's fit record: ``"fit good"`` or ``"check this fit"``.
+def fit_verdict(fit, operator_edited=False):
+    """``(verdict, why)`` for one well: ``"fit good"``, ``"check this fit"`` or ``"placed by hand"``.
 
     "check this fit" is not a hedge, it is what ``radius_fixed`` MEANS: that well's wall could not be
     followed all the way round, so it was re-fitted with the radius pinned to the slide's consensus
     (design §5.1 step 3 — the step that recovered wells 2, 8 and 14 on the real slide). Recovered is
     not measured, so the operator is told which circles carry a borrowed radius. A record with no
     numbers in it is not called good either: silence about a fit is not evidence of one.
+
+    ``operator_edited`` is asked for separately because an edit CLEARS the fit numbers, so "no numbers"
+    stopped identifying one situation: keyed off their absence alone, this told the operator that the
+    circle they had just dragged into place had had its radius pinned to the slide's consensus — a
+    provenance they can see is false, on the one row whose history they know. A hand-placed circle is
+    not a fit to check, it is a measurement nobody made, and it says so.
     """
+    if operator_edited:
+        return ("placed by hand",
+                "you set this outline by hand, so it carries no measured fit — the diameter shown is "
+                "the outline's own")
     fit = fit or {}
     rms, inlier = fit.get("rms_px"), fit.get("inlier_frac")
     if bool(fit.get("radius_fixed")) or rms is None or inlier is None:
@@ -320,7 +335,9 @@ class SlideRegionsMixin(_Base):
 
         Detection itself is seconds, so it goes through ``qt_worker.run_task``: a UI thread that stops
         for several seconds is the failure this workflow has already shipped twice. ``plane`` is taken
-        here, on the UI thread, so a bright field loaded mid-detection cannot change what is detected.
+        here, on the UI thread, so a bright field loaded mid-detection cannot change what is detected —
+        which is a fact about the INPUT only. Where the circles are allowed to LAND is a separate
+        question, answered by the stamp below and :meth:`_found_wells_are_stale`.
         """
         from raman.app import dialogs
         from raman.core import qt_worker
@@ -338,6 +355,13 @@ class SlideRegionsMixin(_Base):
                                "“Place Boxes”, or choose Circles and press Find Wells again.")
             return
         want = int(self._slide_wells_expected.value())
+        # WHAT these circles will describe, captured here on the UI thread: the well that is open, and
+        # the plane they are measured on. This is layer 2 of the standard this branch set for the debris
+        # run (plan Task 10, step 6) — quiescing on a swap is the predictable behaviour, the stamp is
+        # the guarantee, because it holds for any route that re-points the active well without
+        # cancelling this group. ``active_well_id`` is None on the historical single-session app, which
+        # makes that half of the check inert; the plane half is not.
+        for_well = (self._state or {}).get("active_well_id")
         self._slide_wells_find_btn.setEnabled(False)
         self._log("Finding wells from a reduced overview of the slide…")
 
@@ -347,9 +371,34 @@ class SlideRegionsMixin(_Base):
             found = well_detection.find_wells(ov.image, stride=ov.stride, expected=(want or None))
             return [self._well_record(w, ov.stride) for w in found]
 
-        qt_worker.run_task(_work, on_done=self._apply_found_wells,
-                           on_error=self._find_wells_failed,
-                           owner=self, name="find_wells", group="find_wells")
+        def _done(found):
+            self._apply_found_wells(found, for_well=for_well, plane=plane)
+
+        qt_worker.run_task(_work, on_done=_done, on_error=self._find_wells_failed,
+                           owner=self, name="find_wells", group=_FIND_WELLS_GROUP)
+
+    def cancel_find_wells(self):
+        """Stop an in-flight Find Wells and GIVE ITS BUTTON BACK. The active-well swap's quiesce hook.
+
+        Not a bare ``qt_worker.cancel_group``: a cancelled task delivers no terminal callback, and
+        ``_apply_found_wells`` / ``_find_wells_failed`` are the only two places Find Wells is
+        re-enabled, so a bare cancel would leave the button dead for the rest of the session. That is
+        the ``ExploreWindow.cancel_build`` stranding in a second place, which is why
+        :meth:`WellSwapDriver.quiesce_workers` routes this group through here instead of listing it in
+        ``CANCEL_GROUPS``.
+
+        The re-enable is gated on the cancel having actually STOPPED something, per
+        ``qt_worker.cancel_group``'s own rule for cleanup that is not private to the cancelled task: on
+        a swap with no detection running there is nothing to un-strand and nothing to report.
+        """
+        from raman.core import qt_worker
+        if qt_worker.cancel_group(_FIND_WELLS_GROUP) is None:
+            return
+        btn = getattr(self, "_slide_wells_find_btn", None)
+        if btn is not None:
+            btn.setEnabled(True)
+        self._log("Find Wells was stopped because another well was opened; nothing was placed. Press "
+                  "Find Wells again on the well you want it for.", color="orange")
 
     @staticmethod
     def _well_record(well, stride):
@@ -373,10 +422,42 @@ class SlideRegionsMixin(_Base):
         dialogs.warn(self, f"The wells could not be found automatically: {exc}\n\nPlace them by hand "
                            f"with “Place Boxes”, or with “Add One More Well”.")
 
-    def _apply_found_wells(self, found):
-        """Put one circle per detected well on the image, or refuse a grid that cannot be named."""
+    def _found_wells_are_stale(self, for_well, plane):
+        """Has the destination moved since Find Wells started? Then these circles describe nothing here.
+
+        The circles were measured in ONE frame and belong to ONE well. Applied to another they clear the
+        outlines the open well was restored with, draw the parent slide's geometry on that well's
+        cropped frame, and the sync then overwrites its ``slide_regions`` and marks the session dirty.
+        Refused in the same shape as ``_apply_segmentation_result`` and the debris run: nothing cleared,
+        nothing placed, nothing marked dirty, and the operator is told which well to press it on again.
+        """
+        state = self._state or {}
+        active = state.get("active_well_id")
+        if for_well and active and for_well != active:
+            self._log(f"Find Wells: discarded the wells found for well {for_well} — well {active} is "
+                      f"open now. Nothing was placed; press Find Wells again on {active} if you want "
+                      f"them.", color="orange")
+            _logger.warning("dropped a stale well detection: found for %s, active is %s",
+                            for_well, active)
+            return True
+        # ``is not``, never ``!=``: comparing two arrays yields an ARRAY (whose truth value raises), and
+        # a plane replaced by one of the same shape and values would compare equal element-wise anyway.
+        # Identity is the question being asked — is this still the image the circles were measured on?
+        if plane is not None and state.get("bf_img") is not plane:
+            self._log("Find Wells: discarded the wells found on the previous bright field — the image "
+                      "has been replaced since. Nothing was placed; press Find Wells again on the "
+                      "image now loaded.", color="orange")
+            _logger.warning("dropped a stale well detection: the resident bright field was replaced")
+            return True
+        return False
+
+    def _apply_found_wells(self, found, for_well=None, plane=None):
+        """Put one circle per detected well on the image, or refuse a grid or a destination that cannot
+        take them. ``for_well``/``plane`` are what :meth:`_on_find_wells` stamped the run with."""
         from raman.app import dialogs
-        self._slide_wells_find_btn.setEnabled(True)
+        self._slide_wells_find_btn.setEnabled(True)      # the run has ended, whatever becomes of it
+        if self._found_wells_are_stale(for_well, plane):
+            return
         found = list(found or [])
         if not found:
             dialogs.warn(self, "No wells were found on this slide. Place them by hand with "
@@ -619,7 +700,7 @@ class SlideRegionsMixin(_Base):
                 lbl.setText(swatch + f"Coverslip {i}")
                 continue
             radius = float(roi.size()[0]) / 2.0     # the outline on the image is the truth
-            verdict, why = fit_verdict(circle.get("fit"))
+            verdict, why = fit_verdict(circle.get("fit"), bool(circle.get("operator_edited")))
             shown = verdict.upper() if verdict == "check this fit" else verdict
             lbl.setText(swatch + f"Well {i}  {diameter_text(radius, upp)}  {shown}")
             lbl.setToolTip(why)
@@ -662,8 +743,19 @@ class SlideRegionsMixin(_Base):
             box = (float(p[0]), float(p[1]), float(s[0]), float(s[1]))
             pairs.append((wid, box))
             circle = getattr(row, "_well_circle", None)
-            if wid and circle is not None:
-                wells[wid] = self._circle_state(circle, box)
+            if circle is not None:
+                # Re-derived from the outline AND written back onto the row, whether or not the row has
+                # been given a well yet: the row's label quotes this record's diameter and its fit
+                # verdict, so a row left holding the detector's record goes on asserting a measurement
+                # that is no longer the one on screen. The diameter is the number an operator writes
+                # down for a well, so a stale one is a wrong recorded measurement, not a stale caption.
+                rec = self._circle_state(circle, box)
+                # Merged, not replaced: ``row``/``col``/``overview_stride`` are the detector's own
+                # provenance, which ``_circle_state`` deliberately leaves out of the SAVED record and
+                # the row is the only place that still holds. What the row shows comes from ``rec``.
+                row._well_circle = {**circle, **rec}
+                if wid:
+                    wells[wid] = rec
         regions, duplicates = regions_from_rows(pairs)
         wells = {w: rec for w, rec in wells.items() if w in regions}
         self._slide_wells_duplicates = duplicates
@@ -673,6 +765,7 @@ class SlideRegionsMixin(_Base):
         if wells != ((self._state or {}).get("slide_region_wells") or {}):
             self._state["slide_region_wells"] = wells
             self._mark_dirty()
+        self._renumber_region_rows()        # the labels quote the records just re-derived above
         self._refresh_slide_regions_summary()
 
     @staticmethod
@@ -689,6 +782,11 @@ class SlideRegionsMixin(_Base):
         cx, cy = float(x) + r, float(y) + r
         moved = (abs(cx - float(circle["cx"])) > 0.5 or abs(cy - float(circle["cy"])) > 0.5
                  or abs(r - float(circle["r"])) > 0.5)
+        # Once edited, always edited. The comparison above is against the record this row ALREADY holds,
+        # which is the edited one from the sync that recorded the edit — and, after a save and a reload,
+        # the edited one restored from the session. Without carrying the flag forward the very next sync
+        # re-attributed a hand-placed circle to the detector, and the operator had no way to know.
+        moved = moved or bool(circle.get("operator_edited"))
         fit = dict(circle.get("fit") or {})
         if moved:
             fit = {"rms_px": None, "inlier_frac": None, "radius_fixed": False}
@@ -774,7 +872,7 @@ class SlideRegionsMixin(_Base):
         if not regions:
             chk.setChecked(False)            # never leave a ticked box that would refuse to run
             chk.setToolTip("Place a box over each coverslip first — “Place Boxes”, in the "
-                           "Slide Regions panel under Fit Accuracy — and choose each one's well.")
+                           "Slide Wells panel under Fit Accuracy — and choose each one's well.")
             return
         chk.setToolTip(tip)
         # A well slide's measured defaults (this box ticked, and 90 px). Here because this is the one

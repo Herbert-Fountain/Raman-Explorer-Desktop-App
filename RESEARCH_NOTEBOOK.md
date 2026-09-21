@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-393 entries across 4 months, newest first — the same order as the notebook itself.
+394 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 36 entries
+### 2026-09 — 37 entries
 
+- 2026-09-20 — [Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled](#2026-09-20--find-wells-is-quiesced-and-stamped-like-every-other-background-run-and-a-wells-row-stops-asserting-a-measurement-the-operator-has-since-overruled)
 - 2026-09-20 — [The Slide Wells panel: Find Wells on the plane the canvas holds, and the three ways a well used to vanish without a word](#2026-09-20--the-slide-wells-panel-find-wells-on-the-plane-the-canvas-holds-and-the-three-ways-a-well-used-to-vanish-without-a-word)
 - 2026-09-20 — [Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out](#2026-09-20--remove-debris-hands-its-progress-surface-back-to-the-panel-that-will-own-it-the-shared-busy-indicator-the-cancel-method-it-needed-and-every-follow-up-they-generated-come-out)
 - 2026-09-20 — [A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated](#2026-09-20--a-stored-debris-verdict-can-now-actually-be-re-derived-the-record-is-read-back-through-one-inverse-and-a-fractional-area-cutoff-is-refused-instead-of-truncated)
@@ -428,6 +429,112 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-20 — Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled
+
+### Motivation
+
+Six spec-compliance findings against the Slide Wells panel (the entry below). One is a blocker, two are
+about a number an operator would write down for a well, and three are corrections to this branch's own
+record of itself.
+
+The blocker is the one worth stating in full, because the branch had already decided the rule and this
+task broke it. Find Wells is a background run whose completion callback writes savable state —
+`slide_regions` and `slide_region_wells` — and marks the session dirty. Every such run on this branch
+carries **two layers**: the active-well swap cancels it, and the handler stamps its result with the well
+it was computed for and discards it if the well has moved. `Find Wells` had neither. The branch's own
+anti-drift guard said so out loud and was red on the branch:
+`worker group(s) neither quiesced by WellSwapDriver nor documented-safe: ['find_wells']`. Worse than the
+debris run the standard was written for: that one at least ran behind an application-modal indicator, so
+an interactive click on another well could not reach the plate. Find Wells raises no indicator at all —
+it only disables its own button — so the interactive route is live. `_on_find_wells`'s docstring claimed
+"a bright field loaded mid-detection cannot change what is detected", which is true of the **input** and
+says nothing about the destination.
+
+### What was implemented
+
+**The blocker, both layers.** `WellSwapDriver.quiesce_workers` now stops Find Wells, and `find_wells` is
+in `QUIESCED_GROUPS`. It goes through a new `SlideRegionsMixin.cancel_find_wells()` rather than a bare
+`cancel_group`, for the `ExploreWindow.cancel_build` reason that has now bitten this repo three times:
+`qt_worker` suppresses every callback of a cancelled task, and `_apply_found_wells` / `_find_wells_failed`
+are the only two places the Find Wells button is re-enabled — a bare cancel would have left the button
+dead for the rest of the session. The re-enable is gated on the cancel having actually stopped something,
+per `cancel_group`'s own rule for cleanup that is not private to the cancelled task. `_on_find_wells` now
+also captures the identity of what it is measuring — the active well id and the **plane object** — and
+`_apply_found_wells` discards the circles with an orange line when either has moved: nothing cleared,
+nothing placed, nothing marked dirty, and a message naming the well to press it on again.
+
+The failure that refuses: press Find Wells on the parent slide, then click well A1 on the plate while
+detection runs. `_apply_found_wells` cleared A1's restored outline, drew the parent slide's eighteen
+circles on A1's cropped frame, and the sync then overwrote A1's own `slide_regions` with `{}` and marked
+the session dirty.
+
+**The row's label follows the outline.** `_sync_slide_regions_from_boxes` re-derives each circle's record
+from the outline but never wrote it back onto the row and never re-labelled it, so after resizing a well
+the row still read `Well 1  6,598 px  fit good` with tooltip `wall RMS 16.8 px, 99% of the rays on the
+wall`, while the state held `r = 1649.4` and no fit numbers at all. The displayed diameter and the
+displayed quality were both the opposite of the truth, and the diameter is the number that goes in a
+notebook. The record is now written back (merged, so the detector's `row`/`col`/`overview_stride`
+provenance is not lost from the row) and the rows are renumbered at the end of every sync.
+
+**An edited circle stops borrowing the detector's story.** An edit clears the fit numbers, so "no numbers
+in the record" stopped identifying one situation — and `fit_verdict`, keyed off their absence, reported
+the one reason it knew: after a save and reload, a circle the operator had placed by hand read
+`CHECK THIS FIT`, tooltip "the radius was pinned to the slide's consensus because the wall could not be
+followed all the way round". `fit_verdict` now takes `operator_edited` and returns a third verdict,
+`placed by hand`, whose reason says the operator set the outline and that it carries no measured fit.
+
+### Methodological decisions
+
+- **`operator_edited` is provenance, so it has to survive.** Two things were eating it. `moved` is
+  computed against the record the row already holds — which is the *edited* record after the first sync,
+  and after a save and reload — so the next sync rewrote the flag back to `False`; it is now carried
+  forward (`moved = moved or bool(circle.get("operator_edited"))`). And
+  `capture_split.normalize_well_shapes`, the one normalizer every reader of a stored shape map cleans
+  through, whitelisted `kind/cx/cy/r/fit/detector` and dropped the flag, so no downstream reader and no
+  experiment index ever saw it. It now passes. Net effect before: a hand-placed circle was
+  indistinguishable from a consensus-refitted well **and was actively described as one**.
+- **A third verdict rather than only a third tooltip.** The finding asked for the *reason* to distinguish
+  the two cases. A hand-placed circle is not a fit to check — there is nothing for the operator to act
+  on, they are the one who placed it — so "check this fit" (which the panel shouts in upper case, for
+  the one thing on it that demands action) would have been the wrong instruction as well as the wrong
+  provenance. `placed by hand` renders in lower case, and the panel's summary sentence about what
+  "check this fit" means stays true.
+- **Identity, not equality, for the plane.** The stale check asks whether the resident bright field is
+  still the array the circles were measured on, so it is `is not`. `!=` on two arrays yields an array,
+  and a frame replaced by one of the same shape and values would compare equal element-wise anyway.
+
+### Verification
+
+- `src/raman/targeting/test_slide_wells_panel.py`: 30 tests, all green (7 new, each written before its
+  code and watched fail). `src/raman/app/test_well_swap.py`: 45 passed, including the anti-drift guard
+  that was red on the branch. `src/raman/session/test_capture_split.py`: 111 passed.
+  `src/raman/targeting/test_targeting_window.py`: 306 passed (it holds this panel's placement guards and
+  a fixture that mirrors the one used here), plus `test_debris_gating`, `test_well_slide_segmentation`
+  and `test_well_detection`.
+- **Fourteen statement-level mutations, run one at a time and restored**: the quiesce hook, `find_wells`
+  in `QUIESCED_GROUPS`, the button re-enable, the gate on "did the cancel stop anything", the stale
+  check at `_apply_found_wells`, the plane half of that check on its own, the `for_well` capture, the
+  record write-back, the renumber call, the `operator_edited` carry-forward, the verdict's
+  `operator_edited` branch, the `normalize_well_shapes` whitelist entry, the renamed tooltip, and the
+  acquired-well filter behind the newly non-vacuous combo assertion. Every one goes red on exactly the
+  named test, and each file was verified green again afterwards.
+- The asynchronous cancel test runs a **real** worker thread (`set_synchronous(False)`) and waits for
+  the task to leave `qt_worker`'s live set, so its assertions cannot pass merely because the result
+  never arrived. The whole suite otherwise runs inline under `RAMAN_SYNC_COMPUTE=1`, under which there
+  is no "in flight" to cancel and the test would have been vacuous — it was, on the first attempt, and
+  the 10 s inline block is what gave it away.
+- Static guards: `test_ui_titlecase`, `test_codebase_metrics`, `test_no_dangling_globals`,
+  `test_self_attrs_exist`, `test_targeting_surface` (mypy), `test_no_bare_prints`.
+
+### One finding corrected, not fixed
+
+The acquired-well test's claim that other rows are not offered an acquired well could not fail: it
+iterated `_slide_region_rows[:-1]`, which is empty in that fixture. An unnamed row is now built first,
+plus an explicit assertion that the list being scanned is not empty — the trap only stays shut if the
+premise is checked. Two of this branch's own records were also wrong and are corrected in place in the
+entry below: a mutation count that said thirteen and listed nineteen, and a handover line that put all
+four stale "Slide Regions" messages in files this task does not own when one of them was in its own.
+
 ## 2026-09-20 — The Slide Wells panel: Find Wells on the plane the canvas holds, and the three ways a well used to vanish without a word
 
 ### Motivation
@@ -520,7 +627,10 @@ bright field, each row reporting that well's measured diameter and whether its f
 ### Verification
 
 - `src/raman/targeting/test_slide_wells_panel.py`: 22 tests, all green, each written before its code.
-- Thirteen statement-level mutations, run one at a time and restored: the duplicate refusal (both
+- Nineteen statement-level mutations, run one at a time and restored — the plan's thirteen plus the six
+  the two decisions above and the duplicate-aware gates generated (the count said "thirteen" until
+  2026-09-20, when counting the list showed it had been written before the last six were appended): the
+  duplicate refusal (both
   halves), the drag bounds, the grid limit, the `None`-fit guard, the mm/px switch, the frame-clipped
   bounds, the grid refusal at Find Wells, the circle's square size, the re-read of the file, a constant
   stride, a hand-built record, the Rectangles refusal, the `include=` combo fix (red on two tests), the
@@ -546,8 +656,11 @@ strides test asserts that no refusal was raised at all, so the mutation names th
 Find Wells has not yet been run against the real slide through the panel. The detector's 18/18 on
 `data/slide_wells_real/Full Slide All Wells 10x.tif` is Task 5's measurement, made through
 `read_overview`; the panel path strides `bf_img` instead, and that end-to-end number is the one to
-record next. Four operator-facing messages elsewhere still send the operator to a panel called "Slide
-Regions" — they are listed in the handover for this task, in files it does not own.
+record next. Three operator-facing messages still send the operator to a panel called "Slide Regions"
+— `napari_explorer.py:1634`, `targeting_segmentation.py:843` and `targeting_window.py:358`, all in files
+this task does not own. (Corrected 2026-09-20: there were four, and the fourth was the disabled-state
+tooltip in `targeting_slide_regions.py`, this task's own file. It is renamed, with a test on the
+rendered tooltip.)
 
 ## 2026-09-20 — Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out
 
