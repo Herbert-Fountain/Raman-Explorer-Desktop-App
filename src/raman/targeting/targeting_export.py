@@ -46,7 +46,7 @@ class PlanSummary:
     """Counts describing a plan — the SAME object the UI preview renders and the
     export manifest records, so preview and file can never disagree."""
     n_input: int                 # cells passed in (before any filtering)
-    n_excluded_manual: int       # dropped for cell['excluded']
+    n_excluded_manual: int       # dropped for cell['excluded'] by anything BUT the debris rule
     n_matched: int               # cells entering the hull clip (input - manual)
     n_dropped_outside_hull: int  # dropped by the landmark-hull trust region
     n_gate_excluded: int         # dropped by an FL exclude-gate
@@ -74,6 +74,10 @@ class PlanSummary:
     # lost are each well's outer annulus, i.e. an edge-of-well population, so a per-well count or
     # rate comparison built on the result is biased by a factor one aggregate number hides. Empty
     # for a single-well session, whose cells carry no ``well``.
+    n_excluded_debris: int = 0   # dropped because the debris RULE excluded them (excl_reason "debris").
+    # Counted apart from n_excluded_manual so the provenance record can tell a threshold's verdict from
+    # the operator's own: the two are re-derived, audited and undone by different routes, and a methods
+    # section has to be able to say how many objects each one removed.
 
 
 @dataclass(frozen=True)
@@ -256,9 +260,11 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     def _safe(label):
         return _re.sub(r"[^A-Za-z0-9]+", "_", l2n(label)).strip("_")
 
+    from raman.imaging.debris_exclusion import REASON as _DEBRIS
     n_input = len(cells)
     kept = [c for c in cells if not c.get("excluded")]
-    n_excluded_manual = n_input - len(kept)
+    n_excluded_debris = sum(1 for c in cells if c.get("excluded") and c.get("excl_reason") == _DEBRIS)
+    n_excluded_manual = n_input - len(kept) - n_excluded_debris
     n_matched = len(kept)
     if order_seed is not None:                       # stat-6: randomise the within-visit order
         kept = _seeded_shuffle(kept, order_seed)
@@ -337,6 +343,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         n_dropped_over_cap=n_dropped_over_cap,
         max_per_well=int(max_per_well or 0),
         hull_dropped_by_well=hull_dropped_by_well,
+        n_excluded_debris=n_excluded_debris,
     )
     return TargetPlan(tuple(files), summary)
 
@@ -584,11 +591,9 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
     # duplication + tiling — the exact number of spectra the export will write.
     lines.append(f"Total spectra to acquire: {s.n_total_spectra}")
     if seconds_per_spectrum:
-        from raman.core.acquisition_time import format_duration as _fmt_dur
+        from raman.core.acquisition_time import EXCLUDES as _excl, format_duration as _fmt_dur
         lines.append(f"Estimated acquisition time: "
-                     f"{_fmt_dur(float(seconds_per_spectrum) * s.n_total_spectra)} "
-                     f"(spectrometer integration only — excludes stage travel, readout "
-                     f"and refocusing)")
+                     f"{_fmt_dur(float(seconds_per_spectrum) * s.n_total_spectra)} ({_excl})")
     if rms_um is not None and rms_um > rms_max:
         lines.append(f"⚠ Fit RMS {rms_um:.2f} µm exceeds {rms_max:.1f} µm — "
                      f"export blocked; recheck a landmark/coordinate.")
@@ -621,6 +626,9 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
         "counts": {
             "input": s.n_input,
             "excluded_manual": s.n_excluded_manual,
+            # The debris rule's removals, apart from the operator's: a threshold verdict and a click are
+            # different provenance, and a count that merged them could not be reported as either.
+            "excluded_debris": s.n_excluded_debris,
             "matched": s.n_matched,
             "dropped_outside_hull": s.n_dropped_outside_hull,
             # ...and WHERE, per coverslip. A dataset whose per-well counts are unevenly clipped has

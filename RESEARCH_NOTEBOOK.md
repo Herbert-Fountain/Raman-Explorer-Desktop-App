@@ -19,12 +19,13 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-415 entries across 4 months, newest first — the same order as the notebook itself.
+416 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 58 entries
+### 2026-09 — 59 entries
 
 - 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
 - 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
+- 2026-09-21 — [Every exported point names its well, and the run-time estimate is the file's own count](#2026-09-21--every-exported-point-names-its-well-and-the-run-time-estimate-is-the-files-own-count)
 - 2026-09-21 — [The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess](#2026-09-21--the-generalising-well-detector-in-the-application-what-survived-the-port-what-was-dropped-as-unsafe-and-the-two-crops-that-now-refuse-rather-than-guess)
 - 2026-09-21 — [The derived well scale was announced but never adopted on a reopen, and a hand-placed circle could become the slide's ruler](#2026-09-21--the-derived-well-scale-was-announced-but-never-adopted-on-a-reopen-and-a-hand-placed-circle-could-become-the-slides-ruler)
 - 2026-09-21 — [A well slide's pixel size comes from the wells themselves, and the debris rule is converted at it rather than borrowed](#2026-09-21--a-well-slides-pixel-size-comes-from-the-wells-themselves-and-the-debris-rule-is-converted-at-it-rather-than-borrowed)
@@ -741,6 +742,122 @@ window would release it.
   A3's, at 7 points per cell.
 - The real A5 bundle from the dry run, opened in the real app from this build: see the numbers above; opening
   took 2.0 s.
+## 2026-09-21 — Every exported point names its well, and the run-time estimate is the file's own count
+
+### Motivation
+
+The headless dry run over the 2026-09-20 culture array (15 wells) checked every exported stage coordinate
+against a known transform and found them correct to 0.0003 µm. The same run, with each finding then
+reproduced in the running app, found five places where the file, or the screen, disagreed with what the
+operator had been told. They are fixed together because they share one rule: **a point that leaves the app
+must say which well it belongs to, and a number on screen must be the number the file will hold.**
+
+1. **A focal-band export dropped the well tag.** The whole-population export of a slide names a point
+   `A1__c1_p0`; `_export_one_band` named the same point `c1_p0`, because the band plan holds the live,
+   untagged cells and the well was stamped only onto copies used for the per-well cap. An untagged result
+   is imported whole into an opened well: in the export harness, band 0 of a 6-well slide put **58 cells
+   from four other wells** into A3, with no message.
+2. **Blanks carried no well at all.** An opened well keeps only the points tagged with its own id, so a
+   well opened off the slide kept **0 of 6** blanks — one of them placed inside it — and reported
+   "+ 0 blanks" as if nothing had been dropped.
+3. **Maximum cells per well did not reach an existing band plan.** After Compute Bands the spin box
+   neither re-banded nor moved the time estimate (the headline stayed at 60 spots, the plan the same
+   object).
+4. **Two whole-slide time estimates were on screen at once.** On the culture array the export preview
+   said 2 h 26 min (8,781 spectra, the count written) while the Acquisition & Time Estimate group said
+   2 h 48 min (10,080 = 2,016 cells × 5): the group ignored the landmark hull clip (197 cells), the
+   per-well cap, cells too small to take five points, and the blanks.
+5. **The export manifest counted debris-rule removals as `excluded_manual`**, so the provenance record
+   could not tell a threshold's verdict from the operator's click.
+
+### What was implemented
+
+- **Band exports are named exactly as the whole-population export names them.** `_export_one_band`
+  derives each cell's well with the same rule the whole-population planner uses
+  (`capture_split.stamp_wells`: the well's box and, on a circular-well slide, its disc) and writes
+  `{well}__{gate_}c{id}_p{k}`. The band plan keeps holding the live cells, so an exclusion made after
+  Compute Bands is still honoured. Off a slide nothing is tagged and the names are unchanged.
+- **A blank placed inside a well is named for that well** (`A3__blank_007`), in the whole-population
+  export (`_build_blank_targets`) and in each band export, by the same rule from the blank's placed pixel.
+- **The loader keeps an opened well's own blanks and says what it left out.** Routing by tag already kept
+  the tagged points; what was missing was the report. When a slide result is loaded into an opened well,
+  the log now states how many blanks were left out, which wells they belong to or that they carry no well,
+  why, and what to do (load the file with no well open; or, if the well has no blank of its own, place one
+  inside it and export again).
+- **Changing Maximum cells per well after Compute Bands withdraws that band plan.** The plan records the
+  cap it was drawn under; a different cap clears it, the focal-band status reads "press Compute Bands
+  again", and the time estimate and export preview immediately reflect the new cap.
+- **One run-time estimate, drawn from the plan the export writes, in both places.** The Acquisition &
+  Time Estimate group is now drawn by the export-preview refresh from the plan that refresh has just made,
+  so every edit the preview follows (the cap, an exclusion, a blank, a landmark, a gate) moves both. With
+  focal bands, each band's row is that band's own plan — the same function renders the band's preview.
+  The words for what the estimate leaves out live in one constant (`acquisition_time.EXCLUDES`) that both
+  panels read.
+- **The manifest counts debris-rule removals under `excluded_debris`.**
+
+### Methodological decisions
+
+- **The time estimate counts planned spectra, not cells × Points/cell.** Spectra = the cell points the
+  sampler actually places (a small cell can take fewer than asked) plus the blanks written, after the
+  landmark hull clip, the fluorescence gate and Maximum cells per well. It remains **spectrometer
+  integration only** — stage travel, readout and refocusing are excluded and stated — so it is a lower
+  bound on wall-clock time, as before. Before landmarks are calibrated the same planner runs through an
+  identity transform (a transform moves coordinates, never counts) and the headline says the hull clip is
+  still to come. When the export is blocked (landmarks in another frame, or a reopened committed well)
+  the group shows no number rather than a stale one.
+- **The Points/cell sensitivity table is anchored on the plan.** Its current row is the planned total, so
+  it equals the headline; the other rows are the planned cells at that many points plus the same blanks.
+  They cannot know how many points a small cell would take at a count nobody has sampled, so they assume
+  all — an upper bound, as the old table always was.
+- **A blank belongs to the well it sits in, and only that well uses it.** A blank between wells stays
+  untagged and is given to no well: on a PDMS slide it measures PDMS, on a coverslip slide the carrier
+  glass — not the substrate under any well. So a well opened off the slide gets only its own blanks,
+  while a whole-slide session (no well open) keeps every blank, as it always did.
+- **Withdraw, don't recompute, on a cap change.** Recomputing would fit the focus surface on every
+  spin-box step and could raise the "tracking will be cleared" confirmation in mid-edit or mid-restore.
+  Per-band export and collection tracking is left in place; the next Compute Bands keeps or audits it
+  exactly as a tolerance change does. Until Compute Bands is pressed again the export preview shows the
+  whole-population scope, and the export writes what it shows.
+- **`excluded_manual` changes meaning from today.** It now excludes debris-rule removals, which are in
+  `excluded_debris`. A manifest written before this entry counted both under `excluded_manual`; for those,
+  the sum is the same and the split cannot be recovered from the manifest (it can from each cell's
+  `excl_reason` in the session).
+- **The whole-population export is byte-identical wherever none of this applies.** Checked against the
+  base commit on four fixtures (single coverslip with blanks, at 5 and 1 points/cell with a cap; a slide
+  without blanks, with and without a cap): identical CSVs; the manifests differ only by the new
+  `excluded_debris: 0`. On a slide with blanks the only change is the blank names.
+
+### Verification
+
+- `src/raman/targeting/test_well_tags_and_estimates.py` (new, 22 tests) drives the real export,
+  band-export, loader and preview methods: band names equal the whole-population names; an opened well
+  loads only its own cells from a band file of the slide; blanks are named for their well in both exports
+  and an opened well keeps the one inside it; the loader states the count and reason for what it left
+  out; a cap change withdraws the band plan (and the cap it was drawn under does not); the spin box is
+  wired to that handler; the headline equals the preview's total and time and an independently computed
+  plan, follows every preview refresh, equals the sum of the band previews with bands, and its bold
+  sensitivity row matches it; before calibration it still counts planned points; a blocked export shows
+  no estimate; drawing the estimate does not mark the session unsaved; the manifest splits debris from
+  manual. Four controls (whole-population tags; single-coverslip band and blank names unchanged; a
+  whole-slide session keeps every blank) were run first and passed before the fix.
+- Two pure tests for `acquisition_time.estimate(spots_by_band=)` and `planned_sensitivity`; five
+  mock-based `_update_acq_estimate` tests in `test_targeting_window.py` were retargeted to the renderer —
+  they had pinned the nominal `cells × Points/cell` arithmetic that was the defect.
+- Mutation-proved: 16 single-statement reverts (each tag, the loader report, the plan withdrawal, the
+  recorded cap, the wiring, the preview-draws-the-estimate call, planned band spectra, `spots_by_band`,
+  the anchored sensitivity row, the uncalibrated plan, the blocked branch, the no-write blank re-bin, the
+  debris count and its manifest key) each turned its guard red; restored, all green.
+- In the running app, copies of the dry run's own harnesses pointed at this tree: every band file of the
+  6-well slide is well-tagged; band 0 loaded into A3 now brings 0 foreign cells (was 58); A3 keeps its one
+  blank of six (was 0) and the log names the other five by well; the headline honours a cap of 2 before
+  Compute Bands (60 spectra, was 160), and changing the cap after Compute Bands withdraws the plan and the
+  headline follows.
+- Cost: with 2,000 cells in 10 bands, redrawing the estimate takes 12–17 ms; changing Points/cell costs
+  0.67 s once (every banded cell is sampled at the new count — the whole-population preview already paid
+  the same).
+- Not run: the full suite (by rule), and the opt-in GUI goldens. The `targeting_setup` and
+  `targeting_bands_computed` tree goldens record the old headline ("… spots × …") and note text and will
+  need re-blessing.
 
 ## 2026-09-21 — The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess
 

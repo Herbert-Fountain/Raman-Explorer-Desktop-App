@@ -12,14 +12,20 @@ instrument- and operator-dependent and were not measured. The returned time is a
 honest lower bound on wall-clock, not a wall-clock prediction. The caller labels it
 as such.
 
-Spot count is the NOMINAL ``cells * points_per_cell``. Because cell_sampling may
-place fewer than N points inside a very small cell, the true spot count (and time)
-can be marginally lower — so this is an upper bound on integration time for a given
-points-per-cell.
+Spot count here is the NOMINAL ``cells * points_per_cell`` unless the caller passes
+the PLANNED count. The Targeting window always does (``spots_by_band`` and
+:func:`planned_sensitivity`): cell_sampling places fewer than N points in a small cell,
+the landmark hull clip and the per-well cap drop cells, and blanks are spectra too, so
+the nominal product overstated a real 15-well run by 15 % (10,080 against the 8,781
+the export wrote) while the export preview beside it showed the planned number.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+#: What every run-time estimate leaves out, worded once so the export preview and the Acquisition &
+#: Time Estimate group cannot describe the same number differently.
+EXCLUDES = "spectrometer integration only — excludes stage travel, readout and refocusing"
 
 
 @dataclass
@@ -73,7 +79,7 @@ def _check_points_per_cell(points_per_cell) -> int:
 
 
 def estimate(bands, points_per_cell, integration_s, accumulations,
-             npts_by_band=None) -> AcquisitionEstimate:
+             npts_by_band=None, spots_by_band=None) -> AcquisitionEstimate:
     """Per-band + total acquisition estimate.
 
     ``bands`` is an iterable of ``(index, set_z_um, n_cells)``. Each band's spots =
@@ -84,17 +90,22 @@ def estimate(bands, points_per_cell, integration_s, accumulations,
     ``npts_by_band`` optionally maps ``{band_index: points_per_cell}`` to OVERRIDE
     the default ``points_per_cell`` for specific bands — so a run where the operator
     varied the points-per-cell from band to band (e.g. bands already exported at a
-    different setting) estimates correctly. Bands not listed use ``points_per_cell``."""
+    different setting) estimates correctly. Bands not listed use ``points_per_cell``.
+
+    ``spots_by_band`` optionally maps ``{band_index: spectra}`` to the PLANNED count
+    — the points that band's export actually writes, blanks included — which then
+    replaces the nominal product for that band."""
     tps = time_per_spot_s(integration_s, accumulations)
     ppc_default = _check_points_per_cell(points_per_cell)
     overrides = {int(k): _check_points_per_cell(v)
                  for k, v in (npts_by_band or {}).items()}
+    planned = {int(k): _as_whole(v, "spots", minimum=0) for k, v in (spots_by_band or {}).items()}
     per = []
     total_spots = 0
     for index, set_z, n_cells in bands:
         n = _as_whole(n_cells, "n_cells", minimum=0)
         ppc = overrides.get(int(index), ppc_default)
-        spots = n * ppc
+        spots = planned.get(int(index), n * ppc)
         per.append(BandTime(index=int(index), set_z_um=float(set_z),
                             n_cells=n, n_spots=spots, seconds=spots * tps))
         total_spots += spots
@@ -120,6 +131,27 @@ def sensitivity(total_cells, points_per_cell_values, integration_s,
     "how does the total change if I add/remove points per cell?"."""
     return [(int(p), total_seconds(total_cells, p, integration_s, accumulations))
             for p in points_per_cell_values]
+
+
+def planned_sensitivity(n_cells, n_blanks, planned_spectra, points_per_cell,
+                        points_per_cell_values, integration_s, accumulations):
+    """``[(points_per_cell, total_seconds), ...]`` anchored on the PLAN rather than on every cell.
+
+    The row for the current ``points_per_cell`` is the planned spectra themselves, so it states the
+    same time as the headline beside it. The other rows are what-ifs: the planned cells (after the hull
+    clip, the gate and the per-well cap) at that many points each, plus the same blanks. They cannot
+    know how many points a small cell would take at a count nobody has sampled yet, so they assume
+    every cell takes them all — an upper bound, as the nominal estimate always was."""
+    tps = time_per_spot_s(integration_s, accumulations)
+    ppc = _check_points_per_cell(points_per_cell)
+    n = _as_whole(n_cells, "n_cells", minimum=0)
+    nb = _as_whole(n_blanks, "n_blanks", minimum=0)
+    now = _as_whole(planned_spectra, "planned_spectra", minimum=0)
+    out = []
+    for p in points_per_cell_values:
+        p = _check_points_per_cell(p)
+        out.append((p, (now if p == ppc else n * p + nb) * tps))
+    return out
 
 
 def format_duration(seconds) -> str:

@@ -2277,64 +2277,82 @@ def test_the_objective_picker_sets_a_measurement_scale_and_not_a_registration(_a
     assert value == pytest.approx(0.37744, abs=1e-4) and source == "objective"
 
 
-# --- _update_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------
+# --- _render_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------
 #
-# The arithmetic lives in the acquisition_time module; this reads the spinners and calls it, then fills the
-# tables/labels. The method wraps everything in try/except (logs on failure), so each test uses POSITIVE
-# assertions to catch a silent swallow. These pin the integration guard and the exact args passed to the
-# acquisition_time functions (a swapped integ/accum or ppc would silently mis-estimate the whole-sample time).
+# The arithmetic lives in the acquisition_time module; this reads the spinners and the PLANNED run
+# (_planned_run: the spectra the export will write, the same count the export preview shows — see
+# test_well_tags_and_estimates), calls the module, then fills the tables/labels. The method wraps everything
+# in try/except (logs on failure), so each test uses POSITIVE assertions to catch a silent swallow. These pin
+# the integration guard and the exact args passed to the acquisition_time functions (a swapped integ/accum or
+# ppc would silently mis-estimate the whole-sample time). _update_acq_estimate itself only refreshes the
+# export preview, which draws this group from the plan it renders.
 
-def _acq_estimate_ns(monkeypatch, integ, accum, ppc, total_cells, bands):
+def _acq_estimate_ns(monkeypatch, integ, accum, ppc, planned):
     from unittest.mock import MagicMock
     from raman.core import acquisition_time as _at
     monkeypatch.setattr(_at, "time_per_spot_s", MagicMock(return_value=0.5))
     monkeypatch.setattr(_at, "estimate",
                         MagicMock(return_value=MagicMock(total_spots=100, total_seconds=50, per_band=[])))
-    monkeypatch.setattr(_at, "total_seconds", MagicMock(return_value=42.0))
-    monkeypatch.setattr(_at, "sensitivity", MagicMock(return_value=[(1, 10.0), (2, 20.0)]))
+    monkeypatch.setattr(_at, "planned_sensitivity", MagicMock(return_value=[(1, 10.0), (2, 20.0)]))
     monkeypatch.setattr(_at, "format_duration", lambda s: f"{s}s")
     ns = MagicMock()
     ns._integration_spin.value.return_value = integ
     ns._accum_spin.value.return_value = accum
     ns._pts_per_cell_spin.value.return_value = ppc
-    ns._acq_cells_and_bands.return_value = (total_cells, bands)
+    ns._planned_run.return_value = planned
     ns._state = {"band_npts": None}
     return ns, _at
 
 
-def test_update_acq_estimate_guards_on_zero_integration(_app, monkeypatch):
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=0.0, accum=1, ppc=3, total_cells=50, bands=None)
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
-    ns._lbl_acq_total.setText.assert_called_with("Enter integration time to estimate.")
-    assert not _at.estimate.called and not _at.total_seconds.called, "no estimate arithmetic runs without integration"
+#: (scope, planned cells, planned blanks, planned spectra, bands) — the shape _planned_run returns.
+_NO_BANDS = ("planned export", 50, 2, 140, None)
 
 
-def test_update_acq_estimate_whole_sample_total_without_bands(_app, monkeypatch):
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=None)
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
-    _at.total_seconds.assert_called_once_with(50, 3, 2.0, 4)   # (total_cells, ppc, integ, accum) — order matters
-    _at.time_per_spot_s.assert_called_once_with(2.0, 4)        # (integ, accum) — order pinned (dual-review gap)
-    _at.sensitivity.assert_called_once_with(50, [1, 2, 3, 5, 10], 2.0, 4)   # (total_cells, sweep, integ, accum)
-
-
-def test_update_acq_estimate_per_band_estimate_when_banded(_app, monkeypatch):
+def test_update_acq_estimate_refreshes_the_export_preview_that_draws_it(_app):
     from unittest.mock import MagicMock
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=[MagicMock()])
-    bands = ns._acq_cells_and_bands.return_value[1]
+    ns = MagicMock()
     targeting_window.TargetingWindow._update_acq_estimate(ns)
-    _at.estimate.assert_called_once_with(bands, 3, 2.0, 4, npts_by_band=None)   # (bands, ppc, integ, accum)
-    assert not _at.total_seconds.called, "the banded path uses estimate(), not the whole-sample total_seconds()"
+    ns._refresh_export_preview.assert_called_once_with()
 
 
-def test_update_acq_estimate_maps_band_fields_to_the_right_columns(_app, monkeypatch):
+def test_render_acq_estimate_guards_on_zero_integration(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=0.0, accum=1, ppc=3, planned=_NO_BANDS)
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
+    ns._lbl_acq_total.setText.assert_called_with("Enter integration time to estimate.")
+    assert not _at.estimate.called and not _at.planned_sensitivity.called, (
+        "no estimate arithmetic runs without integration")
+
+
+def test_render_acq_estimate_whole_sample_total_without_bands(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, planned=_NO_BANDS)
+    prev = {"summary": object()}
+    targeting_window.TargetingWindow._render_acq_estimate(ns, prev)
+    ns._planned_run.assert_called_once_with(prev)              # the preview's own plan, not a second one
+    _at.time_per_spot_s.assert_called_once_with(2.0, 4)        # (integ, accum) — order pinned (dual-review gap)
+    # (planned cells, planned blanks, planned spectra, ppc, sweep, integ, accum) — order matters
+    _at.planned_sensitivity.assert_called_once_with(50, 2, 140, 3, [1, 2, 3, 5, 10], 2.0, 4)
+    ns._lbl_acq_total.setText.assert_called_with("Whole sample (planned export): 140 spectra × 0.5 s → 70.0s")
+    assert not _at.estimate.called, "the whole-population path has no per-band breakdown"
+
+
+def test_render_acq_estimate_per_band_estimate_when_banded(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3,
+                               planned=("focal bands", 40, 1, 130, [(7, 2.5, 40, 130)]))
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
+    # (bands, ppc, integ, accum) + each band's PLANNED spectra
+    _at.estimate.assert_called_once_with([(7, 2.5, 40)], 3, 2.0, 4, spots_by_band={7: 130})
+
+
+def test_render_acq_estimate_maps_band_fields_to_the_right_columns(_app, monkeypatch):
     # Dual-review MAJOR: the per-band row-fill loop was untested (the shared helper hard-codes per_band=[]), so a
     # future n_cells<->n_spots or column swap would pass silently. This pins the acquisition_time.BandTime field
     # -> table column mapping directly.
     from unittest.mock import MagicMock, call
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=[MagicMock()])
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3,
+                               planned=("focal bands", 40, 0, 120, [(7, 2.5, 40, 120)]))
     band = MagicMock(index=7, set_z_um=2.5, n_cells=40, n_spots=120, seconds=60.0)
     _at.estimate.return_value = MagicMock(total_spots=120, total_seconds=60.0, per_band=[band])
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
     tbl = ns._tbl_acq_bands
     band_calls = [c for c in ns._acq_cell.call_args_list if c.args and c.args[0] is tbl]
     assert call(tbl, 0, 0, "b7") in band_calls, "col 0 = band label"
@@ -2347,13 +2365,13 @@ def test_update_acq_estimate_maps_band_fields_to_the_right_columns(_app, monkeyp
     ns._lbl_acq_bands_note.setVisible.assert_called_with(False)
 
 
-def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeypatch):
+def test_render_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeypatch):
     # The sensitivity table bolds the row whose points/cell == the current spinner (_cur = _p == ppc); the shared
     # helper's mocked sweep never equals ppc, so this case was unhit. Pin bold on the matching row only.
-    from unittest.mock import MagicMock, call
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=None)
-    _at.sensitivity.return_value = [(2, 20.0), (3, 30.0)]   # ppc=3 matches the 2nd row
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    from unittest.mock import call
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, planned=_NO_BANDS)
+    _at.planned_sensitivity.return_value = [(2, 20.0), (3, 30.0)]   # ppc=3 matches the 2nd row
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
     sens = ns._tbl_acq_sens
     sens_calls = [c for c in ns._acq_cell.call_args_list if c.args and c.args[0] is sens]
     assert call(sens, 0, 0, 2, bold=False, right=True) in sens_calls, "non-current row is not bold"
