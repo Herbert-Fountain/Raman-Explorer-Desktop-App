@@ -86,7 +86,7 @@ from qtpy.QtWidgets import (
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session.well_compare import comparable_by_construction
-from raman.session.well_gate import QUANTITIES, gate_wells
+from raman.session.well_gate import AREA_UNIT, QUANTITIES, gate_wells
 
 _logger = _get_logger("gate_panel")
 
@@ -102,8 +102,9 @@ _TIER_B = ("#FBF3DD", "#6B5A1E", "#C99A2E")
 #: Left to right, the funnel: the whole well, what leaves it, what is left to measure, and how that
 #: splits. Each percentage sits immediately right of the count it restates, as "% Parent" does in the
 #: operator's reference software.
-_COLUMNS = ("Well", "Cells", "Omitted", "Measured", "No Reading",
-            "Positive", "% Positive of Measured", "Negative", "% Negative of Measured", "Median")
+_COLUMNS = ("Well", "Cells", "Omitted", "Debris Removed", "Measured", "No Reading",
+            "Positive", "% Positive of Measured", "Negative", "% Negative of Measured", "Median",
+            "Median Area (µm²)", "Mean Area (µm²)", "Area SD (µm²)", "Area Range (µm²)")
 
 #: Every column except the well name holds a number, and numbers line up on the right so a column of
 #: them can be compared by eye down the plate. Applied to the header cells too, not only the body.
@@ -115,9 +116,15 @@ _COLUMN_HELP = {
     "Well": "The well this row counts, named as it is on the plate.",
     "Cells": "Every cell segmented in this well, omitted ones included. This is the starting "
              "population. Cells = Omitted + Measured + No Reading.",
-    "Omitted": "Cells you excluded by hand in Targeting Setup, and which are therefore left out of "
-               "every other count in this row. This is NOT the number of cells that failed the "
-               "gate. Those are counted under Negative.",
+    "Omitted": "Cells left out before any gating happened, and therefore left out of every other "
+               "count in this row: the ones you excluded by hand in Targeting Setup, plus the ones "
+               "the debris rule removed (counted again under Debris Removed). This is NOT the number "
+               "of cells that failed the gate. Those are counted under Negative.",
+    "Debris Removed": "How many of this well's Omitted cells the debris rule removed, rather than "
+                      "you. A SUBSET of Omitted, not a sibling of it: Omitted already includes "
+                      "these. The no value marker means the well's record was written before removal "
+                      "reasons were stored, so no debris count is known. It does not mean none were "
+                      "removed.",
     "Measured": "Cells that were not omitted and that carry a fluorescence reading. This is the "
                 "denominator of both percentages.",
     "No Reading": "Cells that were not omitted but have no fluorescence value at all. There was no "
@@ -132,6 +139,17 @@ _COLUMN_HELP = {
     "% Negative of Measured": "Negative divided by Measured, as a percentage. It adds up to 100% "
                               "with % Positive of Measured, over the measured cells alone.",
     "Median": "The median of this well's measured values, on the quantity the threshold is set on.",
+    "Median Area (µm²)": "The median cell area of the cells this row counted, in square microns. "
+                         "Over the cells that were not omitted, including any with no fluorescence "
+                         "reading. A cell with no reading still has a size.",
+    "Mean Area (µm²)": "The mean cell area of the same cells. Given beside the median because cell "
+                       "areas are right-skewed and the two answer different questions.",
+    "Area SD (µm²)": "The standard deviation of those areas, over n-1: these cells are a sample of "
+                     "the well's population, not the population.",
+    "Area Range (µm²)": "The smallest and largest of those areas. The no value marker in any area "
+                        "column means this well has no pixel size from any source, so its areas "
+                        "cannot be put in microns. They are not shown in pixels here, because one "
+                        "column holding two units cannot be averaged or plotted.",
 }
 
 #: Shown where a number would mislead. A well with nothing measured has no percentage and no median,
@@ -161,6 +179,11 @@ def _median(value) -> str:
     return _NO_VALUE if value is None else f"{float(value):,.1f}"
 
 
+def _area(value) -> str:
+    """An area, ONE decimal and thousands separated, matching how the median is printed."""
+    return _NO_VALUE if value is None else f"{float(value):,.1f}"
+
+
 def _threshold_text(value) -> str:
     """The threshold, spelled the way the spin box takes it and the way Compare Wells prints it:
     thousands separated, ONE decimal.
@@ -183,6 +206,7 @@ _CELL_TEXT = {
     "Well": lambda w: str(w["well_id"]),
     "Cells": lambda w: _count(w["n_cells"]),
     "Omitted": lambda w: _count(w["n_excluded"]),
+    "Debris Removed": lambda w: _NO_VALUE if w["n_debris"] is None else _count(w["n_debris"]),
     "Measured": lambda w: _count(w["n_measured"]),
     "No Reading": lambda w: _count(w["n_unmeasured"]),
     "Positive": lambda w: _count(w["n_positive"]),
@@ -190,6 +214,13 @@ _CELL_TEXT = {
     "Negative": lambda w: _count(w["n_negative"]),
     "% Negative of Measured": lambda w: _percent(w["pct_negative"]),
     "Median": lambda w: _median(w["median"]),
+    "Median Area (µm²)": lambda w: _area(w["area_median"]),
+    "Mean Area (µm²)": lambda w: _area(w["area_mean"]),
+    "Area SD (µm²)": lambda w: _area(w["area_sd"]),
+    # "to", not an en dash: a dash in a CELL cannot be told apart from _NO_VALUE at a glance, which is
+    # the whole reason this module's house guard forbids one in any authored string.
+    "Area Range (µm²)": lambda w: (_NO_VALUE if w["area_min"] is None
+                                   else f"{_area(w['area_min'])} to {_area(w['area_max'])}"),
 }
 
 #: The same rows for the CSV, under the same headers, but WITHOUT the display formatting: "1,965" in
@@ -201,6 +232,7 @@ _CSV_VALUE = {
     "Well": lambda w: str(w["well_id"]),
     "Cells": lambda w: int(w["n_cells"]),
     "Omitted": lambda w: int(w["n_excluded"]),
+    "Debris Removed": lambda w: "" if w["n_debris"] is None else int(w["n_debris"]),
     "Measured": lambda w: int(w["n_measured"]),
     "No Reading": lambda w: int(w["n_unmeasured"]),
     "Positive": lambda w: int(w["n_positive"]),
@@ -210,6 +242,11 @@ _CSV_VALUE = {
     "% Negative of Measured": lambda w: ("" if w["pct_negative"] is None
                                          else f"{float(w['pct_negative']):.2f}"),
     "Median": lambda w: "" if w["median"] is None else round(float(w["median"]), 3),
+    "Median Area (µm²)": lambda w: "" if w["area_median"] is None else round(w["area_median"], 1),
+    "Mean Area (µm²)": lambda w: "" if w["area_mean"] is None else round(w["area_mean"], 1),
+    "Area SD (µm²)": lambda w: "" if w["area_sd"] is None else round(w["area_sd"], 1),
+    "Area Range (µm²)": lambda w: ("" if w["area_min"] is None
+                                   else f"{w['area_min']:.1f}-{w['area_max']:.1f}"),
 }
 
 #: Z order inside the histogram. The threshold line is the control the operator drags, so it is drawn
@@ -237,6 +274,9 @@ class GatePanel(QWidget):
         self._load_records = load_records
         self._on_change = on_change
         self._records = []
+        #: Wells that contributed nothing to a POOLED AREA because they carry no pixel size. Kept
+        #: beside the drawn distribution so what the picture leaves out is recoverable from the panel.
+        self._hist_missing = []
         self._result = None
         #: The well ids the gate ON RECORD names, restored from the stored gate and rewritten only
         #: when the operator applies a new one. Empty means the record does not narrow to a set.
@@ -418,6 +458,22 @@ class GatePanel(QWidget):
         note.setWordWrap(True)
         note.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
         lay.addWidget(note)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Quantity:"))
+        self._hist_quantity = QComboBox()
+        self._hist_quantity.addItem("Fluorescence", "fl")
+        self._hist_quantity.addItem("Cell Area", "area")
+        self._hist_quantity.setToolTip(
+            "What this picture is drawn over. The THRESHOLD is always a fluorescence threshold. "
+            "Showing cell area here changes the picture and nothing else, and the threshold line is "
+            "hidden while it does, because a line over an area axis would read as an area gate.")
+        self._hist_quantity.wheelEvent = lambda e: e.ignore()
+        # NOT one of the three controls that may rewrite the recorded gate: this changes what is
+        # DRAWN. See GatePanel.recompute for why that line is drawn at the call site.
+        self._hist_quantity.currentIndexChanged.connect(lambda *_a: self.recompute())
+        row.addWidget(self._hist_quantity)
+        row.addStretch(1)
+        lay.addLayout(row)
         try:
             import pyqtgraph as pg
             self._plot = pg.PlotWidget()
@@ -695,16 +751,31 @@ class GatePanel(QWidget):
         self._banner.setVisible(True)
 
     def _paint_histogram(self, result):
+        """Draw the pooled distribution of whatever the Quantity selector names.
+
+        The threshold line is only shown over a fluorescence axis. Over cell area it is HIDDEN rather
+        than left where it is: it is the control the operator drags, and a draggable line sitting over
+        an area distribution says that dragging it sets a size gate. It does not — there is no such
+        gate, and moving it while areas were shown would silently re-cut the fluorescence counts.
+        """
         if self._plot is None:
             return
         import numpy as np
         import pyqtgraph as pg
+        from raman.session.well_gate import pooled_values
+        quantity = self._hist_quantity.currentData() or "fl"
+        is_fl = quantity != "area"
+        if is_fl:
+            quantity = result["quantity"]
+        got = pooled_values(self._records, quantity=quantity)
         self._plot.clear()
         self._plot.addItem(self._line)
-        vals = np.asarray(result["pooled"], dtype=float)
+        self._line.setVisible(is_fl)
+        self._plot.setLabel("bottom", "Fluorescence" if is_fl else f"Cell area ({got['unit']})")
+        vals = np.asarray(got["values"], dtype=float)
         if vals.size:
-            # Bin over the ROBUST range, not the full one. Fluorescence is heavily right-skewed — a
-            # handful of bright particles stretch the axis to 30000 while the cells that a threshold
+            # Bin over the ROBUST range, not the full one. Both quantities are heavily right-skewed —
+            # a handful of bright particles stretch the axis to 30000 while the cells that a threshold
             # actually separates sit under 3000, leaving the decision squeezed into the left fifth of
             # the plot. The tail is not discarded: everything above the cut goes into the last bin,
             # and the view still zooms out to it.
@@ -723,9 +794,13 @@ class GatePanel(QWidget):
             # pins the bars' floor rather than trusting pyqtgraph's default of 0.
             bars.setZValue(_Z_BARS)
             self._plot.addItem(bars)
-            # Keep the threshold in view even when it is out past the bulk.
-            self._plot.setXRange(lo, max(hi, float(result["threshold"]) * 1.05), padding=0.02)
+            # Keep the threshold in view even when it is out past the bulk — but only when the
+            # threshold is on this axis at all. Widening an AREA axis to reach a fluorescence
+            # threshold would squeeze every cell into the left edge of a plot the gate is not on.
+            upper = max(hi, float(result["threshold"]) * 1.05) if is_fl else hi
+            self._plot.setXRange(lo, upper, padding=0.02)
         self._line.setValue(float(result["threshold"]))
+        self._hist_missing = list(got["wells_without_scale"])
 
     def _paint_table(self, result):
         rows = result["wells"]
@@ -740,7 +815,15 @@ class GatePanel(QWidget):
                 # and its absence from the comparison is itself worth seeing.
                 if w["n_measured"] == 0:
                     item.setForeground(Qt.GlobalColor.gray)
-                item.setToolTip(_COLUMN_HELP[name])
+                tip = _COLUMN_HELP[name]
+                # The scale travels WITH the number, in the cell rather than only in the header: an
+                # area in microns whose µm/px cannot be named is not evidence, and the scale differs
+                # per well (a landmark fit in one, the objective pick in another).
+                if name.endswith("(µm²)") and w["area_um_per_px"]:
+                    src = w["area_scale_source"] or "an unrecorded source"
+                    tip = (f"{tip}\n\nThis well: {float(w['area_um_per_px']):.3f} µm per pixel "
+                           f"({src}).")
+                item.setToolTip(tip)
                 self._table.setItem(r, c, item)
         self._table.resizeColumnsToContents()
         self._size_table_to_contents()          # the table grows; the panel around it scrolls
@@ -779,6 +862,13 @@ class GatePanel(QWidget):
         if missing:
             note += (f" No reading at all in {', '.join(missing)}. Those wells are shown but not "
                      f"counted.")
+        no_scale = result["wells_without_scale"]
+        if no_scale:
+            # Names the wells AND what to do about it: a size column full of dashes with no reason
+            # given leaves the operator unable to tell a missing objective pick from a broken record.
+            note += (f" No pixel size recorded in {', '.join(no_scale)}, so their cell sizes are not "
+                     f"reported. Pick the imaging objective, load an image that carries its own "
+                     f"scale, or fit landmarks.")
         self._summary.setText(note)
 
     def _nothing_counted_text(self):
@@ -837,6 +927,10 @@ class GatePanel(QWidget):
             w.writerow(["# Positive + Negative = Measured (not Cells)"])
             w.writerow(["# % Positive of Measured = Positive / Measured x 100 (not of Cells)"])
             w.writerow(["# % Negative of Measured = Negative / Measured x 100; the two add to 100"])
+            w.writerow([f"# area unit: {AREA_UNIT}; a well with no recorded pixel size exports an "
+                        f"empty area field rather than pixels"])
+            w.writerow(["# Debris Removed counts exclusions the debris rule made; they are ALREADY "
+                        "inside Omitted, and an empty field means the well's record stores no reason"])
             w.writerow(list(_COLUMNS))
             for row in result["wells"]:
                 w.writerow([_CSV_VALUE[name](row) for name in _COLUMNS])
