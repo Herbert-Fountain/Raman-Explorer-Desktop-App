@@ -28,3 +28,27 @@ if _HERE not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("RAMAN_SYNC_COMPUTE", "1")
+
+import pytest  # noqa: E402  (after the env above, which must precede any Qt import)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _never_open_a_file_manager():
+    """No test opens a real file-manager window.
+
+    After writing a point list the app opens its folder (``targeting_common._reveal_folder`` →
+    ``os.startfile``) so the operator sees the files at the bench. A test that drives the real export
+    therefore popped a real Explorer window onto the desktop of whoever was at the machine — one per
+    exporting test, onto pytest's own temp folders, during every run of the suite. No test needs a
+    file manager, so ``os.startfile`` is a no-op for the whole session. A test that wants to assert the
+    reveal happened monkeypatches ``os.startfile`` itself, which overrides this for that test only.
+    """
+    if not hasattr(os, "startfile"):          # POSIX has no startfile; nothing to silence
+        yield
+        return
+    mp = pytest.MonkeyPatch()
+    mp.setattr(os, "startfile", lambda *a, **k: None)
+    try:
+        yield
+    finally:
+        mp.undo()
