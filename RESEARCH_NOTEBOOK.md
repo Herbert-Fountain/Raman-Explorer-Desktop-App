@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-400 entries across 4 months, newest first — the same order as the notebook itself.
+401 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 43 entries
+### 2026-09 — 44 entries
 
+- 2026-09-21 — [Refusing Auto-Pick Blanks on an image it would need a hundred gigabytes for](#2026-09-21--refusing-auto-pick-blanks-on-an-image-it-would-need-a-hundred-gigabytes-for)
 - 2026-09-20 — [The membership report counts the cells that left every well, instead of the net change to the unassigned total](#2026-09-20--the-membership-report-counts-the-cells-that-left-every-well-instead-of-the-net-change-to-the-unassigned-total)
 - 2026-09-20 — [A well outline edited after segmentation now says which cells it moved, and the landmark-coverage warning starts judging a round well by its disc](#2026-09-20--a-well-outline-edited-after-segmentation-now-says-which-cells-it-moved-and-the-landmark-coverage-warning-starts-judging-a-round-well-by-its-disc)
 - 2026-09-20 — [A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement](#2026-09-20--a-second-find-wells-keeps-the-operators-well-assignments-and-the-wells-summary-stops-averaging-hand-drawn-outlines-into-a-measurement)
@@ -434,6 +435,88 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Refusing Auto-Pick Blanks on an image it would need a hundred gigabytes for
+
+### Motivation
+
+Targeting Setup's **Auto-Pick Blanks** button asks `targeting.pick_blank_pixels` for N background
+positions. That function runs `scipy.ndimage.distance_transform_edt` twice over the whole label raster
+and then ranks every background pixel by its clearance from the nearest cell. On one well that costs a
+second or two. On the 18-well slide bright field — `Full Slide All Wells 10x.tif`, 50000 × 24933 px =
+1.2466 Gpx, read from the file's own header — it is not slow but fatal: the allocator is asked for about
+a hundred gigabytes in one breath, after the operator has already loaded a multi-gigabyte slide and
+segmented it. Nothing warned them; the button simply took the process with it.
+
+Blanks stay **hand-placed** on a well slide by decision (core design §2.5) — `blank_px` clicks are what
+the operator uses there — so this guard is not a feature being finished but a live crash being closed
+off, on a button that remains correct and useful on a single well.
+
+### What was implemented
+
+Two pure functions in `raman/targeting/targeting.py`, immediately above `pick_blank_pixels`, so the cost
+model sits next to the code whose cost it models. `blank_pick_bytes(shape)` is
+`BLANK_PICK_BYTES_PER_PX` times the pixel count; `blank_pick_refusal(shape)` returns an
+operator-facing refusal string when that exceeds `BLANK_PICK_BUDGET_BYTES` (4 GB) and `None` otherwise.
+
+`TargetingGatingMixin._auto_pick_blanks` (`raman/targeting/targeting_gating.py`) consults the refusal as
+its **first** act, before `self._ensure_blank_labels()`. The order is the point: that call rasterises
+every stored outline over the whole bright-field frame, which on this slide is a 5 GB int32 mask on its
+own, so a guard placed after it would already have spent most of what it exists to refuse. The shape
+comes from `_state["bf_img"]`, which is the frame `_ensure_blank_labels` would build the mask in — the
+same array, not a parallel record of its size. A missing or scalar `bf_img` yields no refusal, which
+leaves the two existing guards (no labels, count ≤ 0) to speak as they always did.
+
+### Methodological decision — the bytes per pixel are measured, and the planned figure was far too low
+
+The plan for this task carried 45 bytes per input pixel, derived by reading scipy 1.17's
+`distance_transform_edt` body: a `(2, H, W)` int32 feature transform, an int32 difference and its
+float64 `astype` (32 B/px live at that peak), plus what the caller holds across the second call (int32
+labels, bool ROI and the float64 result of the first — 13 B/px). That derivation is right about the
+transform and wrong about where the cost lives. Measured with `tracemalloc` over the real function, the
+peak is **78.4 bytes per input pixel** on an empty square field with the minimum-clearance filter the GUI
+passes on a calibrated well, and **81.0 B/px** on a degenerate one-pixel-tall strip of the same area. The
+two transforms are only about 47 B/px of that; the remainder is the picker's own index arrays —
+`np.where(valid)` is two int64 arrays over a field that is nearly all background, and `cl`, `gy`, `gx`,
+`gid`, `-cl` and the `lexsort` result are each another 8 B/px alive at the same moment. More cells only
+lower the figure, because fewer pixels remain to rank (47 B/px at 55 % cell coverage), so an empty field
+is the worst case and the one a guard must budget for.
+
+`BLANK_PICK_BYTES_PER_PX` is therefore **81.0**, the largest measured value rather than the typical one: a
+guard that undercounts does not guard. The cost is per pixel and scale-free in shape, which is why the
+guard multiplies the two axes instead of testing either edge — a 1 × 1.3e9 strip is exactly as
+unaffordable as a 36056² square, and a per-edge rule would wave the strip through.
+
+On that constant: **101 GB** for the 18-well slide, **3.5 GB** for a 6600 × 6600 single-well crop (the
+case the button exists for, which the 4 GB budget admits), and **24 GB** for
+`Untreated pHDF 10x Single 6 mm PDMS Well.tif` at its native 17495 × 16632. That last number decided the
+wording. A full-resolution single-well image does not fit either, so the refusal must not promise that
+opening one well makes auto-pick work. It names hand-placement as the way through — which is what a well
+slide wants anyway — and states the frame that does fit, about 49 megapixels, instead of a well count.
+
+Nothing about a kept blank's position or its reported clearance changed: this is a refusal added ahead of
+the picker, and every blank the picker does place is chosen exactly as before.
+
+### Verification
+
+Four tests in `raman/targeting/test_targeting.py` pin the pure guard (the constant and both derived
+byte figures, the refusal's content, that a well crop and a 2048² image pass, and the shape-independence
+above), and two in `raman/targeting/test_targeting_window.py` pin the button: one drives the real
+`_auto_pick_blanks` with `bf_img` set to a zero-copy `np.broadcast_to` view of the slide's true
+50000 × 24933 shape — the real geometry without the 5 GB behind it — and asserts that neither the picker
+nor the label rasteriser is reached and that the status line names hand-placement; the other is its
+control, an ordinary 2048² well that must still auto-pick.
+
+All six were watched failing first (the pure ones on `ImportError`, the button one on the picker being
+reached — with a stub picker in place the shipped code runs on happily, where the real one would ask for 101 GB).
+Five mutations were then applied one at a time and each seen red before being reverted: the constant
+dropped to 8.0 (count only the returned array), the budget test replaced by `if True`, the pixel product
+replaced by `max(shape)`, the whole guard moved to **after** `_ensure_blank_labels()` (red on the
+rasteriser having run), and the state key misspelled `bf_image` (red on the picker having been reached).
+The named files stay green, as do `test_codebase_metrics.py`, `test_no_dangling_globals.py`,
+`test_no_bare_prints.py` and `test_self_attrs_exist.py` — 50 tests; the new code adds no `print` and
+reports through `self._log`, and it reads `_state` with `.get`, so the stringly-subscript ceiling is
+untouched.
 
 ## 2026-09-20 — The membership report counts the cells that left every well, instead of the net change to the unassigned total
 

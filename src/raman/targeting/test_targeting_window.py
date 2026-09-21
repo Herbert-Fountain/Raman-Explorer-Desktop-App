@@ -872,6 +872,36 @@ def test_auto_pick_blanks_reports_a_shortfall_instead_of_placing_closer_spots(_a
     assert any("Only 2 of 5" in m for m in msgs), msgs
 
 
+def test_auto_pick_blanks_refuses_a_whole_slide_before_it_rasterises_anything(_app, monkeypatch):
+    """Measured: this button would ask for ~101 GB on the 50000 x 24933 well slide. The refusal has to
+    come BEFORE _ensure_blank_labels(), which would itself rasterise a 5 GB int32 mask on the way in.
+    bf_img is a zero-copy broadcast view, so the shape is the real one without the 5 GB behind it."""
+    import numpy as np
+    from raman.targeting import targeting
+    calls, rastered = [], []
+    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda *a, **kw: calls.append(1) or [(1, 1)])
+    ns = _autopick_self(None, cap=10)
+    ns._ensure_blank_labels = lambda: rastered.append(1) or np.zeros((4, 4), dtype=int)
+    ns._state["bf_img"] = np.broadcast_to(np.float32(0.0), (24933, 50000))
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert not calls, "the picker must not be reached"
+    assert not rastered, "the label mask must not even be built"
+    assert "blank_px" not in ns._state
+    said = " ".join(str(c.args[0]) for c in ns._log.call_args_list)
+    assert "by hand" in said and "GB" in said
+
+
+def test_auto_pick_blanks_still_runs_on_an_ordinary_well(_app, monkeypatch):
+    """The control for the test above: the guard must not refuse the case the button exists for."""
+    import numpy as np
+    from raman.targeting import targeting
+    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda labels, roi, n, **kw: [(3, 4)])
+    ns = _autopick_self(np.zeros((2048, 2048), dtype=int), cap=1)
+    ns._state["bf_img"] = np.broadcast_to(np.float32(0.0), (2048, 2048))
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert ns._state["blank_px"] == [(3.0, 4.0)]
+
+
 # --- _clear_blanks: the "Clear blanks" button handler (B2.130) ------------------------------------------
 #
 # Empties BOTH blank lists (blank_px + blank_ids) but must KEEP blank_seq monotonic (never reset it), then

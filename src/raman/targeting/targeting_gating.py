@@ -1006,6 +1006,17 @@ class GatingMixin(_Base):
         return _np.ones(shape, dtype=bool)
 
     def _auto_pick_blanks(self):
+        # BEFORE _ensure_blank_labels(): that call rasterises every outline over the whole frame, which
+        # on the real well slide is a 5 GB int32 mask on its own — so a guard placed after it would
+        # already have spent most of what it exists to refuse. The shape comes from the loaded bright
+        # field, which is the frame the mask would be built in.
+        from raman.targeting.targeting import blank_pick_refusal as _bpr
+        _bf = self._state.get("bf_img")
+        _shape = getattr(_bf, "shape", None)
+        _refusal = _bpr(_shape[:2]) if _shape is not None and len(_shape) >= 2 else None
+        if _refusal:
+            self._log(_refusal, color="orange")
+            return
         labels = self._ensure_blank_labels()
         if labels is None:
             self._log("Segment cells first, then auto-pick blanks.", color="red")

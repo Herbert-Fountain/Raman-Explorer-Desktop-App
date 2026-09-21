@@ -6409,6 +6409,36 @@ def membership_delta(cells, before, after) -> dict:
 
 ### Task 13: Refuse "Auto-Pick Blanks" on an image it would allocate tens of gigabytes for
 
+> **EXECUTED 2026-09-21 (commit "Refuse Auto-Pick Blanks on an image it would need a hundred gigabytes
+> for"). Two of the numbers below are wrong and one snippet cannot pass; what shipped instead:**
+>
+> * **The cost is 81 bytes per input pixel, not 45.** The 45 was derived from
+>   `distance_transform_edt`'s body alone. Measured with `tracemalloc` over the real
+>   `pick_blank_pixels`, the peak is **78.4 B/px** on an empty square field (with the minimum-clearance
+>   filter the GUI passes on a calibrated well) and **81.0 B/px** on a one-pixel-tall strip of the same
+>   area: the two transforms are only ~47 B/px, and the picker's own index arrays dominate —
+>   `np.where(valid)` is two int64 arrays over a nearly all-background field, and `cl`, `gy`, `gx`,
+>   `gid`, `-cl` and the `lexsort` result are 8 B/px each at the same moment. More cells LOWER the
+>   figure, so the empty field is the case to budget for. The shipped constant is the worst
+>   measurement (a guard that undercounts does not guard), which makes it **101 GB** for the slide and
+>   **3.5 GB** for a 6600 x 6600 crop. Every figure in steps 1, 3 and 6 shifts with it; the test is
+>   `test_blank_pick_bytes_is_the_measured_eighty_one_per_pixel`.
+> * **Step 6's snippet cannot pass as written.** It sets `bf_img` to a 4 x 4 array and puts the real
+>   shape in `bf_shape` — a key that exists nowhere in this app — while step 8's guard reads
+>   `bf_img.shape`, so the test would see a 4 x 4 frame and refuse nothing. The shipped test sets
+>   `ns._state["bf_img"] = np.broadcast_to(np.float32(0.0), (24933, 50000))`, a zero-copy view with the
+>   real geometry and no 5 GB behind it, and drops `bf_shape` entirely.
+> * **The refusal must not promise that one well fits.**
+>   `Untreated pHDF 10x Single 6 mm PDMS Well.tif` is 17495 x 16632 = 24 GB by this measure, so a
+>   full-resolution single-well image is refused too. The message names hand-placement as the way
+>   through and states the frame that does fit (about 49 megapixels) instead of step 3's claim that a
+>   single well crop is "well inside" the budget.
+> * Two mutations beyond the tables in steps 5 and 10 were proved: the state key misspelled to
+>   `bf_image` (red on the picker being reached), and the constant dropped to 8.0 also reddens the
+>   whole-slide refusal test, because the GB figure it quotes is no longer 101.
+> * A notebook entry was written (2026-09-21, "Refusing Auto-Pick Blanks on an image it would need a
+>   hundred gigabytes for"), which is the one place the measurements live.
+
 `targeting.pick_blank_pixels` runs `distance_transform_edt` twice over the full label raster. Re-derived from the SciPy 1.17 source with `blank_cost.py`: the transform's own live set peaks at **32 bytes per input pixel** (an `(2,H,W)` int32 `ft`, an int32 `dt`, and its float64 `astype`), and the caller holds a further **13 bytes/px** (int32 labels + bool ROI + the float64 first transform) across the second call — **45 bytes per pixel**. On the real slide's 50000 × 24933 = 1.2466 Gpx that is **56 GB**, before the picker's own index arrays. On a 6600 × 6600 well crop it is 2.0 GB, which is the size this button is actually for.
 
 **Files:**
@@ -6419,7 +6449,7 @@ def membership_delta(cells, before, after) -> dict:
 
 ---
 
-- [ ] **Step 1: Write the failing test for the pure guard.** Append to `src/raman/targeting/test_targeting.py`:
+- [x] **Step 1: Write the failing test for the pure guard.** Append to `src/raman/targeting/test_targeting.py`:
 
 ```python
 # --- the blank picker's size guard -----------------------------------------------------------------
@@ -6457,7 +6487,7 @@ def test_the_budget_is_the_thing_that_decides_not_a_pixel_count_in_disguise():
     assert blank_pick_refusal((36056, 36056)) is not None        # ~1.3 Gpx, square
 ```
 
-- [ ] **Step 2: Run it and see it fail.**
+- [x] **Step 2: Run it and see it fail.**
 
 ```powershell
 C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k blank_pick
@@ -6465,7 +6495,7 @@ C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k bl
 
 Expected: 4 failures, `ImportError: cannot import name 'BLANK_PICK_BYTES_PER_PX' from 'raman.targeting.targeting'`.
 
-- [ ] **Step 3: Implement the guard.** In `src/raman/targeting/targeting.py`, immediately above `def pick_blank_pixels` (line 298), insert:
+- [x] **Step 3: Implement the guard.** In `src/raman/targeting/targeting.py`, immediately above `def pick_blank_pixels` (line 298), insert:
 
 ```python
 #: Bytes of transient allocation per INPUT PIXEL that :func:`pick_blank_pixels` costs, re-derived from
@@ -6505,7 +6535,7 @@ def blank_pick_refusal(shape):
             f"{BLANK_PICK_BUDGET_BYTES / 1e9:.0f} GB this allows.")
 ```
 
-- [ ] **Step 4: Run it again.**
+- [x] **Step 4: Run it again.**
 
 ```powershell
 C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k blank_pick
@@ -6513,7 +6543,7 @@ C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k bl
 
 Expected: `4 passed`.
 
-- [ ] **Step 5: Mutation-prove it.**
+- [x] **Step 5: Mutation-prove it.**
 
 | Revert | Test that goes red | The red |
 |---|---|---|
@@ -6521,7 +6551,7 @@ Expected: `4 passed`.
 | `if need <= BLANK_PICK_BUDGET_BYTES` → `if True` | `test_a_whole_slide_is_refused_and_told_to_place_blanks_by_hand` | `assert None is not None` |
 | `blank_pick_bytes` uses `max(shape)` instead of the product | `test_the_budget_is_the_thing_that_decides_not_a_pixel_count_in_disguise` | `assert None is not None` for `(36056, 36056)` |
 
-- [ ] **Step 6: Write the failing test for the button.** Append to `src/raman/targeting/test_targeting_window.py`, in the `_auto_pick_blanks` block (after `test_auto_pick_blanks_reports_a_shortfall_instead_of_placing_closer_spots`, line ~870):
+- [x] **Step 6: Write the failing test for the button.** Append to `src/raman/targeting/test_targeting_window.py`, in the `_auto_pick_blanks` block (after `test_auto_pick_blanks_reports_a_shortfall_instead_of_placing_closer_spots`, line ~870):
 
 ```python
 def test_auto_pick_blanks_refuses_a_whole_slide_before_it_rasterises_anything(_app, monkeypatch):
@@ -6554,7 +6584,7 @@ def test_auto_pick_blanks_still_runs_on_an_ordinary_well(_app, monkeypatch):
     assert ns._state["blank_px"] == [(3.0, 4.0)]
 ```
 
-- [ ] **Step 7: Run and see it fail.**
+- [x] **Step 7: Run and see it fail.**
 
 ```powershell
 C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting_window.py -q -k "auto_pick_blanks"
@@ -6562,7 +6592,7 @@ C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting_window.py -
 
 Expected: `test_auto_pick_blanks_refuses_a_whole_slide...` fails `assert not [1]` — the picker WAS reached (the stub returns a point, so nothing raises today; the real code would have allocated 56 GB). `test_auto_pick_blanks_still_runs_on_an_ordinary_well` passes already (the control).
 
-- [ ] **Step 8: Wire the guard in.** In `src/raman/targeting/targeting_gating.py`, replace the first three lines of `_auto_pick_blanks` (line 678):
+- [x] **Step 8: Wire the guard in.** In `src/raman/targeting/targeting_gating.py`, replace the first three lines of `_auto_pick_blanks` (line 678):
 
 ```python
     def _auto_pick_blanks(self):
@@ -6589,7 +6619,7 @@ with:
         if labels is None:
 ```
 
-- [ ] **Step 9: Run both files.**
+- [x] **Step 9: Run both files.**
 
 ```powershell
 C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting_window.py -q -k auto_pick_blanks
@@ -6598,9 +6628,9 @@ C:\Python314\python.exe -m pytest src/raman/targeting/test_targeting.py -q -k bl
 
 Expected: all pass. Note that `_autopick_self` builds `ns._state` as a plain dict, so `ns._state["bf_img"]` is a straightforward set; the assertion reads `ns._log.call_args_list` because `ns` is a `MagicMock`.
 
-- [ ] **Step 10: Mutation-prove the wiring.** Move the four guard lines to AFTER `labels = self._ensure_blank_labels()` and re-run — `test_auto_pick_blanks_refuses_a_whole_slide_before_it_rasterises_anything` goes red on `assert not [1]` from `rastered`. Restore.
+- [x] **Step 10: Mutation-prove the wiring.** Move the four guard lines to AFTER `labels = self._ensure_blank_labels()` and re-run — `test_auto_pick_blanks_refuses_a_whole_slide_before_it_rasterises_anything` goes red on `assert not [1]` from `rastered`. Restore.
 
-- [ ] **Step 11: Run the guards this touches.**
+- [x] **Step 11: Run the guards this touches.**
 
 ```powershell
 C:\Python314\python.exe -m pytest src/test_codebase_metrics.py src/test_no_dangling_globals.py src/test_no_bare_prints.py src/test_self_attrs_exist.py -q
@@ -6608,7 +6638,7 @@ C:\Python314\python.exe -m pytest src/test_codebase_metrics.py src/test_no_dangl
 
 `test_no_bare_prints.py` covers `targeting_gating.py` (it is in `GUI_PATH`): this change adds no `print`, and uses `self._log` — the status-box writer — which is correct for an operator-facing refusal. `test_stringly_subscripts_do_not_grow`: the change uses `self._state.get(...)`, which the guard does not count, so the total stays at 405.
 
-- [ ] **Step 12: Commit.**
+- [x] **Step 12: Commit.**
 
 ```powershell
 git add src/raman/targeting/targeting.py src/raman/targeting/targeting_gating.py src/raman/targeting/test_targeting.py src/raman/targeting/test_targeting_window.py
