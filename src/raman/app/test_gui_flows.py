@@ -456,11 +456,11 @@ def test_the_diameter_step_reads_the_diameter_and_not_the_labels_own_styling():
     swatch_src = next(ln for ln in panel.splitlines() if "swatch = " in ln)
     assert "px" in swatch_src, f"the control for this guard is gone; re-read the label: {swatch_src}"
     swatch = '<span style="color:rgb(230,159,0); font-size:15px;">&#9632;</span> '
-    assert gui_flows.states_a_diameter(swatch + f"Well 1  {diameter_text(3299.0)}  fit good")
+    assert gui_flows.states_a_diameter(swatch + f"Well 1  {diameter_text(3299.0)}  wall measured")
     assert gui_flows.states_a_diameter(swatch + f"Well 2  {diameter_text(3299.0, 0.93)}  CHECK THIS FIT")
     assert not gui_flows.states_a_diameter(swatch + "Coverslip 1"), \
         "the rectangle branch states no diameter, and this guard must go red on it"
-    assert not gui_flows.states_a_diameter(swatch + "Well 1  fit good")
+    assert not gui_flows.states_a_diameter(swatch + "Well 1  wall measured")
     assert "all(states_a_diameter(t) for t in labels)" in inspect.getsource(gui_flows.flow_slide_wells), \
         "the flow's step must read the labels through this, not through a substring of its own"
 

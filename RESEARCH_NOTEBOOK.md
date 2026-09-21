@@ -519,7 +519,10 @@ stating for the methods: flatness compares a ring at 0.85 r with one at 1.15 r, 
 half inside the frame to be a measurement, so **on a crop whose well spans ~96% of the short side the outer
 ring of the true radius is never measurable and the search cue is blind to it**. Refusing costs the operator
 one circle; a radius seven times wrong costs a run. Given one circle (`radius_px=`) both crops are found, and
-for the 3-well export that holds across 7,200–7,500 px.
+for the 3-well export that holds across 7,200–7,500 px. What refusing also costs is stated plainly in
+"Corrections after review" below: on both of those crops the **shipped** detector returned a measured answer,
+so this is a trade and not a pure gain, and the circle the refusal asks for is only useful because the panel
+now actually passes it.
 
 ### Methodological decisions that touch the numbers
 
@@ -551,9 +554,11 @@ for the 3-well export that holds across 7,200–7,500 px.
   wrong. Nothing in the app passes these bounds yet, and being asked for one circle is a better answer than a
   number the request contradicts.
 - **Every refusal reaches the operator.** An empty list is not a refusal and the difference is invisible in
-  the return value, so both refusals append a sentence to `notes` — which the panel shows — and log it, and
-  each sentence names what to do next. The radius sweep also drives a progress sink, ticking per radius,
-  because the run is 4–15 s on a worker thread.
+  the return value, so both refusals append a sentence to `notes` and log it, and each sentence names what to
+  do next. As first written this held for the detector and **not** for the panel, which discarded every note
+  on an empty result — corrected below, and now the sentence the detector wrote is the sentence the operator
+  reads. The radius sweep also drives a progress sink, ticking per radius, because the run is 4–15 s on a
+  worker thread.
 
 ### Results
 
@@ -561,8 +566,8 @@ for the 3-well export that holds across 7,200–7,500 px.
 |---|---|---|---|---|
 | 18-well slide | 18/18 | **18/18**, 3 × 6 | 3,204 px, −1.4% | 4.3 s |
 | culture array | **0/15** | **15/15**, 3 × 5 | 1,566 px, +2.0% | 9.0 s |
-| 3-well crop | — | **refuses**, then 3/3 from one circle | — | 14.3 s |
-| single-well crop | — | **refuses**, then 1/1 from one circle | — | 3.6 s |
+| 3-well crop | **3/3** at 7,571 / 7,594 / 7,616 px, 2.3 s | **refuses**, then 3/3 from one circle | no validated radius for this crop | 14.3 s |
+| single-well crop | **1/1** at 8,149 px, 3.9 s | **refuses**, then 1/1 from one circle | no validated radius for this crop | 3.6 s |
 | synthetic, two sizes | refuses | **refuses** | — | — |
 | synthetic, off-grid distractor | 6/6, rejected | **6/6, rejected** | — | — |
 | synthetic, plain grid (control) | 6/6 | **6/6** | — | — |
@@ -580,6 +585,58 @@ them alone, is the immediate follow-up. What is still live from that half is the
 calibrated cues, which measure the wall around the circle the new engine returns, plus the grid-naming step
 that refuses a grid the well ids cannot name.
 
+### Corrections after review, the same day
+
+An adversarial read of the port found four things. All four are fixed on this branch, and two of them are
+corrections to what this entry originally claimed.
+
+**The escape hatch the refusals promise is now wired, and the "before" for the two crops was never "—".**
+Both refusals tell the operator to draw one circle on one well and press Find Wells again — and `radius_px`,
+the parameter that makes the second press different from the first, was passed by no caller in the
+application: `grep` found it only in `well_detection.py` and its tests, so pressing Find Wells again re-ran
+the identical sweep and refused identically. Re-measured here with both engines in one process over the same
+overview path, the **shipped** detector returned **3/3 wells at 7,571 / 7,594 / 7,616 px in 2.3 s** on the
+3-well crop and **1/1 at 8,149 px in 3.9 s** on the single-well crop, while this port returns nothing on both
+(50% radius agreement at a scanned 7,272 px after 12.6 s; 38% at 1,036 px after 3.6 s). The three old radii
+agree with one another to 0.6%, which is a consistency check and not an accuracy one: this repository has no
+validated radius for either crop, and the 0.933 µm/px figure is a recorded external calibration rather than
+something the code re-derives (see "A cosmetic pass over three reviewers' notes"). So the honest statement of
+the trade is that the port **gives up two automatic answers the shipped detector produced, in exchange for
+one operator circle** — not that nothing was lost. At the bench the cost of getting that wrong is real: a
+hand-drawn outline carries no fit, so every per-well area and debris count on such a slide would rest on a
+dragged circle. `_on_find_wells` now reads the radius of the ONE outline on the image when there is exactly
+one and passes it as `radius_px`, and says in the status box that the size came from that outline. With
+several outlines the sweep runs as before, because those circles are a previous run's own output and pinning
+to whichever row is first would silently size the slide from it.
+
+**The refusal the detector wrote is now the refusal the operator reads.** `_apply_found_wells` returned early
+on an empty result with a fixed "No wells were found on this slide", and the loop that shows `notes` sits
+after the placement code — so on the two-sizes case the operator was told nothing was found when six wells
+HAD been found and suppressed for being a different size, and on the crops the specific diagnosis and the
+next action never left the log. The notes are now logged and shown in the dialog before that return.
+
+**A well nothing measured no longer stores a perfect fit.** A circle recovered from the lattice, or one whose
+wall could not be read at the slide's radius, was saved with `rms_px 0.0, inlier_frac 0.0, ang_coverage 0.0,
+texture_cue_frac 0.0` — on the real 18-well slide, wells (0,1) and (1,1), the two whose dark rim is gone.
+Zero does not read as "unmeasured", it reads as a wall followed perfectly, and this record is persisted into
+`slide_region_wells` and carried through a save, where a later reader or a methods table would see a wall RMS
+of **0.0 px for a circle whose wall was never read**. Those four numbers are now `None`, which is what this
+codebase already means by a circle nobody fitted (`_circle_state`: silence about a fit is not evidence of
+one). Nothing on screen changes, because `fit_verdict` already says "check this fit" for both; what changes
+is what a saved session and anything quoting it now say, which is nothing rather than zero.
+
+**The panel no longer calls an ungated residual "fit good".** That phrase was written against the previous
+engine's acceptance gate — a returned fit had passed `ACCEPT_RMS_FRAC`, a wall RMS under 2% of the radius — and
+this engine has no such gate: it pins every circle to the slide's one radius and reports that circle's
+distance from the measured rim. Those residuals are 47–425 px against a 3,204 px radius, up to 13% of it, so
+rows were rendering as "Well N  6,408 px  fit good" beside a number six times the bound the phrase stood for.
+A measured circle's verdict is now **"wall measured"**, with the distance and the ray fraction in its tooltip
+as before, and "CHECK THIS FIT" still means nothing measured this circle's wall. **For anyone comparing wall
+RMS across entries: the two numbers are not on the same scale.** Before the port it was the residual of a
+circle fitted to that well's own rim and gated at 2% of the radius; now it is the distance from the slide's
+one radius to the rim that was measured, so 47–425 px on this slide is the expected range and not a
+degradation — the 0.884%-CV era's tens of pixels cannot be compared with it directly.
+
 ### Verification
 
 Named tests only, on the exact staged bytes: `imaging/test_well_detection.py` (60), plus
@@ -593,6 +650,17 @@ GUI flow `python -m raman.app.gui_flows --flow slide_wells --wells 18 --slide "�
 flagging 2 of 18 as "check this fit". Every number in this entry is a measurement on a real export or a
 named synthetic scene; the mutation table was produced by reverting one statement at a time and restoring it
 before the next.
+
+The four corrections above were driven the same way, named tests only, with each new guard mutation-proved by
+reverting ONE statement and watching its test go red before restoring it: the 0.0 fallback for a wall nobody
+read, `well_to_state`'s `float()` over that absence, the trim's rank (which raises on a `None` rather than
+sorting, so the absence is ordered as `math.inf`), the exactly-one-outline rule for the operator radius, the
+refusal dialog's text, and the verdict string itself. `imaging/test_well_detection.py` (61) is green with all
+four real exports mounted, including both crops refusing and then being found from one operator radius, and
+`targeting/test_slide_wells_panel.py`, `app/test_gui_flows.py`, `session/test_capture_split.py` and
+`test_codebase_metrics.py` with it. The old-versus-new comparison quoted above was measured by loading the
+shipped `well_detection.py` from this branch's tip alongside the ported one and running both over the same
+overview of each crop, so the two answers differ by engine and not by input.
 
 ## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
 

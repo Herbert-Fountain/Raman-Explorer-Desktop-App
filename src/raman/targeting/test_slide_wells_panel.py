@@ -53,9 +53,22 @@ def test_a_grid_bigger_than_the_plate_is_refused_by_name():
     assert tsr.grid_refusal(4, 7) is not None
 
 
-def test_a_fixed_radius_says_check_this_fit_and_a_free_one_reports_its_numbers():
+def test_a_fixed_radius_says_check_this_fit_and_a_measured_one_states_its_wall_distance():
+    """The verdict states the number it prints instead of calling it good, because nothing gates it.
+
+    Under the previous engine a returned fit had passed ``ACCEPT_RMS_FRAC`` — a wall RMS under 2% of the
+    radius — so "fit good" was a claim the detector had actually made. The generalising engine pins every
+    circle to the slide's one radius and REPORTS that circle's residual against the measured rim; it
+    never gates it. On the real 18-well slide those residuals run 47–425 px against a radius of 3,204 px
+    — up to 13% of it, against the 2% the phrase was written for — and those rows still read "Well N  6,408 px  fit good" with the number that contradicts it in the
+    tooltip — the interface asserting a quality it no longer checks, on the very number the operator uses
+    to decide whether to drag the circle. What must still be acted on is a circle nothing measured.
+    """
+    verdict, why = tsr.fit_verdict({"rms_px": 424.7, "inlier_frac": 0.97, "radius_fixed": False})
+    assert verdict != "fit good", "an ungated residual must not be labelled good"
+    assert verdict == "wall measured" and "424.7" in why and "97" in why
     verdict, why = tsr.fit_verdict({"rms_px": 16.8, "inlier_frac": 0.99, "radius_fixed": False})
-    assert verdict == "fit good" and "16.8" in why and "99" in why
+    assert verdict == "wall measured" and "16.8" in why and "99" in why
     verdict, why = tsr.fit_verdict({"rms_px": 41.2, "inlier_frac": 0.62, "radius_fixed": True})
     assert verdict == "check this fit" and "consensus" in why
     assert tsr.fit_verdict({})[0] == "check this fit", "no fit record is not a good fit"
@@ -252,6 +265,79 @@ def test_find_wells_on_the_rectangles_setting_says_to_place_them_by_hand(_app, m
     assert f._slide_region_rows == [], "nothing may be placed from a shape nothing can detect"
 
 
+def test_one_outline_on_the_image_is_passed_as_the_well_size_the_refusal_asked_for(_app, monkeypatch):
+    """Both of the detector's refusals say "draw one circle on one well and press Find Wells again".
+    This is the half that makes the second press do something different from the first.
+
+    ``radius_px`` existed in ``well_detection`` and no caller ever passed it, so pressing Find Wells
+    again after drawing a circle re-ran the identical radius sweep and refused identically — and on the
+    3-well and single-well exports, where the sweep cannot see the true radius, the operator was left to
+    eyeball an outline that carries no fit at all. A moulded slide's wells are one size, so ONE outline
+    sizes the slide; two or more are not a size hint, because then the operator is re-running detection
+    over circles a previous run placed.
+    """
+    import numpy as np
+    from raman.app import dialogs
+    from raman.core import qt_worker
+    from raman.imaging import well_detection
+    f, _cov, _host = _panel({"bf_img": np.zeros((300, 600), np.float32)})
+    said, seen = [], []
+    monkeypatch.setattr(dialogs, "warn", lambda _parent, msg: said.append(msg))
+    monkeypatch.setattr(qt_worker, "_SYNC", True)
+
+    def _detect(image, **kw):
+        seen.append(kw.get("radius_px"))
+        return [_as_well(w) for w in _WELLS]
+
+    monkeypatch.setattr(well_detection, "find_wells", _detect)
+    f._slide_wells_shape_circles.setChecked(True)
+    f._slide_wells_expected.setValue(2)
+    f._on_find_wells()                       # the control: nothing on the image yet
+    assert seen == [None], "with no outline to read, the detector must search for the radius itself"
+    f._on_find_wells()                       # two circles from that run are on the image now
+    assert seen[-1] is None, "several outlines are not one operator radius"
+    f._clear_region_boxes()
+    f._add_region_box(rect=(100.0, 50.0, 1234.0, 1234.0))
+    f._on_find_wells()
+    assert seen[-1] == pytest.approx(617.0), \
+        "the one outline's radius in parent px must be handed to the detector as the slide's radius"
+    assert any("617" in t or "1,234 px" in t for t in f._logged), \
+        "and the operator must be told the size came from their outline, not from a measurement"
+    assert not said, said
+
+
+def test_a_refusal_the_detector_made_reaches_the_status_box(_app, monkeypatch):
+    """An empty result is where the detector's own sentence matters MOST, and it was the one path that
+    threw it away: ``_apply_found_wells`` returned early on an empty list with a fixed generic dialog,
+    and the loop that shows ``notes`` sits after the placement code. So an operator whose slide holds
+    two sizes of well was told "no wells were found" when six had been found and suppressed, and the
+    next action the detector named was lost to the log.
+    """
+    import numpy as np
+    from raman.app import dialogs
+    from raman.core import qt_worker
+    from raman.imaging import well_detection
+    f, _cov, _host = _panel({"bf_img": np.zeros((300, 600), np.float32)})
+    said = []
+    monkeypatch.setattr(dialogs, "warn", lambda _parent, msg: said.append(msg))
+    monkeypatch.setattr(qt_worker, "_SYNC", True)
+    refusal = ("6 well(s) were found at a radius of 1036 px, but a flat area 3.2x the size of one of "
+               "them is left over, so some wells are probably a different size. Draw one circle on a "
+               "well that was missed and press Find Wells again.")
+
+    def _refuse(image, **kw):
+        (kw.get("notes") if kw.get("notes") is not None else []).append(refusal)
+        return []
+
+    monkeypatch.setattr(well_detection, "find_wells", _refuse)
+    f._slide_wells_shape_circles.setChecked(True)
+    f._on_find_wells()
+    assert any(refusal in t for t in f._logged), \
+        "the refusal that actually happened must reach the status box, not only the session log"
+    assert said and refusal in said[0], \
+        "and the pop-up must say it too, instead of asserting that nothing was found"
+
+
 def test_find_wells_strides_the_canvas_plane_through_task_5s_reader(_app, monkeypatch):
     """Detection runs on Task 5's ``overview_from_array`` over ``state["bf_img"]`` — the plane the
     canvas shows — hands ``find_wells`` that overview's own image and stride, and files each well
@@ -319,7 +405,7 @@ def test_find_wells_puts_one_circle_per_well_on_the_image(_app, monkeypatch):
 def test_a_row_shows_its_measured_diameter_and_whether_to_check_the_fit(_app, monkeypatch):
     f, _cov, _host = _find_wells(_app, monkeypatch)
     texts = [row._region_label.text() for _r, _c, row in f._slide_region_rows]
-    assert "6,598 px" in texts[0] and "fit good" in texts[0]
+    assert "6,598 px" in texts[0] and "wall measured" in texts[0]
     assert "CHECK THIS FIT" in texts[1], "a borrowed radius must be visible, not buried in a tooltip"
 
 
@@ -346,12 +432,12 @@ def test_resizing_a_circle_updates_its_rows_diameter_and_withdraws_the_fit_good_
     """
     f, _cov, _host = _find_wells(_app, monkeypatch)
     roi, _combo, row = f._slide_region_rows[0]
-    assert "6,598 px" in row._region_label.text() and "fit good" in row._region_label.text()
+    assert "6,598 px" in row._region_label.text() and "wall measured" in row._region_label.text()
     roi.setSize([7000.0, 7000.0])                     # the operator drags the circle's edge outwards
     f._sync_slide_regions_from_boxes()
     text, tip = row._region_label.text(), row._region_label.toolTip()
     assert "7,000 px" in text, "the label must report the outline on the image, not the detector's fit"
-    assert "fit good" not in text, "a hand-sized circle carries no measured fit to call good"
+    assert "wall measured" not in text, "a hand-sized circle has no measured wall to report"
     assert "16.8" not in tip, "and must stop quoting the wall RMS of a circle nobody fitted"
     assert row._well_circle["r"] == pytest.approx(3500.0)
 

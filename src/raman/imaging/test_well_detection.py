@@ -262,6 +262,36 @@ def test_finds_a_well_whose_dark_rim_is_gone_from_the_lattice_the_others_define(
     assert missing is not None
     assert abs(missing.cx - 218.0 * STRIDE) < 3 * STRIDE and abs(missing.cy - 96.0 * STRIDE) < 3 * STRIDE
     assert missing.radius_fixed is True, "a well recovered from the lattice must say so"
+    # And its fit numbers are ABSENT, not zero. Nothing read this circle's wall, and an rms of 0.0 px
+    # saved into ``slide_region_wells`` reads as a PERFECT fit to every later reader of that record and
+    # to any methods table quoting it. The convention this codebase already uses for a circle nobody
+    # fitted is None (``targeting_slide_regions._circle_state``: silence about a fit is not evidence of
+    # one). ``fit_verdict`` short-circuits on ``radius_fixed``, so this is invisible in the panel and
+    # shows up only where it is persisted — which is why nothing caught it.
+    assert missing.rms_px is None and missing.inlier_frac is None, \
+        "a wall nobody read must not be saved as a wall followed perfectly"
+    assert missing.ang_coverage is None and missing.texture_cue_frac is None
+    assert well_to_state(missing)["fit"]["rms_px"] is None, \
+        "and the stored record must not float() that absence back into a 0.0"
+    measured = _at(wells, 0, 0)
+    assert measured is not None and type(measured.rms_px) is float, \
+        "the control: a well whose wall WAS read still carries its residual, as a plain float"
+
+
+def test_the_expected_trim_ranks_a_circle_with_no_wall_reading_last_among_equals():
+    """The trim's tie-break is the wall residual, and a circle nothing measured has none.
+
+    Ordered as ``math.inf`` and not as the 0.0 the absence used to be stored as: 0.0 sorted an unmeasured
+    circle AHEAD of every measured well, so an ``expected`` trim kept the guesses and dropped the
+    measurements. ``sorted`` reaches the tie-break only on equal cue strength, which is also the one place
+    a ``None`` in the key raises instead of sorting.
+    """
+    from raman.imaging.well_detection import _trim_rank
+    measured = {"score": 5.0, "rms": 12.0}
+    unmeasured = {"score": 5.0, "rms": None}
+    assert sorted([unmeasured, measured], key=_trim_rank) == [measured, unmeasured]
+    assert _trim_rank({"score": 9.0, "rms": None}) < _trim_rank(measured), \
+        "cue strength still decides first: a strong unmeasured circle outranks a weak measured one"
 
 
 def _one_well(r, gap_deg, shape_mult=6, seed=0):
@@ -591,9 +621,16 @@ def test_well_geometry_is_plain_python_floats():
     """A numpy scalar here is a latent bug, not a loud one: json.dumps accepts np.float64 because it
     subclasses float, but yaml.safe_dump raises RepresenterError on it."""
     well = find_wells(_slide([(80.0, 110.0, R_OV)], shape=(240, 240)), stride=STRIDE)[0]
-    for name in ("cx", "cy", "r", "rms_px", "inlier_frac", "score"):
+    for name in ("cx", "cy", "r", "score"):
         assert type(getattr(well, name)) is float, f"{name} is {type(getattr(well, name))}"
     assert type(well.row) is int and type(well.radius_fixed) is bool
+    # This scene's lone well comes back with no wall reading at all (``radius_fixed``), so its four
+    # measured numbers are ABSENT here rather than zero — pinned, because a 0.0 in this record is what
+    # reads as a wall followed perfectly. Their float-ness where they ARE measured is asserted on the
+    # lattice scene's measured well, which is the well that has a wall to read.
+    assert well.radius_fixed is True, "the control for the four assertions below"
+    for name in ("rms_px", "inlier_frac", "ang_coverage", "texture_cue_frac"):
+        assert getattr(well, name) is None, f"{name} is {getattr(well, name)!r}, not absent"
 
 
 def test_expected_drops_the_weakest_extras_but_never_invents_a_well():

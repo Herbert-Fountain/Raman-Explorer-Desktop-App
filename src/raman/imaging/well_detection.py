@@ -179,16 +179,20 @@ class Well:
     consensus and only the centre was solved), which is what "check this fit" means in the interface.
     ``texture_cue_frac`` is the fraction of inlier rim points that came from the texture-onset cue
     rather than the dark-band step — 1.0 on a well whose dark rim is gone.
+
+    The four measured numbers are ``None`` — not 0.0 — on a well NOTHING measured: one recovered from the
+    lattice, or one whose wall could not be read at the slide's radius. Zero would read as a wall followed
+    perfectly, and these numbers are persisted into ``slide_region_wells`` and quoted in methods tables.
     """
     cx: float
     cy: float
     r: float
     row: int
     col: int
-    rms_px: float
-    inlier_frac: float
-    ang_coverage: float
-    texture_cue_frac: float
+    rms_px: float | None
+    inlier_frac: float | None
+    ang_coverage: float | None
+    texture_cue_frac: float | None
     radius_fixed: bool
     score: float
     detector: str = DETECTOR_ID
@@ -1380,18 +1384,20 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
     fits = []
     for cx, cy, strength, from_lattice in kept:
         wall = None if from_lattice else _wall_quality(ov, cx * k, cy * k, r * k, maps)
+        # None and not 0.0 where there is no wall reading: a zero rms is indistinguishable from a wall
+        # followed perfectly, and this record is saved and quoted. Absence is the codebase's own
+        # convention for a circle nobody fitted (``targeting_slide_regions._circle_state``).
         fits.append({"cx": cx, "cy": cy, "r": r, "score": float(strength),
-                     "rms": float(wall["rms"]) if wall else 0.0,
-                     "inlier_frac": float(wall["inlier_frac"]) if wall else 0.0,
-                     "ang_coverage": float(wall["ang_coverage"]) if wall else 0.0,
-                     "texture_cue_frac": float(wall["texture_cue_frac"]) if wall else 0.0,
+                     "rms": float(wall["rms"]) if wall else None,
+                     "inlier_frac": float(wall["inlier_frac"]) if wall else None,
+                     "ang_coverage": float(wall["ang_coverage"]) if wall else None,
+                     "texture_cue_frac": float(wall["texture_cue_frac"]) if wall else None,
                      # Every circle carries the slide's ONE radius, so what this flag reports is whether
                      # THIS well's own wall was read at that radius. False means it was, and the numbers
                      # beside it are that measurement; True means the well was recovered from the lattice
                      # or its wall could not be followed, which is what "check this fit" means.
                      "radius_fixed": wall is None})
-    acc, row_of, col_of, n_rows, n_cols = _name_grid(fits, r, want, notes,
-                                                     rank=lambda f: (-f["score"], f["rms"]))
+    acc, row_of, col_of, n_rows, n_cols = _name_grid(fits, r, want, notes, rank=_trim_rank)
     if not acc:
         return _refuse(notes, f"No wells were found on this slide at a radius of {r * es:.0f} px. Place "
                               f"them by hand, or draw one circle on a well and press Find Wells again.")
@@ -1401,9 +1407,11 @@ def find_wells(overview, *, stride, expected=None, min_diameter_px=None, max_dia
         # Geometry is in ENGINE px and scales by ``es``; the wall RMS was measured on the caller's own
         # overview (:func:`_wall_quality`), so it scales by ``s`` — the two are not the same factor.
         out.append(Well(cx=float(f["cx"] * es), cy=float(f["cy"] * es), r=float(f["r"] * es),
-                        row=int(row_of[i]), col=int(col_of[i]), rms_px=float(f["rms"] * s),
-                        inlier_frac=float(f["inlier_frac"]), ang_coverage=float(f["ang_coverage"]),
-                        texture_cue_frac=float(f["texture_cue_frac"]),
+                        row=int(row_of[i]), col=int(col_of[i]),
+                        rms_px=None if f["rms"] is None else float(f["rms"] * s),
+                        inlier_frac=_or_none(f["inlier_frac"]),
+                        ang_coverage=_or_none(f["ang_coverage"]),
+                        texture_cue_frac=_or_none(f["texture_cue_frac"]),
                         radius_fixed=bool(f["radius_fixed"]), score=float(f["score"])))
     if progress is not None:
         progress(1.0)
@@ -1426,6 +1434,21 @@ def _refuse(notes, said):
     if notes is not None:
         notes.append(said)
     return []
+
+
+def _trim_rank(f):
+    """Best-first order for the ``expected`` trim: strongest cue first, then the closest wall.
+
+    A circle NOTHING measured ranks last among equals. Its wall residual is ``None``, and ``sorted``
+    compares the second element only on a tie — which is exactly where a ``None`` raises instead of
+    sorting — so the absence is ordered as ``math.inf``, the far end of "how far is the wall".
+    """
+    return (-f["score"], math.inf if f["rms"] is None else f["rms"])
+
+
+def _or_none(v):
+    """``float(v)``, or ``None`` when there is no measurement to convert. Plain float, never np.float32."""
+    return None if v is None else float(v)
 
 
 def _bounds_exclude(radius_px, min_diameter_px, max_diameter_px) -> bool:
@@ -1475,11 +1498,16 @@ def circle_contains(cx, cy, r, x, y) -> bool:
 
 
 def well_to_state(well) -> dict:
-    """The ``state["slide_region_wells"][well_id]`` record for a well. Plain Python, no numpy scalars."""
+    """The ``state["slide_region_wells"][well_id]`` record for a well. Plain Python, no numpy scalars.
+
+    A measurement that was never made is written as ``None`` and NOT ``float()``-ed into a 0.0: this record
+    is what a session save carries and what a later reader quotes, and a wall RMS of 0.0 px for a circle
+    whose wall was never read is a fabricated quality number.
+    """
     return {"kind": "circle", "cx": float(well.cx), "cy": float(well.cy), "r": float(well.r),
-            "fit": {"rms_px": float(well.rms_px), "inlier_frac": float(well.inlier_frac),
-                    "ang_coverage": float(well.ang_coverage),
-                    "texture_cue_frac": float(well.texture_cue_frac),
+            "fit": {"rms_px": _or_none(well.rms_px), "inlier_frac": _or_none(well.inlier_frac),
+                    "ang_coverage": _or_none(well.ang_coverage),
+                    "texture_cue_frac": _or_none(well.texture_cue_frac),
                     "radius_fixed": bool(well.radius_fixed)},
             "detector": str(well.detector)}
 
