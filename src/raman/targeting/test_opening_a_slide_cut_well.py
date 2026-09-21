@@ -18,6 +18,14 @@ well"):
    landmarks sat in the well's own frame, so the cells were drawn over the wrong part of the slide and
    every pixel reader (Remove Debris measured 833 objects on the wrong pixels) read the wrong region.
 
+Three more, found by the review of that fix (notebook entry 2026-09-21, "Remove Debris inside an opened
+well"):
+
+4. **Remove Debris pressed inside an opened well disagreed with the slide** for the same cells: the well
+   carried no circle (the darkness arm had no wall) and no measurement scale of its own.
+5. **A well written before the settings were carried opened with the placeholders and said nothing.**
+6. **Add Tiff File kept the focal-band plan** of the image before, with its band selected.
+
 Driven end to end through the REAL objects: a real ``TargetingWindow`` built offscreen, the real
 experiment controller's Save Slide Wells and Open Well (``swap_active`` + ``WellSwapDriver``, with only
 the Explore window stood in), the real session reader and restore pipeline, and the real Export button.
@@ -369,3 +377,302 @@ def test_one_press_of_export_in_the_opened_well_writes_that_wells_cells(slide):
         ids = _written_cell_ids(f)
         assert ids and ids <= set(_CELL_IDS["B2"]), (
             f"{f.name} holds cells {sorted(ids)} — B2's are {list(_CELL_IDS['B2'])}")
+
+
+# --------------------------------------------------------------------------------------------------
+# 4. Remove Debris pressed INSIDE an opened well gives the slide's verdicts for the same cells
+# --------------------------------------------------------------------------------------------------
+#
+# The well carries its own circle (moved into its own frame) and the slide's MEASUREMENT scale, so the
+# debris rule's darkness arm has a wall to measure from and its 450 µm² cutoff is converted at the scale
+# the slide used. Measured 2026-09-21 before this: the opened well had no circle and no scale of its own,
+# the darkness arm judged nothing, and the cutoff was converted at another scale (real A5: 2 excluded in
+# the well, 166 on the slide).
+
+_WS_HW = (700, 1300)                  # (H, W) of a slide big enough for the rule's 200 px wall margin
+#: Two circular wells, slide pixels. B2's box origin (655, 45) is neither (0, 0) nor symmetric.
+_WS_CIRCLES = {"A1": (320.0, 350.0, 290.0), "B2": (955.0, 345.0, 300.0)}
+_WS_SCALE = (0.8, "well_geometry")    # the slide's measurement scale: 450 µm² -> 704 px²
+#: Per well: (id offset, dx, dy, side px, kind), relative to the well's centre. "dark" is painted at a
+#: fixed grey far below the background, "faint" at 95% of it.
+#:   +1 dark, 30 px, at the centre       -> DARK on the slide (needs the wall: 300 px inside it)
+#:   +2 faint, 30 px                     -> kept
+#:   +3 faint, 20 px = 400 px²           -> SMALL at any scale near 0.8 µm/px
+#:   +4 dark, 30 px, 70 px from the wall -> kept (inside the wall margin: darkness not trusted there)
+#:   +5 faint, 26 px = 676 px²           -> SMALL at 0.8 µm/px (704 px²), kept at 0.93 (521 px²)
+_WS_LAYOUT = ((1, 0, 0, 30, "dark"), (2, 50, 0, 30, "faint"), (3, -50, 0, 20, "faint"),
+              (4, None, 0, 30, "dark"), (5, 0, 50, 26, "faint"))
+_WS_IDS = {"A1": 100, "B2": 200}
+
+
+def _ws_cells():
+    cells = []
+    for wid, (cx, cy, r) in _WS_CIRCLES.items():
+        for k, dx, dy, side, kind in _WS_LAYOUT:
+            dx = (r - 70.0) if dx is None else dx
+            x, y, h = cx + dx, cy + dy, side / 2.0
+            cells.append({"id": _WS_IDS[wid] + k, "x": x, "y": y, "area_px": side * side, "kind": kind,
+                          "outline": [[x - h, y - h], [x + h, y - h], [x + h, y + h], [x - h, y + h]]})
+    return cells
+
+
+def _ws_pixels():
+    y, x = np.mgrid[0:_WS_HW[0], 0:_WS_HW[1]]
+    img = (1000 + 3 * y + x).astype(np.uint16)          # a plane: the rule's background fit is exact
+    for c in _ws_cells():
+        h = int(round(np.sqrt(c["area_px"]) / 2))
+        ys, xs = slice(int(c["y"]) - h, int(c["y"]) + h), slice(int(c["x"]) - h, int(c["x"]) + h)
+        img[ys, xs] = 300 if c["kind"] == "dark" else (img[ys, xs] * 0.95).astype(np.uint16)
+    return img
+
+
+def _ws_circle_record(cx, cy, r):
+    return {"kind": "circle", "cx": cx, "cy": cy, "r": r, "detector": "test",
+            "fit": {"rms_px": 0.5, "inlier_frac": 0.95, "ang_coverage": 0.9, "texture_cue_frac": None,
+                    "radius_fixed": False}}
+
+
+def _ws_box(cx, cy, r):
+    return (cx - r, cy - r, 2 * r, 2 * r)
+
+
+@pytest.fixture
+def well_slide(_app, tmp_path, monkeypatch):
+    """A slide of two CIRCULAR wells with a measurement scale and no landmark fit, loaded in the REAL
+    window and cut into A1 and B2 by the REAL Save Slide Wells."""
+    return _make_well_slide(tmp_path, monkeypatch, fit_um_per_px=None)
+
+
+@pytest.fixture
+def well_slide_fitted(_app, tmp_path, monkeypatch):
+    """The same slide with landmarks fitted at 0.93 µm/px beside its 0.8 µm/px measurement scale."""
+    return _make_well_slide(tmp_path, monkeypatch, fit_um_per_px=0.93)
+
+
+def _ws_landmarks(upp):
+    h, w = _WS_HW
+    pts = [(10, 10), (w - 10, 12), (12, h - 10), (w - 12, h - 12), (w / 2, h / 2)]
+    return [{"label": f"L{i + 1}", "pixel": [float(x), float(y)],
+             "stage": [4100.0 + upp * x, -2700.0 + upp * y], "z": None} for i, (x, y) in enumerate(pts)]
+
+
+def _make_well_slide(tmp_path, monkeypatch, *, fit_um_per_px):
+    from raman.app import dialogs
+    from raman.app import napari_explorer as ne
+    from raman.app.test_napari_explorer_helpers import _experiment_controller_deps
+    from raman.app.test_well_swap import _FakeEW
+    from raman.session import session_io
+    warned = []
+    monkeypatch.setattr(dialogs, "warn", lambda *a, **k: warned.append(a[1] if len(a) > 1 else a))
+    monkeypatch.setattr(session_io, "_current_session_path", None, raising=False)
+    tw = _real_window()
+    path = tmp_path / "well_slide_BF.tif"
+    parent = _ws_pixels()
+    tifffile.imwrite(str(path), parent)
+    tw._apply_bf_loaded(tw._read_bf_arrays(str(path)))
+    st = tw._state
+    st["slide_regions"] = {w: _ws_box(*c) for w, c in _WS_CIRCLES.items()}
+    st["slide_region_wells"] = {w: _ws_circle_record(*c) for w, c in _WS_CIRCLES.items()}
+    st["mosaic_cells"] = [{k: v for k, v in c.items() if k != "kind"} for c in _ws_cells()]
+    st["image_um_per_px"], st["image_um_per_px_source"] = _WS_SCALE
+    if fit_um_per_px is None:
+        assert st.get("um_per_px") is None and not any(
+            lm.get("pixel") for lm in st.get("landmarks") or []), "control: no landmark fit"
+    else:
+        st["landmarks"] = _ws_landmarks(fit_um_per_px)
+        tw._update_corner_ui()                     # what the landmark table does when stage XY is typed
+        assert st.get("um_per_px") == pytest.approx(fit_um_per_px), "control: the slide is fitted"
+    deps, _calls = _experiment_controller_deps()
+    deps["targeting_window"] = tw
+    deps["explore_window"] = _FakeEW()
+    ctrl = ne._make_experiment_controller(**deps)
+    ctrl.new_experiment(str(tmp_path / "W.rexp"), name="W")
+    report = ctrl.save_slide_wells()
+    assert report is not None and not warned, warned
+    assert report["by_well"] == {"A1": 5, "B2": 5}, report
+    return types.SimpleNamespace(tw=tw, ctrl=ctrl, parent=parent, path=path, warned=warned,
+                                 tmp=tmp_path, exp=ctrl.get_experiment())
+
+
+def _press_remove_debris(tw):
+    """Press Remove Debris the way the operator does and wait for the pass to report. Returns the
+    debris-excluded cells ``{id: cell}`` and what the press logged."""
+    from raman.app.gui_flows import DialogRecorder, MessageBoxDriver, click, log_text, text_added
+    from raman.core.qt_wait import wait_for
+    before = log_text(tw)
+    with DialogRecorder(), MessageBoxDriver(answer_yes=True):
+        click(tw._central, "Remove Debris")
+        done = wait_for(lambda: "object(s) as debris" in text_added(before, log_text(tw))
+                        or "Remove debris:" in text_added(before, log_text(tw)), timeout_s=120)
+    said = text_added(before, log_text(tw))
+    assert done, f"Remove Debris never reported: {said!r}"
+    return ({int(c["id"]): c for c in tw._state["mosaic_cells"] if c.get("excl_reason") == "debris"},
+            said)
+
+
+def test_an_opened_well_holds_its_own_circle_and_the_slides_scale_never_as_a_fit(well_slide):
+    from raman.imaging.image_scale import measurement_scale
+    tw = well_slide.tw
+    tw._state["image_um_per_px"], tw._state["image_um_per_px_source"] = 0.5, "objective"
+    assert measurement_scale(tw._state) == (0.5, "objective"), "control: the window holds another scale"
+    _open(well_slide, "B2")
+    cx, cy, r = _WS_CIRCLES["B2"]
+    ox, oy = _ws_box(cx, cy, r)[:2]
+    wells = tw._state.get("slide_region_wells") or {}
+    assert set(wells) == {"B2"}, f"B2 opened with the circles {sorted(wells)}"
+    assert (wells["B2"]["cx"], wells["B2"]["cy"], wells["B2"]["r"]) == (cx - ox, cy - oy, r), wells["B2"]
+    assert measurement_scale(tw._state) == _WS_SCALE, measurement_scale(tw._state)
+    assert tw._state.get("um_per_px") is None, "the slide's measurement scale became a registration"
+
+
+def test_remove_debris_pressed_in_the_opened_well_gives_the_slides_verdicts(well_slide):
+    tw = well_slide.tw
+    b2 = {_WS_IDS["B2"] + k for k, *_ in _WS_LAYOUT}
+    on_slide, _said = _press_remove_debris(tw)
+    want = {cid: c for cid, c in on_slide.items() if cid in b2}
+    # CONTROL: on the slide the darkness arm acted (it needs the wall) and the 676 px² object was small
+    # (it needs 0.8 µm/px), so a well without its circle, or at another scale, cannot give these.
+    assert set(want) == {201, 203, 205}, sorted(want)
+    assert want[201]["debris_metrics"]["p05_d"] < 0.7 and want[201]["debris_metrics"]["area_px"] >= 704
+    _open(well_slide, "B2")
+    got, said = _press_remove_debris(tw)
+    assert set(got) == set(want), (
+        f"inside B2 Remove Debris excluded {sorted(got)}, the slide {sorted(want)}; it said {said!r}")
+    for cid, c in want.items():
+        for metric in ("area_px", "p05_d", "dark_frac_d", "d_wall_px"):
+            assert got[cid]["debris_metrics"][metric] == pytest.approx(
+                c["debris_metrics"][metric], rel=1e-6), (cid, metric)
+    for key in ("min_area_px", "large_area_px", "um_per_px", "um_per_px_source"):
+        assert got[201]["debris_policy"][key] == want[201]["debris_policy"][key], key
+    assert "could not be judged on darkness" not in said, said
+
+
+def test_with_a_landmark_fit_the_fit_governs_on_the_slide_and_in_the_well(well_slide_fitted):
+    """measurement_scale prefers the landmark fit, on the slide and in the well alike: the carried image
+    scale is the well's scale only where no fit exists, and never becomes one."""
+    tw = well_slide_fitted.tw
+    b2 = {_WS_IDS["B2"] + k for k, *_ in _WS_LAYOUT}
+    on_slide, _said = _press_remove_debris(tw)
+    want = {cid: c for cid, c in on_slide.items() if cid in b2}
+    # CONTROL: at the 0.93 µm/px fit the 676 px² object is kept (521 px² cutoff); at the 0.8 µm/px
+    # image scale it would be small, so this set tells the two scales apart.
+    assert set(want) == {201, 203}, sorted(want)
+    _open(well_slide_fitted, "B2")
+    got, said = _press_remove_debris(tw)
+    assert set(got) == set(want), f"inside B2: {sorted(got)}, on the slide: {sorted(want)}; {said!r}"
+    assert got[201]["debris_policy"]["um_per_px"] == pytest.approx(0.93)
+    assert got[201]["debris_policy"]["um_per_px_source"] == want[201]["debris_policy"]["um_per_px_source"]
+
+
+def test_a_cut_well_without_its_circle_sends_the_operator_back_to_the_slide(well_slide):
+    """A well written before the circle was carried has no wall to measure darkness from. Inside a
+    one-well crop "Detect the well circles" points at Find Wells; the circle belongs to the slide."""
+    tw = well_slide.tw
+    _rewrite_manifest(well_slide.exp.well("B2").bundle_path, slide_region_wells=None)
+    _open(well_slide, "B2")
+    assert not tw._state.get("slide_region_wells"), "control: B2 opened with no circle"
+    got, said = _press_remove_debris(tw)
+    assert 201 not in got, "control: with no wall the darkness arm cannot act"
+    assert "could not be judged on darkness" in said, said
+    assert "Save Slide Wells again" in said and "Detect the well circles" not in said, said
+
+
+def test_file_save_inside_the_well_keeps_its_circle_and_scale_on_reopen(well_slide, monkeypatch):
+    from raman.core import qt_worker
+    from raman.imaging.image_scale import measurement_scale
+    monkeypatch.setattr(qt_worker, "run_in_thread", lambda fn, done, name=None: done(fn()))
+    tw = well_slide.tw
+    _open(well_slide, "B2")
+    circle = dict(tw._state["slide_region_wells"]["B2"])
+    assert measurement_scale(tw._state) == _WS_SCALE, "control: B2 opens with the slide's scale"
+    tw._save_session()
+    _open(well_slide, "A1")
+    assert set(tw._state["slide_region_wells"]) == {"A1"}, "control: A1 opens with its own circle"
+    _open(well_slide, "B2")
+    assert measurement_scale(tw._state) == _WS_SCALE, (
+        f"B2 lost the slide's scale on a File > Save: {measurement_scale(tw._state)}")
+    assert tw._state["slide_region_wells"] == {"B2": circle}
+
+
+# --------------------------------------------------------------------------------------------------
+# 5. a well saved BEFORE the slide's settings were carried says so when it is opened
+# --------------------------------------------------------------------------------------------------
+
+#: What Save Slide Wells wrote into every well before 2026-09-21. acq_objective "" is the tell: the
+#: non-editable 20×/50× combo can never produce it.
+_PLACEHOLDERS = {"blanks": 0, "points_per_cell": 1, "max_cells_per_well": 0, "laser_power_mw": 0.0,
+                 "acq_objective": "", "acq_integration_s": 0.0, "acq_accumulations": 1}
+
+
+def _rewrite_manifest(zip_path, **changes):
+    with zipfile.ZipFile(zip_path) as zf:
+        members = {i.filename: zf.read(i.filename) for i in zf.infolist()}
+    man = json.loads(members["manifest.json"])
+    man.update(changes)
+    members["manifest.json"] = json.dumps(man).encode("utf-8")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+
+
+def test_a_well_saved_with_placeholder_settings_says_so_and_what_to_do(slide):
+    from raman.app.gui_flows import log_text, text_added
+    tw = slide.tw
+    _rewrite_manifest(slide.exp.well("B2").bundle_path, **_PLACEHOLDERS)
+    before = log_text(tw)
+    _open(slide, "A1")
+    assert "placeholder" not in text_added(before, log_text(tw)), (
+        "control: a well written with the slide's settings must not be flagged")
+    before = log_text(tw)
+    _open(slide, "B2")
+    said = text_added(before, log_text(tw))
+    assert _read_settings(tw)["points_per_cell"] == 1, "control: B2 opened with the placeholders"
+    assert "placeholder" in said and "Save Slide Wells again" in said, said
+    for words in ("Points per cell 1", "Blanks 0", "Integration 0 s", "Accumulations 1",
+                  "Laser power 0 mW", "Maximum cells per well 0"):
+        assert words in said, f"{words!r} not named in {said!r}"
+
+
+# --------------------------------------------------------------------------------------------------
+# 6. Add Tiff File leaves no band plan from the image before
+# --------------------------------------------------------------------------------------------------
+
+def test_add_tiff_file_leaves_no_band_plan_from_the_image_before(slide, monkeypatch):
+    from raman.app import dialogs
+    from raman.app.gui_flows import DialogRecorder, MessageBoxDriver, click
+    from raman.core.qt_wait import wait_for
+    tw = slide.tw
+    _open(slide, "A1")
+    with MessageBoxDriver(answer_yes=True):
+        tw._on_compute_bands()
+        tw._chk_show_bands.setChecked(True)
+    plan = tw._state.get("band_plan")
+    assert plan is not None and plan["band_cells"], "control: A1 has bands"
+    tw._select_band(sorted(plan["band_cells"])[0])
+    a1_status = tw._lbl_fb_status.text()
+    assert tw._band_list.count() > 0 and tw._lbl_focus_accuracy.text(), "control: A1's bands are shown"
+    assert tw._band_overlay_item.isVisible(), "control: A1's bands are drawn"
+    # Add Tiff File, clicked: the slide's bright field over A1.
+    monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(slide.tmp / "slide_BF.tif"))
+    with DialogRecorder(), MessageBoxDriver(answer_yes=True):
+        click(tw._central, "Add Tiff File")
+        assert wait_for(lambda: not tw._state.get("_bf_loading")
+                        and tw._state["bf_img"].shape == _PARENT_HW, timeout_s=60), "the slide never loaded"
+    for k in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
+        assert tw._state.get(k) is None, f"{k} from A1 survived Add Tiff File"
+    assert tw._band_list.count() == 0, "the band list still shows A1's bands"
+    assert tw._lbl_fb_status.text() != a1_status and "Compute Bands" in tw._lbl_fb_status.text()
+    assert tw._lbl_focus_accuracy.text() == "", "A1's focus-surface readout is still shown"
+    assert not tw._band_overlay_item.isVisible(), "A1's bands are still drawn over the slide"
+    # The operator re-places the landmarks and re-segments: new cells, some under A1's ids.
+    tw._state["mosaic_cells"] = _slide_cells()
+    tw._state["landmarks"] = _slide_landmarks(float(tw._band_tol_spin.value()))
+    tw._update_corner_ui()
+    out = slide.tmp / "after" / "slide_after.csv"
+    out.parent.mkdir()
+    tw._out_csv_edit.setText(str(out))
+    with DialogRecorder(), MessageBoxDriver(answer_yes=True):
+        tw._export_btn.click()
+    written = sorted(p.name for p in out.parent.iterdir() if p.suffix == ".csv")
+    assert written, f"control: Export wrote nothing ({tw._export_preview_lbl.text()!r})"
+    assert not [n for n in written if "_band_" in n], f"Export wrote A1's band file: {written}"

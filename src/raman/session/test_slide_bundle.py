@@ -324,3 +324,56 @@ def test_reopening_a_coverslip_bundle_hands_the_bf_reader_its_window(tmp_path):
         exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
         results_embcache_path=lambda: tmp_path / "emb.npz")
     assert asked == [(37, 23, 120, 100)], asked
+
+
+# ---- the well's own circle and the slide's measurement scale travel with it (2026-09-21) ---------
+
+#: A well circle as ``well_detection.well_to_state`` writes it, in the SLIDE's pixels. Distinct, non-round
+#: numbers in x and y, so a centre translated by the wrong axis, or not at all, cannot pass.
+_CIRCLE = {"kind": "circle", "cx": 311.5, "cy": 147.25, "r": 88.0,
+           "fit": {"rms_px": 1.25, "inlier_frac": 0.9, "ang_coverage": 0.8, "texture_cue_frac": None,
+                   "radius_fixed": False},
+           "detector": "v4"}
+
+
+def test_a_well_bundle_carries_its_circle_in_its_own_frame():
+    man = sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(100, 120), landmarks=[],
+                                        um_per_px=None, crop_origin=(237, 61), well_id="B2",
+                                        well_circle=dict(_CIRCLE))
+    got = man["slide_region_wells"]
+    assert set(got) == {"B2"}, got
+    assert (got["B2"]["cx"], got["B2"]["cy"], got["B2"]["r"]) == (311.5 - 237, 147.25 - 61, 88.0)
+    assert got["B2"]["fit"] == _CIRCLE["fit"] and got["B2"]["detector"] == "v4"
+    # Nothing handed in, nothing claimed: a coverslip well is a rectangle.
+    plain = sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(100, 120), landmarks=[],
+                                          um_per_px=None, crop_origin=(237, 61))
+    assert plain["slide_region_wells"] is None
+
+
+def test_a_well_circle_without_the_frame_it_is_relative_to_is_refused():
+    with pytest.raises(ValueError, match="crop_origin"):
+        sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(100, 120), landmarks=[],
+                                      um_per_px=None, well_id="B2", well_circle=dict(_CIRCLE))
+
+
+def test_a_well_bundle_carries_the_slides_measurement_scale_and_never_as_its_fit():
+    man = sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(100, 120), landmarks=[],
+                                        um_per_px=None, crop_origin=(237, 61),
+                                        image_um_per_px=0.754884, image_um_per_px_source="objective")
+    assert (man["image_um_per_px"], man["image_um_per_px_source"]) == (0.754884, "objective")
+    assert man["pixel_size_um"] is None, "the measurement scale was written as the landmark fit"
+    unstated = sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(100, 120), landmarks=[],
+                                             um_per_px=None, crop_origin=(237, 61))
+    assert (unstated["image_um_per_px"], unstated["image_um_per_px_source"]) == (None, None)
+
+
+def test_only_a_cut_well_stating_the_placeholder_objective_is_read_as_placeholder_settings():
+    """The tell for a well an earlier Save Slide Wells wrote: a crop origin AND acq_objective "", which
+    no File > Save can write (the objective combo holds only real objectives)."""
+    old = sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(10, 10), landmarks=[],
+                                        um_per_px=None, crop_origin=(3, 4))       # no settings handed in
+    assert sb.states_placeholder_acquisition(old)
+    assert not sb.states_placeholder_acquisition(dict(old, crop_origin=None)), "not a cut well"
+    assert not sb.states_placeholder_acquisition(dict(old, acq_objective="20×")), "the slide's own"
+    legacy = {k: v for k, v in old.items() if k != "acq_objective"}
+    assert not sb.states_placeholder_acquisition(legacy), "a bundle from before the field existed"

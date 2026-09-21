@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-414 entries across 4 months, newest first — the same order as the notebook itself.
+415 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 57 entries
+### 2026-09 — 58 entries
 
+- 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
 - 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
 - 2026-09-21 — [The generalising well detector in the application: what survived the port, what was dropped as unsafe, and the two crops that now refuse rather than guess](#2026-09-21--the-generalising-well-detector-in-the-application-what-survived-the-port-what-was-dropped-as-unsafe-and-the-two-crops-that-now-refuse-rather-than-guess)
 - 2026-09-21 — [The derived well scale was announced but never adopted on a reopen, and a hand-placed circle could become the slide's ruler](#2026-09-21--the-derived-well-scale-was-announced-but-never-adopted-on-a-reopen-and-a-hand-placed-circle-could-become-the-slides-ruler)
@@ -449,6 +450,162 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-21 — Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan
+
+### Motivation
+
+A review of the previous entry's fix reproduced three problems in the running app.
+
+1. **Remove Debris pressed inside an opened slide-cut well still disagreed with the slide** for the same cells.
+   The pixels were right by then, but the opened well had no well circle (`slide_region_wells` was empty) and
+   no measurement scale of its own. The darkness arm had no wall to measure from, and the 450 µm² cutoff was
+   converted at whatever other scale the well had. On the real A5 well the button excluded 2 objects where
+   the slide excluded 166. The "166 = 166" in the previous entry had been measured by handing the rule the
+   slide's scale and circle directly, not by pressing the button. Inside a one-well crop, the log's advice
+   ("Detect the well circles") also pointed at Find Wells.
+2. **Wells saved by Save Slide Wells before the previous entry still open with placeholder settings**, and
+   nothing says so: Points per cell 1, Blanks 0, Integration 0 s, Accumulations 1, Laser power 0, Maximum
+   cells per well 0 (measured on the real A5 and C2 bundles). A reader of the previous entry would expect a
+   re-export with the new build to use the operator's sampling. It does not, because the placeholders are in
+   the bundle.
+3. **A focal-band plan outlived its image when a bright field was loaded with Add Tiff File.** The previous
+   entry cleared the plan on a *session open*. The bare bright-field load cleared the cells, labels,
+   landmarks and scale, but not the plan, its signature, the selected band, or the cached band picture.
+   Measured: bands computed in A3, band 0 selected, the slide loaded with Add Tiff File, landmarks re-placed
+   and the slide re-segmented (247 cells). One press of Export then wrote `slide_after_band_00_z+104.7.csv`
+   with A3's 21 cells. Their stage positions were A3's own, but after the re-segmentation their ids name
+   different cells, so spectra loaded back into the slide session would be filed under the wrong cells.
+
+### What was changed
+
+**A slide-cut well carries its own circle and the slide's measurement scale.** Save Slide Wells now writes
+two things into each well's bundle. The first is the well's circle, under `slide_region_wells`, keyed by the
+well. Its centre is moved by −`crop_origin`, the origin the well's cells were translated by. The radius and
+the fit record do not depend on the frame and are unchanged. A circle with no origin to move it by is
+refused. The second is the slide's measurement scale, `image_um_per_px` with its source, written beside
+`pixel_size_um` and never into it (`pixel_size_um` is the landmark fit, which the export interlocks read as a
+registration). When the well is opened, the existing `_restore_slide_wells` puts the circle back. A new
+`_restore_image_scale` puts the scale into `image_um_per_px` only, validated by
+`image_scale.measurement_scale`, the one place the two scales meet. A bundle that states no scale keeps the
+scale the bright-field load has just read from the image's own metadata. File > Save now records the
+measurement scale as well. Without that, a well that was opened, saved and reopened lost the slide's scale
+again, because the ordinary save never recorded `image_um_per_px`. Until now, a reopened session got its
+scale from the file's metadata or re-derived it from the saved wells and diameter; any other scale, such as
+an objective pick, was absent after a reopen.
+
+**A well that still holds the old placeholders says so when it is opened.** Such a bundle is recognisable:
+it records a `crop_origin` and `acq_objective ""`, and the non-editable objective combo cannot produce that
+value (`slide_bundle.states_placeholder_acquisition`, next to the placeholders themselves). Opening it logs
+an orange line that names the values the bundle holds and the next step: open the slide and press Save Slide
+Wells again, or set Points per cell, Blanks, Integration, Accumulations, Laser power and Maximum cells per
+well in this well before exporting.
+
+**Inside a cut well with no circle, the debris line sends the operator back to the slide.** In a well cut
+from a slide that carries no circle, the unjudged-darkness line now says: open the slide, find its wells and
+press Save Slide Wells again. It no longer says "Detect the well circles", which inside a one-well crop meant
+Find Wells.
+
+**Add Tiff File clears the band plan.** `_apply_bf_loaded` now clears the same five keys a session open
+clears (`band_plan`, `_band_plan_sig`, `selected_band`, `band_field`, `band_fill_rgba`), next to the cells
+and labels it already cleared. It then repaints the band status line, the focus-surface readout, the band
+list and the drawn bands. The keys are cleared outside the repaint's `try`, so a repaint that raises cannot
+keep the plan.
+
+### Methodological decisions — what changes in the data
+
+- **Inside an opened slide-cut well, Remove Debris now judges darkness against the well's own wall and converts
+  the 450 µm² cutoff at the scale the slide uses.** Which scale is in force is still decided only by
+  `measurement_scale`. It is the landmark fit when there is one, and a slide-cut well has one whenever the
+  slide had landmarks, because its landmarks are the slide's, shifted, so the fit is the same. Otherwise it
+  is the carried image scale. A debris pass run on the slide *before* its landmarks were fitted, and a pass
+  in the well after they were, therefore still convert at two different scales. This is by design, not a
+  gap: each excluded cell stores the policy it was judged by (`um_per_px` and its source), so the record
+  says which scale was used. In the dry run the difference is large because its landmark transform is
+  synthetic (1.437 µm/px, 1.9× the image's 0.7549 µm/px). A real fit measures the same pixels the image
+  scale describes.
+- **Real A5 (3,132 × 3,132 px at origin (21132, 252)), pressed in the running app on the real bright field.**
+  With no landmark fit, so the carried 10× objective scale is in force on both sides, the slide pass excludes
+  166 of A5's 833 objects and the well pass excludes **the same 166**. Both use the same policy (790 px², at
+  0.754884 µm/px from the objective), and the darkness arm acts in the well. Per object, area and dark
+  fraction are identical. The 5th-percentile darkness differs by at most 0.026, because the crop clips the
+  40 px background ring of objects near its edge. The wall distance differs by at most 0.066 px, because
+  the bundle stores centroids to 0.1 px. With the dry run's landmarks fitted on the slide, both passes use
+  the fit (218 px² at 1.437 µm/px) and both exclude the same 3 A5 objects. Before this change the well pass
+  excluded 2, because the darkness arm was off.
+- **Bundles saved before the previous entry keep their placeholders** until Save Slide Wells is pressed again
+  on the slide. They are now flagged when opened; nothing rewrites them silently.
+- **Add Tiff File no longer carries a band plan onto the new image.** No exported number changes, except that
+  the stale band file described above can no longer be written.
+- **A session reopened after this change keeps the measurement scale it was saved with**, instead of taking
+  it from the file's metadata or re-deriving it from its wells. A re-derivation reproduces the saved number
+  to about 0.01%, which the saved value now avoids. Sessions saved before this change have no such key and
+  reopen exactly as before.
+
+### Verification
+
+- `src/raman/targeting/test_opening_a_slide_cut_well.py` adds a slide of two circular wells (700 × 1300 px,
+  r = 290 and 300 px, B2's box at origin (655, 45)). It has a 0.8 µm/px measurement scale and no landmark
+  fit, is loaded in a real Targeting window and is cut by the real Save Slide Wells. The five objects per
+  well are chosen so that the verdicts need both the wall and the scale:
+  - a dark object 300 px inside the wall (dark);
+  - a faint object (kept);
+  - a 400 px² object (small);
+  - a dark object 70 px from the wall (kept, inside the margin);
+  - a 676 px² object, small at 0.8 µm/px and kept at 0.93.
+
+  The tests are:
+  - Remove Debris, clicked on the slide and then clicked inside the opened B2, gives the same set ({201,
+    203, 205}), identical metrics and the same policy. The control is established first on the slide.
+  - B2 opens holding its own circle in its own frame and the slide's scale, with `um_per_px` still None.
+  - File > Save inside B2, reopened, keeps both.
+  - With a 0.93 µm/px fit on the slide, the fit governs on both sides ({201, 203}).
+  - A bundle rewritten without its circle sends the operator to Save Slide Wells.
+  - A bundle rewritten with the old placeholders is flagged, naming each value. An unmodified well is not.
+  - Add Tiff File, clicked after bands were computed and selected in A1, leaves no plan, no selected band,
+    no cached band picture, an empty band list, a reset status line and focus readout, and no drawn bands.
+    Export afterwards writes a plain point list and no band file.
+
+  `test_slide_bundle.py` pins the translated circle, the refusal without an origin, the scale written beside
+  and never as the fit, and the placeholder rule (a cut well with "", not a whole slide, not "20×", not a
+  bundle from before the field existed).
+- Mutation-proved one statement at a time, restoring each before the next. Each of the following turned its
+  test red:
+  - the circle not handed to the bundle;
+  - the scale not handed to the bundle (both of these caught by the debris test itself);
+  - the circle not translated;
+  - the circle translated with x and y swapped;
+  - the no-origin refusal removed;
+  - the manifest dropping the scale;
+  - the scale written as `pixel_size_um`;
+  - the scale restore not called;
+  - the scale restored into `um_per_px`;
+  - the restore ignoring the stated scale;
+  - File > Save not recording it;
+  - the placeholder line not called;
+  - the placeholder rule ignoring the origin, or ignoring the objective;
+  - a placeholder value left out of the line;
+  - the bright-field load keeping the plan, the selected band or the band picture;
+  - the load not repainting the list, the status line, the focus readout or the drawn bands;
+  - the cut-well debris advice reverted.
+
+  The fit-governs test is a behaviour pin: the fit is recomputed later in the open, so restoring the scale
+  into `um_per_px` is caught by the no-fit test instead.
+- In the running app (gui_flows boot, the synthetic 2 × 3 stand-in slide):
+  - **Fit computed on the slide before its debris pass:** A3's 21 objects are excluded on the slide and in
+    the well, with the same policy (790 px², landmark fit). The darkness arm is judged in the well (the
+    wall distance is identical). The 5th-percentile darkness differs in 12 of 21 objects, all inside the
+    crop's clipped background ring.
+  - **The reviewer's order,** where the landmarks were written into state without the fit being computed:
+    the slide converts at its 25.2 µm/px well-geometry stand-in scale and excludes 0, and the well
+    converts at its 0.7549 µm/px fit and excludes 21. These are two scales in force, and each policy
+    records its own.
+  - **The Add Tiff File repro:** it now exports `slide_after.csv` with the 247 new cells and no band file.
+    Before this change it wrote `slide_after_band_00_z+104.7.csv` with A3's 21.
+- On the real culture-array bright field: the numbers above. Save Slide Wells took 3.5 s for A5 and C2, and
+  opening A5 took 3.0 s.
+- Static guards (metrics, dangling globals, self-attributes, bare prints, targeting surface, no conditional
+  state restore) pass. So do the 18 test files that exercise the functions changed here (951 tests).
+
 ## 2026-09-21 — Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before
 
 ### Motivation
@@ -514,7 +671,10 @@ clipped, with an orange line telling the operator to press Save Slide Wells agai
 - **Points per cell, and therefore the number of spectra per cell, on the per-well route is now what the
   operator set on the slide** (for this slide five, not one). Point lists exported from a well opened with an
   earlier build carried one centroid point per cell; those files are correct for what they say but are not the
-  sampling the operator intended.
+  sampling the operator intended. **Well bundles saved by Save Slide Wells before this change keep the
+  placeholder settings until Save Slide Wells is pressed again on the slide**: re-exporting from the same
+  bundle with this build still collects one spectrum per cell (such a well now says so when it is opened —
+  see the next entry up).
 - **Every image read inside an opened slide-cut well now reads that well's pixels.** On the real A5 well
   (3,132 × 3,132 px at origin (21132, 252)) the bright field held and drawn is bit-identical to the slide's
   window, and all 833 cells sit on the slide pixel they were segmented on. The debris rule run inside the well
@@ -529,6 +689,9 @@ clipped, with an orange line telling the operator to press Save Slide Wells agai
   scale (`image_um_per_px`), so the scale in force there is the landmark fit (1.437 µm/px here) and the
   450 µm² cutoff becomes 218 px² instead of 790 px²; and it carries no circle of its own, so the darkness arm
   has no wall to measure from. Run debris removal on the slide before Save Slide Wells, as the dry run did.
+  *Corrected on review, the same day:* the "same 166 objects" in the bullet above was measured by handing the
+  rule the slide's scale and circle directly; pressed in the running app, the button gave 2. Both gaps are
+  closed in the next entry up, where pressing the button in A5 gives the slide's 166.
 - Fluorescence colours of a slide-cut well are still read against the crop's shape without the window, and so
   are still refused on size when the well is opened (a known, pinned limitation; the readouts measured on the
   slide ride on the cells). The PDMS well slides carry no fluorescence.

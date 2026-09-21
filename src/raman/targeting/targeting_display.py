@@ -1539,6 +1539,23 @@ class DisplayMixin(_Base):
         self._state["mosaic_cells"] = []
         for _stale_seg in ("labels", "seg_params", "_well_slide_defaults_offered"):
             self._state[_stale_seg] = None
+        # ...and the focal-band plan computed over THOSE cells, with its signature, its selected band and
+        # its cached pictures: the same five keys a session open clears (_restore_display). Left here, a
+        # band selected on the old image stayed selected over the new one, and after a re-segmentation
+        # one Export press wrote the old image's band cells under ids that now name other cells
+        # (measured 2026-09-21: A3's 21 cells into slide_after_band_00_z+104.7.csv). The list, the status
+        # line, the focus-surface readout and the drawn bands are the same plan's words and picture. The
+        # state is cleared outside the try, so a repaint that raises cannot keep the plan.
+        for _stale_band in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
+            self._state[_stale_band] = None
+        try:
+            self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
+            self._refresh_focus_accuracy(None)
+            self._refresh_band_list()
+            self._refresh_band_overlay()
+        except Exception:
+            _logger.debug("repainting the cleared focal bands after a bright-field load failed",
+                          exc_info=True)
         self._invalidate_sample_pts_cache()   # id-reused preview points against the old cells are stale
         self._show_mosaic_cells()             # WIPE the overlay items (dots + outlines), not just the store
         self._refresh_fl_status()

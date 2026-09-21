@@ -1741,7 +1741,13 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                         landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
                         crop_origin=origin,
                         seg_params=work.get("seg_params"), fl_channels=fl_channels,
-                        readout_flatfield=readout_ff, acquisition=acquisition)
+                        readout_flatfield=readout_ff, acquisition=acquisition,
+                        # The well's own circle (moved into its frame by the bundle) and the slide's
+                        # MEASUREMENT scale, so Remove Debris inside the opened well has a wall to
+                        # measure darkness from and converts its µm² cutoff at the slide's scale.
+                        well_id=well, well_circle=(shapes or {}).get(well),
+                        image_um_per_px=work.get("image_um_per_px"),
+                        image_um_per_px_source=work.get("image_um_per_px_source"))
                     _h = exp.ensure_well(well)
                     _h.bundle_path = bpath
                     _h.has_spectra = False           # segmented + imaged, but no Raman collected yet

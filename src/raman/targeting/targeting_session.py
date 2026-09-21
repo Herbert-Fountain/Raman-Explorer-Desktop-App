@@ -344,6 +344,12 @@ class SessionMixin(_Base):
             # re-saved would otherwise come back with no origin, and the frame interlock would then
             # apply to landmarks that legitimately sit outside its crop.
             "crop_origin": self._state.get("crop_origin") or None,
+            # The MEASUREMENT scale in force and where it came from, beside pixel_size_um (the widget)
+            # and never as the landmark fit. A well cut from a PDMS slide has no other source for it —
+            # no metadata, no fitted wells of its own — so without this a well opened, saved and
+            # reopened lost the slide's scale. _restore_image_scale reads it back.
+            "image_um_per_px": self._state.get("image_um_per_px"),
+            "image_um_per_px_source": self._state.get("image_um_per_px_source"),
             "roi_source": str(self._cfg.get("targeting", {}).get("roi_source", "polygon")),
             "scan": (
                 {"filename": _os.path.basename(self._state["scan_path"]),
@@ -1292,6 +1298,8 @@ class SessionMixin(_Base):
         _acb = self._state.get("_update_acq_estimate")
         if _acb:
             _acb()
+        # Right after the settings it is about, so nothing restored below can skip it.
+        self._warn_placeholder_acquisition(manifest)
         if manifest.get("focal_tile_um") is not None:
             self._focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
         # UNCONDITIONAL, and for the reason the sibling _restore_* methods are: one window is reused
@@ -1319,12 +1327,62 @@ class SessionMixin(_Base):
                 _mm_spin.setValue(float(manifest["well_diameter_mm"]))
             finally:
                 _mm_spin.blockSignals(False)
+        # The measurement scale BEFORE the wells, for the same reason as the diameter above: the region
+        # restore adopts the scale its wells imply only into an empty slot, and a stated scale is the one
+        # the data was judged by.
+        self._restore_image_scale(manifest)
         # Shapes FIRST: _restore_slide_regions ends by rebuilding the on-image items and refreshing
         # the summary, and the summary now passes the shapes to both checks it runs
         # (region_size_notice, landmark_coverage). Restoring the shapes second would refresh a summary
         # that has none — a reopened well slide would be judged, and warned about, as rectangles.
         self._restore_slide_wells(manifest.get("slide_region_wells"))
         self._restore_slide_regions(manifest.get("slide_regions"))
+
+    def _restore_image_scale(self, manifest):
+        """Put back the MEASUREMENT scale a bundle states (``image_um_per_px`` + its source), and only it.
+
+        Written by Save Slide Wells into every well it cuts (the slide's scale: a crop does not change
+        µm/px) and by File > Save, so a well that is opened, saved and reopened keeps it. Without it an
+        opened well cut from a PDMS slide had no scale of its own: Remove Debris refused, or converted
+        its 450 µm² cutoff at another scale than the slide's. It goes into ``image_um_per_px`` and NEVER
+        into ``um_per_px``, which is the landmark fit and which the export interlocks read as a
+        registration; the two meet only in ``image_scale.measurement_scale``, which also validates the
+        stated value here. A bundle that states none (every session saved before this key) falls back to
+        the scale the bright-field load set from the image's own metadata a moment ago: ``_apply_bf_loaded``
+        runs first on every open and assigns it unconditionally, so it is THIS image's and never the
+        previously-open well's. Assigned unconditionally for the same reason."""
+        from raman.imaging.image_scale import measurement_scale
+        stated = measurement_scale({"image_um_per_px": manifest.get("image_um_per_px"),
+                                    "image_um_per_px_source": manifest.get("image_um_per_px_source")})
+        own = (self._state.get("image_um_per_px"), self._state.get("image_um_per_px_source"))
+        upp, src = stated if stated[0] is not None else own
+        self._state["image_um_per_px"] = upp
+        self._state["image_um_per_px_source"] = src
+        if stated[0] is not None:
+            self._log(f"  restored the pixel size {upp:.4f} µm/px ({src or 'source not recorded'}).")
+
+    def _warn_placeholder_acquisition(self, manifest):
+        """Say so when a well opens with the placeholder acquisition settings an earlier Save Slide Wells
+        wrote instead of the slide's (``slide_bundle.states_placeholder_acquisition``). Such a well
+        collects one spectrum per cell at 0 s unless the operator notices, and a re-export from the same
+        bundle does not change that: the bundle has to be rewritten, or the numbers set here."""
+        from raman.session.slide_bundle import states_placeholder_acquisition
+        if not states_placeholder_acquisition(manifest):
+            return
+
+        def _num(key):                     # as the bundle states it; a missing key is not made up
+            try:
+                return f"{float(manifest[key]):g}"
+            except (KeyError, TypeError, ValueError):
+                return "not stated"
+        self._log(f"This well was cut from its slide by an earlier Save Slide Wells, which wrote "
+                  f"placeholder acquisition settings instead of the slide's: Points per cell "
+                  f"{_num('points_per_cell')}, Blanks {_num('blanks')}, Integration "
+                  f"{_num('acq_integration_s')} s, Accumulations {_num('acq_accumulations')}, Laser "
+                  f"power {_num('laser_power_mw')} mW, Maximum cells per well "
+                  f"{_num('max_cells_per_well')}. Open the slide and press Save Slide Wells again, or "
+                  f"set Points per cell, Blanks, Integration, Accumulations, Laser power and Maximum "
+                  f"cells per well in this well before exporting.", color="orange")
 
     def _restore_slide_wells(self, rec):
         """Restore each region's SHAPE (the circular wells), and nothing else.

@@ -152,9 +152,49 @@ def _acquisition_block(acquisition) -> dict:
     return {**_UNSTATED_ACQUISITION, **given}
 
 
+def states_placeholder_acquisition(manifest) -> bool:
+    """Does this manifest hold :data:`_UNSTATED_ACQUISITION` in place of the slide's settings?
+
+    True for a well cut from a slide (it records a ``crop_origin``) whose ``acq_objective`` is ``""``.
+    Every well Save Slide Wells wrote before 2026-09-21 is one: the writer then stated these fixed
+    placeholders for every well, and such a bundle keeps them until Save Slide Wells is pressed again. The
+    objective is the tell because nothing else writes ``""`` there: File > Save records the objective
+    combo's text, and that combo is not editable and holds only real objectives. A bundle with no
+    ``acq_objective`` key at all predates the field and is not claimed."""
+    return (isinstance(manifest, dict) and manifest.get("crop_origin") is not None
+            and manifest.get("acq_objective") == _UNSTATED_ACQUISITION["acq_objective"])
+
+
+def _well_circle_block(well_id, well_circle, crop_origin):
+    """The manifest's ``slide_region_wells``: ``{well_id: circle}`` with the circle moved into the WELL's
+    frame, or ``None`` for a well with no circle (a coverslip, which every reader takes as its rectangle).
+
+    The circle is recorded in the SLIDE's pixels (``state["slide_region_wells"]``); the well's cells, its
+    labels and its bright-field window are in its own. So the centre is moved by ``-crop_origin``, the
+    same origin the cells were translated by, and a circle with no origin to move it by is refused, not
+    written in the slide's frame. The radius and the fit record do not depend on the frame. Coerced
+    through ``capture_split.normalize_well_shapes``, the one reader of this record, so an unreadable
+    circle is dropped here exactly as it would be dropped on reopen."""
+    if well_circle is None:
+        return None
+    if crop_origin is None:
+        raise ValueError(
+            "a well bundle that records its well circle needs crop_origin: the circle is measured in "
+            "the slide's pixels and the well's cells in its own, so it has to be moved by the origin "
+            "they were translated by. Pass crop_origin=(x, y), the well's roi origin in the capture.")
+    from raman.session.capture_split import normalize_well_shapes
+    shape = normalize_well_shapes({str(well_id): well_circle}).get(str(well_id))
+    if shape is None:
+        return None
+    shape["cx"] -= float(crop_origin[0])
+    shape["cy"] -= float(crop_origin[1])
+    return {str(well_id): shape}
+
+
 def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, crop_origin=None,
                                seg_params=None, fl_channels=(), readout_flatfield=None,
-                               acquisition=None) -> dict:
+                               acquisition=None, well_id=None, well_circle=None,
+                               image_um_per_px=None, image_um_per_px_source=None) -> dict:
     """The manifest for a slide-cut well's bundle (session schema 4). ``crop_hw`` is the well's own
     ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right window out of the
     embedded capture; the landmarks and ``pixel_size_um`` are the slide's, so the calibration is the
@@ -171,6 +211,13 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
     (``targeting_session.acquisition_settings``: blanks, points per cell, the per-well sample size,
     laser power, objective, integration, accumulations), so a well opens with the settings its slide had
     when Save Slide Wells was pressed. ``None`` states :data:`_UNSTATED_ACQUISITION`.
+
+    ``well_circle`` is this well's circle as the slide records it (slide pixels), written under
+    ``well_id`` in the well's own frame (:func:`_well_circle_block`), so the debris rule's darkness arm
+    has a wall to measure from inside the opened well. ``image_um_per_px`` / ``image_um_per_px_source``
+    are the slide's MEASUREMENT scale and where it came from (a crop does not change µm/px), written
+    beside ``pixel_size_um`` and never into it: ``pixel_size_um`` is the landmark fit, which the export
+    interlocks read as a registration. Both are read back through ``image_scale.measurement_scale``.
     """
     if any((lm or {}).get("pixel") for lm in (landmarks or ())) and crop_origin is None:
         raise ValueError(
@@ -181,6 +228,9 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
             "capture_split.write_slide_wells leaves in state['crop_origin'] — or crop_origin=(0, 0) "
             "for a bundle whose image IS the parent.")
     h, w = int(crop_hw[0]), int(crop_hw[1])
+    from raman.imaging.image_scale import measurement_scale
+    img_upp, img_src = measurement_scale({"image_um_per_px": image_um_per_px,
+                                          "image_um_per_px_source": image_um_per_px_source})
     prov = readout_flatfield or {}
     entries = [{
         "cid": ch["cid"], "slot": ch["slot"], "filename": ch.get("filename"),
@@ -207,6 +257,10 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
         # record (well_view.write_view_record), neither of which travels with a bundle.
         "crop_origin": ([float(crop_origin[0]), float(crop_origin[1])]
                         if crop_origin is not None else None),
+        # This well's circle, in the well's own frame; None for a coverslip (a rectangle).
+        "slide_region_wells": _well_circle_block(well_id, well_circle, crop_origin),
+        # The slide's MEASUREMENT scale and its source. Not pixel_size_um, which is the landmark fit.
+        "image_um_per_px": img_upp, "image_um_per_px_source": img_src,
         # The slide's acquisition settings, every key stated (see _UNSTATED_ACQUISITION).
         **_acquisition_block(acquisition),
         "focal_tile_um": 0, "output_csv": "", "avg_cell_diam_px": None,
@@ -224,7 +278,8 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
 
 def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, um_per_px,
                       crop_origin=None, seg_params=None, fl_channels=(),
-                      readout_flatfield=None, acquisition=None) -> str:
+                      readout_flatfield=None, acquisition=None, well_id=None, well_circle=None,
+                      image_um_per_px=None, image_um_per_px_source=None) -> str:
     """Write one coverslip's full session bundle to ``zip_path`` and return the path.
 
     ``bf_path`` is the CAPTURE's bright field (the whole slide), and each ``fl_channels`` descriptor
@@ -234,8 +289,9 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
     carrying the well's cell ids). ``cells`` are the well's cells translated into its own frame.
     ``readout_flatfield`` is the slide's per-colour provenance ``{cid: prov}``. ``crop_origin`` is the
     well's roi origin in the capture — the frame its ``landmarks`` pixels are relative to; it is refused
-    as missing when the landmarks carry pixels. ``acquisition`` is the slide's acquisition settings
-    (see :func:`build_well_bundle_manifest`).
+    as missing when the landmarks carry pixels. ``acquisition`` is the slide's acquisition settings, and
+    ``well_id`` / ``well_circle`` / ``image_um_per_px`` / ``image_um_per_px_source`` the well's circle and
+    the slide's measurement scale (see :func:`build_well_bundle_manifest`).
     """
     from raman.session.session_io import write_session_zip
     channels = []
@@ -248,7 +304,9 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
     manifest = build_well_bundle_manifest(
         bf_filename=_os.path.basename(str(bf_path)), crop_hw=crop_hw, landmarks=landmarks,
         um_per_px=um_per_px, crop_origin=crop_origin, seg_params=seg_params, fl_channels=channels,
-        readout_flatfield=readout_flatfield, acquisition=acquisition)
+        readout_flatfield=readout_flatfield, acquisition=acquisition, well_id=well_id,
+        well_circle=well_circle, image_um_per_px=image_um_per_px,
+        image_um_per_px_source=image_um_per_px_source)
     data = {
         "zip_path": str(zip_path), "manifest": manifest,
         "bf_path": str(bf_path), "bf_stored": "bright_field.tif",
