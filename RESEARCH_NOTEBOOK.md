@@ -19,11 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-418 entries across 4 months, newest first — the same order as the notebook itself.
+419 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 61 entries
+### 2026-09 — 62 entries
 
 - 2026-09-21 — [A cell outside every well is excluded, and each kept cell is drawn in its well's colour](#2026-09-21--a-cell-outside-every-well-is-excluded-and-each-kept-cell-is-drawn-in-its-wells-colour)
+- 2026-09-21 — [Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means](#2026-09-21--segment-cells-stays-inside-the-wells-find-wells-found-each-circle-is-named-by-its-position-and-a-whole-slide-pass-on-a-well-slide-says-what-it-means)
 - 2026-09-21 — [Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan](#2026-09-21--remove-debris-inside-an-opened-well-gives-the-slides-verdicts-an-old-well-says-it-holds-placeholder-settings-and-add-tiff-file-drops-the-band-plan)
 - 2026-09-21 — [Opening a slide-cut well gives the operator that well: its settings, its own bright field, and no band plan from the well before](#2026-09-21--opening-a-slide-cut-well-gives-the-operator-that-well-its-settings-its-own-bright-field-and-no-band-plan-from-the-well-before)
 - 2026-09-21 — [Every exported point names its well, and the run-time estimate is the file's own count](#2026-09-21--every-exported-point-names-its-well-and-the-run-time-estimate-is-the-files-own-count)
@@ -460,13 +461,18 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 On the 2026-09-20 culture array, Herb saw Cellpose outlines all over the PDMS between the wells. A
 whole-slide segmentation finds objects there: fibres, bubbles, debris. Nothing kept them out afterwards.
 The per-well segmentation ("Segment each well separately") drops detections outside a well's circle, but it
-only runs when the wells are *named*. Find Wells places a circle on every well and leaves each row on
-"Choose a well". So a slide with its wells on screen but unnamed was segmented whole. Every object on the
-PDMS then became a laser target, exported **untagged** because it belonged to no well. An untagged point's
-spectrum reaches no sample when the result is read back into the wells. Herb asked whether to run the model
-only inside the wells or to exclude what lies outside afterwards. The answer being built is both. This entry
-is the second half: whatever segmentation exists, a cell whose centre lies outside every well is excluded,
-and the operator can see which well each kept cell belongs to.
+only runs over wells that are *named*. When this work began, Find Wells placed a circle on every well and
+left each row on "Choose a well", so a slide with its wells on screen but unnamed was segmented whole.
+Every object on the PDMS then became a laser target, exported **untagged** because it belonged to no well.
+An untagged point's spectrum reaches no sample when the result is read back into the wells. Herb asked
+whether to run the model only inside the wells or to exclude what lies outside afterwards. The answer is
+both. The first half (the entry below) makes Find Wells name each circle by its position, so the per-well
+pass is the default. This entry is the second half: whatever segmentation exists, a cell whose centre lies
+outside every well is excluded, and the operator can see which well each kept cell belongs to. It is still
+needed after the first half. The operator can untick the box and segment the whole slide, and Find Wells
+leaves a circle unnamed when its name would not be safe (a clash with a well the operator chose, two
+circles on one position, a circle off the plate grid, or a well already acquired). The exclusion is keyed
+on geometry, not on names, so such a circle is still a well and the cells inside it are kept.
 
 ### What was changed
 
@@ -554,8 +560,9 @@ drawing call is unchanged. The segmentation count reads, for example, "4021 cell
   path this removes, now asserts that the corner cell is not exported. Every new guard was mutation-proved:
   31 single-statement reverts, each run against its test, all red, every file restored byte for byte.
 - **Real data.** The real app was driven headless (`gui_flows`) on the culture array: *Attempt 3 Better
-  Focus Channel*, 25,020 x 15,268 px. Find Wells placed 15 circles, none named. The dry run's cached real
-  Cellpose result of this image (4,021 cells, segmented per well) was then applied through
+  Focus Channel*, 25,020 x 15,268 px. Find Wells placed 15 circles, none named (this run predates Find
+  Wells naming circles by position, so it exercised the unnamed case the exclusion must still handle).
+  The dry run's cached real Cellpose result of this image (4,021 cells, segmented per well) was applied through
   `_apply_segmentation_result`. All 4,021 cells were kept, and every dot took its circle's colour. Naming
   the 15 wells by position moved nothing. Removing B3 with its own Remove button excluded its 66 cells as
   `outside_wells` and logged both lines. Dragging A1 200 px excluded 4 more, and dragging it back freed
@@ -569,6 +576,136 @@ drawing call is unchanged. The segmentation count reads, for example, "4021 cell
   duplicated, standing in for the 18-well slide's ~9,000). The colouring is within the redraw's noise; the
   redraw's cost is the existing outline assembly and the export-preview refresh. Naming one well
   (sync, recompute, redraw) took 25–99 ms; Remove and a drag took about 0.3 s end to end.
+
+### After merging with the per-well segmentation (same day)
+
+This work and the first half were built in parallel and then merged. The merge had no textual conflict in
+the code, which is why review had to find two statements that were true on one branch and false once both
+were in.
+
+- **The whole-slide warning.** On the first-half branch alone nothing kept a PDMS cell out of the export,
+  so its orange line was changed to say those cells "would be exported as targets", and its test asserted
+  that. After the merge that sentence is false. Review measured it on the merged code, on the culture
+  array with a cached real whole-slide Cellpose result: 4,758 cells, 749 of them outside every circle,
+  all 749 excluded as `outside_wells` and none exported. The line is restored to the wording the first
+  half's entry quotes: "Segmenting the whole slide, not each well: cells outside the wells will be found on
+  the PDMS too, and they will be excluded from export." `test_segment_inside_the_wells` now asserts that
+  sentence and asserts "would be exported" is gone. Run against the old line, the test fails.
+- **"Find Wells leaves each row on 'Choose a well'"** described the code before the first half. This
+  entry's motivation and the `well_outlines` docstring now say that Find Wells names circles by position,
+  and that the exclusion stays keyed on geometry for any circle left unnamed.
+
+## 2026-09-21 — Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means
+
+### Motivation
+
+Testing the 2026-09-20 culture array (15 wells, 3 x 5), Herb saw Cellpose outlines all over the PDMS between
+the wells. He asked whether it would be simpler to run the model only inside the detected wells, or to
+exclude afterwards whatever the model found outside them.
+
+The cause, reproduced in a real `TargetingWindow` on the synthetic well slide before any change: after Find
+Wells, every row's well combo read "Choose a well", `slide_regions` was empty, and the per-region checkbox
+was disabled, unticked and worded "Segment each coverslip separately". The per-well pass
+(`segment_mosaic.run_segmentation_by_regions`) runs over `slide_regions` only, and a circle entered that
+map only once the operator had named its well by hand. So Segment Cells ran the whole-slide pass, PDMS and
+all, and said nothing. The refusal "Place a box over each coverslip first" could not be reached on this
+path, because the box it depends on was disabled; the path Herb was on was the silent whole-slide pass.
+
+### Decision
+
+Both, in two parallel changes on this branch. By default the model runs only inside the wells (this entry);
+and, as a safety net, anything outside every well is excluded from export (built separately). Running
+inside the wells is the primary mechanism for three reasons. The per-well pass was already built and
+validated: the well-slide cell diameter was measured on per-well crops, and it drops every detection whose
+centroid falls outside the well's circle. Cellpose's per-block contrast normalisation is then bounded by
+one well instead of spanning PDMS. And the cost scales with the wells' area, not the slide's. The exclusion
+is still needed, because the operator can untick the box and segment the whole slide.
+
+### What was changed
+
+**Find Wells names every circle by its grid position** (`targeting_slide_regions.grid_well_ids`). Row A is
+the top row and column 1 the left-hand column, read from the row and column the detector already assigns
+(`well_detection._name_grid` clusters the centres into rows by y and columns by x). Each name is set in the
+circle's combo the same way an operator picks one, so the circles are in `slide_regions` as soon as they
+are drawn. A well the operator had already chosen on a circle that survives a second Find Wells is kept
+(`carry_well_ids`, by geometry); a grid name never overwrites it. The log says "Each circle is given the well
+at its position, row A at the top and column 1 at the left; change any below."
+
+**A circle is left unnamed, and named in the log, rather than guessed**, in four cases: its position names a
+well the operator had already chosen for another circle; two circles share a position; it is off the A1 to
+D6 grid; or its well is not offered because it is already acquired in the experiment. The orange line
+reads, for example, "Left without a well, so not segmented until you choose one: Well 1 — its position is
+A1, which you had already chosen for another circle. Choose each one's well below." "Well 1" is the label
+the row shows beside its combo.
+
+**The checkbox stays usable on a slide of circles.** It is enabled whenever a circle is on the image, named
+or not, and reads "Segment each well separately". It is no longer unticked when no circle is named, since
+unticking it is what turned Segment Cells into a silent whole-slide pass. It is still ticked by default
+once the wells are named (`_apply_well_slide_seg_defaults`), which now happens at Find Wells.
+
+**Segment Cells, per well, segments the named wells and names the rest.** An outline that is not in the
+split (no well chosen, a well chosen on two outlines, or a circle entirely off the image) is skipped and
+named: "Not segmented: Well 8 — no well is chosen for it. Choose each one's well in the Slide Wells panel
+and press Segment Cells again to include it." A partly named slide is never refused. With circles on the
+slide and none named, the refusal now says what to do on this slide: "No circle on this slide has a well
+chosen, so there is no well to segment inside. Press Find Wells to pick each circle's well by its position,
+or choose them in the Slide Wells panel, then press Segment Cells again." A coverslip slide keeps its own
+wording.
+
+**Unticked on a slide of wells, Segment Cells says so in one line** (orange, not a dialog): "Segmenting the
+whole slide, not each well: cells outside the wells will be found on the PDMS too, and they will be excluded
+from export. Tick “Segment each well separately” to segment inside the wells only." A slide with no wells
+gets no such line.
+
+### Methodological decisions (these change which cells are measured)
+
+- **On a slide of circular wells, the default segmentation is now per well, straight after Find Wells**,
+  with no naming step in between. Objects on the PDMS between the wells are no longer detected by default,
+  so they never become laser targets. Within each well, a detection whose centroid lies outside the circle
+  is dropped, and the count dropped is reported per well, as before.
+- **Which cells belong to which well is unchanged.** Membership is still the cell's centroid inside the
+  well's circle (`capture_split.in_circle`), and the export and Save Slide Wells both read the live circle
+  geometry. What is new is the well id each circle is filed under: it now comes from the circle's position
+  unless the operator chose one. That is the rule the operator applied by hand in the 2026-09-21 dry run.
+  On both real slides it matches an independent derivation from the circle centres (below).
+- **A wrong well id is worse than none.** A clash, a shared position, an off-grid circle or an acquired
+  well is left unset and named. It is never resolved to either candidate, because a guessed id files a
+  well's cells under a sample they were not taken from.
+- **"Is this a slide of wells" is read from the circles on the image as well as from
+  `slide_region_wells`**, because that map holds only the named circles, and a slide whose circles are all
+  unnamed is still a slide of wells.
+- The whole-slide note states that cells outside the wells are excluded from export. That exclusion is the
+  parallel change, not this one.
+
+### Verification
+
+- **New tests** (`targeting/test_segment_inside_the_wells.py`, 12). Four test the naming rule, probed with a
+  distinct row and column (row 2, column 4 must give C5, so a swapped pair cannot pass). Three test the panel:
+  a second Find Wells keeps a well the operator chose; a clash is left unset and named; an acquired
+  position is left unset. Five use a real `TargetingWindow` on `gui_flows.make_well_slide` (2 x 3) with the
+  real detector: the combos match names derived from the circle centres, not from the detector's row and
+  column; Segment Cells with one circle unset runs the per-well engine over the other five and names the
+  skipped one; with none named it refuses with the new wording; unticked, it gives the one line; and on a
+  plain image it says nothing about wells. Only Cellpose is stood in, by recorders on the two engines.
+- **One existing test was updated**: `test_a_second_find_wells_names_the_wells_it_could_not_carry_forward`
+  asserted that a re-found circle carries no well. It now asserts the position name, and it still asserts
+  that the operator's lost choices are named.
+- **Mutation-proved**: 17 single-statement reverts, one per new guard. Each turns at least one test red, and
+  the two test files are green before and after.
+- **Real data.** The real detector on the culture array: 15 of 15 circles named A1 to C5, identical to names
+  derived independently (rows split at y gaps larger than one radius, columns by x). On the 18-well slide:
+  18 of 18 named A1 to C6, identical by the same check. A real `TargetingWindow` holding the culture array
+  (15,268 x 25,020 px) was then driven with Cellpose stood in by a recorder. Segment Cells pressed straight
+  after Find Wells ran the per-well engine over all 15 wells, with their circles. With B3 unset it ran over
+  the other 14 and logged "Not segmented: Well 8 — no well is chosen for it…". Unticked, it ran the
+  whole-slide engine and logged the one line. Real Cellpose was not re-run for this entry, because the
+  per-well engine is unchanged; what changed is which wells it is handed.
+- **Booted app**: `python -m raman.app.gui_flows --flow slide_wells` passes 26 of 26 steps. Its naming step
+  now checks that Find Wells filled the combos (A1 to B3), instead of filling them itself.
+- Named test files: the new file, `test_slide_wells_panel`, `test_opening_a_slide_cut_well`,
+  `test_debris_gating`, `test_gui_flows`, `test_well_swap` and `test_targeting_window`, plus the six static
+  guards (`test_codebase_metrics`, `test_no_dangling_globals`, `test_self_attrs_exist`,
+  `test_no_bare_prints`, `test_targeting_surface`, `test_no_silent_duplicates`). The full suite was not run.
 
 ## 2026-09-21 — Remove Debris inside an opened well gives the slide's verdicts, an old well says it holds placeholder settings, and Add Tiff File drops the band plan
 

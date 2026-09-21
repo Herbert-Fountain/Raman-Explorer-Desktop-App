@@ -1152,17 +1152,16 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
          all(("wall measured" in t or "CHECK THIS FIT" in t) for t in labels),
          f"{sum('CHECK THIS FIT' in t for t in labels)} of {len(labels)} flagged")
 
-    # --- name the wells, then NUDGE one circle ---------------------------------------------------
-    from raman.session.capture_split import plate_well_ids
-    for (_roi, combo, _row), wid in zip(tw._slide_region_rows, plate_well_ids()):
-        idx = combo.findData(wid)
-        if idx >= 0:
-            combo.setCurrentIndex(idx)
-    gui_probe.settle(200)
+    # --- Find Wells NAMED the wells by position; then NUDGE one circle ----------------------------
+    # The operator used to pick every well by hand, and until they did the circles were in no well, so
+    # "Segment each well separately" had nothing to run over. Find Wells fills each combo with the well at
+    # its circle's position now; what the operator sees is checked here, not re-typed.
     regions = dict((tw._state or {}).get("slide_regions") or {})
     wells = dict((tw._state or {}).get("slide_region_wells") or {})
-    step("naming each circle records the split", len(regions) == rows and len(wells) == rows,
-         f"regions={len(regions)} circles={len(wells)}")
+    names = [combo.currentData() for _roi, combo, _row in tw._slide_region_rows]
+    step("Find Wells names every circle by its position, so the split is recorded at once",
+         all(names) and len(regions) == rows and len(wells) == rows,
+         f"combos={names} regions={len(regions)} circles={len(wells)}")
     summary = getattr(tw, "_slide_regions_summary_lbl", None)
     # ``isHidden``, not ``isVisible``: the panel's own choice is what is being checked, and the whole
     # window is flagged WA_DontShowOnScreen for this harness, so every widget in it reports

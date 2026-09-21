@@ -168,7 +168,8 @@ _FIT = {"rms_px": 1.0, "inlier_frac": 0.99, "radius_fixed": False}
 _A1 = {"kind": "circle", "cx": 50.0, "cy": 50.0, "r": 40.0, "fit": dict(_FIT),
        "detector": "well_detection/1"}
 _A2 = dict(_A1, cx=150.0)
-_W3 = dict(_A1, cx=250.0)                       # found by Find Wells; its row still says "Choose a well"
+_W3 = dict(_A1, cx=250.0)                       # a circle whose row says "Choose a well": Find Wells
+                                                # left it unnamed, or the operator cleared its name
 _COLOURS = [(230, 159, 0), (0, 114, 178), (0, 158, 115)]
 
 

@@ -58,6 +58,13 @@ def _ns(shapes=None, px_um=0.933, diam_px=0, source="well_geometry"):
         setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
     ns._seg_mosaic_diam.valueChanged.connect(lambda *_a: ns._on_seg_diam_px_changed())
     ns._seg_mosaic_diam.setValue(diam_px)
+    # The region sync asks whether the slide HAS circles, named or not (segment-inside-the-wells). This
+    # stand-in draws no outlines — its circles are the ones on record in the state — so the REAL helpers
+    # are bound over no rows, rather than a stub that would answer whatever the test wanted.
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin as _SRM
+    ns._slide_region_rows = []
+    ns._measured_wells = types.MethodType(_SRM._measured_wells, ns)
+    ns._slide_has_circles = types.MethodType(_SRM._slide_has_circles, ns)
     return ns
 
 
