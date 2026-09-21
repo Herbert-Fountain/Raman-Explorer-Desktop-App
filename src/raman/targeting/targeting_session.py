@@ -50,6 +50,30 @@ def acquisition_settings(window) -> dict:
     }
 
 
+def _with_per_well_records(parsed, rec):
+    """``parsed`` (the slide-wide record read from ``rec``, or None) with the record of each well that was
+    segmented again ON ITS OWN (``rec["per_well"]``), each checked the way the slide-wide one is. Kept when
+    the slide-wide record is unreadable or absent — a slide whose only recorded run is one well's — together
+    with ``last_cell_id``, the highest cell id ever issued, which keeps the next well's new ids unused. A well
+    record that cannot be read is dropped, and that well then inherits the slide-wide record."""
+    per = {}
+    raw = rec.get("per_well") if isinstance(rec, dict) else None
+    for well, r in (raw.items() if isinstance(raw, dict) else ()):
+        try:
+            per[str(well)] = dict(r, flow_threshold=float(r["flow_threshold"]),
+                                  cellprob_threshold=float(r["cellprob_threshold"]))
+        except (KeyError, TypeError, ValueError):
+            _logger.debug("session carried an unusable record for well %r: %r", well, r)
+    if parsed is None:
+        if not per:
+            return None
+        parsed = {k: rec[k] for k in ("last_cell_id",) if rec.get(k) is not None}
+    parsed.pop("per_well", None)
+    if per:
+        parsed["per_well"] = per
+    return parsed
+
+
 class SessionMixin(_Base):
     def _sessions_dir(self):
         """Dedicated folder where session bundles are saved / opened from.
@@ -1509,8 +1533,9 @@ class SessionMixin(_Base):
             except (KeyError, TypeError, ValueError):
                 _logger.debug("session carried an unusable seg_params record: %r", rec)
                 parsed = None
+            parsed = _with_per_well_records(parsed, rec)
         self._state["seg_params"] = parsed          # UNCONDITIONAL — see the docstring
-        base = parsed or SENSITIVITY_STEPS[0]
+        base = parsed if (parsed or {}).get("flow_threshold") is not None else SENSITIVITY_STEPS[0]
         for widget, value in ((getattr(self, "_seg_flow_thr", None), base["flow_threshold"]),
                               (getattr(self, "_seg_prob_thr", None), base["cellprob_threshold"]),
                               (getattr(self, "_seg_mosaic_diam", None),

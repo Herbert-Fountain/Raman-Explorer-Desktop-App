@@ -254,12 +254,13 @@ def test_the_region_sync_is_what_applies_the_default(_app):
 # ---- The default is a PHYSICAL size: converted at the scale in force, auto when there is none -------
 
 @pytest.mark.parametrize("upp, px", [(0.933, 90), (0.9363, 90), (0.755, 111), (1.9157, 44)],
-                         ids=["validated", "18-well_6mm_over_6408px", "10x_objective", "culture_6mm"])
+                         ids=["validated", "18-well_6mm_over_6408px", "measured_0.755", "culture_6mm"])
 def test_the_default_is_the_validated_84_um_at_the_scale_in_force(_app, upp, px):
     """90 px was measured on an image at 0.933 µm/px — 84 µm of cell. On the 18-well slide (6 mm over
-    the 6,408 px the generalising detector measures: 0.9363 µm/px) it is still 90 px; at the culture
-    array's objective scale it is 111 px, and at 6 mm over its 3,132 px wells, 44 px — where a fixed
-    90 px would ask Cellpose for cells twice their size."""
+    the 6,408 px the generalising detector measures: 0.9363 µm/px) it is still 90 px; at a MEASURED
+    0.755 µm/px it would be 111 px, and at 6 mm over the culture array's 3,132 px wells, 44 px — where a
+    fixed 90 px would ask Cellpose for cells twice their size. (Every scale here is the wells' own; an
+    objective's table value converts nothing — see the objective tests below.)"""
     ns = _ns(shapes=_CIRCLE, px_um=upp)
     ns._apply_well_slide_seg_defaults()
     assert ns._seg_mosaic_diam.value() == px
@@ -286,27 +287,70 @@ def test_a_scale_whose_source_was_never_recorded_is_not_trusted_for_the_default(
     ns = _ns(shapes=_CIRCLE, px_um=0.5, source=None)
     ns._apply_well_slide_seg_defaults()
     assert ns._seg_mosaic_diam.value() == 0
-    control = _ns(shapes=_CIRCLE, px_um=0.5, source="objective")
+    # The control was the objective until 2026-09-21; the objective no longer converts the default (see the
+    # objective tests below), so the same scale recorded as the file's own metadata is the control now.
+    control = _ns(shapes=_CIRCLE, px_um=0.5, source="image_metadata")
     control._apply_well_slide_seg_defaults()
     assert control._seg_mosaic_diam.value() == 168, "control: the same scale, recorded, is used"
 
 
 def test_the_default_says_where_its_microns_came_from(_app):
-    ns = _ns(shapes=_CIRCLE, px_um=0.755, source="objective")
+    ns = _ns(shapes=_CIRCLE, px_um=0.755, source="image_metadata")
     ns._apply_well_slide_seg_defaults()
     said = " ".join(ns.logged)
     assert "111 px" in said and "84 µm" in said and "0.7550 µm/px" in said, said
-    assert "imaging objective" in said, f"the source of the scale must be named: {said}"
+    assert "image file's own metadata" in said, f"the source of the scale must be named: {said}"
+
+
+def test_an_objective_scale_leaves_the_default_at_auto_and_says_why(_app):
+    """The objective pick is the Keyence table's number for the lens, not a measurement of the image — on
+    the 18-well slide 0.755 µm/px against the ~0.93 its wells measure, 24% off. Through it the culture
+    array's default was 111 px, the size that found fewest objects (2,154, against 2,821 at 90 px and
+    4,021 at auto). So an objective scale converts nothing: the diameter stays auto, the log says why and
+    what gives a measured scale, and the default stays OWED for when one arrives. The control is the same
+    0.755 measured: it converts."""
+    control = _ns(shapes=_CIRCLE, px_um=0.755, source="well_geometry")
+    control._apply_well_slide_seg_defaults()
+    assert control._seg_mosaic_diam.value() == 111, "control: a measured 0.755 converts"
+    ns = _ns(shapes=_CIRCLE, px_um=0.755, source="objective")
+    ns._apply_well_slide_seg_defaults()
+    assert ns._seg_mosaic_diam.value() == 0, "the objective's table value set the cell diameter"
+    said = " ".join(ns.logged)
+    assert "auto" in said and "objective" in said and "0.7550 µm/px" in said and "well diameter" in said, said
+    assert ns._state.get("_well_slide_diameter_owed") is True, "the default must still be owed"
+
+
+def test_an_objective_picked_over_a_measured_scale_takes_the_default_back_to_auto(_app):
+    """The other order: the default was set at the wells' measured scale, then the objective is picked and
+    its table value comes into force. The pixel-size push re-derives the default through it (84 µm at
+    0.755 = 111 px) — the conversion the offer refuses — so it goes back to auto, owed, and is paid again
+    when a measured scale returns."""
+    ns = _wire_scale_and_um(_sync_ns())
+    ns._state["slide_region_wells"] = dict(_CIRCLE)
+    ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == 90, "control: the default landed at the measured 0.933"
+    _give_scale(ns._state, 0.755, "objective")    # the objective, as _on_imaging_scale_changed writes it
+    ns._pxsz_spin.setValue(0.755)
+    ns._sync_seg_by_region_enabled()              # the summary refresh every scale write ends in
+    assert ns._seg_mosaic_diam.value() == 0, "the objective's table value kept the cell diameter"
+    assert ns._seg_mosaic_diam_um.value() == 0.0
+    assert any("back to auto" in m for m in ns.logged), ns.logged
+    _give_scale(ns._state, 0.933)                 # the well diameter entered again
+    ns._pxsz_spin.setValue(0.933)
+    ns._sync_seg_by_region_enabled()
+    assert ns._seg_mosaic_diam.value() == 90, "the measured scale did not pay the default again"
 
 
 def test_a_new_pixel_size_keeps_the_default_s_microns(_app):
     """The default is a physical size now, so it follows the general rule: a scale change keeps the µm
-    and re-derives the pixels. Offered at the objective's 0.755 µm/px (111 px), then the operator enters
-    the well diameter and the wells' scale arrives: the same ~84 µm must be asked of Cellpose. Held in
-    pixels, as it used to be, the diameter would have stayed 111 px and become a 104 µm cell."""
-    ns = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.755, source="objective"))
+    and re-derives the pixels. Offered at a measured 0.755 µm/px (111 px), then the wells' scale arrives:
+    the same ~84 µm must be asked of Cellpose. Held in pixels, as it used to be, the diameter would have
+    stayed 111 px and become a 104 µm cell. (Offered at the objective's 0.755 until 2026-09-21; the
+    objective no longer converts the default, so the first scale here is the file's own metadata.)"""
+    ns = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.755, source="image_metadata"))
     ns._apply_well_slide_seg_defaults()
-    assert ns._seg_mosaic_diam.value() == 111, "control: the default landed at the objective's scale"
+    assert ns._seg_mosaic_diam.value() == 111, "control: the default landed at the first scale"
     ns._pxsz_spin.setValue(0.933)                 # the wells' scale arrives
     assert ns._seg_mosaic_diam.value() == 90, "the physical size did not survive the scale change"
     assert ns._seg_mosaic_diam_um.value() == pytest.approx(83.8, abs=0.06)
@@ -459,10 +503,12 @@ def test_the_default_set_for_one_slide_does_not_reach_the_next_through_the_place
     placeholder in the pixel-size widget, and the carried 83.8 µm was re-derived through it: 231 px,
     2.5x the validated cell, with no scale in force and no line in the log — and a µm field that read as
     measured. The app's default belongs to the image it was converted for, so a new image returns it to
-    auto and offers its own. Loaded through the REAL _apply_bf_loaded, with the µm/px wiring live."""
+    auto and offers its own. Loaded through the REAL _apply_bf_loaded, with the µm/px wiring live. (Slide
+    one's scale was the objective until 2026-09-21; the objective no longer converts the default, so slide
+    one carries the same 0.755 as its file's own metadata.)"""
     from raman.imaging.image_scale import measurement_scale
     ns = _wire_scale_and_um(_sync_ns())
-    _give_scale(ns._state, 0.755, "objective")
+    _give_scale(ns._state, 0.755, "image_metadata")
     ns._pxsz_spin.setValue(0.755)
     ns._state["slide_region_wells"] = dict(_CIRCLE)
     ns._state["slide_regions"] = {"A1": (5.0, 5.0, 190.0, 190.0)}

@@ -1496,7 +1496,26 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         chk_seg_by_region = QCheckBox("Segment each coverslip separately")
         self._chk_seg_by_region = chk_seg_by_region
         grp_seg_layout.addWidget(chk_seg_by_region)
+        # "Apply to": one well, or every well (Herb, 2026-09-21: "an easy way to find more cells on a per well
+        # basis"). One choice, then the buttons below as always; listed and shown by _sync_seg_scope_combo,
+        # which every change to the wells runs, so it is built before the first sync reaches it.
+        _seg_scope_row = QWidget()
+        _seg_scope_h = QHBoxLayout(_seg_scope_row)
+        _seg_scope_h.setContentsMargins(0, 0, 0, 0)
+        _seg_scope_h.addWidget(QLabel("Apply to:"))
+        seg_scope_combo = QComboBox()
+        seg_scope_combo.setObjectName("cmb_seg_scope")
+        seg_scope_combo.addItem("All wells", "")
+        from raman.targeting.targeting_segmentation import SCOPE_TOOLTIP
+        seg_scope_combo.setToolTip(SCOPE_TOOLTIP)
+        seg_scope_combo.wheelEvent = lambda e: e.ignore()     # no accidental scroll onto another well
+        seg_scope_combo.currentIndexChanged.connect(self._on_seg_scope_chosen)
+        self._seg_scope_combo = seg_scope_combo
+        self._seg_scope_row = _seg_scope_row
+        _seg_scope_h.addWidget(seg_scope_combo, 1)
+        grp_seg_layout.addWidget(_seg_scope_row)
         self._sync_seg_by_region_enabled()
+        self._sync_seg_scope_combo()
 
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
