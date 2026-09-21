@@ -282,3 +282,70 @@ def test_the_pooled_values_can_be_areas_without_the_threshold_following_them():
     assert sorted(fl["values"].tolist()) == [1.0, 2.0, 3.0] and fl["unit"] == ""
     with pytest.raises(ValueError):
         pooled_values(recs, quantity="nonsense")
+
+
+# --- a column the record does not carry: degrade, never crash and never contradict the row --------
+
+def test_a_readout_column_the_record_does_not_carry_does_not_crash_the_pooled_values():
+    """The keep mask has to be sized on the column it subsets, not on a fixed one.
+
+    ``read_view_obs`` skips keys a record does not carry, so a record can arrive with ``fl`` and no
+    ``fl_raw``. A mask sized on ``fl`` indexed into an absent ``fl_raw`` raises IndexError inside
+    whatever is painting the number; in Gate and Counts that escapes the Readout combo's slot and
+    leaves the table showing the other readout's counts with nothing saying so. Degrading to "no
+    values" is what every other length mismatch in this module already does.
+    """
+    from raman.session.well_gate import pooled_values
+    rec = _sized("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=1.0)
+    rec.pop("fl_raw")
+    got = pooled_values([rec], quantity="fl_raw")
+    assert got["values"].size == 0
+
+
+def test_a_row_never_reports_a_size_over_a_population_it_says_it_did_not_count():
+    """``_area_stats`` promises its statistics are over the same cells the counts are.
+
+    Sizing the exclusion mask on a different column than the counts breaks that promise silently: the
+    row said it counted no cells and reported a median area over three of them.
+    """
+    rec = _sized("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=1.0)
+    rec.pop("fl_raw")
+    w = gate_wells([rec], threshold=0.5, quantity="fl_raw")["wells"][0]
+    assert (w["n_cells"], w["n_measured"]) == (0, 0)
+    assert w["area_median"] is None, (
+        f"the row counted no cells and still reported a median area of {w['area_median']}")
+
+
+def test_the_records_scale_preference_IS_measurement_scales_and_not_a_second_copy():
+    """Every micrometre per pixel that multiplies an area in the table, the CSV and the pooled
+    histogram comes from ``_area_scale``, so it is ``_area_scale`` that has to agree with
+    ``measurement_scale`` for the research notebook's claim of one rule to be true.
+
+    Pinned over the cases two independent copies would answer differently, a non-finite scale among
+    them: a second copy that drifts is exactly how a stored record and the live app come to disagree
+    about which scale an area used.
+    """
+    from raman.imaging.image_scale import measurement_scale
+    from raman.session.well_gate import _area_scale
+    cases = [
+        (2.0, 3.0, "objective"),                    # the fit wins over the image's own scale
+        (None, 0.75488, "objective"),
+        (0.0, 0.5, "image_metadata"),               # a non-positive fit is absent, not a scale
+        (-1.0, 0.5, "image_metadata"),
+        (float("nan"), 0.5, "image_metadata"),
+        (float("inf"), 0.5, "image_metadata"),      # the case the two copies used to split on
+        (1.0, float("inf"), "objective"),
+        (None, float("inf"), "objective"),
+        (None, None, ""),
+        (None, 0.4, ""),                            # a scale whose origin nothing recorded
+        ("nonsense", 0.5, "objective"),
+    ]
+    for fit, img, source in cases:
+        record = {"um_per_px": fit, "image_um_per_px": img, "um_per_px_source": source}
+        # The live app reads the SAME two numbers off AppState, under the key measurement_scale uses
+        # for the image scale's provenance.
+        state = {"um_per_px": fit, "image_um_per_px": img, "image_um_per_px_source": source}
+        want_upp, want_source = measurement_scale(state)
+        assert _area_scale(record) == (want_upp, want_source or ""), (
+            f"the record side and the live app disagree for {record!r}: "
+            f"{_area_scale(record)} against {(want_upp, want_source)}")

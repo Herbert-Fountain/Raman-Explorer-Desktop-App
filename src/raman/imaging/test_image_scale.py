@@ -89,12 +89,16 @@ def test_the_landmark_fit_wins_over_the_images_own_scale():
 
 
 def test_measurement_scale_refuses_a_non_positive_or_unparseable_scale():
-    # A zero/negative/NaN scale must read as ABSENT, not propagate into an area (÷0, or a NaN µm²
-    # column that silently poisons every downstream statistic).
-    for bad in (0.0, -1.0, float("nan"), "twenty", None, object()):
+    # A zero/negative/NaN/infinite scale must read as ABSENT, not propagate into an area (÷0, or a NaN
+    # or infinite µm² column that silently poisons every downstream statistic). Infinity is here
+    # because it passes "> 0": this is the ONE preference rule, asked by the live app and by
+    # well_gate's stored records alike, so a scale it lets through reaches a published area.
+    for bad in (0.0, -1.0, float("nan"), float("inf"), float("-inf"), "twenty", None, object()):
         assert isc.measurement_scale({"image_um_per_px": bad}) == (None, None), bad
     # A junk FIT does not mask a good image scale — falling through is better than reporting px².
     assert isc.measurement_scale({"um_per_px": 0.0, "image_um_per_px": 0.5})[0] == pytest.approx(0.5)
+    assert isc.measurement_scale({"um_per_px": float("inf"),
+                                  "image_um_per_px": 0.5})[0] == pytest.approx(0.5)
 
 
 def test_an_unrecorded_provenance_is_reported_as_unknown_not_invented():

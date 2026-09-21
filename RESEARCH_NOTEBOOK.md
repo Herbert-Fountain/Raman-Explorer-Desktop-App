@@ -550,8 +550,16 @@ These affect the numbers, so they are stated explicitly.
 
 - **An area in µm² is `area_px × (µm/px)²`, and the scale is chosen by the same preference
   `measurement_scale` already applies**: the landmark fit when there is one, otherwise the image's own
-  scale. The preference is *asked of* `measurement_scale` rather than re-implemented, so a stored record
-  and the live app cannot disagree about which scale an area used. The chosen source is recorded in the
+  scale. `well_gate._area_scale` — the function every µm/px that multiplies an area in the table, the CSV
+  and the pooled histogram comes from — *calls* `measurement_scale`, passing it the record's two scale
+  columns with the provenance key renamed (`um_per_px_source` on a record, `image_um_per_px_source` on
+  live state) and deciding nothing else itself. It first shipped as a second copy of the preference,
+  which already differed: the copy rejected a non-finite scale and `measurement_scale` did not, so an
+  infinite µm/px would have been refused on a stored record and multiplied into every live area. The
+  rule now lives in one place, rejects non-positive AND non-finite values there, and
+  `test_well_gate.test_the_records_scale_preference_IS_measurement_scales_and_not_a_second_copy` pins
+  the record side against `measurement_scale` over the cases two copies could split on, so the claim
+  that the two cannot disagree is enforced rather than asserted. The chosen source is recorded in the
   record, returned in the row as `area_scale_source`, and shown in the tooltip of every area cell
   together with the µm/px itself — a number in microns whose scale cannot be named is not evidence.
 - **A well with no scale from any source reports no area at all**, not px² in the same column. One column
@@ -568,6 +576,15 @@ These affect the numbers, so they are stated explicitly.
 - **`Debris Removed` is a subset of `Omitted`, not a sibling of it.** `Omitted` already contains the
   rule's removals; the tooltip and the CSV legend both say so, because a reader who added the two would
   otherwise double-count.
+- **`Omitted` is every pre-gating removal, whoever or whatever made it**, and the tooltip and the CSV
+  legend now enumerate them: a hand exclusion in Targeting Setup (`excl_reason = "manual"`), the debris
+  rule (`"debris"`), a cell inside an exclude region (`"region"`), a cell outside an include region
+  (`"outside_include"`), and a cell with no nucleus (`"no_nucleus"`). All five land in `n_excluded`, and
+  only the debris share is restated under `Debris Removed`. Both surfaces first named only the first two,
+  which is quantitatively misleading on any well with an exclude region drawn: 40 omitted cells of which
+  30 were region exclusions and 5 were debris read as 35 hand exclusions. A static test drives the
+  wording from the reasons `targeting_gating` and `debris_exclusion` actually write, so a sixth reason
+  added upstream fails rather than silently leaving one population unaccounted for.
 - **A record that stores no removal reasons reports `None`, not 0.** A zero in that column would read as a
   measured absence of debris, and the records written before today cannot support that claim. It prints as
   the no-value marker.
@@ -615,6 +632,21 @@ in any authored string — a dash cannot be told apart from the no-value marker.
 the pooled values now accept "area", so that guard was in fact untested; a new test pins that
 "Fluorescence" follows the readout the threshold actually cuts, asserted on the rendered bars rather than
 the view range, which is widened to keep the threshold in sight whichever column was binned.
+
+An adversarial review pass over this build then found three things the tests above did not cover, and all
+three are recorded in the methodological bullets they change. Two were one defect with two faces: the
+keep-mask that drops excluded cells was sized on the `fl` column rather than on the column it subsets, so
+selecting the raw readout on a record that carries no `fl_raw` raised an `IndexError` inside the histogram
+paint. In the panel that exception escaped the Readout combo's slot, which meant the table, the footer and
+the announcement never ran and the window showed the corrected readout's counts under an Uncorrected
+label with nothing saying so; in `gate_wells` the same line let a row report `n_cells = 0`, `n_measured =
+0` and a median area of 200 µm² side by side, a size statistic over a population the row said it did not
+count. The mask is now sized on the column being used in both places, so the counts and the size
+statistics are over one population by construction and a column a record does not carry degrades to
+"nothing to report" the way every other length mismatch in the module already does. The third was the
+scale-preference claim above, which was false for the code that actually converts the areas. Reproduced
+through the real panel offscreen before the fix, mutation-proved after it (seven mutations, each one
+statement, each named test red then restored), and the record, gate, panel and image-scale suites pass.
 
 ## 2026-09-20 — Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out
 

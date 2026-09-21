@@ -116,10 +116,12 @@ _COLUMN_HELP = {
     "Well": "The well this row counts, named as it is on the plate.",
     "Cells": "Every cell segmented in this well, omitted ones included. This is the starting "
              "population. Cells = Omitted + Measured + No Reading.",
-    "Omitted": "Cells left out before any gating happened, and therefore left out of every other "
-               "count in this row: the ones you excluded by hand in Targeting Setup, plus the ones "
-               "the debris rule removed (counted again under Debris Removed). This is NOT the number "
-               "of cells that failed the gate. Those are counted under Negative.",
+    "Omitted": "Every cell left out before any gating happened, and therefore left out of every "
+               "other count in this row. Some you left out by hand in Targeting Setup. The rest a "
+               "rule left out: debris, a cell inside an exclude region, a cell outside an include "
+               "region, or a cell with no nucleus. Only the debris rule's share is counted again "
+               "under Debris Removed. This is NOT the number of cells that failed the gate. Those "
+               "are counted under Negative.",
     "Debris Removed": "How many of this well's Omitted cells the debris rule removed, rather than "
                       "you. A SUBSET of Omitted, not a sibling of it: Omitted already includes "
                       "these. The no value marker means the well's record was written before removal "
@@ -934,8 +936,10 @@ class GatePanel(QWidget):
             w.writerow([f"# {verdict.get('reason', '')}"])
             if verdict.get("caveat"):
                 w.writerow([f"# {verdict['caveat']}"])
-            w.writerow(["# Omitted = cells excluded by the operator in Targeting Setup, left out of "
-                        "every other count in the row; NOT cells that failed the gate"])
+            w.writerow(["# Omitted = every cell left out before any gating, and left out of every "
+                        "other count in the row. Some left out by hand in Targeting Setup. The rest "
+                        "left out by a rule: debris, inside an exclude region, outside an include "
+                        "region, or no nucleus. NOT cells that failed the gate"])
             w.writerow(["# No Reading = cells with no fluorescence value at all; they are in "
                         "neither Positive nor Negative"])
             w.writerow(["# Positive + Negative = Measured (not Cells)"])

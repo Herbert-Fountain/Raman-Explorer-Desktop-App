@@ -1,4 +1,6 @@
-"""well_gate.py — apply ONE fluorescence threshold across many wells. Pure: numpy only.
+"""well_gate.py — apply ONE fluorescence threshold across many wells. Pure: numpy, plus the µm/px
+preference rule itself (``raman.imaging.image_scale.measurement_scale``, which is pure too), because
+a second copy of that rule is how a stored record and the live app come to disagree.
 
 The operator's requirement, in their words: *"set the FL intensity threshold across all the wells at
 the same time so I can be consistent about my comparisons — if I say above 5000 FL is SA-B-Gal
@@ -36,6 +38,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from raman.imaging.image_scale import measurement_scale
 from raman.session.well_compare import fl_comparability
 
 #: Which stored readout the threshold applies to. Both exist on every record and they are different
@@ -62,23 +65,20 @@ def _column(record, quantity):
 def _area_scale(record):
     """``(um_per_px, source)`` an area in this record may use — the landmark fit, else the image's own.
 
-    The same preference :func:`raman.imaging.image_scale.measurement_scale` applies, over the two
-    fields a view record stores, so one rule governs both the live app and a saved record. A
-    non-positive or non-finite value is treated as absent rather than propagated into an area.
+    The preference is **asked of** :func:`raman.imaging.image_scale.measurement_scale`, not
+    re-implemented here: this is the function every micrometre per pixel that multiplies an area in
+    the table, the CSV and the pooled histogram comes from, so a second copy of the rule is how a
+    stored record and the live app come to disagree about which scale an area used. A record stores
+    the image scale's provenance under ``um_per_px_source``; the live state uses
+    ``image_um_per_px_source``, so that one key is renamed on the way in and nothing else is decided
+    here. ``test_well_gate`` pins the two against each other over the cases they could split on.
     """
-    def _pos(v):
-        try:
-            v = float(np.asarray(v))
-        except (TypeError, ValueError):
-            return None
-        return v if np.isfinite(v) and v > 0 else None
-    fit = _pos(record.get("um_per_px"))
-    if fit is not None:
-        return fit, "landmark_fit"
-    img = _pos(record.get("image_um_per_px"))
-    if img is not None:
-        return img, str(record.get("um_per_px_source") or "")
-    return None, ""
+    upp, source = measurement_scale({
+        "um_per_px": record.get("um_per_px"),
+        "image_um_per_px": record.get("image_um_per_px"),
+        "image_um_per_px_source": record.get("um_per_px_source"),
+    })
+    return upp, (source or "")
 
 
 def _area_stats(record, keep):
@@ -134,37 +134,49 @@ def pooled_values(records, *, quantity: str) -> dict:
         raise ValueError(f"unknown quantity {quantity!r}; expected one of {POOLED_QUANTITIES}")
     chunks, without = [], []
     for rec in records:
-        keep = ~_excluded_mask(rec)
         if quantity != "area":
-            vals = _column(rec, quantity)[keep] if keep.size else np.zeros(0)
+            vals = _column(rec, quantity)[~_excluded_mask(rec, quantity)]
             chunks.append(vals[np.isfinite(vals)])
             continue
         upp, _src = _area_scale(rec)
-        px = np.asarray(rec.get("area_px", np.zeros(0)), dtype=float)
-        if upp is None or px.size != keep.size:
+        px = _column(rec, "area_px")
+        # The mask is compared against the column being CONVERTED. A record whose exclusions do not
+        # line up with its areas contributes nothing and is named: pooling cells the operator excluded
+        # is the one thing this module refuses (see the module docstring), and the operator's fix is
+        # the same as for a well with no scale, so the same list carries it.
+        excluded = np.asarray(rec.get("excluded", np.zeros(px.size)), dtype=bool)
+        if upp is None or excluded.size != px.size:
             without.append(str(rec.get("well_id", "")))
             continue
-        vals = px[keep] * (upp * upp)
+        vals = px[~excluded] * (upp * upp)
         chunks.append(vals[np.isfinite(vals)])
     return {"values": (np.concatenate(chunks) if chunks else np.zeros(0)),
             "unit": (AREA_UNIT if quantity == "area" else ""),
             "wells_without_scale": without}
 
 
-def _excluded_mask(record):
-    """The record's ``excluded`` column as a bool mask sized to its readout column."""
-    vals = _column(record, "fl")
-    excluded = np.asarray(record.get("excluded", np.zeros(vals.size)), dtype=bool)
-    return excluded if excluded.size == vals.size else np.zeros(vals.size, dtype=bool)
+def _excluded_mask(record, quantity):
+    """The record's ``excluded`` column as a bool mask sized to ``quantity``'s column.
+
+    ``quantity`` is required, with no default: a default is what let three call sites size one mask on
+    ``fl`` and then subset a different column with it. Sized to the column it will subset, never to a
+    fixed one. ``read_view_obs`` skips keys a record
+    does not carry, so a record can hold ``fl`` and no ``fl_raw``; a mask sized on ``fl`` and indexed
+    into an absent ``fl_raw`` raises IndexError inside whatever is painting the number, and in the Gate
+    and Counts panel that escapes the Readout combo's slot and leaves the table showing the other
+    readout's counts with nothing saying so. A length mismatch degrades to "nothing excluded", which
+    is what :func:`_kept` has always done for a record written before exclusions travelled.
+    """
+    n = _column(record, quantity).size
+    excluded = np.asarray(record.get("excluded", np.zeros(n)), dtype=bool)
+    return excluded if excluded.size == n else np.zeros(n, dtype=bool)
 
 
 def _kept(record, quantity):
     """(values of the cells that count, n_excluded, n_cells). Excluded cells removed, NaN retained so
     the caller can tell 'unmeasured' from 'absent'."""
     vals = _column(record, quantity)
-    excluded = np.asarray(record.get("excluded", np.zeros(vals.size)), dtype=bool)
-    if excluded.size != vals.size:                    # a record written before exclusions travelled
-        excluded = np.zeros(vals.size, dtype=bool)
+    excluded = _excluded_mask(record, quantity)
     return vals[~excluded], int(excluded.sum()), int(vals.size)
 
 
@@ -191,7 +203,11 @@ def gate_wells(records, *, threshold: float, quantity: str = "fl") -> dict:
         # as negative, which is the one arithmetic this module is written to prevent.
         n_negative = n_measured - n_positive
         well_id = str(rec.get("well_id", ""))
-        excluded = _excluded_mask(rec)
+        # Sized on the SAME column the counts above are over, so the size statistics and the counts
+        # describe one population. A mask sized on a different column let the row report a median area
+        # over three cells beside n_cells = 0, which is what _area_stats' docstring promises cannot
+        # happen: on a mismatch its own length guard now returns no area at all.
+        excluded = _excluded_mask(rec, quantity)
         stats = _area_stats(rec, ~excluded)
         if stats["area_um_per_px"] is None:
             without_scale.append(well_id)

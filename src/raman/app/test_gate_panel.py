@@ -463,7 +463,8 @@ def test_the_csv_header_matches_the_table_and_defines_the_ambiguous_columns(tmp_
         "a record carrying neither reasons nor a scale exports empty fields, never zeros"
     assert "# area unit: µm²" in text
     assert "# Debris Removed counts exclusions the debris rule made" in text
-    assert "# Omitted = cells excluded by the operator in Targeting Setup" in text
+    assert "# Omitted = every cell left out before any gating" in text
+    assert "NOT cells that failed the gate" in text
     assert "# % Positive of Measured = Positive / Measured x 100" in text
     assert "# % Negative of Measured = Negative / Measured x 100" in text
     assert "# No Reading = cells with no fluorescence value at all" in text
@@ -1314,3 +1315,73 @@ def test_the_gate_on_record_does_not_move_when_the_histogram_changes_quantity(_a
                on_change=seen.append)
     p._hist_quantity.setCurrentIndex(p._hist_quantity.findData(gate_panel_module._HIST_AREA))
     assert seen == [], "the histogram's own selector is not one of the three gate controls"
+
+
+# --- what "Omitted" actually holds, on both surfaces ----------------------------------------------
+
+#: Every ``excl_reason`` that lands in a row's Omitted count, and the operator-facing words the
+#: tooltip and the CSV legend must use for it. The reasons themselves are written in
+#: `targeting_gating` (region, outside_include, manual, no_nucleus) and `debris_exclusion.REASON`.
+_OMITTED_REASON_WORDS = {"region": "exclude region", "outside_include": "include region",
+                         "manual": "hand", "no_nucleus": "no nucleus", "debris": "debris"}
+
+
+def test_the_reasons_the_surfaces_explain_are_the_reasons_the_code_writes():
+    """Static control, run before the wording tests: a fifth exclusion reason added upstream must
+    make those tests fail rather than let Omitted quietly describe four of five populations."""
+    import re
+
+    from raman.imaging import debris_exclusion
+    from raman.targeting import targeting_gating
+    src = pathlib.Path(targeting_gating.__file__).read_text(encoding="utf-8")
+    written = set(re.findall(r'excl_reason"\]\s*=\s*"([a-z_]+)"', src)) | {debris_exclusion.REASON}
+    assert written == set(_OMITTED_REASON_WORDS), (
+        "the reasons the code writes and the reasons the surfaces explain have drifted: "
+        f"{sorted(written ^ set(_OMITTED_REASON_WORDS))}")
+
+
+def test_the_omitted_tooltip_names_every_way_a_cell_leaves_before_gating(_app):
+    """Omitted is every pre-gating removal, not just the operator's own.
+
+    A well with an exclude region drawn in Targeting Setup can put 30 of 40 omitted cells in
+    `excl_reason="region"`. A tooltip that names only hand exclusions and the debris rule tells the
+    operator they removed 35 cells by hand when they removed 5.
+    """
+    p = _panel(_app, [_rec("A1", [1.0])])
+    tip = p._table.horizontalHeaderItem(_header(p).index("Omitted")).toolTip()
+    for reason, words in _OMITTED_REASON_WORDS.items():
+        assert words in tip, f"the Omitted tooltip does not account for excl_reason={reason!r}"
+    assert "Debris Removed" in tip, "it must still say which share is counted again"
+
+
+def test_the_csv_legend_says_the_same_thing_about_omitted_as_the_tooltip(tmp_path, _app):
+    """The exported file carries its own legend, and it used to state that Omitted was the operator's
+    own exclusions while claiming nine lines later that the debris rule's removals were inside it."""
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])])
+    out = tmp_path / "counts.csv"
+    GatePanel.write_csv(str(out), p._result)
+    # Not startswith: the legend line holds commas, so csv.writer quotes the whole cell.
+    legend = [line for line in out.read_text(encoding="utf-8").splitlines()
+              if "# Omitted =" in line]
+    assert len(legend) == 1, f"expected one Omitted legend line, found {legend}"
+    for reason, words in _OMITTED_REASON_WORDS.items():
+        assert words in legend[0], f"the CSV legend does not account for excl_reason={reason!r}"
+
+
+def test_a_readout_the_records_do_not_carry_repaints_the_whole_surface(_app):
+    """Moving the Readout combo repaints every part of the panel or none of it.
+
+    A record can arrive with `fl` and no `fl_raw`: `read_view_obs` skips keys a record does not carry.
+    An IndexError raised while binning the histogram escapes the combo's slot, so the table, the
+    footer and the announcement never run and the panel shows the corrected readout's counts under an
+    Uncorrected label with nothing saying so.
+    """
+    rec = _sized_rec("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=1.0)
+    rec.pop("fl_raw")
+    p = _panel(_app, [rec])
+    p._quantity.setCurrentIndex(p._quantity.findData("fl_raw"))
+    assert p._result["quantity"] == "fl_raw", "the combo did not reach the recount"
+    assert _cell(p, 0, "Cells") == "0", (
+        "the table still shows the corrected readout's count under the raw readout")
+    assert _cell(p, 0, "Median Area (µm²)") == _NO_VALUE, (
+        "a size statistic survived over a population the row says it did not count")
