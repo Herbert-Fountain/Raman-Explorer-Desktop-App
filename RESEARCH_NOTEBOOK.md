@@ -462,8 +462,9 @@ screenshot they would be looking at. It takes `--slide` (a real export instead o
 
 `gui_flows.make_well_slide` writes the fast stand-in: a full-resolution slide of round wells with a flat,
 low-texture floor inside a high-texture machined-PDMS surround and the dark band just inside each wall — the
-two cues the detector actually reads. `make_slide`'s bright rectangular coverslips are not detectable by
-anything, so a wiring check on one stopped at the first step.
+two cues the detector actually reads, at the floor and PDMS texture levels the 2026-09-20 cue-B entry
+records for the real slide. `make_slide`'s bright rectangular coverslips are not detectable by anything, so
+a wiring check on one stopped at the first step.
 
 ### Methodological decisions
 
@@ -484,10 +485,22 @@ anything, so a wiring check on one stopped at the first step.
   changed in a task that is not about it.)
 - **The debris rule has no control of its own yet, and the flow says so instead of pretending to press
   one.** Spec §3.3's Remove Debris panel has not been built — `GatingMixin._on_remove_debris` carries that
-  deferral in its own docstring — so the flow calls the handler and asserts, as a tripwire, that no button
-  or checkbox bearing that label exists. When the panel lands, that step goes red and its message says what
-  to do: drive the rule through the control instead. A step that "found a Remove Debris control" by matching
-  some other label would be precisely the failure this harness was written to catch.
+  deferral in its own docstring — so the flow calls the handler and asserts, as a tripwire, that no *widget*
+  bearing that label exists. Any widget, not just a button: §3.3 draws the control as a group headed "Remove
+  Debris" with an "Enabled" checkbox inside it, and this app builds titled groups as `QGroupBox`, which is
+  not a `QAbstractButton` — so the button-only search this was first written as would have stayed green
+  through exactly the panel it is watching for, while the flow went on calling the handler directly and
+  reporting a full pass. When the panel lands, the step goes red and its message says what to do: drive the
+  rule through the control instead. A step that "found a Remove Debris control" by matching some other label
+  would be precisely the failure this harness was written to catch.
+- **The stand-in scene sits in the real slide's contrast regime, and its limits are stated rather than
+  implied.** The floor-to-PDMS local-SD ratio is not a free parameter: the cue-B radius bias recorded on
+  2026-09-20 was invisible at the easier ratio the synthetic scenes had been using and landed squarely in
+  the regime the real slide runs in, so a stand-in built at the easy ratio is a materially easier scene than
+  the one the flow is for. `make_well_slide` now uses the recorded levels, and a unit test measures the
+  ratio on the written file rather than trusting the constants. It is still a WIRING check and the docstring
+  says which parts of the real slide it does not reproduce — the grid here is rigid and unrotated, and every
+  well keeps its whole rim, so cue B is never the only cue, which is the case that carries the bias.
 - **The screenshot is taken after a real mode switch, and the panel's own visibility is read as
   `isHidden`, not `isVisible`.** `open_targeting_setup_window()` only builds the panel; `grab()` on an
   unshown widget is a blank rectangle. And the harness flags the whole window `WA_DontShowOnScreen`, so
@@ -496,10 +509,16 @@ anything, so a wiring check on one stopped at the first step.
 
 ### Verification
 
-Three unit tests in `src/raman/app/test_gui_flows.py` pin the registration, the flow's keyword set and the
-`--segment` flag's route from `main` into the flow; each was mutation-proved red (drop `slide_wells` from
-`FLOWS`; drop `segment=args.segment` from `main`'s call; rename the flow's `segment` parameter) and
-restored. The whole file is 29 tests, all green.
+Seven unit tests in `src/raman/app/test_gui_flows.py` pin this flow: the registration, the flow's keyword
+set and the `--segment` flag's route from `main` into the flow; that the Find Wells memory step is asserted
+on the peak working set and not on a sampled RSS, with the mechanism itself demonstrated (a committed and
+freed 1 GB leaves the resident figure where it was and raises the peak by the whole gigabyte); that the
+Remove Debris tripwire's search class would match a `QGroupBox` carrying that title; and that the synthetic
+well slide detects 18-well-style wells at the real slide's texture ratio, measured off the written file.
+Each was mutation-proved red (drop `slide_wells` from `FLOWS`; drop `segment=args.segment` from `main`'s
+call; rename the flow's `segment` parameter; put the memory step back on `after_mb - before_mb`; narrow the
+tripwire back to `QAbstractButton`; put the floor's local SD back to the old easy value) and restored. The
+whole file is 33 tests, all green.
 
 Then the flow itself, twice. On the synthetic six-well slide: **34/34 steps**, six wells found in 0.9 s,
 six wells saved, six rows in Gate and Counts. On the **real** 18-well slide (2,518 MB on disk, 24,933 ×
@@ -507,14 +526,25 @@ six wells saved, six rows in Gate and Counts. On the **real** 18-well slide (2,5
 
 | | |
 |---|---|
-| Slide load | 5 s; RSS 655 → 5,690 MB |
-| Find Wells | 3.2 s; RSS 5,690 → **5,704 MB** — +14 MB against a resident frame of ~5,000 MB |
+| Slide load | 5 s; RSS 657 → 5,691 MB |
+| Find Wells | 3.3 s; **peak working set unmoved, 8,135 → 8,135 MB**; resident 5,691 → 5,707 MB |
 | Debris rule over 108 stand-ins | under 1 s; 18 flagged, exactly the one deliberately debris-sized object per well |
-| Save Slide Wells (18 crops + 18 bundles) | 114 s; RSS 5,727 → 9,289 MB |
+| Save Slide Wells (18 crops + 18 bundles) | 109 s; RSS 5,730 → 9,273 MB |
 
-The +14 MB is the whole memory argument for automatic detection: Find Wells strides the resident plane into
+The unmoved peak is the memory argument for automatic detection: Find Wells strides the resident plane into
 one ~15 MB overview rather than taking a second copy of the frame, and this is the first measurement of that
-on the real image through the app rather than through the module.
+on the real image through the app rather than through the module. It has to be read off the peak working set
+rather than off the resident figure, and this step was first written the wrong way round — as a before/after
+`rss_mb()` delta, reported as "+14 MB, so no second copy". A sampled RSS cannot see a copy that is taken and
+freed inside the pass, which is precisely the allocation the step exists to rule out; the resident growth is
+also noisy run to run (11 to 16 MB over four runs) where the peak is a bound.
+
+What the peak can bound is limited in turn, and the flow now prints that limit instead of implying there
+isn't one: loading the slide left a high-water mark of 8,135 MB against a resident 5,691 MB, so a transient
+under about 2.4 GB would hide beneath it. A second copy of *this* frame is ~5 GB and would not, so the step
+does rule out the thing it is named for — but on a slide whose load leaves more headroom than the frame
+itself costs, that step's silence would mean less, and the printed headroom is what tells a reader which
+case they are in.
 
 Detection through the app reproduced the detector's own recorded result exactly — 18/18 wells, 3 × 6, the
 mean fitted diameter and the three wells sized by the slide's consensus that `raman.imaging.well_detection`'s

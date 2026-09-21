@@ -477,24 +477,31 @@ def make_slide(path, coverslips=3, shape=(957, 2710)):
     return path
 
 
-#: Grey levels the synthetic WELL slide is built from — the ones measured on the real 18-well PDMS
-#: slide (the figures themselves live in ``well_detection``'s module docstring and the notebook entry
-#: for Task 5; they are repeated here only as the stand-in's construction, not as a second record).
+#: Grey levels the synthetic WELL slide is built from. The floor level and the two local-SD levels are
+#: the ones recorded for the real 18-well PDMS slide (``raman.imaging.well_detection``'s module docstring
+#: for the floor and the 9 px in-well SD; the 2026-09-20 notebook entry on the cue-B calibration for the
+#: floor-to-PDMS ratio, and for why an easier ratio is not interchangeable with this one). They are
+#: repeated here as the stand-in's construction, not as a second record of the measurement.
 _WELL_FLOOR = 31700.0             # flat glass well floor
-_WELL_FLOOR_SD = 150.0            # ...which is the cue: low texture
+_WELL_FLOOR_SD = 450.0            # ...which is the cue: low texture
 _WELL_PDMS_SD = 3500.0            # machined PDMS around it: high texture
-_WELL_RIM_DROP = 0.55             # the dark band just inside each wall
+_WELL_RIM_DROP = 0.55             # the dark band just inside each wall: a construction choice, deep
+                                  # enough for cue A to read a dip, not a measured band depth
 
 
 def make_well_slide(path, rows=2, cols=3, r=120, seed=0):
     """A synthetic slide of round PDMS wells, written at FULL resolution.
 
     ``make_slide``'s coverslips are bright RECTANGLES and nothing detects those, so Find Wells on one
-    finds nothing and a flow that needs circles stops at its first step. This writes the scene the
-    detector was actually built against — a flat, low-texture well floor inside a high-texture
-    machined-PDMS surround, with the dark band just inside each wall — so a fast wiring check exercises
-    the same two cues as a run on the real slide. At this size the overview stride is 1, so what the
-    detector sees IS the image; the real slide strides 18.
+    finds nothing and a flow that needs circles stops at its first step. This writes the detector's own
+    two cues instead — a flat, low-texture well floor inside a high-texture machined-PDMS surround, with
+    the dark band just inside each wall — at the floor and PDMS texture levels recorded for the real
+    slide, so the stand-in is not an EASIER scene than the one the flow is really for.
+
+    It is still a wiring check and not a detector benchmark. The grid here is rigid and unrotated, where
+    the real slide's rows are offset and it sits about a degree over; every well keeps its whole rim, so
+    cue B is never the only cue, which is the case that carries a radius bias; and at this size the
+    overview stride is 1, so what the detector sees IS the image, where the real slide strides 18.
     """
     import numpy as np
     import tifffile
@@ -986,7 +993,7 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     """
     import time
 
-    from qtpy.QtWidgets import QAbstractButton, QCheckBox, QPushButton, QRadioButton, QSpinBox
+    from qtpy.QtWidgets import QCheckBox, QPushButton, QRadioButton, QSpinBox, QWidget
     from raman.app import gui_probe
     from raman.core.qt_wait import wait_for
 
@@ -1041,20 +1048,27 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     if spin is not None:
         spin.setValue(18 if slide and "Full Slide" in str(slide) else 6)
 
-    before_mb, t0 = rss_mb(), time.time()
+    before_mb, before_pk, t0 = rss_mb(), peak_rss_mb(), time.time()
     with DialogRecorder() as rec1:
         click(root, "Find Wells")
         found = wait_for(lambda: bool(getattr(tw, "_slide_region_rows", [])), timeout_s=300)
         gui_probe.settle(400)
-    find_s, after_mb = time.time() - t0, rss_mb()
+    find_s, after_mb, after_pk = time.time() - t0, rss_mb(), peak_rss_mb()
     rows = len(getattr(tw, "_slide_region_rows", []))
     step("Find Wells puts a circle on every well", found and rows > 0,
          f"{find_s:.1f}s; circles={rows}; messages={rec1.texts}")
     step("  ...without a pop-up in the way", not rec1.errors, f"{rec1.errors}")
-    # The whole memory argument for detection: a strided overview, not a second copy of the frame.
+    # The whole memory argument for detection: a strided overview, not a second copy of the frame. Read
+    # off the PEAK working set, because a copy taken and freed inside the pass leaves a sampled RSS
+    # exactly where it started — and that transient is the thing this step is here to rule out. The peak
+    # is a high-water mark, though, so what it can rule out is bounded by the headroom the LOAD already
+    # left above the resident frame — the detail prints that headroom, and the copy this step is named
+    # for is the whole frame, which is larger than it.
     step("  ...and without allocating another copy of the slide",
-         after_mb - before_mb < 1500.0,
-         f"RSS {before_mb:.0f}->{after_mb:.0f} MB (the real frame itself is ~5,000 MB)")
+         after_pk - before_pk < 1500.0,
+         f"peak {before_pk:.0f}->{after_pk:.0f} MB, resident {before_mb:.0f}->{after_mb:.0f} MB; a "
+         f"transient under {before_pk - before_mb:.0f} MB would hide under the load's own high-water "
+         f"mark, a second copy of the real frame (~5,000 MB) would not")
     if not rows:
         return
     labels = [r[2]._region_label.text() for r in tw._slide_region_rows]
@@ -1141,8 +1155,11 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     # rule the only way anything in the app can. Asserted as a TRIPWIRE rather than passed over in
     # silence: a step that "found a Remove Debris control" by matching some other label would be the
     # exact failure this harness exists to catch. When the panel lands this step goes red, and its
-    # detail says what to do about it — press the control here instead of calling the handler.
-    ctrls = find_widgets(root, QAbstractButton, "Remove Debris")
+    # detail says what to do about it — press the control here instead of calling the handler. Searched
+    # over any WIDGET carrying the label, not just buttons: §3.3 draws a GROUP headed "Remove Debris"
+    # with an "Enabled" checkbox inside it, and this app builds groups as ``QGroupBox``, which is not a
+    # ``QAbstractButton``. A button-only search would stay green through the very panel it watches for.
+    ctrls = find_widgets(root, QWidget, "Remove Debris")
     step("the debris rule still has no control of its own, and this flow says so rather than "
          "pretending to press one", not ctrls,
          f"found={len(ctrls)}; spec 3.3's panel is not built, so the handler is called directly — "

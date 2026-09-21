@@ -14,8 +14,9 @@ import zipfile
 import numpy as np
 import pytest
 import tifffile
-from qtpy.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QGroupBox,
-                            QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from qtpy.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
+                            QFormLayout, QGroupBox, QLineEdit, QMessageBox, QPushButton, QSpinBox,
+                            QVBoxLayout, QWidget)
 
 from raman.app import gui_flows
 
@@ -404,6 +405,70 @@ def test_main_passes_the_segment_flag_through(monkeypatch):
     seen.clear()
     gui_flows.main(["--flow", "slide_wells"])
     assert seen["segment"] is False
+
+
+def test_a_freed_second_copy_is_invisible_to_a_sampled_rss_and_visible_in_the_peak():
+    """Why the Find Wells memory step is read off the PEAK working set: a second copy of the frame that
+    is freed before the pass returns leaves a before/after ``rss_mb()`` where it started, so that
+    difference cannot rule out the very allocation the step exists to rule out. One GB is committed and
+    released here; the peak has to have seen it and the sampled figure must not."""
+    if not gui_flows.peak_rss_mb() > 0:
+        pytest.skip("the peak working set is a Windows figure (psutil peak_wset)")
+    before = gui_flows.rss_mb()
+    big = np.full(1_000_000_000, 1, dtype=np.uint8)     # np.full writes, so the pages are really committed
+    assert big[-1] == 1
+    del big
+    assert gui_flows.peak_rss_mb() >= before + 900.0    # a high-water mark: it cannot unsee the copy
+    assert gui_flows.rss_mb() - before < 500.0          # ...while the sampled figure barely moved
+
+
+def test_the_find_wells_copy_guard_is_measured_on_the_peak_not_the_resident_figure():
+    src = inspect.getsource(gui_flows.flow_slide_wells)
+    assert "peak_rss_mb()" in src
+    guard = src.split("without allocating another copy of the slide")[1][:400]
+    assert "after_pk - before_pk" in guard, f"the copy guard must compare peaks: {guard.splitlines()[:3]}"
+
+
+def test_the_remove_debris_tripwire_would_see_spec_3_3s_group_box(_app):
+    """Spec 3.3 draws Remove Debris as a GROUP headed with that label and an Enabled checkbox inside it,
+    and this app builds groups as ``QGroupBox``, which is not a ``QAbstractButton``. A button-only
+    tripwire therefore stays green through exactly the panel it is watching for, and the flow would go on
+    calling the handler directly while reporting that no control exists."""
+    root = QWidget()
+    grp = QGroupBox("Remove Debris", root)
+    QCheckBox("Enabled", grp)
+    assert gui_flows.find_widgets(root, QAbstractButton, "Remove Debris") == []
+    assert gui_flows.find_widgets(root, QWidget, "Remove Debris") == [grp]
+    line = next(ln for ln in inspect.getsource(gui_flows.flow_slide_wells).splitlines()
+                if "find_widgets" in ln and "Remove Debris" in ln)
+    assert "QWidget" in line, f"the tripwire must match a group box too: {line.strip()}"
+
+
+def test_the_synthetic_well_slide_sits_in_the_real_slides_texture_regime_and_detects(tmp_path):
+    """The stand-in scene is a WIRING check, but it must not be an easier scene than the slide the flow
+    is for. The floor-to-PDMS local-SD ratio is what cue B's threshold is calibrated against, and a
+    radius bias that was invisible at the synthetic scenes' old ratio landed squarely in the regime the
+    real slide runs in (the 2026-09-20 notebook entry on the cue-B calibration has both figures)."""
+    from raman.imaging import well_detection as wd
+    r = 60
+    path = gui_flows.make_well_slide(tmp_path / "wells.tif", rows=2, cols=3, r=r)
+    ov = wd.read_overview(str(path))
+    assert ov.stride == 1, "at this size the detector sees the image itself"
+    sd = wd._local_sd(ov.image.astype(np.float32), wd.TEXTURE_WINDOW_PX)
+    pitch = int(round(2.6 * r))
+    yy, xx = np.mgrid[0:ov.image.shape[0], 0:ov.image.shape[1]]
+    near = np.full(ov.image.shape, np.inf)
+    for i in range(2):
+        for j in range(3):
+            near = np.minimum(near, np.hypot(xx - (j + 0.5) * pitch, yy - (i + 0.5) * pitch))
+    edge = np.zeros(ov.image.shape, bool)               # the SD window is undefined against the border
+    edge[wd.TEXTURE_WINDOW_PX:-wd.TEXTURE_WINDOW_PX, wd.TEXTURE_WINDOW_PX:-wd.TEXTURE_WINDOW_PX] = True
+    floor = float(np.median(sd[edge & (near < 0.6 * r)]))
+    pdms = float(np.median(sd[edge & (near > 1.2 * r) & (near < 1.5 * r)]))
+    assert 5.0 < pdms / floor < 11.0, f"floor {floor:.0f} vs PDMS {pdms:.0f} is {pdms / floor:.1f}x"
+    wells = wd.find_wells(ov.image, stride=ov.stride, expected=6)
+    assert len(wells) == 6 and not any(w.radius_fixed for w in wells)
+    assert all(abs(w.r - r) < 0.05 * r for w in wells), [round(w.r, 1) for w in wells]
 
 
 def test_same_values_is_nan_aware_and_strict_about_keys_and_missing_readouts():
