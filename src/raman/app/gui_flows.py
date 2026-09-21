@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -990,6 +991,49 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
 #: this started at was slack for a noisy resident-RSS delta; a peak delta does not need it.
 FIND_WELLS_PEAK_SLACK_MB = 256.0
 
+#: What a MEASURED diameter looks like once ``targeting_slide_regions.diameter_text`` has formatted it:
+#: a number, a space, and the unit. The number is what matters — a row label is wrapped in a colour
+#: swatch carrying ``font-size:15px``, so looking for the bare unit finds the STYLING and is true of
+#: every label the panel can produce, the rectangle branch that states no diameter at all included.
+_DIAMETER_RE = re.compile(r"\d[\d,]*(\.\d+)?\s(px|mm)\b")
+
+
+def states_a_diameter(label_text):
+    """Does this region row actually STATE a diameter? Markup stripped first, then the number and unit."""
+    return bool(_DIAMETER_RE.search(re.sub(r"<[^>]*>", "", label_text or "")))
+
+
+def find_wells_copy_verdict(base_mb, before_mb, before_pk, after_pk, after_mb):
+    """``(name, ok, detail)`` for the step that rules out Find Wells taking a second copy of the frame.
+
+    Read off the PEAK working set, because a copy taken and freed inside the pass leaves a sampled RSS
+    exactly where it started — and that transient is the thing this step is here to rule out. The peak is
+    a high-water mark, though, so what it can rule out is bounded by the headroom the LOAD already left
+    above the resident frame PLUS this step's own tolerance, and the detail prints that sum rather than
+    the headroom alone: the tolerance is as much a part of the blind spot as the headroom is.
+
+    A second copy of the frame therefore only shows above the blind spot when the frame costs more than
+    it — true of the real slide, false of the synthetic stand-in, whose entire load costs a few MB. So
+    the closing claim is CONDITIONAL on that comparison: on a small frame the step keeps the tripwire it
+    is (the peak must not move past the tolerance) and says plainly, in its name as well as its detail,
+    that this run cannot rule a second copy out. The figures for both slides are in the research-notebook
+    entry "Driving the well slide like an operator".
+    """
+    blind_mb = before_pk - before_mb + FIND_WELLS_PEAK_SLACK_MB
+    frame_mb = before_mb - base_mb              # what the load itself cost resident: the frame's own size
+    ok = after_pk - before_pk < FIND_WELLS_PEAK_SLACK_MB
+    detail = (f"peak {before_pk:.0f}->{after_pk:.0f} MB (allowed +{FIND_WELLS_PEAK_SLACK_MB:.0f}), "
+              f"resident {before_mb:.0f}->{after_mb:.0f} MB; a transient under {blind_mb:.0f} MB would "
+              f"hide here — {before_pk - before_mb:.0f} MB of headroom left by the load, plus the "
+              f"tolerance")
+    if blind_mb < frame_mb:
+        return ("  ...and without allocating another copy of the slide", ok,
+                detail + " — while a second copy of the frame, which the load itself cost "
+                         f"{frame_mb:.0f} MB, would not")
+    return ("  ...without moving the peak past the tolerance (too small a frame here to say more)", ok,
+            detail + f" — and the frame itself only cost {frame_mb:.0f} MB, so this run cannot rule out "
+                     "a second copy of it: run the flow against the real slide (--slide) for that")
+
 
 def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False, wells=None,
                      shot=None, **_unused):
@@ -1095,24 +1139,14 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
              "pass --wells to assert a count)", found and rows > 0,
              f"{find_s:.1f}s; circles={rows}; messages={rec1.texts}")
     step("  ...without a pop-up in the way", not rec1.errors, f"{rec1.errors}")
-    # The whole memory argument for detection: a strided overview, not a second copy of the frame. Read
-    # off the PEAK working set, because a copy taken and freed inside the pass leaves a sampled RSS
-    # exactly where it started — and that transient is the thing this step is here to rule out. The peak
-    # is a high-water mark, though, so what it can rule out is bounded by the headroom the LOAD already
-    # left above the resident frame PLUS this step's own tolerance, and the detail prints that sum rather
-    # than the headroom alone: the tolerance is as much a part of the blind spot as the headroom is.
-    blind_mb = before_pk - before_mb + FIND_WELLS_PEAK_SLACK_MB
-    step("  ...and without allocating another copy of the slide",
-         after_pk - before_pk < FIND_WELLS_PEAK_SLACK_MB,
-         f"peak {before_pk:.0f}->{after_pk:.0f} MB (allowed +{FIND_WELLS_PEAK_SLACK_MB:.0f}), resident "
-         f"{before_mb:.0f}->{after_mb:.0f} MB; a transient under {blind_mb:.0f} MB would hide here — "
-         f"{before_pk - before_mb:.0f} MB of headroom left by the load, plus the tolerance — while a "
-         f"second copy of the frame, which the load itself cost {before_mb - base_mb:.0f} MB, would not")
+    # The whole memory argument for detection: a strided overview, not a second copy of the frame. Which
+    # of those two things this run can actually show is the helper's call, not this line's.
+    step(*find_wells_copy_verdict(base_mb, before_mb, before_pk, after_pk, after_mb))
     if not rows:
         return
     labels = [r[2]._region_label.text() for r in tw._slide_region_rows]
     step("every row states the well's MEASURED diameter",
-         all(("mm" in t or "px" in t) for t in labels), f"{labels[:3]}")
+         all(states_a_diameter(t) for t in labels), f"{labels[:3]}")
     step("a borrowed radius is visible as CHECK THIS FIT, not buried",
          all(("fit good" in t or "CHECK THIS FIT" in t) for t in labels),
          f"{sum('CHECK THIS FIT' in t for t in labels)} of {len(labels)} flagged")

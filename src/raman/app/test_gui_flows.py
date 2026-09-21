@@ -445,18 +445,64 @@ def test_the_per_well_count_step_asserts_the_number_placed_and_not_a_non_empty_s
     assert "gate._table.item(0," not in src, "reading row 0 alone leaves seventeen wells unchecked"
 
 
+def test_the_diameter_step_reads_the_diameter_and_not_the_labels_own_styling():
+    """The step "every row states the well's MEASURED diameter" was `"mm" in t or "px" in t`, and the
+    swatch every label opens with carries ``font-size:15px`` — so the substring came from the STYLING and
+    the step could not fail, not even on the rectangle branch, which states no diameter at all. What it
+    has to look for is the thing ``diameter_text`` emits: a number, a space, and the unit."""
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin, diameter_text
+
+    panel = inspect.getsource(SlideRegionsMixin._renumber_region_rows)
+    swatch_src = next(ln for ln in panel.splitlines() if "swatch = " in ln)
+    assert "px" in swatch_src, f"the control for this guard is gone; re-read the label: {swatch_src}"
+    swatch = '<span style="color:rgb(230,159,0); font-size:15px;">&#9632;</span> '
+    assert gui_flows.states_a_diameter(swatch + f"Well 1  {diameter_text(3299.0)}  fit good")
+    assert gui_flows.states_a_diameter(swatch + f"Well 2  {diameter_text(3299.0, 0.93)}  CHECK THIS FIT")
+    assert not gui_flows.states_a_diameter(swatch + "Coverslip 1"), \
+        "the rectangle branch states no diameter, and this guard must go red on it"
+    assert not gui_flows.states_a_diameter(swatch + "Well 1  fit good")
+    assert "all(states_a_diameter(t) for t in labels)" in inspect.getsource(gui_flows.flow_slide_wells), \
+        "the flow's step must read the labels through this, not through a substring of its own"
+
+
+def test_the_find_wells_copy_claim_is_conditional_on_the_frame_it_compares_against():
+    """The closing claim — "a second copy of the frame would NOT hide here" — holds only when the frame
+    costs more than the blind spot, which is true of the real slide and false of the synthetic stand-in,
+    whose whole load costs a few MB against a blind spot of hundreds. Printed unconditionally it said a
+    second copy had been ruled out on precisely the run that could not rule one out. The tripwire itself
+    is unchanged on a small frame; what has to go is the claim, in the step's name as well as its detail."""
+    slack = gui_flows.FIND_WELLS_PEAK_SLACK_MB
+    # A real slide's shape: the load costs thousands of MB, far above the headroom it leaves behind.
+    strong, ok, detail = gui_flows.find_wells_copy_verdict(700.0, 5700.0, 5700.0 + 2 * slack,
+                                                           5700.0 + 2 * slack, 5710.0)
+    assert ok and "without allocating another copy of the slide" in strong
+    assert "would not" in detail, f"the earned claim must still be made: {detail}"
+
+    # The stand-in slide's shape: a 3 MB frame under a blind spot of (30 MB headroom + the tolerance).
+    weak, ok2, detail2 = gui_flows.find_wells_copy_verdict(300.0, 303.0, 333.0, 333.0, 303.0)
+    assert ok2, "the peak did not move, so the tripwire this step still is must stay green"
+    assert "without allocating another copy of the slide" not in weak, \
+        f"the step's name must stop claiming what this run cannot show: {weak}"
+    assert "would not" not in detail2, f"the strong claim must be gone, not merely softened: {detail2}"
+    assert "cannot rule" in detail2 and "--slide" in detail2, \
+        f"and the detail must say so, and what to run for the claim: {detail2}"
+
+
 def test_the_find_wells_copy_guard_states_the_blind_spot_it_actually_has():
     """The tolerance is part of the blind spot: the step fails only above (peak headroom + tolerance), so
     a detail printing the headroom alone understates what can hide under it. The 1,500 MB slack came from
     the RSS-era version of this step, where the measurement itself was noisy run to run; a peak delta is
     not, and the honest cost of a detection pass is the overview plus its cue maps."""
-    assert 0.0 < gui_flows.FIND_WELLS_PEAK_SLACK_MB <= 512.0
-    src = inspect.getsource(gui_flows.flow_slide_wells)
-    assert "blind_mb = before_pk - before_mb + FIND_WELLS_PEAK_SLACK_MB" in src, \
+    slack = gui_flows.FIND_WELLS_PEAK_SLACK_MB
+    assert 0.0 < slack <= 512.0
+    assert "blind_mb = before_pk - before_mb + FIND_WELLS_PEAK_SLACK_MB" in \
+        inspect.getsource(gui_flows.find_wells_copy_verdict), \
         "the blind spot is the load's headroom PLUS the tolerance"
-    guard = src.split("without allocating another copy of the slide")[1][:900]
-    assert "FIND_WELLS_PEAK_SLACK_MB" in guard, "the tolerance must be the named, documented one"
-    assert "{blind_mb:" in guard, "and the step must PRINT it, since the printed sentence is what gets quoted"
+    # 2,000 MB of headroom left by the load: what can hide is that plus the tolerance, and the printed
+    # sentence is what gets quoted, so the step has to print the sum and not the headroom alone.
+    _name, _ok, detail = gui_flows.find_wells_copy_verdict(700.0, 5700.0, 7700.0, 7700.0, 5710.0)
+    assert f"under {2000.0 + slack:.0f} MB would hide" in detail, detail
+    assert f"+{slack:.0f}" in detail, f"the tolerance must be printed as the named, documented one: {detail}"
 
 
 def test_a_freed_second_copy_is_invisible_to_a_sampled_rss_and_visible_in_the_peak():
@@ -475,10 +521,15 @@ def test_a_freed_second_copy_is_invisible_to_a_sampled_rss_and_visible_in_the_pe
 
 
 def test_the_find_wells_copy_guard_is_measured_on_the_peak_not_the_resident_figure():
-    src = inspect.getsource(gui_flows.flow_slide_wells)
-    assert "peak_rss_mb()" in src
-    guard = src.split("without allocating another copy of the slide")[1][:400]
-    assert "after_pk - before_pk" in guard, f"the copy guard must compare peaks: {guard.splitlines()[:3]}"
+    flow = inspect.getsource(gui_flows.flow_slide_wells)
+    assert "peak_rss_mb()" in flow
+    assert "step(*find_wells_copy_verdict(base_mb, before_mb, before_pk, after_pk, after_mb))" in flow, \
+        "the flow must report the helper's verdict verbatim, name and detail together"
+    assert "after_pk - before_pk" in inspect.getsource(gui_flows.find_wells_copy_verdict)
+    # The peak is the only figure that moves between these two calls, and it has to flip the verdict.
+    slack = gui_flows.FIND_WELLS_PEAK_SLACK_MB
+    assert gui_flows.find_wells_copy_verdict(700.0, 5700.0, 7700.0, 7700.0, 5710.0)[1] is True
+    assert gui_flows.find_wells_copy_verdict(700.0, 5700.0, 7700.0, 7700.0 + 4 * slack, 5710.0)[1] is False
 
 
 def test_the_remove_debris_tripwire_would_see_spec_3_3s_group_box(_app):

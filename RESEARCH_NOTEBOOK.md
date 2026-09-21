@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-403 entries across 4 months, newest first — the same order as the notebook itself.
+404 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 46 entries
+### 2026-09 — 47 entries
 
+- 2026-09-21 — [Two Task 15 steps that could not fail, or claimed more than the run could show](#2026-09-21--two-task-15-steps-that-could-not-fail-or-claimed-more-than-the-run-could-show)
 - 2026-09-21 — [Driving the well slide like an operator: one flow from Find Wells to the per-well table](#2026-09-21--driving-the-well-slide-like-an-operator-one-flow-from-find-wells-to-the-per-well-table)
 - 2026-09-21 — [A cosmetic pass over three reviewers' notes: one home for the well-diameter CV, and two µm² caveats written down](#2026-09-21--a-cosmetic-pass-over-three-reviewers-notes-one-home-for-the-well-diameter-cv-and-two-µm-caveats-written-down)
 - 2026-09-21 — [Refusing Auto-Pick Blanks on an image it would need a hundred gigabytes for](#2026-09-21--refusing-auto-pick-blanks-on-an-image-it-would-need-a-hundred-gigabytes-for)
@@ -437,6 +438,68 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Two Task 15 steps that could not fail, or claimed more than the run could show
+
+### Motivation
+
+Two of the well-slide flow's own steps were reported as green in the entry below without being able to go
+red. A harness whose steps cannot fail is worse than no harness, because the count it prints is then read as
+evidence. Both were found by review of the landed code rather than by a failing run, which is the only way
+this class of defect surfaces.
+
+### What was implemented
+
+`gui_flows` grew two small, pure helpers the flow now reports through, `states_a_diameter` and
+`find_wells_copy_verdict`, so that both decisions are testable without booting the app and neither is a
+sentence written inline beside the thing it describes.
+
+### Methodological decisions
+
+- **"Every row states the well's MEASURED diameter" now reads the diameter, not the label's styling.** The
+  step was `"mm" in t or "px" in t` over the row labels, and every label opens with the colour swatch that
+  matches its circle on the image — which carries `font-size:15px`. The substring came from the MARKUP, so
+  the step was true of every label the panel can produce, including the rectangular-coverslip branch, which
+  renders "Coverslip 1" and states no diameter at all. It had been reported as part of the evidence that the
+  panel states what it measured. `states_a_diameter` strips the markup and then looks for what
+  `targeting_slide_regions.diameter_text` actually emits — a number, a space, and the unit — which
+  `font-size:15px` does not satisfy on either count. The step is now red on the coverslip branch, and on a
+  label that carries a fit verdict with no diameter beside it.
+- **The Find Wells memory step now claims only what the run it is in can show.** Its closing sentence — that
+  a second copy of the frame would not hide under the step's blind spot — is true only when the frame costs
+  more than that blind spot. That holds on the real slide and is false on the synthetic stand-in, where the
+  whole load costs a few MB against a blind spot of a few hundred: the step was printing, on exactly the run
+  that could not rule a second copy out, that it had. The claim is now conditional on that comparison, and
+  when it does not hold the step changes its own NAME as well as its detail — it stops being "...and without
+  allocating another copy of the slide" and becomes a statement that the peak did not move past the
+  tolerance, with the detail saying the frame is too small to say more and to re-run against the real slide
+  (`--slide`) for the claim. The tripwire itself is unchanged in both cases: the peak must not move past the
+  tolerance, which is what the step can always check. The figures for both slides are in the entry below and
+  are not restated here.
+
+### Verification
+
+`src/raman/app/test_gui_flows.py` is 39 tests, all green. Two are new: one builds row labels through the
+panel's own `diameter_text` and asserts the guard is red on the label branch that carries no diameter (with
+the control asserted first — that the panel's swatch line does still supply the substring "px", so the
+weakness being fixed is real and not historical); the other exercises both branches of the copy verdict on
+figures shaped like the real slide and like the stand-in, and asserts the strong claim is absent from the
+weak branch's name and detail and that the detail says what to run instead. Four mutations, applied and
+reverted one statement at a time, each red: the diameter predicate back to the substring check (red on
+"Coverslip 1"); the conditional back to unconditional (red on the step name still claiming it); the flow
+re-inlining the substring check rather than calling the helper; and the flow reporting the memory step
+itself rather than the helper's verdict. The two existing source-grep tests over this step were retargeted
+at the helper and are behavioural now: one asserts the printed blind spot is headroom plus tolerance from
+the returned detail, the other that a peak that jumps while the resident figure sits still flips the verdict
+to FAIL.
+
+The flow was then run twice on the current bytes. Synthetic stand-in slide: **35/35**, with the memory step
+now reading "too small a frame here to say more" and naming the real slide. Real 18-well slide: **47/47**,
+exit 0, taking the strong branch with the same headroom, tolerance and load cost the entry below records
+(within a few MB run to run), and the diameter step passing on real labels that state "6,597 px" and
+"6,560 px  CHECK THIS FIT". `src/test_codebase_metrics.py` still passes over the shortened flow.
+
+---
 
 ## 2026-09-21 — Driving the well slide like an operator: one flow from Find Wells to the per-well table
 
