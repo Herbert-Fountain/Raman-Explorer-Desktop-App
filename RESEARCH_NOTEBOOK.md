@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-395 entries across 4 months, newest first — the same order as the notebook itself.
+396 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 38 entries
+### 2026-09 — 39 entries
 
+- 2026-09-20 — [A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement](#2026-09-20--a-second-find-wells-keeps-the-operators-well-assignments-and-the-wells-summary-stops-averaging-hand-drawn-outlines-into-a-measurement)
 - 2026-09-20 — [The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about](#2026-09-20--the-crop-stored-for-a-frame-clipped-well-was-a-window-no-reader-can-open-and-two-refusals-outlived-the-rows-they-were-about)
 - 2026-09-20 — [Find Wells is quiesced and stamped like every other background run, and a well's row stops asserting a measurement the operator has since overruled](#2026-09-20--find-wells-is-quiesced-and-stamped-like-every-other-background-run-and-a-wells-row-stops-asserting-a-measurement-the-operator-has-since-overruled)
 - 2026-09-20 — [The Slide Wells panel: Find Wells on the plane the canvas holds, and the three ways a well used to vanish without a word](#2026-09-20--the-slide-wells-panel-find-wells-on-the-plane-the-canvas-holds-and-the-three-ways-a-well-used-to-vanish-without-a-word)
@@ -430,6 +431,121 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-20 — A second Find Wells keeps the operator's well assignments, and the wells summary stops averaging hand-drawn outlines into a measurement
+
+### Motivation
+
+Four code-quality findings against the Task 11 Slide Wells work (the three entries below). One destroys
+the operator's work silently, one reports a measurement of something nobody measured, one sends the
+operator to a panel and a button that do not exist, and one is a test that could not fail on the thing it
+claimed to test.
+
+**Pressing Find Wells a second time destroyed every well assignment, without a word.**
+`_apply_found_wells` called `_clear_region_boxes()` before placing, and the sync that followed wrote
+`slide_regions = {}` and `slide_region_wells = {}` into the session state and marked it dirty. Reproduced
+on this task's own fixture: name A1 and A2 on two detected circles (regions `{A1, A2}`), press Find Wells
+again → two unnamed rows, regions `{}`, wells `{}`, two dirty marks, no dialog, and the only log line was
+"Found 2 well(s) … then choose each one's well below." Answer the unsaved-changes prompt by saving — or
+swap wells, which offers to save — and the empty split is what reaches the session file. Find Wells is
+re-runnable **by design**: the shape choice and the expected count are controls on the same panel, so
+pressing it again after changing one of them is the normal way to use it. This panel refuses a duplicate
+well and an off-frame circle **by name**; this was the one destructive path on it that said nothing.
+
+**The summary presented a mean diameter and a CV for circles that were drawn by hand.** The
+`if regions and wells:` branch averaged every committed record's `r`, including records whose own row
+reads "placed by hand" and whose fit numbers had been cleared for exactly that reason. Reproduced: detect
+two wells, name them, drag well 2's edge out to 9,000 px — the row read "Well 2  9,000 px  placed by
+hand" while the summary read "2 well(s) found — 7,799 px across (CV 15.40%)". That CV is the distance
+between a fit and a drag, and "found" is wrong for an outline the operator drew. The mean diameter and the
+CV are the numbers an operator writes down for a slide and a methods section quotes; `operator_edited`
+exists in this branch precisely because "a hand-placed circle with a fitted well's 'fit good' beside it
+would be a fabricated quality number", and the aggregate line was the one place still doing it.
+
+**Three live messages named a panel that is not on screen.** `napari_explorer.py:1634`,
+`targeting_segmentation.py:843` and `targeting_window.py:357` all sent the operator to "Slide Regions",
+which this branch renamed to "Slide Wells"; the first also named a button that does not exist ("Add a
+coverslip box" — the buttons are "Place Boxes" and "Add One More Well"), so it pointed at two things the
+operator cannot find. They were recorded as still open in the entry below.
+
+**A house-style test could not fail.** Seven of the nine assertions in
+`test_every_new_label_on_this_panel_follows_the_house_style` were made against string literals written in
+the test body — `for text in ("Slide Wells", "Find Wells", …): assert _is_title_case(text)` — so they held
+no matter what the panel constructed. Renaming the group to "slide wells" or the field to "expected wells"
+left it green. Only the two `toolTip()` assertions touched the widget.
+
+### What was implemented
+
+**A re-run carries each named well onto the circle that stands where it stood.** New pure helper
+`targeting_slide_regions.carry_well_ids(found, previous)` → `({index_in_found: well_id}, [lost_well_id])`.
+`previous` is the outline of every row that already names a well, read off the ROIs before they are
+destroyed; a well is carried onto the new circle whose **centre** falls inside that outline, and when
+several land inside one outline the one nearest its centre wins. `_apply_found_wells` builds `previous`,
+places each new circle with `well_id=carried.get(i)`, and then says what happened: a plain line naming the
+wells it kept, and an orange line naming any well no new circle covers — "chosen on an outline no new
+circle covers, so that choice is gone — choose the well again on its circle below."
+
+**The summary's numbers are attributed only to the circles a detector fitted.** New pure helper
+`well_size_summary(wells)` → `(n_measured, n_by_hand, mean_r, cv)`. The mean and the CV are computed over
+the records with no `operator_edited` flag, and the hand-placed ones are counted separately, so the line
+now reads e.g. "15 well(s) measured — 6.12 mm across (CV 0.88%); 3 placed by hand". With every circle
+hand-placed it reads "2 well(s) placed by hand — 6,400 px across" and quotes no CV at all.
+
+**The three stale messages name the panel and the button that exist**, and a static guard in the panel's
+own test file now parses every non-test module under `src/raman/` and fails on any **non-docstring** string
+literal containing "Slide Regions". Docstrings and comments are exempt: history and design notes may name
+what the panel used to be called.
+
+**The house-style test reads the built panel** — `_grp_slide_regions.title()`, the four buttons' `text()`,
+and the form's own labels through `QFormLayout.itemAt(row, LabelRole)` — and asserts Title Case and
+capital-first on those strings.
+
+### Methodological decisions
+
+**A mean diameter and a CV are measurements, so they are reported only for measurements.** This is the
+finding with a number in it, and the rule now applied is that the aggregate line must agree with the rows
+above it: a row that says "placed by hand" cannot contribute to a spread presented as the agreement
+between fits. Two consequences follow from the same rule. The CV is withheld for a **single** fitted
+circle, because one measurement's spread is zero by construction and not by agreement between two — a
+"CV 0.00%" on a one-well slide would read as perfect consistency. And with **every** circle hand-placed
+the mean is still reported, because the mean of the outlines on the image is an honest answer to "how big
+are these" and the operator drew them, but the CV is dropped, because a spread of hand-drawn outlines is a
+fact about the dragging. The CV is computed on the radii; the CV of the radii is the CV of the diameters.
+
+**Identity across a re-run is geometric, not positional.** The detector orders wells by grid row and
+column, so a run that finds one well more or fewer than the last renumbers every row after it: carrying
+assignments by row index would have moved A1's name onto a different well, which is worse than losing it,
+because nothing afterwards would say so. Matching on the new circle's centre falling inside the old
+outline says only what can be seen.
+
+**Carrying forward rather than asking.** The alternative was a `dialogs.confirm` naming how many
+assignments would be discarded. Rejected as the primary behaviour: a second press is normal use, a modal
+on it would be answered "yes" by reflex, and a confirmation that destroys the work anyway is not a fix. A
+well whose identity cannot be re-established is still lost — that is real — so it is named in the status
+box, which is where every other refusal on this panel is written.
+
+### Verification
+
+Six new tests and one rewritten one in `src/raman/targeting/test_slide_wells_panel.py` (41 pass, each
+written before its code and watched fail): `carry_well_ids` identifies wells by where the circles are and
+not by row order, reports the wells it cannot place, and prefers the concentric circle to the overlapping
+neighbour; `well_size_summary` keeps a hand-placed r = 500 out of a mean of two r ≈ 100 fits, withholds the
+CV for one fitted circle, and returns a mean but no CV when everything was placed by hand; a second Find
+Wells keeps A1 and A2 on the new circles and says so, and names both when the new detection covers
+neither; the summary reads "2 well(s) measured … (CV 0.02%); 1 placed by hand" for a slide whose third
+circle was dragged to r = 4500 (15.30% with it averaged in); and no live string anywhere under
+`src/raman/` sends the operator to "Slide Regions".
+
+Nine statement-level mutations, applied one at a time and restored, each red on the named test: averaging
+every record instead of the fitted ones, dropping the `n_fit < 2` CV rule, taking the first circle inside
+an outline instead of the nearest, placing the new circles with no `well_id`, dropping either of the two
+new log lines, lower-casing the group title, lower-casing the "Expected wells" field label, and putting
+"Slide Regions" back into the left column's hint. The last two matter most: they are the mutations the old
+house-style test was blind to.
+
+Also green and unchanged: `test_targeting_window.py` (306), `test_well_slide_segmentation.py` +
+`test_targeting_window_helpers.py` + `test_napari_explorer_helpers.py` (163), and the
+`test_ui_titlecase` / `test_codebase_metrics` static guards.
+
 ## 2026-09-20 — The crop stored for a frame-clipped well was a window no reader can open, and two refusals outlived the rows they were about
 
 ### Motivation
@@ -777,7 +893,8 @@ record next. Three operator-facing messages still send the operator to a panel c
 — `napari_explorer.py:1634`, `targeting_segmentation.py:843` and `targeting_window.py:358`, all in files
 this task does not own. (Corrected 2026-09-20: there were four, and the fourth was the disabled-state
 tooltip in `targeting_slide_regions.py`, this task's own file. It is renamed, with a test on the
-rendered tooltip.)
+rendered tooltip. The remaining three were renamed later the same day - see the newest entry, which also
+adds the static guard that would have caught them.)
 
 ## 2026-09-20 — Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out
 

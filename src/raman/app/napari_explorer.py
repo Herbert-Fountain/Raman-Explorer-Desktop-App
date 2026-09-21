@@ -1631,8 +1631,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         regions = (st or {}).get("slide_regions") or {}
         cells = (st or {}).get("mosaic_cells") or []
         if not regions:
-            dialogs.warn(parent, "Add a box over each coverslip first (Slide Regions, then “Add a "
-                                 "coverslip box”), and choose each one's well.")
+            dialogs.warn(parent, "Add a box over each coverslip first (Slide Wells, then “Place "
+                                 "Boxes”), and choose each one's well.")
             return None
         fl = (st or {}).get("fl") or {}
         # A rotated colour cannot be cut into coverslips. The boxes are in the bright field's frame, but

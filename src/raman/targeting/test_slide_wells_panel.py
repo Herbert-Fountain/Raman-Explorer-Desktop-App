@@ -81,6 +81,45 @@ def test_the_diameter_is_shown_in_mm_when_a_scale_is_known_and_in_pixels_when_it
     assert tsr.diameter_text(3280.0, 0.0) == "6,560 px", "a zero scale is no scale, not a 0 mm well"
 
 
+def test_the_size_summary_attributes_its_numbers_only_to_the_circles_that_were_FITTED():
+    """A mean diameter and a CV are measurements — the numbers an operator writes down and a methods
+    section quotes. Averaging in an outline the operator dragged by hand reports a measurement of
+    something nobody measured, and that circle's own row already reads "placed by hand"."""
+    fitted = {"kind": "circle", "cx": 0.0, "cy": 0.0, "r": 100.0}
+    byhand = {**fitted, "r": 500.0, "operator_edited": True}
+    n_fit, n_hand, mean_r, cv = tsr.well_size_summary(
+        {"A1": fitted, "A2": {**fitted, "r": 102.0}, "A3": byhand})
+    assert (n_fit, n_hand) == (2, 1)
+    assert mean_r == pytest.approx(101.0), "the hand-placed r=500 must not move the mean"
+    assert cv == pytest.approx(0.990099, rel=1e-4), "and must not widen the spread either"
+    # One fitted circle has no spread to report: zero is agreement between nothing.
+    assert tsr.well_size_summary({"A1": fitted})[3] is None
+    # Every circle placed by hand: the mean of what is on the image is still honest, the spread is not.
+    n_fit, n_hand, mean_r, cv = tsr.well_size_summary({"A1": byhand, "A2": {**byhand, "r": 300.0}})
+    assert (n_fit, n_hand) == (0, 2)
+    assert mean_r == pytest.approx(400.0) and cv is None
+
+
+def test_a_re_run_carries_each_named_well_onto_the_circle_that_stands_where_it_stood():
+    """Find Wells is re-runnable by design (the shape and the expected count are controls on the
+    panel), and its second press destroys every row. A well is identified by GEOMETRY — the new
+    circle whose centre falls inside the outline that well was chosen on — and a well no new circle
+    covers is reported, never quietly unset."""
+    previous = [("A1", (0.0, 0.0, 100.0, 100.0)), ("A2", (200.0, 0.0, 100.0, 100.0))]
+    found = [{"cx": 254.0, "cy": 48.0, "r": 50.0}, {"cx": 46.0, "cy": 52.0, "r": 50.0}]
+    carried, dropped = tsr.carry_well_ids(found, previous)
+    assert carried == {1: "A1", 0: "A2"}, "identified by where each circle is, not by row order"
+    assert dropped == []
+    # A detection that covers neither old outline: both wells are reported, and nothing is guessed.
+    carried, dropped = tsr.carry_well_ids([{"cx": 9000.0, "cy": 9000.0, "r": 50.0}], previous)
+    assert carried == {} and dropped == ["A1", "A2"]
+    # Two new circles inside one old outline: the concentric one is that well, not the neighbour.
+    carried, dropped = tsr.carry_well_ids(
+        [{"cx": 95.0, "cy": 50.0, "r": 50.0}, {"cx": 50.0, "cy": 50.0, "r": 50.0}],
+        [("A1", (0.0, 0.0, 100.0, 100.0))])
+    assert carried == {1: "A1"} and dropped == []
+
+
 # ---- the panel: what an operator can see and press -----------------------------------------------
 
 def _panel(state=None, extent=(50000.0, 24933.0), experiment=None):
@@ -348,6 +387,64 @@ def test_a_hand_placed_circle_keeps_saying_so_through_a_save_and_a_reload(_app, 
         "the first sync after a reload re-attributed a hand-placed circle to the detector"
 
 
+# ---- pressing Find Wells a second time ------------------------------------------------------------
+
+def _find_wells_again(f, monkeypatch, wells):
+    """Press Find Wells a second time, with the detector reporting ``wells`` on this run."""
+    from raman.imaging import well_detection
+    monkeypatch.setattr(well_detection, "find_wells",
+                        lambda image, **kw: [_as_well(w) for w in wells])
+    f._on_find_wells()
+
+
+def test_a_second_find_wells_keeps_the_wells_the_operator_had_already_chosen(_app, monkeypatch):
+    """This was the one destructive path on this panel that said nothing at all.
+
+    ``_apply_found_wells`` cleared every row, and the sync then wrote ``slide_regions = {}`` and
+    ``slide_region_wells = {}`` into the session and marked it dirty — no dialog, no message naming
+    what went, and the only log line was "Found 2 well(s)…". Answer the unsaved-changes prompt by
+    saving (or swap wells, which saves) and the empty split is what reaches the session file. Find
+    Wells is re-runnable BY DESIGN — the shape and the expected count are controls on this panel — so
+    a second press keeps every well it can still identify.
+    """
+    f, _cov, _host = _find_wells(_app, monkeypatch)
+    for (_roi, combo, _row), wid in zip(f._slide_region_rows, ("A1", "A2")):
+        combo.setCurrentIndex(combo.findData(wid))
+    assert sorted(f._state.get("slide_regions") or {}) == ["A1", "A2"], "the control: both named"
+    f._logged.clear()
+    # The same two wells, found a few pixels over — which is what a re-run on one slide really does.
+    _find_wells_again(f, monkeypatch, [{**w, "cx": w["cx"] + 40.0} for w in _WELLS])
+    assert [c.currentData() for _r, c, _w in f._slide_region_rows] == ["A1", "A2"], \
+        "the second press threw away the operator's well assignments"
+    assert sorted(f._state.get("slide_regions") or {}) == ["A1", "A2"], \
+        "and wrote the empty split into the session"
+    wells = f._state.get("slide_region_wells") or {}
+    assert wells["A1"]["cx"] == pytest.approx(_WELLS[0]["cx"] + 40.0), \
+        "each well must now hold the NEW circle — the re-run is what the operator asked for"
+    assert any("A1" in m and "A2" in m for m in f._logged), \
+        "replacing named outlines has to be said out loud: " + " | ".join(f._logged)
+
+
+def test_a_second_find_wells_names_the_wells_it_could_not_carry_forward(_app, monkeypatch):
+    """Carrying a well onto a new circle is a geometric claim, and where it cannot be made the well
+    IS unset. That is the operator's work, so it is reported by name rather than left to be noticed as
+    an empty combo."""
+    f, _cov, _host = _find_wells(_app, monkeypatch)
+    for (_roi, combo, _row), wid in zip(f._slide_region_rows, ("A1", "A2")):
+        combo.setCurrentIndex(combo.findData(wid))
+    f._logged.clear()
+    elsewhere = [{"cx": 40000.0, "cy": 20000.0, "r": 3298.8,
+                  "fit": {"rms_px": 16.8, "inlier_frac": 0.99, "radius_fixed": False},
+                  "row": 0, "col": 0}]
+    _find_wells_again(f, monkeypatch, elsewhere)
+    assert len(f._slide_region_rows) == 1
+    assert (f._state.get("slide_regions") or {}) == {}, \
+        "the new circle stands where no named well stood, so it carries no well yet"
+    said = [m for m in f._logged if "A1" in m and "A2" in m]
+    assert said, "the wells that were dropped were not named: " + " | ".join(f._logged)
+    assert "choose" in said[0].lower(), "a message about lost work has to say what to do next"
+
+
 # ---- a well swap while Find Wells is in flight ----------------------------------------------------
 #
 # The two layers this branch already requires of a background run that writes savable state (plan
@@ -588,6 +685,52 @@ def test_the_summary_does_not_nag_about_a_one_pixel_difference_between_fitted_ci
     assert "CV" in text, "the honest summary of fitted circles is their spread, not a warning"
 
 
+def _sized_wells(radii, edited=()):
+    """A ``slide_region_wells`` map of circles with the given radii, and the crop each sits in.
+
+    ``edited`` names the wells whose circle the operator dragged — the case whose fit numbers are
+    cleared, and whose row therefore reads "placed by hand".
+    """
+    wells, regions = {}, {}
+    for i, r in enumerate(radii, start=1):
+        wid = f"A{i}"
+        fit = ({"rms_px": None, "inlier_frac": None, "radius_fixed": False} if wid in edited
+               else {"rms_px": 16.0, "inlier_frac": 0.99, "radius_fixed": False})
+        rec = {"kind": "circle", "cx": 10000.0 * i, "cy": 9000.0, "r": float(r), "fit": fit,
+               "detector": "well_detection/1", "operator_edited": wid in edited}
+        wells[wid] = rec
+        regions[wid] = (rec["cx"] - r, rec["cy"] - r, 2.0 * r, 2.0 * r)
+    return {"slide_regions": regions, "slide_region_wells": wells}
+
+
+def test_the_summary_measures_the_fitted_circles_and_counts_the_hand_placed_ones_apart(_app):
+    """A real slide read "Well 2  9,000 px  placed by hand" in its row and "2 well(s) found — 7,799 px
+    across (CV 15.40%)" in its summary: that CV was the distance between a fit and a drag, presented
+    as the spread of a measurement. The mean and the CV are the numbers an operator writes down and a
+    methods section quotes, so they are computed over the FITTED circles only."""
+    f, _cov, _host = _panel(_sized_wells([3298.8, 3300.0, 4500.0], edited=("A3",)))
+    f._refresh_slide_regions_summary()
+    text = f._slide_regions_summary_lbl.text()
+    assert "2 well(s) measured" in text, text
+    assert "1 placed by hand" in text, text
+    assert "well(s) found" not in text, "a hand-drawn outline was not found by anything: " + text
+    assert "CV 0.02%" in text, \
+        "the spread must be the two fits' (15.30% with the dragged circle averaged in): " + text
+    assert "6,599 px" in text, "and the mean diameter must be theirs too: " + text
+
+
+def test_a_slide_of_hand_placed_circles_reports_no_spread_at_all(_app):
+    """With nothing fitted there is no measurement to average: a CV over outlines the operator drew is
+    a number about their dragging, not about the slide. The mean of what is on the image is still the
+    honest answer to "how big are these", so it stays — under a heading that says who drew them."""
+    f, _cov, _host = _panel(_sized_wells([3000.0, 3400.0], edited=("A1", "A2")))
+    f._refresh_slide_regions_summary()
+    text = f._slide_regions_summary_lbl.text()
+    assert "CV" not in text, text
+    assert "2 well(s) placed by hand" in text, text
+    assert "6,400 px" in text, "the mean of the two hand-drawn diameters: " + text
+
+
 # ---- the crop a circle is cut by, and refusals that must not outlive their rows ------------------
 
 _CLIPPED = [{"cx": 600.0, "cy": 3785.5, "r": 3298.8,          # hangs 2,699 px off the left edge
@@ -727,15 +870,65 @@ def test_the_disabled_per_region_checkbox_names_the_panel_it_is_actually_in(_app
     assert "Slide Wells" in tip and "Slide Regions" not in tip, tip
 
 
+def test_no_live_message_anywhere_sends_the_operator_to_a_panel_called_slide_regions():
+    """The panel is titled "Slide Wells", and three messages in OTHER modules went on naming "Slide
+    Regions" — a title that is not on screen anywhere. One of them also named a button that does not
+    exist ("Add a coverslip box"), so it pointed at two things the operator cannot find.
+
+    A static scan rather than three widget tests: the failure mode is a string that outlived a rename,
+    and it is the whole repository's strings that have to be checked, not the three that were found.
+    Docstrings are exempt — history and design notes may name what the panel used to be called — and
+    so are comments, which ast does not carry.
+    """
+    import ast
+    import pathlib
+    root = pathlib.Path(tsr.__file__).resolve().parents[1]      # src/raman
+    offenders = []
+    for path in sorted(root.rglob("*.py")):
+        if path.name.startswith("test_"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docs = set()                         # the docstring NODES, by identity: ``tree`` holds them
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None) if isinstance(
+                node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) else None
+            first = (body or [None])[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
+                    and isinstance(first.value.value, str):
+                docs.add(id(first.value))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            if "Slide Regions" in node.value and id(node) not in docs:
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == [], \
+        "these live strings name a panel that is not on screen: " + ", ".join(offenders)
+
+
 def test_every_new_label_on_this_panel_follows_the_house_style(_app):
-    """Buttons and group titles are Title Case (src/test_ui_titlecase.py scans the constructor
-    literals); the form's own labels are spelled out with a capital first letter."""
+    """Buttons and group titles are Title Case; the form's own labels are spelled out with a capital
+    first letter.
+
+    Read off the BUILT panel, never from literals written here. Seven of this test's nine assertions
+    used to be made against its own strings — ``for text in ("Slide Wells", …): assert
+    _is_title_case(text)`` — so renaming the group to "slide wells" or the field to "expected wells"
+    left it green: it could not fail on the thing it claimed to test.
+    """
+    from qtpy.QtWidgets import QFormLayout
     from test_ui_titlecase import _is_title_case
     f, _cov, _host = _panel()
-    for text in ("Slide Wells", "Find Wells", "Add One More Well", "Place Boxes",
-                 "Save Slide Wells"):
+    rendered = [f._grp_slide_regions.title(), f._slide_wells_find_btn.text(),
+                f._slide_regions_btn.text(), f._slide_regions_add_btn.text(),
+                f._slide_regions_save_btn.text()]
+    assert rendered == ["Slide Wells", "Find Wells", "Place Boxes", "Add One More Well",
+                        "Save Slide Wells"], rendered
+    for text in rendered:
         assert _is_title_case(text), text
-    for label in ("Shape", "Expected wells"):
-        assert label[0].isupper() and label == label.strip()
+    form = f._slide_wells_expected.parentWidget().findChildren(QFormLayout)[0]
+    labels = [form.itemAt(i, QFormLayout.ItemRole.LabelRole).widget().text()
+              for i in range(form.rowCount())]
+    assert labels == ["Shape", "Expected wells"], labels
+    for label in labels:
+        assert label[0].isupper() and label == label.strip(), label
     assert f._slide_wells_find_btn.toolTip(), "every new control says what it does"
     assert f._slide_wells_expected.toolTip()

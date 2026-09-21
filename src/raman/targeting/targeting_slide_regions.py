@@ -119,6 +119,74 @@ def grid_refusal(n_rows, n_cols):
             f"smaller area of the slide, or split it into two experiments.")
 
 
+def well_size_summary(wells):
+    """``(n_measured, n_by_hand, mean_r, cv)`` over a ``slide_region_wells`` map.
+
+    A mean diameter and a CV are MEASUREMENTS — the numbers an operator writes down for a slide and a
+    methods section quotes — so they are computed over the circles a detector actually fitted. A
+    circle the operator dragged carries no fit at all (:func:`fit_verdict`, whose row for it reads
+    "placed by hand", and ``_circle_state``, which clears its fit numbers for exactly this reason),
+    and averaging it in reported the distance between a fit and a drag as the spread of a measurement:
+    one real slide showed "2 well(s) found — 7,799 px across (CV 15.40%)" beside a row reading "Well 2
+    9,000 px placed by hand".
+
+    With every circle placed by hand the mean of what is on the image is still the honest answer to
+    "how big are these", so it is returned — but ``cv`` is ``None``, because a spread of hand-drawn
+    outlines is a fact about the dragging. ``cv`` is ``None`` for a single fitted circle too: one
+    measurement's spread is zero by construction, not by agreement between two measurements.
+    """
+    recs = list((wells or {}).values())
+    fitted = [rec for rec in recs if not rec.get("operator_edited")]
+    n_fit, n_hand = len(fitted), len(recs) - len(fitted)
+    group = fitted or recs
+    if not group:
+        return 0, 0, None, None
+    radii = [float(rec.get("r") or 0.0) for rec in group]
+    mean_r = sum(radii) / float(len(radii))
+    if n_fit < 2 or not mean_r:
+        return n_fit, n_hand, mean_r, None
+    # Population spread, and of the RADII: the CV of the radii is the CV of the diameters.
+    spread = (sum((r - mean_r) ** 2 for r in radii) / float(len(radii))) ** 0.5
+    return n_fit, n_hand, mean_r, 100.0 * spread / mean_r
+
+
+def carry_well_ids(found, previous):
+    """Which newly found circles inherit the wells the operator had already chosen.
+
+    ``previous`` is ``[(well_id, (x, y, w, h)), ...]`` — the outline of every row that already names a
+    well — and ``found`` is the new records. Returns ``({index_in_found: well_id}, [lost_well_id])``:
+    a well is carried onto the new circle whose CENTRE falls inside the outline it was chosen on, and
+    a well no new circle covers is returned as lost so the panel can name it.
+
+    Pressing Find Wells a second time used to clear every row, and the sync that followed wrote
+    ``slide_regions = {}`` and ``slide_region_wells = {}`` into the session and marked it dirty, with
+    no confirmation and no message naming what had gone — and a save at any point afterwards (the
+    unsaved-changes prompt on a well swap offers one) put the empty split in the session file.
+    Detection is re-runnable by design: the shape and the expected count are controls on this panel,
+    so the second press is a normal thing to do and has to keep what it can still identify.
+
+    Identity here is geometric, not positional: the detector orders wells by grid row/column, and a
+    run that finds one well more or fewer than the last renumbers every row after it.
+    """
+    taken, carried, lost = set(), {}, []
+    for wid, (x, y, w, h) in previous:
+        x, y, w, h = float(x), float(y), float(w), float(h)
+        inside = [i for i, rec in enumerate(found)
+                  if i not in taken
+                  and x <= float(rec["cx"]) <= x + w and y <= float(rec["cy"]) <= y + h]
+        if not inside:
+            lost.append(wid)
+            continue
+        # Nearest to the old outline's own centre when several land inside it: a new circle concentric
+        # with the old one is that well; a neighbour that merely overlaps its box is not.
+        cx0, cy0 = x + w / 2.0, y + h / 2.0
+        best = min(inside, key=lambda i: (float(found[i]["cx"]) - cx0) ** 2
+                   + (float(found[i]["cy"]) - cy0) ** 2)
+        taken.add(best)
+        carried[best] = wid
+    return carried, lost
+
+
 def fit_verdict(fit, operator_edited=False):
     """``(verdict, why)`` for one well: ``"fit good"``, ``"check this fit"`` or ``"placed by hand"``.
 
@@ -498,15 +566,30 @@ class SlideRegionsMixin(_Base):
             # under no well at all, and the operator can only fix that here.
             dialogs.warn(self, refusal)
             return
+        # Every row below is about to be destroyed, so the wells they name are carried onto whichever
+        # new circle stands where each was chosen. Without this a second press cleared the lot and the
+        # sync wrote an empty split into the session, silently (:func:`carry_well_ids`).
+        previous = [(combo.currentData(), box) for (_r, combo, _w), box
+                    in zip(getattr(self, "_slide_region_rows", []), self._region_rects())
+                    if combo.currentData()]
+        carried, lost = carry_well_ids(found, previous)
         self._clear_region_boxes()
-        for well in found:
-            self._add_region_box(circle=well)
+        for i, well in enumerate(found):
+            self._add_region_box(circle=well, well_id=carried.get(i))
         self._sync_slide_regions_from_boxes()
         want = int(self._slide_wells_expected.value())
         note = "" if not want or want == len(found) else \
             f"  You expected {want} — the detector is reporting what it measured, not what it was told."
         self._log(f"Found {len(found)} well(s) — {rows} row(s) by {cols} column(s). Drag a circle to "
                   f"move it, drag its edge to resize, then choose each one's well below.{note}")
+        if carried:
+            self._log(f"Kept the wells you had already chosen, on the circles found in the same "
+                      f"place: {', '.join(sorted(carried.values()))}.")
+        if lost:
+            # Named, because this is the operator's own work: nothing else on screen would say which
+            # wells had stopped being assigned, and the previous outlines are gone from the image.
+            self._log(f"{', '.join(lost)}: chosen on an outline no new circle covers, so that choice "
+                      f"is gone — choose the well again on its circle below.", color="orange")
         for said in notes or []:
             # In its own line, and coloured: the detector logs the trim as a WARNING, and there is no
             # bridge from the log to this box. A trim makes ``len(found)`` EQUAL what the operator typed,
@@ -979,15 +1062,20 @@ class SlideRegionsMixin(_Base):
         if regions and wells:
             # Fitted circles differ from each other BY CONSTRUCTION (CV 0.88% measured on the real
             # slide), so the honest summary of eighteen fits is their spread, as a number the operator
-            # can judge — in mm only when a scale was actually measured, never through a default.
+            # can judge — in mm only when a scale was actually measured, never through a default. Over
+            # the FITTED circles only, and with the hand-placed ones counted separately: the aggregate
+            # has to agree with the rows, where a dragged circle already reads "placed by hand"
+            # (:func:`well_size_summary`).
             upp = measurement_scale(self._state)[0]
-            diams = sorted(2.0 * float(rec.get("r") or 0.0) for rec in wells.values())
-            mean = sum(diams) / float(len(diams))
-            spread = (sum((d - mean) ** 2 for d in diams) / float(len(diams))) ** 0.5
-            cv = 100.0 * spread / mean if mean else 0.0
-            parts.append(f"{len(wells)} well(s) found — {diameter_text(mean / 2.0, upp)} across "
-                         f"(CV {cv:.2f}%). Drag a circle to move it, drag its edge to resize. "
-                         f"“Check this fit” means the edge was partly inferred.")
+            n_fit, n_hand, mean_r, cv = well_size_summary(wells)
+            said = (f"{n_fit} well(s) measured" if n_fit else f"{n_hand} well(s) placed by hand")
+            said += f" — {diameter_text(mean_r, upp)} across"
+            if cv is not None:
+                said += f" (CV {cv:.2f}%)"
+            if n_fit and n_hand:
+                said += f"; {n_hand} placed by hand"
+            parts.append(said + ". Drag a circle to move it, drag its edge to resize. "
+                                "“Check this fit” means the edge was partly inferred.")
         elif regions:
             sizes = ", ".join(f"{wid}: {int(r[2])}×{int(r[3])} px"
                               for wid, r in sorted(regions.items()))

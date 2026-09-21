@@ -355,7 +355,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # is a panel in the RIGHT column — and nothing on this side said so, which is how an operator
         # with a three-coverslip slide failed to find the feature at all. One always-visible line.
         _lbl_multi = QLabel("Several coverslips on this slide? Say how many and press “Place Boxes” "
-                            "in the Slide Regions panel, on the right under Fit Accuracy.")
+                            "in the Slide Wells panel, on the right under Fit Accuracy.")
         _lbl_multi.setWordWrap(True)
         _lbl_multi.setStyleSheet("color: gray; font-size: 11px;")
         grp1_layout.addWidget(_lbl_multi)
