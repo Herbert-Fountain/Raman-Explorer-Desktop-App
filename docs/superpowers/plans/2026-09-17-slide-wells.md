@@ -7985,3 +7985,84 @@ file list, and no task between 11 and 16 owns it — which is the gap this task 
   in the 2026-09-18 and 2026-09-20 entries is now withdrawn — naming both entries, so the earlier ones are
   not read later as still true. Then `python tools/notebook_toc.py` and commit code, test and notebook
   together.
+
+---
+
+### Task 18: Port the generalising well detector, and let a slide refuse rather than guess
+
+**Why.** `raman.imaging.well_detection.find_wells` leads with one cue (a flat disc against textured PDMS)
+and finds **3 of 15** wells on the 2026-09-20 culture array. A prototype is at
+`data/slide_wells_real/detector_v4.py`: 18/18, 15/15 and 1/1 automatically with radii within 1.6%, and the
+3-well export refused and then found 3/3 from one operator circle. Its negatives are beside it in
+`detector_negatives.py` (two well sizes, an off-grid distractor, and a plain grid as the control). The
+measurements behind it in the 2026-09-20 notebook entry "What a PDMS well actually looks like to a
+detector". Port the algorithm, not the file: it has no tests, no refusal contract and no progress sink.
+
+**What the algorithm is** (each step is load-bearing; the notebook entry says what breaks without it):
+
+1. One overview whose short side is ~1,000 px, read strided.
+2. Coarse **flatness** sweep over radii from **5% to 55% of the frame's short side**, log-spaced. Flatness
+   searches because its peak is 5–25% wide; darkness cannot, because its peak is 0–5% wide.
+3. Refine each candidate centre **on flatness first** — skipping this biases every radius low by 5–11%.
+4. Each candidate then finds its own wall by a 1-D **darkness** sweep; the slide's radius is their median,
+   and **every circle is pinned to it**.
+5. Accept a circle on **either** cue, each scored against ~150 non-well places **on the same slide**.
+6. The **lattice arbitrates**: fit a grid to the unambiguous wells, reject off-grid candidates, and
+   extrapolate the grid *beyond* the found wells so a missed edge column is recovered.
+7. A ring must be **≥50% inside the frame** to count as a measurement.
+8. If **fewer than 60%** of candidates agree on a radius, return **no wells** and a refusal naming the next
+   action: draw one circle on one well and press Find Wells again. A caller-supplied radius skips step 2–4.
+
+**Tests** (real fixtures already local and git-ignored; `REAL_SLIDE_PATHS` shows the skip-if-absent idiom):
+
+- Each of the four real exports: the expected well count, the expected grid shape, and the radius within
+  5% of the validated value. Mark the two multi-well ones required-if-present and the crops likewise.
+- Port `detector_negatives.py` as real tests, control first. The two-sizes frame is the one that matters:
+  before the leftover-flat-area check it returned **three of six wells at 100% confidence**. Mutation-prove
+  that check by deleting it and watching the two-sizes test go red.
+- **The shipped detector already passes all three synthetics** (6/6 on the control, 6/6 with the off-grid
+  distractor rejected, and 0 wells — not a wrong subset — on two sizes). Its weakness is the real array,
+  not these. So these tests are a REGRESSION guard on the port, and they must be green before and after:
+  the silent three-of-six was a fault in the prototype, never in the shipped code, and the port must not
+  import it.
+- The off-grid distractor must be TEXTURED. Drawn as a uniformly flat dark disc it is a second well, not a
+  distractor, and the detector refuses on it — correctly. Mutation-prove the lattice rejection separately.
+- A well whose circle is clipped by the frame is still found (the 18-well slide has several); mutation-prove
+  the ≥50%-in-frame rule by lowering it to an eighth and showing the edge-hugging false well return.
+- `radius_px=` given: the sweep is skipped (assert by timing or by a spy, not by the result alone).
+
+**Care.** Keep `find_wells`'s existing signature working for its current callers, including `expected=`.
+Do not silently change what Find Wells does on the 18-well slide: the panel's summary quotes a diameter CV,
+and the notebook records 18/18 at a specific radius — if the ported detector changes that radius (it does:
+3,175 px becomes 3,200 px), say so in the entry and update what the panel asserts.
+
+**Budget, measured on the real files rather than estimated:** 3–11 s per export (18-well 2.52 GB → 11.3 s;
+array 0.77 GB → 11.0 s; 3-well 1.85 GB → 9.5 s; single 0.61 GB → 2.7 s) and a peak of **71–179 MB**, because
+everything after the strided read happens on a ~1,000 px overview. It is well within memory and far too
+slow for the UI thread, so it belongs in the existing `find_wells` worker group with its progress sink.
+The cost is dominated by the radius sweeps, not the read, so a progress sink should tick per radius.
+
+---
+
+### Task 19: The debris rule cannot be applied to a slide with no pixel size
+
+**Why.** The validated rule is stated in absolute units — remove below **450 µm²**, and the darkness arm
+only applies **≥200 px** from the wall. Both are meaningless on a capture with no scale, and the
+2026-09-20 culture array is exactly that: no MakerNote, no `.ktf`, and roughly half the sampling density of
+the 18-well slide. Tonight's analysis had to improvise (this slide's own median object area × 0.37, and the
+wall margin scaled by the ratio of the two slides' radii) to get a usable answer. That improvisation is
+defensible for an analysis and must not be what the app does silently.
+
+**What to build.** One place that turns the rule's stored policy into thresholds for the image at hand:
+
+- With a pixel size (from the file, the objective, or a landmark fit — see `measurement_scale()`), convert
+  450 µm² and 2,000 µm² to pixels and use the 200 px wall margin as measured.
+- With **no** pixel size, the app must not invent one. Either refuse the debris run with a line naming what
+  to do (set the pixel size, or run the rule in pixel units with a threshold the operator confirms), or
+  offer the proportional fallback **explicitly**, showing the number it derived and recording in the stored
+  policy that it was derived, not measured. Decide which, and record the decision.
+- Whatever is chosen, `classify_settings` must round-trip it, so a re-derived verdict still matches.
+
+**Tests.** A well with a scale and one without, through the real driver; the no-scale path's refusal or
+derived threshold is asserted verbatim; the stored policy round-trips through `classify_settings` in both
+cases; and a mutation that drops the "derived" flag goes red.

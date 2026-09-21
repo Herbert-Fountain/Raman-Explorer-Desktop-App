@@ -19,10 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-406 entries across 4 months, newest first — the same order as the notebook itself.
+408 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 49 entries
+### 2026-09 — 51 entries
 
+- 2026-09-20 — [What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports](#2026-09-20--what-a-pdms-well-actually-looks-like-to-a-detector-four-measurements-that-each-overturned-an-assumption-and-a-detector-that-finds-every-well-on-all-four-real-exports)
+- 2026-09-20 — [The second slide's wells, cell by cell: a seeding gradient across the columns, and why giving Cellpose the fluorescence channel does not improve segmentation](#2026-09-20--the-second-slides-wells-cell-by-cell-a-seeding-gradient-across-the-columns-and-why-giving-cellpose-the-fluorescence-channel-does-not-improve-segmentation)
 - 2026-09-21 — [Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics](#2026-09-21--circular-pdms-wells-on-one-slide-detection-per-well-segmentation-a-validated-debris-rule-and-per-well-size-statistics)
 - 2026-09-21 — [Two Task 15 steps that could not fail, or claimed more than the run could show](#2026-09-21--two-task-15-steps-that-could-not-fail-or-claimed-more-than-the-run-could-show)
 - 2026-09-21 — [Driving the well slide like an operator: one flow from Find Wells to the per-well table](#2026-09-21--driving-the-well-slide-like-an-operator-one-flow-from-find-wells-to-the-per-well-table)
@@ -440,6 +442,297 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — What a PDMS well actually looks like to a detector: four measurements that each overturned an assumption, and a detector that finds every well on all four real exports
+
+### Motivation
+
+The shipped well detector finds 3 of the 15 wells on the 2026-09-20 culture array. It leads with the cue
+that worked on the 18-well slide — a flat disc against textured PDMS — and that slide is not
+representative: the array's PDMS is strongly striped and its better-focused floors carry their own
+texture. Herb's answer when asked about future slides was that they will be "a similar format", so a
+detector that works on one slide is not a feature, and §9.1 of the design spec left generalisation open.
+
+This entry records a prototype (`data/slide_wells_real/detector_v4.py`, kept beside the slides, outside the
+repository) that finds every well on all four real exports, and — more usefully — the four measurements
+that shaped it. Each one contradicted something already written in code.
+
+### The four measurements
+
+**1. Outside the wall is BRIGHTER than the floor, on every slide.** The mean radial profile over every
+un-clipped well, in units of the validated wall radius:
+
+| | floor | wall (minimum) | outside |
+|---|---|---|---|
+| 18-well slide | 0.49 | **0.22** at 0.98 r | 0.60 |
+| culture array | 0.74 | **0.29** at 1.02 r | 0.85 |
+
+An earlier attempt scored a circle as "bright floor inside minus dark rim outside". That is not what a well
+is on either slide; it worked on the array by accident and scored the 18-well slide's *true* radius
+NEGATIVE. What both slides share is that the wall is the **darkest ring, measured against the floor it
+encloses**: `ring_mean(0.85 r) − ring_mean(r)`.
+
+**2. Darkness is a razor-sharp peak; flatness is broad but biased low.** Half-maximum width of each cue,
+swept over radius at a true well centre:
+
+| | 18-well | array | 3-well | single |
+|---|---|---|---|---|
+| darkness | 0% | 5% | 0% | 0% |
+| flatness | 5% | 10% | 25% | 0% |
+
+On the 3-well export darkness reads 0.002 at 0.96 of the radius and 0.238 at 1.01. **Darkness cannot be
+searched with, only refined with** — a coarse sweep steps straight past it. Flatness is broad enough to be
+found, but its peak sits at 0.85–0.95 of the true radius, because it compares a ring at 0.85 r with one at
+1.15 r and is largest just as the outer ring clears the wall. So flatness searches and darkness refines.
+
+This measurement also exposed a false pass. A version that searched with darkness alone reported 18/18 and
+15/15, and looked finished. It was landing within 2% of the answer by luck of where its grid fell; on the
+third export the same code picked a radius more than six times too small. **Two green slides were not evidence the search
+worked.**
+
+**3. Centre error biases the radius low by 5–11%.** A Hough peak found at an approximate radius sits
+several percent off the well's centre, and an off-centre circle reaches its darkest ring at a *smaller*
+radius — inside the shadow ring rather than on the wall. Measured error in the recovered radius, before
+and after refining the centre on flatness first:
+
+| | 18-well | array | 3-well | single |
+|---|---|---|---|---|
+| centre not refined | −5.4% | −6.8% | −6.7% | −11.3% |
+| centre refined first | **−0.8%** | **+1.9%** | **+5.5%** | **+0.6%** |
+
+**4. Neither cue finds every well, and which one fails is slide-specific.** Scored against ~150 places on
+the same slide that are not wells, both cues clear the non-well 95th percentile at every true well — but
+darkness misses 2 of 18 on the 18-well slide, where column 2 borders a smooth zone with **no visible wall**
+and scores 0.00. Flatness catches those and is thin on the striped array. A well is therefore accepted on
+**either** cue, each measured against what that same slide's non-well places score, so the threshold
+calibrates itself per image instead of carrying a constant between slides.
+
+### What the detector does
+
+One overview whose short side is ~1,000 px. A coarse flatness sweep over radii from **5% to 55% of the
+frame's short side** — the four exports sit at 13%, 10%, 44% and 48%, and a range fitted to the two
+multi-well slides alone (4–20%) excluded both crops, after which the sweep reported near-zero confidence
+and picked a radius six to eight times too small. Then each candidate centre is refined on flatness and **finds its own
+wall** by a 1-D darkness sweep; the slide's radius is the median of those, and **every circle is pinned to
+it**. Pinning is not a shortcut — the wells of one moulded slide are the same size, and scoring each
+circle's radius independently is exactly what let a thick rim pull well C3 12.5% too large, a failure Herb
+caught by eye in a figure when no number had flagged it.
+
+Finally the **lattice arbitrates**: a grid is fitted to the unambiguous wells, off-grid candidates are
+rejected however dark they are (which is what the striped PDMS produces), and the grid is extrapolated
+*beyond* the wells that were found, so an entire missed edge column can be recovered. On the 18-well slide
+that recovers exactly the two wall-less wells of column 2.
+
+### Results
+
+| export | wells | grid | radius vs validated | agreement |
+|---|---|---|---|---|
+| 18-well slide | **18/18** | 3×6 | −1.5% | 100% |
+| culture array | **15/15** | 3×5 | +1.6% | 100% |
+| single-well export | **1/1** | — | — | 100% |
+| 3-well export | **refused**, then 3/3 from one operator circle | 3×1 | — | 50% |
+
+The shipped detector finds 3 of 15 on the culture array. Every result was also checked by eye against the
+image (`detector_v4_check.png`), because counts passing is not evidence the circles sit on the walls — the
+two worst fits this programme has produced were both caught in a figure and neither was visible in a table.
+
+The 3-well export is the one the detector will not do by itself. Its wall is faint — the floor sits at
+0.557 and the wall dips only to 0.51, against 0.49 → 0.22 on the 18-well slide — and reading it at a finer
+stride does not recover it, so there is nothing sharper to find. Its candidates agree only 50% of the time,
+below the 60% the detector requires, so it refuses. That refusal is a route and not a dead end: given one
+operator circle it returns all three wells, and does so for any radius between 7,200 and 7,500 px, which
+was checked rather than assumed.
+
+
+### The negative examples, and the worst bug they found
+
+All four real exports passed, which meant **nothing on disk exercised the refusal** — a threshold with no
+negative example is a guess. Three synthetic frames were built to look like the real ones where it matters
+(a flat mid-grey floor, a dark wall, a brighter striped surround) and to break exactly one assumption each,
+with the plain regular grid run first as a control, because a negative test whose control fails proves
+nothing.
+
+The two-sizes frame — six wells, three at one radius and three at another — exposed the worst behaviour
+this code can have. The detector returned **the three large wells and reported 100% agreement**. It had
+silently dropped half the wells at full confidence. The cause was structural, not a threshold: each
+candidate's radius sweep spanned only 0.8–1.6× the coarse estimate, so a well of a different size fell
+outside every sweep and *could not express disagreement*. Widening the sweep was not enough either — the
+smaller wells never became candidates at all, because the candidate centres come from a Hough pass at one
+radius, which cannot see circles of another.
+
+What fixed it does not look at the circles at all. A well floor is a large flat region whatever its size,
+so after accepting circles the detector asks **what flat area is left over**: if more than half a well's
+worth of flat, well-shaped area is uncovered, it refuses and says some wells are probably a different size.
+Every check before it judged the circles that were found; none of them could see a well that was never a
+candidate.
+
+One fixture had to be corrected rather than the code. The off-grid distractor was first drawn as a
+uniformly flat dark disc, and the detector refused because of it — correctly: a flat disc of well size *is*
+a second kind of well, not a distractor. The real false positives are dark stripes in striped PDMS, so the
+distractor was given that texture, and the detector then rejected it and kept all six wells. Asking the
+code to reject a flat disc would have been asking it to be wrong.
+
+Final state, with both kinds of evidence:
+
+| case | result |
+|---|---|
+| 18-well slide | 18/18 automatic |
+| culture array | 15/15 automatic (the shipped detector finds 3) |
+| single-well export | 1/1 automatic |
+| 3-well export | **refuses** (50% agreement; faint wall), then 3/3 from one operator circle |
+| synthetic, two sizes | **refuses** instead of returning half the wells |
+| synthetic, off-grid distractor | rejected; 6/6 real wells kept |
+| synthetic, plain grid (control) | 6/6 |
+
+The escape hatch was checked rather than assumed: the 3-well export returns all three wells for any
+operator radius between 7,200 and 7,500 px, so the refusal is a route to an answer and not a dead end.
+
+### Methodological decisions
+
+- **A ring must be at least half inside the frame to count as a measurement** (it was an eighth). On an
+  export whose wells span the full width, a circle hugging the frame edge keeps only the arc that crosses
+  the real well's wall, scores well on it, and lands 8,000 px from any well. Genuinely clipped wells — the
+  18-well slide has several — keep far more than half their ring.
+- **The exhaustive centre scan is a fallback, not a routine step.** Added routinely it made every slide
+  worse: it floods the grid fit with weak candidates, and the lattice is only as good as the wells it is
+  fitted to. It runs only when Hough fails to seed enough unambiguous wells.
+- **The detector refuses rather than guesses.** If fewer than 60% of candidates agree on a radius it
+  returns no wells and asks for one circle to be drawn, from which the radius is taken. 🔴 All four exports
+  now pass, so **this threshold has no negative example behind it** — it is a judgement, placed well below
+  the worst real slide (67%), on the view that a wrong refusal costs the operator one circle while wrong
+  wells cost a whole run.
+- **Nothing here is in the application yet.** This is a prototype with no tests and no Qt; porting it is a
+  task of its own, and until then the shipped detector's behaviour is unchanged.
+
+### Verification
+
+Every number above is a measurement on a real export, not an estimate: the radial profiles are means over
+all un-clipped wells at validated centres, the peak widths are swept at true centres, the bias table is the
+same pipeline run with one step removed, and the non-well distributions are sampled from the same images
+with well neighbourhoods excluded. The 18-well ground truth is the validated 18-circle result from
+2026-09-17; the array's is the 15-circle fit Herb corrected twice by eye.
+
+## 2026-09-20 — The second slide's wells, cell by cell: a seeding gradient across the columns, and why giving Cellpose the fluorescence channel does not improve segmentation
+
+### Motivation
+
+Herb asked for two things from the new culture-array slide (`10x Full PDMS Culture Array Attempt 3 Better
+Focus Channel.tif`, 15,268 × 25,020): per-well statistics and segmentation figures for a presentation, and
+an answer to whether segmenting with the blue fluorescence channel beside the bright field finds more
+cells than the bright field alone. He attached one constraint to the second question, unprompted and
+before any result existed: *debris decisions may use the bright field only, because debris can fluoresce.*
+
+The question matters beyond this slide. If fluorescence improved segmentation, every future capture would
+need its fluorescence acquired and registered before cells could be found, and the segmentation would
+inherit whatever the stain does and does not label. If it does not improve segmentation, cell finding
+stays a one-channel operation and fluorescence is free to be what it should be — a measurement, not a
+detector.
+
+### What was measured
+
+Each of the 15 wells was segmented **twice** with the same engine, the same knobs (flow 0.4, cellprob 0.0)
+and the same auto diameter: once on the bright-field crop, once on a two-channel stack of the bright field
+and the blue fluorescence resampled onto the bright field's grid. Detections whose centre fell outside the
+well circle were dropped in both arms. The **same bright-field-only debris rule** was then applied to both
+arms, from the same bright-field pixels, so the two arms differ in exactly one thing: what Cellpose was
+shown.
+
+Bright-field arm, after debris removal — **3,544 cells in 15 wells**:
+
+| | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| **A** | 8 (644) | 8 (988) | 35 (1,247) | 36 (1,810) | 1,026 (1,172) |
+| **B** | 18 (788) | 15 (792) | 30 (1,634) | 44 (1,464) | 1,317 (1,007) |
+| **C** | 2 (377) | 2 (810) | 33 (1,734) | 41 (1,547) | 929 (1,057) |
+
+*cells (median area, px²)*
+
+The dominant feature is a **seeding gradient across the columns**: column 5 near-confluent, columns 3–4 at
+30–45 cells, columns 1–2 all but empty. This was checked at native resolution rather than accepted from the
+counts, because at the 4× downsampling a figure uses, a field of texture and a field of 37 px cells look
+alike: the centre 1,100 px of every well was rendered unscaled with its outlines, and column 5's outlines
+sit on real spindly cells. **A1 and B1 are visibly out of focus**, so their low counts are partly an
+imaging fault and not only seeding.
+
+### The fluorescence comparison, and the mistake it invites
+
+The headline looks favourable and is misleading: 3,544 → **3,665**, +3.4%. Matching the two arms cell by
+cell (same cell = centres within 18 px, half a median cell's equivalent diameter) shows the totals hide a
+large two-way exchange — 440 objects only the fluorescence arm kept, 321 only the bright-field arm kept.
+
+**Sweeping the matching tolerance separates two different phenomena**, and this is the methodological point
+worth carrying forward:
+
+| tolerance | 18 px | 30 px | 50 px | 80 px | 120 px |
+|---|---|---|---|---|---|
+| dense wells, fluorescence-only | 331 | 183 | 81 | 28 | **6** |
+| sparse wells, fluorescence-only | 109 | 94 | 89 | 80 | **69** |
+
+In the three **dense** wells the disagreement evaporates as the tolerance grows: those are the *same* cells
+with slightly different boundaries, and a spindly cell's centroid travels a long way when its tail is
+trimmed. Reporting the 18 px number alone would have claimed 331 new cells that do not exist. In the twelve
+**sparse** wells the disagreement barely moves, so those objects are genuinely different — but they run
+nearly equally in both directions (109 found only with fluorescence, 92 only without), for a net of **+18
+cells out of 272**.
+
+### Methodological decisions
+
+- **Areas are reported in px², not µm².** This slide carries no pixel size — no MakerNote, no `.ktf` — and
+  the 18-well slide's 0.933 µm/px was cross-calibrated against a sidecar this file does not have. Quoting
+  µm² would assert a scale nobody measured for this capture.
+- **The debris rule's size threshold was scaled to this slide, not carried over.** The validated rule uses
+  450 µm², which on the 18-well slide is 0.37 of that slide's 2,717 µm² median cell. With no pixel size
+  here, the same *proportion* was applied to this slide's own median object area (1,000 px² → 370 px²), and
+  the wall margin was scaled by the ratio of the two slides' radii (0.47). This is a deliberate
+  approximation for an analysis, **not** a change to the shipped rule — but it is a real finding for the
+  build: the shipped thresholds are absolute (450 µm², 200 px) and cannot be applied unmodified to a slide
+  with no scale and half the sampling density.
+- **Debris was decided from the bright field in both arms**, per Herb's constraint, so the comparison
+  measures segmentation and not the debris rule.
+- **The verdict rests on looking at the objects, not only counting them.** Crops of the objects only one
+  arm kept were rendered at full resolution, bright field first with the fluorescence beside it as context
+  for the reader rather than as a criterion.
+
+### What the disagreeing objects actually are
+
+The fluorescence-only additions include a 2,469 px² **autofluorescent fibre** (bright along its whole
+length), a 37,758 px² **bubble** with the classic bright fluorescent ring, and an outline drawn on **wall
+glow**. The bright-field-only additions skew to the wall instead: **41% lie inside the dark shadow ring**
+(within 8% of the radius of the wall) against **14%** for objects both arms found, and 21% for the
+fluorescence-only ones.
+
+Each arm therefore adds junk of a different flavour, and the fluorescence flavour is the more dangerous
+one: **the bubble survived the debris rule.** At 37,758 px² it clears the large-object gate, and it is not
+dark enough to trip the darkness arm, so nothing downstream would have caught it. Any rule that treated
+fluorescence as evidence of cell-ness would have promoted the one object in the field that outshines every
+real cell. Herb's constraint, imposed before any of this was measured, is vindicated by the data.
+
+### Conclusion, and what it changes
+
+**Segment on the bright field alone.** One channel instead of two, no dependence on fluorescence-to-bright-
+field registration, and the cells gained are within the noise of the cells lost. Fluorescence stays a
+measurement of the stain, not a detector for cells. Nothing in the app changes as a result — this confirms
+the path already built — but the fluorescence build must not add a "segment with fluorescence" mode on the
+assumption that more channels are better.
+
+### Verification
+
+Both arms ran through the shipped engine (`raman.imaging.segment_mosaic.run_segmentation_job`) and the
+shipped debris rule (`raman.imaging.debris_filter`), not re-implementations, so the counts are the app's
+own behaviour. The tolerance sweep and the wall-distance profile are recomputed from the stored per-object
+records rather than transcribed. Figures, the per-object JSON, the per-well table and the five scripts that
+produce them are kept outside the repository with the slide, in
+`data/slide_wells_real/culture_array_9_20/figures_2026_09_20/` (git-ignored, like all raw data).
+
+### What this does not settle
+
+- Whether the objects only the fluorescence arm finds in the sparse wells are, individually, cells or
+  artefacts: a sample was inspected, not the full 109, and no blind double-labelling was done. The claim
+  made here is about the *balance* between the arms, which does not depend on adjudicating each object.
+- Whether a different fluorescence channel would behave differently. This is one blue capture, and it is
+  8.7% saturated, so the brightest cells clip.
+- The well detector still does not generalise to this slide: the circles used here came from a scratch
+  rim-first detector, not the shipped one.
 
 ## 2026-09-21 — Circular PDMS wells on one slide: detection, per-well segmentation, a validated debris rule, and per-well size statistics
 
