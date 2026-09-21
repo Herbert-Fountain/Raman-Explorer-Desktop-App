@@ -517,9 +517,17 @@ class GatingMixin(_Base):
         edited a cell or loaded another image while it ran, nothing is marked and the log says why:
         applying the verdicts then would exclude whichever real cells now carry those ids.
 
-        The SCALE goes into the stored record, though no verdict depends on it: the thresholds are in
-        pixels on purpose, and ``um_per_px`` is what tells a later reader which scale the µm
-        equivalents beside the decision were shown at. Only this thread knows it.
+        THE SCALE DECIDES THE THRESHOLDS, and this is the only thread that knows it. The rule is stated
+        in µm² — remove below 450, and the large-object clause at 2,000 — so
+        ``debris_filter.thresholds_for_scale`` converts those at THIS image's pixel size, and the
+        verdicts are still judged and stored in pixels. The scale and its provenance go into the record
+        beside them, because the same 538 px² is a different physical area under a different scale.
+
+        With NO scale it REFUSES rather than dispatching: the pixel constants were validated on one
+        slide at 0.933 µm/px, and applying them to a capture sampled at another density silently changes
+        the physical cutoff (about fourfold on the 2026-09-20 culture array). The refusal names the
+        control that gives a well slide a scale — the well diameter in millimetres, which the Slide
+        Wells panel turns into µm/px through the diameter the detector measured.
 
         CANCELLATION. A whole-slide pass is 73 s of numpy. The group supersedes a second press, but
         ``Task.cancel()`` only sets a flag — the daemon thread runs to the end unless the work reads
@@ -550,10 +558,18 @@ class GatingMixin(_Base):
                      "area_px": c.get("area_px"), "outline": c.get("outline")} for c in cells]
         shapes = _copy.deepcopy(dict(self._state.get("slide_region_wells") or {}))
         # The scale in force now, read the same way every other measurement in this window reads it
-        # (the landmark fit if there is one, else the image's own). None until something supplies one,
-        # and the record then says so rather than quoting a scale nothing measured.
-        _umpp = _ms_debris(self._state)[0]
+        # (the landmark fit if there is one, else the image's own), WITH its provenance.
+        _umpp, _src = _ms_debris(self._state)
         umpp = float(_umpp) if _umpp else None
+        try:
+            # One place turns the rule into thresholds for the image at hand, and it refuses an image
+            # whose pixels have no size. Cheap and pure, so it runs here on the UI thread: a refusal must
+            # be a red line the operator reads, not an exception surfacing from a worker.
+            from raman.imaging.debris_filter import thresholds_for_scale as _thr
+            areas = _thr(umpp)
+        except ValueError as exc:
+            self._log(f"Remove debris: {exc}", color="red")
+            return
 
         def _identity(cs):
             return [(c.get("id"), c.get("x"), c.get("y"), c.get("area_px")) for c in cs]
@@ -577,6 +593,7 @@ class GatingMixin(_Base):
             # sink with nothing on the other end is ~100 fractions computed for no reader.
             from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
             return _dbf.classify_cells(snapshot, bf, shapes=shapes, um_per_px=umpp,
+                                       um_per_px_source=_src, **areas,
                                        cancelled=(lambda: task is not None and task.cancelled))
 
         def _apply(res):
@@ -647,9 +664,17 @@ class GatingMixin(_Base):
             # names a test that was not applied.
             _blind = int(res.get("unjudged_dark") or 0)
             _dark = "" if _blind >= len(current) else f", darkness {pol.get('dark_p05')}"
+            # WHERE the pixel cutoff came from, not just what it was: it is the rule's µm² converted at
+            # this image's scale, so "517 px², validated at 0.933 µm/px" would read as if the pixel number
+            # itself had been validated here — on another slide it is a different number entirely.
+            from raman.imaging.debris_filter import MIN_AREA_UM2 as _min_um2
+            _upp = pol.get("um_per_px")
+            _at = "" if not _upp else (
+                f" (the rule's {_min_um2:g} µm² at {float(_upp):.4f} µm/px"
+                + (f" from {pol['um_per_px_source']}" if pol.get("um_per_px_source") else "") + ")")
             self._log(f"Excluded {len(marked)} of {len(current)} "
                       f"object(s) as debris (rule {pol.get('rule')}, minimum area "
-                      f"{pol.get('min_area_px')} px²{_dark}, validated at "
+                      f"{pol.get('min_area_px')} px²{_at}{_dark}; the rule was validated at "
                       f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
                       f"point list and from every statistic; press Restore Debris Exclusions to undo.")
             if _blind:

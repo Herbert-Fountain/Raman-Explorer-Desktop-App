@@ -846,7 +846,8 @@ class _BlockedRule:
         self._release = threading.Event()
         self.saw_cancelled = None        # what the task's own flag said by the time the pass ended
 
-    def __call__(self, snapshot, bf, shapes=None, um_per_px=None, progress=None, cancelled=None):
+    def __call__(self, snapshot, bf, shapes=None, um_per_px=None, progress=None, cancelled=None,
+                 **_kw):
         self.started.set()
         assert self._release.wait(20.0), "the test never released the rule"
         self.saw_cancelled = bool(cancelled is not None and cancelled())
@@ -869,8 +870,11 @@ def _debris_tw(cells, dest_cells=None, *, wells=None):
     and the handler's ``for_well`` stamp is inert, so a test can isolate the quiesce layer."""
     from raman.targeting.targeting_gating import GatingMixin
     ns = MagicMock()
+    # A pixel size, because the handler refuses a slide without one: the rule removes objects below
+    # 450 um^2 and that cutoff cannot be turned into pixels on a capture whose pixels have no size
+    # (test_debris_gating pins the refusal). 0.933 is the scale the rule was validated at.
     ns._state = {"mosaic_cells": cells, "bf_img": np.zeros((40, 40), np.uint16),
-                 "slide_region_wells": {}}
+                 "slide_region_wells": {}, "um_per_px": 0.933}
     if wells:
         ns._state["active_well_id"] = wells[0]
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)

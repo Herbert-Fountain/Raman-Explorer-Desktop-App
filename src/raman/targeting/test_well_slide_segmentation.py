@@ -286,7 +286,7 @@ def _reopen(seg_params, diam_px=0):
     ns._slide_regions_coverage_lbl = QLabel()
     ns._slide_region_rows = []
     for name in ("_refresh_slide_regions_summary", "_renumber_region_rows", "_clear_region_boxes",
-                 "_restore_region_boxes"):
+                 "_restore_region_boxes", "_well_scale_text", "_measured_wells"):
         setattr(ns, name, types.MethodType(getattr(SlideRegionsMixin, name), ns))
     for name in ("_restore_seg_params", "_restore_slide_wells", "_restore_slide_regions"):
         setattr(ns, name, types.MethodType(getattr(SessionMixin, name), ns))

@@ -114,3 +114,50 @@ def test_the_shipped_default_is_not_a_source():
     assert isc.PIXEL_SIZE_DEFAULT_UM not in (
         isc.SCALE_SOURCE_FIT, isc.SCALE_SOURCE_METADATA, isc.SCALE_SOURCE_OBJECTIVE)
     assert isc.measurement_scale({}) == (None, None)   # never falls back to the default
+
+
+# ---- a fourth source: the wells on the slide are a RULER -----------------------------------------
+
+def test_a_moulded_well_diameter_over_its_measured_one_is_a_scale():
+    """Both real well slides carry no scale at all, and the objective formula is WRONG on them (0.755
+    µm/px where the wells imply ~0.93 — measured, see the notebook). What the slide does carry is
+    eighteen 6 mm wells, fitted to ~1.6%, so the moulded size over the measured diameter IS a scale."""
+    # 6.00 mm moulded over the real 18-well slide's mean fitted diameter, which is 6,557.0 px — the
+    # measurement is recorded once, in the 2026-09-20 detector entry, and cited here rather than
+    # restated. (6,560 px is one well's row label from an older entry, not the mean.)
+    assert isc.well_geometry_um_per_px(6.0, 6557.0) == pytest.approx(0.915053, abs=1e-6)
+    # Exactly inverse in the diameter: the second real slide's wells are about half as many pixels
+    # across, so its pixels are about twice the size (culture_array_9_20 — no scale tag either).
+    assert isc.well_geometry_um_per_px(6.0, 3072.0) == pytest.approx(1.953125, abs=1e-9)
+
+
+def test_a_well_scale_refuses_an_impossible_well_or_an_impossible_fit():
+    """Refused, not returned as inf or 0: this number multiplies every cell area on the slide, so a
+    typo in the well size has to stop here rather than scale a published area."""
+    for mm, px in ((0.0, 6560.0), (-6.0, 6560.0), (6.0, 0.0), (6.0, -10.0),
+                   (6.0, float("nan")), (float("inf"), 6560.0), ("six", 6560.0)):
+        with pytest.raises(ValueError, match="well"):
+            isc.well_geometry_um_per_px(mm, px)
+
+
+def test_a_derived_well_scale_is_a_MEASUREMENT_scale_and_never_the_registration():
+    """It goes in ``image_um_per_px`` under its own provenance. Written into ``um_per_px`` it would
+    satisfy the four export interlocks that read that field as "is this mount registered" — a
+    registration claimed from a well size typed into a spin box."""
+    v, src = isc.measurement_scale({"image_um_per_px": 0.914634,
+                                    "image_um_per_px_source": isc.SCALE_SOURCE_WELL_GEOMETRY})
+    assert v == pytest.approx(0.914634) and src == "well_geometry"
+    # The landmark fit still wins, because it is the operator's own in-place measurement: the wells
+    # give a scale, not a registration, and this codebase keeps the two apart.
+    assert isc.measurement_scale({"um_per_px": 0.933, "image_um_per_px": 0.914634,
+                                  "image_um_per_px_source": isc.SCALE_SOURCE_WELL_GEOMETRY}) \
+        == (0.933, isc.SCALE_SOURCE_FIT)
+
+
+def test_every_scale_source_tag_is_distinct():
+    """Four sources, four names. Two tags that collided would report one origin for the other's
+    number, which is the whole content of the 2026-07-29 withdrawal."""
+    tags = (isc.SCALE_SOURCE_FIT, isc.SCALE_SOURCE_METADATA, isc.SCALE_SOURCE_OBJECTIVE,
+            isc.SCALE_SOURCE_WELL_GEOMETRY)
+    assert len(set(tags)) == len(tags)
+    assert isc.PIXEL_SIZE_DEFAULT_UM not in tags      # the placeholder is never a provenance

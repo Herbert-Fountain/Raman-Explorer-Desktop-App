@@ -308,6 +308,11 @@ class SessionMixin(_Base):
             # branch, as it does for v4's per-colour fluorescence), and a session without this key
             # restores to {} = "every region is a rectangle".
             "slide_region_wells": self._state.get("slide_region_wells") or None,
+            # The well diameter the operator STATED, in millimetres (the Slide Wells entry). The µm/px
+            # derived from it is NOT saved: it is re-derived on reopen from these millimetres over the
+            # circles above, which reproduces the same number exactly. Without the entry that re-derive
+            # happened at the 6.00 mm default instead, silently rescaling every cell area on the slide.
+            "well_diameter_mm": float(self._slide_wells_diameter_mm.value()),
             # The origin this session's landmark PIXELS are relative to, when its image is a crop of a
             # larger capture. Carried through the ordinary save too: a slide well reopened, edited and
             # re-saved would otherwise come back with no origin, and the frame interlock would then
@@ -1245,6 +1250,19 @@ class SessionMixin(_Base):
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))
+        # The well diameter BEFORE the wells: _restore_slide_regions rebuilds the outlines and adopts the
+        # pixel size they imply, and it has to do that at the millimetres the operator stated rather than
+        # at the 6.00 mm default. SIGNALS BLOCKED, because this is restoring a statement and not the
+        # operator making one: at this point in the load the rows still hold the PREVIOUS session's
+        # outlines (_restore_region_boxes clears them), so a live valueChanged would derive THIS slide's
+        # scale from the last slide's wells. A session saved before this key existed simply has none.
+        if manifest.get("well_diameter_mm") is not None:
+            _mm_spin = self._slide_wells_diameter_mm
+            _mm_spin.blockSignals(True)
+            try:
+                _mm_spin.setValue(float(manifest["well_diameter_mm"]))
+            finally:
+                _mm_spin.blockSignals(False)
         # Shapes FIRST: _restore_slide_regions ends by rebuilding the on-image items and refreshing
         # the summary, and the summary now passes the shapes to both checks it runs
         # (region_size_notice, landmark_coverage). Restoring the shapes second would refresh a summary

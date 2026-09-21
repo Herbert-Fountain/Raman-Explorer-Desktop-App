@@ -42,11 +42,16 @@ The app now starts a well slide's segmentation at diameter 90 px (``segment_mosa
 usually be run on — that run finds fewer, larger objects: 9,104 in-well detections against 9,547, and
 objects below MIN_AREA_PX fell from 177 to 16 (all four figures recounted from the two runs' own records).
 
-WHY THE THRESHOLDS ARE IN PIXELS. This slide's file carries no scale, so the app holds two numbers: the
-objective/file default and the landmark fit (``measurement_scale()``). They differ by 19% here, which is
-35% in area. The thresholds below were validated at 0.933 µm/px (``VALIDATED_UM_PER_PX``) and ship in
-PIXELS so a later scale change cannot silently re-label anything; the interface shows the µm^2 equivalent
-through whatever scale is current, and :func:`policy` records the pair beside every decision.
+WHY THE THRESHOLDS ARE IN PIXELS, AND WHERE THE PIXELS COME FROM. A verdict is judged, stored and
+re-derived in PIXELS, so a later scale change cannot silently re-label anything: :func:`policy` records
+the pixel cutoffs that judged each object and :func:`classify_settings` reads exactly those back. What
+the pixels are is a separate question, answered ONCE per run by :func:`thresholds_for_scale`, which
+converts the rule as it was stated — below 450 µm^2, and 2,000 µm^2 for the large-object clause — at the
+scale of the image in hand. At ``VALIDATED_UM_PER_PX`` (0.933) that conversion returns the shipped
+``MIN_AREA_PX`` / ``LARGE_AREA_PX`` exactly, so nothing about the validated slide moves; on a slide
+sampled at another density — the 2026-09-20 culture array is roughly half — the physical rule is what
+stays put instead of the pixel count. An image with NO scale is refused rather than judged at another
+slide's pixel counts.
 
 The wall margin exists because darkness is not trustworthy in the wall's shadow — both wall marks and
 cells on the shadow ramp live there. The large-object clause exists because a black crumb resting on a
@@ -65,6 +70,11 @@ RULE_ID = "debris/1"
 MIN_AREA_PX = 517
 #: At or above this, darkness alone is not enough — see ``LARGE_DARK_FRAC``. 2298 px^2 = 2000 µm^2.
 LARGE_AREA_PX = 2298
+#: The two area cutoffs as the rule was STATED, in µm^2 (design spec §5.2). The pixel counts above are
+#: these two numbers at ``VALIDATED_UM_PER_PX`` and nothing else, which :func:`thresholds_for_scale`
+#: pins; they are what one slide's pixels cost, and a slide sampled at another density has to convert.
+MIN_AREA_UM2 = 450.0
+LARGE_AREA_UM2 = 2000.0
 #: The darkest 5% of an object's pixels, as a fraction of its own fitted background.
 DARK_P05 = 0.70
 #: Darkness is only trusted this far inside the wall: spec §5.2's 200 px (186.6 µm at 0.933 µm/px).
@@ -106,6 +116,44 @@ MAX_WINDOW_PX = 4_000_000
 MAX_OBJECT_PX = 500_000
 
 LABELS = ("kept", "small", "dark")
+
+
+def thresholds_for_scale(um_per_px) -> dict:
+    """The rule's two AREA cutoffs in pixels for an image of this scale, or a refusal naming the fix.
+
+    ``{"min_area_px", "large_area_px"}`` — :data:`MIN_AREA_UM2` and :data:`LARGE_AREA_UM2` divided by
+    ``um_per_px²``. The wall margin is NOT converted: 200 px is how far into the well the darkness
+    measurement stops being trustworthy, and :data:`DARK_WALL_MARGIN_PX` says it is measured in pixels.
+
+    At :data:`VALIDATED_UM_PER_PX` this returns :data:`MIN_AREA_PX` and :data:`LARGE_AREA_PX` exactly,
+    so the slide the 366 labelled objects came from is judged by the very integers it was judged by
+    before — this is the same rule in the units it was validated in, not a new one. On a slide sampled at
+    another density it is the µm² that is held fixed: the 2026-09-20 culture array samples at roughly
+    half the density of the 18-well slide, where 517 px² would be nearly four times the validated
+    physical cutoff.
+
+    Rounded UP to a whole number, because the stored record holds these exactly (:func:`_whole_px`
+    refuses a fraction) and an area is a pixel count: ``area < 537.92`` and ``area < 538`` remove the
+    same detections.
+
+    **No scale is a refusal, not a default.** A cutoff stated in µm² cannot be applied to an image whose
+    pixels have no size, and falling back to the pixel counts validated on ANOTHER slide is a cutoff
+    nobody chose — on the culture array that would be a ~4x error in the physical area removed. The
+    message names the two controls that give a well slide a scale, because on these files the objective
+    formula is the one that is measurably wrong."""
+    try:
+        upp = float(um_per_px)
+    except (TypeError, ValueError):
+        upp = float("nan")
+    if not (math.isfinite(upp) and upp > 0):
+        raise ValueError(
+            f"the debris rule removes objects below {MIN_AREA_UM2:g} µm² and this image has no pixel "
+            f"size, so that cutoff cannot be turned into pixels. On a slide of round PDMS wells, enter "
+            f"the well diameter in millimetres under Slide Wells (it is moulded — 6 mm on these "
+            f"slides) after finding the wells, and the wells themselves give the scale; otherwise fit "
+            f"the calibration landmarks or load an image that carries its own scale.")
+    return {"min_area_px": int(math.ceil(MIN_AREA_UM2 / (upp * upp))),
+            "large_area_px": int(math.ceil(LARGE_AREA_UM2 / (upp * upp)))}
 
 
 def wall_distance_px(x, y, *, cx, cy, r):
@@ -301,9 +349,16 @@ def _whole_px(name, value) -> int:
 def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
            large_area_px=LARGE_AREA_PX, large_dark_frac=LARGE_DARK_FRAC, remove_dark=True,
            pad_px=BACKGROUND_PAD_PX, max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX,
-           um_per_px=None) -> dict:
+           um_per_px=None, um_per_px_source=None) -> dict:
     """The record stored beside every debris decision, so a later scale change re-derives rather than
-    silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known.
+    silently re-labels. ``um_per_px`` is the scale in force when the decision was made, if known, and
+    ``um_per_px_source`` is WHERE that scale came from — an ``image_scale.SCALE_SOURCE_*`` tag.
+
+    The source is recorded because the pixel thresholds beside it now depend on it: the same 538 px²
+    cutoff is 450 µm² under a scale measured from the slide's own well geometry and some other physical
+    area under a landmark fit or an objective pick, and a reader of a stored verdict must be able to tell
+    which. It stays ``None`` when nothing recorded an origin, for the reason ``measurement_scale`` gives:
+    naming the usual source because it is usual manufactures the provenance this split protects.
 
     Every override either function takes is an override here too: every threshold :func:`classify`
     accepts, and ``pad_px``, the background ring :func:`object_features` accepts. The caller is meant to
@@ -338,7 +393,8 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
             "max_background_samples": int(MAX_BACKGROUND_SAMPLES),
             "background_sample_seed": int(BACKGROUND_SAMPLE_SEED), "remove_dark": bool(remove_dark),
             "validated_um_per_px": float(VALIDATED_UM_PER_PX),
-            "um_per_px": None if um_per_px is None else float(um_per_px)}
+            "um_per_px": None if um_per_px is None else float(um_per_px),
+            "um_per_px_source": str(um_per_px_source) if um_per_px_source else None}
 
 
 def _settings_from(record, mapping, callee) -> dict:
@@ -503,7 +559,8 @@ def _wall_distances(xs, ys, circles):
 def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, min_area_px=MIN_AREA_PX,
                    dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
                    large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, pad_px=BACKGROUND_PAD_PX,
-                   max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX, um_per_px=None) -> dict:
+                   max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX, um_per_px=None,
+                   um_per_px_source=None) -> dict:
     """Judge every detection on the bright field: ``{"verdicts": {cell_id: metrics}, "policy": record,
     "refused": [...], "cancelled": bool, "unjudged_dark": int}``.
 
@@ -578,7 +635,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
             "large_area_px": large_area_px, "large_dark_frac": large_dark_frac,
             "remove_dark": remove_dark}
     record = policy(pad_px=pad_px, max_window_px=max_window_px, max_object_px=max_object_px,
-                    um_per_px=um_per_px, **rule)
+                    um_per_px=um_per_px, um_per_px_source=um_per_px_source, **rule)
     image = bf if hasattr(bf, "shape") else np.asarray(bf)
     if len(image.shape) != 2:
         raise ValueError(f"classify_cells needs a 2-D grey bright field, got shape {image.shape}")
