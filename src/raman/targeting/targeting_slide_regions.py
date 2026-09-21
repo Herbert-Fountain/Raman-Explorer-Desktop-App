@@ -23,12 +23,111 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING as _TC
 
+from raman.session.experiment import PLATE_COLS as _PLATE_COLS, PLATE_ROWS as _PLATE_ROWS
 from raman.targeting.targeting_common import _logger
 
 if _TC:
     from raman.targeting.targeting_surface import _TargetingSurface as _Base
 else:
     _Base = object
+
+#: How far outside the bright field a well circle's CENTRE may be dragged, as a multiple of its own
+#: diameter. One diameter is enough for any clipped well and still bounds the drag.
+WELL_DRAG_PAD_DIAMETERS = 1.0
+
+#: The plate ids the returned-spectra router understands. ``pointlist_results._WELL_RE`` is
+#: ``^([A-D][1-6])__``, so a well id outside A1..D6 files its spectra under the ``None`` bucket
+#: instead of raising — a silent loss, refused here where the operator can still change the grid.
+#: Taken from the plate itself, which is the same source ``well_detection.MAX_GRID_ROWS`` reads,
+#: rather than re-typed as 4 and 6: a second copy of the limit would go on accepting a grid the
+#: router cannot name for as long as nobody noticed the two had drifted.
+_PLATE_COL_NUMBERS = list(_PLATE_COLS)
+MAX_WELL_ROWS, MAX_WELL_COLS = len(_PLATE_ROWS), len(_PLATE_COL_NUMBERS)
+
+
+def regions_from_rows(rows):
+    """``(regions, duplicates)`` from ``[(well_id, box), ...]``. A well named TWICE is refused.
+
+    Dict assignment used to collapse two rows naming one well into a single entry, silently: the
+    operator's second box vanished from the split and its cells were attributed to the first box's
+    crop. A duplicated well is therefore left OUT of the mapping entirely rather than resolved to
+    either box — the operator has said two different things about which crop that well's data comes
+    from, and guessing one would put measurements under a sample they were not taken from. A row with
+    no well chosen is not a region yet (the operator places every box first, then names them).
+    """
+    seen, order = {}, []
+    for well_id, box in rows:
+        well_id = str(well_id or "")
+        if not well_id:
+            continue
+        if well_id in seen:
+            seen[well_id] = None                  # named twice: refused, not resolved
+            continue
+        seen[well_id] = tuple(float(v) for v in tuple(box)[:4])
+        order.append(well_id)
+    return ({w: seen[w] for w in order if seen[w] is not None},
+            sorted(w for w in seen if seen[w] is None))
+
+
+def circle_bounds(extent, diameter):
+    """``(x, y, w, h)`` for a circle ROI's ``maxBounds`` over an ``extent = (W, H)`` bright field.
+
+    ``maxBounds`` bounds the ROI's bounding BOX, and ``pyqtgraph.ROI.translate`` CLAMPS a drag to it
+    (``setPos`` is not clamped, which is why a programmatic move looks fine while the operator's drag
+    stops dead). With the rectangles' ``QRectF(0, 0, W, H)`` a frame-clipped well can never be dragged
+    onto its own wall, and five of the eighteen wells on the real slide are clipped by the frame. The
+    frame is padded by one diameter on every side, so a centre may sit a full diameter outside it.
+    """
+    w, h = float(extent[0]), float(extent[1])
+    pad = WELL_DRAG_PAD_DIAMETERS * float(diameter)
+    return (-pad, -pad, w + 2.0 * pad, h + 2.0 * pad)
+
+
+def grid_refusal(n_rows, n_cols):
+    """A refusal message when a detected grid cannot be NAMED on a 24-well plate, else ``None``."""
+    if int(n_rows) <= MAX_WELL_ROWS and int(n_cols) <= MAX_WELL_COLS:
+        return None
+    first = f"{_PLATE_ROWS[0]}{_PLATE_COL_NUMBERS[0]}"
+    last = f"{_PLATE_ROWS[-1]}{_PLATE_COL_NUMBERS[-1]}"
+    return (f"Found a {int(n_rows)} x {int(n_cols)} grid of wells. This app names wells {first} to "
+            f"{last} ({MAX_WELL_ROWS} rows by {MAX_WELL_COLS} columns), and a well outside that range "
+            f"would have its returned spectra filed under no well at all instead of failing. Detect a "
+            f"smaller area of the slide, or split it into two experiments.")
+
+
+def fit_verdict(fit):
+    """``(verdict, why)`` for one well's fit record: ``"fit good"`` or ``"check this fit"``.
+
+    "check this fit" is not a hedge, it is what ``radius_fixed`` MEANS: that well's wall could not be
+    followed all the way round, so it was re-fitted with the radius pinned to the slide's consensus
+    (design §5.1 step 3 — the step that recovered wells 2, 8 and 14 on the real slide). Recovered is
+    not measured, so the operator is told which circles carry a borrowed radius. A record with no
+    numbers in it is not called good either: silence about a fit is not evidence of one.
+    """
+    fit = fit or {}
+    rms, inlier = fit.get("rms_px"), fit.get("inlier_frac")
+    if bool(fit.get("radius_fixed")) or rms is None or inlier is None:
+        return ("check this fit",
+                "the radius was pinned to the slide's consensus because the wall could not be "
+                "followed all the way round")
+    return ("fit good",
+            f"wall RMS {float(rms):.1f} px, {100.0 * float(inlier):.0f}% of the rays on the wall")
+
+
+def diameter_text(radius_px, um_per_px=None):
+    """A well's MEASURED diameter — in mm through the current scale, in pixels when there is none.
+
+    Never in mm through a placeholder: ``measurement_scale`` returns ``None`` when no source supplied
+    a scale, and a 6,560 px well printed as "2.38 mm" at the shipped pixel-size default would be a
+    fabricated physical size.
+    """
+    d = 2.0 * float(radius_px)
+    try:
+        upp = float(um_per_px or 0.0)
+    except (TypeError, ValueError):
+        upp = 0.0
+    return f"{d * upp / 1000.0:.2f} mm" if upp > 0 else f"{d:,.0f} px"
+
 
 #: The per-region checkbox's wording once regions exist, keyed by "does the slide have circular
 #: wells?" -> (label, tooltip). A slide of circular wells says "well" (spec §3.2), because its per-well
