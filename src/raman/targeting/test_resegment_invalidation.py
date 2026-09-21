@@ -299,3 +299,59 @@ def test_status_from_mask_does_not_forge_manual_provenance_after_an_invalidation
     # map PRESENT but this cell missing: it genuinely just gained a nucleus by editing
     got2 = nucleus_seg.status_from_mask(mask, labels, [1, 2, 3], {1: "relaxed"})
     assert got2 == {1: "relaxed", 2: "manual", 3: "none"}, got2
+
+
+# ---- A focal-band plan names the OLD cells, so a re-segmentation must withdraw it -----------------
+
+def _band_ns(with_plan=True):
+    """The REAL AppState (``band_plan`` and ``selected_band`` are routed fields, and the band field /
+    fill live on ``state.analysis`` — a dict stand-in routes none of that), carrying a plan computed over
+    the PREVIOUS segmentation's cells 1-3, band 0 selected, and its overlay caches populated."""
+    from raman.core.app_state import AppState
+    ns = MagicMock()
+    ns._state = AppState()
+    ns._state["mosaic_cells"] = [{"id": i} for i in (1, 2, 3)]
+    if with_plan:
+        ns._state["band_plan"] = {"cells": [{"id": i} for i in (1, 2, 3)], "cell_ids": [1, 2, 3],
+                                  "band_cells": {0: [1, 2], 1: [3]}, "max_per_well": 0}
+        ns._state["selected_band"] = 0
+        ns._state.analysis.band_field = np.zeros((4, 4))
+        ns._state.analysis.band_fill_rgba = np.zeros((4, 4, 4))
+    ns._apply_segmentation_result = types.MethodType(
+        SegmentationMixin._apply_segmentation_result, ns)
+    return ns
+
+
+def _logged(ns):
+    return " | ".join(str(c.args[0]) for c in ns._log.call_args_list if c.args)
+
+
+def test_resegmentation_withdraws_the_focal_band_plan_that_names_the_old_cells():
+    """THE REGRESSION GUARD. The plan holds the OLD cells and ids (``cells``, ``cell_ids``,
+    ``band_cells``); after a whole-slide re-segmentation renumbers from 1, id 2 names a different
+    physical cell, so an Export of the still-selected band would write the old cells under ids that now
+    mean other cells — measured on the Add Tiff File route (A3's 21 cells written into
+    slide_after_band_00_z+104.7.csv) and fixed there only. Mutation-prove by deleting the
+    ``band_plan = None`` line in ``_apply_segmentation_result``: this must go RED."""
+    ns = _band_ns()
+    ns._apply_segmentation_result([{"id": 1}, {"id": 2}])        # renumbered, a different cell set
+    assert ns._state["band_plan"] is None, "a band plan over the previous cells survived re-segmentation"
+    assert ns._state["selected_band"] is None, "a band stayed selected, so Export would still write it"
+    assert ns._state.analysis.band_field is None and ns._state.analysis.band_fill_rgba is None, \
+        "the band overlay caches belonged to the withdrawn plan"
+    said = _logged(ns)
+    assert "Compute Bands" in said, f"the operator must be told to press Compute Bands again: {said!r}"
+    status = " ".join(str(c.args[0]) for c in ns._lbl_fb_status.setText.call_args_list if c.args)
+    assert "Compute Bands" in status, f"the band status line must say so too: {status!r}"
+    assert ns._refresh_band_list.called, "the band list still shows the withdrawn plan's bands"
+
+
+def test_resegmentation_with_no_band_plan_says_nothing_about_bands():
+    """CONTROL: the withdrawal is for a plan that EXISTS. With none, nothing about bands is logged or
+    refreshed — otherwise a green result above could come from an unconditional message."""
+    ns = _band_ns(with_plan=False)
+    ns._apply_segmentation_result([{"id": 1}, {"id": 2}])
+    assert ns._state["band_plan"] is None
+    assert "Compute Bands" not in _logged(ns), _logged(ns)
+    assert not ns._lbl_fb_status.setText.called
+    assert ns._state["mosaic_cells"] == [{"id": 1}, {"id": 2}], "control: the new cells were installed"

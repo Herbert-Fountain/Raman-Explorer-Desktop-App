@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-420 entries across 4 months, newest first — the same order as the notebook itself.
+421 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 63 entries
+### 2026-09 — 64 entries
 
+- 2026-09-21 — [A whole-slide re-segmentation now withdraws the focal-band plan, which named the cells before it](#2026-09-21--a-whole-slide-re-segmentation-now-withdraws-the-focal-band-plan-which-named-the-cells-before-it)
 - 2026-09-21 — [Find Wells names each circle as the view shows it, and writes each well on its circle](#2026-09-21--find-wells-names-each-circle-as-the-view-shows-it-and-writes-each-well-on-its-circle)
 - 2026-09-21 — [A cell outside every well is excluded, and each kept cell is drawn in its well's colour](#2026-09-21--a-cell-outside-every-well-is-excluded-and-each-kept-cell-is-drawn-in-its-wells-colour)
 - 2026-09-21 — [Segment Cells stays inside the wells Find Wells found: each circle is named by its position, and a whole-slide pass on a well slide says what it means](#2026-09-21--segment-cells-stays-inside-the-wells-find-wells-found-each-circle-is-named-by-its-position-and-a-whole-slide-pass-on-a-well-slide-says-what-it-means)
@@ -454,6 +455,53 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — A whole-slide re-segmentation now withdraws the focal-band plan, which named the cells before it
+
+### Motivation
+
+`_apply_segmentation_result` installs a whole-slide re-segmentation and invalidates everything keyed to the
+old cell numbering — the cells are renumbered from 1, so id 7 afterwards is a different physical cell from
+id 7 before. It cleared the label mask, the per-cell nucleus status and the sample-point cache, but not a
+focal-band plan. That plan carries the OLD cells: their records (`band_plan["cells"]`), their ids
+(`["cell_ids"]`) and which band each belongs to (`["band_cells"]`). With a band still selected, the next
+Export would write the previous cells under ids that now name other cells — so the spectra would later be
+filed under the wrong cells, with nothing on screen disagreeing.
+
+This is the defect the entry "Remove Debris inside an opened well gives the slide's verdicts, an old well
+says it holds placeholder settings, and Add Tiff File drops the band plan" (2026-09-21) measured on the Add
+Tiff File route — A3's 21 cells written into `slide_after_band_00_z+104.7.csv` after the slide had been
+re-segmented — and fixed there only, in `_apply_bf_loaded`. The same leak remained on the most ordinary
+route of all: pressing Segment Cells again.
+
+### What was implemented
+
+When a plan exists, `_apply_segmentation_result` now withdraws it exactly as the two sites that already
+did (`AcquisitionMixin._on_max_per_well_changed`, and the one-well re-segmentation on the find-more-per-well
+work): `band_plan` and `selected_band` are set to None, `state.analysis.invalidate()` drops the band field
+and fill that belonged to the plan, the band status line says to press Compute Bands again, and the band
+list and overlay are repainted. The log line is written before the repaint, inside no `try`, so the
+operator is told even if a repaint fails. With no plan, nothing about bands is said or touched.
+
+### Methodological decisions
+
+- **Withdrawn, not recomputed.** Recomputing the bands here would fit the focus surface and could raise the
+  recompute confirmation in the middle of a segmentation result; the operator is told to press Compute
+  Bands instead, as on the other two routes.
+- **The per-band export/collection tracking is left to Compute Bands**, again as on the other routes: the
+  next Compute Bands compares the new layout with the recorded one and audits and clears the tracking when
+  it changed — which, after a renumbering, it has.
+- No number changes. This prevents a wrong target list; it does not alter how any cell is measured.
+
+### Verification
+
+Two tests in `test_resegment_invalidation.py`, driven over the REAL `AppState` (the band keys are routed
+fields and the band caches live on `state.analysis`, which a dict stand-in does not model): a plan over
+cells 1-3 with band 0 selected and both caches populated is withdrawn after a re-segmentation to two cells,
+with the log and the status line both naming Compute Bands and the band list refreshed; and, as the control,
+a re-segmentation with no plan says nothing about bands. Seven single-statement mutations each turned a test
+red — the plan, the selected band, the cache invalidation, the log line, the status line, the band-list
+refresh, and making the withdrawal unconditional (caught by the control).
 
 ## 2026-09-21 — Find Wells names each circle as the view shows it, and writes each well on its circle
 

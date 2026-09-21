@@ -133,6 +133,25 @@ class SegmentationMixin(_Base):
         # "Exclude cells with no nucleus". The nucleus MASK itself is a pixel mask and stays
         # spatially valid — only the id-keyed status has to be re-derived.
         self._state["nucleus_cell_status"] = None
+        # A FOCAL-BAND PLAN is keyed on the old cells as well: it holds their records and ids ("cells",
+        # "cell_ids", "band_cells"), so after the renumbering an Export of the still-selected band writes
+        # the previous cells under ids that now name different ones. Measured on the Add Tiff File route
+        # (A3's 21 cells written into slide_after_band_00_z+104.7.csv) and withdrawn there and on the
+        # one-well path; withdrawn here the same way, and said — logged before the repaint, so the
+        # operator is told even if the repaint fails.
+        if self._state.get("band_plan") is not None:
+            self._state["band_plan"] = None
+            self._state["selected_band"] = None
+            self._state.analysis.invalidate()          # the band field + fill belonged to that plan
+            _msg = ("The cells were segmented again, so the focal bands computed over the previous "
+                    "cells no longer name them — press Compute Bands again.")
+            self._log(f"[bands] {_msg}", color="orange")
+            try:
+                self._lbl_fb_status.setText("⚠ " + _msg)
+                self._refresh_band_list()                # -> the time estimate -> the export preview
+                self._refresh_band_overlay()
+            except Exception:
+                _logger.debug("repainting the withdrawn focal bands failed", exc_info=True)
         # New cell IDs → manual excludes are gone, but the spatial gates
         # (include/exclude polygons) still apply; re-derive them.
         self._recompute_spatial_gates()
