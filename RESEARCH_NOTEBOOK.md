@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-392 entries across 4 months, newest first — the same order as the notebook itself.
+393 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 35 entries
+### 2026-09 — 36 entries
 
+- 2026-09-20 — [Cell size statistics in Gate and Counts: which pixel scale an area may use, and why a debris removal is counted apart from the operator's own](#2026-09-20--cell-size-statistics-in-gate-and-counts-which-pixel-scale-an-area-may-use-and-why-a-debris-removal-is-counted-apart-from-the-operators-own)
 - 2026-09-20 — [Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out](#2026-09-20--remove-debris-hands-its-progress-surface-back-to-the-panel-that-will-own-it-the-shared-busy-indicator-the-cancel-method-it-needed-and-every-follow-up-they-generated-come-out)
 - 2026-09-20 — [A stored debris verdict can now actually be re-derived: the record is read back through one inverse, and a fractional area cutoff is refused instead of truncated](#2026-09-20--a-stored-debris-verdict-can-now-actually-be-re-derived-the-record-is-read-back-through-one-inverse-and-a-fractional-area-cutoff-is-refused-instead-of-truncated)
 - 2026-09-20 — [The debris rule's 366 labelled objects came from the default segmentation run, not the diameter-90 one: a false provenance claim corrected and pinned](#2026-09-20--the-debris-rules-366-labelled-objects-came-from-the-default-segmentation-run-not-the-diameter-90-one-a-false-provenance-claim-corrected-and-pinned)
@@ -426,6 +427,114 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-20 — Cell size statistics in Gate and Counts: which pixel scale an area may use, and why a debris removal is counted apart from the operator's own
+
+### Motivation
+
+Gate and Counts could say how many cells in a well were fluorescence-positive and could not say how big
+any of them were. For the multi-stain platform that is a real gap: cell area is the cheapest morphological
+covariate we have, it is already stored per cell as `area_px`, and a size difference between wells is one
+of the first things that would confound a stain comparison. Reporting it needed two things the per-well
+record did not carry, and both are about provenance rather than arithmetic.
+
+The first is the **pixel scale**. `state["um_per_px"]` is the WITec landmark fit and nothing else — four
+export interlocks read it as "is this mount registered", and the 2026-09-07 split exists so that a
+metadata scale can never be mistaken for a registration. A PDMS well slide has no landmarks, so on exactly
+the slides this build is for, the fit is absent and a cell area would have had no scale at all. The
+image's own scale (file metadata, or the operator's objective pick) lives in `image_um_per_px`, and until
+now a saved well record dropped it.
+
+The second is **why** a cell was excluded. The record stored `excluded` as a bare flag, which cannot tell
+a removal the debris rule made from one the operator made by hand. Those are different populations. A
+column labelled as the operator's removals that silently contained the rule's would misstate both.
+
+### What was implemented
+
+Three columns in the view record (`well_view.py`): `excl_reason`, `image_um_per_px`, and
+`um_per_px_source`. The payload only gains keys and `read_view_obs` skips absent ones, so every record
+written before today still reads — reporting no debris count and no image scale rather than inventing
+either.
+
+Per-well size statistics in `well_gate.py`: median, mean, standard deviation, minimum and maximum cell
+area, plus `n_debris`, `wells_without_scale`, and a new `pooled_values` that can pool a distribution over
+a quantity the gate is not set on.
+
+On the surface (`gate_panel.py`): five new columns — `Debris Removed` immediately right of `Omitted`,
+which already contains it, and four area columns in µm² — and a `Quantity` selector on the pooled
+histogram that can draw cell area instead of fluorescence.
+
+### Methodological decisions
+
+These affect the numbers, so they are stated explicitly.
+
+- **An area in µm² is `area_px × (µm/px)²`, and the scale is chosen by the same preference
+  `measurement_scale` already applies**: the landmark fit when there is one, otherwise the image's own
+  scale. The preference is *asked of* `measurement_scale` rather than re-implemented, so a stored record
+  and the live app cannot disagree about which scale an area used. The chosen source is recorded in the
+  record, returned in the row as `area_scale_source`, and shown in the tooltip of every area cell
+  together with the µm/px itself — a number in microns whose scale cannot be named is not evidence.
+- **A well with no scale from any source reports no area at all**, not px² in the same column. One column
+  holding two units cannot be averaged, plotted or exported, and the failure would be silent. Those wells
+  are named in the footer with the three things that would fix it (pick the objective, load an image that
+  carries its own scale, or fit landmarks), and they contribute nothing to a pooled area distribution.
+- **The standard deviation uses ddof = 1.** The cells measured in a well are a sample of that well's
+  population, not the population.
+- **The size statistics are over the same cells the counts are, with one deliberate difference.** Excluded
+  cells are dropped, exactly as every other statistic in the app drops them. But a cell with no
+  *fluorescence reading* is KEPT, because it still has a size: the denominator of a size statistic is the
+  well's cells, not its readings. So the size columns can be populated for a well whose `Measured` count
+  is smaller, and that is correct rather than an inconsistency.
+- **`Debris Removed` is a subset of `Omitted`, not a sibling of it.** `Omitted` already contains the
+  rule's removals; the tooltip and the CSV legend both say so, because a reader who added the two would
+  otherwise double-count.
+- **A record that stores no removal reasons reports `None`, not 0.** A zero in that column would read as a
+  measured absence of debris, and the records written before today cannot support that claim. It prints as
+  the no-value marker.
+- **Cell area is poolable but not gateable.** `POOLED_QUANTITIES` is deliberately a superset of
+  `QUANTITIES`, which `experiment.GATE_QUANTITIES` mirrors exactly: the histogram may *show* a size
+  distribution, but a recorded gate must never become settable on an area, because an area threshold is
+  not reproducible from the stain the gate claims to measure. Over an area axis the draggable threshold
+  line is therefore hidden rather than left in place, and the axis is not widened to reach the
+  fluorescence threshold; the quantity selector is deliberately not one of the three controls that may
+  rewrite the recorded gate.
+- The histogram's existing binning is unchanged and now applies to areas too: bins span the minimum to
+  the 99th percentile, with everything above that clipped into the last bin. Cell areas are right-skewed
+  for the same reason fluorescence is, so the full range would squeeze the bulk into the left of the plot.
+
+### How it was verified
+
+Test-first throughout, with each new guard mutation-proved by reverting one statement, watching the named
+test go red, and restoring: three guards in `well_view.py`, six in `well_gate.py`, and six on the panel.
+1,176 tests across the record, gate, panel, trends, figure-board, experiment, compare and timeline suites
+pass, plus the `src/` static guards (title case, codebase metrics, dangling globals, self-attrs, GUI
+golden). The built panel was also probed directly to confirm the selector lands between the note and the
+plot rather than after a trailing stretch, and that the cells render as `800.0` and `400.0 to 1,200.0`.
+
+Two regressions the plan did not anticipate were found only by running suites beyond the ones it named,
+and both are worth recording:
+
+- `test_view_repair`'s idempotence check compared two passes with `np.array_equal`, which reports
+  `NaN != NaN`. "Absent" is stored as NaN throughout a view record, so the moment a record carried a
+  newly-absent scale, a pass that changed nothing looked like one that had moved a value. The comparison
+  is now NaN-aware for the float columns; a value that really changes still fails it.
+- A static guard in `test_well_compare_dialog` reads the Gate and Counts readout menu out of
+  `gate_panel.py` by regex, to prove the two tabs spell one readout the same way. The new histogram
+  selector's items were keyed `"fl"` and `"area"`, so the guard matched the selector too and reported the
+  two tabs as disagreeing. The selector's items now carry axis choices of their own (`_HIST_FL`,
+  `_HIST_AREA`), which is the better design regardless: its fluorescence entry does not name a readout, it
+  resolves to whichever readout the gate is currently set on, and keying it like a readout made the two
+  indistinguishable in the source as well as in the head.
+
+Three errors in the plan's own text were corrected rather than implemented: a `-k` selector that matched
+none of the tests it claimed, an assertion that a record carrying a landmark fit should report an empty
+scale source (which contradicts the `_area_scale` in the same plan step), and tooltip prose plus an en
+dash in the area-range cell, both of which would have tripped this module's house guard forbidding a dash
+in any authored string — a dash cannot be told apart from the no-value marker. The range now reads
+"400.0 to 1,200.0". The plan's predicted red for one histogram mutation also no longer applied, because
+the pooled values now accept "area", so that guard was in fact untested; a new test pins that
+"Fluorescence" follows the readout the threshold actually cuts, asserted on the rendered bars rather than
+the view range, which is widened to keep the threshold in sight whichever column was binned.
 
 ## 2026-09-20 — Remove Debris hands its progress surface back to the panel that will own it: the shared busy indicator, the cancel method it needed, and every follow-up they generated come out
 
