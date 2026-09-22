@@ -1600,10 +1600,10 @@ class SessionMixin(_Base):
                   f"placeholder acquisition settings instead of the slide's: Points per cell "
                   f"{_num('points_per_cell')}, Blanks {_num('blanks')}, Integration "
                   f"{_num('acq_integration_s')} s, Accumulations {_num('acq_accumulations')}, Laser "
-                  f"power {_num('laser_power_mw')} mW, Maximum cells per well "
+                  f"power {_num('laser_power_mw')} mW, Cells to collect per well "
                   f"{_num('max_cells_per_well')}. Open the slide and press Save Slide Wells again, or "
-                  f"set Points per cell, Blanks, Integration, Accumulations, Laser power and Maximum "
-                  f"cells per well in this well before exporting.", color="orange")
+                  f"set Points per cell, Blanks, Integration, Accumulations, Laser power and Cells to "
+                  f"collect per well in this well before exporting.", color="orange")
 
     def _restore_slide_wells(self, rec):
         """Restore each region's SHAPE (the circular wells), and nothing else.

@@ -9,7 +9,8 @@ running app by an independent verifier before it was fixed:
    of a 6-well slide put 58 cells from four other wells into A3, without a word.
 2. **Blanks carried no well at all**, so an opened well that loaded a returned slide file kept none of
    them (0 of 6, one of them inside that well) and reported "+ 0 blanks" as if nothing happened.
-3. **Maximum cells per well did not reach an existing band plan**: after Compute Bands the spin box
+3. **Cells to collect per well (named "Maximum cells per well" until 2026-09-22) did not
+   reach an existing band plan**: after Compute Bands the spin box
    neither re-banded nor moved the time estimate.
 4. **Two whole-slide time estimates were on screen at once** (2 h 26 min in the export preview, 2 h 48
    min in the Acquisition & Time Estimate group, on the 15-well culture array): the group counted every
@@ -249,7 +250,7 @@ def test_a_whole_slide_session_keeps_every_blank_and_says_nothing(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# 3. Maximum cells per well reaches an existing band plan                      #
+# 3. Cells to collect per well reaches an existing band plan                      #
 # --------------------------------------------------------------------------- #
 
 class _Status:
@@ -278,7 +279,7 @@ def test_changing_the_cap_after_compute_bands_sends_the_operator_back_to_compute
     win._on_max_per_well_changed()
     assert st.get("band_plan") is None, (
         "the band plan still holds the cells chosen under the old sample size, so the band list, the "
-        "time estimate and every band export ignore the new Maximum cells per well")
+        "time estimate and every band export ignore the new Cells to collect per well")
     assert "Compute Bands" in win._lbl_fb_status.text, win._lbl_fb_status.text
 
 
@@ -303,7 +304,7 @@ def test_the_spin_box_is_wired_to_the_band_aware_handler():
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "connect"
             and isinstance(n.func.value, ast.Attribute) and n.func.value.attr == "valueChanged"
             and isinstance(n.func.value.value, ast.Name) and n.func.value.value.id == "max_per_well_spin"]
-    assert hits, "Maximum cells per well is not connected to anything"
+    assert hits, "Cells to collect per well is not connected to anything"
     assert any("_on_max_per_well_changed" in ast.unparse(h) for h in hits), [ast.unparse(h) for h in hits]
 
 

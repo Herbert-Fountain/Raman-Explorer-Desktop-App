@@ -465,10 +465,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Points/cell lives here (moved from the left "Pipeline parameters" group)
         # so the spot-count driver sits right beside the time it drives. Same
         # widget object → all its existing wiring (export, bands, preview) is intact.
-        # Maximum cells per well sits directly above Points/cell (Herb, 2026-09-22): cells per well times
-        # points per cell is the number of spectra, which is the time shown below. Same widget object as
-        # before, so its wiring (the export's per-well draw, the band-plan withdrawal, session save) is intact.
-        _acq_form.addRow("Maximum cells per well:", self._max_per_well_spin)
+        # Cells to collect per well sits directly above Points/cell (Herb, 2026-09-22): cells per well
+        # times points per cell is the number of spectra, which is the time shown below. Same widget
+        # object as before, so its wiring (the export's per-well draw, the band-plan withdrawal, the
+        # session save) is intact — this row is naming and affordance, not mechanism.
+        _acq_form.addRow("Cells to collect per well:", self._max_per_well_spin)
+        _max_per_well_hint = QLabel("Type a number, for example 500. Wells with fewer cells give all "
+                                    "the cells they have.")
+        _max_per_well_hint.setWordWrap(True)
+        _max_per_well_hint.setStyleSheet("font-size: 10px; color: #777;")
+        self._max_per_well_hint = _max_per_well_hint
+        _acq_form.addRow(_max_per_well_hint)      # spans both columns, directly under the row
         _acq_form.addRow("Points/cell:", pts_per_cell_spin)
         _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
         grp_acq_l.addLayout(_acq_form)
@@ -1102,7 +1109,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             blank_spin.setValue(10)
         grp4_layout.addRow("Blanks:", blank_spin)
 
-        # Per-well sample size. Nothing else bounds a well-slide run: the only other cap in the
+        # Cells to collect per well. Nothing else bounds a well-slide run: the only other cap in the
         # planner is the fluorescence one, and a PDMS well slide has no fluorescence, so "every cell"
         # was the only option — ~8,400 in-hull points on the real 18-well slide. 0 = every cell,
         # which is the decided default; a lower number draws that many cells at random WITHIN each
@@ -1112,16 +1119,23 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._max_per_well_spin = max_per_well_spin
         max_per_well_spin.setRange(0, 100000)
         max_per_well_spin.setValue(0)
-        max_per_well_spin.setSpecialValueText("All cells")     # 0 reads as the default, not as zero
+        # The number, and the fact that it IS a number to type, have to be readable at a glance: the row
+        # read "Maximum cells per well" and showed the word "All cells", which Herb read as a status line
+        # rather than as the box to type 500 into (2026-09-22). The suffix makes a typed number read
+        # "500 cells"; Qt shows a suffix only for a real value, so 0 still reads as the default.
+        max_per_well_spin.setSuffix(" cells")
+        max_per_well_spin.setSpecialValueText("All cells in the well")
         max_per_well_spin.setToolTip(
-            "How many cells to target in EACH well (coverslip). \"All cells\" targets every cell "
-            "the segmentation found. A lower number draws that many at random within each well, so "
-            "the subsample is not biased by cell size or position, and reproducibly — a re-export "
-            "targets the same cells. The estimated acquisition time below follows it.")
+            "How many cells to collect Raman for in EACH well. Type a number, for example 500. A well "
+            "with fewer cells than that gives all the cells it has. 0 collects every cell in every "
+            "well.\n\nA number lower than the well holds draws that many cells at random within the "
+            "well, so the sample is not biased by cell size or position, and reproducibly — exporting "
+            "again targets the same cells. The estimated acquisition time below follows this number.")
         max_per_well_spin.valueChanged.connect(
             lambda _=None: self._on_max_per_well_changed())
         # Laid out in "Acquisition & Time Estimate", beside Points/cell and the time the two drive
-        # (Herb, 2026-09-22) — built here with the other sampling controls, placed there.
+        # (Herb, 2026-09-22) — built here with the other sampling controls, placed there, where the row
+        # label and the hint line under it are written.
 
         # Sample points per cell: 1 = one target at the cell centre (classic);
         # >1 places deliberate points inside each cell (centre + shape-adaptive
@@ -2205,6 +2219,22 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "time; the other colors' gates are kept but do not select or exclude cells.")
         self._gate_channel_combo = gate_channel_combo
         _gate_form.addRow("Gate used for targeting", gate_channel_combo)
+        # "Wells to export": all wells in one file (as before), one file per well, or one well alone
+        # (Herb, 2026-09-22: "export the CSV that drives the WITec for either individual wells or all
+        # wells"). One spanning row so the whole thing can be hidden on an image with no wells, exactly
+        # as the segmentation panel's "Apply to" row is; listed and shown by _sync_export_scope_combo,
+        # which every change to the wells and every preview refresh runs.
+        _exp_scope_row = QWidget()
+        _exp_scope_h = QHBoxLayout(_exp_scope_row)
+        _exp_scope_h.setContentsMargins(0, 0, 0, 0)
+        _exp_scope_h.addWidget(QLabel("Wells to export:"))
+        export_scope_combo = _QCB_gate()
+        export_scope_combo.setObjectName("cmb_export_scope")
+        export_scope_combo.wheelEvent = lambda e: e.ignore()   # no accidental scroll onto another well
+        _exp_scope_h.addWidget(export_scope_combo, 1)
+        self._export_scope_combo = export_scope_combo
+        self._export_scope_row = _exp_scope_row
+        _gate_form.addRow(_exp_scope_row)
         _exp_v.addLayout(_gate_form)
         export_preview_lbl = QLabel("")
         export_preview_lbl.setWordWrap(True)
@@ -2224,6 +2254,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._export_btn = btn_export
         self._export_preview_lbl = export_preview_lbl
         gate_channel_combo.currentIndexChanged.connect(self._on_gate_channel_combo_changed)
+        export_scope_combo.currentIndexChanged.connect(self._on_export_scope_chosen)
+        self._sync_export_scope_combo()      # list it before the first preview reads a choice from it
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         btn_compute_bands.clicked.connect(self._on_compute_bands)

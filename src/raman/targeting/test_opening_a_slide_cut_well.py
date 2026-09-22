@@ -11,7 +11,7 @@ well"):
    and none of B3's. The laser re-doses one well, never targets the other, and the spectra that come
    back merge into the wrong well with no warning.
 2. **Every slide-cut well opened with the acquisition settings reset** to Points per cell 1, Blanks 0,
-   Integration 0 s, Accumulations 1, Laser power 0 and Maximum cells per well 0, because
+   Integration 0 s, Accumulations 1, Laser power 0 and Cells to collect per well 0, because
    ``build_well_bundle_manifest`` wrote those numbers into every well it cut. The per-well route
    therefore collected ONE spectrum per cell, at the raw centroid, instead of the five the operator set.
 3. **An opened slide-cut well showed the WHOLE SLIDE as its bright field** while its cells and
@@ -629,7 +629,7 @@ def test_a_well_saved_with_placeholder_settings_says_so_and_what_to_do(slide):
     assert _read_settings(tw)["points_per_cell"] == 1, "control: B2 opened with the placeholders"
     assert "placeholder" in said and "Save Slide Wells again" in said, said
     for words in ("Points per cell 1", "Blanks 0", "Integration 0 s", "Accumulations 1",
-                  "Laser power 0 mW", "Maximum cells per well 0"):
+                  "Laser power 0 mW", "Cells to collect per well 0"):
         assert words in said, f"{words!r} not named in {said!r}"
 
 

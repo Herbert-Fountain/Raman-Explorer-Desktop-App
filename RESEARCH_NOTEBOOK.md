@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-433 entries across 4 months, newest first — the same order as the notebook itself.
+434 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 76 entries
+### 2026-09 — 77 entries
 
+- 2026-09-22 — [How many cells to collect per well, and one point list per well](#2026-09-22--how-many-cells-to-collect-per-well-and-one-point-list-per-well)
 - 2026-09-22 — [A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes](#2026-09-22--a-saved-slide-stays-protected-on-every-route-save-as-the-wells-provenance-and-the-reopened-boxes)
 - 2026-09-22 — [The floppy saves the slide itself into the experiment, and the Experiment page opens it again](#2026-09-22--the-floppy-saves-the-slide-itself-into-the-experiment-and-the-experiment-page-opens-it-again)
 - 2026-09-22 — [A slide re-cut never replaces work the slide does not have](#2026-09-22--a-slide-re-cut-never-replaces-work-the-slide-does-not-have)
@@ -467,6 +468,157 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — How many cells to collect per well, and one point list per well
+
+### Motivation
+
+Herb, with the Targeting Setup right column in front of him: *"I still do not see a place where I can input
+the number of cells I want to collect Raman for. I would like to say collect 500 cells per well for example
+and then export the CSV that drives the WITec for either individual wells or all wells. If there are less
+cells than in a well than the number specified then collect all cells present."*
+
+Two separate things sit inside that sentence, and only the second was missing mechanism.
+
+The number was already there and was unreadable. The spin box added in the per-well sample-size entry
+(2026-09-22, below) was labelled **Maximum cells per well** and displayed the word **All cells**, so the row
+read like a status line rather than like a box to type 500 into. The draw behind it was already exactly what
+Herb describes — at most N per well, all of them when the well holds fewer, drawn at random within the well
+and reproducibly — and a mapping pass confirmed it on a real slide before anything was touched: with three
+named wells of ten cells and a number of four, the export writes `{A1: 4, A2: 4, A3: 4}`, and the same run
+with the number cleared writes ten from each. Nothing about that mechanism needed fixing; the naming did.
+
+Exporting one well, or one file per well, genuinely did not exist. `plan_gated_targets` split its output by
+gate group and by focal tile only, so an eighteen-well slide had one point list for eighteen coverslips. One
+WITec run is one coverslip, so the slide's operator wants eighteen files, or one file for the well being
+acquired today.
+
+### What was implemented
+
+**The control says what it is.** The row now reads **Cells to collect per well:**, a typed number shows as
+"500 cells", zero shows as "All cells in the well", and a small grey line under the row says *"Type a number,
+for example 500. Wells with fewer cells give all the cells they have."* The tooltip was rewritten in the same
+plain words. The widget, its signal wiring, its session key and the band-plan withdrawal behaviour are the
+same objects as before — this is naming and affordance, not mechanism. Every other user-visible string that
+named the control was brought into line, because the app was calling one thing three different names: the
+export preview said "over the cap of 4/well", the focal-band log said "Per-well sample size", the band
+withdrawal warning and the cut-well placeholder log said "Maximum cells per well". They all say *cells to
+collect per well* now. The on-disk provenance key `max_cells_per_well` is deliberately **unchanged**: it is
+read by `slide_bundle` and by the session restore, and renaming it would orphan every manifest already
+written.
+
+**A "Wells to export" row in the Export WITec Coordinates group**, above the preview, with three kinds of
+choice: *All wells — one file* (what the app did, and the default), *All wells — one file each* (one point
+list per well, named after the well: `<base>_A1.csv`, `<base>_A2.csv`, …), and *Only well A1*, one entry per
+well on the slide in the slide's own order. The row is hidden on an image with no named wells, where there is
+nothing to choose between, and it follows every change to the wells the way the segmentation panel's
+"Apply to" row does: a choice stands while its well does, and a well that is renamed or removed takes the
+choice back to All wells with an orange line saying so, because the next export then writes every well.
+
+The scope is passed into the one planner (`plan_gated_targets(..., split_by_well=, only_well=)`) rather than
+post-processed in the Qt layer, so the preview, the written files and the provenance manifest remain the same
+plan seen three ways. Both parameters default to today's behaviour, which also keeps the Optimal Sensor
+Placement export — the one other caller, and one that reads `plan.files[0]` — untouched.
+
+### Methodological decisions
+
+**The per-well number is a random draw within each well, with a reproducible seed, and that is unchanged.**
+Cells arrive in segmentation-label order, which correlates with size and position, so taking the first N per
+well would select on exactly the properties under study, silently and in every well at once. The seed is
+`sha256(order_seed : well)` — per well, so the same relative positions are not chosen everywhere, and sha256
+rather than `hash()`, which is salted per process — and `order_seed` comes from the draft round's id, so
+re-exporting a round targets the same cells it targeted before. A well holding fewer cells than the number
+keeps all of them, which is Herb's own sentence.
+
+**Splitting the files never changes which cells are targeted.** The split re-files targets; it does not
+re-select them. Two orderings inside the planner are what make that true, and both are load-bearing:
+
+- the fluorescence gate cap (`cap_gate_targets`, which keeps each group's extremes of fluorescence) is
+  applied **once over the whole slide, before** the split — applied per well it would multiply the gate cap by
+  the number of wells;
+- the well axis sits **outside** the focal-tile axis, so a tile cannot cross two wells. This is not
+  hypothetical: measured on a three-well fixture at `tile_um = 200`, one tile file held A1 and A2 together, so
+  tiling could never have stood in for a per-well split, and a split applied after tiling would have produced
+  "per-well" files holding another well's cells. The suffixes compose as `_A1_tile_c00_r00`.
+
+**Exporting one well alone plans the whole slide and then writes that well's rows.** This was the one real
+surprise of the build. The draw is order-DEPENDENT: `cap_cells_per_well` shuffles each well's cells *in the
+order they arrive*, and they arrive in the whole population's seeded visit order. Narrowing the planner's
+input to one well first therefore draws a *different* subsample of that well — measured on the build fixture,
+a disjoint set of five of A3's twelve cells. Since the property that matters is that "Only well A1" is
+exactly the A1 rows of the all-wells file (otherwise a single-well re-export points the laser somewhere
+else), the scope is applied after the draw. The consequence is honest rather than hidden: a single-well
+export's counts describe the slide's plan, and the preview's cell line now closes the arithmetic with a
+clause naming the cells kept in the other wells ("… 18 over the 5 cells to collect per well, 10 in the other
+wells → 5 exported").
+
+**Blanks: a well's file carries that well's blanks, and a blank placed between the wells is written to no
+per-well file.** A blank measures the substrate under its own well, and on this slide the bands it exists to
+subtract are the coverslip glass (~1097 and ~569 cm⁻¹, `docs/evidence/substrate-2026-07-21`). A PDMS point
+between two wells is therefore not a background for either of them, and duplicating it into every well's file
+would furnish a wrong background while silencing the existing "no blank will be written" warning — worse than
+saying the well has none. So the untagged blanks are counted (`n_blanks_unfiled`, and `blanks_unfiled` in the
+manifest) and named in the preview, and any well whose file would carry no blank at all is listed by name
+with a ⚠ in the preview and in the export log (`wells_without_blank`). The aggregate could not say this: two
+wells with blanks and one without still reports "blanks written: 2". A blank's well is read back from the
+point NAME through `pointlist_results.strip_well` — the same function the returned spectra are routed by —
+rather than by a second membership rule of the exporter's own.
+
+**The preview, the log line and the manifest state what will be written.** The preview says how many files
+and how many cells each well contributes; the export log line names the files (up to four, then "N files
+beside …") and repeats the per-well counts; the manifest already listed every written file and now also
+carries `counts.cells_exported_by_well` and, only for a non-default scope, an `export_scope` block. A default
+export's manifest is byte-identical to every one written before the scope existed, and the single-file log
+line is byte-identical to the wording the GUI-golden fingerprint pins.
+
+**`point_list_path` now names a file that exists.** A suffixed export — per well, per gate group, or focal
+tiles — writes nothing at the base path, and two features refuse outright on a path that is not there (the
+Coverage view and "Export remaining targets"). The state now records the first file actually written whenever
+the base is not one of them, as the per-band and sensor-placement exports already did. Session save and
+reveal-folder were already tolerant of the base path.
+
+**A focal band is not divided by the well scope, and the preview says so.** A band file is one focus plane of
+the whole slide, written straight out of the band plan, so the well scope does not apply to it. Rather than
+let a chooser appear to be set while doing nothing, the preview states it when a band is selected and a
+per-well scope is chosen. Two pre-existing gaps are recorded here rather than silently inherited: the
+Optimal Sensor Placement export calls the planner with no per-well number and no well stamp at all, so
+neither the number nor the scope binds there; and `src/gui_golden/targeting_setup.tree.txt` did not contain
+the "Maximum cells per well" row before this change, so its silence about the new rows is a fact about that
+golden, not coverage.
+
+### Verification
+
+New file `src/raman/targeting/test_export_per_well.py` (31 tests), written first and failing first. It
+covers the number on wells of DISTINCT size (3, 5 and 12 cells against a number of 5 → 3, 5, 5, with the
+uncapped run as the control), the same number drawing the same cells twice and not drawing the head of the
+list, each scope writing the files its name promises, the union of the per-well files equalling the single
+all-wells file cell for cell, point for point and coordinate for coordinate, "Only well A1" equalling that
+file's A1 rows through the REAL export onto disk, the manifest listing every written file, the log line and
+the preview stating the counts, the blanks rule and the no-blank warning, a focal-band export in each scope,
+and the rendered widgets themselves — the row's label, "All cells in the well" at 0, "500 cells" at 500, the
+hint line, the chooser's items and its disappearance on an image with no wells. A source-level scan asserts
+no user-visible string still says "Maximum cells per well".
+
+Each guard was mutation-proved: eleven statements were reverted one at a time (the per-well file's name, the
+split-before-tile ordering, the per-well blank filter, the only-well filter, the no-blank list, the chooser
+reaching the planner, `point_list_path`, the log line's per-well clause, the row's visibility, the choice
+being taken back, and the line that says so) and each turned a named test RED, with the unmutated control
+green before and after.
+
+Existing tests updated where the requested behaviour changed, and only there:
+`test_acquisition_panel_layout.py` (the label, and Points/cell now two rows below because the hint line sits
+between), `test_per_well_export.py` (the preview clause's wording), `test_opening_a_slide_cut_well.py` and
+`test_well_tags_and_estimates.py` (the renamed strings). Run green: the seven targeting export/window test
+files above plus `test_export_unification`, `test_targeting_export`, `test_band_plan_remembers_its_readouts`,
+`test_export_gate_warning_follows_alignment_and_readouts`, `test_exclude_outside_wells`,
+`test_sensor_placement`, `test_per_color_gating`, `test_focal_band_completion`, `test_slide_bundle`,
+`test_targeting_window`, `test_segment_inside_the_wells`, `test_slide_wells_panel`, `test_session_carryover`,
+`test_save_state`, `test_left_panels_simplified`; and the static guards `test_no_silent_duplicates`,
+`test_codebase_metrics`, `test_targeting_surface`, `test_no_bare_prints`, `test_research_notebook_toc`.
+Both operator flows pass on the native platform: `gui_flows --flow slide_wells --save-wells` (56/56) and
+`--flow slide_regions --save-wells` (38/38). The rendered panel was captured off the real window with a
+six-well slide loaded and the number set to 500: the row reads "Cells to collect per well: 500 cells" with
+the grey hint under it, and the export group shows "Wells to export: All wells — one file".
 
 ## 2026-09-22 — A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes
 

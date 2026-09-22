@@ -400,12 +400,14 @@ def test_no_integration_time_no_estimate_line():
     assert not [ln for ln in lines if "acquisition time" in ln.lower()]
 
 
-def test_the_preview_says_how_many_cells_the_cap_dropped():
+def test_the_preview_says_how_many_cells_were_left_out_and_names_the_control():
+    """The clause used to read "6 over the cap of 2/well" — a third name for the box the operator typed
+    2 into ("Maximum cells per well" being the second). One name now (2026-09-22)."""
     from raman.targeting.targeting_export import format_plan_preview
     lines = format_plan_preview(_capped(2).summary, calibrated=True, rms_um=0.0, rms_max=5.0,
                                 scope="all gated cells", gate_desc="No fluorescence gate",
                                 blanks_placed=0)
-    assert any("6" in ln and "cap" in ln.lower() for ln in lines), lines
+    assert any("6 over the 2 cells to collect per well" in ln for ln in lines), lines
 
 
 def test_the_export_button_path_honours_the_spin_box(tmp_path):
@@ -461,7 +463,7 @@ def test_the_export_panel_the_operator_reads_shows_the_time_and_the_cap(_app):
     text = _preview_win(cells, max_per_well=4, integration=2.0, accum=3)
     # 3 wells x 4 cells x 1 point = 12 spectra, at 2 s x 3 accumulations = 6 s each -> 1 min 12 s.
     assert "Estimated acquisition time: 1 min 12 s" in text, text
-    assert "18 over the cap of 4/well" in text, text
+    assert "18 over the 4 cells to collect per well" in text, text
 
 
 def test_the_export_panel_shows_no_time_when_no_integration_was_typed(_app):

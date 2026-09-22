@@ -2031,11 +2031,12 @@ class SlideRegionsMixin(_Base):
                 "Split this slide's segmentation across the coverslips and save each as a well, so "
                 "the Experiment window can compare them.")
         self._sync_seg_by_region_enabled()
-        # "Apply to" lists the named wells, so it follows every change to them. getattr: the panel's test
-        # stand-ins bind this method without the Segment Cells half of the window.
-        _scope_sync = getattr(self, "_sync_seg_scope_combo", None)
-        if callable(_scope_sync):
-            _scope_sync()
+        # "Apply to" and "Wells to export" both list the named wells, so both follow every change to
+        # them. getattr: the panel's test stand-ins bind this method without either half of the window.
+        for _sync_name in ("_sync_seg_scope_combo", "_sync_export_scope_combo"):
+            _scope_sync = getattr(self, _sync_name, None)
+            if callable(_scope_sync):
+                _scope_sync()
         if not regions and not dupes and not offframe:
             summary.setVisible(False)
             coverage.setVisible(False)

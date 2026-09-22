@@ -81,6 +81,20 @@ class PlanSummary:
     n_excluded_outside_wells: int = 0   # dropped because their centre is outside every well on a well
     # slide (excl_reason "outside_wells"): the slide's geometry, apart from both the debris rule and the
     # operator. Written to the manifest only when non-zero, so an image with no wells keeps its manifest.
+    n_files: int = 1             # point-list files this plan writes (1 = the single default file)
+    cells_by_well: dict = field(default_factory=dict)   # well -> distinct cells exported. Empty for a
+    # single-coverslip session, whose cells carry no ``well``. What the preview, the log line and the
+    # manifest all state per well, so none of the three can count differently from the files.
+    split_by_well: bool = False   # one point list PER WELL rather than one for the slide
+    only_well: str = ""           # this export is one named well alone ("" = every well)
+    n_not_in_scope_well: int = 0  # cells the draw kept in the OTHER wells, which a single-well export
+    # does not write. Recorded because the draw is planned over the whole slide even then (see
+    # plan_gated_targets step 3c), so without it the preview's cell arithmetic would not close.
+    n_blanks_unfiled: int = 0     # blanks placed in no exported well (between the wells, or in a well
+    # this export does not write): counted, never silently dropped, and stated in the preview.
+    wells_without_blank: tuple = ()   # wells whose own file would carry NO blank. The aggregate cannot
+    # say this — two wells with blanks and one without still reports "blanks written: 2" — and a well
+    # acquired with no measured background cannot be background-subtracted afterwards.
 
 
 @dataclass(frozen=True)
@@ -164,6 +178,21 @@ def _tile_files(cell_tgts, blanks, suffix, tile_um):
             for (c, r), cellpts, blpts in kept]
 
 
+def blanks_for_well(blanks, well):
+    """The blanks that belong in WELL's own point list: the ones whose name carries its tag.
+
+    A blank measures the substrate under its own well. On the PDMS slide the bands it is placed to
+    subtract are the coverslip GLASS (~1097 and ~569 cm-1, docs/evidence/substrate-2026-07-21), so a
+    blank placed on the PDMS between two wells is not a background for either of them, and one well's
+    blank is not another's. The well lives in the point NAME (``'{well}__blank_003'``, written by
+    ``pointlist_results.well_tagged_name``) because ``TargetPoint`` has no well field — read back here
+    through ``strip_well``, the same function the returned result is routed by, rather than by a second
+    membership rule of this module's own.
+    """
+    from raman.session.pointlist_results import strip_well
+    return [b for b in blanks if (strip_well(b.name)[0] or "") == str(well or "")]
+
+
 def _well_subsample_seed(order_seed, well) -> int:
     """A per-well seed for the sample-size draw, derived from the export's seed and the well id.
 
@@ -217,7 +246,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        blanks=None, fac=1.0, combine=True,
                        label_to_name: Optional[Callable[[str], str]] = None,
                        sampler: Optional[Callable] = None, order_seed=None,
-                       max_per_well=0):
+                       max_per_well=0, split_by_well=False, only_well=None):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -252,6 +281,19 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         tile traversal order too would fix that and keep one-focus-per-tile, at the cost
         of stage travel — a workflow trade-off for Herb, not one to make here.
 
+    split_by_well : one point list PER WELL instead of one for the whole slide — one WITec run per
+        coverslip. It re-FILES targets and never re-SELECTS them: the per-well files' cells are the
+        single file's cells, in the same order within each well, because the split happens AFTER the
+        per-well sample size and after the gate cap, on the targets those two already chose. Blanks are
+        the one thing it cannot inherit unchanged (see :func:`blanks_for_well`).
+    only_well : export ONE named well alone, or None for every well. Applied AFTER the per-well draw
+        (step 3c), never before it: the draw shuffles each well's cells in the order they ARRIVE, and
+        they arrive in the whole population's seeded visit order, so planning only one well's cells
+        would draw a different subsample of that well than the all-wells export drew. The whole slide
+        is therefore planned and one well's rows are written — which is what makes this file exactly
+        that well's rows of the all-wells file — and the counts describe the slide's plan, with
+        ``n_not_in_scope_well`` naming what was planned and not written.
+
     Returns a :class:`TargetPlan`.
     """
     import re as _re
@@ -265,6 +307,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
 
     from raman.imaging.debris_exclusion import REASON as _DEBRIS
     from raman.session.capture_split import OUTSIDE_WELLS as _OUT
+    only_well = str(only_well) if only_well else ""
     n_input = len(cells)
     kept = [c for c in cells if not c.get("excluded")]
     n_excluded_debris = sum(1 for c in cells if c.get("excluded") and c.get("excl_reason") == _DEBRIS)
@@ -296,10 +339,28 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     # — ~8,400 in-hull points on the real 18-well slide, which is not a day at the instrument.
     kept, n_dropped_over_cap = cap_cells_per_well(kept, int(max_per_well or 0), order_seed)
 
+    # 3c. ONE well alone, and only now. The draw above is order-DEPENDENT — cap_cells_per_well shuffles
+    # each well's cells in the order they arrive, and they arrive in the whole population's seeded visit
+    # order — so narrowing the input to one well first would draw a DIFFERENT subsample of that well
+    # than the all-wells export drew. Planning the whole slide and then writing one well's rows is what
+    # makes "Only well A1" exactly the A1 rows of the all-wells file, which is the property a re-export
+    # of a single well depends on. The counts therefore describe the whole slide's plan, and the cells
+    # kept in the other wells are counted so the arithmetic on the preview still closes.
+    n_not_in_scope_well = 0
+    if only_well:
+        _in_scope = [c for c in kept if str(c.get("well") or "") == only_well]
+        n_not_in_scope_well = len(kept) - len(_in_scope)
+        kept = _in_scope
+
+    # 4. cap each target group and decide the LOGICAL files — the gate-group axis — ONCE, over every
+    # well. Before any per-well split, and that ordering is what makes the split honest:
+    # cap_gate_targets keeps each group's extremes of fluorescence, so applied per well it would
+    # multiply the gate cap by the number of wells and the per-well files would stop holding the cells
+    # the one-file export holds.
     files = []
     groups = {}
+    logical = []                # [(file suffix, [(name prefix, cell), ...])]
     if g_targets:
-        # 4. cap each target group; build the logical files.
         g_capped = _flc.cap_gate_targets(kept, gates or {}, g_targets)
         by_id = {c.get("id"): c for c in kept}
         if combine:
@@ -309,27 +370,62 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                 pfx = _safe(label)
                 items.extend((f"{pfx}_", c) for c in subset)
                 groups[l2n(label)] = groups.get(l2n(label), 0) + len(subset)
-            cell_tgts = _stage_targets_for_cells(items, transform, fac, npts, sampler)
-            files.extend(_tile_files(cell_tgts, blanks, "", tile_um))
+            logical.append(("", items))
         else:
             for label, ids in g_capped.items():
                 subset = [by_id[i] for i in ids if i in by_id]
                 pfx = _safe(label)
                 groups[l2n(label)] = groups.get(l2n(label), 0) + len(subset)
-                cell_tgts = _stage_targets_for_cells(
-                    [(f"{pfx}_", c) for c in subset], transform, fac, npts, sampler)
-                files.extend(_tile_files(cell_tgts, blanks, f"_{pfx}", tile_um))
+                logical.append((f"_{pfx}", [(f"{pfx}_", c) for c in subset]))
     else:
         # no target group -> one file with every gated-in cell
-        cell_tgts = _stage_targets_for_cells(
-            [("", c) for c in kept], transform, fac, npts, sampler)
-        files.extend(_tile_files(cell_tgts, blanks, "", tile_um))
+        logical.append(("", [("", c) for c in kept]))
+
+    def _files_of(items, suffix, blank_pts):
+        cell_tgts = _stage_targets_for_cells(items, transform, fac, npts, sampler)
+        return _tile_files(cell_tgts, blank_pts, suffix, tile_um)
+
+    n_blanks_unfiled = 0
+    # One well alone is filed the same way a split's well is: its file is NAMED for the well (so it
+    # cannot overwrite the slide's own export, or another well's) and carries that well's blanks.
+    if split_by_well or only_well:
+        # 5. the WELL axis, outside the focal-tile axis: a tile can then never cross two wells
+        # (measured: at tile_um=200 one tile held A1 and A2 together) and the suffixes compose as
+        # `_A1_tile_c00_r00`. Wells in the slide's own order, as every other well-ordered surface.
+        wells = sorted({str(c.get("well") or "") for _sfx, its in logical for _p, c in its})
+        filed = set()
+        for suffix, items in logical:
+            for well in wells:
+                w_items = [it for it in items if str(it[1].get("well") or "") == well]
+                if not w_items:
+                    continue
+                w_blanks = blanks_for_well(blanks, well)
+                filed.update(id(b) for b in w_blanks)
+                files.extend(_files_of(w_items, f"_{well}{suffix}" if well else suffix, w_blanks))
+        n_blanks_unfiled = sum(1 for b in blanks if id(b) not in filed)
+    else:
+        for suffix, items in logical:
+            files.extend(_files_of(items, suffix, blanks))
 
     all_cell_tgts = [t for f in files for t in f.targets if t.kind == "cell"]
     n_cell_points = len(all_cell_tgts)
     n_cells_exported = len({t.source_label for t in all_cell_tgts})
     n_blank_written = sum(1 for f in files for t in f.targets if t.kind == "blank")
     n_tiles = len(files) if tile_um > 0 else 0
+    # Per well, read off the cell dicts rather than off the point names: the same field the draw and the
+    # split grouped on, so the preview, the log line and the manifest cannot report a division the files
+    # were not built from. Empty for a single-coverslip session, whose cells carry no well.
+    well_of = {int(c.get("id", 0)): str(c.get("well") or "") for c in kept}
+    cells_by_well = {}
+    for cid in {int(t.source_label) for t in all_cell_tgts}:
+        w = well_of.get(cid, "")
+        if w:
+            cells_by_well[w] = cells_by_well.get(w, 0) + 1
+    wells_without_blank = ()
+    if split_by_well or only_well:
+        from raman.session.pointlist_results import strip_well as _strip_well
+        blank_wells = {(_strip_well(b.name)[0] or "") for b in blanks}
+        wells_without_blank = tuple(w for w in sorted(cells_by_well) if w not in blank_wells)
 
     summary = PlanSummary(
         n_input=n_input,
@@ -350,6 +446,13 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         hull_dropped_by_well=hull_dropped_by_well,
         n_excluded_debris=n_excluded_debris,
         n_excluded_outside_wells=n_excluded_outside_wells,
+        n_files=len(files),
+        cells_by_well=cells_by_well,
+        split_by_well=bool(split_by_well),
+        only_well=only_well,
+        n_not_in_scope_well=n_not_in_scope_well,
+        n_blanks_unfiled=n_blanks_unfiled,
+        wells_without_blank=wells_without_blank,
     )
     return TargetPlan(tuple(files), summary)
 
@@ -364,6 +467,20 @@ def _count_by_well(cells) -> dict:
         if w:
             out[str(w)] = out.get(str(w), 0) + 1
     return out
+
+
+def per_well_count_text(counts, *, limit: int = 8) -> str:
+    """``"A1 3, A2 5, A3 5"`` — what each well contributes, in the slide's own well order.
+
+    ONE renderer for the preview, the export log line and the confirmation text, because those three
+    are read as the same statement and drifted apart once already over the blank counts. ``limit`` keeps
+    an 18-well slide's line readable and says how many wells are not shown rather than truncating
+    silently."""
+    items = sorted((counts or {}).items())
+    shown = ", ".join(f"{w} {n}" for w, n in items[:limit])
+    if len(items) > limit:
+        shown += f", …and {len(items) - limit} more well(s)"
+    return shown
 
 
 def hull_loss_by_well_lines(summary, *, limit: int = 8) -> list:
@@ -550,7 +667,8 @@ def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
 
 def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
                         scope: str, gate_desc: str, blanks_placed: int,
-                        pre_clipped: bool = False, seconds_per_spectrum=None):
+                        pre_clipped: bool = False, seconds_per_spectrum=None,
+                        scope_note: str = ""):
     """Human-readable preview LINES for the export panel, rendered straight from
     a plan's own summary (never recomputed). ``summary`` may be None when not
     calibrated. ``pre_clipped=True`` (a focal band, whose cells are already
@@ -565,6 +683,8 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
     instrument- and operator-dependent and were never measured, so it is an honest lower bound rather
     than a wall-clock prediction. Returns list[str]."""
     lines = [f"Scope: {scope}", f"Gate: {gate_desc}"]
+    if scope_note:                      # e.g. a band file is not divided by the chosen well scope
+        lines.append(scope_note)
     if not calibrated or summary is None:
         lines.append("Not calibrated — place ≥3 complete landmarks (pixel + "
                      "stage) to preview the hull clip and total point count.")
@@ -578,7 +698,11 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
         if s.n_gate_excluded:
             trust += f", {s.n_gate_excluded} gate-excluded"
         if s.n_dropped_over_cap:
-            trust += (f", {s.n_dropped_over_cap} over the cap of {s.max_per_well}/well")
+            # Named as the form names it. It used to read "over the cap of 4/well", a third name for
+            # the box the operator typed 4 into ("Maximum cells per well" being the second).
+            trust += (f", {s.n_dropped_over_cap} over the {s.max_per_well} cells to collect per well")
+        if s.n_not_in_scope_well:
+            trust += f", {s.n_not_in_scope_well} in the other wells"
         trust += f" → {s.n_cells_exported} exported"
         lines.append(trust)
     # Both numbers, always. "Blanks placed" is the operator's intent; the export writes a
@@ -590,6 +714,29 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
     if blanks_placed and not s.n_blanks_written:
         lines.append("⚠ No blank will be written to this export — the acquisition would have "
                      "no measured background.")
+    # What will be WRITTEN — how many files and which well each holds. The operator is about to run one
+    # WITec acquisition per file, so the file count is part of the plan, not an implementation detail.
+    if s.only_well:
+        lines.append(f"Only well {s.only_well}: 1 file, named for the well — "
+                     f"{s.n_cells_exported} cell(s). The other wells are planned but not written, so "
+                     f"this file holds exactly the {s.only_well} rows an all-wells export would.")
+    elif s.split_by_well:
+        lines.append(f"Files: {s.n_files} files, one per well — "
+                     f"{per_well_count_text(s.cells_by_well)} cell(s).")
+    elif s.cells_by_well:
+        lines.append(f"One file for every well — {per_well_count_text(s.cells_by_well)} cell(s).")
+    if s.split_by_well or s.only_well:
+        # Stated, not implicit: a blank measures the substrate under its OWN well (on this slide the
+        # bands it subtracts are the coverslip glass), so a blank placed between the wells is not a
+        # background for either of them and is written to no per-well file.
+        _bl = "Blanks: each well's file carries only the blanks placed in that well"
+        if s.n_blanks_unfiled:
+            _bl += (f"; {s.n_blanks_unfiled} blank(s) placed between the wells (or in a well this "
+                    f"export does not write) go into no file")
+        lines.append(_bl + ".")
+    if s.wells_without_blank:
+        lines.append(f"⚠ No blank in the file for well {', '.join(s.wells_without_blank)} — "
+                     f"that acquisition would have no measured background to subtract.")
     if s.n_tiles:
         lines.append(f"Focal tiles: {s.n_tiles}")
     # n_total_spectra is authoritative: the preview probe feeds the planner the
@@ -654,6 +801,9 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
             "over_per_well_cap": s.n_dropped_over_cap,
             "max_cells_per_well": s.max_per_well,
             "cells_exported": s.n_cells_exported,
+            # ...and per well, so a reader of one well's file can tell what the export as a whole did.
+            # Absent (not empty) for a single-coverslip export, whose cells carry no well.
+            **({"cells_exported_by_well": dict(s.cells_by_well)} if s.cells_by_well else {}),
             "cell_points": s.n_cell_points,
             "blanks": s.n_blanks,
             # What the FILES hold, alongside what was placed. The two differ (per-group
@@ -664,6 +814,12 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
         },
         "groups": dict(s.groups),
     }
+    # Which wells this export wrote, recorded only when it was not the plain one-file export: a default
+    # export's manifest stays byte-identical to every one written before the scope existed.
+    if s.split_by_well or s.only_well:
+        man["export_scope"] = {"split_by_well": bool(s.split_by_well), "only_well": s.only_well}
+        man["counts"]["blanks_unfiled"] = s.n_blanks_unfiled
+        man["counts"]["wells_without_blank"] = list(s.wells_without_blank)
     if sensor_placement is not None:
         man["sensor_placement"] = sensor_placement
     return man

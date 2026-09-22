@@ -2,8 +2,9 @@
 
 Three things his screenshot showed:
 
-1. "Maximum cells per well" belongs beside Points/cell and the time the two of them drive, in
-   "Acquisition & Time Estimate" — not in "Pipeline Parameters".
+1. "Cells to collect per well" (named "Maximum cells per well" until 2026-09-22) belongs beside
+   Points/cell and the time the two of them drive, in "Acquisition & Time Estimate" — not in
+   "Pipeline Parameters".
 2. The group titled "Acquisition & Time Estimate" read "Acquisition  Time Estimate": a QGroupBox title
    treats a lone "&" as a keyboard-shortcut marker and swallows it. "Fit Accuracy & Laser Spot" lost its
    ampersand the same way. A literal ampersand is written "&&".
@@ -31,7 +32,11 @@ def _group_holding(widget):
     return p
 
 
-def test_maximum_cells_per_well_sits_directly_above_points_per_cell(_app, tmp_path, monkeypatch):
+def test_cells_to_collect_per_well_sits_directly_above_points_per_cell(_app, tmp_path, monkeypatch):
+    """The row and its hint line, then Points/cell. The hint row was added with the rename (2026-09-22:
+    Herb did not recognise "Maximum cells per well" as a box to type 500 into), so Points/cell is now
+    two rows below rather than one — the adjacency being tested is still "nothing between them but the
+    hint that belongs to the row above"."""
     tw, _logged = _well_slide_window(tmp_path, monkeypatch)
     grp = _group_holding(tw._max_per_well_spin)
     assert grp is not None and grp.title() == "Acquisition && Time Estimate", \
@@ -39,9 +44,11 @@ def test_maximum_cells_per_well_sits_directly_above_points_per_cell(_app, tmp_pa
     form = [lay for lay in grp.findChildren(QFormLayout)
             if lay.indexOf(tw._max_per_well_spin) >= 0][0]
     row_cap, _role = form.getWidgetPosition(tw._max_per_well_spin)
+    row_hint, _role = form.getWidgetPosition(tw._max_per_well_hint)
     row_ppc, _role = form.getWidgetPosition(tw._pts_per_cell_spin)
-    assert row_ppc == row_cap + 1, f"Maximum cells per well is row {row_cap}, Points/cell row {row_ppc}"
-    assert form.labelForField(tw._max_per_well_spin).text() == "Maximum cells per well:"
+    assert (row_hint, row_ppc) == (row_cap + 1, row_cap + 2), (
+        f"Cells to collect per well is row {row_cap}, its hint row {row_hint}, Points/cell row {row_ppc}")
+    assert form.labelForField(tw._max_per_well_spin).text() == "Cells to collect per well:"
     root = tw._max_per_well_spin.window()          # TargetingWindow is a controller; its widgets hang here
     pipeline = [g for g in root.findChildren(QGroupBox) if g.title() == "Pipeline Parameters"]
     assert pipeline and not pipeline[0].isAncestorOf(tw._max_per_well_spin), \

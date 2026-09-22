@@ -156,7 +156,8 @@ class _TargetingSurface(Protocol):
     _sb_font: "QSpinBox"
     _blank_spin: "QSpinBox"
     _pts_per_cell_spin: "QSpinBox"
-    _max_per_well_spin: "QSpinBox"            # per-well sample size (0 = every cell)
+    _max_per_well_spin: "QSpinBox"            # cells to collect per well (0 = every cell)
+    _max_per_well_hint: "QLabel"              # the grey "type a number, for example 500" line under it
     _focal_tile_spin: "QSpinBox"              # hidden / legacy
     _spn_fl_dx: "QSpinBox"               # FL-to-BF alignment nudge, X, in full-res pixels
     _spn_fl_dy: "QSpinBox"               # FL-to-BF alignment nudge, Y, in full-res pixels
@@ -174,6 +175,8 @@ class _TargetingSurface(Protocol):
     _seg_fl_channel_combo: "QComboBox"   # which loaded color "Segment on" fluorescence uses (cid data)
     _seg_fl_choice: "str | None"         # the operator's chosen segmentation color (cid), kept across reloads
     _gate_channel_combo: "QComboBox"     # "Gate used for targeting": None or the gated color's cid
+    _export_scope_combo: "QComboBox"     # "Wells to export": all in one file, one file each, one well
+    _export_scope_row: "QWidget"         # that row, shown only on a slide with named wells
     _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
     _bc_target_combo: "QComboBox"
