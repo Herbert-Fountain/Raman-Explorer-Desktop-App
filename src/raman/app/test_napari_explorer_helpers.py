@@ -2030,33 +2030,39 @@ class TestTheSaveButtonSavesWhatIsInFront:
     The rule these tests pin: the floppy saves a session only when a session HOLDS something. With no
     bright field loaded there is nothing a .zip could contain, and the question is about a workflow
     the operator is not in.
+
+    Since 2026-09-22 the floppy never asks which well at all (``raman.app.floppy_save``; the real-object
+    tests are ``test_floppy_saves_the_experiment``). ``aimed`` counts any well prompt, which is now
+    always zero; it is kept so these tests still say out loud that no prompt happened.
     """
 
     @staticmethod
     def _ops(*, bf_loaded, experiment_open=True):
+        import types as _t
         calls = {"opened": 0, "aimed": 0, "session_saved": 0, "experiment_saved": 0}
         shared = {"state": {"bf_img": object()}} if bf_loaded else {"state": {}}
 
         def _open():
             calls["opened"] += 1
 
-        def _aim():
-            calls["aimed"] += 1
-            return True
-
         session_ops = {"save": lambda save_as=False: calls.__setitem__(
             "session_saved", calls["session_saved"] + 1)}
 
         class _Ctl:
+            targeting_window = None
+
             def experiment_folder(self):
                 return "/somewhere.rexp" if experiment_open else None
+
+            def get_experiment(self):
+                return _t.SimpleNamespace(folder="/somewhere.rexp", active_well_id=None, wells={})
 
             def save_experiment(self):
                 calls["experiment_saved"] += 1
                 return {"saved": True, "note": "written"}
 
         save, save_as = ne._make_session_toolbar_ops(
-            _open, session_ops, {"fn": _aim}, targeting_shared=shared, controller=_Ctl())
+            _open, session_ops, targeting_shared=shared, controller=_Ctl())
         return save, save_as, calls
 
     def test_with_no_images_loaded_the_floppy_does_not_ask_which_well_was_imaged(self):
@@ -2079,13 +2085,22 @@ class TestTheSaveButtonSavesWhatIsInFront:
         save()
         assert calls["experiment_saved"] == 1
 
-    def test_with_images_loaded_the_session_save_is_unchanged(self):
-        """THE CONTROL. The whole point of the floppy is still the session; a guard that saved the
-        experiment always would pass every test above and delete the feature."""
+    def test_with_images_loaded_and_no_experiment_the_session_save_is_unchanged(self):
+        """THE CONTROL. With no experiment open the floppy is still the session save; a guard that saved
+        the experiment always would pass every test above and delete the feature."""
+        save, _save_as, calls = self._ops(bf_loaded=True, experiment_open=False)
+        save()
+        assert calls["opened"] == 1 and calls["session_saved"] == 1
+        assert calls["experiment_saved"] == 0, "it saved an experiment that is not open"
+
+    def test_with_an_unfiled_image_in_an_experiment_it_saves_the_experiment_and_asks_nothing(self):
+        """CHANGED 2026-09-22 (was: "the session save is unchanged", which asked which well). An image
+        that is neither a named slide nor the well opened from the plate is filed under NO well by
+        guess: the experiment's index is saved, and no session is written anywhere."""
         save, _save_as, calls = self._ops(bf_loaded=True)
         save()
-        assert calls["opened"] == 1 and calls["aimed"] == 1 and calls["session_saved"] == 1
-        assert calls["experiment_saved"] == 0, "it saved the experiment instead of the session"
+        assert calls["experiment_saved"] == 1
+        assert calls["session_saved"] == 0 and calls["aimed"] == 0
 
     def test_with_no_images_and_no_experiment_nothing_is_invented(self):
         save, _save_as, calls = self._ops(bf_loaded=False, experiment_open=False)

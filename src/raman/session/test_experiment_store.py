@@ -13,6 +13,7 @@ import json
 
 import pytest
 
+from raman.session import experiment_store as _store_mod
 from raman.session.experiment import DEFAULT_GATE, WellHandle, well_status
 from raman.session.experiment_store import (
     INDEX_NAME,
@@ -132,6 +133,10 @@ def test_has_spectra_is_cached_so_painting_the_plate_opens_no_bundles(tmp_path):
     h.bundle_path = bundle_path_for(e, "A1")
     (folder / "wells" / "A1.zip").write_bytes(b"PK\x03\x04dummy")
     h.has_spectra = True
+    # The fact is cached against the stamp it was PROBED at, which every writer records. Since
+    # 2026-09-22 a fact with no probed stamp is written without one, so it is never paired with a file
+    # it was not read from (test_floppy_saves_the_experiment: the stale-index test).
+    h.bundle_stamp = _store_mod._stamp(h.bundle_path)
     write_index(e)
 
     back = load_experiment(str(folder))
@@ -150,6 +155,7 @@ def test_a_bundle_changed_underneath_invalidates_the_cached_fact(tmp_path):
     bundle = folder / "wells" / "A1.zip"
     bundle.write_bytes(b"PK\x03\x04")
     h.has_spectra = True
+    h.bundle_stamp = _store_mod._stamp(h.bundle_path)   # probed against THIS file
     write_index(e)
 
     bundle.write_bytes(b"PK\x03\x04 and then some more bytes")   # touched outside the app

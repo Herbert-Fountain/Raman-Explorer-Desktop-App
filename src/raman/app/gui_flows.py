@@ -1116,6 +1116,53 @@ def _flow_find_more_in_one_well(tw, root, placed_per_well):
     step("'Apply to' goes back to All wells", combo.currentData() == "", f"{combo.currentText()!r}")
 
 
+def _flow_floppy_on_named_slide(objs, tw, exp, wells):
+    """Press the menubar FLOPPY — the real button — on the slide whose wells are named.
+
+    OPERATOR REPORT 2026-09-22: here the floppy asked "Which well of <experiment> did you just image?",
+    and answering would have filed the whole slide as one well. It must save every well exactly as Save
+    Slide Wells does and ask NOTHING. Every question the dialogs module can ask is recorded and
+    declined (a real one is modal and would hang the flow), so a question is a failed step, not a hang.
+    """
+    import os as _os
+
+    from raman.app import dialogs
+    from raman.app import gui_probe
+    menubar = objs["viewer"].window._qt_window.menuBar()
+    btn = getattr(menubar, "_save_button", None)
+    if not step("the floppy is on the menubar", btn is not None):
+        return
+    asked = []
+    declines = {"choose_item": (None, False), "confirm": False, "question": False,
+                "get_save_file": "", "text_input": ("", False)}
+    originals = {name: getattr(dialogs, name) for name in declines}
+
+    def _decline(name):
+        def _rec(*a, **_k):
+            asked.append(f"{name}: {a[1:3]}")
+            return declines[name]
+        return _rec
+    stamps = {w: _os.stat(exp.wells[w].bundle_path).st_mtime_ns for w in wells
+              if exp.wells[w].bundle_path and _os.path.isfile(exp.wells[w].bundle_path)}
+    log_before = tw._status_box.toPlainText().count("Saved slide wells")
+    try:
+        for name in declines:
+            setattr(dialogs, name, _decline(name))
+        with DialogRecorder() as rec:
+            btn.click()
+            gui_probe.settle(1500)
+    finally:
+        for name, fn in originals.items():
+            setattr(dialogs, name, fn)
+    step("the floppy asks nothing on a slide whose wells are named", not asked, f"{asked}")
+    step("  ...and raises no warning", not rec.texts and not rec.errors, f"{rec.texts} {rec.errors}")
+    rewritten = [w for w, t in stamps.items() if _os.stat(exp.wells[w].bundle_path).st_mtime_ns != t]
+    step("  ...and saves every well again, as Save Slide Wells does",
+         sorted(rewritten) == sorted(wells), f"rewritten {sorted(rewritten)} of {sorted(wells)}")
+    step("  ...and puts the same per-well report in the log",
+         tw._status_box.toPlainText().count("Saved slide wells") == log_before + 1)
+
+
 def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False, wells=None,
                      shot=None, **_unused):
     """An operator with one slide of eighteen circular PDMS wells, start to finish.
@@ -1413,6 +1460,7 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
              src.get("kind") == "crop" and bool(src.get("roi"))
              and (src.get("shape") or {}).get("kind") == "circle",
              f"{src}")
+    _flow_floppy_on_named_slide(objs, tw, exp, saved)
 
     # The statistics are read through the SAME panel the operator reads, built the way the app builds
     # it — not by calling well_gate directly, which would prove only that the arithmetic runs.

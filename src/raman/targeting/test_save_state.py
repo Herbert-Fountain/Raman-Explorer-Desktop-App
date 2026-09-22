@@ -157,16 +157,15 @@ def test_save_icon_saves_silently_when_named():
     seen = []
     loaded = {"state": {"bf_img": object()}}
     silent, _prompting = _ne._make_session_toolbar_ops(
-        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
-        targeting_shared=loaded)
+        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, targeting_shared=loaded)
     silent()
     assert seen == [False], seen
     # the icon is wired to that silent handler, NOT an always-prompt one (the bug was save_as=True)
     assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session," in src
-    # ...and the save is aimed at a WELL first when an experiment is open, so the operator is asked
-    # which well they imaged rather than asked to invent a session filename.
-    assert "_aim_save_at_experiment(exp_save_hook)" in src
-    assert "def _aim_save_at_experiment(hook_holder)" in src
+    # ...and with an experiment open it never asks which well (2026-09-22: it asked over a whole slide
+    # whose wells were already named). What it saves then is pinned, on real objects, in
+    # raman/app/test_floppy_saves_the_experiment.py; here only that the prompt is gone for good.
+    assert "_ask_which_well" not in src and "did you just image" not in src
 
 
 def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
@@ -189,7 +188,7 @@ def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
 
     silent, _prompting = _ne._make_session_toolbar_ops(
         lambda: seen.append("built the panel"),
-        {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
+        {"save": lambda save_as=False: seen.append(save_as)},
         targeting_shared={}, controller=_Controller())
     silent()
     assert seen == [], f"a session was built or written with no bright field loaded: {seen}"

@@ -139,7 +139,12 @@ def _well_entry(folder: str, h: "WellHandle") -> dict:
         "bundle": _relativize(folder, h.bundle_path),
         "view": _relativize(folder, h.view_path),
         "has_spectra": h.has_spectra,
-        "stamp": _stamp(h.bundle_path),
+        # The stamp the fact was PROBED against, never the file's stamp now. Stamping the file as it
+        # is now beside a fact read from an older version of it paired "no spectra" with the bundle
+        # that has them, and a reopened experiment trusted that pair — a measured well read as
+        # unmeasured, and nothing then protected it from a re-cut. A fact with no probed stamp is
+        # written without one, so the next open probes the file again.
+        "stamp": h.bundle_stamp if h.has_spectra is not None else _stamp(h.bundle_path),
     }
     return {k: v for k, v in entry.items() if v not in (None, {}, )}
 
@@ -204,8 +209,12 @@ def _stamp(path: str | None) -> dict | None:
 
 #: Manifest keys whose presence means the bundle holds Raman. ``measured_ids`` is the direct record of
 #: which cells were measured; ``bands_collected`` covers a partially-merged acquisition; ``band_results``
-#: is the analysis payload itself.
+#: is the analysis payload itself. The app's own session writer keeps the first two inside
+#: ``manifest["display"]``, so both levels are read.
 _SPECTRA_KEYS = ("measured_ids", "bands_collected", "band_results")
+#: Zip members whose presence means the bundle holds Raman: the collected spectra themselves, and the
+#: committed acquisition rounds.
+_SPECTRA_MEMBERS = ("band_results.npz", "acquisition_sessions.json")
 
 
 def bundle_has_spectra(bundle_path: str):
@@ -223,12 +232,49 @@ def bundle_has_spectra(bundle_path: str):
     try:
         with zipfile.ZipFile(bundle_path) as z:
             manifest = _json.loads(z.read("manifest.json"))
+            names = set(z.namelist())
     except Exception:
         _logger.debug("could not probe %r for spectra", bundle_path, exc_info=True)
         return None
     if not isinstance(manifest, dict):
         return None
-    return any(manifest.get(k) for k in _SPECTRA_KEYS)
+    # Until 2026-09-22 only the TOP level was read, and the app writes measured_ids and bands_collected
+    # under "display" and the spectra as a member — so no bundle this build saved could ever read as
+    # measured, and a slide re-cut overwrote measured wells without a word.
+    display = manifest.get("display") if isinstance(manifest.get("display"), dict) else {}
+    return bool(any(manifest.get(k) for k in _SPECTRA_KEYS)
+                or any(display.get(k) for k in _SPECTRA_KEYS)
+                or any(m in names for m in _SPECTRA_MEMBERS))
+
+
+def recheck_spectra(exp: "Experiment", well_ids) -> dict:
+    """Re-probe each named well's bundle ON DISK, ignoring every cached fact, and return
+    ``{well_id: reason}`` for the wells that must not be overwritten.
+
+    For the one write that destroys what a bundle holds — re-cutting a slide's wells — a cache is not
+    good enough: the index's fact can predate a save, and the in-memory handle is never told when a
+    session save lands in its bundle. A bundle that holds Raman is protected; so is one that exists
+    but cannot be read, because "could not tell" must never be treated as "nothing to lose".
+    """
+    folder = _require_folder(exp)
+    kept = {}
+    for well_id in well_ids:
+        h = exp.wells.get(well_id)
+        canonical = os.path.join(folder, WELLS_DIR, f"{well_id}.zip")
+        path = (h.bundle_path if h is not None and h.bundle_path
+                else canonical if os.path.isfile(canonical) else None)
+        if not path:
+            continue
+        h = exp.ensure_well(well_id)
+        h.bundle_path = path
+        h.bundle_stamp = _stamp(path)
+        h.has_spectra = globals()["bundle_has_spectra"](path) if h.bundle_stamp else None
+        h.status = well_status(h)
+        if h.has_spectra:
+            kept[well_id] = "it holds Raman measurements"
+        elif h.has_spectra is None:
+            kept[well_id] = "its saved file could not be read"
+    return kept
 
 
 def sync_wells(exp: "Experiment") -> "Experiment":

@@ -790,7 +790,7 @@ def membership_delta(cells, before, after) -> dict:
 
 def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
                       materialize, compute_readouts, save_well, shapes=None,
-                      image_um_per_px=None, image_um_per_px_source=None) -> dict:
+                      image_um_per_px=None, image_um_per_px_source=None, wells=None) -> dict:
     """Distribute ONE parent-frame segmentation to its coverslip wells and write each. Qt-free: every
     app action is INJECTED, so the orchestration is testable without the live window.
 
@@ -821,10 +821,14 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
     the weight: a PDMS well slide has no fiducials, so there is no fit, and the image's own scale is
     the only one its cell areas can be reported at. A crop does not change µm/px
     (:mod:`raman.imaging.image_scale`), so the slide's value is the well's value.
+
+    ``wells`` limits which wells are WRITTEN (default: every region). The cells are still split over
+    every region, so a well left out — one that already holds measurements — keeps its own cells out
+    of ``unassigned`` rather than reporting them as lying between wells.
     """
     split = split_cells_by_region(parent_cells, regions, shapes)
     by_well = {}
-    for well_id in sorted(regions):
+    for well_id in sorted(regions if wells is None else set(wells) & set(regions)):
         materialize(well_id)
         ox, oy = float(regions[well_id][0]), float(regions[well_id][1])
         cells = split["by_well"][well_id]

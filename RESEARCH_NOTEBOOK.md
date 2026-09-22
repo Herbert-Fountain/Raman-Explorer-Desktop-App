@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-429 entries across 4 months, newest first — the same order as the notebook itself.
+430 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 72 entries
+### 2026-09 — 73 entries
 
+- 2026-09-22 — [The floppy saves the experiment and never asks which well; measured wells are never re-cut](#2026-09-22--the-floppy-saves-the-experiment-and-never-asks-which-well-measured-wells-are-never-re-cut)
 - 2026-09-22 — [A simpler Targeting Setup left column, where a hidden setting can never change the data unseen](#2026-09-22--a-simpler-targeting-setup-left-column-where-a-hidden-setting-can-never-change-the-data-unseen)
 - 2026-09-22 — [Moving the Explore stain threshold recolors every dot, not only the ones above the line](#2026-09-22--moving-the-explore-stain-threshold-recolors-every-dot-not-only-the-ones-above-the-line)
 - 2026-09-22 — [Maximum cells per well moves beside Points/cell, and the right-hand column stops cutting off its own right edge](#2026-09-22--maximum-cells-per-well-moves-beside-pointscell-and-the-right-hand-column-stops-cutting-off-its-own-right-edge)
@@ -463,6 +464,127 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — The floppy saves the experiment and never asks which well; measured wells are never re-cut
+
+### Motivation
+
+Herb had the experiment "Doxo Experiment 9_22_26" open and a whole culture-array slide loaded in Targeting
+Setup. Find Wells had found and named its wells, "Segment each well separately" was ticked, and 4025 cells were
+segmented. He pressed the floppy (Save) and was asked "Which well of “Doxo Experiment 9_22_26” did you just
+image?", with "A1 — empty" preselected. The question was left over from the one-image-per-well workflow and
+made no sense for a slide whose wells already had names. Answering it would have filed the WHOLE slide's session,
+all 4025 cells and every well's circle, as well A1, and every later press would have re-saved silently into that
+same well. So it was a trap for the data, not only an annoyance. What Herb wanted: the floppy saves the whole
+experiment, without asking.
+
+Mapping the save paths before changing them turned up a second, older fault that the new behaviour depends on.
+The check for "this well already holds measurements" could never be true for a well measured in this build. The
+check read `measured_ids` and `bands_collected` from the top level of a bundle's manifest, but the app's own
+session writer stores them under `manifest["display"]` and stores the spectra as a `band_results.npz` member.
+Pressing Save Slide Wells again after a slide-cut well had been measured therefore overwrote that well's bundle,
+and its Raman data with it, without a word. A probe confirmed it: `display.measured_ids` went from `[1, 2]` to
+nothing.
+
+### What was implemented
+
+**The floppy (and Ctrl+S) looks at what is loaded, saves everything that has a place to go, and asks
+nothing** (`raman/app/floppy_save.py`):
+
+- **No image loaded:** it saves the experiment's index, as before.
+- **A slide whose wells are named** (`slide_regions` present, and the image is not an opened well's window):
+  it does exactly what Save Slide Wells does, for every well, and writes the same per-well report to the status
+  box. Both callers now use one report writer (`slide_wells_report_lines`). Then it saves the index.
+- **A well opened from the plate:** it saves that well's bundle silently, as before, then the index. The
+  test for "this is the opened well" is now strict. The session must be aimed at that well's own bundle, and the
+  image on screen must BE that well: for a well cut from a slide, the image must be the size of that well's
+  region. `session_path` and the active well survive dropping a new bright field in, so without that check a
+  whole slide dropped into opened well B3 was silently written into B3's bundle.
+- **Any other image** (for example a slide before Find Wells): it saves the index and says so in one orange
+  sentence. The sentence says the image is not filed under a well yet, how to file it (Find Wells, or open a well
+  from the Experiment page), and that Save As keeps it as a session file meanwhile. No well is chosen.
+- **No experiment open:** the standalone session save is unchanged. It re-saves to the session's own file and
+  asks for a file name only the first time. Save As always asks for a file name, as before.
+
+The which-well prompt (`claim_session_for_well`, `_ask_which_well`) and the helper that guessed a well from the
+file name are removed. Nothing else called them.
+
+**Save Slide Wells (the button, and the floppy on a named slide) never re-cuts a measured well.** Before
+anything is written, every named well's bundle is probed again on disk, ignoring the index's cached fact
+(`experiment_store.recheck_spectra`). A well whose bundle holds Raman is left out of both the capture commit and
+the writes. So is a well whose bundle exists but cannot be read. The other wells are saved, and the report names
+each well left alone and why, in orange. The cells are still split over every region, so a skipped well's cells
+are not reported as lying between wells (`write_slide_wells(..., wells=)`). Previously one measured well blocked
+every well (the all-or-nothing refusal). In practice the refusal never fired at all, because of the probe bug.
+
+**The measurement check recognises app-written bundles.** `bundle_has_spectra` reads `measured_ids` and
+`bands_collected` at both levels of the manifest, and also counts `band_results.npz` and
+`acquisition_sessions.json` members. **The index no longer poisons its own cache:** a well's cached
+has-spectra fact is written beside the file stamp it was *probed* against, not the file's current stamp. Before,
+a fact left over from the cut ("no spectra"), written after the well was measured, was paired with the measured
+file's stamp, and a reopened experiment trusted it.
+
+**Failures are loud.** Every Save Slide Wells refusal now goes to the status box in orange as well as to its
+dialog. A well whose bundle could not be written is taken out of the saved counts and reported in red; it used to
+be counted as saved. A failed index write is reported in red. The floppy itself is guarded, so an unexpected
+error shows a warning and a red line instead of a Qt slot doing nothing. While the slide's images are kept and the
+wells written, the existing busy dialog is shown. The first save copies the capture into the experiment (about
+1.8 GB for the culture array), and on the UI thread that looked like a freeze.
+
+**The title tells the truth.** With an experiment open and no well open, the title used to show only whether the
+index was written, so it read "Saved" over a slide that was in no file at all. That was the "Saved" on Herb's
+screen. It now reads "Unsaved changes" while a loaded image has changes. After the floppy saves a slide's wells,
+an orange line says the slide itself is not stored in any well: its circles, its whole-slide segmentation, and
+any points or Raman results loaded on it. Save As keeps it as a session file.
+
+### Methodological decisions
+
+- **No well is ever chosen by guess.** The floppy files data under a well only when the well is already named:
+  by Find Wells on a slide, or by opening it from the plate. An image that is neither is not filed anywhere; the
+  operator is told how to file it.
+- **Measured wells are never overwritten by a re-cut.** Whether a well is measured is decided from its bundle on
+  disk at the moment of the write, never from a cache. A bundle that cannot be read counts as measured: "could
+  not tell" is never treated as "nothing to lose".
+- **What the floppy saves in each case** is listed above. It never writes the whole slide into a well, and it
+  never writes a session file the operator did not name.
+- **Not changed, and now visible:** Save Slide Wells does not store the slide session itself, so slide-level
+  state reaches no file until Save As. That state is the whole-slide segmentation, the named circles, the band
+  plan, the point list, blanks, gates, and Raman loaded on the slide with no well open. Whether the floppy should
+  also write the slide session into the experiment is left for Herb to decide. Meanwhile the title and the log
+  say that the slide is not saved, instead of implying it.
+- No computed quantity changes: fluorescence readouts, cell membership, and the crops written into each well are
+  the same as Save Slide Wells wrote before. The one difference is that a measured well is left alone.
+
+### Verification
+
+`src/raman/app/test_floppy_saves_the_experiment.py` (26 tests) drives a real `TargetingWindow` built offscreen,
+the real experiment controller (Save Slide Wells, Open Well), the real session writer, and a real experiment
+folder. Every prompt the dialogs module can show fails the test. Run against the old code, the tests reproduced
+Herb's prompt verbatim ("Which well of “Doxo” did you just image?"). The tests cover each case above:
+
+- a named slide saves all six wells with the button's exact report line;
+- an opened well is saved into its bundle, and its title reads "Well B3 — Saved";
+- an unfiled image gets the orange sentence and no well;
+- a whole slide dropped into opened B3, and a well forked out with Save As, are not written into B3;
+- no image saves the index;
+- a measured B3 keeps a byte-identical bundle through a re-cut while the other five are rewritten;
+- a stale index cannot make a measured well look unmeasured after a reopen;
+- a rotated colour's refusal is shown and logged;
+- failed bundle and index writes are reported in red;
+- an exception inside the floppy is shown;
+- the busy dialog is shown and taken down;
+- the probe's rules, with an empty-records control.
+
+Twenty-four mutations, each reverting one statement, each turned at least one test red. Three initially survived
+(the session-path half of the opened-well check, the index-error report line, and stamping a cut well's fact),
+and a test was added for each. Updated tests whose pinned behaviour changed: `test_napari_explorer_helpers.py`
+(a bright field loaded inside an experiment now saves the index and writes no session), `test_save_state.py`
+(the source pin on the removed aiming helper became a pin that the prompt is gone), and
+`session/test_experiment_store.py` (the two cache tests now record the stamp the fact was probed at, as every
+writer does). The GUI flow `slide_wells --save-wells` now clicks the real menubar floppy on the named slide and
+checks four things: nothing is asked, no warning appears, all six wells are rewritten, and the report is logged.
+With the slide case disabled, that step went red (51/53); with the fix, 53/53 passed, and `slide_regions
+--save-wells` passed 38/38. The named test files and static guards passed; the full suite was left to the lead.
 
 ## 2026-09-22 — A simpler Targeting Setup left column, where a hidden setting can never change the data unseen
 

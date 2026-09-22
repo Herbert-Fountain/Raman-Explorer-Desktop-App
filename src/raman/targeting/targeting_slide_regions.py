@@ -53,6 +53,40 @@ MAX_WELL_ROWS, MAX_WELL_COLS = len(_PLATE_ROWS), len(_PLATE_COL_NUMBERS)
 _FIND_WELLS_GROUP = "find_wells"
 
 
+def slide_wells_report_lines(report) -> list:
+    """The status-box lines for one Save Slide Wells report, as ``[(message, colour or None), ...]``.
+
+    ONE writer for both callers — the Save Slide Wells button and the floppy on a slide whose wells are
+    named — so the operator reads the same report whichever they pressed. Beside the per-well counts it
+    names every well that was NOT saved and why: one left as it was because it holds measurements
+    (orange, a protection working), one whose bundle could not be written (red, a failure), and an
+    experiment index that could not be written (red).
+    """
+    lines = []
+    by_well = report.get("by_well", {}) or {}
+    counts = ", ".join(f"{w}: {n}" for w, n in sorted(by_well.items()))
+    gap = report.get("unassigned", 0)
+    if by_well and not sum(by_well.values()):
+        # Saved as SETUP, before segmentation. Say what happened and what is still to come, rather
+        # than reporting "0 cells" as though something had gone wrong.
+        lines.append((f"Saved {len(by_well)} coverslip(s) as wells: {', '.join(sorted(by_well))}. "
+                      f"No cells yet — segment the slide, then press Save Slide Wells again to "
+                      f"distribute them.", None))
+    elif by_well:
+        lines.append((f"Saved slide wells — {counts}"
+                      + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."),
+                      None))
+    for well, why in sorted((report.get("left_as_they_were") or {}).items()):
+        lines.append((f"Left well {well} as it was, because {why}: cutting it again from the slide "
+                      f"would replace them.", "orange"))
+    for well, err in sorted((report.get("failed") or {}).items()):
+        lines.append((f"ERROR: well {well} could not be saved: {err}", "red"))
+    if report.get("index_error"):
+        lines.append((f"ERROR: the experiment index could not be written: {report['index_error']}",
+                      "red"))
+    return lines
+
+
 def regions_from_rows(rows):
     """``(regions, duplicates)`` from ``[(well_id, box), ...]``. A well named TWICE is refused.
 
@@ -1814,19 +1848,8 @@ class SlideRegionsMixin(_Base):
             _logger.exception("could not save the slide wells")
             dialogs.warn(self, f"The coverslips could not be saved as wells: {exc}")
             return
-        if report:
-            by_well = report.get("by_well", {}) or {}
-            counts = ", ".join(f"{w}: {n}" for w, n in sorted(by_well.items()))
-            gap = report.get("unassigned", 0)
-            if not sum(by_well.values()):
-                # Saved as SETUP, before segmentation. Say what happened and what is still to come,
-                # rather than reporting "0 cells" as though something had gone wrong.
-                self._log(f"Saved {len(by_well)} coverslip(s) as wells: {', '.join(sorted(by_well))}. "
-                          f"No cells yet — segment the slide, then press Save Slide Wells again to "
-                          f"distribute them.")
-            else:
-                self._log(f"Saved slide wells — {counts}"
-                          + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."))
+        for msg, colour in slide_wells_report_lines(report or {}):
+            self._log(msg, color=colour)
 
     def _sync_seg_by_region_enabled(self):
         """Keep the per-region checkbox enabled only while regions exist, and worded for the slide.

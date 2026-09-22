@@ -166,10 +166,14 @@ class SessionMixin(_Base):
             if _well:
                 _parts.append(f"Well {_well}")
                 _parts.append("Unsaved changes" if _dirty else "Saved")
-            elif self._state.get("experiment_saved") is True:
-                _parts.append("Saved")
             elif self._state.get("experiment_saved") is False:
                 _parts.append("NOT SAVED")
+            elif self._state.get("bf_img") is not None and _dirty:
+                # An image with no well open (a slide, or one not filed yet) is in NO file until Save
+                # As — saving its wells does not store the slide itself — so "Saved" would be false.
+                _parts.append("Unsaved changes")
+            elif self._state.get("experiment_saved") is True:
+                _parts.append("Saved")
             _title = "Raman Cell Explorer — " + " — ".join(_parts)
         elif _p:
             _title = (f"Raman Cell Explorer — {_os.path.basename(_p)} — "

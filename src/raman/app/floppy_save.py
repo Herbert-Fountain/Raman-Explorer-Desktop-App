@@ -1,0 +1,156 @@
+"""The floppy (and Ctrl+S): save everything that has a place to go, and never ask.
+
+OPERATOR REPORT 2026-09-22: with an experiment open and a whole culture-array slide loaded — its wells
+found and named by Find Wells, 4025 cells segmented — the floppy asked "Which well of <experiment> did
+you just image?", defaulting to "A1 — empty". The slide was not one well; answering would have filed the
+WHOLE slide's session as well A1. The question was a leftover from the one-image-per-well workflow, and
+the floppy is the one control an operator presses without reading, so it must never ask and never guess.
+
+What it saves, decided from what is loaded (:func:`classify`):
+
+``no experiment``  the standalone session save, unchanged: re-saves to the session's own file, and
+                   asks for a name only the first time (that is naming a file, not filing data).
+``no image``       the experiment's index.
+``slide``          a slide whose wells are named: exactly what Save Slide Wells saves, for every well,
+                   with the same per-well report in the status box; then the index. A well that holds
+                   Raman measurements is left as it was, and the report says so.
+``well``           a well opened from the plate, whose image IS that well: its bundle, silently; then
+                   the index.
+``unfiled``        an image that is neither: the index only, and one orange sentence saying the image
+                   is not filed under a well yet and how to file it. No well is ever chosen by guess.
+
+Everything it does is guarded: an exception inside a Qt slot does nothing visible, so a failure here is
+a warning dialog and a red line, never a silent no-op.
+"""
+from __future__ import annotations
+
+import os
+
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("raman.app")
+
+NO_EXPERIMENT, NO_IMAGE, SLIDE, WELL, UNFILED = "no experiment", "no image", "slide", "well", "unfiled"
+
+#: The one sentence for an image filed under no well. Says what was saved, why the image was not, how
+#: to file it, and what keeps it meanwhile.
+UNFILED_NOTE = ("Saved the experiment. This image is not filed under a well yet — find its wells (Find "
+                "Wells), or open a well from the Experiment page, then save again; Save As keeps it as "
+                "a session file meanwhile.")
+
+#: Said after a slide's wells are saved while the slide itself has changes no well carries.
+SLIDE_SESSION_NOTE = ("The wells are saved. The slide itself — its well circles, its whole-slide "
+                      "segmentation, and any points or Raman results loaded on it — is not part of any "
+                      "well; Save As keeps it as a session file.")
+
+
+def _same_path(a, b) -> bool:
+    if not a or not b:
+        return False
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _is_the_open_well(state, exp, bf) -> bool:
+    """Is the image on screen the well opened from the plate, with its save aimed at that well's bundle?
+
+    ``session_path`` and the active well survive a new bright field being dropped in, so "aimed at a
+    well" alone is not proof: the image must also BE that well. A well cut from a slide is its window
+    of the slide (the region's size); any other well is its own image, which a slide with named wells
+    is not.
+    """
+    from raman.session import experiment_store as _store
+    well_id = getattr(exp, "active_well_id", None)
+    if not well_id or not _same_path(state.get("session_path"), _store.bundle_path_for(exp, well_id)):
+        return False
+    handle = (getattr(exp, "wells", None) or {}).get(well_id)
+    roi = ((getattr(handle, "source", None) or {}).get("roi")) if handle is not None else None
+    if roi:
+        return tuple(int(n) for n in bf.shape[:2]) == (int(roi[3]), int(roi[2]))
+    return not state.get("slide_regions")
+
+
+def classify(state, exp) -> str:
+    """Which of the five cases the floppy is in. Pure: reads, never writes."""
+    if exp is None or getattr(exp, "folder", None) is None:
+        return NO_EXPERIMENT
+    bf = (state or {}).get("bf_img")
+    if bf is None:
+        return NO_IMAGE
+    if _is_the_open_well(state, exp, bf):
+        return WELL
+    if state.get("slide_regions"):
+        return SLIDE
+    return UNFILED
+
+
+def _flush_index(controller, log):
+    """Write the experiment index (and publish the outcome to the title). A failed write is loud."""
+    status = controller.save_experiment() or {}
+    if status.get("saved") is False:
+        log(f"ERROR: {status.get('note') or 'the experiment could not be saved.'}", "red")
+    return status
+
+
+def save(*, controller, targeting_shared, session_ops, open_targeting_setup_window):
+    """The floppy's whole behaviour; returns the case it handled. See the module docstring."""
+    from raman.targeting.targeting_slide_regions import slide_wells_report_lines
+    state = (targeting_shared or {}).get("state") or {}
+    folder = getattr(controller, "experiment_folder", None)
+    has_experiment = bool(callable(folder) and folder())
+    window = getattr(controller, "targeting_window", None)
+    _log_tw = getattr(window, "_log", None)
+
+    def log(msg, colour=None):
+        if callable(_log_tw):
+            _log_tw(msg, color=colour)
+
+    # Read WITHOUT building anything: open_targeting_setup_window CONSTRUCTS the panel and its state,
+    # so with no image loaded it must not run (the 2026-07-29 report — a session made out of nothing).
+    if state.get("bf_img") is None:
+        if has_experiment:
+            _flush_index(controller, log)
+            return NO_IMAGE
+        return NO_EXPERIMENT
+    kind = classify(state, controller.get_experiment() if has_experiment else None)
+    if kind == NO_EXPERIMENT:                     # the standalone session save, unchanged
+        open_targeting_setup_window()
+        op = session_ops.get("save")
+        if op:
+            op(save_as=False)
+        return kind
+    if kind == WELL:
+        _flush_index(controller, log)
+        open_targeting_setup_window()
+        op = session_ops.get("save")
+        if op:
+            op(save_as=False)                     # session_path is the well's bundle: no prompt
+        return kind
+    if kind == UNFILED:
+        if _flush_index(controller, log).get("saved") is not False:
+            log(UNFILED_NOTE, "orange")
+        return kind
+    if state.get("_saving"):
+        log("A save is still being written — press Save again when it finishes.", "orange")
+        return kind
+    report = controller.save_slide_wells()        # refusals are shown AND logged in there
+    for msg, colour in slide_wells_report_lines(report or {}):
+        log(msg, colour)
+    _flush_index(controller, log)
+    if report and state.get("_dirty"):
+        log(SLIDE_SESSION_NOTE, "orange")
+    return kind
+
+
+def guarded_save(owner=None, **kw):
+    """:func:`save` for a Qt slot: a failure is a warning dialog and a red line, never nothing."""
+    try:
+        return save(**kw)
+    except Exception as exc:
+        _logger.exception("the floppy save failed")
+        window = getattr(kw.get("controller"), "targeting_window", None)
+        _log_tw = getattr(window, "_log", None)
+        if callable(_log_tw):
+            _log_tw(f"ERROR: the save did not finish: {exc}", color="red")
+        from raman.app import dialogs
+        dialogs.warn(window or owner, f"The save did not finish: {exc}")
+        return None
