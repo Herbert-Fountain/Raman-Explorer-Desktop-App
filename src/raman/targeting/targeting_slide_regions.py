@@ -795,11 +795,20 @@ class SlideRegionsMixin(_Base):
             self._withdraw_well_geometry_scale()
         self._refresh_slide_regions_summary()
 
+    def _image_identity(self):
+        """Which image is open: its file AND, for a well cut from a slide, where in that file the well
+        is. The file alone no longer tells two wells apart — every well opened from an experiment that
+        keeps its slide once (``shared_capture``) reads the same kept file — and a scale remembered in
+        one well must not be put back in another."""
+        st = self._state or {}
+        origin = st.get("crop_origin")
+        return (st.get("bf_path"), tuple(origin) if origin is not None else None)
+
     def _standing_scale_key(self):
         """What stands in the image-scale slot right now, and on which image — what a held diameter
         entry was made over, and what a replaced scale is remembered with."""
         st = self._state or {}
-        return (st.get("image_um_per_px"), st.get("image_um_per_px_source"), st.get("bf_path"))
+        return (st.get("image_um_per_px"), st.get("image_um_per_px_source"), self._image_identity())
 
     def _measured_wells(self):
         """Every circle on the image as a ``{name: record}`` map — the outlines are the truth.
@@ -888,7 +897,7 @@ class SlideRegionsMixin(_Base):
     def _replaced_scale_here(self):
         """``(um_per_px, source)`` the wells' scale replaced on THIS image, or ``(None, None)``."""
         rep = getattr(self, "_well_scale_replaced", None)
-        if rep is None or rep[2] != (self._state or {}).get("bf_path"):
+        if rep is None or rep[2] != self._image_identity():
             return None, None
         return rep[0], rep[1]
 

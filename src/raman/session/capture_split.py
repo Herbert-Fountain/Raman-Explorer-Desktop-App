@@ -66,7 +66,7 @@ def register_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict |
 
 def commit_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict | None = None,
                    fl_collapse: dict | None = None, regions: dict,
-                   shapes: dict | None = None) -> str:
+                   shapes: dict | None = None, capture_id: str | None = None) -> str:
     """Register a slide capture and point each well at its region as ONE transaction; return the id.
 
     If the assignment is refused — an overlapping region, a well that already holds measurements, a
@@ -76,17 +76,28 @@ def commit_capture(exp, *, bf: str, fl: str | None = None, fl_channels: dict | N
     Experiment panel's Add-Multi-Well route and Targeting Setup's Slide Regions panel, so the
     register/assign/rollback rule lives and is tested in one place.
 
+    ``capture_id`` re-registers under a known id rather than minting one: Save Slide Wells names the
+    capture by its bright field's content (``shared_capture.capture_id_for``), so pressing it again
+    over the same slide re-points the wells at the same record instead of orphaning the last one. A
+    refused assignment then puts that id's PREVIOUS record back rather than popping it, because other
+    wells may still be cut from it.
+
     ``shapes`` is the optional ``{well_id: circle}`` sibling map (``slide_region_wells``), handed to
     :func:`assign_regions` so a well slide's wells are judged for overlap by their discs. An entry that
     cannot be read is cleaned to a rectangle there, so a malformed shape is judged by its box and can
     only be refused with a ``ValueError`` — which this rollback catches — never escape as a
     ``KeyError`` that would leave the capture behind.
     """
-    cap_id = register_capture(exp, bf=bf, fl=fl, fl_channels=fl_channels, fl_collapse=fl_collapse)
+    previous = (exp.captures or {}).get(capture_id) if capture_id else None
+    cap_id = register_capture(exp, bf=bf, fl=fl, fl_channels=fl_channels, fl_collapse=fl_collapse,
+                              capture_id=capture_id)
     try:
         assign_regions(exp, cap_id, regions, shapes)
     except ValueError:
-        exp.captures.pop(cap_id, None)
+        if previous is None:
+            exp.captures.pop(cap_id, None)
+        else:
+            exp.captures[cap_id] = previous
         raise
     return cap_id
 

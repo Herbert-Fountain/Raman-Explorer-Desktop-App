@@ -5,7 +5,8 @@ An experiment is a self-contained, movable folder (multi-well design §4)::
     Dox dose-response #3.rexp/
     ├── experiment.json      the index — small, fast to read, the DISPLAY authority
     ├── wells/A1.zip         a normal session bundle, today's exact format
-    └── views/A1.npz         the cross-well comparison record
+    ├── views/A1.npz         the cross-well comparison record
+    └── captures/<id>/       a slide's image files, kept ONCE for every well cut from it
 
 This module is the piece whose absence pinned the app to a single well: with the plate map serialised
 *inside* one session's ``.zip``, an experiment could not reference sibling wells, so only the loaded
@@ -13,12 +14,19 @@ session could ever be a well. The index is that missing container.
 
 **Why a folder of bundles and not one archive.** Each well bundle is written and read by the existing
 single-session path unchanged, so save/load/swap reuse it verbatim; saving one well never rewrites the
-other 23 (they run ~1.6 GB each); and a well stays independently openable and shareable.
+other 23 (they run ~1.6 GB each); and a well stays independently openable and shareable — with one
+exception since 2026-09-21: a well cut from a slide by Save Slide Wells REFERENCES the slide's image in
+``captures/`` instead of carrying a copy (:mod:`raman.session.shared_capture`; the culture array's 15
+wells held 11.6 GB of embedded bright field alone, and now hold 1.5 MB beside one 1.8 GB copy of its
+bright field and Blue), so it opens only inside its experiment folder, and says so when it cannot find
+its image. A File > Save As out of the experiment embeds the
+image again, so that copy stands alone.
 
-**Movability.** Everything internal (``bundle``, ``view``) is stored RELATIVE with forward slashes and
-resolved against the folder on load, so the folder can be renamed, copied or moved between machines.
-Image ``source`` paths are the deliberate exception — they point outside the folder, so they stay
-absolute (a well whose tiff has moved is reported, never silently blank).
+**Movability.** Everything internal (``bundle``, ``view``, and a capture's kept ``copy``) is stored
+RELATIVE with forward slashes and resolved against the folder on load, so the folder can be renamed,
+copied or moved between machines. Image ``source`` paths are the deliberate exception — they point
+outside the folder, so they stay absolute (a well whose tiff has moved is reported, never silently
+blank).
 
 **The cached fact.** Painting a 24-well plate must not open 24 zips, so the expensive question — does
 this well's bundle actually hold spectra? — is cached in the index next to a ``stamp`` of the bundle's

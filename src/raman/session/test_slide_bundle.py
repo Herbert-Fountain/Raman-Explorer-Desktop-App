@@ -10,6 +10,7 @@ member bound to the wrong colour's file is visible in its bytes.
 """
 import hashlib
 import json
+import os
 import zipfile
 
 import numpy as np
@@ -189,29 +190,51 @@ def test_crop_fl_state_cuts_every_colour_to_the_coverslip():
     assert cut["readout_flatfield"] == {"1": {"applied": True, "scope": "image"}}
 
 
-def test_reopening_a_coverslip_bundle_restores_its_colours_metadata_only_never_resampled(tmp_path):
-    """KNOWN LIMITATION, pinned so it stays loud (not fixed in this build). A coverslip bundle embeds
-    each colour's WHOLE capture file with ``bright_field.shape`` set to the crop, and the session read
-    does not yet cut the coverslip's window out of it: no roi or parent shape reaches the colour
-    readers. (The bright field's window IS cut since 2026-09-21 — ``session_io._bundle_bf_window``,
-    pinned below — the colours are not yet.) With the REAL per-colour reader each colour must fail
-    its bright-field size check and restore metadata-only with that reason. It must never be resampled
-    down to the crop, which would silently put the whole slide's pixels under the coverslip's cells.
-    When the follow-up threads the manifest origin and parent shape into the readers, rewrite this test
-    to assert each colour's plane is the coverslip's window."""
+def _ramp_colours(tmp_path):
+    """The slide's bright field plus all three colours, each colour's own plane a DISTINCT ramp (every
+    pixel a different value, and different per colour), so a window cut at the wrong place, or a plane
+    filed under the wrong colour, lands on different numbers."""
+    bf = tmp_path / "cap_BF.tif"
+    tifffile.imwrite(str(bf), np.zeros((_H, _W), np.uint16))
+    y, x = np.mgrid[0:_H, 0:_W]
+    fl, planes = {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}, {}
+    for k, slot in enumerate(fl_slots.SLOTS):
+        plane = (1000 + 7000 * k + y * 31 + x).astype(np.uint16)
+        rgb = np.zeros((_H, _W, 3), np.uint16)
+        rgb[..., slot.rgb_index] = plane
+        path = tmp_path / f"cap_{slot.label}.tif"
+        tifffile.imwrite(str(path), rgb, photometric="rgb")
+        planes[slot.cid] = plane
+        fl_slots.ensure_channel(fl, slot.cid).update(
+            plane=plane, path=str(path), orig_name=f"LaminB1_{slot.label}.tif",
+            name=f"Stain {slot.label}")
+    return str(bf), fl, planes
+
+
+def test_reopening_a_coverslip_bundle_gives_each_colour_its_window_fitted_on_the_whole_capture(tmp_path):
+    """Was pinned as a KNOWN LIMITATION: no roi or parent shape reached the colour readers, so each
+    colour of a reopened coverslip failed its size check against the crop and restored metadata-only
+    (and a crop whose aspect ratio matched the slide's would have had the WHOLE slide's pixels resampled
+    under its cells). Since 2026-09-21 the read hands each colour reader the well's window and the
+    capture's shape, as a never-saved crop well's read does: with the REAL per-colour reader each colour
+    is its own plane's window at the recorded origin, and its illumination model is fitted on the whole
+    capture plane (``capture_field``: the parent's shape, this well's origin)."""
+    from raman.imaging import fl_channels as _flc
     from raman.session import session_io
     from raman.targeting.targeting_display import DisplayMixin
-    bf, fl = _capture(tmp_path)
+    bf, fl, planes = _ramp_colours(tmp_path)
+    x0, y0, w, h = 37, 23, 120, 100
     out = tmp_path / "A2.zip"
-    sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[],
-                         landmarks=_LMS, crop_origin=(0, 0), um_per_px=0.42,
+    sb.write_well_bundle(out, bf_path=bf, crop_hw=(h, w), labels=None, cells=[],
+                         landmarks=_LMS, crop_origin=(x0, y0), um_per_px=0.42,
                          fl_channels=sb.slide_fl_channels(fl))
     max_reads = []
     bundle = session_io.read_session(
         str(out),
-        read_bf_arrays=lambda p, roi=None: {"path": p, "img": np.zeros((_H, _W), np.float32)},
+        read_bf_arrays=lambda p, roi=None: {"path": p, "img": np.zeros((h, w), np.float32)},
         read_fl_arrays=lambda *a, **k: max_reads.append(a),
-        read_fl_channel=lambda p, hw, rot, slot: DisplayMixin._read_fl_channel(None, p, hw, rot, slot),
+        read_fl_channel=lambda p, hw, rot, slot, **k: DisplayMixin._read_fl_channel(
+            None, p, hw, rot, slot, **k),
         exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
         results_embcache_path=lambda: tmp_path / "emb.npz")
     assert max_reads == [], "a per-colour (collapse 'plane') member was handed to the max-merge reader"
@@ -219,10 +242,57 @@ def test_reopening_a_coverslip_bundle_restores_its_colours_metadata_only_never_r
     assert sorted(items) == ["0", "1", "2"]
     for slot in fl_slots.SLOTS:
         it = items[slot.cid]
-        assert it["res"] is None, f"{slot.label}: the whole capture was decoded as the coverslip's image"
-        err = it["error"] or ""
-        assert "brightfield" in err and f"{_H}x{_W}" in err and "100x120" in err, (slot.label, err)
+        assert it["res"] is not None, f"{slot.label}: {it['error']}"
+        got = it["res"]["plane"]
+        assert np.array_equal(got, planes[slot.cid][y0:y0 + h, x0:x0 + w]), (
+            f"{slot.label}: the reopened colour is not its own plane's window at ({x0}, {y0})")
+        field = it["res"]["capture_field"]
+        assert field["shape"] == (_H, _W) and field["origin"] == (x0, y0), field
+        want = _flc.estimate_flatfield(planes[slot.cid])
+        got_model = field["model"]
+        assert want["ok"] and set(got_model) == set(want) and all(
+            np.array_equal(np.asarray(got_model[k]), np.asarray(want[k])) for k in want), (
+            f"{slot.label}: the illumination model was not fitted on the whole capture plane")
+        cropped = _flc.estimate_flatfield(planes[slot.cid][y0:y0 + h, x0:x0 + w])
+        assert not all(np.array_equal(np.asarray(cropped[k]), np.asarray(want[k])) for k in want), (
+            "control: a fit on the window alone must differ from the fit on the whole capture")
         assert it["meta"]["name"] == f"Stain {slot.label}", "the colour's metadata still restores"
+
+
+@pytest.mark.parametrize("w", [120, 150], ids=["well_shape_differs", "well_shares_the_slides_shape"])
+def test_a_colour_file_that_already_is_the_well_is_read_as_the_well(tmp_path, w):
+    """A colour added INSIDE an opened well from a well-sized export is saved as that file, beside a
+    bright field that is the whole capture. It is the well already, so no window is cut out of it (the
+    window would fall off it and the colour would be refused); a capture-sized colour still is. A 150 px
+    wide well has the slide's own 2:3 shape, so only the file's EXACT size says it is the well."""
+    from raman.session import session_io
+    from raman.targeting.targeting_display import DisplayMixin
+    bf, fl, planes = _ramp_colours(tmp_path)
+    x0, y0, h = 37, 23, 100
+    own = planes["2"][y0:y0 + h, x0:x0 + w] + 5            # the well's own Red export, its own pixels
+    rgb = np.zeros((h, w, 3), np.uint16)
+    rgb[..., 0] = own
+    red = tmp_path / "well_Red.tif"
+    tifffile.imwrite(str(red), rgb, photometric="rgb")
+    fl_slots.channel(fl, "2")["path"] = str(red)
+    out = tmp_path / "A2.zip"
+    sb.write_well_bundle(out, bf_path=bf, crop_hw=(h, w), labels=None, cells=[], landmarks=_LMS,
+                         crop_origin=(x0, y0), um_per_px=0.42, fl_channels=sb.slide_fl_channels(fl))
+    bundle = session_io.read_session(
+        str(out),
+        read_bf_arrays=lambda p, roi=None: {"path": p, "img": np.zeros((h, w), np.float32)},
+        read_fl_arrays=lambda *a, **k: None,
+        read_fl_channel=lambda p, hw, rot, slot, **k: DisplayMixin._read_fl_channel(
+            None, p, hw, rot, slot, **k),
+        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+        results_embcache_path=lambda: tmp_path / "emb.npz")
+    items = {str(it["meta"]["cid"]): it for it in bundle["fl_channels"]}
+    assert items["2"]["res"] is not None, items["2"]["error"]
+    assert np.array_equal(items["2"]["res"]["plane"], own), "the well's own export was cut again"
+    assert items["2"]["res"]["capture_field"] is None, "a fit on the well was passed off as the capture's"
+    blue = items["0"]["res"]                                 # control: a capture file is still windowed
+    assert np.array_equal(blue["plane"], planes["0"][y0:y0 + h, x0:x0 + w])
+    assert blue["capture_field"]["origin"] == (x0, y0)
 
 
 def test_a_bundle_with_landmark_pixels_refuses_to_be_written_without_its_frame(tmp_path):
@@ -283,6 +353,17 @@ def test_a_crop_wells_window_is_its_recorded_origin_and_shape(tmp_path):
     bf = _ramp_bf(tmp_path)
     man = sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(100, 120), landmarks=_LMS,
                                         um_per_px=0.42, crop_origin=(37, 23))
+    assert _window_of(man, bf) == ((37, 23, 120, 100), None)
+
+
+def test_a_fractional_crop_origin_is_cut_where_the_well_was_cut(tmp_path):
+    """A coverslip box dragged on the canvas has a fractional origin (the slide_regions flow measured
+    (115.33, 105.7)). Save Slide Wells cut the well's bright field, its labels and its view record at the
+    TRUNCATED origin (``int(v)``, as ``assign_regions`` stores the roi), so the reopen must cut there too:
+    rounding put the window a row below the labels saved beside it."""
+    bf = _ramp_bf(tmp_path)
+    man = sb.build_well_bundle_manifest(bf_filename="c.tif", crop_hw=(100, 120), landmarks=_LMS,
+                                        um_per_px=0.42, crop_origin=(37.4, 23.7))
     assert _window_of(man, bf) == ((37, 23, 120, 100), None)
 
 
@@ -377,3 +458,73 @@ def test_only_a_cut_well_stating_the_placeholder_objective_is_read_as_placeholde
     assert not sb.states_placeholder_acquisition(dict(old, acq_objective="20×")), "the slide's own"
     legacy = {k: v for k, v in old.items() if k != "acq_objective"}
     assert not sb.states_placeholder_acquisition(legacy), "a bundle from before the field existed"
+
+
+# ---- a well that REFERENCES its experiment's kept capture instead of embedding it (2026-09-21) -----
+
+def _kept_well(tmp_path, *, crop_origin=(37, 23), landmarks=_LMS):
+    """A reference bundle at ``<exp>/wells/A2.zip`` whose bright field and colours are kept once in
+    ``<exp>/captures/``. Returns ``(bundle path, experiment folder, kept refs)``."""
+    from raman.session import shared_capture as shc
+    bf, fl, _planes = _ramp_colours(tmp_path)
+    exp = tmp_path / "E.rexp"
+    (exp / "wells").mkdir(parents=True)
+    colours = sb.slide_fl_channels(fl)
+    kept = shc.keep_capture(str(exp), bf, {c["cid"]: c["path"] for c in colours})
+    out = exp / "wells" / "A2.zip"
+    sb.write_well_bundle(out, bf_path=None, shared=kept, bf_filename="Slide.tif", crop_hw=(100, 120),
+                         labels=None, cells=_cells(), landmarks=landmarks, crop_origin=crop_origin,
+                         um_per_px=0.42, fl_channels=colours)
+    return out, exp, kept
+
+
+def test_a_reference_bundle_holds_no_image_and_names_each_kept_file(tmp_path):
+    out, _exp, kept = _kept_well(tmp_path)
+    man, members = _manifest_and_members(out)
+    assert not [m for m in members if m.startswith(("bright_field", "fluorescence"))], members
+    assert man["schema_version"] == 5
+    bf = man["bright_field"]
+    assert bf["stored_as"] is None and bf["filename"] == "Slide.tif" and bf["shape"] == [100, 120]
+    assert bf["shared"] == dict(kept["bf"], capture=kept["capture"])
+    assert bf["sha256"] == kept["bf"]["sha256"]
+    for e in man["fluorescence_channels"]:
+        assert e["stored_as"] is None
+        assert e["shared"] == dict(kept["fl"][e["cid"]], capture=kept["capture"]), e
+    assert man["crop_origin"] == [37.0, 23.0]
+
+
+def test_a_reference_bundle_without_its_crop_origin_is_refused(tmp_path):
+    """Refused even with no landmark pixels to place (the other rule that asks for the origin): the
+    kept file is the whole capture, so without the origin nothing says where the well is."""
+    with pytest.raises(ValueError, match="references the experiment's kept capture needs crop_origin"):
+        _kept_well(tmp_path, crop_origin=None, landmarks=[])
+
+
+def test_write_session_zip_takes_either_the_bytes_or_the_reference_never_both(tmp_path):
+    from raman.session import session_io
+    out, _exp, _kept = _kept_well(tmp_path)
+    man, _members = _manifest_and_members(out)
+    bf = str(tmp_path / "cap_BF.tif")
+    for bf_path, block in ((bf, man["bright_field"]),                                  # both
+                           (None, {k: v for k, v in man["bright_field"].items() if k != "shared"})):
+        bad = dict(man, bright_field=dict(block), fluorescence_channels=[])
+        with pytest.raises(ValueError, match="EITHER bf_path"):
+            session_io.write_session_zip({"zip_path": str(tmp_path / "x.zip"), "manifest": bad,
+                                          "bf_path": bf_path, "bf_stored": "bright_field.tif"})
+    assert not (tmp_path / "x.zip").exists()
+
+
+def test_a_missing_kept_file_refuses_the_read_before_anything_is_extracted(tmp_path, monkeypatch):
+    from raman.session import session_io
+    from raman.session import shared_capture as shc
+    out, exp, kept = _kept_well(tmp_path)
+    os.remove(os.path.join(str(exp), *kept["fl"]["2"]["path"].split("/")))        # only the Red
+    began = []
+    monkeypatch.setattr(session_io, "_begin_session_scratch", lambda: began.append(1) or str(tmp_path))
+    with pytest.raises(shc.SharedCaptureError, match="Red fluorescence"):
+        session_io.read_session(
+            str(out), read_bf_arrays=lambda p, roi=None: pytest.fail("the bright field was decoded"),
+            read_fl_arrays=lambda *a, **k: None, read_fl_channel=lambda *a, **k: None,
+            exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+            results_embcache_path=lambda: tmp_path / "emb.npz")
+    assert began == [], "the session scratch was begun for a read that was going to be refused"

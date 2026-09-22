@@ -362,8 +362,14 @@ def test_save_slide_wells_cuts_every_colour_and_records_each_colours_file(tmp_pa
         with zipfile.ZipFile(str(tmp_path / "E.rexp" / "wells" / f"{well}.zip")) as zf:
             man = json.loads(zf.read("manifest.json"))
             members = set(zf.namelist())
-        assert {"fluorescence_blue.tif", "fluorescence_green.tif", "fluorescence_red.tif"} <= members
+        # Each colour's file is kept ONCE in the experiment folder and referenced, never embedded
+        # (2026-09-21): the reference names that colour's own file, byte for byte.
+        assert not [m for m in members if m.startswith("fluorescence")], members
         by_cid = {e["cid"]: e for e in man["fluorescence_channels"]}
+        for cid, path in files.items():
+            ref = by_cid[cid]["shared"]
+            kept = tmp_path / "E.rexp" / ref["path"]
+            assert kept.read_bytes() == open(path, "rb").read(), (well, cid)
         assert by_cid["0"]["readout_flatfield"] == {"applied": True, "method": "poly", "scope": "image"}
         assert by_cid["1"]["readout_flatfield"] is None
         assert by_cid["2"]["name"] == "Stain Red"

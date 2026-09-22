@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-425 entries across 4 months, newest first — the same order as the notebook itself.
+426 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 68 entries
+### 2026-09 — 69 entries
 
+- 2026-09-21 — [Save Slide Wells keeps the slide's images once per experiment, and every well points at that copy](#2026-09-21--save-slide-wells-keeps-the-slides-images-once-per-experiment-and-every-well-points-at-that-copy)
 - 2026-09-21 — [A whole-slide re-segmentation now withdraws the focal-band plan, which named the cells before it](#2026-09-21--a-whole-slide-re-segmentation-now-withdraws-the-focal-band-plan-which-named-the-cells-before-it)
 - 2026-09-21 — [Find Wells names each circle as the view shows it, and writes each well on its circle](#2026-09-21--find-wells-names-each-circle-as-the-view-shows-it-and-writes-each-well-on-its-circle)
 - 2026-09-21 — [A well segmented again says its new cells have no fluorescence readouts, and a hand-drawn cell never takes a replaced cell's id](#2026-09-21--a-well-segmented-again-says-its-new-cells-have-no-fluorescence-readouts-and-a-hand-drawn-cell-never-takes-a-replaced-cells-id)
@@ -459,6 +460,185 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-21 — Save Slide Wells keeps the slide's images once per experiment, and every well points at that copy
+
+### Motivation
+
+Save Slide Wells writes each coverslip or PDMS well as a reopenable session bundle. Until now each of those
+bundles re-embedded the WHOLE capture — the slide's bright field and every fluorescence colour's file — so
+that the loader could cut the well's window back out of it (the manifest records the crop's shape and
+origin). The same gigabytes were therefore written once per well. Measured on the 15-well culture array:
+the dry run's `wells/` folder, written earlier today by the previous build with the bright field only,
+holds 11,562,329,603 bytes; one well written with its Blue colour as well is 1,809,116,101 bytes, so the 15 wells with Blue come to
+about 27 GB by arithmetic. The 18-well slide's bright field alone is 2,517,708,199 bytes, about 45 GB over
+18 wells. The experiment index already recorded that all these wells share one capture. Herb's decision:
+store the slide's images ONCE per experiment and have every well cut from it point to that one copy.
+
+### What was implemented
+
+**The kept copy.** Save Slide Wells now copies the capture's files into the experiment folder, once, as
+`<experiment>.rexp/captures/<capture id>/bright_field-<sha16>.tif` and
+`…/fluorescence_blue-<sha16>.tif` (one file per colour; `<sha16>` is the first 16 hex digits of the file's
+SHA-256, and the original extension is kept, because the decoders are chosen by extension). The copy is
+made from the files the slide was loaded from, at the moment of the press, because the originals live on
+a drive that gets unplugged and a slide reopened from a saved session holds only a temporary extract. Each
+file is hashed, copied to `<name>.partial` while being hashed again (so a source that changed during the
+copy is refused), read back from disk and hashed a third time (so the disk holds those bytes), and only
+then moved into place. A file already kept with that size and hash is reused and never rewritten; one that
+no longer matches is replaced from the original. Nothing ever deletes a kept file. If the copy cannot be
+made, the operator is told why and no well is written (`raman.session.shared_capture`).
+
+**The capture id is the bright field's content** (`cap_` + its first 16 hex digits). Pressing Save Slide
+Wells again over the same slide therefore lands in the same folder, finds its files already kept, writes
+no second copy, and re-points the wells at the same capture record. Each press used to mint a new id and
+leave the previous record orphaned in the index. `capture_split.commit_capture` takes the id, and a refused
+re-commit now puts that id's previous record back rather than deleting it. The capture record in
+`experiment.json` gains a `copy` key naming the kept files, relative to the folder. The original `bf` and
+`fl_channels` paths stay beside it as provenance, so the index schema does not change.
+
+**The well bundle holds a reference instead of the images.** Its manifest, stamped session schema 5, records
+per file `{"path": "captures/<id>/<file>", "sha256", "size", "capture"}` in place of the embedded member
+(`bright_field.stored_as` and each colour's `stored_as` are `None`), beside the crop shape and crop origin
+it already recorded. The path is relative to the experiment folder, which for a bundle at
+`<experiment>/wells/<id>.zip` is the folder above `wells/`, so a renamed, moved or copied experiment folder
+keeps working. Only a bundle that holds a reference is stamped 5. Every embedding save (File > Save of an
+ordinary session, the slide-level session) still writes schema 4, so an older build keeps opening those.
+
+**Opening.** Before anything is extracted or decoded, each referenced file is found and fingerprinted. A
+missing or altered file refuses the whole open with a line that names the file expected, where it was
+looked for, and what to do: keep the well inside its experiment folder, or put the original back, or open
+the slide and press Save Slide Wells again. The open refuses as a whole even when only one colour's file is
+missing, and does not open metadata-only. A metadata-only colour would be saved later without its
+reference, and the well would silently lose its image. Open Well shows the refusal in a dialog and in the
+log, and the well that was open stays open and active. The session's remembered file name
+(`session_path`) is now set only after a read succeeds. Before, a refused read left it pointing at the
+refused well, so a later Save would have written the open well into the wrong file. A verified file is read
+in place, with no extraction.
+
+**The colours of a slide-cut well now open.** A reopened slide-cut well used to restore its colours
+metadata-only: no window or parent shape reached the colour reader, so the whole-slide colour failed its
+size check against the crop. This was pinned as a known limitation in `test_slide_bundle.py`. For a crop
+whose aspect ratio happened to match the slide's, the reader would instead have resampled the WHOLE slide's
+fluorescence onto the well's cells. The session read now hands each colour reader the well's window and the
+parent bright field's shape, exactly as a never-saved crop well is read (`WellSwapDriver._read_fl_colours`).
+The whole colour file is read, its plane is resampled to the parent's size, its illumination model is
+fitted over that whole parent plane, and only then is the window cut. This applies to kept-copy and
+embedded bundles alike, so both give the same pixels. One exception is decided from the file's header:
+a colour whose file is exactly the well's size — added inside an opened well from a well-sized export —
+already IS the well and is read as it is. Cutting the window out of it would fall off the image and
+refuse a colour that opened before.
+
+**Saving inside an opened well.** File > Save, Ctrl+S and a round commit write the reference back
+whenever the bundle being written reaches the same kept file through it, so a save no longer puts the
+whole capture back into the well. A Save As anywhere the reference would not reach (outside the
+experiment) embeds the images as before, so that copy stands alone.
+
+**The other readers.** The comparison-record repair (`view_repair`, run on every File > Open Experiment)
+and the full-resolution figure panel (`figure_board.read_full_panel`) read the kept copy, verified, where
+they read a member before. When the kept file is missing or altered, the repair leaves the record exactly as
+it is and logs why, and the figure panel raises the same refusal. Neither ever rebuilds from another image.
+
+**Two wells now read the same file.** The well-scale memory in Slide Regions used `bf_path` as the image's
+identity. Every well opened from one experiment now reads the same kept file, so a scale remembered in one
+well could have been put back in another. The identity is now the file together with the crop origin.
+
+**Two defects found on the way, both fixed.**
+
+1. A dragged coverslip box has a fractional origin. The slide_regions flow measured (115.33, 105.7). Save
+   Slide Wells cut the well's bright field, labels and view record at the truncated origin (`int(v)`,
+   which is also how `assign_regions` stores the roi), but the reopen cut at the ROUNDED origin: the window
+   was one row away from the labels saved beside it. The reopen now floors.
+2. Save Slide Wells pressed inside an opened well would have cut wells out of that well's window. The
+   boxes are in the window's frame, but the capture is the whole slide, and the well's own bundle would
+   have been overwritten with the wrong window. The test showed that press re-cutting B3 from its own
+   window. It is now refused, with the reason, whenever the image on screen is not the whole of its file.
+
+### Methodological decisions
+
+- **The fingerprint is the file's size, checked first, then its SHA-256 over every byte.** This is the same
+  hash every older manifest already records as `bright_field.sha256` for its embedded member. Measured on
+  this machine (warm file cache, local SSD; a cold cache and the USB drive were not measured): 1.16–1.26 s
+  for the 2,517,708,199-byte 18-well slide (about 2.2 GB/s); 0.40 s for the culture array's 770,727,271-byte
+  bright field and 0.54–0.55 s for its 1,038,101,191-byte Blue. Streaming that same bright field out of an
+  embedded bundle — what every embedded open paid — took 0.46–0.52 s measured the same way, so the check
+  costs about what it replaces. A sampled fingerprint (the size, the first and last MiB and 64 evenly spaced
+  64 KiB blocks, about 4 MiB) took 3 ms, but it would not see an in-place edit between its samples. A window
+  cut from such a file would be pixels the well's cells were never measured on, so the full hash was chosen.
+  An edit anywhere is refused: in the tests, one pixel deep inside the well's window (the kind of edit a
+  sampled scheme skips), a header byte that changes no pixel, and the last byte of the file. A file of
+  another size is refused before it is hashed.
+- **No stored number changes.** A slide-cut well's per-cell readouts (`fl`, `fl_raw`) and each colour's
+  `readout_flatfield` provenance are still the ones computed once on the slide, carried onto the cells. On
+  the real culture array, all 833 cells of A5 opened with readouts identical to those of the embedded well
+  built from the same inputs.
+- **What opening a well now holds, and one consequence to know.** Each colour of a reopened slide-cut well
+  now carries a capture-scoped illumination model (`capture_field`) fitted over the whole parent plane with
+  `estimate_flatfield`'s defaults: method `local`, no cell mask. That is the same model a never-saved crop
+  well has always held, and both obey "fit on the parent". It is NOT the model the slide's own readouts were
+  computed with: those used the method chosen on the slide, with the cells masked out (scope `image`). So
+  pressing Compute Per-Cell Readouts inside a reopened well gives scope-`capture` numbers that differ from
+  the slide's. That two-recipe difference already existed for never-saved wells; it is now reachable in
+  reopened wells too. It was not changed here, and it is recorded so that nobody reads a recomputed
+  in-well readout as the slide's.
+- **Older bundles open as before.** Every bundle saved before this change embeds its capture. It needs no
+  migration, and its members are read exactly as before. Two things now differ, both corrections: its
+  colours open with their windows instead of metadata-only, and a fractional crop origin is cut where the
+  well was cut. File > Save of such a well still re-embeds, as it did. Shrinking an existing experiment by
+  replacing its embedded copies with references is a separate step, and it deletes data, so it waits for
+  Herb.
+- **Portability, stated.** A slide-cut well now opens only inside its experiment folder. Moved or copied
+  as a whole folder it keeps working; a bundle copied out alone is refused with the reason. A build from
+  before this change cannot open a schema-5 well: it warns that the session is newer and then fails.
+
+### Verification
+
+On the real culture array, the real app booted headless
+(`scratchpad/shared_capture_build/real_run.py`; the dry run's real Cellpose cells injected, since
+segmentation is not under test). The run loaded the bright field (Add Tiff File), picked 10x, ran Find
+Wells (15 wells named), loaded the Blue, computed per-cell readouts on the slide (2,821 cells), and pressed
+Save Slide Wells into a fresh experiment:
+
+- **Disk.** `captures/` holds 1,808,828,462 bytes: the bright field (770,727,271) and the Blue
+  (1,038,101,191) once each, byte for byte. `wells/` for all 15 wells is 1,452,054 bytes (41,316–321,818
+  bytes per well). The embedded bundle of A5 alone, written from the same arguments, is 1,809,116,101
+  bytes. `views/` is 25,850,259 bytes, unchanged in kind.
+- **Time** (two runs). The first press took 6.6–7.1 s (hash, copy, read-back verify, 15 bundles, 15
+  records; source on the local SSD — a copy from the E: drive was not measured). The second press took
+  3.6–3.8 s and wrote no second copy (same files, same modification times, one capture record).
+- **Opening A5 from the kept copy.** It took 11.8–13.0 s, against 11.5–12.4 s for the embedded twin. The bright
+  field, the Blue window, the capture model, the 833 cells with their readouts and the provenance were all
+  array-identical between the two, and both were the slide's own A5 window. The capture model was fitted on
+  the 15268 x 25020 parent with origin (21132, 252). Split (`measure_open_parts.py`): verifying the two
+  kept files took 0.40 + 0.52 s; reading the Blue 0.82 s; selecting its plane 0.36 s; resampling it to the
+  parent 0.11 s; the whole-parent illumination fit 8.19 s. The fit dominates; it is the price of the colours
+  opening at all, and the same fit a never-saved crop well has always paid. Peak working set during the
+  open was 8.6 GB. Caching each kept colour's capture model beside it would remove the fit from every
+  open after the first; that is not done here.
+
+Tests:
+
+- `test_shared_capture.py` (19): the copy, reuse, repair, atomicity, refusals, the moved folder, a
+  reference that leaves the folder, a malformed reference, the capture id, and schema-5-only references.
+- `test_slide_wells_keep_one_capture.py` (13), through the real window and the real Save Slide Wells and
+  Open Well on `gui_flows.make_well_slide` with a Blue at two-thirds resolution. Covered: one kept copy
+  and six small bundles; a second press writes nothing; the reopened well equals the embedded well built
+  from the same arguments (bright field, Blue window, whole-parent model, cells, readouts, and readouts
+  recomputed from each); the moved folder opens; a missing kept file and two kinds of edit are refused with
+  nothing loaded; the record repair and the figure panel match the embedded reads; File > Save writes the
+  reference back; Save As out of the experiment embeds and opens with the experiment deleted; two wells
+  are two images; no wells are cut from a well's window.
+- `test_slide_bundle.py`: the known-limitation pin is rewritten, as it asked, to require each colour's own
+  window fitted on the whole capture; plus reference bundles, the bytes-or-reference rule, the refusal
+  before any extraction, the fractional origin, and a colour file that already is the well (with the
+  well's shape different from, and equal to, the slide's).
+- `test_capture_split.py`: re-commit under a known id, and the previous record restored after a refused
+  re-commit.
+- 39 single-statement mutations, one per guard, each turned its test red.
+- The GUI flows `slide_regions --save-wells` (38/38) and `slide_wells --save-wells` (48/48) pass.
+- The affected test files and the static guards pass after the last change: 2,820 passed and 2 skipped
+  (the whole `session` and `app` directories, the slide-well, session and window tests in `targeting`,
+  `core/test_app_state.py`, the six static guards and the notebook TOC check). The full suite was not run.
 
 ## 2026-09-21 — A whole-slide re-segmentation now withdraws the focal-band plan, which named the cells before it
 

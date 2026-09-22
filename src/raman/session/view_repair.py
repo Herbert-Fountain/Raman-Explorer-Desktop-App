@@ -70,6 +70,7 @@ import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.imaging.image_scale import SCALE_SOURCE_FIT
+from raman.session.shared_capture import SharedCaptureError
 from raman.session.well_view import fl_state_from_planes, write_view_record
 
 _logger = _get_logger("view_repair")
@@ -159,6 +160,40 @@ def _bundle_manifest(zf) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+class _KeptFile:
+    """An image a well bundle REFERENCES in its experiment's kept capture (session schema 5,
+    :mod:`raman.session.shared_capture`) rather than holding as a member. Stands where a member name
+    would, so the readers below take either; :meth:`path` fingerprints the file before it is read and
+    raises :class:`~raman.session.shared_capture.SharedCaptureError` when it is missing or altered —
+    never "absent", which would rebuild a well without its image and say nothing."""
+
+    def __init__(self, bundle_path, ref, what):
+        self.bundle_path, self.ref, self.what = bundle_path, ref, what
+
+    def path(self) -> str:
+        from raman.session.shared_capture import verify
+        return verify(self.bundle_path, self.ref, self.what)
+
+    def __str__(self):
+        return str((self.ref or {}).get("path") or "")
+
+
+def _member_data(zf, member):
+    """What a decoder is handed for ``member``: a zip member's BYTES, or a kept file's verified PATH
+    (read in place, never copied into memory whole just to be decoded)."""
+    if isinstance(member, _KeptFile):
+        return member.path()
+    return zf.read(member)
+
+
+def _bf_reference_member(zf, manifest):
+    """The bright field as a :class:`_KeptFile` when this bundle references it, else ``None``."""
+    from raman.session.shared_capture import reference_of
+    ref = reference_of((manifest or {}).get(_BF_STEM) if isinstance(manifest, dict) else None,
+                       manifest)
+    return None if ref is None else _KeptFile(zf.filename, ref, "bright field")
+
+
 def _bundle_member(zf, manifest, stem):
     """The member holding the ``stem`` image (``'bright_field'`` / ``'fluorescence'``), or ``None``.
 
@@ -169,8 +204,13 @@ def _bundle_member(zf, manifest, stem):
     ``.png`` original visible at all (see :data:`_BF_STEM`).
 
     Sorted, so a bundle that somehow holds two candidates resolves the same way every run rather than
-    on zip order.
+    on zip order. A bright field the manifest REFERENCES in the experiment's kept capture (schema 5)
+    is returned as a :class:`_KeptFile`, and no member is looked for.
     """
+    if stem == _BF_STEM:
+        kept = _bf_reference_member(zf, manifest)
+        if kept is not None:
+            return kept
     names = zf.namelist()
     block = (manifest or {}).get(stem) if isinstance(manifest, dict) else None
     stored = block.get("stored_as") if isinstance(block, dict) else None
@@ -186,7 +226,7 @@ def _bundle_member(zf, manifest, stem):
 def _decode_tiff(data):
     try:
         import tifffile
-        return tifffile.imread(io.BytesIO(data))
+        return tifffile.imread(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
     except Exception:
         _logger.debug("tifffile could not decode a bundled image", exc_info=True)
         return None
@@ -214,11 +254,11 @@ def _bundle_image(zf, member):
     if not member:
         return None
     try:
-        data = zf.read(member)
+        data = _member_data(zf, member)      # a kept file that is missing or altered RAISES, not None
     except (KeyError, OSError, zipfile.BadZipFile):
         _logger.debug("could not read %s", member, exc_info=True)
         return None
-    tiff_first = os.path.splitext(member)[1].lower() in _TIFF_EXTENSIONS
+    tiff_first = os.path.splitext(str(member))[1].lower() in _TIFF_EXTENSIONS
     for decode in ((_decode_tiff, _decode_other) if tiff_first else (_decode_other, _decode_tiff)):
         img = decode(data)
         if img is not None:
@@ -544,6 +584,7 @@ def _bundle_fl_entries(manifest) -> list:
     after which a save writes schema 4.
     """
     from raman.imaging import fl_slots as _fls
+    from raman.session.shared_capture import reference_of
     m = manifest if isinstance(manifest, dict) else {}
     listed = m.get("fluorescence_channels")
     if isinstance(listed, list):
@@ -566,7 +607,9 @@ def _bundle_fl_entries(manifest) -> list:
                         "rot": int(raw.get("rot") or 0) % 4, "collapse": collapse,
                         "name": str(raw.get("name") or ""),
                         "provenance": ({slot.cid: dict(prov)} if isinstance(prov, dict) else {}),
-                        "legacy": False})
+                        "legacy": False,
+                        # A reference to the experiment's kept copy (schema 5), or None.
+                        "shared": reference_of(raw, m)})
         return out
     block = m.get("fluorescence") if isinstance(m.get("fluorescence"), dict) else {}
     prov = block.get("readout_flatfield")
@@ -600,6 +643,8 @@ def _bundle_channel_member(zf, manifest, entry):
     """
     if entry.get("legacy"):
         return _bundle_member(zf, manifest, _FL_STEM)
+    if entry.get("shared") is not None:        # kept once in the experiment folder (schema 5)
+        return _KeptFile(zf.filename, entry["shared"], f"{_colour_label(entry)} fluorescence")
     stored = entry.get("stored_as")
     if not stored:
         return None
@@ -622,8 +667,10 @@ def _bundle_slot_plane(zf, member, slot_key, target_hw):
     allocates three full-size planes."""
     from raman.imaging import fl_slots as _fls
     from raman.imaging.fl_channels import resample_fl_to_bf
+    data = _member_data(zf, member)      # a kept file that is missing or altered RAISES, not None
     try:
-        arr, photometric_rgb = _fls.read_fl_file(io.BytesIO(zf.read(member)))
+        arr, photometric_rgb = _fls.read_fl_file(
+            io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
     except Exception:
         _logger.info("could not decode the bundled fluorescence %s", member, exc_info=True)
         return None
@@ -888,6 +935,11 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
                 return None
             bundled = _bundle_fl_planes(zf, np.asarray(bf).shape[:2], manifest,
                                         parent_hw=parent_hw, roi=roi)
+    except SharedCaptureError as exc:
+        # The well's image is kept once in the experiment folder and that file is missing or altered:
+        # the record is left exactly as it is (never rebuilt from another image) and reported.
+        _logger.warning("well %s: its record was not rebuilt. %s", well_id, exc)
+        return None
     except (OSError, ValueError, zipfile.BadZipFile):
         _logger.info("could not open bundle %s", bundle_path, exc_info=True)
         return None

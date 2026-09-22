@@ -351,6 +351,11 @@ class ImageState:
     the ~40 legacy ``_state["bf_img"]`` accesses keep working unchanged (dict-view shim)."""
     bf_img: object = None            # (H, W) float grayscale ndarray
     bf_path: object = None           # str path
+    # {"ref": manifest reference, "path": verified absolute path} when bf_path is the experiment's KEPT
+    # copy of a slide capture (a well opened from a schema-5 bundle, raman.session.shared_capture), so a
+    # Save writes the reference back instead of re-embedding the whole capture; None for any other load.
+    # Runtime only, written with bf_path by _apply_bf_loaded; routed so the well reset clears it.
+    bf_shared: object = None
     bf_orig_name: object = None      # original filename for display
     bf_base_levels: object = None    # (lo, hi) contrast levels computed at load
     # THE REGISTRATION SCALE: microns per pixel as measured by the WITec landmark fit
@@ -626,7 +631,7 @@ class AppState(MutableMapping):
             "group_stats_result", "field_reconstruction_result", "ask_results", "band_results",
             "background_spectrum")},
         **{k: "image" for k in (
-            "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px",
+            "bf_img", "bf_path", "bf_shared", "bf_orig_name", "bf_base_levels", "um_per_px",
             # Well-scoped for free (well_scoped_keys derives from _ROUTED): carrying image A's
             # microns-per-pixel into image B is exactly the corruption 7769bbf fixed for um_per_px.
             "image_um_per_px", "image_um_per_px_source",
