@@ -143,6 +143,13 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
         _slide_files.save_slide(controller=controller, window=window, state=state, log=log,
                                 landed=landed, done_line=_slide_files.UNFILED_SAVED)
         return kind
+    # A fresh load of a slide already saved in the experiment is refused for the slide (it would
+    # replace that session's work), so its wells are not cut from it either: asked BEFORE the cut.
+    refused = _slide_files.refusal_before_cut(controller.get_experiment(), state)
+    if refused:
+        _flush_index(controller, log)
+        _slide_files.say_unsaved(window, log, refused, "orange")
+        return kind
     report = controller.save_slide_wells()        # refusals are shown AND logged in there
     for msg, colour in slide_wells_report_lines(report or {}):
         log(msg, colour)

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-432 entries across 4 months, newest first — the same order as the notebook itself.
+433 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 75 entries
+### 2026-09 — 76 entries
 
+- 2026-09-22 — [A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes](#2026-09-22--a-saved-slide-stays-protected-on-every-route-save-as-the-wells-provenance-and-the-reopened-boxes)
 - 2026-09-22 — [The floppy saves the slide itself into the experiment, and the Experiment page opens it again](#2026-09-22--the-floppy-saves-the-slide-itself-into-the-experiment-and-the-experiment-page-opens-it-again)
 - 2026-09-22 — [A slide re-cut never replaces work the slide does not have](#2026-09-22--a-slide-re-cut-never-replaces-work-the-slide-does-not-have)
 - 2026-09-22 — [The floppy saves the experiment and never asks which well; measured wells are never re-cut](#2026-09-22--the-floppy-saves-the-experiment-and-never-asks-which-well-measured-wells-are-never-re-cut)
@@ -466,6 +467,97 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes
+
+### Motivation
+
+An adversarial review of the slide-session entry below (a round-trip lens and a real-app lens, the second on
+the real 0.77 GB culture array) found five places where the protection of a saved slide ended at the floppy.
+
+- **Save As offered the protected file.** When the floppy refuses to replace a saved slide with a fresh load
+  of the same image, its message recommends Save As. But after a slide save or Open Slide the session's own
+  file (`session_path`) is `slides/<capture id>.zip`, and it survives a new bright field, so Save As opened
+  on exactly that file. On the real array, accepting the proposal replaced a 2.99 MB slide session (15
+  circles, 4021 segmented cells, manual exclusions) with a 770.7 MB file holding a fresh session with no cells
+  and the bright field embedded a second time. The index's record of the slide was not updated.
+- **A refused slide save still re-cut every well.** The wells are cut first, on the UI thread, and the slide
+  rule was only asked afterwards, on the worker. On the real array, a fresh load with Find Wells run again
+  (15 circles, no cells) and one floppy press replaced all 15 well bundles' cells (4021 in total) with an empty
+  cut, while the slide itself was correctly left alone. Open Slide followed by the floppy recovered them, so
+  nothing was lost for good, but the refusal was inconsistent.
+- **Provenance after an unfiled save.** An image saved while filed under no well is kept in `captures/` but
+  no capture record is written. After Open Slide (the image on screen is now the kept copy) and Find Wells,
+  Save Slide Wells recorded the kept copy as the capture's source, so every well's capture record named
+  `captures/.../bright_field-….tif` instead of the acquisition file.
+- **A missing kept file was described as a well's.** Open Slide correctly refused, but the message said
+  "This well's bright field…" and advised keeping the slide file in the experiment's wells folder.
+- **The reopened boxes contradicted the scale.** Open Slide restored the 10x scale (0.7549 µm/px) correctly,
+  but the Imaging objective box read "20× (0.45)" directly under it and Expected wells read 18 against the 15
+  saved. Re-picking the objective from that state would have rewritten the scale. This was true of every
+  session reopen, not only slides.
+
+### What was implemented
+
+- **Only the floppy writes into an experiment's `slides` folder.** `experiment_store.in_slides_folder(path)`
+  recognises a file in a `slides` folder that sits beside an `experiment.json`. The ordinary session save
+  (`_save_session` without `into=`) no longer treats such a `session_path` as its own file: Save As proposes
+  the sessions folder instead, and a plain save (the experiment closed) asks for a name rather than writing
+  into the slide file without the experiment's rules. If the operator picks a file in the slides folder
+  anyway, nothing is written; an orange line and a warning say why and ask for a place outside it. The
+  floppy's refusal now says "use Save As and choose a file outside the slides folder".
+- **The slide rule is asked before the wells are cut.** `slide_files.refusal_before_cut` returns the same
+  refusal `SlideSave` would give. The floppy asks it before Save Slide Wells; when it refuses, no well is cut,
+  the index is flushed, the refusal is logged in orange with a warning ("…and its wells were not cut again
+  either, so each keeps what it holds"), and the title stays at Unsaved changes.
+- **The slide entry keeps each colour's acquisition path**, as `fl_sources` beside `bf_source`.
+  `keep_acquired_paths` falls back to these when the capture had no record before the cut, so a slide first
+  saved unfiled keeps its acquisition paths in the capture record after it is reopened and cut.
+- **A slide's kept-file refusal speaks of the slide.** `shared_capture.verify` recognises a container in a
+  `slides` folder and says "This slide's…", "keep cap_….zip in that experiment's slides folder". The well
+  wording is unchanged.
+- **The imaging boxes round-trip.** The display block now records what the Imaging objective, Camera
+  binning, Zoom and Expected wells boxes read, and the restore puts them back with signals blocked.
+
+### Methodological decisions
+
+- **Which copy wins is unchanged:** the slide file is replaced only by the session opened from it or last
+  saved to it. The fix extends that rule to the two routes that bypassed it (Save As and the wells cut in the
+  same press) rather than adding a second rule.
+- **The pre-cut check hashes only when it must.** It hashes the bright field on the UI thread only when the
+  experiment holds a slide file and the session on screen was not opened from or saved to one. In every other
+  case either nothing can be replaced or the image on screen is known to be that slide's (the marker is
+  cleared on every bright-field load). The only press that pays for the hash is the one that will be refused
+  or is the first save of a second slide in an experiment. Save Slide Wells still hashes once more itself.
+- **The imaging boxes are display, not the scale.** The scale in force is still `image_um_per_px` and its
+  source, restored from the manifest as before. The boxes are put back with signals blocked, so a scale that
+  came from the file's metadata or the well diameter is not re-derived from the restored objective. A
+  session saved before these keys existed keeps whatever the boxes read (the previous behaviour).
+- **No data values change.** No stored spectrum, cell, scale or fluorescence value is computed differently.
+  The fixes decide which file is written, which wells are cut, and what the provenance record and the boxes
+  say.
+
+### Verification
+
+Written test-first in `src/raman/app/test_slide_session_is_protected.py` (8 tests, all red before the fix):
+Save As after the refusal does not propose the slide file and leaves it byte-identical; a Save As onto a slide
+file is refused, with the control that a place outside the folder is written; a plain save whose session is a
+slide file asks for a name; a refused press leaves every well byte-identical, with the control that after Open
+Slide the same press re-cuts; an unfiled slide reopened and cut keeps the bright field's and the Blue colour's
+acquisition paths; a missing kept file is refused in words about the slide; Open Slide restores the objective,
+binning and expected wells from distinct values on screen; and a metadata scale is not replaced by the restored
+objective box. Each guard was mutation-proved by reverting one statement at a time (eight mutations, each
+turning at least one test red; the signals-blocked restore needed the last test to be caught). The affected
+files (floppy, slide, shared capture, experiment store, slide bundle, slide-wells panels, targeting window,
+session I/O, well swap: 679 tests) and the static guards pass.
+
+On the real culture array (the reviewer's probe experiment, 15 wells with 4021 cells), the fix was run
+through the real app: a fresh Add Tiff File of the same image, Find Wells (15 circles, no cells) and the
+floppy. The press took 1.27 s, including the bright-field hash the pre-cut check needed. It was refused in
+orange with a warning, the title stayed at Unsaved changes, the slide file was unchanged, and all 15 well
+bundles were byte-identical. That probe's own slide file could not be reopened, and the reason is itself
+evidence for the Save As finding: it is still the 770.7 MB, zero-circle file the reviewer's earlier Save As
+probe wrote over the saved slide before this fix.
 
 ## 2026-09-22 — The floppy saves the slide itself into the experiment, and the Experiment page opens it again
 

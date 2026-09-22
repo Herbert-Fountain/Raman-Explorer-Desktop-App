@@ -104,6 +104,19 @@ def slide_path_for(exp: "Experiment", capture_id: str) -> str:
     return os.path.join(_require_folder(exp), SLIDES_DIR, f"{cap}.zip")
 
 
+def in_slides_folder(path) -> bool:
+    """Is ``path`` inside an experiment's ``slides`` folder (the folder beside an ``experiment.json``)?
+
+    A slide file there is written only by the floppy, which names it from the image, keeps the images
+    referenced rather than embedded, and refuses to replace work that is not on screen. An ordinary
+    Save / Save As aimed there would bypass all three, so the session save asks where else to put it."""
+    if not path:
+        return False
+    where = os.path.dirname(os.path.abspath(str(path)))
+    return (os.path.normcase(os.path.basename(where)) == os.path.normcase(SLIDES_DIR)
+            and os.path.isfile(index_path(os.path.dirname(where))))
+
+
 def view_path_for(exp: "Experiment", well_id: str) -> str:
     """Where well ``well_id``'s cross-well comparison record belongs."""
     return os.path.join(_require_folder(exp), VIEWS_DIR, f"{well_id}.npz")

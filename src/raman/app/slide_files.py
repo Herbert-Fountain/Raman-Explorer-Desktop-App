@@ -60,12 +60,34 @@ def overwrite_allowed(target: str, current) -> bool:
     return not os.path.exists(str(target)) or _same(target, current)
 
 
-def refusal_message(target: str) -> str:
+def refusal_message(target: str, *, wells: bool = False) -> str:
+    nothing = ("Nothing was written for the slide, and its wells were not cut again either, so each "
+               "keeps what it holds." if wells else "Nothing was written for the slide.")
     return (f"The experiment already holds a saved session of this slide ({os.path.basename(target)} in "
             f"its slides folder), and the image on screen was loaded fresh from its file, so saving "
             f"would replace that session's segmentation, gates and results with what is on screen now. "
-            f"Nothing was written for the slide. To continue the saved work, open it with Open Slide on "
-            f"the Experiment page; to keep what is on screen as well, use Save As.")
+            f"{nothing} To continue the saved work, open it with Open Slide on the Experiment page; to "
+            f"keep what is on screen as well, use Save As and choose a file outside the slides folder.")
+
+
+def refusal_before_cut(exp, state):
+    """The refusal :class:`SlideSave` would give this press, decided BEFORE its wells are cut, or None.
+
+    The wells are cut first, on the UI thread, and the slide is written after, on the worker. A fresh
+    load of a slide that is already saved (Find Wells run again, no cells yet) is refused for the slide;
+    cutting its wells first would still replace every well's cells with that empty cut. So the same
+    rule is asked here. It needs the image's hash only when the experiment holds a slide file and the
+    session on screen is not one opened from or saved to it (``_slide_session_path``, cleared on every
+    bright-field load: when it is set, the image on screen IS that slide's, so the save is allowed)."""
+    if state.get("_slide_session_path") or not is_whole_image(state):
+        return None
+    from raman.session import experiment_store as _store
+    from raman.session import shared_capture as _shc
+    where = os.path.join(str(exp.folder), _store.SLIDES_DIR)
+    if not (os.path.isdir(where) and any(n.lower().endswith(".zip") for n in os.listdir(where))):
+        return None
+    target = _store.slide_path_for(exp, _shc.capture_id_for(_shc.file_sha256(state.get("bf_path"))))
+    return None if overwrite_allowed(target, None) else refusal_message(target, wells=True)
 
 
 def is_whole_image(state) -> bool:
@@ -128,7 +150,7 @@ class SlideSave:
         adopt_kept_refs(data, kept)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         data["zip_path"] = target
-        self.result = {"capture": cap, "target": target, "kept": kept}
+        self.result = {"capture": cap, "target": target, "kept": kept, "fl_files": fl_files}
 
     def done(self, res):
         self._on_done(res if isinstance(res, Exception) else self.result)
@@ -148,18 +170,28 @@ def keep_acquired_paths(exp, capture_id, prior: dict) -> None:
     so registering the capture from the files on screen would overwrite the record's original paths
     (the provenance, e.g. the E: drive export) with the kept copies' — losing where the data came from.
     Any path that now points inside ``captures/`` is put back to the one recorded before, when there was
-    one."""
+    one.
+
+    A capture first recorded HERE (the slide was saved unfiled, so no Save Slide Wells had recorded it,
+    then reopened and cut) has no record before; its slide entry kept where the images were acquired
+    (``bf_source``, ``fl_sources``), and those are put back instead."""
     rec = (exp.captures or {}).get(capture_id)
-    if not rec or not prior:
+    if not rec:
         return
+    slide = (getattr(exp, "slides", None) or {}).get(capture_id) or {}
+    prior = dict(prior or {})
+    before = dict(slide.get("fl_sources") or {}, **(prior.get("fl_channels") or {}))
+    if not prior.get("bf"):
+        prior["bf"] = slide.get("bf_source")
+    chans = rec.get("fl_channels") if isinstance(rec.get("fl_channels"), dict) else {}
+    if not prior.get("fl"):                   # the colour the record names first: its own source
+        prior["fl"] = next((before.get(c) for c, p in chans.items() if _same(p, rec.get("fl"))), None)
     for key in ("bf", "fl"):
         if _inside_captures(exp, rec.get(key)) and prior.get(key):
             rec[key] = prior[key]
-    chans, before = rec.get("fl_channels"), prior.get("fl_channels") or {}
-    if isinstance(chans, dict):
-        for cid, path in list(chans.items()):
-            if _inside_captures(exp, path) and before.get(cid):
-                chans[cid] = before[cid]
+    for cid, path in list(chans.items()):
+        if _inside_captures(exp, path) and before.get(cid):
+            chans[cid] = before[cid]
 
 
 def _record_slide(exp, state, result, bf_orig_name):
@@ -171,27 +203,39 @@ def _record_slide(exp, state, result, bf_orig_name):
     # Where the image came from, kept as provenance: after Open Slide the image on screen is the
     # experiment's own kept copy, which is not where it was acquired.
     source = (prior.get("bf_source") or (exp.captures.get(cap) or {}).get("bf")) if inside else bf_path
+    # Each colour's likewise: the file it was loaded from, or (for a kept copy) the source recorded
+    # before, this entry's or the capture's, so a capture first recorded after a reopen keeps them.
+    recorded = dict(((exp.captures.get(cap) or {}).get("fl_channels") or {}),
+                    **(prior.get("fl_sources") or {}))
+    fl_sources = {str(c): (recorded.get(str(c)) if _inside_captures(exp, p) else p)
+                  for c, p in (result.get("fl_files") or {}).items()}
     exp.slides = dict(exp.slides or {})
     exp.slides[cap] = {"file": target,
                        "saved": _dt.datetime.now().isoformat(timespec="seconds"),
                        "bf_name": bf_orig_name or os.path.basename(str(bf_path)),
                        "bf_source": source,
+                       "fl_sources": {c: p for c, p in fl_sources.items() if p},
                        "wells": sorted(state.get("slide_regions") or {})}
+
+
+def say_unsaved(window, log, msg, colour):
+    """A save that did not (all) land: a coloured line, a warning, and the title left at Unsaved."""
+    from raman.app import dialogs
+    log(msg, colour)
+    dialogs.warn(window, msg)
+    _mark = getattr(window, "_mark_dirty", None)
+    if callable(_mark):
+        _mark()
 
 
 def save_slide(*, controller, window, state, log, landed, done_line):
     """Write the slide session on screen into its experiment (off the UI thread). The title reads
     Saved only when this write, and everything the caller reports as ``landed`` (the wells and the
     index), have all landed; anything else is loud and leaves it at Unsaved changes."""
-    from raman.app import dialogs
     exp = controller.get_experiment()
 
     def _unsaved(msg, colour):
-        log(msg, colour)
-        dialogs.warn(window, msg)
-        _mark = getattr(window, "_mark_dirty", None)
-        if callable(_mark):
-            _mark()
+        say_unsaved(window, log, msg, colour)
 
     if not is_whole_image(state):
         log(WINDOW_NOT_A_SLIDE, "orange")

@@ -212,13 +212,20 @@ def verify(bundle_path: str, ref, what: str) -> str:
     path = resolve(bundle_path, ref, what)
     root = experiment_root(bundle_path)
     bundle = os.path.basename(str(bundle_path))
+    # A SLIDE's whole session (``<experiment>/slides/<capture id>.zip``, saved by the floppy) references
+    # the same kept files as its wells; its refusal says what it is and where it belongs.
+    slide = os.path.basename(os.path.dirname(os.path.abspath(str(bundle_path)))).lower() == "slides"
     if not os.path.isfile(path):
+        where = (f"A slide saved in its experiment opens only from its experiment folder: keep {bundle} "
+                 f"in that experiment's slides folder, and move or copy the whole experiment folder "
+                 f"(with its {CAPTURES_DIR} folder), never the slide's file on its own." if slide else
+                 f"A well cut from a slide opens only from its experiment folder: keep {bundle} in "
+                 f"that experiment's wells folder, and move or copy the whole experiment folder (with "
+                 f"its {CAPTURES_DIR} folder), never one well's file on its own.")
         raise SharedCaptureError(
-            f"This well's {what} is kept once for the whole experiment, and it is not there: it "
-            f"expected {ref['path']} inside the experiment folder {root}, and looked for it at "
-            f"{path}. Nothing was opened. A well cut from a slide opens only from its experiment "
-            f"folder: keep {bundle} in that experiment's wells folder, and move or copy the whole "
-            f"experiment folder (with its {CAPTURES_DIR} folder), never one well's file on its own.")
+            f"This {'slide' if slide else 'well'}'s {what} is kept once for the whole experiment, and "
+            f"it is not there: it expected {ref['path']} inside the experiment folder {root}, and "
+            f"looked for it at {path}. Nothing was opened. {where}")
     size = os.path.getsize(path)
     if size != ref["size"]:
         why = f"it holds {size:,} bytes where {ref['size']:,} were recorded"
@@ -226,6 +233,12 @@ def verify(bundle_path: str, ref, what: str) -> str:
         why = "its SHA-256 fingerprint over every byte is not the recorded one"
     else:
         return path
+    if slide:
+        raise SharedCaptureError(
+            f"This slide's {what} at {path} is not the image this slide was saved with: {why}, so the "
+            f"file was replaced or edited. Nothing was opened, because the slide's cells would sit over "
+            f"pixels they were never segmented on. Put the original file back (nothing in the "
+            f"experiment's {CAPTURES_DIR} folder may be edited).")
     raise SharedCaptureError(
         f"This well's {what} at {path} is not the image this well was cut from: {why}, so the file "
         f"was replaced or edited. Nothing was opened, because a window cut out of another image would "

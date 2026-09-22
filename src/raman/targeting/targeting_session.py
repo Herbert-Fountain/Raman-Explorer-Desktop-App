@@ -222,6 +222,12 @@ class SessionMixin(_Base):
         # set on load (_read_session) and, now, after a successful save (_on_done), so it persists across
         # re-saves within a run.
         _existing = self._state.get("session_path")
+        from raman.session.experiment_store import in_slides_folder as _in_slides
+        if into is None and _in_slides(_existing):
+            # After a slide save or Open Slide the session's file is the experiment's slide file, and it
+            # survives a new bright field. Only the floppy writes there (named from the image, images by
+            # reference, never over work not on screen), so this save asks for a place of its own.
+            _existing = None
         if into is not None:
             path = None                     # named on the worker, from the image's content (prepare)
         elif save_as or not _existing:
@@ -235,6 +241,14 @@ class SessionMixin(_Base):
                 return
             if not path.lower().endswith(".zip"):
                 path += ".zip"
+            if _in_slides(path):
+                _msg = ("Nothing was saved: that is the experiment's slides folder, which holds each "
+                        "slide's own session and is written only by Save (the floppy), so a saved slide "
+                        "is never replaced by work that is not on screen and its images are never stored "
+                        "twice. Choose a place outside the slides folder.")
+                self._log(_msg, color="orange")
+                dialogs.warn(self, _msg)
+                return
         else:
             path = _existing
 
@@ -297,6 +311,10 @@ class SessionMixin(_Base):
             # outlines locked after segmenting (a drag then pans instead of moving a well and re-filing
             # its cells), and whether each well is segmented on its own. A bright-field load resets both.
             **self._well_ticks_manifest(),
+            # What the Imaging objective / Camera binning / Zoom boxes and Expected wells read, so a
+            # reopened slide does not show "20x" beside the 10x scale it restored (display only: the
+            # scale itself is image_um_per_px + its source, restored by _restore_image_scale).
+            **self._imaging_controls_manifest(),
             # Banded analysis source: reference the merged npz so a reopened
             # session rehydrates the Explore/Results Raman analysis (the npz
             # lives in the output dir, not the bundle; None if it moved away).
@@ -609,6 +627,45 @@ class SessionMixin(_Base):
         return {"well_outlines_locked": bool(self._well_outlines_locked()),
                 "segment_each_region_separately": bool(_seg is not None and _seg.isChecked())}
 
+    def _imaging_controls_manifest(self):
+        """``{"imaging_objective", "imaging_binning", "imaging_zoom", "slide_wells_expected"}`` for the
+        display block: what those boxes read when the session was saved."""
+        out = {}
+        for key, name, read in (("imaging_objective", "_imaging_obj_combo", lambda w: w.currentText()),
+                                ("imaging_binning", "_imaging_bin_spin", lambda w: int(w.value())),
+                                ("imaging_zoom", "_imaging_zoom_spin", lambda w: float(w.value())),
+                                ("slide_wells_expected", "_slide_wells_expected",
+                                 lambda w: int(w.value()))):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                out[key] = read(widget)
+        return out
+
+    def _restore_imaging_controls(self, disp):
+        """Put back what :meth:`_imaging_controls_manifest` saved, SIGNALS BLOCKED: the boxes are made to
+        read what was picked, and the scale in force (already restored from the manifest, with its
+        source) is not re-derived from them. A session saved before they were recorded keeps what the
+        boxes read."""
+        for key, name, put in (("imaging_objective", "_imaging_obj_combo",
+                                lambda w, v: w.setCurrentText(str(v))),
+                               ("imaging_binning", "_imaging_bin_spin", lambda w, v: w.setValue(int(v))),
+                               ("imaging_zoom", "_imaging_zoom_spin", lambda w, v: w.setValue(float(v))),
+                               ("slide_wells_expected", "_slide_wells_expected",
+                                lambda w, v: w.setValue(int(v)))):
+            widget = getattr(self, name, None)
+            if widget is None or disp.get(key) is None:
+                continue
+            widget.blockSignals(True)
+            try:
+                put(widget, disp[key])
+            except (TypeError, ValueError):
+                _logger.debug("restoring %s skipped", key, exc_info=True)
+            finally:
+                widget.blockSignals(False)
+        _sync = getattr(self, "_sync_imaging_scale_rows", None)
+        if callable(_sync):                       # a binning or zoom other than 1 shows its row
+            _sync()
+
     def _restore_well_ticks(self, disp):
         """Put back the two ticks :meth:`_well_ticks_manifest` saved, after the boxes are on the image
         (the bright-field load unlocked them). A session saved before they were recorded keeps what the
@@ -871,6 +928,10 @@ class SessionMixin(_Base):
                 self._restore_well_ticks(_disp)
             except Exception:
                 _logger.debug("restoring the slide-wells ticks failed", exc_info=True)
+            try:
+                self._restore_imaging_controls(_disp)
+            except Exception:
+                _logger.debug("restoring the imaging objective boxes failed", exc_info=True)
 
         # Focal Z-banding: bring the bands + overlay back automatically (no
         # manual "Compute bands"). The plan holds a fitted surface that can't be
