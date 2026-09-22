@@ -8,13 +8,14 @@ for a well cut from a slide, reusing the low-level writer ``session_io.write_ses
 Two things make it a CROP well's bundle rather than a file well's, and both match what
 ``view_repair`` expects when it later cuts the well back out:
 
-* **It embeds the whole capture's bright field and EACH fluorescence colour's FILE**, not the crop — a
-  crop well re-embeds the capture it was cut from, one member per colour (``fluorescence_<colour><ext>``,
-  session schema 4), and the manifest records the CROP's shape so the loader knows what window to take.
-  It also records the crop's ORIGIN, because the landmark pixels beside it are in the crop's own frame
-  and nothing else in a bundle says which frame that is. The shared capture id is not here: it lives in
-  the experiment index (the well's ``source``), set by
-  :func:`raman.session.capture_split.assign_regions`.
+* **It carries the whole capture's bright field and EACH fluorescence colour's FILE**, not the crop,
+  and the manifest records the CROP's shape so the loader knows what window to take. It also records
+  the crop's ORIGIN, because the landmark pixels beside it are in the crop's own frame and nothing else
+  in a bundle says which frame that is. Save Slide Wells (since 2026-09-21) keeps those files ONCE in
+  the experiment folder and writes a REFERENCE to them per file (``shared=``, session schema 5, see
+  :mod:`raman.session.shared_capture`); without ``shared`` the files are EMBEDDED, one member per
+  colour (``fluorescence_<colour><ext>``, session schema 4) — the layout every well written before then
+  has, which still opens exactly as it did.
 * **It records the slide's landmarks and fitted pixel size**, so ``view_repair._calibration_ran``
   accepts the well's scale honestly — this is the first path that gives a slide-cut well a real
   calibration, and the guard exists because a bare ``pixel_size_um`` cannot be trusted without the
@@ -191,14 +192,29 @@ def _well_circle_block(well_id, well_circle, crop_origin):
     return {str(well_id): shape}
 
 
+def _shared_block(ref, capture_id):
+    """One file's manifest reference: where it is kept, relative to the experiment folder, its
+    fingerprint and the capture it belongs to (:mod:`raman.session.shared_capture`)."""
+    return {"path": str(ref["path"]), "sha256": str(ref["sha256"]), "size": int(ref["size"]),
+            "capture": str(capture_id)}
+
+
 def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, crop_origin=None,
                                seg_params=None, fl_channels=(), readout_flatfield=None,
                                acquisition=None, well_id=None, well_circle=None,
-                               image_um_per_px=None, image_um_per_px_source=None) -> dict:
-    """The manifest for a slide-cut well's bundle (session schema 4). ``crop_hw`` is the well's own
-    ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right window out of the
-    embedded capture; the landmarks and ``pixel_size_um`` are the slide's, so the calibration is the
-    honest one.
+                               image_um_per_px=None, image_um_per_px_source=None,
+                               shared=None) -> dict:
+    """The manifest for a slide-cut well's bundle (session schema 4, or 5 with ``shared``). ``crop_hw``
+    is the well's own ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right
+    window out of the capture; the landmarks and ``pixel_size_um`` are the slide's, so the calibration
+    is the honest one.
+
+    ``shared`` is ``{"capture": id, "bf": ref, "fl": {cid: ref}}`` (refs from
+    :func:`raman.session.shared_capture.store`): the bright field, and each colour ``fl`` names, is then
+    recorded as a reference to the experiment's kept copy (``stored_as`` None, a ``shared`` block, the
+    file's own ``sha256``) instead of a member, and the manifest is stamped schema 5. A crop origin is
+    required with it: the kept file is the whole capture, and without the origin no reader can say
+    where the well is.
 
     ``fl_channels`` are :func:`slide_fl_channels` descriptors, each already given its member name as
     ``stored_as`` (``None`` for a colour with no file). One ``fluorescence_channels`` entry is written
@@ -227,25 +243,46 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
             "crop_origin=(x, y) — the well's roi origin in the capture, which "
             "capture_split.write_slide_wells leaves in state['crop_origin'] — or crop_origin=(0, 0) "
             "for a bundle whose image IS the parent.")
+    if shared is not None and crop_origin is None:
+        raise ValueError("a well bundle that references the experiment's kept capture needs "
+                         "crop_origin: the kept file is the whole capture, and the origin is the only "
+                         "record of where in it this well is.")
     h, w = int(crop_hw[0]), int(crop_hw[1])
     from raman.imaging.image_scale import measurement_scale
     img_upp, img_src = measurement_scale({"image_um_per_px": image_um_per_px,
                                           "image_um_per_px_source": image_um_per_px_source})
     prov = readout_flatfield or {}
-    entries = [{
-        "cid": ch["cid"], "slot": ch["slot"], "filename": ch.get("filename"),
-        "stored_as": ch.get("stored_as"), "sha256": None, "rot": int(ch.get("rot") or 0),
-        "offset": list(ch.get("offset") or [0, 0]), "name": ch.get("name") or "",
-        "mode": ch.get("mode") or "intensity", "collapse": ch.get("collapse") or "plane",
-        "shape": ch.get("shape"),
-        "readout_flatfield": (dict(prov.get(ch["cid"])) if prov.get(ch["cid"]) else None),
-    } for ch in fl_channels]
+    fl_refs = (shared or {}).get("fl") or {}
+    entries = []
+    for ch in fl_channels:
+        ref = fl_refs.get(ch["cid"])
+        entry = {
+            "cid": ch["cid"], "slot": ch["slot"], "filename": ch.get("filename"),
+            "stored_as": None if ref else ch.get("stored_as"),
+            "sha256": str(ref["sha256"]) if ref else None, "rot": int(ch.get("rot") or 0),
+            "offset": list(ch.get("offset") or [0, 0]), "name": ch.get("name") or "",
+            "mode": ch.get("mode") or "intensity", "collapse": ch.get("collapse") or "plane",
+            "shape": ch.get("shape"),
+            "readout_flatfield": (dict(prov.get(ch["cid"])) if prov.get(ch["cid"]) else None),
+        }
+        if ref:
+            entry["shared"] = _shared_block(ref, shared["capture"])
+        entries.append(entry)
+    if shared is not None:
+        from raman.session.shared_capture import REFERENCE_SCHEMA_VERSION
+        bf_ref = shared["bf"]
+        bright_field = {"filename": bf_filename, "stored_as": None, "sha256": str(bf_ref["sha256"]),
+                        "shape": [h, w], "shared": _shared_block(bf_ref, shared["capture"])}
+        schema = REFERENCE_SCHEMA_VERSION
+    else:
+        bright_field = {"filename": bf_filename, "stored_as": "bright_field.tif", "sha256": None,
+                        "shape": [h, w]}
+        schema = _SCHEMA_VERSION
     return {
-        "schema_version": _SCHEMA_VERSION,
+        "schema_version": schema,
         "app": "raman_cell_explorer.targeting_setup",
         "created": "",                                # stamped by the caller if it wants a timestamp
-        "bright_field": {"filename": bf_filename, "stored_as": "bright_field.tif",
-                         "sha256": None, "shape": [h, w]},
+        "bright_field": bright_field,
         "landmarks": [{"label": lm.get("label"),
                        "pixel": (list(lm["pixel"]) if lm.get("pixel") else None),
                        "stage": (list(lm["stage"]) if lm.get("stage") else None),
@@ -279,13 +316,20 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
 def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, um_per_px,
                       crop_origin=None, seg_params=None, fl_channels=(),
                       readout_flatfield=None, acquisition=None, well_id=None, well_circle=None,
-                      image_um_per_px=None, image_um_per_px_source=None) -> str:
+                      image_um_per_px=None, image_um_per_px_source=None, shared=None,
+                      bf_filename=None) -> str:
     """Write one coverslip's full session bundle to ``zip_path`` and return the path.
 
     ``bf_path`` is the CAPTURE's bright field (the whole slide), and each ``fl_channels`` descriptor
-    (:func:`slide_fl_channels`) names one colour's CAPTURE file — the bundle embeds them whole, as a
-    crop well's bundle does, each colour as its own member ``fluorescence_<colour><ext>`` keeping the
-    file's own extension. ``labels`` is the segmentation mask cropped to this well (region-local,
+    (:func:`slide_fl_channels`) names one colour's CAPTURE file. Without ``shared`` the bundle embeds
+    them whole, as a crop well's bundle did before 2026-09-21, each colour as its own member
+    ``fluorescence_<colour><ext>`` keeping the file's own extension. With ``shared`` —
+    ``{"capture": id, "bf": ref, "fl": {cid: ref}}``, the experiment's kept copies
+    (:func:`raman.session.shared_capture.store`) — nothing is embedded: the manifest references them
+    (schema 5) and ``bf_path`` may be ``None``. ``bf_filename`` is the name the bright field shows as
+    (the operator's original file name); it defaults to ``bf_path``'s basename.
+
+    ``labels`` is the segmentation mask cropped to this well (region-local,
     carrying the well's cell ids). ``cells`` are the well's cells translated into its own frame.
     ``readout_flatfield`` is the slide's per-colour provenance ``{cid: prov}``. ``crop_origin`` is the
     well's roi origin in the capture — the frame its ``landmarks`` pixels are relative to; it is refused
@@ -294,22 +338,25 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
     the slide's measurement scale (see :func:`build_well_bundle_manifest`).
     """
     from raman.session.session_io import write_session_zip
+    fl_refs = (shared or {}).get("fl") or {}
     channels = []
     for ch in fl_channels or ():
         entry = dict(ch)
         path = entry.get("path")
         ext = (_os.path.splitext(str(path))[1] or ".tif") if path else ""
-        entry["stored_as"] = f"fluorescence_{entry.get('slot')}{ext}" if path else None
+        embed = path and entry.get("cid") not in fl_refs
+        entry["stored_as"] = f"fluorescence_{entry.get('slot')}{ext}" if embed else None
         channels.append(entry)
     manifest = build_well_bundle_manifest(
-        bf_filename=_os.path.basename(str(bf_path)), crop_hw=crop_hw, landmarks=landmarks,
+        bf_filename=bf_filename or _os.path.basename(str(bf_path)), crop_hw=crop_hw,
+        landmarks=landmarks,
         um_per_px=um_per_px, crop_origin=crop_origin, seg_params=seg_params, fl_channels=channels,
         readout_flatfield=readout_flatfield, acquisition=acquisition, well_id=well_id,
         well_circle=well_circle, image_um_per_px=image_um_per_px,
-        image_um_per_px_source=image_um_per_px_source)
+        image_um_per_px_source=image_um_per_px_source, shared=shared)
     data = {
         "zip_path": str(zip_path), "manifest": manifest,
-        "bf_path": str(bf_path), "bf_stored": "bright_field.tif",
+        "bf_path": None if shared is not None else str(bf_path), "bf_stored": "bright_field.tif",
         "fl_members": [{"cid": ch["cid"], "path": str(ch["path"]), "stored_as": ch["stored_as"]}
                        for ch in channels if ch.get("stored_as")],
         "labels": (np.ascontiguousarray(labels) if labels is not None else None),

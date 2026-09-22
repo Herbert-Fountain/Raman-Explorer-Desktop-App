@@ -219,6 +219,14 @@ class SessionMixin(_Base):
         # (landmark stage coords are saved in the manifest 'landmarks' below)
         bf_ext = _os.path.splitext(bf_path)[1].lower() or ".png"
         bf_stored = "bright_field" + bf_ext
+        # A well cut from a slide whose image is KEPT ONCE in its experiment folder (schema 5) is saved
+        # back into that experiment as the same reference, never as a fresh copy of the whole capture;
+        # saved anywhere its reference would not reach (a Save As out of the experiment) it embeds the
+        # bytes as before, so that bundle stands alone. shared_capture.reference_holds decides both.
+        from raman.session import shared_capture as _shc
+        _bf_kept = self._state.get("bf_shared") or {}
+        _bf_ref = (_bf_kept.get("ref")
+                   if _shc.reference_holds(path, _bf_kept.get("ref"), bf_path) else None)
 
         # Fluorescence (schema v4): one manifest entry per color the session holds — loaded OR
         # metadata-only — so each color's name, mode, alignment and readout provenance survive even
@@ -226,7 +234,8 @@ class SessionMixin(_Base):
         # entry's filename is the color's ORIGINAL name, never the basename of its path (after a
         # reopen that path is a session-scratch extract). The builder is Qt-free and unit-tested.
         from raman.session import session_io as _sio_fl
-        _fl_block = _sio_fl.fl_save_block(self._state.get("fl"))
+        _fl_block = _sio_fl.fl_save_block(self._state.get("fl"), target_zip=path)
+        _references = _bf_ref is not None or any(e.get("shared") for e in _fl_block["channels"])
         for _flw in _fl_block["warnings"]:
             self._log(f"⚠ {_flw}", color="orange")
 
@@ -335,14 +344,17 @@ class SessionMixin(_Base):
         _img_upp = None if (_img_upp is None or _rederivable) else float(_img_upp)
 
         manifest = {
-            "schema_version": _SESSION_SCHEMA_VERSION,
+            "schema_version": (_shc.REFERENCE_SCHEMA_VERSION if _references
+                               else _SESSION_SCHEMA_VERSION),
             "app": "raman_cell_explorer.targeting_setup",
             "created": _dt.datetime.now().isoformat(timespec="seconds"),
             "bright_field": {
                 "filename": self._state.get("bf_orig_name") or _os.path.basename(bf_path),
-                "stored_as": bf_stored,
-                "sha256": None,                 # filled by the worker
+                "stored_as": None if _bf_ref else bf_stored,
+                # Filled by the worker for an embedded file; a kept file's is its recorded one.
+                "sha256": _bf_ref["sha256"] if _bf_ref else None,
                 "shape": list(self._state["bf_img"].shape),
+                **({"shared": dict(_bf_ref)} if _bf_ref else {}),
             },
             "landmarks": [
                 {"label": lm.get("label"),
@@ -468,7 +480,7 @@ class SessionMixin(_Base):
         data = {
             "zip_path": path,
             "manifest": manifest,
-            "bf_path": bf_path, "bf_stored": bf_stored,
+            "bf_path": None if _bf_ref else bf_path, "bf_stored": bf_stored,
             "fl_members": _fl_block["members"],
             "labels": self._state.get("labels"),
             "nucleus_mask": self._state.get("nucleus_mask"),
@@ -1642,9 +1654,13 @@ class SessionMixin(_Base):
         _why = item.get("error")
         _extract = item.get("path") or None        # this color's embedded original, streamed out
         _in_bundle = bool(item.get("in_bundle"))
+        # The experiment's kept copy it was read from (schema 5), so a Save writes the reference back.
+        _shared = item.get("shared") or None
         # Name what actually went wrong: "file not found" told the operator to hunt for a file that was
         # sitting in the session bundle all along.
-        if _extract:
+        if _shared:
+            _problem = "its image, kept in the experiment's captures folder, could not be decoded"
+        elif _extract:
             _problem = "its image is in the session file but could not be decoded"
         elif _in_bundle:
             _problem = "its image is in the session file but could not be read out of it"
@@ -1669,7 +1685,8 @@ class SessionMixin(_Base):
         _fl = self._state.get("fl")
         _rec = _fls.ensure_channel(_fl, _st.cid)
         _rec.update(name=_st.name, mode=_st.mode, rot=_st.rot, offset=list(_st.offset),
-                    orig_name=_st.orig_name, collapse=_st.collapse, file_missing=not _ok)
+                    orig_name=_st.orig_name, collapse=_st.collapse, file_missing=not _ok,
+                    shared=_shared)
         _shown = _st.name or _label
         if _ok:
             self._place_fl_channel_items(_st.cid)
@@ -1685,7 +1702,8 @@ class SessionMixin(_Base):
         if _in_bundle and not _extract:
             _rec["embedded_unreadable"] = _why or "its image could not be read out of the session file"
         self._clear_fl_channel_items(_st.cid)
-        _kept = ", and the image stays in the session file when it is saved" if _extract else ""
+        _kept = (", and the well still points at the kept image when it is saved" if _shared else
+                 ", and the image stays in the session file when it is saved" if _extract else "")
         self._log(f"⚠ {_label} fluorescence ({_shown}): {_problem} — {_why or 'no image was saved'}. "
                   f"Its per-cell readouts and gate were kept for now{_kept}. Adding the file again with Add "
                   f"Tiff File in the {_label} row keeps its rotation and alignment but discards its per-cell "
@@ -1699,13 +1717,17 @@ class SessionMixin(_Base):
         need to know where 'beside' is. ``progress_cb`` (optional, worker-thread) reports read
         fraction 0..1 for the load-progress dialog; None (headless / scripting) is a silent no-op."""
         from raman.session import session_io as _sio
-        self._state["session_path"] = path
-        return _sio.read_session(
+        bundle = _sio.read_session(
             path, read_bf_arrays=self._read_bf_arrays,
             read_fl_arrays=self._read_fl_channel_legacy,     # a "max" color (a v3 session's image)
             read_fl_channel=self._read_fl_channel,           # a "plane" color (every v4 load)
             exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path,
             progress_cb=progress_cb)
+        # Only once the read has SUCCEEDED: a refused read (a well whose kept capture file is missing
+        # or altered, a frozen-labels mismatch) leaves the session that is still open — and a later
+        # Save must go to ITS file, not to the one that could not be opened.
+        self._state["session_path"] = path
+        return bundle
 
     def _restore_scan(self, bundle, manifest, names, path):
         # 7. Raman scan (re-applies the coverage overlay).

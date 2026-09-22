@@ -270,7 +270,7 @@ def test_read_session_records_current_schema_without_warning(tmp_path):
     zp = tmp_path / "s.zip"
     _minimal_session_zip(zp, schema_version=session_io._KNOWN_SCHEMA_VERSION)
     bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
-    assert bundle["schema_version"] == session_io._KNOWN_SCHEMA_VERSION == 4
+    assert bundle["schema_version"] == session_io._KNOWN_SCHEMA_VERSION == 5
     assert bundle["warnings"] == []
     assert bundle["fl_channels"] == [] and bundle["fl_gate_channel"] is None
 

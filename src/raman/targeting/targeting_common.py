@@ -39,7 +39,9 @@ _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
 # 2026-09-14, stores fluorescence PER COLOR — "fluorescence_channels", one member per color).
 # Its reader-side counterpart is ``session_io._KNOWN_SCHEMA_VERSION`` (which also decides whether a
 # bundle is read as v4 or migrated from v3), and ``slide_bundle._SCHEMA_VERSION`` stamps slide-cut
-# wells. The three move together — pinned by test_session_fl_v4.py.
+# wells. A save that writes a REFERENCE to its experiment's kept capture instead of embedding the image
+# is stamped ``shared_capture.REFERENCE_SCHEMA_VERSION`` (5) instead, and the reader knows that far;
+# every embedding save stays 4 — pinned by test_session_fl_v4.py.
 _SESSION_SCHEMA_VERSION = 4
 
 # --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------

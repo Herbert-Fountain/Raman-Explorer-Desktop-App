@@ -1489,7 +1489,21 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         exp = _get_experiment()
         exp.ensure_well(well_id)                   # an empty well is openable: that is how it gets images
         _write_active_view()                       # snapshot the OUTGOING well while it is still resident
-        if _exp_mod.swap_active(exp, well_id, _swap_driver()) is None:
+        from raman.session.shared_capture import SharedCaptureError
+        try:
+            swapped = _exp_mod.swap_active(exp, well_id, _swap_driver())
+        except SharedCaptureError as exc:
+            # The well's image is kept once in the experiment folder and that file is missing or not
+            # the one recorded. Refused BEFORE anything was loaded (session_io verifies first), so the
+            # outgoing well is still the one on screen and still the active one: say so, and why.
+            _logger.warning("well %s not opened: %s", well_id, exc)
+            _log_tw = getattr(targeting_window, "_log", None)
+            if callable(_log_tw):
+                _log_tw(f"Well {well_id} was not opened. {exc}", color="red")
+            from raman.app import dialogs
+            dialogs.warn(targeting_window, f"Well {well_id} was not opened.\n\n{exc}")
+            return False
+        if swapped is None:
             return False                           # guarded abort — active well unchanged
         _aim_session_at_the_well(exp, well_id)
         if _holder["folder"] is not None:
@@ -1611,7 +1625,10 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         the slide and ride ON the cells, so each well inherits the same values and each colour's own
         flat-field provenance. The capture is registered with each colour's file (``fl_channels``) and
         collapse rule (``fl_collapse``) and, for builds that do not know colours, the first colour's
-        file as ``fl``. Returns the per-well counts, or ``None`` if a prerequisite is missing.
+        file as ``fl``. The capture's files themselves are kept ONCE in the experiment folder and every
+        well's bundle references them (:mod:`raman.session.shared_capture`); the capture record's
+        ``copy`` says where. Returns the per-well counts, or ``None`` if a prerequisite is missing or
+        the images could not be kept.
         """
         from raman.app import dialogs
         from raman.imaging import fl_slots as _fls
@@ -1659,7 +1676,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # is the point: an operator can frame the coverslips before deciding where they are filed.
         # This is where the experiment first has to exist, and where assign_regions gets to refuse an
         # overlap or an already-acquired well. Re-committing an unchanged split is harmless: it
-        # registers a fresh capture id and re-stamps the same sources.
+        # re-registers the same capture id (the bright field's content) and re-stamps the same sources.
         fl_channels = _sb.slide_fl_channels(fl)
         fl_files = {ch["cid"]: ch["path"] for ch in fl_channels if ch["path"]}
         # Each colour's collapse rule goes into the capture with its file. A coverslip whose bundle
@@ -1673,16 +1690,46 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # box, and a cell in the box's corner, which is PDMS and not sample, is counted into the well.
         # None on a coverslip slide, which is exactly the rectangle behaviour both calls default to.
         shapes = (st or {}).get("slide_region_wells") or None
+        # The slide's image files are kept ONCE in the experiment folder (captures/<capture id>/) and
+        # every well's bundle REFERENCES them, instead of each bundle re-embedding the whole capture
+        # (11.6 GB for the 15-well culture array). Copied now, from the files the slide was loaded from
+        # — the originals live on a drive that gets unplugged — and verified before anything points at
+        # them. The capture id is the bright field's content, so pressing this again over the same
+        # slide finds its files already kept and writes no second copy.
+        from raman.session import shared_capture as _shc
+        # The boxes are in the frame of the image ON SCREEN, and the capture every well will reference is
+        # the FILE. Inside an opened well those differ (the image is that well's window of the kept
+        # slide), and wells cut there would reference the whole slide at window-frame origins — the
+        # wrong place, overwriting real wells' bundles. Refused unless the image is the file, whole.
+        from raman.imaging.image_probe import image_shape as _image_shape
+        try:
+            _file_hw = tuple(int(n) for n in _image_shape((st or {}).get("bf_path"))[:2])
+        except Exception:                          # an unreadable header: keep_capture reports the file
+            _file_hw = None
+        if st.get("bf_img") is not None and _file_hw is not None \
+                and _file_hw != tuple(st["bf_img"].shape[:2]):
+            dialogs.warn(parent, "The image open here is one well's window of a larger slide, not the "
+                                 "slide, so no wells can be cut from it. Open the slide's own bright "
+                                 "field and press Save Slide Wells there.")
+            return None
+        try:
+            kept = _shc.keep_capture(exp.folder, (st or {}).get("bf_path"), fl_files)
+        except (OSError, _shc.SharedCaptureError) as exc:
+            dialogs.warn(parent, f"The slide's images could not be kept in the experiment folder, so "
+                                 f"no well was saved: {exc}")
+            return None
         try:
             _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
                                fl=next(iter(fl_files.values()), None),
                                fl_channels=fl_files or None, fl_collapse=fl_rules or None,
-                               regions=regions, shapes=shapes)
+                               regions=regions, shapes=shapes, capture_id=kept["capture"])
         except ValueError as exc:                  # overlap, or a well that already holds spectra
             dialogs.warn(parent, f"Those coverslip boxes could not be assigned: {exc}")
             return None
-        cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
-        cap_bf = ((exp.captures or {}).get(cap) or {}).get("bf")
+        cap = kept["capture"]                      # every region well now points at this capture
+        exp.captures[cap]["copy"] = _shc.capture_record_copy(kept)
+        shared = {"capture": cap, "bf": kept["bf"], "fl": kept["fl"]}
+        bf_name = (st or {}).get("bf_orig_name") or _os.path.basename(str((st or {}).get("bf_path")))
         # The slide's acquisition settings AS THEY ARE NOW, read once for every well: a well starts from
         # the points per cell, blanks, integration, accumulations, laser power, objective and per-well
         # sample size its slide had when this was pressed. Written as fixed numbers instead, every well
@@ -1729,14 +1776,15 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             _wv.write_view_record(work, _store.view_path_for(exp, well), well_id=well,
                                   capture_id=cap, origin=origin)
             exp.ensure_well(well).view_path = _store.view_path_for(exp, well)
-            # (2) the FULL, standalone session bundle: the coverslip's own openable well, with its
-            # segmentation, its cells, every colour's capture file and the slide's landmarks so its
-            # calibration is honest.
-            if cap_bf and work.get("bf_img") is not None:
+            # (2) the FULL session bundle: the coverslip's own openable well, with its segmentation,
+            # its cells, a reference to the experiment's kept copy of every capture file, and the
+            # slide's landmarks so its calibration is honest.
+            if work.get("bf_img") is not None:
                 bpath = _store.bundle_path_for(exp, well)
                 try:
                     _sb.write_well_bundle(
-                        bpath, bf_path=cap_bf, crop_hw=work["bf_img"].shape[:2],
+                        bpath, bf_path=None, shared=shared, bf_filename=bf_name,
+                        crop_hw=work["bf_img"].shape[:2],
                         labels=work.get("labels"), cells=work.get("mosaic_cells") or [],
                         landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
                         crop_origin=origin,

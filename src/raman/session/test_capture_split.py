@@ -387,6 +387,32 @@ def test_commit_capture_rolls_back_the_capture_when_assignment_fails():
     assert "A2" not in e.wells or not e.wells["A2"].source
 
 
+def test_committing_again_under_the_same_capture_id_repoints_the_wells_and_leaves_no_orphan():
+    """Save Slide Wells names a capture by its bright field's content, so a second press re-registers
+    the SAME id: one capture record, the wells re-pointed at it."""
+    e = _exp()
+    regions = {"A2": (0, 0, 100, 100), "A4": (200, 0, 100, 100)}
+    first = commit_capture(e, bf="/img/a.tif", regions=regions, capture_id="cap_0123456789abcdef")
+    again = commit_capture(e, bf="/img/b.tif", regions=regions, capture_id="cap_0123456789abcdef")
+    assert first == again == "cap_0123456789abcdef"
+    assert list(e.captures) == [first] and e.captures[first]["bf"] == "/img/b.tif"
+    assert e.well("A4").source["capture"] == first
+
+
+def test_a_refused_recommit_under_a_known_id_puts_the_previous_record_back():
+    """Other wells may still be cut from that capture, so a refused re-commit must not pop it."""
+    e = _exp()
+    cap = commit_capture(e, bf="/img/a.tif", regions={"A2": (0, 0, 100, 100)},
+                         capture_id="cap_0123456789abcdef")
+    record = dict(e.captures[cap], copy={"bf": {"path": "captures/cap_0123456789abcdef/x.tif"}})
+    e.captures[cap] = record
+    with pytest.raises(ValueError, match="overlap"):
+        commit_capture(e, bf="/img/b.tif", capture_id=cap,
+                       regions={"A2": (0, 0, 100, 100), "A4": (50, 50, 100, 100)})
+    assert e.captures == {cap: record}, "the previous record of a re-used id was not put back"
+    assert e.well("A2").source["capture"] == cap
+
+
 # --- the Targeting-side draw-and-commit orchestration (dialog injected, so it is Qt-free) ----------
 
 def test_plan_slide_regions_commits_the_drawn_regions_and_returns_them():

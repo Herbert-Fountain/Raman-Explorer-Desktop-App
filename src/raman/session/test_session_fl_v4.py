@@ -408,8 +408,11 @@ def test_a_loaded_session_resaves_each_colors_original_bytes_from_its_scratch_ex
     assert all(os.path.dirname(m["path"]) == session_io._scratch_dir for m in block["members"])
 
 
-def test_the_three_session_schema_constants_move_together():
-    from raman.session import slide_bundle
+def test_the_session_schema_constants_move_together():
+    """The two EMBEDDING writers stamp 4; only a bundle that references its experiment's kept capture
+    is stamped 5 (2026-09-21), and the reader knows exactly that far — so an older build keeps opening
+    every bundle that does not need the reference."""
+    from raman.session import shared_capture, slide_bundle
     from raman.targeting import targeting_common
-    assert (session_io._KNOWN_SCHEMA_VERSION == targeting_common._SESSION_SCHEMA_VERSION
-            == slide_bundle._SCHEMA_VERSION == 4)
+    assert targeting_common._SESSION_SCHEMA_VERSION == slide_bundle._SCHEMA_VERSION == 4
+    assert session_io._KNOWN_SCHEMA_VERSION == shared_capture.REFERENCE_SCHEMA_VERSION == 5

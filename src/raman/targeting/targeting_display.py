@@ -970,6 +970,9 @@ class DisplayMixin(_Base):
         ch["collapse"] = res.get("collapse") or "plane"
         ch["rot"] = int(res.get("rot", ch.get("rot") or 0)) % 4
         ch["capture_field"] = res.get("capture_field")
+        # The experiment's kept copy this colour was read from, when a session restore says so
+        # (_restore_fl_channel); None for any file the operator adds, which then embeds as before.
+        ch["shared"] = res.get("shared")
         ch["file_missing"] = False
         self._bc_vals["fl" + cid] = [0, 0]
         if self._bc_target() == "fl" + cid:
@@ -1423,6 +1426,10 @@ class DisplayMixin(_Base):
         path = res["path"]; img = res["img"]
         self._state["bf_img"] = img
         self._state["bf_path"] = path
+        # Set with bf_path, on every load: the experiment's kept copy this image was read from (a well
+        # opened from a bundle that references it — session_io._verified_kept_files), or None for any
+        # other load, so an Add Tiff File can never leave a stale reference beside a new image.
+        self._state.update(bf_shared=res.get("shared"))
         # Show a small overview mapped onto the full-res coordinate box (via
         # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
         # fixed small QImage rather than re-downsampling the mosaic every
