@@ -24,6 +24,7 @@ from qtpy.QtWidgets import (QApplication, QCheckBox, QComboBox, QGroupBox, QLabe
 
 from raman.imaging import fl_slots
 from raman.targeting.targeting_session import SessionMixin
+from raman.targeting.test_slide_wells_keep_one_capture import slide  # noqa: F401  (fixture)
 from raman.targeting.test_targeting_window import _mk
 
 N = 64                                          # square, so a quarter turn still fits the bright field
@@ -271,6 +272,44 @@ def test_a_well_swap_refresh_re_evaluates_from_state(_app):
     fl_slots.channel(tw._state["fl"], "0")["offset"] = [0, 0]
     tw._reset_fl_controls()
     assert tw._chk_fl_advanced.isEnabled()
+
+
+def _computed_with_flatfield():
+    """Blue's readouts carry flat-field-corrected provenance while the checkbox is off — what a restored
+    slide-cut well holds (its bundle says display.flatfield False beside the slide's corrected readouts).
+    Toggling the checkbox in the window recomputes, so the mismatch only arrives with a restore."""
+    tw = _current()
+    assert tw._chk_fl_advanced.isEnabled(), "control: nothing in use yet"
+    tw._state["fl"]["readout_flatfield"]["0"].update(applied=True, method="local", scope="image")
+    tw._refresh_readouts_indicator()                              # every restore / well swap runs it
+    assert not tw._chk_flatfield.isChecked(), "control: flat-field is off"
+    return tw
+
+
+def test_corrected_readouts_with_flat_field_off_keep_the_options_locked_open(_app):
+    """Flat-field is in use while the readouts on hand were computed WITH it, even though the checkbox is
+    off (a slide-cut well restores it off): the visible Compute would otherwise silently swap them for
+    uncorrected values. A recompute with it off makes the readouts raw again and unlocks the options."""
+    tw = _computed_with_flatfield()
+    grp = _group(tw, _FL_GROUP)
+    _assert_locked_open(tw, grp, "Blue", "flat-field corrected")
+    tw._on_compute_readouts()
+    assert tw._state["fl"]["readout_flatfield"]["0"]["applied"] is False, "control: now raw readouts"
+    assert tw._chk_fl_advanced.isEnabled(), "readouts and checkbox agree again: the options unlock"
+    tw._chk_fl_advanced.click()
+    _assert_advanced_hidden(tw, grp)
+
+
+def test_a_slide_cut_well_with_corrected_readouts_opens_with_the_options_locked(slide):
+    """The real path: Save Slide Wells writes display.flatfield False beside corrected readouts; opening
+    the well restores the checkbox off. The options must not be hidden."""
+    from raman.targeting.test_slide_wells_keep_one_capture import _OPENED, _open
+    tw = slide.tw
+    _open(slide, _OPENED)
+    assert (tw._state["fl"].get("readout_flatfield") or {}).get("0", {}).get("applied") is True,         "control: the well's readouts are flat-field corrected"
+    assert not tw._chk_flatfield.isChecked(), "control: the restored checkbox says off"
+    assert not tw._fl_advanced_box.isHidden() and not tw._chk_fl_advanced.isEnabled()
+    assert "flat-field corrected" in tw._chk_fl_advanced.toolTip()
 
 
 # ==== (B) the readout line =============================================================================
@@ -572,3 +611,16 @@ def test_a_v3_session_migrated_opacity_reaches_its_color(_app):
     tw = _window(loaded=("1",))
     tw._restore_display_settings(disp, mig["display"])
     assert tw._opacity_vals["fl1"] == 45 and tw._fl_items["1"].opacity() == pytest.approx(0.45)
+
+
+# ==== (B) the readout line after a hand-drawn cell =====================================================
+
+def test_a_hand_drawn_cell_after_compute_shows_the_readout_line(_app):
+    """A cell drawn by hand after Compute has no readout: the line must come back and say so."""
+    tw = _current()
+    tw._region_inprog = {"verts": [[28.0, 28.0], [34.0, 28.0], [34.0, 34.0], [28.0, 34.0]]}
+    tw._state["cell_draw_purpose"] = "add"
+    tw._commit_cell_draw()
+    assert len(tw._state["mosaic_cells"]) == 3, "control: the hand-drawn cell was added"
+    shown, text = _line(tw)
+    assert "Blue missing for 1 cell" in text and shown, text

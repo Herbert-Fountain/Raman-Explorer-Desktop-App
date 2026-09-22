@@ -1554,7 +1554,7 @@ def _flc_add(ctx, key, path, *, into_empty_row=True):
 
 def _flc_check_loaded(ctx, key):
     """One loaded color, checked where the operator sees it: record, rendered items, row, toggle."""
-    from qtpy.QtWidgets import QLabel, QPushButton
+    from qtpy.QtWidgets import QCheckBox, QLabel, QPushButton
     from raman.imaging import fl_slots
     from raman.targeting.targeting_common import _FL_COLORS
     tw, slot = ctx.tw, fl_slots.SLOT_BY_KEY[key]
@@ -1588,10 +1588,12 @@ def _flc_check_loaded(ctx, key):
          add.text() == "Replace Tiff File" and os.path.basename(ctx.fl[key]) in lbl.text()
          and rem.isVisibleTo(grp),
          f"button={add.text()!r} file={lbl.text()!r} remove visible={rem.isVisibleTo(grp)}")
-    tgl = named(ctx.central, QPushButton, f"tgl_fl_{key}")
-    step(f"  {slot.label}: its Display toggle is enabled and on, and the overview is visible",
-         tgl.isEnabled() and tgl.isChecked() and ov.isVisible(),
-         f"enabled={tgl.isEnabled()} checked={tgl.isChecked()} visible={ov.isVisible()}")
+    show = named(grp, QCheckBox, f"chk_fl_show_{key}")
+    tgl = ctx.tw._tgl_fl_channels[slot.cid]  # the backing switch; no longer on the panel
+    step(f"  {slot.label}: its Show checkbox and backing switch are enabled and on, and the overview is visible",
+         show.isEnabled() and show.isChecked() and tgl.isEnabled() and tgl.isChecked() and ov.isVisible(),
+         f"show enabled={show.isEnabled()} checked={show.isChecked()} switch enabled={tgl.isEnabled()} "
+         f"checked={tgl.isChecked()} visible={ov.isVisible()}")
 
 
 def _flc_name(ctx, key):
@@ -2021,7 +2023,7 @@ def _flc_same_snapshot(a, b):
 def _flc_remove_blue(ctx):
     import gc
     import weakref
-    from qtpy.QtWidgets import QComboBox, QLabel, QPushButton
+    from qtpy.QtWidgets import QCheckBox, QComboBox, QLabel, QPushButton
     from raman.app import gui_probe
     from raman.imaging import fl_slots
     tw = ctx.tw
@@ -2061,10 +2063,11 @@ def _flc_remove_blue(ctx):
          items == ["No Fluorescence Gate", green_label] and combo.currentText() == green_label,
          f"{items} current={combo.currentText()!r}")
     add = named(grp, QPushButton, "btn_fl_add_blue")
-    step("the Blue row is back to empty and its Display toggle is disabled",
+    step("the Blue row is back to empty and its Show checkbox and backing switch are disabled",
          add.text() == "Add Tiff File" and named(grp, QLabel, "lbl_fl_file_blue").text() == "(no file loaded)"
          and not named(grp, QPushButton, "btn_fl_remove_blue").isVisibleTo(grp)
-         and not named(ctx.central, QPushButton, "tgl_fl_blue").isEnabled(),
+         and not named(grp, QCheckBox, "chk_fl_show_blue").isEnabled()
+         and not ctx.tw._tgl_fl_channels["0"].isEnabled(),
          f"button={add.text()!r}")
     _flc_check_status(ctx, {"Blue": "not loaded", "Green": "✓", "Red": "✓"})
     return True

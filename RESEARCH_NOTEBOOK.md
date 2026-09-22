@@ -496,17 +496,23 @@ it holds anything else it is shown, whatever put it there.
   non-default.
 - **Fluorescence.** Compute Per-Cell Readouts sits directly under the color rows. Below it, a new **Show
   Advanced Options** checkbox, unticked by default, reveals one block holding the alignment controls and the
-  flat-field options. If any color has a non-zero offset or rotation, or flat-field correction is on, the block
-  is shown and the checkbox is ticked and locked, with a tooltip naming what is in use (for example "Green has
+  flat-field options. If any color has a non-zero offset or rotation, or flat-field correction is on — or is off
+  while a color's readouts on hand were computed with it — the block is shown and the checkbox is ticked and locked, with a tooltip naming what is in use (for example "Green has
   an alignment offset of (7, -5) pixels") and saying that setting it back lets the options hide again. The
   check reads each color's rotation and offset from the stored channel records, not from the spin boxes (which
   show only the aligning color), and it runs on every path that can change them: a load, replace or remove, a
   session restore, a well swap, a nudge, a rotation, Reset Fluorescence Alignment, the flat-field toggle, and
-  removing the bright field. The readout line keeps its exact text and color rules, but is shown only when it
+  removing the bright field, plus every refresh of the readout line (so every compute). The flat-field-off case
+  arises from a slide-cut well: Save Slide Wells writes each well's display setting as flat-field off beside the
+  slide's corrected readouts, so the opened well's checkbox says raw while its readouts are corrected, and the
+  visible Compute button would silently replace them with uncorrected values; the tooltip names the color and
+  says to switch flat-field on or compute again. The readout line keeps its exact text and color rules, but is shown only when it
   asks something of the operator — a loaded color is out of date, failed, missing readouts for some cells, or in
   Object mode holding old readouts; a loaded Intensity-mode color has never been computed; or a color's file is
   missing. It is hidden when nothing is loaded and when every loaded color is current (the green line Herb
-  showed). The "stale" rule is now one function in `fl_slots` (`stale_readout_cids`) that both the line's color
+  showed). A cell drawn, redrawn or deleted by hand now refreshes the line (before, it kept its last text, so a
+  hand-drawn cell with no readout left a green "Blue ✓" on screen; with the line hidden it would have shown
+  nothing at all). The "stale" rule is now one function in `fl_slots` (`stale_readout_cids`) that both the line's color
   and its visibility use.
 - **Display.** Top to bottom: Channel (Bright Field and each color; colors that are not loaded are listed but
   disabled), Mirror Horizontal / Flip Vertical, Rotate 90°, Opacity, Brightness, Contrast, Reset. The four layer
@@ -534,7 +540,8 @@ it holds anything else it is shown, whatever put it there.
 - **Flat-field correction stays off by default**, so per-cell readouts are raw mean intensities unless the
   operator turns it on — and once on, it cannot be hidden.
 - **The hidden-unless-in-use rule is what guarantees a hidden setting cannot change readouts unseen.** A
-  non-default rotation, alignment offset, flat-field setting, binning or zoom is always on screen, and the
+  non-default rotation, alignment offset, flat-field setting (including flat-field off beside readouts that were
+  computed with it), binning or zoom is always on screen, and the
   fluorescence block cannot be collapsed while it holds one.
 - **Opacity is display only.** It changes how an image is drawn over the bright field; it enters no readout,
   gate or export.
@@ -558,10 +565,16 @@ describe unchanged behaviour). Each of 28 single-statement reversions of the new
 re-check after a nudge, counting flat-field as not in use, letting the slider edit every color, or restoring
 opacity without drawing it — turns at least one of these tests red. Existing tests were updated only where the
 requested behaviour changed: the shared-opacity test in `test_fl_channels_window.py` now pins per-color opacity,
-and `test_session_fl_restore.py` pins the per-color save (without `fl_opacity`) and restore. The operator flow
+and `test_session_fl_restore.py` pins the per-color save (without `fl_opacity`) and restore. Three further tests came from the adversarial review: corrected readouts beside flat-field off keep the block
+locked until a recompute (unit, and through a real Save Slide Wells and opening of a slide-cut well), and a
+hand-drawn cell after Compute shows "Blue missing for 1 cell"; each goes red when its one new statement is
+reverted. The operator flow
 `python -m raman.app.gui_flows --flow fl_channels` now ticks Show Advanced Options before it reaches the
 flat-field and alignment controls, as an operator must, uses the Show checkboxes instead of the removed buttons,
-and checks that the readout line is hidden exactly when every loaded color is current.
+and checks that the readout line is hidden exactly when every loaded color is current. Its first version still
+looked for the removed buttons under the panel and stopped at step 13; after reading the backing switch directly
+(and the Show checkbox the operator sees) it runs to 113/113 steps offscreen, and a static test in
+`test_gui_flows.py` rejects any flow that searches the panel for a layer button again.
 
 ## 2026-09-22 — Moving the Explore stain threshold recolors every dot, not only the ones above the line
 

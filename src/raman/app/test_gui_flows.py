@@ -598,3 +598,15 @@ def test_same_snapshot_reports_the_first_difference_by_color_and_field():
     ok, detail = gui_flows._flc_same_snapshot(a, b)
     assert not ok and detail.startswith("color 1 rects")
     assert gui_flows._flc_same_snapshot(a, {})[0] is False
+
+
+def test_no_flow_searches_the_panel_for_the_unparented_layer_switches():
+    """The Display layer buttons (objectName ``tgl_bf`` / ``tgl_fl_<color>``) are kept as the backing
+    switch behind the Show checkboxes but are never added to a layout (2026-09-22), so ``named(root, ...)``
+    — a findChildren under the panel — finds none of them and the flow dies mid-run. A flow reads them
+    through ``ctx.tw._tgl_bf`` / ``ctx.tw._tgl_fl_channels[cid]`` instead."""
+    import re
+    src = inspect.getsource(gui_flows)
+    assert "_tgl_fl_channels" in src, "control: the flows do read the backing switch"
+    hits = re.findall(r"named\([^()]*[\"']tgl_", src)
+    assert not hits, hits

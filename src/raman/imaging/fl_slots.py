@@ -389,6 +389,17 @@ def alignment_in_use(fl: dict) -> list[str]:
     return out
 
 
+def flatfield_corrected_cids(fl: dict) -> list[str]:
+    """Cids, in SLOTS order, whose readout provenance says they were computed WITH flat-field correction
+    (``readout_flatfield[cid]["applied"]`` is True) and whose channel record still exists. With the
+    flat-field checkbox off, those readouts are corrected while the window says raw: the next Compute
+    would silently replace them with uncorrected values, so the flat-field control counts as in use."""
+    prov = (fl or {}).get("readout_flatfield") or {}
+    recs = _records(fl)
+    return [s.cid for s in SLOTS
+            if s.cid in recs and isinstance(prov.get(s.cid), dict) and prov[s.cid].get("applied") is True]
+
+
 def readout_status_text(fl: dict, cells: list | None) -> str:
     """Per-color readout status line, e.g. ``"Readouts: Blue ✓ · Green out of date · Red not loaded"``.
 

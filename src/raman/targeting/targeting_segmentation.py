@@ -913,6 +913,9 @@ class SegmentationMixin(_Base):
         # Shown only when it asks the operator for something (stale, never computed, file missing);
         # hidden when nothing is loaded or every loaded color is current. The text above is set either way.
         self._lbl_readouts.setVisible(_fls.readout_line_needed(fl, cells))
+        # The readouts' flat-field provenance counts toward "in use" for the advanced options, and this
+        # runs after every compute, restore and well swap.
+        self._sync_fl_advanced_options()
         self._refresh_seg_fl_channel_combo()
         self._refresh_gate_channel_combo()
 
@@ -2140,6 +2143,8 @@ class SegmentationMixin(_Base):
             self._rerender_coverage()
         except Exception:
             _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
+        self._refresh_readouts_indicator()      # a drawn cell has no readout: "missing for 1 cell"
+        self._refresh_export_gate_warning()
 
     def _commit_cell_draw(self, dx=None, dy=None):
         from raman.imaging import cell_edit as _ce

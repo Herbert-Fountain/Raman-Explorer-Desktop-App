@@ -1183,12 +1183,21 @@ class DisplayMixin(_Base):
         """What the hidden-by-default advanced fluorescence options currently hold away from their
         defaults, in plain words: each color's non-zero rotation or alignment offset (read from the
         channel records in state, not from the spin boxes, which show only the aligning color) and
-        flat-field correction switched on. Empty when everything is at its default."""
+        flat-field correction switched on — or switched off while a color's readouts on hand were computed
+        with it. Empty when everything is at its default."""
         from raman.imaging import fl_slots as _fls
-        used = _fls.alignment_in_use(self._state.get("fl") or {})
+        fl = self._state.get("fl") or {}
+        used = _fls.alignment_in_use(fl)
         _ff = getattr(self, "_chk_flatfield", None)
         if _ff is not None and _ff.isChecked():
             used.append("flat-field correction is on")
+        elif _ff is not None:
+            # Off, yet readouts on hand were computed WITH it (a restored slide-cut well): Compute would
+            # silently swap them for uncorrected values, so the control is in use until they agree.
+            for cid in _fls.flatfield_corrected_cids(fl):
+                used.append(f"{_fls.channel_label(fl, cid)}'s readouts are flat-field corrected but "
+                            f"flat-field correction is off (switch it on, or compute again to replace "
+                            f"them with uncorrected readouts)")
         return used
 
     def _sync_fl_advanced_options(self):
