@@ -551,9 +551,11 @@ non-default values in every field (40× (0.6), binning 3, zoom 1.5, 4 expected w
 slide's standing scale is a measured well-geometry 0.9244 µm/px, so no value can be right by accident.
 Each test states its control first: the boxes are shown holding the construction defaults, or a third and
 different set, before the well is opened. The quantitative consequence is pinned in its own test, whose
-control re-picks an objective on the live combo and watches `image_um_per_px` become the Keyence 0.754884
-with source `objective` — proving the wiring is live — after which opening the cut well is required to
-leave the measured 0.9244 and its `well_geometry` source standing, with the 40× label beside it. A fourth
+control re-picks an objective on the live combo and watches `image_um_per_px` become the Keyence value for
+that pick — it re-picks the construction defaults, 20× at binning 1 and zoom 1.00, so **0.377442 µm/px**
+(0.754884 is the 10× value, which is what the culture array itself was imaged at) — with source
+`objective`, proving the wiring is live; after which opening the cut well is required to leave the
+measured 0.9244 and its `well_geometry` source standing, with the 40× label beside it. A fourth
 test rewrites a well's bundle without the five keys, as a bundle cut before today looks, and requires the
 boxes to keep the values they hold. `src/raman/session/test_slide_bundle.py` covers the writer: the keys
 it is handed reach the display block, the diameter round-trips as a top-level key, a key stated as None
@@ -571,6 +573,69 @@ Also run: `test_capture_split`, `test_floppy_saves_the_experiment`, `test_floppy
 the static guards (419 tests), plus both GUI flows natively — `--flow slide_wells --save-wells` (56/56)
 and `--flow slide_regions --save-wells` (38/38). The slide-wells flow confirms the floppy still cuts a
 named slide without asking anything.
+
+### The blocker the review of this found: a saved wells scale now needs a RULER, not just an entry
+
+Carrying the slide's stated well diameter into every cut well collided with the rule the save uses to
+decide where a wells scale is written down. `_save_session` omitted the *number* of a `well_geometry`
+scale whenever a diameter was stated over some circles, because the millimetres over the circles
+re-derive it exactly and a measured number belongs in one place. **What that rule actually requires is a
+ruler on the image — a FITTED circle for the millimetres to be divided by — and a slide-cut well has
+none: its bundle carries the well's own circle but no `slide_regions`, so the reopened well has no region
+row, `_fitted_mean_radius()` is `None`, and there is nothing to re-derive over. The measured scale must
+therefore be written down in a cut well rather than re-derived, which is what the narrowed test at
+`targeting_session._rederivable` now decides** (a `well_geometry` source, a stated diameter, the circles,
+**and** a fitted mean radius). Measured on a real window standing at a derived 0.9322 µm/px, well B2 was
+opened from the plate, saved with one press of the floppy (which classifies an open cut well as `well`
+and calls the window's own save), and reopened: before this, `image_um_per_px` was `None` in the
+manifest and no scale at all was in force afterwards, so every cell area in that well would read "—" and
+Remove Debris would refuse or convert its 450 µm² cutoff at another scale than the slide's cells were
+judged by. The same-app-run cut-then-open case lost the scale already at the previous commit, because
+the entry carried over from the slide; stating the diameter in the bundle made the loss unconditional.
+
+Two smaller things from the same review. The restore of the diameter entry wrapped its `setValue` in
+`try/finally` and not `try/except`, so a manifest whose `well_diameter_mm` was not a number (a
+hand-edited or foreign-written bundle) raised `ValueError` out of the well open — inside a Qt slot, which
+means the button does nothing visible, with the cells, gates, fluorescence and slide-region restores
+below it never reached. An unusable value is now ignored and reported at debug, and the entry is left
+exactly as it was, which is what a manifest stating no diameter already gets. And the verification
+paragraph above quoted the wrong Keyence number for its own control (the 10× value, where the control
+re-picks 20×); it is corrected to 0.377442 above.
+
+Verified by `src/raman/targeting/test_a_cut_well_keeps_its_slides_measured_scale.py`, whose slide has
+**circular** wells — the rectangles of the test file above have no fitted radius, which is exactly what
+hid this — and whose scale is derived by the operator's own diameter gesture over those fitted circles
+rather than assigned into the state. Both routes are covered: a fresh app run, where the entry sits at
+its construction "Not set" and a third source's scale stands in the slot when the well is opened, and the
+same-run cut-then-open, where the slide's own millimetres are still in the entry. Each saves through
+`floppy_save.save` (asserting it classifies `well`), reopens the well through the real Open Well by way
+of the other well, and requires the slide's measured 0.9322 µm/px and its `well_geometry` source both in
+the manifest and in force afterwards. The control that keeps the rule's purpose intact is in the same
+file: the SLIDE itself, which has the millimetres, the circles and the fitted radius, still saves
+`image_um_per_px` as `None` and re-derives exactly that number through the real reopen. Both new tests
+were seen red at the previous commit (manifest `None`, and `(None, None)` in force) and the malformed
+diameter was seen raising `ValueError` out of the open. `test_slide_wells_panel._saved_manifest` was
+handed the real `_fitted_mean_radius` as well: its mock answered "there is a fitted circle" whatever the
+panel held, so the two existing re-derivable controls there were passing vacuously.
+
+Each new guard was mutation-proven one statement at a time, reverted from a private copy of the file:
+dropping `and self._fitted_mean_radius() is not None` turns both cut-well tests red while the slide's
+control stays green; turning the `except (TypeError, ValueError)` back into a bare `finally` turns the
+malformed-diameter test red; and removing the debug line turns only its "which value" assertion red. The
+harness binding was proven the same way: reverted, the new hand-placed-circles test goes red on its own,
+because the mock then claims a fitted circle the panel does not have. Reverts were applied from a private
+copy of each file, never with `git checkout`.
+
+Also run: `test_slide_wells_panel`, `test_a_cut_well_states_its_slides_imaging`,
+`test_a_cut_well_keeps_its_slides_measured_scale`, `test_opening_a_slide_cut_well`, `test_slide_bundle`,
+`test_session_carryover`, `test_well_slide_segmentation`, `test_capture_split` and the static guards
+(387 passed — `test_targeting_surface` required the newly-called `_fitted_mean_radius` to be declared on
+`_TargetingSurface`, which it now is); then every other file that touches `image_um_per_px`
+(`test_slide_session_is_protected`, `test_view_repair`, `test_well_gate`, `test_well_view`,
+`test_debris_gating`, `test_find_more_per_well`, `test_targeting_export`, `test_image_scale`,
+`test_gate_panel`, `test_no_conditional_state_restore` — 371 passed) and `test_targeting_window`
+(316 passed). Both GUI flows natively: `--flow slide_wells --save-wells` 56/56 and `--flow slide_regions
+--save-wells` 38/38.
 
 ## 2026-09-22 — What the per-well export promised and what it wrote: nine corrections from the adversarial review
 

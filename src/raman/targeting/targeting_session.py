@@ -379,17 +379,26 @@ class SessionMixin(_Base):
         # The image scale IN FORCE, and where it came from — saved so a reopen puts back that scale and
         # no other (_restore_image_scale). Never as the landmark fit (um_per_px).
         # A wells scale is saved as its SOURCE only WHEN THIS MANIFEST CAN RE-DERIVE IT — a stated well
-        # diameter and the circles, both saved below, reproduce the number exactly, so it lives in one
-        # place. When it cannot, the number is saved too: a well cut from a PDMS slide carries the
-        # slide's wells scale but no diameter of its own, and without the number a well opened, saved
-        # and reopened lost the slide's scale (Remove Debris then refused, or converted its 450 µm²
-        # cutoff at another scale). Found when the two fixes that each wrote one of these rules met.
+        # diameter over a RULER on the image reproduces the number exactly, so it lives in one place.
+        # When it cannot, the number is saved too: a well cut from a PDMS slide carries the slide's
+        # wells scale, and without the number a well opened, saved and reopened lost the slide's scale
+        # (Remove Debris then refused, or converted its 450 µm² cutoff at another scale).
+        #
+        # The ruler is what ``_apply_well_geometry_scale`` divides the millimetres by, so all four parts
+        # of it are required here: a well_geometry scale, a stated diameter, the circles, AND a FITTED
+        # mean radius (``_fitted_mean_radius``). A cut well has the first three and not the fourth — its
+        # bundle carries its own circle but no ``slide_regions``, so the reopened well has no region row
+        # and no fitted circle, and the millimetres have nothing to divide. Measured on a real window at
+        # a derived 0.9322 µm/px: well B2 saved with the diameter it inherited from its slide reopened at
+        # no scale at all. Since the diameter travels into every cut well (slide_bundle), the radius is
+        # the only part of the test that tells a slide from a well cut out of it.
         from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC
         _img_src = self._state.get("image_um_per_px_source")
         _img_upp = self._state.get("image_um_per_px")
         _rederivable = (_img_src == _WELL_SRC
                         and float(self._slide_wells_diameter_mm.value()) > 0
-                        and bool(self._state.get("slide_region_wells")))
+                        and bool(self._state.get("slide_region_wells"))
+                        and self._fitted_mean_radius() is not None)
         _img_upp = None if (_img_upp is None or _rederivable) else float(_img_upp)
 
         manifest = {
@@ -1521,11 +1530,18 @@ class SessionMixin(_Base):
         # not the operator making one: at this point in the load the rows still hold the PREVIOUS session's
         # outlines (_restore_region_boxes clears them), so a live valueChanged would derive THIS slide's
         # scale from the last slide's wells. A session saved before this key existed simply has none.
+        # A value that is not a number is IGNORED, not raised: float("6 mm") raises, this restore sits
+        # above the cells, gates, fluorescence and slide-region restores, and inside a Qt slot an
+        # exception here means the Open Well button does nothing visible. The entry is then left exactly
+        # as it was, which is what a manifest stating no diameter at all already gets.
         if manifest.get("well_diameter_mm") is not None:
             _mm_spin = self._slide_wells_diameter_mm
             _mm_spin.blockSignals(True)
             try:
                 _mm_spin.setValue(float(manifest["well_diameter_mm"]))
+            except (TypeError, ValueError):
+                _logger.debug("session carried an unusable well diameter in millimetres: %r",
+                              manifest.get("well_diameter_mm"))
             finally:
                 _mm_spin.blockSignals(False)
         # The scale that was in force, BEFORE the regions: their restore refreshes the summary, which

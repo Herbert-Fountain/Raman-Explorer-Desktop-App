@@ -437,6 +437,7 @@ class _TargetingSurface(Protocol):
     def _region_rects(self, *args: Any, **kwargs: Any) -> Any: ...                   # SlideRegionsMixin
     def _free_region_spot(self, *args: Any, **kwargs: Any) -> Any: ...               # SlideRegionsMixin
     def _slide_region_wells(self, *args: Any, **kwargs: Any) -> Any: ...             # SlideRegionsMixin
+    def _fitted_mean_radius(self, *args: Any, **kwargs: Any) -> Any: ...             # SlideRegionsMixin
     def _bf_extent(self, *args: Any, **kwargs: Any) -> Any: ...                      # SlideRegionsMixin
     def _show_image_scale(self, *args: Any, **kwargs: Any) -> Any: ...               # SlideRegionsMixin
     def _restore_slide_regions(self, *args: Any, **kwargs: Any) -> Any: ...          # SessionMixin

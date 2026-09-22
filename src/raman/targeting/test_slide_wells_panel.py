@@ -1377,6 +1377,10 @@ def _saved_manifest(f, tmp_path, monkeypatch):
     ns._state = f._state
     ns._slide_wells_diameter_mm = f._slide_wells_diameter_mm
     ns._pxsz_spin = f._pxsz_spin
+    # The REAL method, not the mock's auto-attribute: whether a wells scale is saved as its source alone
+    # asks whether this image carries a FITTED circle to re-derive it over, and a MagicMock answers "yes"
+    # to that question whatever the panel holds — so the control below would pass with no ruler at all.
+    ns._fitted_mean_radius = f._fitted_mean_radius
     monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
     SessionMixin._save_session(ns)
     return json.loads(json.dumps(ns._write_session_zip.call_args[0][0]["manifest"], default=str))
@@ -1476,6 +1480,29 @@ def test_a_wells_scale_with_no_diameter_to_rederive_it_from_is_saved_as_its_numb
     assert carried["image_um_per_px_source"] == "well_geometry"
     assert carried["image_um_per_px"] == pytest.approx(1.2345),         "a wells scale that cannot be re-derived must be saved as its number"
     assert measurement_scale(_reopened(carried)._state) == (pytest.approx(1.2345), "well_geometry"),         "a slide-cut well lost the slide's scale on reopen"
+
+
+def test_a_wells_scale_with_no_FITTED_circle_to_rederive_it_over_is_saved_as_its_number(
+        _app, monkeypatch, tmp_path):
+    """The other half of "can this manifest re-derive it": a stated diameter and some circles are not
+    enough — the millimetres need a FITTED circle to be divided by (``_fitted_mean_radius``, the one gate
+    between the outlines and this slide's pixel size). Dragging every outline by hand leaves the slide
+    with no ruler; a well cut from a slide has the same problem for a different reason, since its bundle
+    carries its own circle but no region row at all. Either way the standing number must be written down,
+    or the reopen puts back no scale and every cell area reads "—"."""
+    f, _cov, _host = _find_wells(_app, monkeypatch, before=_scale_readouts)
+    f._slide_region_rows[0][1].setCurrentIndex(1)
+    f._slide_wells_diameter_mm.setValue(6.00)
+    assert f._fitted_mean_radius() is not None, "control: the wells were fitted, so it IS derivable"
+    assert f._state["image_um_per_px"] == pytest.approx(_WELL_UPP, abs=1e-9), "control: and in force"
+    for _roi, _combo, row in f._slide_region_rows:      # the operator drags both outlines: no fit left
+        row._well_circle = {**row._well_circle, "operator_edited": True}
+    assert f._fitted_mean_radius() is None, "control: nothing measured is left to divide the mm by"
+    assert f._slide_wells_diameter_mm.value() == pytest.approx(6.00) and f._state["slide_region_wells"]
+    man = _saved_manifest(f, tmp_path, monkeypatch)
+    assert man["image_um_per_px_source"] == "well_geometry"
+    assert man["image_um_per_px"] == pytest.approx(_WELL_UPP, abs=1e-9), (
+        "a wells scale with no fitted circle to re-derive it over must be saved as its number")
 
 
 def test_a_session_saved_with_NO_scale_in_force_reopens_with_none_though_its_entry_is_set(
