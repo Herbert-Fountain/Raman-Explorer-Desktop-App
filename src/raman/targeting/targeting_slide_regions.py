@@ -1391,7 +1391,13 @@ class SlideRegionsMixin(_Base):
         # tooltip says so; this label's own tooltip is the fit verdict's.)
         from qtpy.QtCore import Qt
         lbl.setCursor(Qt.CursorShape.PointingHandCursor)
-        rl.addWidget(lbl)
+        # The label WRAPS. Unwrapped, "Well 12  6,597 px  CHECK THIS FIT" beside the combo and Remove made one
+        # row 395 px wide in a right column that shows 376: that single row widened the whole scrolling
+        # panel to 437 px, so EVERY group lost ~50 px on its right edge — the Acquisition time column,
+        # the estimate headline, and this row's own Remove button (read as "Re"). Measured on the culture
+        # array with its 15 wells (Herb, 2026-09-22).
+        lbl.setWordWrap(True)
+        rl.addWidget(lbl, 1)
         combo = QComboBox()
         lbl.mousePressEvent = lambda _e, c=combo: self._choose_seg_scope(c.currentData() or "")
         combo.addItem("Choose a well", "")
@@ -1403,7 +1409,7 @@ class SlideRegionsMixin(_Base):
                 combo.setCurrentIndex(idx)
         combo.wheelEvent = lambda e: e.ignore()         # no accidental scroll-reassignment
         combo.currentIndexChanged.connect(self._sync_slide_regions_from_boxes)
-        rl.addWidget(combo, 1)
+        rl.addWidget(combo)
         rm = QPushButton("Remove")
         rm.clicked.connect(lambda _=False, r=roi, w=row: self._remove_region_box(r, w))
         rl.addWidget(rm)

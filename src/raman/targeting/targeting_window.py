@@ -429,7 +429,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # count. All arithmetic lives in the pure, unit-tested acquisition_time.py.
         from qtpy.QtWidgets import (QDoubleSpinBox as _QDSBa, QComboBox as _QCBa,
                                     QSpinBox as _QSBa, QFormLayout as _QFLa)
-        grp_acq = QGroupBox("Acquisition & Time Estimate")
+        grp_acq = QGroupBox("Acquisition && Time Estimate")   # "&&": Qt reads a lone "&" as a shortcut marker
         grp_acq_l = QVBoxLayout(grp_acq)
         lbl_acq_laser = QLabel("Laser: 532 nm")          # fixed excitation
         lbl_acq_laser.setStyleSheet("color: gray;")
@@ -473,6 +473,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Points/cell lives here (moved from the left "Pipeline parameters" group)
         # so the spot-count driver sits right beside the time it drives. Same
         # widget object → all its existing wiring (export, bands, preview) is intact.
+        # Maximum cells per well sits directly above Points/cell (Herb, 2026-09-22): cells per well times
+        # points per cell is the number of spectra, which is the time shown below. Same widget object as
+        # before, so its wiring (the export's per-well draw, the band-plan withdrawal, session save) is intact.
+        _acq_form.addRow("Maximum cells per well:", self._max_per_well_spin)
         _acq_form.addRow("Points/cell:", pts_per_cell_spin)
         _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
         grp_acq_l.addLayout(_acq_form)
@@ -1121,11 +1125,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "How many cells to target in EACH well (coverslip). \"All cells\" targets every cell "
             "the segmentation found. A lower number draws that many at random within each well, so "
             "the subsample is not biased by cell size or position, and reproducibly — a re-export "
-            "targets the same cells. Watch the estimated acquisition time beside the export "
-            "preview.")
+            "targets the same cells. The estimated acquisition time below follows it.")
         max_per_well_spin.valueChanged.connect(
             lambda _=None: self._on_max_per_well_changed())
-        grp4_layout.addRow("Maximum cells per well:", max_per_well_spin)
+        # Laid out in "Acquisition & Time Estimate", beside Points/cell and the time the two drive
+        # (Herb, 2026-09-22) — built here with the other sampling controls, placed there.
 
         # Sample points per cell: 1 = one target at the cell centre (classic);
         # >1 places deliberate points inside each cell (centre + shape-adaptive
@@ -2087,7 +2091,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ---- Section 3: Fit accuracy & laser spot --------------------------
         # Stage µm are now typed per-landmark in the section-2 table; this
         # section just reports the aggregate fit + the laser-spot / error tools.
-        grp3 = QGroupBox("Fit Accuracy & Laser Spot")
+        grp3 = QGroupBox("Fit Accuracy && Laser Spot")   # "&&": Qt reads a lone "&" as a shortcut marker
         self._grp_fit_accuracy = grp3      # anchor: the rounds group inserts directly above this
         grp3_layout = QFormLayout(grp3)
         grp3_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-426 entries across 4 months, newest first — the same order as the notebook itself.
+427 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 69 entries
+### 2026-09 — 70 entries
 
+- 2026-09-22 — [Maximum cells per well moves beside Points/cell, and the right-hand column stops cutting off its own right edge](#2026-09-22--maximum-cells-per-well-moves-beside-pointscell-and-the-right-hand-column-stops-cutting-off-its-own-right-edge)
 - 2026-09-21 — [Save Slide Wells keeps the slide's images once per experiment, and every well points at that copy](#2026-09-21--save-slide-wells-keeps-the-slides-images-once-per-experiment-and-every-well-points-at-that-copy)
 - 2026-09-21 — [A whole-slide re-segmentation now withdraws the focal-band plan, which named the cells before it](#2026-09-21--a-whole-slide-re-segmentation-now-withdraws-the-focal-band-plan-which-named-the-cells-before-it)
 - 2026-09-21 — [Find Wells names each circle as the view shows it, and writes each well on its circle](#2026-09-21--find-wells-names-each-circle-as-the-view-shows-it-and-writes-each-well-on-its-circle)
@@ -460,6 +461,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — Maximum cells per well moves beside Points/cell, and the right-hand column stops cutting off its own right edge
+
+### Motivation
+
+Herb asked for the "Maximum cells per well" box — the per-well sample size — to sit in the Acquisition & Time
+Estimate group, where the time it drives is shown. His screenshot of that group showed two more faults: its
+title read "Acquisition  Time Estimate", and the right-hand ends of the estimate headline ("12207 spec…") and of
+every value in the time column ("43 mi", "1 h 2") were cut off.
+
+### What was implemented
+
+- **The box moved.** It is the same widget, laid out in Acquisition & Time Estimate directly above Points/cell
+  (cells per well times points per cell is the number of spectra, which is the time shown below), and no longer
+  in Pipeline Parameters. Its wiring — the export's per-well random draw, the band-plan withdrawal, the session
+  save — is untouched, the way Points/cell was moved into the same group before it.
+- **The titles.** A QGroupBox title treats a lone "&" as a keyboard-shortcut marker and swallows it; "Fit
+  Accuracy & Laser Spot" had lost its ampersand the same way. Both are written "&&", Qt's literal ampersand.
+- **The clipping.** Measured by rendering the real window at Herb's screen size with the culture array and its
+  15 wells: the right-hand column is a fixed 390 px (376 px visible), with its horizontal scroll bar off. One
+  Slide Wells row — swatch, "Well 12  6,597 px  CHECK THIS FIT", the well combo and Remove on one line — needed
+  395 px, so it widened the whole scrolling panel to 437 px, and every group lost ~50 px on its right: the
+  estimate headline, the right-aligned time column, and the row's own Remove button (read as "Re"). The row
+  label now wraps. Re-measured the same way: the panel is back inside the column and every group's right edge
+  is visible.
+
+### Methodological decisions
+
+No number changes; this is layout. But a clipped time column and headline hid the acquisition time the
+operator plans a session by, which is why the fix was measured on the rendered app rather than assumed.
+
+### Verification
+
+Three tests in `test_acquisition_panel_layout.py`: the box sits in Acquisition & Time Estimate directly above
+Points/cell and nowhere in Pipeline Parameters; no group title in the whole window contains a lone "&"; and a
+Slide Wells row's minimum width does not grow with its label — tested as that MECHANISM because absolute widths
+are not testable offscreen, where the fallback font measures the same groups ~1.9x wider than the Windows
+desktop (648 px against 345 for the Landmarks group). Mutations: putting the box back in Pipeline Parameters,
+restoring a lone "&", and removing the label wrap each turn a test red; the wrap is caught by the width
+behaviour alone (a longer label widened the row by 327 px of its 407 px sentence), not by reading the setting.
+784 related tests and the static guards pass.
 
 ## 2026-09-21 — Save Slide Wells keeps the slide's images once per experiment, and every well points at that copy
 
