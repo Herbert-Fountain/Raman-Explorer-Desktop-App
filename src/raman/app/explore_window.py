@@ -139,6 +139,7 @@ class ExploreWindow:
     _hist_h: "pg.BarGraphItem"
     _thr_line: "pg.InfiniteLine"
     _thr_drag_cancelled: bool                  # the line's next "finished" signal is a right-click cancel
+    _thr_preview: dict | None                  # cid -> group the dragged line's release would write
     # NOTE: ``_brush`` is intentionally NOT declared here — it is a METHOD name
     # (``def _brush(self, rgba)``) that the code also overwrites with an attribute
     # (``self._brush = pg.mkBrush(...)``). Declaring it would collide with the method
@@ -614,13 +615,14 @@ class ExploreWindow:
         return a, b
 
 
-    def _group_color(self, name):
+    def _group_color(self, name, groups=None):
         """Stable RGB for a group NAME, shared by the scatter points and the
         BF fills so the two views always agree. Colors are assigned by the
         name's rank among the currently-defined group names (sorted), cycling
         through the cluster palette so an unlimited number of named groups
-        each get a distinct color."""
-        names = sorted(set(self._groups.values()))
+        each get a distinct color. ``groups`` ranks among another cid -> name
+        map instead (a threshold drag's preview, _point_brushes)."""
+        names = sorted(set((self._groups if groups is None else groups).values()))
         try:
             idx = names.index(name)
         except ValueError:
@@ -1133,15 +1135,19 @@ class ExploreWindow:
         base = (90, 90, 90, 170) if scatter else (0, 180, 0, 170)
         sel = self._gated if self._gated else (
             {int(self._sel["cid"])} if self._sel["cid"] is not None else set())
+        # While the threshold line is being dragged the dots preview the groups its release will write
+        # (_apply_threshold); any other time they show the named groups as they are.
+        _live, _line = getattr(self, "_thr_preview", None), getattr(self, "_thr_line", None)
+        groups = _live if (_live is not None and _line is not None and _line.moving) else self._groups
         out = []
         for cid in self._art["ids"]:
             ci = int(cid)
             if ci in sel:
                 out.append(self._brush((255, 0, 0, 255)))          # selected → red
             else:
-                g = self._groups.get(ci)
+                g = groups.get(ci)
                 if g:
-                    r, gg, bb = self._group_color(g)
+                    r, gg, bb = self._group_color(g, groups)
                     out.append(self._brush((int(r), int(gg), int(bb), 220)))
                 else:
                     out.append(self._brush(base))
@@ -1737,9 +1743,24 @@ class ExploreWindow:
             t = 10.0 ** t
         from raman.analysis import gating as _gating
         positive_ids, negative_ids, npos, nneg = _gating.threshold_split(yv, self._art["ids"], t)
+        # The named groups this line makes, with the neg/pos names the user typed. Only finite-FL cells are
+        # labelled (threshold_split leaves non-finite FL cells out of both lists); they stay ungrouped.
+        _neg = (self._neg_name_w.text().strip() or "negative")
+        _pos = (self._pos_name_w.text().strip() or "positive")
+        split = {int(c): _neg for c in negative_ids}      # finite FL, at/below the line
+        split.update({int(c): _pos for c in positive_ids})  # above the line
         self._gated.clear()
         self._gated.update(positive_ids)
         self._sel["cid"] = None
+        if finalize:
+            # Persist the split as named groups so the BF fills / group tools reflect it -- BEFORE the dots
+            # are redrawn. Redrawn first, every dot the line had just crossed kept the color of its old group
+            # (Herb, 2026-09-22: moving the line up left the cells it passed "orange", the positive color).
+            self._groups.clear()
+            self._groups.update(split)
+        # A drag previews the split its release will write (_point_brushes shows it only while the line is
+        # moving), so a right-click cancel shows the named groups again: an abandoned drag writes no groups.
+        self._thr_preview = None if finalize else split
         self._recompute_scatter()                     # recolor dots (cheap)
         # The split is over EVERY cell (one line for the whole slide); a chosen well's own split under that
         # same line is added beside it (_split_text).
@@ -1751,17 +1772,7 @@ class ExploreWindow:
             self._write_fl_gate_config(t, by_operator=by_operator)
             self._refresh_export_summary()
             self._set_selection_outline(set())        # clear any single-cell outline
-            # Persist the split as named groups so the BF fills / group tools
-            # reflect the neg/pos names the user typed. Only finite-FL cells are
-            # labelled; non-finite FL cells are left ungrouped.
-            _neg = (self._neg_name_w.text().strip() or "negative")
-            _pos = (self._pos_name_w.text().strip() or "positive")
-            self._groups.clear()
-            for c in negative_ids:               # finite FL, at/below the line
-                self._groups[int(c)] = _neg
-            for c in positive_ids:               # above the line
-                self._groups[int(c)] = _pos
-            self._redraw_bf_fills()                   # positives → red fill on BF
+            self._redraw_bf_fills()                   # the groups set above; positives → red fill on BF
             # The '% stained' in the group summary is computed against this
             # threshold, so refresh it when the threshold is moved (else it goes
             # stale). Only when Raman groups exist; _write_fl_gate_config above
@@ -3142,6 +3153,7 @@ class ExploreWindow:
         # pyqtgraph emits sigPositionChangeFinished for a RIGHT-CLICK that cancels a drag as well as for a
         # release; sigClicked runs first, while the line is still moving, so a cancel is noted there.
         self._thr_drag_cancelled = False
+        self._thr_preview = None
         _thr_line.sigClicked.connect(self._on_threshold_line_clicked)
         _thr_line.sigDragged.connect(self._on_threshold_line_dragged)
         _thr_line.sigPositionChangeFinished.connect(      # released (may set gate_channel) or cancelled

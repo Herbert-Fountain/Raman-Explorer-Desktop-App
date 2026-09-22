@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-427 entries across 4 months, newest first — the same order as the notebook itself.
+428 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 70 entries
+### 2026-09 — 71 entries
 
+- 2026-09-22 — [Moving the Explore stain threshold recolors every dot, not only the ones above the line](#2026-09-22--moving-the-explore-stain-threshold-recolors-every-dot-not-only-the-ones-above-the-line)
 - 2026-09-22 — [Maximum cells per well moves beside Points/cell, and the right-hand column stops cutting off its own right edge](#2026-09-22--maximum-cells-per-well-moves-beside-pointscell-and-the-right-hand-column-stops-cutting-off-its-own-right-edge)
 - 2026-09-21 — [Save Slide Wells keeps the slide's images once per experiment, and every well points at that copy](#2026-09-21--save-slide-wells-keeps-the-slides-images-once-per-experiment-and-every-well-points-at-that-copy)
 - 2026-09-21 — [A whole-slide re-segmentation now withdraws the focal-band plan, which named the cells before it](#2026-09-21--a-whole-slide-re-segmentation-now-withdraws-the-focal-band-plan-which-named-the-cells-before-it)
@@ -461,6 +462,53 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — Moving the Explore stain threshold recolors every dot, not only the ones above the line
+
+### Motivation
+
+Herb moved the stain-threshold line on well A5's dot plot up from about 23,600 to 36,574 and asked why the dots
+"stay orange". Above the new line the dots were red, below the old line blue, and in between — cells that were
+positive under the old line and are negative under the new one — orange, the positive group's color. The counts
+beside the plot and the fills on the bright-field image had followed the line; the dots had not.
+
+### What was implemented
+
+Releasing the line does two things: it re-gates the cells above the line (drawn red) and it rewrites the named
+negative/positive groups (drawn in their group colors, and used by the group tools and the "% stained" summary).
+The release redrew the dots first and rewrote the groups second, so every dot the line had just crossed was drawn
+with its previous group, and nothing redrew the dots afterwards. The same order showed the PREVIOUS color's
+groups when the shown fluorescence color was changed (the automatic line is applied the same way). Now:
+
+- **The release** rewrites the groups first and then draws the dots once, so the dots show the groups it wrote.
+- **During a drag** the dots preview the split the release will write — above the line red, below it the
+  negative group's color — instead of the previous line's groups. The preview is built by the same code that
+  builds the groups on release, and its colors are ranked among the groups the release will write, so the colors
+  do not change when the mouse button comes up.
+- **A right-click cancel** (pyqtgraph snaps the line back) shows the named groups again, not the abandoned split:
+  the preview is shown only while the line is moving, and a cancelled drag writes no groups.
+
+### Methodological decisions
+
+The groups, the saved gate and everything computed from them were already right: the release always wrote them
+from the new line. Only the dot colors lagged. That still mattered, because an operator choosing a threshold by
+eye reads it off those colors — the orange band looked like a third population. Cells with no finite
+fluorescence value stay ungrouped (grey) in the preview exactly as they are left ungrouped on release.
+
+### Verification
+
+`test_explore_threshold_recolors_the_dots.py` drives the real Explore window through pyqtgraph's own drag
+handlers and checks the color pyqtgraph holds for each dot, not the color the code meant to give it. It needed
+the app's own group palette: the shared Explore test fixture's palette is fractional, so every group color there
+truncates to black and the groups cannot be told apart — the first version of these tests passed vacuously on
+the broken code for that reason. Six tests: the automatic line shows its split before any drag; a released drag
+recolors a cell the line moved above, and cells it moved below; mid-drag the dots already show the split the
+release then draws unchanged; a cancelled drag shows an operator-named group again; and with another group named,
+the preview's colors still equal the release's. Four mutations, each reverting one part, each turn a test red:
+rewriting the groups after the redraw (three tests), no preview during a drag, a preview shown when the line is
+not moving, and preview colors ranked among the current group names (caught only by the last test, which was
+added because the first five let it through). All 379 tests in the files that touch Explore's groups and
+threshold pass.
 
 ## 2026-09-22 — Maximum cells per well moves beside Points/cell, and the right-hand column stops cutting off its own right edge
 
