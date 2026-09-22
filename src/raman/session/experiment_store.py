@@ -39,8 +39,10 @@ computes it on demand from the handle instead.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
+import re
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session.experiment import (
@@ -60,6 +62,8 @@ INDEX_NAME = "experiment.json"
 #: Sub-folders the store owns.
 WELLS_DIR = "wells"
 VIEWS_DIR = "views"
+#: Where each SLIDE's whole session is kept: ``slides/<capture id>.zip`` (see :func:`slide_path_for`).
+SLIDES_DIR = "slides"
 #: The index schema. A NEWER schema is refused rather than guessed at — a partially-understood index
 #: could mis-attribute a bundle to the wrong well, which silently mixes two samples' cells.
 #: Per-colour captures (2026-09-14) did NOT bump it: a capture's optional ``fl_channels`` map is
@@ -69,6 +73,11 @@ VIEWS_DIR = "views"
 #: ``fl_collapse`` rule map beside it is additive in the same way: a record without it reads every
 #: colour file by its plane rule, which is what the build that wrote such a record did. Pinned by
 #: test_capture_keeps_each_colours_collapse_rule.test_the_rules_round_trip_through_the_experiment_index.
+#: The ``slides`` map (2026-09-22: each slide's whole session, saved by the floppy) did NOT bump it
+#: either, deliberately: a bump makes every older build REFUSE the whole experiment, wells and all, to
+#: protect a key it would merely not show. An older build that rewrites the index drops the key, and
+#: :func:`sync_slides` rebuilds each entry from ``slides/*.zip`` on disk on the next open, so nothing
+#: is lost that the folder does not still hold.
 SCHEMA_VERSION = 1
 
 
@@ -81,6 +90,18 @@ def index_path(folder: str) -> str:
 def bundle_path_for(exp: "Experiment", well_id: str) -> str:
     """Where well ``well_id``'s session bundle belongs inside its experiment folder."""
     return os.path.join(_require_folder(exp), WELLS_DIR, f"{well_id}.zip")
+
+
+def slide_path_for(exp: "Experiment", capture_id: str) -> str:
+    """Where the whole session of the slide whose bright field is capture ``capture_id`` is kept.
+
+    Named from the IMAGE CONTENT (the capture id is the bright field's SHA-256), never from
+    ``session_path`` — that survives a new bright field being loaded, so a name taken from it could
+    file one slide's session under another's."""
+    cap = str(capture_id)
+    if not re.match(r"^cap_[0-9a-f]{16}$", cap):
+        raise ValueError(f"not a capture id: {capture_id!r}")
+    return os.path.join(_require_folder(exp), SLIDES_DIR, f"{cap}.zip")
 
 
 def view_path_for(exp: "Experiment", well_id: str) -> str:
@@ -165,6 +186,12 @@ def index_dict(exp: "Experiment") -> dict:
         "captures": {c: dict(v or {}) for c, v in (exp.captures or {}).items()},
         "wells": {wid: _well_entry(folder, h) for wid, h in exp.wells.items()},
     }
+    # Each slide's whole session (``slides/<capture id>.zip``), written only once there is one, so an
+    # experiment with no slide keeps exactly the index it always had. The file is folder-relative.
+    slides = {c: dict(v or {}, file=_relativize(folder, (v or {}).get("file")))
+              for c, v in (getattr(exp, "slides", None) or {}).items()}
+    if slides:
+        out["slides"] = slides
     # The plate-wide fluorescence gate, written only once one has been APPLIED. An index is rewritten
     # on every switch into Experiment mode, so a gate written unconditionally would put the shipped
     # default into the file of every experiment whose Gate and Counts tab was never opened — and a
@@ -380,6 +407,28 @@ def sync_wells(exp: "Experiment") -> "Experiment":
             h.has_spectra = globals()["bundle_has_spectra"](h.bundle_path)
             h.bundle_stamp = now
         h.status = well_status(h)
+    return sync_slides(exp)
+
+
+def sync_slides(exp: "Experiment") -> "Experiment":
+    """Adopt every slide session on disk (``slides/cap_<16 hex>.zip``) the index does not list yet,
+    and drop an entry whose file is gone (the list offers only what can be opened).
+
+    The disk is the record of which slides exist: an older build that rewrites the index drops its
+    ``slides`` key (it does not know it), and this puts each entry back from the file."""
+    folder = _require_folder(exp)
+    slides = dict(getattr(exp, "slides", None) or {})
+    where = os.path.join(folder, SLIDES_DIR)
+    names = sorted(os.listdir(where)) if os.path.isdir(where) else []
+    for name in names:
+        cap, ext = os.path.splitext(name)
+        if ext.lower() != ".zip" or not re.match(r"^cap_[0-9a-f]{16}$", cap) or cap in slides:
+            continue
+        path = os.path.join(where, name)
+        saved = _dt.datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec="seconds")
+        slides[cap] = {"file": path, "saved": saved}
+    exp.slides = {c: v for c, v in slides.items()
+                  if (v or {}).get("file") and os.path.isfile(str(v["file"]))}
     return exp
 
 
@@ -443,6 +492,8 @@ def load_experiment(folder: str) -> "Experiment":
             "no longer apply to their member wells — re-enter them on the wells, or as a plate "
             "default.", folder, len(_stale), ", ".join(sorted(_stale)))
     exp.captures = {c: dict(v or {}) for c, v in (raw.get("captures") or {}).items()}
+    exp.slides = {str(c): dict(v or {}, file=_absolutize(folder, (v or {}).get("file")))
+                  for c, v in (raw.get("slides") or {}).items() if isinstance(v, dict)}
 
     valid = set(plate_well_ids())
     for wid, entry in (raw.get("wells") or {}).items():

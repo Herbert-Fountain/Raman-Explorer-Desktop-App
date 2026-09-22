@@ -201,6 +201,10 @@ class Experiment:
     # type into a well. Ask it what day a well is on rather than reading the plate's last day —
     # a harvested well stopped accumulating time course when it left.
     timeline: "Timeline" = field(default_factory=Timeline)
+    # Each SLIDE's whole session kept in the experiment: {capture_id: {"file": abs path to
+    # slides/<capture_id>.zip, "saved": iso, "bf_name", "bf_source", "wells": [...]}}. Written by the
+    # floppy (raman.app.slide_files), listed on the Experiment page with Open Slide.
+    slides: dict = field(default_factory=dict)
     # Where this experiment lives on disk (the .rexp folder), or None for an unsaved/in-memory one.
     # Set by experiment_store on create/load. Not serialised — the folder is WHERE it is, not data.
     folder: str | None = None
@@ -507,3 +511,34 @@ def swap_active(exp: "Experiment", well_id: str, driver, *,
     # 7. Commit the active pointer only after a clean materialize+restore.
     exp.set_active(well_id)
     return {"out_ms": out_ms, "in_ms": in_ms, "well_id": well_id}
+
+
+def open_slide(exp: "Experiment", slide_path: str, driver, *,
+               save_timeout_s: float = SWAP_SAVE_TIMEOUT_S) -> "dict | None":
+    """Open a slide's whole session (``slides/<capture id>.zip``) in place of whatever is on screen, and
+    leave NO well active: the slide is not a well, so the floppy then treats it as a slide again.
+
+    The same ordered protocol as :func:`swap_active` — dirty guard, wait for a save, quiesce workers,
+    snapshot the outgoing well — and the same load (``driver.materialize`` of a handle holding the
+    slide's file, which goes through the ordinary session loader: every kept file the slide references
+    is size- and SHA-256-verified BEFORE anything is loaded, and a missing or altered one raises
+    ``SharedCaptureError`` with nothing changed). Returns ``{"out_ms", "in_ms", "slide"}``, or ``None``
+    if a guard aborted (the active well is then unchanged)."""
+    from types import SimpleNamespace
+    if driver.is_dirty() and not driver.confirm():
+        return None
+    if driver.is_saving() and not driver.wait_for_save(save_timeout_s):
+        return None
+    _t_out = _time.perf_counter()
+    driver.quiesce_workers()
+    current = exp.active
+    if current is not None:
+        current.handle_transient = driver.capture()
+    out_ms = (_time.perf_counter() - _t_out) * 1000.0
+    _t_in = _time.perf_counter()
+    driver.materialize(SimpleNamespace(bundle_path=str(slide_path), source=None,
+                                       handle_transient=None))
+    driver.restore(None)
+    in_ms = (_time.perf_counter() - _t_in) * 1000.0
+    exp.active_well_id = None
+    return {"out_ms": out_ms, "in_ms": in_ms, "slide": str(slide_path)}

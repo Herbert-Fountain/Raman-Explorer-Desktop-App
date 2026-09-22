@@ -1161,6 +1161,52 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
          sorted(rewritten) == sorted(wells), f"rewritten {sorted(rewritten)} of {sorted(wells)}")
     step("  ...and puts the same per-well report in the log",
          tw._status_box.toPlainText().count("Saved slide wells") == log_before + 1)
+    _flow_open_slide(objs, tw, exp)
+
+
+def _flow_open_slide(objs, tw, exp):
+    """That press also saved the SLIDE itself (slides/<capture id>.zip), and the Experiment page lists
+    it with Open Slide; clicking it brings the whole slide back with no well active (2026-09-22)."""
+    import os as _os
+
+    from qtpy.QtWidgets import QPushButton
+
+    from raman.app import dialogs
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    st = tw._state
+    wait_for(lambda: not st.get("_saving"), timeout_s=120)
+    slides = dict(getattr(exp, "slides", None) or {})
+    if not step("  ...and saves the slide itself into the experiment",
+                len(slides) == 1 and all(_os.path.isfile(v["file"]) for v in slides.values())
+                and str(st.get("_title_shown", "")).endswith("Saved"),
+                f"{slides} {st.get('_title_shown')}"):
+        return
+    before = (sorted(st.get("slide_regions") or {}), len(st.get("mosaic_cells") or []))
+    router = objs.get("mode_router")
+    if router is None:
+        return
+    router.switch("Experiment")
+    gui_probe.settle(600)
+    # Not filtered on isVisible(): this harness never shows the main window, so nothing in it is.
+    buttons = [b for b in objs["viewer"].window._qt_window.findChildren(QPushButton)
+               if b.text() == "Open Slide"]
+    if not step("the Experiment page lists the slide with an Open Slide button", len(buttons) == 1,
+                f"{len(buttons)} button(s)"):
+        return
+    asked = []
+    confirm = dialogs.confirm
+    dialogs.confirm = lambda *a, **_k: (asked.append(a[1:2]), False)[1]
+    try:
+        buttons[0].click()
+        gui_probe.settle(1500)
+    finally:
+        dialogs.confirm = confirm
+    after = (sorted(st.get("slide_regions") or {}), len(st.get("mosaic_cells") or []))
+    step("Open Slide brings the whole slide back, asking nothing, with no well open",
+         not asked and after == before and exp.active_well_id is None
+         and st.get("session_path") == next(iter(slides.values()))["file"],
+         f"asked={asked} before={before} after={after} active={exp.active_well_id}")
 
 
 def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False, wells=None,

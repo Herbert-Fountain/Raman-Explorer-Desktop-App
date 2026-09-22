@@ -188,7 +188,18 @@ class SessionMixin(_Base):
         except Exception:
             _logger.debug("updating the window title failed", exc_info=True)
 
-    def _save_session(self, save_as=False):
+    def _save_session(self, save_as=False, *, into=None):
+        """Save the session: to its own file (asking for a name only the first time, or on Save As), or —
+        with ``into`` — to a file an EXPERIMENT names, decided off the UI thread.
+
+        ``into`` (the floppy's slide save, :class:`raman.app.slide_files.SlideSave`) has
+        ``busy_label``, ``prepare(data)`` and ``done(result_or_exception)``. Nothing is asked; the data is
+        gathered here exactly as for any save, then ``prepare`` runs ON THE WORKER before the write: it
+        names the file from the image's content, refuses an overwrite that would lose work, keeps the
+        images once in the experiment and turns them into references (``data["zip_path"]`` is set
+        there). ``done`` runs on the UI thread afterwards and decides whether the title may read Saved
+        (only once everything the floppy saved has landed). One writer of the session format either way.
+        """
         from raman.app import dialogs
         import json as _json, os as _os, io as _io, datetime as _dt
 
@@ -211,7 +222,9 @@ class SessionMixin(_Base):
         # set on load (_read_session) and, now, after a successful save (_on_done), so it persists across
         # re-saves within a run.
         _existing = self._state.get("session_path")
-        if save_as or not _existing:
+        if into is not None:
+            path = None                     # named on the worker, from the image's content (prepare)
+        elif save_as or not _existing:
             _stem = _os.path.splitext(
                 self._state.get("bf_orig_name") or _os.path.basename(bf_path))[0]
             _default = (_existing
@@ -239,7 +252,7 @@ class SessionMixin(_Base):
         from raman.session import shared_capture as _shc
         _bf_kept = self._state.get("bf_shared") or {}
         _bf_ref = (_bf_kept.get("ref")
-                   if _shc.reference_holds(path, _bf_kept.get("ref"), bf_path) else None)
+                   if path and _shc.reference_holds(path, _bf_kept.get("ref"), bf_path) else None)
 
         # Fluorescence (schema v4): one manifest entry per color the session holds — loaded OR
         # metadata-only — so each color's name, mode, alignment and readout provenance survive even
@@ -280,6 +293,10 @@ class SessionMixin(_Base):
             "focal_band_tolerance_um": float(self._band_tol_spin.value()),
             "focal_bands_computed": self._state.get("band_plan") is not None,
             "show_bands": bool(self._chk_show_bands.isChecked()),
+            # The two slide-wells ticks, so a slide reopened from its saved session is as it was left:
+            # outlines locked after segmenting (a drag then pans instead of moving a well and re-filing
+            # its cells), and whether each well is segmented on its own. A bright-field load resets both.
+            **self._well_ticks_manifest(),
             # Banded analysis source: reference the merged npz so a reopened
             # session rehydrates the Explore/Results Raman analysis (the npz
             # lives in the output dir, not the bundle; None if it moved away).
@@ -545,13 +562,18 @@ class SessionMixin(_Base):
         # ---- Write the zip on a worker thread behind the busy dialog ------
         self._state["_saving"] = True
         _saved_bf = self._state.get("bf_path")
-        self._show_loading(f"Saving {_os.path.basename(path)} …")
+        self._show_loading(into.busy_label if into is not None
+                           else f"Saving {_os.path.basename(path)} …")
         def _on_done(res):
             self._state["_saving"] = False
             self._hide_loading()
             if isinstance(res, Exception):
+                if into is not None:
+                    into.done(res)              # it reports the failure (red) or the refusal (orange)
+                    return
                 self._log(f"ERROR saving session: {res}", color="red")
                 return
+            path = data["zip_path"]
             # Point the GIF store's lazy reads at the just-written zip (it now holds every member),
             # so a subsequent Save As — or moving/deleting the originally-loaded session — can't
             # break viewing/re-saving previously-loaded animations.
@@ -565,13 +587,43 @@ class SessionMixin(_Base):
             # without re-prompting, and drive the title bar's name + saved indicator off it.
             self._state["session_path"] = path
             self._state["_session_bf_path"] = _saved_bf     # the image that file now holds
+            if into is not None:
+                into.done(res)                  # the title waits for everything the floppy saved
+                return
             self._mark_clean()
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
 
+        def _write():
+            if into is not None:
+                into.prepare(data)              # names the file, keeps the images, makes them references
+            return self._write_session_zip(data)
+
         from raman.core import qt_worker as _qw
         self._state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
-            lambda: self._write_session_zip(data), _on_done, name="session-save")
+            _write, _on_done, name="session-save")
+
+    def _well_ticks_manifest(self):
+        """``{"well_outlines_locked", "segment_each_region_separately"}`` for the display block."""
+        _seg = getattr(self, "_chk_seg_by_region", None)
+        return {"well_outlines_locked": bool(self._well_outlines_locked()),
+                "segment_each_region_separately": bool(_seg is not None and _seg.isChecked())}
+
+    def _restore_well_ticks(self, disp):
+        """Put back the two ticks :meth:`_well_ticks_manifest` saved, after the boxes are on the image
+        (the bright-field load unlocked them). A session saved before they were recorded keeps what the
+        load left: unlocked, and the segment-by-well default."""
+        _seg = getattr(self, "_chk_seg_by_region", None)
+        if _seg is not None and disp.get("segment_each_region_separately") is not None:
+            _seg.setChecked(bool(disp["segment_each_region_separately"]))
+        _lock = getattr(self, "_chk_lock_wells", None)
+        if _lock is not None and disp.get("well_outlines_locked") is not None:
+            _lock.blockSignals(True)
+            try:
+                _lock.setChecked(bool(disp["well_outlines_locked"]))
+            finally:
+                _lock.blockSignals(False)
+            self._apply_well_lock()
 
     def _fl_display_manifest(self):
         """The per-color display part of a save: ``{"fl_channels": {cid: {"visible", "bc", "opacity"}}}``
@@ -815,6 +867,10 @@ class SessionMixin(_Base):
             _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
             self._restore_display_settings(_disp, bundle.get("fl_display"))
+            try:
+                self._restore_well_ticks(_disp)
+            except Exception:
+                _logger.debug("restoring the slide-wells ticks failed", exc_info=True)
 
         # Focal Z-banding: bring the bands + overlay back automatically (no
         # manual "Compute bands"). The plan holds a fitted surface that can't be

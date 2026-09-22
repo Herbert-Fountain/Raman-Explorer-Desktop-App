@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-431 entries across 4 months, newest first — the same order as the notebook itself.
+432 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 74 entries
+### 2026-09 — 75 entries
 
+- 2026-09-22 — [The floppy saves the slide itself into the experiment, and the Experiment page opens it again](#2026-09-22--the-floppy-saves-the-slide-itself-into-the-experiment-and-the-experiment-page-opens-it-again)
 - 2026-09-22 — [A slide re-cut never replaces work the slide does not have](#2026-09-22--a-slide-re-cut-never-replaces-work-the-slide-does-not-have)
 - 2026-09-22 — [The floppy saves the experiment and never asks which well; measured wells are never re-cut](#2026-09-22--the-floppy-saves-the-experiment-and-never-asks-which-well-measured-wells-are-never-re-cut)
 - 2026-09-22 — [A simpler Targeting Setup left column, where a hidden setting can never change the data unseen](#2026-09-22--a-simpler-targeting-setup-left-column-where-a-hidden-setting-can-never-change-the-data-unseen)
@@ -465,6 +466,225 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — The floppy saves the slide itself into the experiment, and the Experiment page opens it again
+
+### Motivation
+
+Herb asked that pressing the floppy save the entire experiment without asking anything. The two entries below
+got most of the way there. A slide whose wells are named has each well saved (Save Slide Wells). A well opened
+from the plate has its bundle saved. The experiment index is flushed. But the SLIDE itself was saved nowhere,
+and many records exist only at slide level:
+
+- the named circles, and the whole-slide segmentation: every cell with its exclusions and debris verdicts,
+  plus the label mask;
+- the cells that lie between wells;
+- the Targeting fluorescence gates and which colour gates the laser;
+- the blanks;
+- the band plan, and the record of which bands were exported and collected, and when;
+- the point list;
+- Raman results loaded with no well open (the workflow this notebook recommends);
+- region and include polygons, nucleus masks, display settings, and the Lock Well Outlines tick.
+
+After a restart the operator could open single wells and nothing else. The slide view and its slide-level
+work were gone unless Save As had been used. The floppy said so in orange and left the title at "Unsaved
+changes". An image loaded into an experiment with no wells named was likewise saved nowhere.
+
+### What was implemented
+
+**The floppy saves every image that is not an opened well as a SLIDE of its experiment.** That covers a slide
+whose wells are named, and an image filed under no well yet. The file is `<experiment>/slides/<capture id>.zip`.
+The capture id is the one the slide's wells already use: `cap_` followed by the first 16 hex digits of the
+bright field's SHA-256.
+
+The file is written by the ordinary session writer (`_save_session`), not by a second writer of the format.
+Its new `into=` argument (`raman.app.slide_files.SlideSave`) sends the save to the experiment instead of
+asking for a file name. The data are gathered on the UI thread exactly as for any save. Then, on the worker
+thread, the save does four things before writing:
+
+1. hashes the bright field and names the file from that hash;
+2. refuses an overwrite that would lose work (see below);
+3. keeps the images once in `captures/<capture id>/`, with the same verified copy Save Slide Wells uses;
+4. turns the bright field and each kept colour into references.
+
+On a named slide the order is:
+
+1. the wells, exactly as before, with the same per-well report and the same protections;
+2. the index;
+3. the slide.
+
+The status box then reads "Saved the slide and its 15 wells." For an image filed under no well it reads "Saved
+this image as a slide of the experiment; it is not filed under a well yet — find its wells (Find Wells) and
+save again to file them." The orange "not saved" lines are gone, because they are no longer true.
+
+**The title reads Saved only when everything has landed:** the wells, the index and the slide. The slide
+write finishes after the press returns, so the title is set when it lands. Several outcomes keep "Unsaved
+changes" and are loud:
+
+- a failed slide write (a red line and a warning);
+- a refused slide write (an orange line and a warning);
+- a well that could not be written;
+- a failed index write, which still reads "NOT SAVED".
+
+**Open Slide.** The Experiment page lists the experiment's slides under "Slides", each with its image name,
+when it was saved and how many wells it names, and an **Open Slide** button. Opening a slide goes through the
+same guarded sequence as opening a well: the unsaved-changes guard, a wait for any save in progress, and a
+pause of running work. It then uses the ordinary session loader, which checks the size and SHA-256 of every
+referenced kept file before anything is loaded. A missing or altered file refuses the whole open, with a red
+line and a warning, and the session on screen is left as it was. After Open Slide:
+
+- no well is active;
+- the save goes to that slide's file;
+- the plate selection is cleared, so the switch to Targeting Setup does not jump straight back into the
+  previously selected well;
+- the floppy treats the image as a slide again.
+
+**The index records each slide.** `experiment.json` gains a `slides` map: `{capture id: {file (relative to
+the folder), saved, bf_name, bf_source, wells}}`. It is written only once a slide exists, so an experiment
+with no slide keeps exactly the index it had. The disk is the authority. `sync_slides` (run wherever
+`sync_wells` runs) adopts every `slides/cap_*.zip` the index does not list and drops an entry whose file is
+gone.
+
+**Two small gaps closed on the way.**
+
+- **Lock Well Outlines and "Segment each well separately" are now saved and restored** (display block).
+  Before, both reset on every bright-field load, so a reopened slide always came back unlocked.
+- **Save Slide Wells keeps where a capture was acquired.** After Open Slide, the image on screen is the
+  experiment's own kept copy. Registering the capture from it used to overwrite the capture record's
+  original paths (the E: drive export) with `captures/...` paths, which lost the provenance. Any path that
+  now points inside `captures/` is put back to the path recorded before. The slide entry carries the
+  original path as `bf_source`.
+
+### Methodological decisions
+
+- **What a slide file holds, and what a well bundle holds.** A slide file is the complete session of the
+  whole image: every cell (including those between wells), the whole-slide label mask, the circles, the
+  gates, blanks, band record, point list, Raman results, polygons, display settings and ticks. A well bundle
+  is one well's crop. It holds that well's cells, its labels window and its circle, cut from the slide by
+  Save Slide Wells or saved in the well afterwards.
+- **Which copy wins.** They are separate records, and neither is written from the other. The slide file never
+  writes a well bundle. A well's own saved work stays protected from a re-cut by the rules in the entry
+  below. Which cells are analysed in a well is decided by that well's bundle, exactly as before.
+- **Consequence to know:** an edit made in an opened well (an exclusion, say) is not copied back into the
+  slide file, and an edit on the slide after a well has been saved on its own does not reach that well. Each
+  record is what was saved in it.
+- **Nothing is embedded twice.** The slide file references the same kept bright field and colour files the
+  wells reference. It never embeds them. Measured on the culture array, the file is 3.2 MB beside a 770.7 MB
+  bright field (below).
+- **The name comes from content.** The file name comes from the bright field's hash, never from
+  `session_path`, which survives a new bright-field load. One image therefore has one slide file, and a
+  different image can never be filed under another's.
+- **A saved slide is never replaced by a fresh load.** A slide file is overwritten only when the session on
+  screen was opened from it (Open Slide) or last saved to it in this run. Every bright-field load clears
+  that mark. Loading the same image again from its original file starts from nothing, so it is refused as a
+  slide save. The reason says to use Open Slide to continue, or Save As to keep both.
+- **One well's window of a larger slide is not a slide.** For example, a well forked out with Save As. It is
+  not saved under the capture's name, and the line says so.
+- **No index schema bump.** `SCHEMA_VERSION` stays 1, following the module's own policy for additive keys.
+  A bump would make every older build refuse the whole experiment, wells included, to protect a key it would
+  only fail to show. An older build that rewrites the index drops `slides`, and the next open rebuilds each
+  entry from `slides/*.zip`.
+- **Labels are stored as they were.** `labels.npz` holds the mask in its own dtype (int32), DEFLATE-compressed
+  and copied forward when unchanged. On the real-size mask it is 2.4 MB and takes about 2 s to write the
+  first time. Narrowing it to uint16 would save under a second, change `labels_sha256` (which includes the
+  dtype) for the same mask between builds, and could not hold more than 65,535 cells. It was left alone.
+- No computed quantity changes: fluorescence readouts, cell membership, the crops written into wells and
+  the gates are exactly as before.
+
+### Verification
+
+New `src/raman/app/test_floppy_saves_the_slide.py` (19 tests). The tests drive a real offscreen
+`TargetingWindow`, the real experiment controller (Save Slide Wells, Open Well, Open Slide), the real
+session writer and loader, and real experiment folders under `tmp_path`. Every question the dialogs module
+could ask fails the test.
+
+- **A named slide.** The wells, the index and `slides/<capture id>.zip` are all written, with nothing asked.
+  The zip holds no bright-field or fluorescence member, and both the bright field and the Blue colour are
+  references into `captures/`. The zip is under a quarter of either image file.
+- **The round trip.** DISTINCT values are set for:
+  - the gates (two groups, a limit) and gate colour;
+  - exclusions (manual and debris);
+  - blanks, their ids and counter;
+  - bands exported, collected, points per band and timestamps;
+  - measured ids and per-cell focus Z;
+  - Raman `band_results` (per-cell spectra);
+  - polygons, a 624 x 936 label mask, both ticks, and the circles.
+
+  The slide is saved, then replaced on screen by a well's session (the control asserts every one of those
+  records changed), then reopened with Open Slide. Every record is equal to what was saved.
+- **Two images that are not named slides.** An image filed under no well is kept once and saved as a slide.
+  A second press copies nothing (the copy routine is made to fail). A different image loaded over opened
+  well B3 is saved as its own slide, and B3's bundle stays byte-identical.
+- **Protections.** A fresh load of the same image cannot replace the saved slide; the control is that after
+  Open Slide it can. A kept image altered by one byte, at the same size, makes Open Slide refuse with the
+  SHA-256 reason and load nothing. A well's window is not saved as a slide. Provenance survives a reopen and
+  a re-cut.
+- **The title.** It stays "Unsaved changes" while the slide write is held on its worker, and reads "Saved"
+  once it lands. A failed slide write leaves it unsaved, with a red line and a warning. A failed well write
+  leaves it unsaved even though the slide landed.
+- **The index and the page.** The index lists the slide after a reload, with a folder-relative path. An
+  index whose `slides` key an older build dropped is rebuilt from disk. An experiment with no slide has no
+  `slides` key. The Experiment page lists the slide, and its Open Slide button opens it.
+
+Twenty-three mutations, each reverting one statement, each turned a test red. They covered:
+
+- the reference rewrite and the reference schema stamp;
+- the overwrite check, the bright-field load clearing its mark, and the save and the open each setting it;
+- the title gate, the wells-landed condition, and `_save_session` marking clean on its own;
+- the index write, the index read, and the disk adoption;
+- the cleared plate selection and the cleared active well;
+- saving and restoring the ticks;
+- the provenance keep and `bf_source`;
+- the window check, the slides list, the refusal warning, the failure report, and keeping the capture.
+
+Tests updated where the requested behaviour changed:
+
+- `test_floppy_saves_the_experiment.py`: an unfiled image is now saved as a slide. Going back to the slide
+  is now Open Slide, because a fresh reload is refused as a slide save. The "title does not claim the slide
+  is saved" test became "the title says Saved once the slide itself is saved".
+- `test_napari_explorer_helpers.py`: the unfiled case now saves a slide through the window's session writer,
+  still with no prompt.
+
+The GUI flow `slide_wells --save-wells` now also checks that the menubar floppy saved the slide and that
+clicking the real Open Slide button on the Experiment page brings the whole slide back, asking nothing, with
+no well open. It passed 56/56. With the slides list disabled it failed on that step (54/55). `slide_regions
+--save-wells` passed 38/38. The named test files and static guards passed; the full suite was left to the
+lead.
+
+**Real file** (the culture array's bright field, "Attempt 3 Better Focus Channel.tif": 770,727,271 bytes,
+15268 x 25020 uint16). The setup was:
+
+- loaded with the app's own loader, in 1.55 s;
+- 15 synthetic well circles (3 x 5);
+- 4005 synthetic irregular cells with outlines;
+- the whole-slide int32 label mask, 15268 x 25020, 2.8 % foreground.
+
+It was driven headless through the real window, controller and floppy, with a fresh experiment folder. The
+Blue file is a different size and does not pair, so the bright field alone was used, as before. The machine
+was otherwise idle apart from another worktree's work.
+
+| Measurement | First press | Second press |
+|---|---|---|
+| Total wall time | 8.9 s | 4.7 s |
+| UI thread (Save Slide Wells for 15 wells, with the 0.77 GB copy on the first press) | 5.9 s | 3.4 s |
+| Slide session on the worker: hash, keep and references | 0.87 s | 0.85 s |
+| Slide session on the worker: zip write | 2.12 s | 0.40 s (labels copied forward) |
+
+- The title read "Saved" after both presses, with no warnings.
+- The slide zip is 3,185,622 bytes: `labels.npz` 2,440,659 bytes, `mosaic_cells.csv` 742,494 bytes. It
+  references `captures/cap_b476eda955e76a96/bright_field-b476eda955e76a96.tif`.
+- All 15 well bundles total 2,912,094 bytes.
+- **Open Slide in a fresh process: 8.65 s.** Under the profiler, about a fifth of the time was the session
+  read (including the full-file SHA-256 check and the decode). About three quarters was the sample-point
+  preview computed over 4005 outlines, which any whole-slide session opened without a saved preview pays.
+  That was the case here, because the synthetic slide was never previewed before its first save.
+- After one Open Slide and a floppy press (4.9 s), the slide carries its preview, and **Open Slide took
+  5.81 s**.
+- Resident memory rose from 217 MB to 3.39 GB, with a process peak working set of 4.06 GB. That is the
+  bright field (0.76 GB), the int32 label mask (1.53 GB) and their derived layers. It is the same in-memory
+  footprint as opening the slide any other way.
+
+No save came near 10 s or a few hundred MB, so no storage change was made.
 
 ## 2026-09-22 — A slide re-cut never replaces work the slide does not have
 

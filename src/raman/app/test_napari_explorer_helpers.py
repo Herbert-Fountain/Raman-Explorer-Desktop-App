@@ -2041,6 +2041,14 @@ class TestTheSaveButtonSavesWhatIsInFront:
         import types as _t
         calls = {"opened": 0, "aimed": 0, "session_saved": 0, "experiment_saved": 0}
         shared = {"state": {"bf_img": object()}} if bf_loaded else {"state": {}}
+        slide_saves = []
+
+        class _Window:                   # the slide save goes through the window's one session writer
+            def _save_session(self, save_as=False, *, into=None):
+                slide_saves.append(into)
+
+            def _log(self, *_a, **_k):
+                pass
 
         def _open():
             calls["opened"] += 1
@@ -2049,7 +2057,7 @@ class TestTheSaveButtonSavesWhatIsInFront:
             "session_saved", calls["session_saved"] + 1)}
 
         class _Ctl:
-            targeting_window = None
+            targeting_window = _Window()
 
             def experiment_folder(self):
                 return "/somewhere.rexp" if experiment_open else None
@@ -2063,6 +2071,7 @@ class TestTheSaveButtonSavesWhatIsInFront:
 
         save, save_as = ne._make_session_toolbar_ops(
             _open, session_ops, targeting_shared=shared, controller=_Ctl())
+        save.slide_saves = slide_saves
         return save, save_as, calls
 
     def test_with_no_images_loaded_the_floppy_does_not_ask_which_well_was_imaged(self):
@@ -2096,11 +2105,16 @@ class TestTheSaveButtonSavesWhatIsInFront:
     def test_with_an_unfiled_image_in_an_experiment_it_saves_the_experiment_and_asks_nothing(self):
         """CHANGED 2026-09-22 (was: "the session save is unchanged", which asked which well). An image
         that is neither a named slide nor the well opened from the plate is filed under NO well by
-        guess: the experiment's index is saved, and no session is written anywhere."""
+        guess: the experiment's index is saved and — changed again the same day — the image is saved as
+        a SLIDE of the experiment, through the window's session writer aimed by the experiment (no file
+        prompt, the prompting session save is not called). Real-object tests:
+        test_floppy_saves_the_slide."""
+        from raman.app.slide_files import SlideSave
         save, _save_as, calls = self._ops(bf_loaded=True)
         save()
         assert calls["experiment_saved"] == 1
         assert calls["session_saved"] == 0 and calls["aimed"] == 0
+        assert [type(j) for j in save.slide_saves] == [SlideSave]
 
     def test_with_no_images_and_no_experiment_nothing_is_invented(self):
         save, _save_as, calls = self._ops(bf_loaded=False, experiment_open=False)

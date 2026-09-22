@@ -417,6 +417,8 @@ class _TargetingSurface(Protocol):
     def _apply_one_well_result(self, *args: Any, **kwargs: Any) -> Any: ...          # SegmentationMixin
     def _lock_well_outlines_for_segmentation(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _reset_well_lock(self, *args: Any, **kwargs: Any) -> Any: ...                     # SlideRegionsMixin
+    def _well_outlines_locked(self, *args: Any, **kwargs: Any) -> Any: ...                # SlideRegionsMixin
+    def _apply_well_lock(self, *args: Any, **kwargs: Any) -> Any: ...                     # SlideRegionsMixin
     def _slide_has_circles(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
     def _outlines_left_out(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
     def _on_add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin

@@ -1546,7 +1546,10 @@ class DisplayMixin(_Base):
         # Set with bf_path, on every load: the experiment's kept copy this image was read from (a well
         # opened from a bundle that references it — session_io._verified_kept_files), or None for any
         # other load, so an Add Tiff File can never leave a stale reference beside a new image.
-        self._state.update(bf_shared=res.get("shared"))
+        # ...and no slide session holds what is on screen now (``_slide_session_path``): a fresh load,
+        # even of the same file, is not the session saved in slides/<capture>.zip, and saving it there
+        # would replace that work. Open Slide and a slide save set it once they land (slide_files).
+        self._state.update(bf_shared=res.get("shared"), _slide_session_path=None)
         # Show a small overview mapped onto the full-res coordinate box (via
         # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
         # fixed small QImage rather than re-downsampling the mosaic every

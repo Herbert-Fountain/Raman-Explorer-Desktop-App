@@ -1495,13 +1495,24 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return True
         return _open_well(selected)
 
+    def _on_open_slide(capture_id):
+        """Open Slide: the slide's whole session, with NO well active (raman.app.slide_files)."""
+        from raman.app import slide_files as _sf
+        if _sf.open_slide(exp=_get_experiment(), capture_id=capture_id, get_driver=_swap_driver,
+                          window=targeting_window, segmentation_running=_segmentation_running,
+                          prepare=lambda: (open_targeting_setup_window(), open_explore_window(),
+                                           _write_active_view())):
+            _holder["selected"] = None             # else follow_selection swaps straight to that well
+            _publish_title_context(_holder["exp"].name, None)
+            router.switch("Targeting Setup")
+
     #: The widget this mode built last time, so the next build can destroy it.
     _built = {}
 
     def build_widget():
         return build_experiment_widget(get_experiment=_get_experiment, on_open_well=_on_open_well,
                                        cluster_palette=cluster_palette, on_dirty=_on_meta_dirty,
-                                       on_select_well=_on_select_well)
+                                       on_select_well=_on_select_well, on_open_slide=_on_open_slide)
 
     def switch():
         # Returning to the plate is the operator leaving the active well: snapshot its comparison
@@ -1616,6 +1627,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         from raman.session import slide_bundle as _sb
         from raman.session import well_view as _wv
         from raman.session.well_source import apply_roi as _apply_roi
+        from raman.app import slide_files as _slide_files
         exp = _get_experiment()
         st = _state()
         # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
@@ -1712,6 +1724,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         except (OSError, _shc.SharedCaptureError) as exc:
             return _refuse_slide_wells(parent, f"The slide's images could not be kept in the "
                                                f"experiment folder, so no well was saved: {exc}")
+        _prior = dict(exp.captures.get(kept["capture"]) or {})   # its provenance, if already recorded
         try:
             _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
                                fl=next(iter(fl_files.values()), None),
@@ -1721,6 +1734,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return _refuse_slide_wells(parent, f"Those coverslip boxes could not be assigned: {exc}")
         cap = kept["capture"]                      # every region well now points at this capture
         exp.captures[cap]["copy"] = _shc.capture_record_copy(kept)
+        _slide_files.keep_acquired_paths(exp, cap, _prior)   # a reopened slide's image is the kept copy
         shared = {"capture": cap, "bf": kept["bf"], "fl": kept["fl"]}
         bf_name = (st or {}).get("bf_orig_name") or _os.path.basename(str((st or {}).get("bf_path")))
         # The slide's acquisition settings AS THEY ARE NOW, read once for every well: a well starts from
@@ -1839,7 +1853,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            targeting_window=targeting_window,
                            commit_slide_regions=commit_slide_regions,
                            save_slide_wells=save_slide_wells, release_well=release_well,
-                           follow_selection=follow_selection)
+                           follow_selection=follow_selection, open_slide=_on_open_slide)
 
 
 def _build_file_menu(file_menu):

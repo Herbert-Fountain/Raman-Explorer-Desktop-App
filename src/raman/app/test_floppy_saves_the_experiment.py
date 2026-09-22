@@ -130,6 +130,24 @@ def _open(rig, well):
         dialogs.confirm = asked
 
 
+def _back_to_the_slide(rig):
+    """Return to the whole slide the way an operator does since the floppy saves it: Open Slide on the
+    Experiment page (a fresh load of the same file is refused as a slide save — it holds none of the
+    saved slide's work). The swap's own unsaved-changes question alone is answered yes."""
+    import hashlib
+    from raman.app import dialogs
+    from raman.session.shared_capture import capture_id_for
+    with open(rig.bf_path, "rb") as fh:
+        cap = capture_id_for(hashlib.sha256(fh.read()).hexdigest())
+    asked = dialogs.confirm
+    dialogs.confirm = lambda *a, **k: True
+    try:
+        rig.ctrl.open_slide(cap)
+    finally:
+        dialogs.confirm = asked
+    assert rig.exp.active_well_id is None and rig.st.get("slide_regions"), "the slide did not open"
+
+
 def _measure_well(rig, well, ids=(1, 2)):
     """Open ``well`` from the plate, record Raman measured in it, and save it with the floppy — which
     is how a slide-cut well comes to hold measurements in this build."""
@@ -227,11 +245,14 @@ def test_an_unfiled_image_is_not_guessed_into_a_well(rig):
     rig.st["slide_region_wells"] = {}
     rig.st["experiment_saved"] = None
     rig.floppy()
+    _wait_for_session_save(rig.st)
     assert not os.listdir(os.path.join(rig.folder, "wells")), "a well was guessed"
-    assert rig.session_saves == [], "the image was written as a session"
+    assert rig.session_saves == [], "the image was written through the session prompt path"
     assert rig.st["experiment_saved"] is True, "the experiment index was not flushed"
-    orange = [m for m, c in rig.logs if c == "orange"]
-    assert any("not filed under a well yet" in m for m in orange), rig.logs
+    # Since 2026-09-22 the image is saved as a SLIDE of the experiment (test_floppy_saves_the_slide),
+    # and the line says so while still saying it is filed under no well.
+    assert any("not filed under a well yet" in m and "Saved this image as a slide" in m
+               for m, _c in rig.logs), rig.logs
     assert not rig.warned, rig.warned
 
 
@@ -245,9 +266,14 @@ def test_a_whole_slide_dropped_into_an_opened_well_is_not_saved_as_that_well(rig
     rig.st["slide_regions"] = {}
     rig.session_saves.clear()
     rig.floppy()
+    _wait_for_session_save(rig.st)
     assert rig.session_saves == [], "the whole slide was written into the opened well's bundle"
     assert _sha(_bundle(rig, _K._OPENED)) == before
-    assert any("not filed under a well yet" in m for m, c in rig.logs if c == "orange"), rig.logs
+    # It is the same file whose slide session the first press saved, loaded fresh: saving it as the
+    # slide would replace that session, so the slide save is refused out loud (test_floppy_saves_the_slide
+    # covers a DIFFERENT image dropped into a well, which is saved as its own slide).
+    assert any("already holds a saved session of this slide" in m for m, c in rig.logs
+               if c == "orange"), rig.logs
 
 
 # --------------------------------------------------------------------------------------------------
@@ -272,8 +298,8 @@ def test_a_measured_well_is_left_as_it_was_and_the_others_are_saved(rig):
     _measure_well(rig, _K._OPENED)
     measured = _sha(_bundle(rig, _K._OPENED))
     others_before = {w: os.stat(_bundle(rig, w)).st_mtime_ns for w in _K._WELLS if w != _K._OPENED}
-    # Back to the whole slide, wells named again, and one cell fewer so the re-cut is visible.
-    _load_named_slide(rig.tw, rig.bf_path)
+    # Back to the whole slide, and one cell fewer so the re-cut is visible.
+    _back_to_the_slide(rig)
     rig.st["mosaic_cells"] = [c for c in rig.st["mosaic_cells"] if c["id"] != 1]
     rig.logs.clear()
     rig.floppy()
@@ -359,13 +385,16 @@ def test_an_index_that_could_not_be_written_is_reported(rig, monkeypatch):
 # 7. The Saved marker tells the truth afterwards
 # --------------------------------------------------------------------------------------------------
 
-def test_the_title_does_not_claim_the_slide_itself_is_saved(rig):
-    """The wells are saved; the slide's own session (its circles, its whole-slide segmentation, any
-    Raman collected on it) is in no file until Save As. "Saved" would be false."""
+def test_the_title_says_saved_once_the_slide_itself_is_saved(rig):
+    """The wells are saved AND, since 2026-09-22, the slide's own session (its circles, its whole-slide
+    segmentation, any Raman collected on it) is saved into the experiment's slides folder: "Saved" is
+    now true, and only once that write has landed (test_floppy_saves_the_slide)."""
+    rig.tw._mark_dirty()
     rig.floppy()
-    assert rig.st.get("_dirty"), "control: the slide session was never written"
-    assert rig.st["_title_shown"].endswith("Unsaved changes"), rig.st["_title_shown"]
-    assert any("Save As" in m for m, c in rig.logs if c == "orange"), rig.logs
+    _wait_for_session_save(rig.st)
+    assert not rig.st.get("_dirty"), rig.logs
+    assert rig.st["_title_shown"].endswith("Saved"), rig.st["_title_shown"]
+    assert not any("Save As" in m for m, c in rig.logs if c == "orange"), rig.logs
 
 
 def test_the_title_says_saved_when_nothing_is_loaded(rig):
@@ -471,7 +500,7 @@ def test_a_well_saved_on_its_own_since_the_cut_is_left_as_it_was(rig):
     edited = _sha(_bundle(rig, "B2"))
     assert cell["id"] in _excluded(_bundle(rig, "B2")), "control: the edit reached B2's bundle"
     others = {w: os.stat(_bundle(rig, w)).st_mtime_ns for w in _K._WELLS if w != "B2"}
-    _load_named_slide(rig.tw, rig.bf_path)
+    _back_to_the_slide(rig)
     rig.logs.clear()
     rig.floppy()
     assert _sha(_bundle(rig, "B2")) == edited, "B2's own saved work was replaced by the slide's crop"

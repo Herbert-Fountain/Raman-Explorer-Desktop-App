@@ -12,12 +12,19 @@ What it saves, decided from what is loaded (:func:`classify`):
                    asks for a name only the first time (that is naming a file, not filing data).
 ``no image``       the experiment's index.
 ``slide``          a slide whose wells are named: exactly what Save Slide Wells saves, for every well,
-                   with the same per-well report in the status box; then the index. A well that holds
+                   with the same per-well report in the status box; then the index; then the SLIDE
+                   itself — its whole session, into ``slides/<capture id>.zip`` of the experiment,
+                   referencing the images kept once (:mod:`raman.app.slide_files`). A well that holds
                    Raman measurements is left as it was, and the report says so.
 ``well``           a well opened from the plate, whose image IS that well: its bundle, silently; then
                    the index.
-``unfiled``        an image that is neither: the index only, and one orange sentence saying the image
-                   is not filed under a well yet and how to file it. No well is ever chosen by guess.
+``unfiled``        an image that is neither: the index, and the image's whole session as a SLIDE of the
+                   experiment (its images kept once in ``captures/``), with one line saying it is not
+                   filed under a well yet and how to file it. No well is ever chosen by guess. One
+                   well's window of a larger slide is not a slide: it is not saved, and the line says so.
+
+The title reads Saved only once everything the press saved has landed (the wells, the index, and the
+slide session, which is written off the UI thread).
 
 Everything it does is guarded: an exception inside a Qt slot does nothing visible, so a failure here is
 a warning dialog and a red line, never a silent no-op.
@@ -32,16 +39,6 @@ _logger = _get_logger("raman.app")
 
 NO_EXPERIMENT, NO_IMAGE, SLIDE, WELL, UNFILED = "no experiment", "no image", "slide", "well", "unfiled"
 
-#: The one sentence for an image filed under no well. Says what was saved, why the image was not, how
-#: to file it, and what keeps it meanwhile.
-UNFILED_NOTE = ("Saved the experiment. This image is not filed under a well yet — find its wells (Find "
-                "Wells), or open a well from the Experiment page, then save again; Save As keeps it as "
-                "a session file meanwhile.")
-
-#: Said after a slide's wells are saved while the slide itself has changes no well carries.
-SLIDE_SESSION_NOTE = ("The wells are saved. The slide itself — its well circles, its whole-slide "
-                      "segmentation, and any points or Raman results loaded on it — is not part of any "
-                      "well; Save As keeps it as a session file.")
 
 
 def _same_path(a, b) -> bool:
@@ -118,6 +115,9 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
             return NO_IMAGE
         return NO_EXPERIMENT
     kind = classify(state, controller.get_experiment() if has_experiment else None)
+    if kind in (SLIDE, UNFILED) and state.get("_saving"):
+        log("A save is still being written — press Save again when it finishes.", "orange")
+        return kind
     if kind in (SLIDE, UNFILED):
         release = getattr(controller, "release_well", None)
         released = release() if callable(release) else None
@@ -137,19 +137,25 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
         if op:
             op(save_as=False)                     # session_path is the well's bundle: no prompt
         return kind
+    from raman.app import slide_files as _slide_files
     if kind == UNFILED:
-        if _flush_index(controller, log).get("saved") is not False:
-            log(UNFILED_NOTE, "orange")
-        return kind
-    if state.get("_saving"):
-        log("A save is still being written — press Save again when it finishes.", "orange")
+        landed = _flush_index(controller, log).get("saved") is not False
+        _slide_files.save_slide(controller=controller, window=window, state=state, log=log,
+                                landed=landed, done_line=_slide_files.UNFILED_SAVED)
         return kind
     report = controller.save_slide_wells()        # refusals are shown AND logged in there
     for msg, colour in slide_wells_report_lines(report or {}):
         log(msg, colour)
-    _flush_index(controller, log)
-    if report and state.get("_dirty"):
-        log(SLIDE_SESSION_NOTE, "orange")
+    # The wells have landed when the cut ran and wrote every well it did not deliberately leave alone
+    # (a protected well is kept by design, not a failure); a refused cut or a failed write has not.
+    wells_landed = bool(report) and not report.get("failed") and not report.get("index_error")
+    landed = _flush_index(controller, log).get("saved") is not False and wells_landed
+    done = _slide_files.SLIDE_SAVED.format(n=len((report or {}).get("by_well") or {}))
+    if (report or {}).get("left_as_they_were"):
+        done += (f" {len(report['left_as_they_were'])} well(s) were left as they were, as reported "
+                 f"above.")
+    _slide_files.save_slide(controller=controller, window=window, state=state, log=log,
+                            landed=landed, done_line=done)
     return kind
 
 
