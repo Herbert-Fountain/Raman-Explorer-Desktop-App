@@ -335,6 +335,53 @@ def test_a_misspelt_acquisition_setting_is_refused_not_carried_into_every_well()
                                       um_per_px=0.93, acquisition={"point_per_cell": 7})
 
 
+# ---- ...and so does the slide's IMAGING provenance (2026-09-22) -----------------------------------
+# A cut well stated none of it, and _restore_imaging_controls skips a key whose value is None, so every
+# well of a 10x/15-well slide reopened reading the app's construction defaults, "20x (0.45)" and
+# "Expected wells 18". The objective box is wired to the scale (targeting_display
+# ._on_imaging_scale_changed), so a "correction" there would replace the slide's measured well-geometry
+# µm/px with the Keyence formula's and move every cell area in the well.
+
+#: Distinct and non-default in every field, for the same reason _SETTINGS is.
+_IMAGING = {"imaging_objective": "40× (0.6)", "imaging_binning": 3, "imaging_zoom": 1.5,
+            "slide_wells_expected": 4}
+
+
+def test_a_well_bundle_states_the_imaging_provenance_it_is_handed(tmp_path):
+    bf, _fl = _capture(tmp_path)
+    unstated = sb.build_well_bundle_manifest(bf_filename="B1.tif", crop_hw=(10, 10), landmarks=[],
+                                             um_per_px=0.93)
+    assert not set(_IMAGING) & set(unstated["display"]), "control: a caller with none states none"
+    assert "well_diameter_mm" not in unstated, "control: and no diameter either"
+    out = tmp_path / "B1.zip"
+    sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120), labels=None, cells=[], landmarks=_LMS,
+                         crop_origin=(37, 23), um_per_px=0.42, imaging=dict(_IMAGING),
+                         well_diameter_mm=6.25)
+    man, _members = _manifest_and_members(out)
+    assert {k: man["display"][k] for k in _IMAGING} == _IMAGING
+    assert man["well_diameter_mm"] == pytest.approx(6.25)
+
+
+def test_an_imaging_key_stated_as_none_is_left_out_so_the_restore_keeps_the_box(tmp_path):
+    """``_restore_imaging_controls`` reads a missing key as "keep what the box holds", so a value nobody
+    could read is omitted rather than written as null — a null would be restored over the box on some
+    future reader, and None is not a statement about the slide."""
+    man = sb.build_well_bundle_manifest(bf_filename="B1.tif", crop_hw=(10, 10), landmarks=[],
+                                       um_per_px=0.93,
+                                       imaging={"imaging_objective": "40× (0.6)",
+                                                "imaging_binning": None, "imaging_zoom": None,
+                                                "slide_wells_expected": 4})
+    assert man["display"]["imaging_objective"] == "40× (0.6)"
+    assert man["display"]["slide_wells_expected"] == 4
+    assert "imaging_binning" not in man["display"] and "imaging_zoom" not in man["display"]
+
+
+def test_a_misspelt_imaging_control_is_refused_not_carried_into_every_well():
+    with pytest.raises(ValueError, match="imaging_objectiv"):
+        sb.build_well_bundle_manifest(bf_filename="B1.tif", crop_hw=(10, 10), landmarks=[],
+                                      um_per_px=0.93, imaging={"imaging_objectiv": "40× (0.6)"})
+
+
 # ---- reopening a coverslip decodes only its window of the embedded capture (2026-09-21) ----------
 
 def _ramp_bf(tmp_path):

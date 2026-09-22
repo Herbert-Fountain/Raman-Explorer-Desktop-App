@@ -1749,6 +1749,15 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             acquisition = None
             _logger.warning("Save Slide Wells: no acquisition settings to read from the Targeting "
                             "window, so the wells state none")
+        # ...and the slide's IMAGING provenance, read the same way and for the same reason: a cut well
+        # that stated none of it reopened showing the app's construction defaults (20x (0.45), Expected
+        # wells 18) although its slide was imaged at 10x with 15 wells, and the objective box is wired
+        # to the scale (slide_bundle._IMAGING_KEYS). The stated well diameter travels with them: it is
+        # the entry the wells' measured µm/px was derived from.
+        _imaging_of = getattr(targeting_window, "_imaging_controls_manifest", None)
+        imaging = _imaging_of() if callable(_imaging_of) else None
+        _mm_spin = getattr(targeting_window, "_slide_wells_diameter_mm", None)
+        well_mm = float(_mm_spin.value()) if _mm_spin is not None else None
         bf = st.get("bf_img")
         readout_ff = fl.get("readout_flatfield") or {}
         # The whole-slide segmentation mask, cropped per well below so each bundle carries its own
@@ -1802,7 +1811,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                         # measure darkness from and converts its µm² cutoff at the slide's scale.
                         well_id=well, well_circle=(shapes or {}).get(well),
                         image_um_per_px=work.get("image_um_per_px"),
-                        image_um_per_px_source=work.get("image_um_per_px_source"))
+                        image_um_per_px_source=work.get("image_um_per_px_source"),
+                        imaging=imaging, well_diameter_mm=well_mm)
                     _h = exp.ensure_well(well)
                     _h.bundle_path = bpath
                     _h.has_spectra = False           # segmented + imaged, but no Raman collected yet

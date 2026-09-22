@@ -153,6 +153,29 @@ def _acquisition_block(acquisition) -> dict:
     return {**_UNSTATED_ACQUISITION, **given}
 
 
+#: The imaging-provenance keys a slide-cut well inherits from its SLIDE, written into the manifest's
+#: display block. ``targeting_session._restore_imaging_controls`` skips any key whose value is None, so
+#: a bundle that stated none of these left the boxes at their construction defaults: Herb's 10x culture
+#: array reopened, per well, as "Imaging objective: 20x (0.45)" with "Expected wells 18" against the
+#: slide's 15. That is not merely cosmetic — the objective combo is wired to
+#: ``targeting_display._on_imaging_scale_changed``, which rewrites ``image_um_per_px`` from the Keyence
+#: formula, so an operator "correcting" a wrong label would replace the slide's MEASURED well-geometry
+#: scale with a computed one and move every cell area in that well.
+_IMAGING_KEYS = ("imaging_objective", "imaging_binning", "imaging_zoom", "slide_wells_expected")
+
+
+def _imaging_block(imaging) -> dict:
+    """The display block's imaging-provenance keys from ``imaging``
+    (``targeting_session._imaging_controls_manifest``), the ones that are stated. A key this manifest
+    does not know is refused rather than written, for the reason :func:`_acquisition_block` gives; a key
+    whose value is None is left out, which the restore reads as "keep what the box holds"."""
+    given = dict(imaging or {})
+    unknown = sorted(set(given) - set(_IMAGING_KEYS))
+    if unknown:
+        raise ValueError(f"unknown imaging control(s) for a well bundle: {', '.join(unknown)}")
+    return {k: v for k, v in given.items() if v is not None}
+
+
 def states_placeholder_acquisition(manifest) -> bool:
     """Does this manifest hold :data:`_UNSTATED_ACQUISITION` in place of the slide's settings?
 
@@ -203,7 +226,7 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
                                seg_params=None, fl_channels=(), readout_flatfield=None,
                                acquisition=None, well_id=None, well_circle=None,
                                image_um_per_px=None, image_um_per_px_source=None,
-                               shared=None) -> dict:
+                               shared=None, imaging=None, well_diameter_mm=None) -> dict:
     """The manifest for a slide-cut well's bundle (session schema 4, or 5 with ``shared``). ``crop_hw``
     is the well's own ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right
     window out of the capture; the landmarks and ``pixel_size_um`` are the slide's, so the calibration
@@ -234,6 +257,11 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
     are the slide's MEASUREMENT scale and where it came from (a crop does not change µm/px), written
     beside ``pixel_size_um`` and never into it: ``pixel_size_um`` is the landmark fit, which the export
     interlocks read as a registration. Both are read back through ``image_scale.measurement_scale``.
+
+    ``imaging`` is the slide's imaging provenance (:data:`_IMAGING_KEYS`) and ``well_diameter_mm`` the
+    diameter stated for its wells, so an opened well shows what its SLIDE was imaged at rather than the
+    app's construction defaults. Both are omitted when the caller does not know them, which the restore
+    reads as "keep what the box holds".
     """
     if any((lm or {}).get("pixel") for lm in (landmarks or ())) and crop_origin is None:
         raise ValueError(
@@ -278,7 +306,7 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
         bright_field = {"filename": bf_filename, "stored_as": "bright_field.tif", "sha256": None,
                         "shape": [h, w]}
         schema = _SCHEMA_VERSION
-    return {
+    man = {
         "schema_version": schema,
         "app": "raman_cell_explorer.targeting_setup",
         "created": "",                                # stamped by the caller if it wants a timestamp
@@ -308,7 +336,10 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
                     "fl_channels": {e["cid"]: {"visible": True, "bc": [0, 0]} for e in entries},
                     "bc": {"bf": [0, 0]}, "flatfield": False,
                     "flatfield_method": "local", "view_flip_h": False, "view_flip_v": False,
-                    "view_rot": 0, "subtract_background": False},
+                    "view_rot": 0, "subtract_background": False,
+                    # What the SLIDE was imaged at, so the opened well does not show the app's
+                    # construction defaults instead (see _IMAGING_KEYS).
+                    **_imaging_block(imaging)},
         "revision": 0, "sensor_placement": None,
         # Says this bundle is exactly what a cut of ``capture`` wrote. A session save builds its own
         # manifest and never carries this key, so a well opened and saved on its own since the cut
@@ -316,13 +347,20 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
         # slide does not have (experiment_store.cut_capture_of).
         "slide_cut": ({"capture": str(shared["capture"])} if shared is not None else None),
     }
+    # The well diameter the operator STATED for this slide, in millimetres — a TOP-LEVEL key on a real
+    # session save (targeting_session), and the entry the wells' µm/px was derived from. Stated only
+    # when the caller knows it: the restore reads a missing key as "keep what the entry holds", and a
+    # cut well that stated nothing kept whatever the last-opened well had left there.
+    if well_diameter_mm is not None:
+        man["well_diameter_mm"] = float(well_diameter_mm)
+    return man
 
 
 def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, um_per_px,
                       crop_origin=None, seg_params=None, fl_channels=(),
                       readout_flatfield=None, acquisition=None, well_id=None, well_circle=None,
                       image_um_per_px=None, image_um_per_px_source=None, shared=None,
-                      bf_filename=None) -> str:
+                      bf_filename=None, imaging=None, well_diameter_mm=None) -> str:
     """Write one coverslip's full session bundle to ``zip_path`` and return the path.
 
     ``bf_path`` is the CAPTURE's bright field (the whole slide), and each ``fl_channels`` descriptor
@@ -358,7 +396,8 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
         um_per_px=um_per_px, crop_origin=crop_origin, seg_params=seg_params, fl_channels=channels,
         readout_flatfield=readout_flatfield, acquisition=acquisition, well_id=well_id,
         well_circle=well_circle, image_um_per_px=image_um_per_px,
-        image_um_per_px_source=image_um_per_px_source, shared=shared)
+        image_um_per_px_source=image_um_per_px_source, shared=shared, imaging=imaging,
+        well_diameter_mm=well_diameter_mm)
     data = {
         "zip_path": str(zip_path), "manifest": manifest,
         "bf_path": None if shared is not None else str(bf_path), "bf_stored": "bright_field.tif",

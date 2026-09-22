@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-435 entries across 4 months, newest first — the same order as the notebook itself.
+436 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 78 entries
+### 2026-09 — 79 entries
 
+- 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
 - 2026-09-22 — [How many cells to collect per well, and one point list per well](#2026-09-22--how-many-cells-to-collect-per-well-and-one-point-list-per-well)
 - 2026-09-22 — [A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes](#2026-09-22--a-saved-slide-stays-protected-on-every-route-save-as-the-wells-provenance-and-the-reopened-boxes)
@@ -469,6 +470,107 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — A well cut from a slide states what its slide was imaged at
+
+### Motivation
+
+Opening a well that Save Slide Wells had cut out of the 2026-09-20 PDMS culture array showed the wrong
+provenance for the image it was looking at. The slide had been imaged at 10x and fifteen wells had been
+found on it; every well cut from it reopened reading "Imaging objective: 20× (0.45)" and "Expected wells
+18" — the values those two widgets are *constructed* with, not values from any slide. The well-diameter
+entry the slide's scale had been derived from was likewise whatever the previously-opened well had left
+in it.
+
+The cause is a gap between the two halves of an existing round trip. The entry below this one taught the
+ordinary session save to record what the Imaging objective, Camera binning, Zoom and Expected wells boxes
+read, and taught the restore to put them back with signals blocked. A well *cut* from a slide does not go
+through that save: its manifest is built by `slide_bundle.build_well_bundle_manifest`, which stated none
+of those keys. And `targeting_session._restore_imaging_controls` skips any key whose value is None, by
+design — a missing key means "keep what the box holds" — so the restore left the four boxes at the
+construction defaults, with nothing on screen to say they were stale.
+
+### What was implemented
+
+`slide_bundle` now carries the slide's imaging provenance into every well it cuts. `_IMAGING_KEYS` names
+the four keys (`imaging_objective`, `imaging_binning`, `imaging_zoom`, `slide_wells_expected`) and
+`_imaging_block()` merges the stated ones into the manifest's display block — the same block the restore
+reads. It refuses a key it does not know, exactly as `_acquisition_block` does for a misspelt acquisition
+setting, so a typo cannot be written into eighteen wells under a name no reader looks for; and it drops a
+key whose value is None rather than writing a null, because None is not a statement about the slide.
+`build_well_bundle_manifest` and `write_well_bundle` take `imaging=` and `well_diameter_mm=`, and the
+stated well diameter is written as a top-level key, which is where a real session save puts it. Save
+Slide Wells (`napari_explorer._save_slide_wells`) reads both off the slide's own Targeting window —
+`_imaging_controls_manifest()` and the `_slide_wells_diameter_mm` entry — once, before the per-well loop,
+and hands them to every well, the same way it already reads the slide's acquisition settings.
+
+### Methodological decisions
+
+- **This is a quantitative fix, not a label fix.** The Imaging objective combo is wired to
+  `targeting_display._on_imaging_scale_changed`, which rewrites `state["image_um_per_px"]` and its source
+  from the Keyence S₁₁ formula. An operator who noticed "20× (0.45)" in an opened well and "corrected" it
+  would have replaced that well's **measured** well-geometry scale — ~0.93 µm/px on the culture array,
+  derived from the moulded well diameter over the detector's measured diameter — with a computed 0.7549,
+  moving every cell area in that well by about a half. The objective a well opens with is therefore a
+  claim about how its pixels were measured, and it now names the objective the slide was actually imaged
+  with, so there is nothing to correct.
+- **Nothing is re-derived on the way in.** The scale in force is still restored from the manifest's
+  `image_um_per_px` and `image_um_per_px_source`, and the boxes are still put back with signals blocked.
+  The newly-stated well diameter does not re-derive a scale either: `_restore_image_scale` writes the
+  stated well-geometry scale, so the slot `_restore_region_boxes` would derive into is already full. The
+  diameter is restored because it is the entry the standing scale came from — without it, the next nudge
+  of a well outline re-derives at whatever diameter the box happened to hold.
+- **A caller that knows none of this writes none of it.** `imaging=None` and `well_diameter_mm=None`
+  produce a manifest with none of the five keys, which the restore reads as "keep the boxes as they are".
+  Every well bundle cut before today is such a bundle and opens exactly as it did.
+- **No stored value changes.** No spectrum, cell, area, scale or fluorescence number is computed
+  differently. What changes is what a cut well *states* about its own imaging, and hence which scale
+  survives an operator's reading of the panel.
+
+### The safeguard built alongside this was dropped, and what it established
+
+The same day's work also built a safeguard — "do not cut a slide into wells until Raman has been
+collected on it", with a confirmation on Save Slide Wells and a not-cut branch on the floppy. It is not
+merged: the operator decided to calibrate the stage one well at a time, which makes cutting first the
+normal order rather than a mistake, so the question would have been asked on every ordinary press. The
+reasoning behind it is worth keeping, because it is about calibration and not about the dialog. Cutting
+**after** the slide is calibrated carries the slide's landmarks into every well bundle: the landmark
+*pixels* are shifted by the well's crop origin and the *stage* micrometres are left untouched, so each
+well opens already registered and nothing is redone per well. Cutting **before** calibrating leaves every
+well to be calibrated on its own, which is exactly the one-well-at-a-time route and is fine, only more
+clicks. Either way a cut **never** carries spectra into a well bundle — band results stay in the slide's
+own session, and a cut well is segmented and imaged with `has_spectra` false — so cutting early cannot
+strip measurements out of a well, which was the harm the safeguard was reaching for.
+
+### Verification
+
+`src/raman/targeting/test_a_cut_well_states_its_slides_imaging.py` drives the whole path through the real
+objects: a real `TargetingWindow` built offscreen, the real Save Slide Wells, the real session reader and
+restore, and it reads the **widgets** afterwards rather than the manifest. The slide's boxes hold distinct
+non-default values in every field (40× (0.6), binning 3, zoom 1.5, 4 expected wells, 6.25 mm) and the
+slide's standing scale is a measured well-geometry 0.9244 µm/px, so no value can be right by accident.
+Each test states its control first: the boxes are shown holding the construction defaults, or a third and
+different set, before the well is opened. The quantitative consequence is pinned in its own test, whose
+control re-picks an objective on the live combo and watches `image_um_per_px` become the Keyence 0.754884
+with source `objective` — proving the wiring is live — after which opening the cut well is required to
+leave the measured 0.9244 and its `well_geometry` source standing, with the 40× label beside it. A fourth
+test rewrites a well's bundle without the five keys, as a bundle cut before today looks, and requires the
+boxes to keep the values they hold. `src/raman/session/test_slide_bundle.py` covers the writer: the keys
+it is handed reach the display block, the diameter round-trips as a top-level key, a key stated as None
+is left out, and a misspelt one is refused.
+
+Every guard was mutation-proven by reverting one statement at a time: dropping the display-block merge,
+making the top-level diameter unconditional, dropping the None filter, dropping the unknown-key refusal,
+and dropping the two arguments at the Save Slide Wells call site — each turned exactly the tests that
+claim it red. The reader-side guard was proven by making the restore wipe the diameter entry when a
+bundle states none.
+
+Also run: `test_capture_split`, `test_floppy_saves_the_experiment`, `test_floppy_saves_the_slide`,
+`test_slide_session_is_protected`, `test_slide_wells_keep_one_capture`, `test_opening_a_slide_cut_well`,
+`test_well_swap`, `test_slide_wells_panel`, `test_save_slide_wells_keeps_each_colours_collapse_rule` and
+the static guards (419 tests), plus both GUI flows natively — `--flow slide_wells --save-wells` (56/56)
+and `--flow slide_regions --save-wells` (38/38). The slide-wells flow confirms the floppy still cuts a
+named slide without asking anything.
 
 ## 2026-09-22 — What the per-well export promised and what it wrote: nine corrections from the adversarial review
 
