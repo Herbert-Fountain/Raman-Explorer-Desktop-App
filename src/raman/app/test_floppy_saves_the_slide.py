@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 from raman.app.test_floppy_saves_the_experiment import (  # noqa: F401  (fixtures)
-    _app, _bundle, _load_named_slide, _open, _sha, _wait_for_session_save, rig)
+    _app, _bundle, _load_named_slide, _open, _raman_on_the_slide, _sha, _wait_for_session_save, rig)
 from raman.targeting import test_slide_wells_keep_one_capture as _K
 
 
@@ -81,6 +81,7 @@ def _load_other_image(rig):
 
 def test_a_named_slide_saves_its_wells_the_index_and_the_slide_by_reference(rig):
     from raman.session import experiment_store as _store
+    _raman_on_the_slide(rig)
     blue = _add_blue(rig)
     slide = _slide_zip(rig)
     assert not os.path.exists(slide), "control: no slide saved yet"
@@ -252,6 +253,7 @@ def test_an_unfiled_image_is_kept_once_and_saved_as_a_slide(rig, monkeypatch):
 
 
 def test_a_new_bright_field_over_an_opened_well_is_saved_as_a_slide_and_the_well_is_untouched(rig):
+    _raman_on_the_slide(rig)
     _press(rig)
     _open(rig, _K._OPENED)
     well = _sha(_bundle(rig, _K._OPENED))
@@ -266,6 +268,7 @@ def test_a_new_bright_field_over_an_opened_well_is_saved_as_a_slide_and_the_well
 def test_one_wells_window_is_not_saved_as_a_slide(rig):
     """A well's window of the kept slide, forked out with Save As, is not a slide: saving it under the
     capture's name would put a crop where the whole slide's session belongs."""
+    _raman_on_the_slide(rig)
     _press(rig)
     slide = _sha(_slide_zip(rig))
     _open(rig, _K._OPENED)
@@ -318,6 +321,7 @@ def test_open_slide_refuses_a_kept_image_that_was_altered(rig):
 def test_reopening_and_recutting_keeps_where_the_image_was_acquired(rig):
     """After Open Slide the image on screen is the experiment's kept copy. Save Slide Wells used to
     record that copy as the capture's source, losing the original (E: drive) path."""
+    _raman_on_the_slide(rig)
     _press(rig)
     cap = _cap(rig.bf_path)
     assert rig.exp.captures[cap]["bf"] == rig.bf_path, "control: the original path is recorded"
@@ -351,6 +355,7 @@ def test_a_failed_slide_write_leaves_the_title_unsaved_with_a_red_line(rig, monk
     def _full(_data):
         raise OSError("no space left on device")
     monkeypatch.setattr(rig.tw, "_write_session_zip", _full)
+    _raman_on_the_slide(rig)
     _press(rig)
     assert all(os.path.isfile(_bundle(rig, w)) for w in _K._WELLS), "control: the wells were saved"
     assert any("no space left" in m for m, c in rig.logs if c == "red"), rig.logs
@@ -368,6 +373,7 @@ def test_a_failed_well_write_keeps_the_title_unsaved_even_though_the_slide_lande
             raise OSError("no space left on device")
         return real(path, **kw)
     monkeypatch.setattr(slide_bundle, "write_well_bundle", _flaky)
+    _raman_on_the_slide(rig)
     _press(rig)
     assert os.path.isfile(_slide_zip(rig)), "control: the slide landed"
     assert rig.st["_title_shown"].endswith("Unsaved changes"), rig.st["_title_shown"]

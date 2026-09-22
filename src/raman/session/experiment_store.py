@@ -287,6 +287,45 @@ def bundle_has_spectra(bundle_path: str):
                 or any(m in names for m in _SPECTRA_MEMBERS))
 
 
+#: The state keys whose presence means Raman came BACK for the session on screen. Siblings of
+#: :data:`_SPECTRA_KEYS` — the same question asked of the live session instead of a saved bundle — and
+#: deliberately the same names, so the two predicates stay recognisable as a pair.
+_STATE_RAMAN_KEYS = ("measured_ids", "bands_collected", "acquisition_sessions")
+
+
+def slide_has_raman(state) -> bool:
+    """Has Raman been COLLECTED for the session on screen (the whole slide, not a well's bundle)?
+
+    Herb, 2026-09-22, after a floppy press filed a not-yet-calibrated culture array as 15 separate
+    wells: "we dont split into wells until after the Raman data has been collected … so that I can do
+    calibration on a single image rather than individual wells." The stage calibration is one landmark
+    fit over the whole slide; a cut well is its own session with its own calibration, so cutting before
+    acquisition turns one registration into fifteen. This is the one predicate that decides it, read by
+    the floppy (:mod:`raman.app.floppy_save`) and by the Save Slide Wells question
+    (``targeting_slide_regions._on_save_slide_wells``).
+
+    **The safety direction is the opposite of** :func:`bundle_has_spectra`'s. There, "cannot tell" must
+    read as "holds Raman" so a protected bundle is never overwritten. Here "has Raman" is what PERMITS
+    the cut, so the conservative answer is ``False``: a false positive cuts a slide the operator did not
+    want cut, while a false negative only means they press Save Slide Wells themselves — the designed
+    escape hatch. So this asks for POSITIVE evidence and nothing else.
+
+    Counted: ``measured_ids`` (the direct record of which cells were measured, written by the per-band
+    import and the area-scan coverage load), ``bands_collected`` (a partially merged acquisition),
+    ``band_results`` (the analysis payload itself — tested with ``is not None`` rather than for truth,
+    so a future ``__len__`` on ``MergedResult`` cannot silently flip this), and ``acquisition_sessions``
+    (a committed round).
+
+    NOT counted, because they mean "targets went out", not "spectra came back": ``bands_exported``,
+    ``point_list_path``, ``band_plan``, ``blank_px``. Also deliberately not counted, though they do
+    evidence collection: ``band_results_npz`` (an external reference that can survive while
+    ``band_results`` is None), ``cell_collect_z`` and ``collected_band_snapshot``. Each of those can
+    only ever be set alongside one of the four above, and leaving them out keeps this narrow.
+    """
+    st = state or {}
+    return bool(any(st.get(k) for k in _STATE_RAMAN_KEYS) or st.get("band_results") is not None)
+
+
 def recheck_spectra(exp: "Experiment", well_ids) -> dict:
     """Re-probe each named well's bundle ON DISK, ignoring every cached fact, and return
     ``{well_id: reason}`` for the wells that must not be overwritten.

@@ -22,7 +22,7 @@ experiment controller, the real session writer and loader, a real experiment fol
 import os
 
 from raman.app.test_floppy_saves_the_experiment import (  # noqa: F401  (fixtures)
-    _app, _bundle, _load_named_slide, _sha, _wait_for_session_save, rig)
+    _app, _bundle, _load_named_slide, _raman_on_the_slide, _sha, _wait_for_session_save, rig)
 from raman.app.test_floppy_saves_the_slide import (
     _add_blue, _cap, _manifest, _press, _slide_zip, _yes)
 from raman.targeting import test_slide_wells_keep_one_capture as _K
@@ -108,6 +108,7 @@ def test_a_plain_save_whose_session_is_a_slide_file_asks_for_a_name_instead(rig,
 # --------------------------------------------------------------------------------------------------
 
 def test_a_refused_slide_save_leaves_every_well_as_it_was(rig):
+    _raman_on_the_slide(rig)                              # ...so the first press files the wells
     _press(rig)
     wells = {w: _sha(_bundle(rig, w)) for w in _K._WELLS}
     slide = _sha(_slide_zip(rig))
@@ -142,6 +143,7 @@ def test_an_unfiled_slide_reopened_and_cut_keeps_where_it_was_acquired(rig):
     assert "captures" in rig.st["bf_path"], "control: the reopened image is the kept copy"
     rig.st["slide_regions"], rig.st["slide_region_wells"] = regions, circles
     rig.st["mosaic_cells"] = _K._cells()
+    _raman_on_the_slide(rig)                              # ...so this press cuts the reopened slide
     _press(rig)
     rec = rig.exp.captures[cap]
     assert rec["bf"] == rig.bf_path, rec

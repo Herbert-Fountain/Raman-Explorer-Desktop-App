@@ -882,9 +882,14 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
     # first — the operator said so directly, and it is the step they came to do.
     before_save = _rss_mb()
     t_setup = time.time()
-    with DialogRecorder() as rec3:
+    # Since 2026-09-22 this button asks first while no Raman has been collected on the slide (the floppy
+    # does not cut such a slide at all): each well would become a session of its own with its own stage
+    # calibration. Answered YES here, which is the operator taking the escape hatch on purpose.
+    with DialogRecorder() as rec3, MessageBoxDriver(answer_yes=True) as ask3:
         click(root, "Save Slide Wells")
         gui_probe.settle(1500)
+    step("Save Slide Wells asks before filing the wells of a slide with no Raman yet",
+         any("Raman" in t and "calibrat" in t for t in ask3.texts), f"{ask3.texts}")
     step("Save Slide Wells works BEFORE segmenting", not rec3.texts,
          f"{time.time() - t_setup:.0f}s; messages={rec3.texts}")
     exp0 = objs["experiment_controller"].get_experiment()
@@ -912,7 +917,7 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
 
     # save_slide_wells is deliberately synchronous, so the click returns only once it is finished.
     before, t0 = _rss_mb(), time.time()
-    with DialogRecorder() as rec4:
+    with DialogRecorder() as rec4, MessageBoxDriver(answer_yes=True):
         try:
             click(root, "Save Slide Wells")
             gui_probe.settle(1000)
@@ -952,7 +957,7 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
     tw._state["landmarks"] = slide_lms
     step("landmarks placed across the coverslips", len(slide_lms) == 2 * len(regions),
          f"{len(slide_lms)} landmarks over {len(regions)} coverslips")
-    with DialogRecorder() as rec5:
+    with DialogRecorder() as rec5, MessageBoxDriver(answer_yes=True):
         click(root, "Save Slide Wells")
         gui_probe.settle(1500)
     step("Save Slide Wells runs with landmarks placed", not rec5.errors and not rec5.texts,
@@ -1116,13 +1121,11 @@ def _flow_find_more_in_one_well(tw, root, placed_per_well):
     step("'Apply to' goes back to All wells", combo.currentData() == "", f"{combo.currentText()!r}")
 
 
-def _flow_floppy_on_named_slide(objs, tw, exp, wells):
-    """Press the menubar FLOPPY — the real button — on the slide whose wells are named.
+def _press_the_floppy(objs, tw, exp, wells):
+    """Click the menubar floppy with every question the dialogs module can ask declined and recorded.
 
-    OPERATOR REPORT 2026-09-22: here the floppy asked "Which well of <experiment> did you just image?",
-    and answering would have filed the whole slide as one well. It must save every well exactly as Save
-    Slide Wells does and ask NOTHING. Every question the dialogs module can ask is recorded and
-    declined (a real one is modal and would hang the flow), so a question is a failed step, not a hang.
+    A real question is modal and would hang the flow, so declining makes one a failed step instead of a
+    hang. Returns ``(asked, recorder, rewritten wells, new status-box lines)``.
     """
     import os as _os
 
@@ -1130,8 +1133,8 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
     from raman.app import gui_probe
     menubar = objs["viewer"].window._qt_window.menuBar()
     btn = getattr(menubar, "_save_button", None)
-    if not step("the floppy is on the menubar", btn is not None):
-        return
+    if btn is None:
+        return None, None, None, ""
     asked = []
     declines = {"choose_item": (None, False), "confirm": False, "question": False,
                 "get_save_file": "", "text_input": ("", False)}
@@ -1144,7 +1147,7 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
         return _rec
     stamps = {w: _os.stat(exp.wells[w].bundle_path).st_mtime_ns for w in wells
               if exp.wells[w].bundle_path and _os.path.isfile(exp.wells[w].bundle_path)}
-    log_before = tw._status_box.toPlainText().count("Saved slide wells")
+    log_before = len(tw._status_box.toPlainText())
     try:
         for name in declines:
             setattr(dialogs, name, _decline(name))
@@ -1154,13 +1157,45 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
     finally:
         for name, fn in originals.items():
             setattr(dialogs, name, fn)
+    rewritten = sorted(w for w, t in stamps.items()
+                       if _os.stat(exp.wells[w].bundle_path).st_mtime_ns != t)
+    return asked, rec, rewritten, tw._status_box.toPlainText()[log_before:]
+
+
+def _flow_floppy_on_named_slide(objs, tw, exp, wells):
+    """Press the menubar FLOPPY — the real button — on the slide whose wells are named, twice.
+
+    OPERATOR REPORT 2026-09-22 (a): here the floppy asked "Which well of <experiment> did you just
+    image?", and answering would have filed the whole slide as one well. It must ask NOTHING.
+
+    OPERATOR REPORT 2026-09-22 (b): pressing it on a slide whose stage was not calibrated yet filed the
+    culture array as 15 separate wells, each then needing its own registration. So while the slide holds
+    no Raman the floppy saves the slide and files NO well — and once Raman has been collected it files
+    them exactly as Save Slide Wells does. Both halves are pressed here, on the wells the button already
+    cut above, so "files no well" is checked against bundles that exist and could have been rewritten.
+    """
+    menubar = objs["viewer"].window._qt_window.menuBar()
+    if not step("the floppy is on the menubar", getattr(menubar, "_save_button", None) is not None):
+        return
+    asked, rec, rewritten, said = _press_the_floppy(objs, tw, exp, wells)
     step("the floppy asks nothing on a slide whose wells are named", not asked, f"{asked}")
     step("  ...and raises no warning", not rec.texts and not rec.errors, f"{rec.texts} {rec.errors}")
-    rewritten = [w for w, t in stamps.items() if _os.stat(exp.wells[w].bundle_path).st_mtime_ns != t]
-    step("  ...and saves every well again, as Save Slide Wells does",
-         sorted(rewritten) == sorted(wells), f"rewritten {sorted(rewritten)} of {sorted(wells)}")
-    step("  ...and puts the same per-well report in the log",
-         tw._status_box.toPlainText().count("Saved slide wells") == log_before + 1)
+    step("  ...and files no well while no Raman has been collected on the slide",
+         rewritten == [], f"rewritten {rewritten} of {sorted(wells)}")
+    step("  ...saying so in one line, and naming the button that files them now",
+         "once you have collected Raman data" in said and "Save Slide Wells" in said, repr(said[-400:]))
+
+    # Now the state the operator is in after acquisition: the returned spectra are recorded against the
+    # cells they were measured on. The same press must file every well, as it did before this rule.
+    cells = [c.get("id") for c in (tw._state.get("mosaic_cells") or []) if c.get("id") is not None]
+    tw._state["measured_ids"] = set(cells[:2]) or {1}
+    asked2, rec2, rewritten2, said2 = _press_the_floppy(objs, tw, exp, wells)
+    step("once Raman has been collected, the same press files every well",
+         rewritten2 == sorted(wells), f"rewritten {rewritten2} of {sorted(wells)}")
+    step("  ...still without asking anything, and with the per-well report in the log",
+         not asked2 and "Saved slide wells" in said2, f"{asked2} {said2[-400:]!r}")
+    step("  ...and raises no warning", not rec2.texts and not rec2.errors,
+         f"{rec2.texts} {rec2.errors}")
     _flow_open_slide(objs, tw, exp)
 
 
@@ -1486,7 +1521,9 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
 
     # --- Save Slide Wells, then the per-well statistics ------------------------------------------
     before_mb, t0 = rss_mb(), time.time()
-    with DialogRecorder() as rec3:
+    # The before-Raman question (2026-09-22), answered YES: this is the escape hatch, and what the
+    # flow is here to exercise is the cut itself.
+    with DialogRecorder() as rec3, MessageBoxDriver(answer_yes=True) as ask3:
         try:
             click(root, "Save Slide Wells")
             gui_probe.settle(1500)
@@ -1497,6 +1534,8 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     step("Save Slide Wells runs on the real image without raising", crashed is None,
          f"{crashed or ''} {time.time() - t0:.0f}s, RSS {before_mb:.0f}->{rss_mb():.0f} MB; "
          f"messages={rec3.texts}")
+    step("  ...after asking, because no Raman has been collected on this slide yet",
+         any("Raman" in t and "calibrat" in t for t in ask3.texts), f"{ask3.texts}")
     exp = ctrl.get_experiment()
     saved = sorted(getattr(exp, "wells", {}) or {})
     step("every well is registered", saved == sorted(regions), f"{saved}")

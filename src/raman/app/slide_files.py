@@ -33,6 +33,15 @@ _logger = _get_logger("raman.app")
 
 #: After the floppy on a slide whose wells are named, once the wells, the index and the slide landed.
 SLIDE_SAVED = "Saved the slide and its {n} wells."
+#: After the floppy on a slide whose wells are named but which holds NO Raman yet: the slide and the
+#: index landed and no well was cut, so the stage calibration stays one fit on the single image
+#: (:func:`raman.session.experiment_store.slide_has_raman`). It says what happens later, and it does
+#: NOT promise that the wells will then hold the spectra — a cut carries a well's cells, crop and the
+#: slide's calibration, never its band results, which stay in the slide's own session.
+SLIDE_SAVED_NOT_CUT = (
+    "Saved the slide ({n} wells found). They are filed as separate wells once you have collected Raman "
+    "data, so the stage calibration stays one fit on this single image until then — press Save Slide "
+    "Wells if you want them filed now.")
 #: After the floppy on an image filed under no well, once the index and the slide landed.
 UNFILED_SAVED = ("Saved this image as a slide of the experiment; it is not filed under a well yet — find "
                  "its wells (Find Wells) and save again to file them.")
