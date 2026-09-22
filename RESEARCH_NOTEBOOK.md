@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-434 entries across 4 months, newest first — the same order as the notebook itself.
+435 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 77 entries
+### 2026-09 — 78 entries
 
+- 2026-09-22 — ["Raman has been collected" has to mean on THIS image, not anywhere in this app run](#2026-09-22--raman-has-been-collected-has-to-mean-on-this-image-not-anywhere-in-this-app-run)
 - 2026-09-22 — [A slide is not cut into wells until Raman has been collected on it](#2026-09-22--a-slide-is-not-cut-into-wells-until-raman-has-been-collected-on-it)
 - 2026-09-22 — [A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes](#2026-09-22--a-saved-slide-stays-protected-on-every-route-save-as-the-wells-provenance-and-the-reopened-boxes)
 - 2026-09-22 — [The floppy saves the slide itself into the experiment, and the Experiment page opens it again](#2026-09-22--the-floppy-saves-the-slide-itself-into-the-experiment-and-the-experiment-page-opens-it-again)
@@ -469,6 +470,104 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-22 — "Raman has been collected" has to mean on THIS image, not anywhere in this app run
+
+### Motivation
+
+The safeguard in the entry below — the floppy does not cut a slide into wells until Raman has been
+collected on it — was reviewed adversarially (a data-integrity lens and a real-app lens, the second
+driving the real 0.77 GB culture array), and the guard turned out to be off in the most ordinary
+circumstance of all: the second slide of a session. A session holds four records of a collection, and
+the predicate counted all four. Only one of them, `measured_ids`, is cleared when a new bright field is
+loaded (`targeting_display._apply_bf_loaded`); `bands_collected`, `band_results` and
+`acquisition_sessions` survive that load. So after opening a well that held Raman — or after finishing
+one slide — loading the next culture array in the same app run left the app still answering "yes, Raman
+was collected", and one floppy press filed that brand-new, uncalibrated slide as separate wells with
+empty landmark rows, asking nothing and printing no line about a cut being skipped. Reproduced on Herb's
+own image: the real culture array loaded over a slide carrying a committed round, its 15 wells found and
+named, not one landmark carrying a stage reading, one press — 15 bundles written. That is his original
+report happening again, one image later, produced by the code meant to prevent it.
+
+The same review found the plain line untrue in the state Herb's slide is in right now. Once the wells
+HAVE been filed (he took the escape hatch, or filed them in an earlier run), a press that cuts nothing
+told him they "are filed as separate wells once you have collected Raman data" while the Experiment page
+listed 15 filed wells — and said nothing about the fact that those 15 bundles do not carry the
+calibration he had just done on the single image. The next thing he would meet is the export refusing
+with "Place ≥3 complete landmarks (pixel + stage) to calibrate before exporting", with nothing
+connecting it to a press that said Saved.
+
+### What was implemented
+
+- **The predicate asks about the image on screen.** `experiment_store.slide_has_raman` now reads
+  `measured_ids` and nothing else: the one record of a collection that a bright-field load clears, and
+  therefore the only one that can be said to belong to the image in front of the operator. Both callers
+  (the floppy and the Save Slide Wells question) are unchanged — there is still one definition.
+- **The line says what is true for the state it is in.** A second named constant,
+  `slide_files.SLIDE_SAVED_SOME_ALREADY_FILED`, is chosen by one condition
+  (`slide_files.already_filed_wells`: which of the wells named on screen the experiment already holds a
+  bundle for, read from disk): *"Saved the slide (15 wells found). Its 15 already filed well(s) were
+  left exactly as they are, so they do NOT carry the landmarks or the cells on screen; they are filed
+  again from this slide once you have collected Raman data on it, or now with Save Slide Wells."* One
+  writer, `slide_files.not_cut_line`, picks between the two, so the floppy still has a single line to say.
+
+### Methodological decisions
+
+- **Per-image evidence, not per-session evidence.** This is the whole correction. `measured_ids` is the
+  record of WHICH CELLS of the image on screen were measured, and the bright-field load clears it
+  because a new image has measured nothing. The other three are session-scoped by design:
+  `acquisition_sessions` and `band_results` are the multi-round audit trail, and an appended acquisition
+  round deliberately keeps them across the re-mounted sample's new bright field — that is how round 1's
+  provenance survives into round 2. So the fix belongs in the predicate, not in the bright-field reset:
+  clearing those three on every load would destroy the record of a previous round, which is a far worse
+  fault than the one being fixed.
+- **Nothing honest is lost by reading one record.** Every path that brings spectra back writes
+  `measured_ids`: the per-band import unions it for every point it reads and only then adds
+  `bands_collected`, the area-scan coverage load sets it, an appended round clears `bands_collected` but
+  keeps it, and a reopened session restores it from `manifest["display"]["measured_ids"]`. And the cost
+  asymmetry still holds: a false negative costs one deliberate press of Save Slide Wells, a false
+  positive costs exactly what Herb asked to be protected from.
+- **A cut carries the calibration that exists WHEN IT RUNS.** Already-filed wells are left byte-identical
+  by a press that cuts nothing, so landmarks placed after they were filed are not in them; they reach
+  those wells only when the cut runs again. The line now states that instead of implying the filing is
+  still ahead. This also spells out the recovery for Herb's current experiment: Open Slide on the
+  Experiment page brings the single image back, he calibrates there, and the next cut carries the
+  landmarks into every well that is still an untouched cut of that capture — a well he has since opened
+  and saved on its own, or that holds Raman, is protected by `recheck_before_cut` and therefore does NOT
+  receive the new calibration.
+- **The invariant is pinned where it lives.** Because the predicate now rests on the bright-field reset
+  clearing `measured_ids`, a test asserts exactly that and fails if that line goes away, rather than
+  leaving the coupling implicit.
+
+### Verification
+
+- `src/raman/app/test_wells_are_cut_after_raman.py` grew from 22 to 31 tests, all through the real
+  objects. New section 2b sets each of the four records BEFORE loading a different bright field through
+  the real Load Bright Field path, names the next slide's wells under names the first slide never used
+  (so the cut-from-another-slide protection cannot be what stops a cut), and asserts the predicate reads
+  False, no bundle is written and the plain line appears; the control records the same signal AFTER the
+  load and gets the cut. A further test asserts the button still asks in that state, and one asserts the
+  bright-field load clears `measured_ids` while the other three survive. Section 6 covers the line: file
+  the wells with the button, calibrate on the single image, press the floppy — the line names the six
+  already-filed wells and says they do not carry what is on screen, no bundle is rewritten, and the
+  bundles still hold no stage reading; then record Raman and press again, and every well's manifest
+  carries all four stage readings. Its control is a slide whose wells are named C1…C6, where nothing is
+  filed and the other line is used.
+- Mutation-proved one statement at a time: the predicate restored to the four-record version (11 tests
+  red, including all three leak cases), the already-filed branch forced off (2 red), and the
+  `measured_ids` clearing removed from `targeting_display._apply_bf_loaded` (2 red, one of them the
+  invariant test). Each reverted before the next.
+- Re-run green: `test_wells_are_cut_after_raman.py` (31), `test_floppy_saves_the_experiment.py`,
+  `test_floppy_saves_the_slide.py`, `test_slide_session_is_protected.py`,
+  `test_napari_explorer_helpers.py` (187 together), `session/test_capture_split.py`,
+  `session/test_experiment_store.py`, `targeting/test_slide_wells_keep_one_capture.py`,
+  `test_opening_a_slide_cut_well.py`, `test_find_more_per_well.py`, `test_well_swap.py` (267 together),
+  and the static guards (`test_no_silent_duplicates`, `test_codebase_metrics`, `test_targeting_surface`,
+  `test_no_bare_prints`, `test_research_notebook_toc`).
+- Both GUI flows re-run natively: `--flow slide_regions --save-wells` 39/39 and `--flow slide_wells
+  --save-wells` 60/60. The floppy step of the slide_wells flow is pressed in the already-filed state, so
+  it now asserts the line the operator actually reads there.
+
+
 ## 2026-09-22 — A slide is not cut into wells until Raman has been collected on it
 
 ### Motivation
@@ -513,6 +612,9 @@ Herb's 15 wells were in.
   data, so the stage calibration stays one fit on this single image until then — press Save Slide Wells
   if you want them filed now."* Once the slide does hold Raman the press behaves exactly as it did
   before: the cut, its per-well report, every existing protection, then the index, then the slide.
+  *(Corrected the same day — see the entry above: when the experiment already holds bundles for those
+  wells, the line says instead that they were left exactly as they are and do not carry what is on
+  screen.)*
 - **Save Slide Wells stays the operator's escape hatch, and says what it costs.** Pressed before any
   Raman it asks for confirmation, defaulting to No, in plain words: each well becomes a session of its
   own with its own stage calibration; the landmarks placed on the slide so far are carried into every
@@ -524,7 +626,8 @@ Herb's 15 wells were in.
   classic freeze.
 - **One predicate decides "has Raman".** `experiment_store.slide_has_raman(state)` reads the SLIDE's own
   session state — `measured_ids`, `bands_collected`, `band_results`, `acquisition_sessions` — and is the
-  single definition both callers import.
+  single definition both callers import. *(Corrected the same day — see the entry above: three of those
+  four records outlive the image they were collected on, so the predicate reads `measured_ids` alone.)*
 - **A cut well now inherits its slide's imaging provenance.** `slide_bundle.build_well_bundle_manifest`
   takes `imaging` (`imaging_objective`, `imaging_binning`, `imaging_zoom`, `slide_wells_expected`) and
   `well_diameter_mm`, and Save Slide Wells reads them off the slide's own panel the same way it already

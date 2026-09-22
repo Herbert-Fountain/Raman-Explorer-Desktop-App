@@ -1182,8 +1182,12 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
     step("  ...and raises no warning", not rec.texts and not rec.errors, f"{rec.texts} {rec.errors}")
     step("  ...and files no well while no Raman has been collected on the slide",
          rewritten == [], f"rewritten {rewritten} of {sorted(wells)}")
-    step("  ...saying so in one line, and naming the button that files them now",
-         "once you have collected Raman data" in said and "Save Slide Wells" in said, repr(said[-400:]))
+    # The wells were filed by the button above, so this press is in the state Herb's own slide is in:
+    # the line must not say they "are filed once you have collected Raman data" when the Experiment page
+    # already lists them, and must say that the filed wells do not carry what is on screen.
+    step("  ...saying so in one line: the wells filed earlier were left exactly as they are",
+         "already filed" in said and "do NOT carry" in said and "Save Slide Wells" in said,
+         repr(said[-400:]))
 
     # Now the state the operator is in after acquisition: the returned spectra are recorded against the
     # cells they were measured on. The same press must file every well, as it did before this rule.

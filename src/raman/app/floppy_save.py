@@ -160,13 +160,14 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
         return kind
     from raman.session import experiment_store as _store
     if not _store.slide_has_raman(state):
-        # Herb, 2026-09-22: the wells are not cut until Raman has been collected, so the stage is
-        # calibrated ONCE on the single image. The slide and the index are still saved; the wells are
-        # one press of Save Slide Wells away. No report to render — there is no cut.
+        # Herb, 2026-09-22: the wells are not cut until Raman has been collected ON THIS IMAGE, so the
+        # stage is calibrated ONCE on the single image. The slide and the index are still saved; the
+        # wells are one press of Save Slide Wells away. No report to render — there is no cut — so the
+        # line is written from the state instead (and says so differently when wells are already filed).
         landed = _flush_index(controller, log).get("saved") is not False
         _slide_files.save_slide(controller=controller, window=window, state=state, log=log,
-                                landed=landed, done_line=_slide_files.SLIDE_SAVED_NOT_CUT.format(
-                                    n=len(state.get("slide_regions") or {})))
+                                landed=landed,
+                                done_line=_slide_files.not_cut_line(controller.get_experiment(), state))
         return kind
     report = controller.save_slide_wells()        # refusals are shown AND logged in there
     for msg, colour in slide_wells_report_lines(report or {}):

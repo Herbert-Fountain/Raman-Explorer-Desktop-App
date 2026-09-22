@@ -42,6 +42,8 @@ from raman.app.test_floppy_saves_the_slide import _cap, _load_other_image, _pres
 from raman.targeting import test_slide_wells_keep_one_capture as _K
 
 _NO_CUT = "They are filed as separate wells once you have collected Raman data"
+#: The same press when the experiment already holds bundles for the wells named on screen.
+_LEFT_FILED = "already filed well(s) were left exactly as they are"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -56,9 +58,16 @@ def _merged_result():
                             cell_ids=np.array([1]), groups={1: "dim"})
 
 
-#: The four records that mean "Raman came back", one per signal, with a DISTINCT value each.
+#: The four records a collection leaves behind, one per signal, with a DISTINCT value each.
 _RAMAN_SIGNALS = [("measured_ids", {1, 2}), ("bands_collected", {0}),
                   ("band_results", _merged_result), ("acquisition_sessions", [{"id": "r1"}])]
+#: The one of them that belongs to the IMAGE ON SCREEN: a bright-field load clears it, and every path
+#: that brings spectra back writes it (the per-band import and the area-scan coverage load).
+_ON_THIS_IMAGE = _RAMAN_SIGNALS[0]
+#: The three that OUTLIVE the image they were collected on, deliberately - an appended acquisition round
+#: keeps them across the re-mounted sample's new bright field, which is the audit trail of round 1. So
+#: they cannot say that the slide on screen has been measured, and the predicate does not read them.
+_OUTLIVE_THE_IMAGE = _RAMAN_SIGNALS[1:]
 
 
 def _collected(rig, key, value):
@@ -134,7 +143,9 @@ def test_an_already_cut_well_is_never_rewritten_while_the_slide_holds_no_raman(r
     _press(rig)
     assert not os.path.exists(_bundle(rig, "A3")), "a well bundle was created by the floppy"
     assert {w: s for w, s in before.items() if w != "A3"} == _bundles(rig), "a bundle was rewritten"
-    assert any(_NO_CUT in m for m in _lines(rig)), _lines(rig)
+    # Five wells are filed at this point, so the line is the one for that state (section 6), which says
+    # they were left exactly as they are rather than that they will be filed later.
+    assert any(_LEFT_FILED in m and "5 already filed" in m for m in _lines(rig)), _lines(rig)
     assert os.path.isfile(_slide_zip(rig)), "the slide was not saved"
 
 
@@ -164,9 +175,9 @@ def test_the_slide_saved_before_any_raman_reopens_calibrated_and_exportable(rig)
 # 2. Each record of collected Raman lets the floppy file the wells, as it did before
 # --------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("key, value", _RAMAN_SIGNALS, ids=[k for k, _v in _RAMAN_SIGNALS])
-def test_each_record_of_collected_raman_lets_the_floppy_file_the_wells(rig, key, value):
-    _collected(rig, key, value)
+def test_the_record_of_measured_cells_lets_the_floppy_file_the_wells(rig):
+    key = _ON_THIS_IMAGE[0]
+    _collected(rig, *_ON_THIS_IMAGE)
     _press(rig)
     for well in _K._WELLS:
         assert os.path.isfile(_bundle(rig, well)), f"{well} was not filed although {key} says Raman"
@@ -174,6 +185,26 @@ def test_each_record_of_collected_raman_lets_the_floppy_file_the_wells(rig, key,
     assert ("Saved the slide and its 6 wells.", None) in rig.logs, rig.logs
     assert not any(_NO_CUT in m for m in _lines(rig)), _lines(rig)
     assert not rig.warned, rig.warned
+
+
+@pytest.mark.parametrize("key, value", _OUTLIVE_THE_IMAGE,
+                         ids=[k for k, _v in _OUTLIVE_THE_IMAGE])
+def test_a_record_that_outlives_its_image_does_not_on_its_own_file_the_wells(rig, key, value):
+    """These three are not evidence about the image on screen, so on their own they do not permit a cut.
+
+    A bright-field load clears ``measured_ids`` and none of them, so counting them let Raman collected
+    on an EARLIER image file the next, uncalibrated slide (section 2b - Herb's bug, one image later).
+    They can only ever be set beside ``measured_ids`` in the first place: the per-band import writes
+    ``measured_ids`` for every point it reads and adds ``bands_collected`` inside that same import, an
+    appended round clears ``bands_collected`` but keeps ``measured_ids``, and a reopened session
+    restores both. So nothing honest is lost here - and if a slide ever did hold only one of these, the
+    cost is one deliberate press of Save Slide Wells, not a slide cut behind the operator.
+    """
+    _collected(rig, key, value)
+    _press(rig)
+    assert not os.listdir(os.path.join(rig.folder, "wells")), f"{key} alone filed the wells"
+    assert any(_NO_CUT in m for m in _lines(rig)), _lines(rig)
+    assert os.path.isfile(_slide_zip(rig)), "the slide itself was not saved"
 
 
 @pytest.mark.parametrize("value", [None, set()], ids=["none", "empty"])
@@ -204,6 +235,90 @@ def test_a_measured_well_is_still_left_as_it_was_once_the_floppy_files_the_wells
 
 
 # --------------------------------------------------------------------------------------------------
+# 2b. The record has to belong to the IMAGE ON SCREEN, not to the one before it
+# --------------------------------------------------------------------------------------------------
+
+#: The next culture array's wells: the same six boxes under names the first slide never used, so the
+#: protection that leaves a well cut from a DIFFERENT slide alone cannot be what stops a cut here.
+_NEXT_WELLS = {f"C{i + 1}": c for i, (_w, c) in enumerate(sorted(_K._WELLS.items()))}
+
+
+def _the_next_slide(rig):
+    """Put the NEXT culture array on screen through the real Load Bright Field path and name its wells.
+
+    The ordinary second half of an app run: finish one slide (or open a well that holds Raman), then
+    load the next slide's tiff in the same window.
+    """
+    _load_other_image(rig)
+    rig.st["slide_regions"] = {w: _K._box(*c) for w, c in _NEXT_WELLS.items()}
+    rig.st["slide_region_wells"] = {w: _K._circle(*c) for w, c in _NEXT_WELLS.items()}
+    rig.st["mosaic_cells"] = _K._cells()
+
+
+@pytest.mark.parametrize("key, value", _RAMAN_SIGNALS, ids=[k for k, _v in _RAMAN_SIGNALS])
+def test_raman_recorded_before_this_bright_field_does_not_file_this_slides_wells(rig, key, value):
+    """Herb's bug one image later, and the reason the predicate reads one record and not four.
+
+    Three of the four records a collection leaves behind survive a bright-field load - only
+    ``measured_ids`` is cleared there - so a predicate that counted them answered "Raman was collected"
+    for a slide that had never been on the stage, and the floppy filed it as separate wells with empty
+    landmark rows, without asking and without the line that says a cut was skipped.
+    """
+    from raman.session import experiment_store as _store
+    _collected(rig, key, value)
+    _the_next_slide(rig)
+    assert not [lm for lm in rig.st.get("landmarks") or [] if lm.get("stage")], \
+        "control: the slide on screen carries no stage calibration"
+    assert _store.slide_has_raman(rig.st) is False, f"{key} from the previous image reads as this slide's"
+    rig.logs.clear()
+    _press(rig)
+    assert not os.listdir(os.path.join(rig.folder, "wells")), f"{key} from before this image cut it"
+    assert any(_NO_CUT in m for m in _lines(rig)), _lines(rig)
+
+
+def test_raman_recorded_on_the_slide_on_screen_still_files_its_wells(rig):
+    """THE CONTROL for the case above: the same next slide, the same press, the record made AFTER the
+    bright-field load - which is what collecting Raman on this slide leaves behind."""
+    _the_next_slide(rig)
+    _collected(rig, *_ON_THIS_IMAGE)
+    _press(rig)
+    for well in _NEXT_WELLS:
+        assert os.path.isfile(_bundle(rig, well)), f"{well} was not filed"
+    assert not any(_NO_CUT in m for m in _lines(rig)), _lines(rig)
+
+
+def test_the_button_still_asks_on_a_slide_loaded_after_an_earlier_images_raman(rig):
+    """The same leak silenced the escape hatch's question, which asks the same predicate: the operator
+    got neither the floppy's line nor the button's warning."""
+    _collected(rig, "band_results", _merged_result)
+    _the_next_slide(rig)
+    asked = _cut_with_the_button(rig, answer=False)
+    assert len(asked) == 1 and "Raman" in asked[0], asked
+    assert not os.listdir(os.path.join(rig.folder, "wells")), "declining still filed the wells"
+
+
+def test_a_bright_field_load_clears_the_one_record_the_predicate_reads(rig):
+    """The invariant the predicate rests on, stated where a change to it goes red.
+
+    ``targeting_display._apply_bf_loaded`` clears ``measured_ids`` and not the other three. That is
+    deliberate on both sides: a new image has measured nothing, while ``acquisition_sessions`` and the
+    loaded spectra are the multi-round record that a re-mounted sample's new bright field must not
+    destroy. So the predicate is narrowed to the cleared record instead of the other three being wiped.
+    """
+    from raman.session import experiment_store as _store
+    for key, value in _RAMAN_SIGNALS:
+        _collected(rig, key, value)
+    assert _store.slide_has_raman(rig.st) is True, "control: the slide on screen holds Raman"
+    _load_other_image(rig)
+    assert rig.st.get("measured_ids") is None, "a bright-field load no longer clears measured_ids"
+    assert _store.slide_has_raman(rig.st) is False
+    survived = [k for k, _v in _OUTLIVE_THE_IMAGE if rig.st.get(k)]
+    assert survived == [k for k, _v in _OUTLIVE_THE_IMAGE], (
+        f"only {survived} outlived the bright-field load; if the others are cleared there now, this "
+        f"predicate can read them again")
+
+
+# --------------------------------------------------------------------------------------------------
 # 3. Save Slide Wells: the operator's escape hatch, which asks before Raman and not after
 # --------------------------------------------------------------------------------------------------
 
@@ -229,7 +344,7 @@ def test_confirming_the_question_files_the_wells_exactly_as_before(rig):
 
 def test_the_button_asks_nothing_once_raman_has_been_collected(rig):
     """After acquisition the question has nothing to warn about: the rig makes any question fail."""
-    rig.st["bands_collected"] = {0}
+    _collected(rig, *_ON_THIS_IMAGE)
     rig.tw._on_save_slide_wells()
     for well in _K._WELLS:
         assert os.path.isfile(_bundle(rig, well)), f"{well} was not filed"
@@ -253,13 +368,25 @@ def test_a_state_with_no_record_of_collected_raman_reads_as_none():
     assert _store.slide_has_raman(st) is False
 
 
-@pytest.mark.parametrize("key, value", _RAMAN_SIGNALS, ids=[k for k, _v in _RAMAN_SIGNALS])
-def test_each_signal_on_its_own_reads_as_collected_raman(key, value):
+def test_the_record_of_measured_cells_on_its_own_reads_as_collected_raman():
+    from raman.core.app_state import AppState
+    from raman.session import experiment_store as _store
+    st = AppState()
+    key, value = _ON_THIS_IMAGE
+    st[key] = value() if callable(value) else value
+    assert _store.slide_has_raman(st) is True, key
+
+
+@pytest.mark.parametrize("key, value", _OUTLIVE_THE_IMAGE,
+                         ids=[k for k, _v in _OUTLIVE_THE_IMAGE])
+def test_a_record_that_outlives_its_image_does_not_on_its_own_read_as_this_slides_raman(key, value):
+    """Not because they are not evidence of a collection - they are - but because they are not evidence
+    about the image on screen: a bright-field load clears ``measured_ids`` and leaves these standing."""
     from raman.core.app_state import AppState
     from raman.session import experiment_store as _store
     st = AppState()
     st[key] = value() if callable(value) else value
-    assert _store.slide_has_raman(st) is True, key
+    assert _store.slide_has_raman(st) is False, key
 
 
 def test_the_predicate_survives_a_bare_dict_and_nothing_at_all():
@@ -330,3 +457,61 @@ def test_an_unknown_imaging_control_is_refused_rather_than_written():
         _sb.build_well_bundle_manifest(bf_filename="s.tif", crop_hw=(4, 4), landmarks=[],
                                        um_per_px=None, crop_origin=(0, 0),
                                        imaging={"imaging_objectiv": "40× (0.6)"})
+
+
+# --------------------------------------------------------------------------------------------------
+# 6. When the wells are ALREADY filed, the line says they were left exactly as they are
+# --------------------------------------------------------------------------------------------------
+
+def _stages(path):
+    """The stage readings a bundle's landmark rows carry — the calibration itself, as that well holds it."""
+    return [lm.get("stage") for lm in _manifest_of(path)["landmarks"] if lm.get("stage")]
+
+
+def test_the_line_says_the_already_filed_wells_were_left_as_they_are(rig):
+    """The state Herb's slide is in right now, and the state of anyone who answers Yes to the question.
+
+    The wells are filed, he then does what the line tells him to do — calibrate on the single image —
+    and presses the floppy. Nothing is cut, which is right, and the six filed wells therefore do NOT
+    carry the calibration he just did. A line saying they "are filed as separate wells once you have
+    collected Raman data" would be false in front of an Experiment page that already lists six filed
+    wells, and would leave him to meet the export's "place >=3 complete landmarks" with no way to
+    connect it to a press that said Saved.
+    """
+    _cut_with_the_button(rig)
+    assert sorted(_bundles(rig)) == sorted(_K._WELLS), "control: the button filed every well"
+    assert _stages(_bundle(rig, "A1")) == [], "control: filed before the stage was calibrated"
+    placed = [dict(lm) for lm in _place_landmarks(rig)]
+    before = _bundles(rig)
+    rig.logs.clear()
+    _press(rig)
+
+    said = [m for m in _lines(rig) if m.startswith("Saved the slide")]
+    assert len(said) == 1, _lines(rig)
+    line = said[0]
+    assert "6 wells found" in line and "6 already filed" in line, line
+    assert _LEFT_FILED in line and "do NOT carry" in line and "Save Slide Wells" in line, line
+    assert _NO_CUT not in line, line               # ...and not the line for a slide with nothing filed
+    assert before == _bundles(rig), "a filed well was rewritten"
+    assert _stages(_bundle(rig, "A1")) == [], "the line is wrong: the filed well took the calibration"
+
+    # ...and the recovery the line points at: once Raman has been collected, the same press files them
+    # again from this slide, and every untouched cut then DOES carry the calibration.
+    _collected(rig, *_ON_THIS_IMAGE)
+    rig.logs.clear()
+    _press(rig)
+    assert _stages(_bundle(rig, "A1")) == [lm["stage"] for lm in placed], _stages(_bundle(rig, "A1"))
+    assert any(_NO_CUT not in m and m.startswith("Saved the slide and its") for m in _lines(rig)), \
+        _lines(rig)
+
+
+def test_a_well_filed_under_a_name_this_slide_does_not_use_is_not_counted_as_its_own(rig):
+    """THE CONTROL for the count in that line: it names the wells THIS slide would file, read from disk,
+    not everything the experiment happens to hold."""
+    _cut_with_the_button(rig)
+    _the_next_slide(rig)                              # C1..C6: six names the first slide never used
+    rig.logs.clear()
+    _press(rig)
+    said = [m for m in _lines(rig) if m.startswith("Saved the slide")]
+    assert len(said) == 1 and _NO_CUT in said[0], said
+    assert "already filed" not in said[0], said[0]
