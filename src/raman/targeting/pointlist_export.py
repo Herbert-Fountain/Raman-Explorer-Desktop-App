@@ -64,26 +64,32 @@ def written_point_lists(point_list_path):
 
     The files are not guessed from the base name: the export's own manifest beside it lists them
     (``output_files``), which is the same record the audit trail is read from, so this cannot drift from
-    what was written. ``[]`` when neither the path nor a manifest for it is on disk — the caller then
-    refuses exactly as loudly as it always did.
+    what was written. The manifest is asked FIRST, before the base path, because every export to this
+    path rewrites it while nothing deletes what an earlier export left at the base name: a default
+    export followed by a per-well one left ``slide.csv`` on disk, and reading that file as "the round"
+    made both readers answer for the SUPERSEDED round (recheck, 2026-09-22). The file at the base path
+    is the fallback — an export written before manifests, or one whose manifest cannot be read.
+    ``[]`` when neither is on disk, and the caller then refuses exactly as loudly as it always did.
     """
     p = str(point_list_path or "")
     if not p:
         return []
-    if os.path.exists(p):
-        return [p]
     man = os.path.splitext(p)[0] + ".manifest.json"
-    if not os.path.exists(man):
-        return []
-    try:
-        import json as _json
-        with open(man, encoding="utf-8") as fh:
-            names = _json.load(fh).get("output_files") or []
-    except (OSError, ValueError, AttributeError):
-        return []                                  # an unreadable manifest is no manifest
-    folder = os.path.dirname(p) or "."
-    out = [os.path.join(folder, str(n)) for n in names]
-    return [q for q in out if os.path.exists(q)]
+    names = None
+    if os.path.exists(man):
+        try:
+            import json as _json
+            with open(man, encoding="utf-8") as fh:
+                names = _json.load(fh).get("output_files") or []
+        except (OSError, ValueError, AttributeError):
+            names = None                           # an unreadable manifest is no manifest
+    if names:
+        folder = os.path.dirname(p) or "."
+        out = [os.path.join(folder, str(n)) for n in names]
+        kept = [q for q in out if os.path.exists(q)]
+        if kept:
+            return kept
+    return [p] if os.path.exists(p) else []
 
 
 def assign_focal_tiles(coords, tile_um):

@@ -573,6 +573,17 @@ mismatch (2315 vs 2314) — that is the documented blank rule, and the cell rows
 reports the cells-per-well spin box at 191 px against a 199 px size hint; the rendered panel shows "500
 cells" in full. Both failed identically in the review's own pre-fix run, so neither is new.
 
+### One more correction, from the recheck
+
+Reading "the files this round wrote" preferred whatever sat at the base path over the export's own manifest.
+Nothing deletes the file an earlier export left there and the Output CSV field is kept between exports, so a
+default export followed by a per-well one left `slide.csv` on disk, and both readers — the Coverage view and
+"Export remaining targets" — answered from the SUPERSEDED round while reporting nothing unusual. Every export
+to a path rewrites the manifest beside it, so the manifest is now asked first and the base file is the
+fallback, for an export written before manifests or one whose manifest cannot be read. Two tests pin it (a
+second export to the same path is read from its own manifest; the base file is still used when no manifest can
+be read), and reverting the order turns the first of them red with the second green.
+
 ### Verification
 
 Thirteen new tests, each written first and each failing first, in

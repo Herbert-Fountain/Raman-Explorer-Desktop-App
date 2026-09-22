@@ -810,3 +810,34 @@ def test_the_export_log_line_counts_wells_and_files_apart(tmp_path):
                                   [os.path.join(str(tmp_path), "slide%s.csv" % f.suffix)
                                    for f in plain.files])
     assert "3 files, one per well" in msg2, msg2
+
+
+def test_a_second_export_to_the_same_path_is_read_from_its_own_manifest(tmp_path):
+    """A leftover CSV at the base path must not stand for a LATER export (recheck, 2026-09-22).
+
+    The Output CSV field is kept between exports, and nothing deletes what an earlier export left at the
+    base path. Reading "the round's files" preferred that leftover whenever it existed, so after a
+    default export followed by a per-well one, the Coverage view and "Export remaining targets" answered
+    from the superseded round — the earlier file's targets, reported as this round's. The manifest is
+    rewritten by every export to the same base path, so it, not a file that happens to be there, says
+    what the last export wrote."""
+    from raman.targeting.pointlist_export import written_point_lists
+    _msg, first, _win = _export(tmp_path, "slide", None)          # default: writes slide.csv
+    assert sorted(first) == ["slide.csv"] and os.path.exists(str(tmp_path / "slide.csv"))
+    _msg, rows, win = _export(tmp_path, "slide", "@each")          # then one file per well
+    assert os.path.exists(str(tmp_path / "slide.csv")), "control: the earlier file is still there"
+    got = [os.path.basename(p) for p in written_point_lists(win._state.get("point_list_path"))]
+    assert sorted(got) == ["slide_A1.csv", "slide_A2.csv", "slide_A3.csv"], (
+        f"this round wrote one file per well; the reader answered with {got}")
+    assert "slide.csv" not in got, "the superseded file was read as this round's"
+
+
+def test_the_base_file_is_still_used_when_no_manifest_can_be_read(tmp_path):
+    """The control for the rule above, and the fallback that keeps an old or hand-made export readable:
+    with no manifest beside it, the file at the base path is the round."""
+    from raman.targeting.pointlist_export import written_point_lists
+    _msg, rows, win = _export(tmp_path, "slide", None)
+    assert sorted(rows) == ["slide.csv"]
+    os.remove(str(tmp_path / "slide.manifest.json"))
+    assert [os.path.basename(p) for p in
+            written_point_lists(win._state.get("point_list_path"))] == ["slide.csv"]
