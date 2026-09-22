@@ -340,9 +340,14 @@ def test_only_one_well_writes_that_wells_rows_of_the_all_wells_file(tmp_path):
     assert sorted(alone) == ["slide_A1.csv"], sorted(alone)
     assert alone["slide_A1.csv"] == [r for r in one["slide.csv"] if r[0].startswith("A1__")]
     assert "only well A1" in msg, msg
-    assert os.path.basename(win._state["point_list_path"]) == "slide_A1.csv", (
-        "a split export writes nothing at the base path, so the state has to name a file that exists "
-        "or the Coverage view and Export remaining targets simply refuse")
+    # The state keeps the BASE path — the one name that stands for the whole round — and the files it
+    # wrote are read back from the manifest beside it. It used to name slide_A1.csv here, which made the
+    # Coverage view and "Export remaining targets" answer for one well of three (reviewed 2026-09-22:
+    # "3/3 targets measured (100%)" and an empty remaining list for a round with 10 unmeasured cells).
+    from raman.targeting.pointlist_export import written_point_lists
+    assert win._state["point_list_path"] == os.path.join(str(tmp_path / "a1"), "slide.csv")
+    assert [os.path.basename(p) for p in
+            written_point_lists(win._state["point_list_path"])] == ["slide_A1.csv"]
 
 
 def test_the_audit_record_lists_every_file_that_was_written(tmp_path):
@@ -352,7 +357,10 @@ def test_the_audit_record_lists_every_file_that_was_written(tmp_path):
     assert sorted(man["output_files"]) == sorted(rows), man["output_files"]
     assert man["counts"]["cells_exported_by_well"] == {"A1": 3, "A2": 5, "A3": 5}
     assert man["counts"]["max_cells_per_well"] == 5, "the on-disk provenance key is unchanged"
-    assert man["export_scope"] == {"split_by_well": True, "only_well": ""}
+    # ...and what the scope was, including the two numbers that make the arithmetic close on disk
+    # (reviewed 2026-09-22: a single-well manifest's counts did not add up without them).
+    assert man["export_scope"] == {"split_by_well": True, "only_well": "", "wells_filed": 3,
+                                   "not_in_scope_well": 0, "cells_planned": 13}
     assert "one file each" in man["scope"], man["scope"]
 
 
@@ -504,3 +512,301 @@ def test_no_user_visible_string_still_says_maximum_cells_per_well():
                         and "aximum cells per well" in node.value and id(node) not in docs):
                     offenders.append(f"{os.path.relpath(path, _SRC_ROOT)}:{node.lineno}")
     assert not offenders, f"still says \"Maximum cells per well\": {offenders}"
+
+
+# --------------------------------------------------------------------------- #
+# 9. what the adversarial review of the first build broke (2026-09-22)         #
+# --------------------------------------------------------------------------- #
+#: Wells with PDMS between them, so a blank can be placed where no well is. A1 holds cells at
+#: x 10-14, A2 at 40-48, A3 at 70-81 (see _UNEVEN), and nothing owns x ~ 30.
+_UNEVEN_REGIONS = {"A1": (0, 0, 25, 30), "A2": (35, 0, 25, 30), "A3": (65, 0, 30, 30)}
+
+#: Blanks as an operator places them: one inside A1, one inside A2, one on the PDMS between the wells.
+#: A3 gets none, so "the well with no background" is a real case and not an artefact of placing none.
+_BLANK_PX = [(12.0, 25.0), (40.0, 25.0), (30.0, 25.0)]
+
+
+class _BlankWindow(_StubWindow):
+    """The export stand-in with the REAL blank builder — the base stub returns no blanks, which is
+    exactly the blind spot that let the preview and the written files disagree about them."""
+
+    def _build_blank_targets(self, cal_transform):
+        from raman.targeting.targeting_acquisition import AcquisitionMixin
+        return AcquisitionMixin._build_blank_targets(self, cal_transform)
+
+
+def _blank_win(tmp_path, scope_data, *, cap=0, blank_px=None, name="slide", cells=None):
+    """A three-well slide with blanks PLACED (pixels, as the operator leaves them), the real blank
+    builder, and a scope chosen — so the preview and the export can be compared to each other."""
+    os.makedirs(str(tmp_path), exist_ok=True)
+    st = _slide_state()
+    if cells is not None:
+        st["mosaic_cells"] = cells
+    st["slide_regions"] = dict(_UNEVEN_REGIONS)
+    st["blank_px"] = [tuple(p) for p in (_BLANK_PX if blank_px is None else blank_px)]
+    win = _BlankWindow(st, os.path.join(str(tmp_path), name + ".csv"))
+    win._max_per_well_spin = _Spin(cap)
+    win._gate_desc_text = lambda: "No fluorescence gate"
+    win._seconds_per_spectrum = lambda: None
+    if scope_data is not None:
+        win._export_scope_combo = _Combo(scope_data)
+    return st, win
+
+
+def _manifest(tmp_path, name="slide"):
+    with open(os.path.join(str(tmp_path), name + ".manifest.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _preview_text(summary, **kw):
+    from raman.targeting.targeting_export import format_plan_preview
+    kw.setdefault("scope", "all gated cells")
+    kw.setdefault("gate_desc", "No fluorescence gate")
+    kw.setdefault("blanks_placed", 0)
+    return "\n".join(format_plan_preview(summary, calibrated=True, rms_um=0.0, rms_max=5.0, **kw))
+
+
+def test_the_preview_counts_the_blanks_the_split_export_will_actually_write(tmp_path):
+    """The preview plans with PLACEHOLDER blanks, and the placeholders carried no well tag while the
+    written ones do — so a per-well preview filed every blank nowhere, warned that no background would
+    be written at all, and named every well as blank-less, for an export that then gave A1 and A2 their
+    blank. A preview that contradicts the file it is previewing is worse than none: the operator either
+    re-places blanks that are already there or aborts a good run."""
+    st, win = _blank_win(tmp_path, "@each")
+    prev = win._preview_plan()
+    assert prev["calibrated"], prev
+    p = prev["summary"]
+    msg = win._export_gated_targets()
+    assert not str(msg).startswith("ERROR"), msg
+    counts = _manifest(tmp_path)["counts"]
+    assert (p.n_blanks_written, p.n_blanks_unfiled, list(p.wells_without_blank)) == (
+        counts["blanks_written"], counts["blanks_unfiled"], counts["wells_without_blank"]), (
+        "the preview said %r and the files hold %r" % (
+            (p.n_blanks_written, p.n_blanks_unfiled, p.wells_without_blank), counts))
+    assert (p.n_blanks_written, p.n_blanks_unfiled) == (2, 1), (
+        "A1's and A2's blanks belong in their own files; the one between the wells belongs in none")
+    assert list(p.wells_without_blank) == ["A3"], p.wells_without_blank
+    text = _preview_text(p, blanks_placed=3, scope="all wells — one file each")
+    assert "No blank will be written" not in text, text
+    assert "A3" in [ln for ln in text.splitlines() if ln.startswith("⚠")][0], text
+
+
+def test_the_preview_total_is_the_number_of_rows_the_split_export_writes(tmp_path):
+    """The control on the same fixture in the default scope, then the split: the promised total is the
+    rows on disk either way, blanks included."""
+    for scope, name in ((None, "all"), ("@each", "each")):
+        folder = tmp_path / name
+        st, win = _blank_win(folder, scope)
+        n_promised = win._preview_plan()["summary"].n_total_spectra
+        assert not str(win._export_gated_targets()).startswith("ERROR")
+        rows = 0
+        for fn in sorted(os.listdir(str(folder))):
+            if fn.endswith(".csv"):
+                with open(os.path.join(str(folder), fn), newline="", encoding="latin-1") as f:
+                    rows += len([r for r in csv.reader(f) if r])
+        assert rows == n_promised, (scope, rows, n_promised)
+
+
+def test_every_file_a_split_export_wrote_is_still_the_rounds_targets(tmp_path):
+    """The Coverage view and "Export remaining targets" read the round's targets from the state. A
+    split export writes nothing at the base path, so naming ONE well's file there made both of them
+    answer for one well of three — 100 % measured, nothing remaining — where they used to refuse. Every
+    written file has to be reachable."""
+    from raman.session import pointlist_results as _plr
+    from raman.targeting.pointlist_export import written_point_lists
+    _msg, rows, win = _export(tmp_path, "slide", "@each")
+    files = written_point_lists(win._state.get("point_list_path"))
+    assert sorted(os.path.basename(p) for p in files) == sorted(rows), files
+    ids = set()
+    for p in files:
+        ids |= _plr.point_list_cell_ids(p)
+    assert len(ids) == 13, "A1 3 + A2 5 + A3 5 targets, not one well's %r" % sorted(ids)
+    a1 = _plr.point_list_cell_ids(os.path.join(str(tmp_path), "slide_A1.csv"))
+    remaining = [r for p in files for r in _plr.remaining_point_list_rows(p, a1)]
+    assert len(remaining) == 10, (
+        "with well A1 measured, the ten targets in A2 and A3 are what is left to acquire")
+
+
+def test_the_default_export_is_still_its_own_one_file(tmp_path):
+    """The control for the above: one file, reachable as itself."""
+    from raman.targeting.pointlist_export import written_point_lists
+    _msg, rows, win = _export(tmp_path, "slide", None)
+    assert sorted(rows) == ["slide.csv"]
+    assert [os.path.basename(p) for p in
+            written_point_lists(win._state.get("point_list_path"))] == ["slide.csv"]
+
+
+def _grouped_cells():
+    """The uneven wells under a two-group fluorescence gate, so the gate-group axis multiplies the
+    files on top of the well axis (3 wells x 2 target groups = 6 files)."""
+    cells = _uneven_cells()
+    for i, c in enumerate(cells):
+        c["fl"] = {"0": 0.1 if i % 2 else 0.9}
+    return cells
+
+
+def test_the_preview_does_not_call_six_files_one_per_well():
+    """``n_files`` carries the gate-group and focal-tile axes too, so "one per well" was a claim about
+    a number that is not the well count. The operator sets up one WITec run per file from this line."""
+    from raman.targeting.test_targeting_export import _two_target_gate
+    plan = plan_gated_targets(_grouped_cells(), None, _two_target_gate(), _identity_transform(),
+                              order_seed=4242, combine=False, split_by_well=True)
+    assert plan.summary.n_files == 6, [f.suffix for f in plan.files]
+    assert plan.summary.n_wells_filed == 3
+    text = _preview_text(plan.summary, scope="all wells — one file each")
+    assert "one per well" not in text.lower(), text
+    assert "6 file" in text and "3 well" in text, text
+
+
+def test_the_preview_still_says_one_per_well_when_that_is_what_it_is():
+    """The control: with no gate groups and no tiles the files ARE one per well."""
+    text = _preview_text(_plan(max_per_well=5, split_by_well=True).summary,
+                         scope="all wells — one file each")
+    assert "3 files, one per well" in text, text
+
+
+def test_the_default_scope_does_not_read_like_one_file_each():
+    """"One file for every well" is the natural English for one file PER well, which is the OTHER
+    choice in the chooser two rows above. This whole build exists because a label was read as the
+    wrong thing."""
+    text = _preview_text(_plan(max_per_well=5).summary)
+    assert "one file for every well" not in text.lower(), text
+    assert "one file holding every well" in text.lower(), text
+
+
+def test_one_file_each_does_not_survive_onto_an_image_with_no_wells(_app, tmp_path, monkeypatch):
+    """A choice of "one file each" is a choice about wells. Carried onto a single-coverslip image it
+    planned a split of a slide with no wells: the files came out the same, and the preview and the
+    audit record both said the export was divided per well."""
+    from raman.targeting.targeting_acquisition import export_scope_choice
+    from raman.targeting.test_segment_inside_the_wells import _well_slide_window
+    tw, logged = _well_slide_window(tmp_path, monkeypatch)
+    combo = tw._export_scope_combo
+    combo.setCurrentIndex(combo.findData("@each"))
+    assert export_scope_choice(tw) == (True, None), "control: it is chosen while the slide has wells"
+    tw._state["slide_regions"] = {}
+    tw._sync_export_scope_combo()
+    assert combo.currentData() == "", [combo.itemData(i) for i in range(combo.count())]
+    assert export_scope_choice(tw) == (False, None), "one coverslip cannot be split well by well"
+    assert any("All wells" in m for m in logged), logged
+
+
+def test_the_audit_record_of_a_single_well_export_closes(tmp_path):
+    """input - hull - gate - over the number per well - planned in the other wells == exported. The
+    other wells' cells are in the preview's arithmetic; a reader of the file on disk had no way to tell
+    the draw covered the slide."""
+    _msg, _rows, _win = _export(tmp_path, "slide", "well:A1")
+    man = _manifest(tmp_path)
+    c = man["counts"]
+    assert (c["input"] - c["dropped_outside_hull"] - c["gate_excluded"] - c["over_per_well_cap"]
+            - man["export_scope"]["not_in_scope_well"]) == c["cells_exported"], man
+    assert man["export_scope"]["not_in_scope_well"] == 10, man["export_scope"]
+
+
+def test_no_well_is_called_blank_less_when_no_blank_was_placed():
+    """The aggregate warning is gated on the operator's INTENT (``blanks_placed``); the per-well one
+    was not, so an export with no blanks at all named every well — eighteen of them on the real slide —
+    in a warning that only restates "no blanks placed"."""
+    s = _plan(max_per_well=0, split_by_well=True).summary
+    assert s.wells_without_blank == (), s.wells_without_blank
+    assert "No blank in the file" not in _preview_text(s, scope="all wells — one file each")
+    # control: with blanks placed in two of the three wells, the third is still named.
+    assert _plan(max_per_well=0, split_by_well=True,
+                 blanks=_blanks("A1", "A2")).summary.wells_without_blank == ("A3",)
+
+
+def test_the_log_line_does_not_call_another_wells_blank_one_between_the_wells(tmp_path):
+    """``n_blanks_unfiled`` counts blanks between the wells AND blanks in a well this export does not
+    write. The preview says both; the log line said only the first, for A2's blank."""
+    st, win = _blank_win(tmp_path, "well:A1")
+    msg = win._export_gated_targets()
+    assert not str(msg).startswith("ERROR"), msg
+    assert "2 blank(s)" in msg and "a well this export does not write" in msg, msg
+
+
+def test_exporting_the_wells_one_at_a_time_keeps_every_targeted_cell_in_the_round_record(tmp_path):
+    """The interrupted-round sidecar is "the cells whose coordinates the laser already has". Exporting
+    well by well — which is what Herb asked for — rewrote it per export, so a crash after the last well
+    offered the operator that well alone."""
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session import interrupted_round as _ir
+    st, win = _blank_win(tmp_path, None, blank_px=[])
+    st["draft_round"] = AcquisitionSession("r1", "2026-09-22", [])
+    st["session_path"] = os.path.join(str(tmp_path), "well.zip")
+    win._export_scope_combo = _Combo("well:A1")
+    assert not str(win._export_gated_targets()).startswith("ERROR")
+    first = set(_ir.read_record(st["session_path"])["targeted_ids"])
+    assert len(first) == 3, first
+    win._export_scope_combo = _Combo("well:A2")
+    assert not str(win._export_gated_targets()).startswith("ERROR")
+    both = set(_ir.read_record(st["session_path"])["targeted_ids"])
+    assert first <= both and len(both) == 8, (sorted(first), sorted(both))
+    # control: a NEW round is not the old one's continuation, so it REPLACES the record.
+    st["draft_round"] = AcquisitionSession("r2", "2026-09-23", [])
+    win._export_scope_combo = _Combo("well:A3")
+    assert not str(win._export_gated_targets()).startswith("ERROR")
+    rec = _ir.read_record(st["session_path"])
+    assert rec["session_id"] == "r2" and not (set(rec["targeted_ids"]) & first), rec
+
+
+#: Two wells of three cells each, deliberately NOT collinear so each well has a hull with area — the
+#: interleave warning compares hulls, and three cells on a line bound none.
+_ROUND_WELLS = {"A1": [(8.0, 8.0), (20.0, 10.0), (12.0, 22.0)],
+                "A2": [(44.0, 8.0), (56.0, 10.0), (48.0, 22.0)]}
+#: A prior round that measured over well A1 and nowhere near A2.
+_PRIOR_REGION = [[0.0, 0.0], [26.0, 0.0], [26.0, 30.0], [0.0, 30.0]]
+
+
+def _round_win(tmp_path, round_id="r1"):
+    from raman.core.acquisition_session import AcquisitionSession
+    st, win = _blank_win(tmp_path, None, blank_px=[], cells=_well_cells(_ROUND_WELLS))
+    st["acquisition_sessions"] = [{"session_id": "r0", "acq_date": "2026-09-01",
+                                  "coverslip_region": _PRIOR_REGION}]
+    st["draft_round"] = AcquisitionSession(round_id, "2026-09-22", [])
+    st["session_path"] = os.path.join(str(tmp_path), "well.zip")
+    return st, win
+
+
+def _warned(win):
+    return [a for a, _k in win.logs if "DISJOINT" in str(a)]
+
+
+def test_the_interleave_warning_judges_the_round_not_the_well_just_exported(tmp_path):
+    """The warning ("this round's cells sit in a patch DISJOINT from every earlier round") is about the
+    patch of coverslip a ROUND occupies. Exporting well by well is several exports of one round, so
+    judging the well just written cries wolf on every well after the first: here A1 overlaps the earlier
+    round and A2 does not, and the round covers both."""
+    st, win = _round_win(tmp_path / "round")
+    win._export_scope_combo = _Combo("well:A1")
+    assert not str(win._export_gated_targets()).startswith("ERROR")
+    assert not _warned(win), "control: A1 overlaps the earlier round, so nothing to warn about"
+    win._export_scope_combo = _Combo("well:A2")
+    assert not str(win._export_gated_targets()).startswith("ERROR")
+    assert not _warned(win), (
+        "A2 alone is disjoint from the earlier round; this round, which has already exported A1, is "
+        f"not: {_warned(win)}")
+    # control: a round that really does sit only in the disjoint patch still says so.
+    st2, win2 = _round_win(tmp_path / "fresh", round_id="r9")
+    win2._export_scope_combo = _Combo("well:A2")
+    assert not str(win2._export_gated_targets()).startswith("ERROR")
+    assert _warned(win2), "a round measuring only A2 IS a disjoint patch and must be warned about"
+
+
+def test_the_export_log_line_counts_wells_and_files_apart(tmp_path):
+    """The log line makes the same claim the preview does, so it is held to the same rule: six files
+    over three wells is not "one per well"."""
+    from raman.targeting.test_targeting_export import _two_target_gate
+    plan = plan_gated_targets(_grouped_cells(), None, _two_target_gate(), _identity_transform(),
+                              order_seed=4242, combine=False, split_by_well=True)
+    win = _StubWindow(_slide_state(), os.path.join(str(tmp_path), "slide.csv"))
+    msg = win._plan_summary_text(
+        plan, os.path.join(str(tmp_path), "slide.csv"),
+        [os.path.join(str(tmp_path), "slide%s.csv" % f.suffix) for f in plan.files])
+    assert "one per well" not in msg, msg
+    assert "6 files for 3 well(s)" in msg, msg
+    # control: three files over three wells still reads "one per well".
+    plain = _plan(max_per_well=5, split_by_well=True)
+    msg2 = win._plan_summary_text(plain, os.path.join(str(tmp_path), "slide.csv"),
+                                  [os.path.join(str(tmp_path), "slide%s.csv" % f.suffix)
+                                   for f in plain.files])
+    assert "3 files, one per well" in msg2, msg2

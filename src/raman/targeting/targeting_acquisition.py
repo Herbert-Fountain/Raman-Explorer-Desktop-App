@@ -108,12 +108,28 @@ def _blanks_left_out_message(active_well, parts):
                                          f"place a blank inside it and export again."))
 
 
-def _dummy_blank_targets(n):
+def _dummy_blank_targets(n, wells=None):
     """``n`` placeholder blank targets: the right COUNT for a plan whose blank positions do not matter
-    (a preview or a time estimate), without the real blank builder's ``_state`` side effects."""
+    (a preview or a time estimate), without the real blank builder's ``_state`` side effects.
+
+    ``wells`` is the well each placed blank sits in (``_wells_of_points``), so a placeholder carries the
+    SAME ``'{well}__'`` tag the export will write (``pointlist_results.well_tagged_name``, applied in
+    ``_build_blank_targets``). It is not cosmetic: the per-well split FILES a blank by that tag, so
+    untagged placeholders made the preview report every blank as written to no file and every well as
+    having no background, for an export that then gave each well its own blank — the preview
+    contradicting the very file it was previewing. Off a slide, or where the wells are not known, the
+    names are unchanged."""
     from raman.core.blank_ids import blank_point_name as _bpn
+    from raman.session.pointlist_results import well_tagged_name as _wtn
     from raman.targeting.targeting import TargetPoint as _TP
-    return [_TP(name=_bpn(i), x_um=0.0, y_um=0.0, kind="blank", source_label=0) for i in range(int(n))]
+    ws = list(wells or [])
+    return [_TP(name=_wtn(ws[i] if i < len(ws) else None, _bpn(i)), x_um=0.0, y_um=0.0,
+                kind="blank", source_label=0) for i in range(int(n))]
+
+
+def _placed_blank_wells(state):
+    """The well of each PLACED blank (the state's ``blank_px``), for the preview's placeholder blanks."""
+    return _wells_of_points(state, list(state.get("blank_px") or []))
 
 
 class AcquisitionMixin(_Base):
@@ -874,7 +890,11 @@ class AcquisitionMixin(_Base):
         if combo is None or not hasattr(combo, "itemData"):
             return
         wells = sorted((self._state or {}).get("slide_regions") or {})
-        want = [EXPORT_SCOPE_ALL, EXPORT_SCOPE_EACH] + [f"{EXPORT_SCOPE_WELL}{w}" for w in wells]
+        # "One file each" is a choice ABOUT wells, so it is offered only where there are wells. Left in
+        # the list unconditionally it survived onto a single-coverslip image, where the export was then
+        # planned — and audited — as a per-well split of a slide that has no wells.
+        want = ([EXPORT_SCOPE_ALL] + ([EXPORT_SCOPE_EACH] if wells else [])
+                + [f"{EXPORT_SCOPE_WELL}{w}" for w in wells])
         _split, chosen = export_scope_choice(self)
         cur = combo.currentData()
         if [combo.itemData(i) for i in range(combo.count())] != want:
@@ -882,16 +902,20 @@ class AcquisitionMixin(_Base):
             try:
                 combo.clear()
                 combo.addItem("All wells — one file", EXPORT_SCOPE_ALL)
-                combo.addItem("All wells — one file each", EXPORT_SCOPE_EACH)
+                if wells:
+                    combo.addItem("All wells — one file each", EXPORT_SCOPE_EACH)
                 for well in wells:
                     combo.addItem(f"Only well {well}", f"{EXPORT_SCOPE_WELL}{well}")
                 combo.setCurrentIndex(combo.findData(cur) if cur in want else 0)
             finally:
                 combo.blockSignals(False)
-            if chosen and chosen not in wells:
-                self._log(f"“Wells to export” named well {chosen}, which is no longer one of this "
-                          f"slide's wells, so it is back to All wells — one file: the next export "
-                          f"writes every well into one point list.", color="orange")
+            # Any non-default choice that no longer exists is SAID, not only dropped, because the next
+            # Export then writes every well into one file.
+            if cur and cur not in want:
+                _why = (f"named well {chosen}, which is no longer one of this slide's wells"
+                        if chosen else "asked for one file per well, and this image has no wells")
+                self._log(f"“Wells to export” {_why}, so it is back to All wells — one file: the next "
+                          f"export writes every cell into one point list.", color="orange")
         row = getattr(self, "_export_scope_row", None)
         if row is not None:
             row.setVisible(bool(wells))
@@ -952,11 +976,13 @@ class AcquisitionMixin(_Base):
             p = f"{base}{f.suffix}{ext}"
             _wplc(f.targets, p)
             paths.append(p)
-        # A SUFFIXED export (per well, per gate group, focal tiles) writes nothing at the base path, and
-        # two features refuse outright on a path that is not there — the Coverage view and "Export
-        # remaining targets" both require os.path.exists. So record the first file actually written
-        # whenever the base is not one of them, as the per-band and sensor-placement exports already do.
-        self._state["point_list_path"] = (out_path if (not paths or out_path in paths) else paths[0])
+        # The BASE path, even when a suffixed export (per well, per gate group, focal tiles) wrote
+        # nothing there: it is the one name that stands for the whole round, and the files it wrote are
+        # read back from the manifest beside it (``pointlist_export.written_point_lists``, which the
+        # Coverage view and "Export remaining targets" both go through). Naming ONE of the files here
+        # instead would make those two answer for one well of eighteen — 100 % measured, nothing
+        # remaining — which is worse than the refusal they used to give.
+        self._state["point_list_path"] = out_path
         self._write_export_manifest(plan, base, paths, scope)
         return paths
 
@@ -1191,7 +1217,8 @@ class AcquisitionMixin(_Base):
         if s is None:
             from raman.imaging.registration import Similarity as _Sim_pr
             s = self._plan_targets(_Sim_pr(a=complex(1.0, 0.0), b=0j), _dummy_blank_targets(
-                len(self._state.get("blank_px") or []))).summary
+                len(self._state.get("blank_px") or []),
+                _placed_blank_wells(self._state))).summary
             scope = "before the landmark hull clip"
         if not s.n_cells_exported:            # nothing to export -> nothing is written, blanks included
             return scope, 0, 0, 0, None
@@ -1260,7 +1287,8 @@ class AcquisitionMixin(_Base):
         except Exception:
             return out
         plan = self._plan_targets(cal.transform,
-                                  _dummy_blank_targets(len(self._state.get("blank_px") or [])))
+                                  _dummy_blank_targets(len(self._state.get("blank_px") or []),
+                                                       _placed_blank_wells(self._state)))
         rms = float(cal.rms_residual_um)
         # P1-2: the leave-one-out (PRESS) gate — the honest accuracy estimate, judged against the SAME
         # operator threshold as the in-sample RMS. In-sample RMS reports the fit's agreement with data
@@ -2005,9 +2033,18 @@ class AcquisitionMixin(_Base):
         if s.only_well:
             extras.append(f"only well {s.only_well} of the wells planned")
         if s.split_by_well:
-            extras.append(f"{s.n_files} files, one per well ({_pwct(s.cells_by_well)} cells)")
+            # Wells and files counted apart, as the preview counts them: the gate-group and focal-tile
+            # axes divide each well's file further, so the file count is not the well count.
+            extras.append(f"{s.n_files} files, one per well ({_pwct(s.cells_by_well)} cells)"
+                          if s.n_files == s.n_wells_filed else
+                          f"{s.n_files} files for {s.n_wells_filed} well(s), divided further by gate "
+                          f"group or focal tile ({_pwct(s.cells_by_well)} cells)")
         if s.n_blanks_unfiled:
-            extras.append(f"{s.n_blanks_unfiled} blank(s) between the wells written to no file")
+            # The preview's own words. n_blanks_unfiled counts blanks placed BETWEEN the wells AND
+            # blanks placed in a well this export does not write; calling all of them "between the
+            # wells" told the operator their A2 blank was on the PDMS.
+            extras.append(f"{s.n_blanks_unfiled} blank(s) placed between the wells (or in a well this "
+                          f"export does not write) written to no file")
         if s.wells_without_blank:
             extras.append(f"NO blank for well {', '.join(s.wells_without_blank)}")
         if extras:
@@ -2122,17 +2159,21 @@ class AcquisitionMixin(_Base):
             # surfaced HERE, at the export, because that is the last moment it is actionable and before
             # any instrument time is spent. Advisory: a disjoint patch is sometimes unavoidable once
             # earlier rounds have consumed a region, and the science call is the operator's.
-            _tgt_now = sorted({int(t.source_label) for f in plan.files for t in f.targets
-                               if t.kind == "cell"})
-            _warn = self._interleave_warning(_tgt_now)
-            if _warn:
-                self._log(f"WARNING: {_warn}", color="orange")
             from raman.session import interrupted_round as _ir2
-            _tgt_ids = sorted({int(t.source_label) for f in plan.files for t in f.targets
+            _tgt_now = sorted({int(t.source_label) for f in plan.files for t in f.targets
                                if t.kind == "cell"})
             _ir2.write_record(self._state.get("session_path"),
                               session_id=_draft2.session_id, acq_date=_draft2.acq_date,
-                              targeted_ids=_tgt_ids)
+                              targeted_ids=_tgt_now)
+            # The warning judges the patch THIS ROUND occupies, so it reads back the record just
+            # written, which unions the round's exports (interrupted_round.write_record). Exporting a
+            # slide one well at a time is several exports of one round: judged on the well just written,
+            # every well after the first looks like a fresh disjoint patch and the warning cries wolf.
+            _rec2 = _ir2.read_record(self._state.get("session_path")) or {}
+            _warn = self._interleave_warning(
+                sorted({int(c) for c in (_rec2.get("targeted_ids") or _tgt_now)}))
+            if _warn:
+                self._log(f"WARNING: {_warn}", color="orange")
         return self._plan_summary_text(plan, out_path, _paths)
 
     def _export_one_band(self, band_idx):
@@ -2757,8 +2798,12 @@ class AcquisitionMixin(_Base):
         from raman.session import pointlist_results as _plr
 
         labels = self._state.get("labels")
-        plp = self._state.get("point_list_path")
-        if labels is None or not plp or not _os.path.exists(plp):
+        # EVERY file the round's export wrote, not one of them: a per-well / per-gate / tiled export
+        # writes nothing at the recorded base path, and coverage measured against one well's file would
+        # report the round complete while five wells are untouched.
+        from raman.targeting.pointlist_export import written_point_lists as _wpl
+        _plists = _wpl(self._state.get("point_list_path"))
+        if labels is None or not _plists:
             self._log("ERROR: load a session (or run the pipeline) first — the "
                  "coverage view needs the cell outlines + point list to "
                  "compare against.", color="red")
@@ -2797,7 +2842,9 @@ class AcquisitionMixin(_Base):
                       color="orange")
             return False
 
-        target = _plr.point_list_cell_ids(plp)
+        target = set()
+        for _pl in _plists:
+            target |= _plr.point_list_cell_ids(_pl)
 
         present = {int(v) for v in _np.unique(labels) if v != 0}
 
@@ -2820,8 +2867,11 @@ class AcquisitionMixin(_Base):
         self._refresh_cov_counts()   # tally from _cov_args, minus excluded cells
         _n_target = len(target); _n_done = len(measured & target)
         _pct = (100.0 * _n_done / _n_target) if _n_target else 0.0
+        # The denominator's SCOPE, said out loud when the round wrote more than one point list: "3/13
+        # (23%)" means something different measured against one well's file and against the whole round.
+        _over = (f" (the round's {len(_plists)} point-list files)" if len(_plists) > 1 else "")
         self._log(f"Loaded scan: {_os.path.basename(path)} — "
-             f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%).")
+             f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%){_over}.")
         return True
 
     def _feed_analysis_from_scan(self, path, census):
@@ -2888,9 +2938,13 @@ class AcquisitionMixin(_Base):
         from raman.app import dialogs
         import os as _os
         from raman.session import pointlist_results as _plr
+        from raman.targeting.pointlist_export import written_point_lists as _wpl
         measured = self._state.get("measured_ids")
-        plp = self._state.get("point_list_path")
-        if not measured or not plp or not _os.path.exists(plp):
+        # Every file the round wrote (see written_point_lists): a per-well round's remaining targets are
+        # the unmeasured cells of ALL its wells, and a list built from one well's file would send the
+        # operator back to the instrument with five wells silently missing.
+        _plists = _wpl(self._state.get("point_list_path"))
+        if not measured or not _plists:
             self._log("ERROR: load a scan file first.", color="red")
             return
         path = dialogs.get_save_file(
@@ -2906,13 +2960,16 @@ class AcquisitionMixin(_Base):
         kept = 0
         try:
             with open(path, "w", newline="") as fout:
-                for row in _plr.remaining_point_list_rows(plp, measured):
-                    fout.write(",".join(row) + "\n")
-                    kept += 1
+                for _pl in _plists:
+                    for row in _plr.remaining_point_list_rows(_pl, measured):
+                        fout.write(",".join(row) + "\n")
+                        kept += 1
         except Exception as exc:
             self._log(f"ERROR exporting remaining: {exc}", color="red")
             return
-        self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
+        self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}"
+                  + (f" (from the round's {len(_plists)} point-list files)"
+                     if len(_plists) > 1 else ""))
 
     def _apply_band_row_highlight(self):
         """Reflect selected_band in the row backgrounds — synchronous, touching

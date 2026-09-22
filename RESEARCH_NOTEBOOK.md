@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-434 entries across 4 months, newest first — the same order as the notebook itself.
+435 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 77 entries
+### 2026-09 — 78 entries
 
+- 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
 - 2026-09-22 — [How many cells to collect per well, and one point list per well](#2026-09-22--how-many-cells-to-collect-per-well-and-one-point-list-per-well)
 - 2026-09-22 — [A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes](#2026-09-22--a-saved-slide-stays-protected-on-every-route-save-as-the-wells-provenance-and-the-reopened-boxes)
 - 2026-09-22 — [The floppy saves the slide itself into the experiment, and the Experiment page opens it again](#2026-09-22--the-floppy-saves-the-slide-itself-into-the-experiment-and-the-experiment-page-opens-it-again)
@@ -468,6 +469,140 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — What the per-well export promised and what it wrote: nine corrections from the adversarial review
+
+### Motivation
+
+The per-well export built earlier today (entry below, *How many cells to collect per well, and one point
+list per well*) was put through the adversarial review: a planner lens over the pure planner and a
+real-app lens driving the real window on the real 15-well culture array. Both lenses found defects, two of
+them serious enough that the feature would have misled Herb at the instrument on its first use. All of them
+are fixed here, each with a failing test written first and each guard mutation-proved.
+
+The two that mattered most:
+
+**The preview lied about the background points.** With *All wells — one file each* chosen and three blanks
+placed — one in A1, one in A2, one on the PDMS between them — the export panel read "Blanks written: 0", the
+red warning "No blank will be written to this export", and "No blank in the file for well A3, B1, B2, C1"
+naming every well on the slide. The export then wrote A1's blank into A1's file and A2's into A2's, exactly
+as designed. The preview was contradicting the very file it was previewing. The cause is that the preview
+plans with *placeholder* blanks (`_dummy_blank_targets`, which knows only the count, so the panel costs
+nothing to refresh) while the write tags every blank with its well; the new per-well filing routes a blank by
+that tag, so untagged placeholders filed nowhere. An operator reading that preview either places blanks that
+are already there or aborts a good run — and the number it promised was wrong too: 2312 spectra previewed
+against 2314 rows written.
+
+**A split export silently rescoped the two features that resume a round.** The first build recorded
+`point_list_path` as the *first file written*, so after "one file each" on the real slide it named
+`one_file_each_A1.csv`. The Coverage view and "Export remaining targets" both read that single path as "the
+targets of this round": coverage of a six-well round reported against 501 of its 2314 targets, and "Export
+remaining targets" produced a list covering 21.7 % of the run with A2, A3, B1, B2 and C1 simply absent and no
+message. Before the change both refused outright ("load a scan file first") because the base path did not
+exist — a refusal is recoverable, a wrong answer is not.
+
+### What was implemented
+
+1. **The preview's placeholder blanks carry the same well tags the export will write.**
+   `_dummy_blank_targets(n, wells)` names them through `pointlist_results.well_tagged_name`, fed by
+   `_wells_of_points` over the placed blank pixels — the same membership rule the export uses. The preview,
+   the estimate and the written files now agree in every scope.
+2. **`point_list_path` stays at the BASE path, and the files are read back from the manifest.** New
+   `pointlist_export.written_point_lists(path)`: the path itself when it exists, otherwise the
+   `output_files` list in the export's own manifest beside it. The Coverage view and "Export remaining
+   targets" both go through it and union over every file, so a per-well, per-gate-group or focal-tiled round
+   is answered for as a whole (this also fixes the pre-existing tiled/multi-gate cases, which had the same
+   refusal). Both now say the scope of their denominator when a round wrote more than one file. This
+   supersedes the "`point_list_path` now names a file that exists" decision in the entry below.
+3. **The interrupted-round sidecar accumulates within a round.** `interrupted_round.write_record` unions
+   `targeted_ids` into an existing record of the *same* round (and still replaces a different round's
+   record). Exporting well by well — precisely what Herb asked for — is several exports of one draft round,
+   and the record is defined as "the set of cells whose coordinates the laser already has"; it held only the
+   last well. Measured on the real slide: A1 then B2 recorded 500, then 12 with none of A1's kept; it now
+   records 500, then 512 with all 500 kept. The interleave warning (P2-2) reads the same record back, so a
+   round's patch of coverslip is judged from every well it has exported, not from the one just written.
+4. **The preview counts wells and files separately.** `n_files` carries the gate-group and focal-tile axes
+   too, so "N files, one per well" was a claim about a number that is not the well count: with two target
+   groups and three wells it read "Files: 6 files, one per well" of a three-well slide. `PlanSummary` now
+   carries `n_wells_filed`, "one per well" is said only when the files really are one per well, and the
+   extra axis is named otherwise — in the export log line as well as in the preview, since the two make
+   the same claim.
+5. **The default scope no longer reads like the other choice.** "One file for every well" is the natural
+   English for one file *per* well, which is the other entry in the chooser two rows above; it now reads
+   "One file holding every well — A1 500, A2 500, …".
+6. **"All wells — one file each" is offered only where there are wells.** It survived onto an image with no
+   named wells (the row was hidden and the combo disabled, but the choice was still read), so a
+   single-coverslip export was planned and audited as a per-well split of a slide with no wells. The entry
+   is now listed only when wells exist, and any non-default choice that disappears is said in the log, not
+   only dropped.
+7. **A single well's audit record closes.** The manifest's `export_scope` block now also carries
+   `not_in_scope_well` and `cells_planned` (and `wells_filed`), so `input − hull − gate − over the number per
+   well − planned in the other wells == cells_exported` on disk, the way the preview's arithmetic already
+   closed. Without them a reader of `slide_A1.manifest.json` saw 20 in, 7 over the number and 3 written.
+8. **No well is called blank-less when no blank was placed.** The aggregate "no blank will be written"
+   warning is gated on the operator's intent (`blanks_placed`); the per-well one was not, so an export with
+   no blanks at all named every well — eighteen of them on the real slide — in a warning that only restates
+   "no blanks placed". `wells_without_blank` is computed only when at least one blank exists.
+9. **The log line stops calling another well's blank "between the wells".** `n_blanks_unfiled` counts blanks
+   placed between the wells *and* blanks placed in a well this export does not write; the log now uses the
+   preview's own wording for both.
+
+### Methodological decisions
+
+**Nothing about the draw changed, again.** The per-well sample size, its `sha256(order_seed : well)` seed,
+the input-order preservation and the split-after-draw ordering are untouched; every fix here is about what
+the app *reports* and what the round's files are *read back* as. The union invariant (the per-well files are
+the single all-wells file, cell for cell) and "Only well A1 == that file's A1 rows" are unchanged and still
+pinned.
+
+**A multi-file export is not represented by one of its files.** The rule adopted here is that the base path
+names the round and the manifest names its files. The alternative — keeping `point_list_path` at the first
+file — is what produced a coverage figure of 100 % for a round with ten unmeasured cells, and it fails
+silently, which is the property that makes it unacceptable for a record that decides what still has to be
+acquired. Session save and reveal-folder were already tolerant of a base path that was never written
+(`session_io` bundles the point list only when it exists), so nothing regressed there: a split export bundles
+no point list into the session, exactly as before the scope existed.
+
+**A blank still belongs to its own well.** The blank rule itself is unchanged (a well's file carries that
+well's blanks; a blank on the PDMS between the wells is written to no per-well file, counted and named). What
+changed is that the preview now *knows* it before the write instead of after.
+
+**The two failures the review's own probe still reports are not defects.** Its union step compares the single
+file's rows against the union of the per-well files and counts the deliberately unfiled PDMS blank as a
+mismatch (2315 vs 2314) — that is the documented blank rule, and the cell rows are identical. Its layout step
+reports the cells-per-well spin box at 191 px against a 199 px size hint; the rendered panel shows "500
+cells" in full. Both failed identically in the review's own pre-fix run, so neither is new.
+
+### Verification
+
+Thirteen new tests, each written first and each failing first, in
+`src/raman/targeting/test_export_per_well.py` (section 9) and `src/raman/session/test_interrupted_round.py`:
+the preview's blanks equal the manifest's in the split scope; the preview's promised total equals the rows on
+disk in both scopes; every file a split export wrote is reachable and the remaining-targets count is the ten
+unmeasured cells of A2 and A3 rather than zero; the default export is still its own single file; the preview
+does not call six files one per well (with the one-per-well case as the control); the default scope's wording (and the same rule in the export log line, with the three-files case as its
+control);
+"one file each" falling back on an image with no wells (with the still-valid choice as the control); the
+single-well manifest's arithmetic closing; no blank-less warning when no blank was placed (with the
+two-of-three-wells case as the control); the log line's wording; a well-by-well round keeping every targeted
+cell, and a new round replacing the record; and the interleave warning judging the round rather than the well
+just exported (with a round that really is disjoint as the control).
+
+Thirteen guards were mutation-proved — the blank tags, `point_list_path`, `written_point_lists`' manifest read,
+the blank-placed gate on `wells_without_blank`, the manifest's `not_in_scope_well`, the split preview's well
+count, the default scope's wording, the conditional "one file each", the sidecar's union, the export's read
+of the record for the warning, the log line's file/well count, and the log line's blanks wording — each reverted one statement at a time, each
+turning its named test RED, with the control green before and after.
+
+On the REAL 15-well culture array, through the real window (2633 stand-in cells across six wells, 500 typed
+into the box, three blanks placed): the preview's blanks equal the manifest's in all four scopes
+(`all_one_file` 3/3, `one_file_each` 2 written + 1 unfiled + A3, B1, B2, C1 named, `only_A1` 1/2, `only_B2`
+0/3); "Export remaining targets" and Coverage reach all six written files and 2314 of 2314 rows (was 501);
+and the round record after A1 then B2 holds 512 ids with all 500 of A1's kept (was 12, with none). The
+targeting and session test packages run green (2288 passed, 2 skipped), as do the static guards
+`test_no_silent_duplicates`, `test_codebase_metrics`, `test_targeting_surface`, `test_no_bare_prints` and
+`test_research_notebook_toc`, and both operator flows on the native platform: `gui_flows --flow slide_wells
+--save-wells` (56/56) and `--flow slide_regions --save-wells` (38/38).
 
 ## 2026-09-22 — How many cells to collect per well, and one point list per well
 

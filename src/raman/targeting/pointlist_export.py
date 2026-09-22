@@ -53,6 +53,39 @@ def default_point_list_path(session_path) -> str:
     return os.path.splitext(str(session_path))[0] + "_point_list.csv"
 
 
+def written_point_lists(point_list_path):
+    """Every point-list CSV the round's export actually wrote, given the path recorded in the state.
+
+    One export can write MANY files — one per well ("Wells to export"), one per gate group, one per
+    focal tile — and then nothing exists at the base path the operator typed. The two features that read
+    "the targets of this round" (the Coverage view and "Export remaining targets") must see ALL of them
+    or they answer for a fraction of the run: with one well's file standing for a six-well round,
+    coverage reads 100 % measured and the remaining-targets list comes out empty, and neither says so.
+
+    The files are not guessed from the base name: the export's own manifest beside it lists them
+    (``output_files``), which is the same record the audit trail is read from, so this cannot drift from
+    what was written. ``[]`` when neither the path nor a manifest for it is on disk — the caller then
+    refuses exactly as loudly as it always did.
+    """
+    p = str(point_list_path or "")
+    if not p:
+        return []
+    if os.path.exists(p):
+        return [p]
+    man = os.path.splitext(p)[0] + ".manifest.json"
+    if not os.path.exists(man):
+        return []
+    try:
+        import json as _json
+        with open(man, encoding="utf-8") as fh:
+            names = _json.load(fh).get("output_files") or []
+    except (OSError, ValueError, AttributeError):
+        return []                                  # an unreadable manifest is no manifest
+    folder = os.path.dirname(p) or "."
+    out = [os.path.join(folder, str(n)) for n in names]
+    return [q for q in out if os.path.exists(q)]
+
+
 def assign_focal_tiles(coords, tile_um):
     """Partition points into square spatial tiles of ``tile_um`` side length, for
     splitting an export into areas each small enough to share one focal plane
