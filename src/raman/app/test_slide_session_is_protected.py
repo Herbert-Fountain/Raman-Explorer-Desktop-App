@@ -28,15 +28,20 @@ from raman.app.test_floppy_saves_the_slide import (
 from raman.targeting import test_slide_wells_keep_one_capture as _K
 
 
-def _offer(monkeypatch, answer):
-    """Answer the Save As dialog with ``answer`` (``None``: accept whatever it proposes); record what it
-    proposed."""
+def _offer(monkeypatch, answer, *, into=None):
+    """Answer the Save As dialog with ``answer``; record what it proposed. ``None`` accepts the proposed
+    NAME but writes it inside ``into`` (the test's own folder): the proposal is the app's sessions folder,
+    relative to the working directory, and accepting it verbatim wrote a real session into the checkout's
+    data/targeting/sessions -- where it could replace an operator's session of the same name."""
     from raman.app import dialogs
     offered = []
 
     def _pick(_owner, _title, start_dir="", **_k):
         offered.append(start_dir)
-        return start_dir if answer is None else answer
+        if answer is None:
+            assert into, "accepting the proposal needs a folder inside the test's tmp_path"
+            return os.path.join(str(into), os.path.basename(str(start_dir)) or "session.zip")
+        return answer
     monkeypatch.setattr(dialogs, "get_save_file", _pick)
     return offered
 
@@ -53,7 +58,7 @@ def test_save_as_after_the_refusal_does_not_offer_the_protected_slide(rig, monke
     _load_named_slide(rig.tw, rig.bf_path)                # the same file, fresh: none of that work
     _press(rig)
     assert any("already holds" in w for w in rig.warned), "control: the floppy refused"
-    offered = _offer(monkeypatch, None)                   # the refusal's advice: use Save As
+    offered = _offer(monkeypatch, None, into=os.path.dirname(rig.bf_path))   # the refusal's advice: Save As
     rig.tw._save_session(save_as=True)
     _wait_for_session_save(rig.st)
     assert offered and os.path.normcase(offered[0]) != os.path.normcase(slide), offered
