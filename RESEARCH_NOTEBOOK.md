@@ -19,9 +19,9 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-430 entries across 4 months, newest first — the same order as the notebook itself.
+431 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 73 entries
+### 2026-09 — 74 entries
 
 - 2026-09-22 — [A slide re-cut never replaces work the slide does not have](#2026-09-22--a-slide-re-cut-never-replaces-work-the-slide-does-not-have)
 - 2026-09-22 — [The floppy saves the experiment and never asks which well; measured wells are never re-cut](#2026-09-22--the-floppy-saves-the-experiment-and-never-asks-which-well-measured-wells-are-never-re-cut)
