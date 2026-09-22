@@ -583,3 +583,48 @@ def test_a_captures_colour_map_round_trips_and_an_older_reader_still_finds_one_f
     older = {"cap_rgb": {k: v for k, v in back.captures["cap_rgb"].items() if k != "fl_channels"}}
     legacy = resolve_source(back.well("A1").source, older)
     assert legacy.fl_path == "/img/slide_Blue.tif" and legacy.fl_channels == ()
+
+
+# ---- recheck_before_cut: which named wells a slide cut may replace (2026-09-22) ------------------
+
+def _bundle_with(path, manifest):
+    import zipfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+    return str(path)
+
+
+def _cut_manifest(capture):
+    return {"created": "", "slide_cut": {"capture": capture}, "display": {"bf_visible": True},
+            "bright_field": {"shared": {"capture": capture}}}
+
+
+def _session_manifest(capture):
+    return {"created": "2026-09-22T10:00:00", "display": {"measured_ids": [], "bands_collected": []},
+            "bright_field": {"shared": {"capture": capture}}}
+
+
+@pytest.mark.parametrize("source_cap, manifest, reason", [
+    (None, None, None),                                      # nothing saved yet: cut it
+    ("cap_this", "cut:cap_this", None),                      # still this slide's cut: cut it again
+    ("cap_other", None, "different slide"),                  # another slide's well, no bundle
+    (None, "cut:cap_other", "different slide"),              # another slide's cut bundle
+    ("cap_this", "session:cap_this", "saved on its own"),    # opened and saved since the cut
+    (None, "session:cap_this", "its own image"),             # a well with its own whole image
+])
+def test_recheck_before_cut_leaves_every_well_a_cut_would_take_work_from(
+        tmp_path, source_cap, manifest, reason):
+    e = create_experiment(str(tmp_path / "exp"), name="cut")
+    h = e.ensure_well("B2")
+    if source_cap:
+        h.source = {"kind": "crop", "capture": source_cap, "roi": [0, 0, 4, 4]}
+    if manifest:
+        kind, cap = manifest.split(":")
+        man = _cut_manifest(cap) if kind == "cut" else _session_manifest(cap)
+        h.bundle_path = _bundle_with(tmp_path / "exp" / "wells" / "B2.zip", man)
+    left = _store_mod.recheck_before_cut(e, ["B2"], "cap_this")
+    if reason is None:
+        assert left == {}, left
+    else:
+        assert reason in left["B2"], left

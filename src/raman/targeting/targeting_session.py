@@ -544,6 +544,7 @@ class SessionMixin(_Base):
 
         # ---- Write the zip on a worker thread behind the busy dialog ------
         self._state["_saving"] = True
+        _saved_bf = self._state.get("bf_path")
         self._show_loading(f"Saving {_os.path.basename(path)} …")
         def _on_done(res):
             self._state["_saving"] = False
@@ -563,6 +564,7 @@ class SessionMixin(_Base):
             # Remember the file we just wrote as THIS session's name, so a later Save re-saves to it
             # without re-prompting, and drive the title bar's name + saved indicator off it.
             self._state["session_path"] = path
+            self._state["_session_bf_path"] = _saved_bf     # the image that file now holds
             self._mark_clean()
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
@@ -1802,6 +1804,8 @@ class SessionMixin(_Base):
     def _restore_bf(self, bundle, manifest, names, path):
         # 1. BF (resets corners + view + invalidates FL, like a fresh load).
         self._apply_bf_loaded(bundle["bf"])
+        # The image this session's file holds — how the floppy tells it from one loaded over it later.
+        self._state["_session_bf_path"] = self._state.get("bf_path")
         _bf_stored = manifest["bright_field"]["stored_as"]
         _orig = manifest["bright_field"].get("filename", _bf_stored)
         self._state["bf_orig_name"] = _orig

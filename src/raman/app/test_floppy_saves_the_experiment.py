@@ -443,3 +443,147 @@ def test_a_cut_wells_fact_is_cached_so_reopening_opens_no_bundle(rig, monkeypatc
     monkeypatch.setattr(_store, "bundle_has_spectra", _opened)
     reopened = _store.sync_wells(_store.load_experiment(rig.folder))
     assert all(reopened.well_status_of(w) == "imaged" for w in _K._WELLS)
+
+
+# --------------------------------------------------------------------------------------------------
+# 8. A re-cut never replaces what was not written by a cut of THIS slide (adversarial review)
+# --------------------------------------------------------------------------------------------------
+
+def _excluded(path):
+    import csv
+    import io
+    with zipfile.ZipFile(path) as zf:
+        rows = list(csv.DictReader(io.StringIO(zf.read("mosaic_cells.csv").decode())))
+    return sorted(int(float(r["id"])) for r in rows
+                  if str(r.get("excluded", "")).lower() in ("true", "1"))
+
+
+def test_a_well_saved_on_its_own_since_the_cut_is_left_as_it_was(rig):
+    """Opened from the plate, edited (an exclusion, bands exported to the WITec, no spectra back yet)
+    and saved into its bundle: going back to the slide and pressing the floppy must not re-cut it."""
+    rig.floppy()
+    _open(rig, "B2")
+    cell = rig.st["mosaic_cells"][0]
+    cell["excluded"], cell["excl_reason"] = True, "manual"
+    rig.st["bands_exported"] = {0}
+    rig.floppy()
+    _wait_for_session_save(rig.st)
+    edited = _sha(_bundle(rig, "B2"))
+    assert cell["id"] in _excluded(_bundle(rig, "B2")), "control: the edit reached B2's bundle"
+    others = {w: os.stat(_bundle(rig, w)).st_mtime_ns for w in _K._WELLS if w != "B2"}
+    _load_named_slide(rig.tw, rig.bf_path)
+    rig.logs.clear()
+    rig.floppy()
+    assert _sha(_bundle(rig, "B2")) == edited, "B2's own saved work was replaced by the slide's crop"
+    for well, mtime in others.items():             # the control: an untouched cut IS cut again
+        assert os.stat(_bundle(rig, well)).st_mtime_ns != mtime, f"{well} was not saved again"
+    assert any("B2" in m and "since it was cut" in m for m, c in rig.logs if c == "orange"), rig.logs
+    assert not rig.warned, rig.warned
+
+
+def test_a_second_slide_does_not_take_over_the_first_slides_wells(rig):
+    """Find Wells names a second slide's circles by grid position — the same A1..B3 the first slide's
+    wells already have. The floppy must not re-point those wells at the second slide."""
+    import numpy as np
+    import tifffile
+    rig.floppy()
+    first = {w: (_sha(_bundle(rig, w)), rig.exp.well(w).source["capture"]) for w in _K._WELLS}
+    slide2 = os.path.join(os.path.dirname(rig.bf_path), "Second Slide 10x.tif")
+    tifffile.imwrite(slide2, np.ascontiguousarray(tifffile.imread(rig.bf_path)[:, ::-1]))
+    _load_named_slide(rig.tw, slide2)
+    rig.logs.clear()
+    rig.floppy()
+    after = {w: (_sha(_bundle(rig, w)), rig.exp.well(w).source["capture"]) for w in _K._WELLS}
+    assert after == first, "the first slide's wells were re-pointed at the second slide"
+    orange = [m for m, c in rig.logs if c == "orange"]
+    assert any("different slide" in m and "still empty" in m for m in orange), rig.logs
+    assert any("different slide" in m for m in rig.warned), rig.warned
+
+
+def test_find_wells_inside_an_opened_well_saves_that_well_and_cuts_nothing(rig):
+    """A well that holds its own whole image (not cut from a slide) is opened, edited, and Find Wells
+    names the one circle on it "A1". The image is D4's: the floppy saves D4, and must not cut D4's
+    image into A1 over A1's own saved work."""
+    import numpy as np
+    import tifffile
+    from raman.session import experiment_store as _store
+
+    def _file(well, bf_path, excl=()):
+        rig.tw._apply_bf_loaded(rig.tw._read_bf_arrays(bf_path))
+        rig.st["slide_regions"], rig.st["slide_region_wells"] = {}, {}
+        cells = _K._cells()
+        for c in cells:
+            if c["id"] in excl:
+                c["excluded"], c["excl_reason"] = True, "manual"
+        rig.st["mosaic_cells"] = cells
+        rig.exp.ensure_well(well)
+        rig.st["session_path"] = _store.bundle_path_for(rig.exp, well)
+        rig.tw._save_session(save_as=False)
+        _wait_for_session_save(rig.st)
+        _store.sync_wells(rig.exp)
+    other = os.path.join(os.path.dirname(rig.bf_path), "D4 image.tif")
+    tifffile.imwrite(other, np.ascontiguousarray(tifffile.imread(rig.bf_path)[::-1, ::-1]))
+    _file("A1", rig.bf_path, excl=(1, 2))
+    a1 = _sha(_bundle(rig, "A1"))
+    _file("D4", other)
+    _open(rig, "D4")
+    assert rig.exp.active_well_id == "D4"
+    rig.st["mosaic_cells"][5]["excluded"] = True
+    rig.st["mosaic_cells"][5]["excl_reason"] = "manual"
+    moved = rig.st["mosaic_cells"][5]["id"]
+    rig.st["slide_regions"] = {"A1": _K._box(*_K._WELLS["A1"])}
+    rig.st["slide_region_wells"] = {"A1": _K._circle(*_K._WELLS["A1"])}
+    rig.session_saves.clear()
+    rig.floppy()
+    _wait_for_session_save(rig.st)
+    assert _sha(_bundle(rig, "A1")) == a1, "A1's saved work was replaced by a cut of D4's image"
+    assert rig.session_saves == [False], "the opened well D4 was not saved"
+    assert moved in _excluded(_bundle(rig, "D4")), "D4's edit did not reach its bundle"
+
+
+def test_the_title_stops_naming_a_well_the_image_is_not(rig):
+    """B3 is opened, then the whole slide is loaded over it: the floppy files the slide's wells, and
+    the title must stop saying "Well B3" — the image on screen is not B3."""
+    rig.floppy()
+    _open(rig, _K._OPENED)
+    assert "Well B3" in rig.st["_title_shown"], "control: the opened well is named"
+    _load_named_slide(rig.tw, rig.bf_path)
+    rig.floppy()
+    assert "Well B3" not in rig.st["_title_shown"], rig.st["_title_shown"]
+    assert rig.exp.active_well_id is None
+
+
+def test_the_cut_marks_its_bundle_and_a_session_save_does_not():
+    """The bundle a cut writes says so (and which capture it was cut from); a manifest in the session
+    save's form does not. A cut bundle from before the mark — no ``display.measured_ids``, which every
+    session save writes — still reads as a cut of the capture its shared block names."""
+    from raman.session import slide_bundle as _sb
+    from raman.session import experiment_store as _store
+    ref = {"path": "captures/cap_x/bf.tif", "sha256": "0" * 64, "size": 1}
+    man = _sb.build_well_bundle_manifest(bf_filename="s.tif", crop_hw=(4, 4), landmarks=[],
+                                         um_per_px=None, crop_origin=(0, 0),
+                                         shared={"capture": "cap_x", "bf": ref, "fl": {}})
+    assert _store.cut_capture_of(man) == "cap_x"
+    legacy = dict(man)
+    legacy.pop("slide_cut")
+    assert _store.cut_capture_of(legacy) == "cap_x"
+    saved = dict(legacy, display=dict(legacy["display"], measured_ids=[]))
+    assert _store.cut_capture_of(saved) is None
+
+
+def test_an_empty_well_filed_by_loading_its_image_keeps_saving_into_that_well(rig):
+    """The one-image-per-well route: open an empty well from the plate, load its image, save — and
+    save again later. The second press must still go to that well (the image IS the one its file now
+    holds), not be treated as an image filed under no well."""
+    _open(rig, "D4")
+    rig.tw._apply_bf_loaded(rig.tw._read_bf_arrays(rig.bf_path))
+    rig.st["slide_regions"], rig.st["slide_region_wells"] = {}, {}
+    rig.session_saves.clear()
+    rig.floppy()
+    _wait_for_session_save(rig.st)
+    assert os.path.isfile(_bundle(rig, "D4")), "control: the first save filed the image as D4"
+    rig.st["mosaic_cells"] = _K._cells()                 # segmented since: a change to save
+    rig.floppy()
+    _wait_for_session_save(rig.st)
+    assert rig.session_saves == [False, False], rig.session_saves
+    assert not any("not filed under a well" in m for m, _c in rig.logs), rig.logs

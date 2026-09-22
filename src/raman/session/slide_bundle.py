@@ -310,6 +310,11 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
                     "flatfield_method": "local", "view_flip_h": False, "view_flip_v": False,
                     "view_rot": 0, "subtract_background": False},
         "revision": 0, "sensor_placement": None,
+        # Says this bundle is exactly what a cut of ``capture`` wrote. A session save builds its own
+        # manifest and never carries this key, so a well opened and saved on its own since the cut
+        # loses it — which is how Save Slide Wells tells a re-cuttable well from one holding work the
+        # slide does not have (experiment_store.cut_capture_of).
+        "slide_cut": ({"capture": str(shared["capture"])} if shared is not None else None),
     }
 
 

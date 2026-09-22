@@ -271,9 +271,90 @@ def recheck_spectra(exp: "Experiment", well_ids) -> dict:
         h.has_spectra = globals()["bundle_has_spectra"](path) if h.bundle_stamp else None
         h.status = well_status(h)
         if h.has_spectra:
-            kept[well_id] = "it holds Raman measurements"
+            kept[well_id] = ("it holds Raman measurements, and cutting it again from the slide "
+                             "would replace them")
         elif h.has_spectra is None:
-            kept[well_id] = "its saved file could not be read"
+            kept[well_id] = ("its saved file could not be read, so it cannot be told what cutting "
+                             "it again would replace")
+    return kept
+
+
+def cut_capture_of(manifest):
+    """The capture a well bundle is an UNTOUCHED cut of — exactly what Save Slide Wells wrote — or
+    ``None`` when the bundle holds anything else (a session save, a well's own image).
+
+    A cut stamps ``slide_cut: {"capture": id}`` (:func:`raman.session.slide_bundle.
+    build_well_bundle_manifest`); a session save builds its own manifest and never carries it. A cut
+    written before that stamp (2026-09-22) is still recognised by the two things only a cut writes: an
+    empty ``created`` and no ``display.measured_ids`` (every session save writes both), with the
+    capture read from its shared bright-field reference.
+    """
+    if not isinstance(manifest, dict):
+        return None
+    mark = manifest.get("slide_cut")
+    if isinstance(mark, dict) and mark.get("capture"):
+        return str(mark["capture"])
+    display = manifest.get("display") if isinstance(manifest.get("display"), dict) else {}
+    shared = (manifest.get("bright_field") or {}).get("shared") if isinstance(
+        manifest.get("bright_field"), dict) else None
+    if (mark is None and manifest.get("created") == "" and "measured_ids" not in display
+            and "measured_ids" not in manifest and isinstance(shared, dict) and shared.get("capture")):
+        return str(shared["capture"])
+    return None
+
+
+def _read_manifest(bundle_path):
+    import json as _json
+    import zipfile
+    try:
+        with zipfile.ZipFile(bundle_path) as z:
+            return _json.loads(z.read("manifest.json"))
+    except Exception:
+        _logger.debug("could not read the manifest of %r", bundle_path, exc_info=True)
+        return None
+
+
+def recheck_before_cut(exp: "Experiment", well_ids, capture_id: str) -> dict:
+    """``{well_id: reason}`` for every named well that cutting ``capture_id`` into must NOT touch.
+
+    A re-cut replaces a well's bundle, view record and source with the slide's crop, so it is allowed
+    only where that loses nothing: a well with nothing saved yet, or one whose bundle is still exactly
+    the cut of THIS capture. Everything else is left as it was, and the reason says why:
+
+    * it holds Raman, or its bundle cannot be read (:func:`recheck_spectra`, re-probed on disk);
+    * it was cut from a DIFFERENT slide (its source, or its bundle's cut stamp, names another capture)
+      — Find Wells names a second slide's circles A1, A2 … by grid position, the names the first
+      slide's wells already have;
+    * it was opened and saved on its own since the cut (exclusions, gates, an exported point list —
+      work the slide does not have);
+    * it holds its own whole image, not a part of any slide.
+    """
+    kept = recheck_spectra(exp, well_ids)
+    for well_id in well_ids:
+        if well_id in kept:
+            continue
+        h = exp.wells.get(well_id)
+        src = (getattr(h, "source", None) or {}) if h is not None else {}
+        src_cap = src.get("capture") if src.get("kind") == "crop" else None
+        if src_cap and str(src_cap) != str(capture_id):
+            kept[well_id] = ("it was cut from a different slide, and cutting this slide into it "
+                             "would replace that slide's cells")
+            continue
+        path = getattr(h, "bundle_path", None) if h is not None else None
+        if not path or not os.path.isfile(path):
+            continue
+        cut = cut_capture_of(_read_manifest(path))
+        if cut == str(capture_id):
+            continue
+        if cut is not None:
+            kept[well_id] = ("it was cut from a different slide, and cutting this slide into it "
+                             "would replace that slide's cells")
+        elif src_cap:
+            kept[well_id] = ("it was opened and saved on its own since it was cut from the slide, "
+                             "and cutting it again would replace what was saved there")
+        else:
+            kept[well_id] = ("it holds its own image, not a part of this slide, and cutting the "
+                             "slide into it would replace that image and its cells")
     return kept
 
 

@@ -58,9 +58,9 @@ def slide_wells_report_lines(report) -> list:
 
     ONE writer for both callers — the Save Slide Wells button and the floppy on a slide whose wells are
     named — so the operator reads the same report whichever they pressed. Beside the per-well counts it
-    names every well that was NOT saved and why: one left as it was because it holds measurements
-    (orange, a protection working), one whose bundle could not be written (red, a failure), and an
-    experiment index that could not be written (red).
+    names every well that was NOT saved and why: one left as it was because a cut would replace work
+    the slide does not have (orange, a protection working), one whose bundle could not be written
+    (red, a failure), and an experiment index that could not be written (red).
     """
     lines = []
     by_well = report.get("by_well", {}) or {}
@@ -77,14 +77,28 @@ def slide_wells_report_lines(report) -> list:
                       + (f"; {gap} cell(s) between coverslips were not assigned." if gap else "."),
                       None))
     for well, why in sorted((report.get("left_as_they_were") or {}).items()):
-        lines.append((f"Left well {well} as it was, because {why}: cutting it again from the slide "
-                      f"would replace them.", "orange"))
+        lines.append((f"Left well {well} as it was: {why}.", "orange"))
     for well, err in sorted((report.get("failed") or {}).items()):
         lines.append((f"ERROR: well {well} could not be saved: {err}", "red"))
     if report.get("index_error"):
         lines.append((f"ERROR: the experiment index could not be written: {report['index_error']}",
                       "red"))
     return lines
+
+
+def nothing_cut_message(left) -> str:
+    """The refusal when EVERY named well was left as it was (``{well: reason}``): one sentence per
+    reason, naming its wells, and — when a well belongs to another slide — how to save this one."""
+    by_reason = {}
+    for well, why in sorted((left or {}).items()):
+        by_reason.setdefault(why, []).append(well)
+    parts = [(f"Well {ws[0]}: {why}." if len(ws) == 1 else f"Wells {', '.join(ws)}, each: {why}.")
+             for why, ws in by_reason.items()]
+    msg = "No well was saved. " + " ".join(parts)
+    if any("different slide" in why for why in by_reason):
+        msg += (" To save this slide as wells of its own, name its wells after wells of the plate "
+                "that are still empty (Slide Wells).")
+    return msg
 
 
 def regions_from_rows(rows):

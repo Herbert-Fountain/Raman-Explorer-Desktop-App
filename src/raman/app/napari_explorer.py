@@ -1399,6 +1399,23 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return
         st["session_path"] = _store.bundle_path_for(exp, well_id)
 
+    def release_well():
+        """Stop treating the image on screen as the open well — the floppy found it is not that well's
+        image (a slide, or another image, was loaded over it). The active well and a save aimed at its
+        bundle outlive a new bright field, and would otherwise keep naming it in the title and filing
+        the next leave-the-well record under it. Returns the well released, or ``None``."""
+        exp, st = _holder["exp"], _state()
+        well_id = getattr(exp, "active_well_id", None)
+        if not well_id or _holder["folder"] is None:
+            return None
+        exp.active_well_id = None
+        aimed = (st or {}).get("session_path")
+        if aimed and _os.path.normcase(_os.path.abspath(str(aimed))) == _os.path.normcase(
+                _os.path.abspath(_store.bundle_path_for(exp, well_id))):
+            st["session_path"] = None
+        _publish_title_context(exp.name, None)
+        return well_id
+
     def _segmentation_running():
         """True while a segmentation worker is in flight on the targeting window."""
         check = getattr(targeting_window, "_segmentation_in_flight", None)
@@ -1570,9 +1587,10 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         dialogs.warn(parent, msg)
 
     def save_slide_wells():
-        """Save Slide Wells — the button, and the floppy on a slide whose wells are named. A well that
-        holds Raman measurements is left exactly as it was (the report's ``left_as_they_were`` says
-        which and why) and the others are saved; the busy dialog is always taken down."""
+        """Save Slide Wells — the button, and the floppy on a slide whose wells are named. A well a cut
+        would take work from (Raman, its own saved edits, its own image, another slide's cut) is left
+        exactly as it was (the report's ``left_as_they_were`` says which and why) and the others are
+        saved; the busy dialog is always taken down."""
         try:
             return _save_slide_wells()
         finally:
@@ -1671,17 +1689,26 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return _refuse_slide_wells(parent, "The image open here is one well's window of a larger "
                                                "slide, not the slide, so no wells can be cut from it. "
                                                "Open the slide's own bright field and save there.")
-        # A well holding Raman is never re-cut: that would replace its bundle, and its measurements
-        # with it, by the slide's crop. Re-probed ON DISK (a cached fact can predate the save that
-        # measured it); left out of the commit AND the writes, and the others are saved.
-        left = _store.recheck_spectra(exp, regions)
-        todo = {w: roi for w, roi in regions.items() if w not in left}
-        if not todo:
-            return _refuse_slide_wells(parent, "No well was saved: every named well already holds "
-                                               "measurements (" + ", ".join(sorted(left)) + ").")
+        # A well is cut only where that loses nothing: nothing saved yet, or still exactly the cut of
+        # THIS slide. One holding Raman, work saved on its own since the cut, its own image, or a cut
+        # of a different slide is left out of the commit AND the writes, and the others are saved.
+        # Re-probed ON DISK (a cached fact can predate the save). The capture id is the bright field's
+        # hash, taken first so the decision is made before anything is copied (and handed on, so the
+        # file is not read again for it).
         _slide_note(None, busy="Saving the slide's wells …")
         try:
-            kept = _shc.keep_capture(exp.folder, (st or {}).get("bf_path"), fl_files)
+            bf_sha = _shc.file_sha256((st or {}).get("bf_path"))
+            left = _store.recheck_before_cut(exp, regions, _shc.capture_id_for(bf_sha))
+        except (OSError, ValueError) as exc:
+            return _refuse_slide_wells(parent, f"The slide's bright field could not be read, so no "
+                                               f"well was saved: {exc}")
+        todo = {w: roi for w, roi in regions.items() if w not in left}
+        if not todo:
+            from raman.targeting.targeting_slide_regions import nothing_cut_message
+            return _refuse_slide_wells(parent, nothing_cut_message(left))
+        try:
+            kept = _shc.keep_capture(exp.folder, (st or {}).get("bf_path"), fl_files,
+                                     bf_sha256=bf_sha)
         except (OSError, _shc.SharedCaptureError) as exc:
             return _refuse_slide_wells(parent, f"The slide's images could not be kept in the "
                                                f"experiment folder, so no well was saved: {exc}")
@@ -1811,7 +1838,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            experiment_folder=lambda: _holder["folder"],
                            targeting_window=targeting_window,
                            commit_slide_regions=commit_slide_regions,
-                           save_slide_wells=save_slide_wells,
+                           save_slide_wells=save_slide_wells, release_well=release_well,
                            follow_selection=follow_selection)
 
 

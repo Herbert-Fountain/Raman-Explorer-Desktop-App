@@ -23,6 +23,7 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ### 2026-09 — 73 entries
 
+- 2026-09-22 — [A slide re-cut never replaces work the slide does not have](#2026-09-22--a-slide-re-cut-never-replaces-work-the-slide-does-not-have)
 - 2026-09-22 — [The floppy saves the experiment and never asks which well; measured wells are never re-cut](#2026-09-22--the-floppy-saves-the-experiment-and-never-asks-which-well-measured-wells-are-never-re-cut)
 - 2026-09-22 — [A simpler Targeting Setup left column, where a hidden setting can never change the data unseen](#2026-09-22--a-simpler-targeting-setup-left-column-where-a-hidden-setting-can-never-change-the-data-unseen)
 - 2026-09-22 — [Moving the Explore stain threshold recolors every dot, not only the ones above the line](#2026-09-22--moving-the-explore-stain-threshold-recolors-every-dot-not-only-the-ones-above-the-line)
@@ -464,6 +465,104 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — A slide re-cut never replaces work the slide does not have
+
+### Motivation
+
+An adversarial review of the floppy change below (the floppy saves everything, never asks) found that it made a
+pre-existing overwrite reflexive. Save Slide Wells re-cuts every named well from the slide, and replaces each
+well's bundle, view record and source with the slide's crop. The only well it left alone was one holding Raman.
+Once the floppy and Ctrl+S ran it on every press, four real cases lost data without a word:
+
+- **Work saved in a well since it was cut.** A well opened from the plate, given an exclusion and an exported
+  band (targets sent to the WITec, spectra not back yet), and saved. The next floppy on the slide wiped its
+  exclusion and its exported-band record.
+- **A second slide in the same experiment.** Find Wells names a slide's circles A1, A2, … by grid position, the
+  names the first slide's wells already have. One floppy re-pointed all six of the first slide's wells at the
+  second slide and rewrote their bundles.
+- **Find Wells inside an opened well that holds its own whole image** (not cut from a slide). The floppy treated
+  the image as a slide and cut it into well A1 over A1's own saved work. It also never saved the opened well.
+- **The title kept naming a well that the image was not.** After a whole slide was loaded over opened well B3,
+  the floppy said the image was in no well, and the title still said "Well B3".
+
+### What was implemented
+
+**A well is cut only where that loses nothing** (`experiment_store.recheck_before_cut`, used by the button and by
+the floppy). "Loses nothing" means nothing is saved in the well yet, or its bundle is still exactly the cut of
+THIS slide. Every other named well is left out of the capture commit and the writes, and the report names it
+in orange with the reason:
+
+- it holds Raman, or its bundle cannot be read (unchanged);
+- it was cut from a different slide (its source, or its bundle's cut stamp, names another capture);
+- it was opened and saved on its own since it was cut;
+- it holds its own image, not a part of this slide.
+
+The other wells are saved as before. If every named well is left, nothing is copied or written, and the
+refusal says why per well. When a well belongs to another slide, it also says to name this slide's wells after
+wells that are still empty.
+
+**How a bundle is recognised as an untouched cut.** A cut now stamps its manifest `slide_cut: {"capture": id}`.
+A session save builds its own manifest and never carries that key, so opening and saving a well removes it. Cut
+bundles written before the stamp are recognised by the two things only a cut writes: an empty `created`, and no
+`display.measured_ids`. The capture is then read from the bundle's shared bright-field reference. The capture id
+is the bright field's hash, so the decision needs that hash first. It is now taken before anything is copied
+and handed to `keep_capture` (`bf_sha256=`), so the slide is not read an extra time, and a slide whose wells are
+all left is not copied into the experiment at all.
+
+**The opened well is its own image, circles or not.** The session now records the image its file holds
+(`_session_bf_path`: set when a bundle is opened and when a save lands). A well that holds its own image counts
+as the open well while the image on screen is that image, whatever Find Wells has drawn on it. An image loaded
+over it later is not that well. An empty well opened from the plate is still filed by loading its image into it,
+and it keeps saving there on later presses.
+
+**A stale well is released.** When the floppy finds that the image on screen is not the open well (a slide, or
+an image filed under no well), the experiment's active well is cleared. So is a save aimed at that well's bundle.
+The title stops naming the well, and a status line says so.
+
+### Methodological decisions
+
+- **The rule is "never replace work the slide does not have", not only "never replace Raman".** A well's
+  exclusions, gates, exported point list and band record are experimental records, as its spectra are. Replacing
+  them silently with the slide's crop would change which cells are analysed, and what was sent to the
+  instrument, without a trace.
+- **Consequence to know:** once a well has been opened and saved on its own, Save Slide Wells no longer
+  re-cuts it, even when nothing in it changed. Re-segmenting the slide therefore does not reach that well. Its
+  cells are what was saved in the well. The report says so every time. Whether a deliberate "cut this well
+  again" is needed is left to Herb.
+- **Wells are never re-pointed between slides by the floppy.** Filing a second slide under names the first
+  slide's wells already hold is refused with the reason. The operator names the second slide's wells after
+  empty wells.
+- No computed quantity changes. Readouts, cell membership, and the crops written for wells that are cut are
+  exactly as before.
+
+### Verification
+
+New tests in `src/raman/app/test_floppy_saves_the_experiment.py`. Each drives a real `TargetingWindow`, the real
+experiment controller and the real session writer, with a real experiment folder, and each failed on the
+reviewed commit:
+
+- **B2 saved on its own is kept.** Its bundle stays byte-identical, the other five wells are re-cut as the
+  control, and the orange reason names B2.
+- **A second slide does not take over the first.** All six wells keep their bundle hash and capture, and the
+  refusal is shown and logged.
+- **Find Wells in an opened own-image well.** A1's bundle stays byte-identical, D4 is saved, and D4's edit
+  reaches its bundle.
+- **The title stops naming B3.**
+- **The cut stamp is recognised, and a legacy cut too;** a session-shaped manifest is not a cut.
+- **An empty well filed by loading its image keeps saving there** on the second press. This is the control that
+  the stricter opened-well test does not break the one-image-per-well route.
+
+`session/test_experiment_store.py` covers the rule table (six cases, including the two "cut it" controls).
+Ten mutations, each reverting one statement, each turned at least one test red: each reason branch, the use of
+the new check in Save Slide Wells, the cut stamp, the two places the session records its image, the opened-well
+test, and the release of a stale well. The reviewers' own probes were re-run on the fixed tree. The data-integrity
+probes report A1's exclusions kept, B2's edits kept, and no well re-pointed. The real-app probe (the native app, clicked) passes its
+overwrite steps: A1's saved exclusion survives the reflexive floppy, and no well of slide 1 is re-pointed by
+slide 2. Its bundle-write-failure step no longer runs, because it ran on slide 2, whose wells are now all
+refused; the rig test covers that red report instead. The first probe passed 34/34. The named test files and static guards passed; the full suite was left to
+the lead.
+
 
 ## 2026-09-22 — The floppy saves the experiment and never asks which well; measured wells are never re-cut
 

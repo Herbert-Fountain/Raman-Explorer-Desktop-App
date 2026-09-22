@@ -139,7 +139,8 @@ def store(folder: str, capture_id: str, role: str, source_path: str, sha256: str
     return ref
 
 
-def keep_capture(folder: str, bf_path: str, fl_files: dict | None = None) -> dict:
+def keep_capture(folder: str, bf_path: str, fl_files: dict | None = None, *,
+                 bf_sha256: str | None = None) -> dict:
     """Keep a slide's bright field and each colour's file ONCE in the experiment ``folder`` and return
     what a well bundle references: ``{"capture": id, "bf": ref, "fl": {cid: ref}}``.
 
@@ -148,9 +149,13 @@ def keep_capture(folder: str, bf_path: str, fl_files: dict | None = None) -> dic
     exact bytes. ``fl_files`` is ``{cid: path}``; each colour's file is named for its slot
     (``fluorescence_blue-<sha16>.tif``). An unreadable source raises ``OSError``, a source that changes
     while it is copied :class:`SharedCaptureError`; either way nothing that references a copy has been
-    written yet, and whatever was already kept is left as it was."""
+    written yet, and whatever was already kept is left as it was.
+
+    ``bf_sha256`` is the bright field's hash when the caller already took it (Save Slide Wells hashes
+    it first, to name the capture and decide which wells may be cut before anything is copied), so the
+    multi-GB file is not read once more for it. The copy is still verified against it."""
     from raman.imaging import fl_slots as _fls
-    bf_sha = file_sha256(bf_path)
+    bf_sha = str(bf_sha256).lower() if bf_sha256 else file_sha256(bf_path)
     cap = capture_id_for(bf_sha)
     kept = {"capture": cap, "bf": store(folder, cap, "bright_field", bf_path, bf_sha), "fl": {}}
     for cid, path in (fl_files or {}).items():

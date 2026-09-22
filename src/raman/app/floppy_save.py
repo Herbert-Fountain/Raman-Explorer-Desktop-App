@@ -55,8 +55,9 @@ def _is_the_open_well(state, exp, bf) -> bool:
 
     ``session_path`` and the active well survive a new bright field being dropped in, so "aimed at a
     well" alone is not proof: the image must also BE that well. A well cut from a slide is its window
-    of the slide (the region's size); any other well is its own image, which a slide with named wells
-    is not.
+    of the slide (the region's size). A well that holds its own image is the image its bundle was
+    opened with or last saved with (``_session_bf_path``), circles or not. An empty well opened from
+    the plate is filed by loading its image into it, which a slide with named wells is not.
     """
     from raman.session import experiment_store as _store
     well_id = getattr(exp, "active_well_id", None)
@@ -66,7 +67,12 @@ def _is_the_open_well(state, exp, bf) -> bool:
     roi = ((getattr(handle, "source", None) or {}).get("roi")) if handle is not None else None
     if roi:
         return tuple(int(n) for n in bf.shape[:2]) == (int(roi[3]), int(roi[2]))
-    return not state.get("slide_regions")
+    if os.path.isfile(str(state.get("session_path"))):
+        # The well already holds its own image: the one on screen must be the image its file holds
+        # (recorded when that file was opened or last saved), whatever circles Find Wells has since
+        # drawn on it — those are parts of THIS well, not plate wells to cut it into.
+        return _same_path(state.get("bf_path"), state.get("_session_bf_path"))
+    return not state.get("slide_regions")      # an empty well, filed by loading its image into it
 
 
 def classify(state, exp) -> str:
@@ -112,6 +118,12 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
             return NO_IMAGE
         return NO_EXPERIMENT
     kind = classify(state, controller.get_experiment() if has_experiment else None)
+    if kind in (SLIDE, UNFILED):
+        release = getattr(controller, "release_well", None)
+        released = release() if callable(release) else None
+        if released:
+            log(f"The image on screen is not well {released}'s, so it is no longer treated as that "
+                f"well.")
     if kind == NO_EXPERIMENT:                     # the standalone session save, unchanged
         open_targeting_setup_window()
         op = session_ops.get("save")
