@@ -106,7 +106,8 @@ def test_the_display_group_has_one_disabled_toggle_per_color_and_no_color_picker
         assert t.isCheckable() and not t.isEnabled()
     assert not hasattr(w, "_fl_color_combo")
     labels = [lbl.text() for lbl in w.host.findChildren(QLabel)]
-    assert "Fluorescence Color" not in labels and "Fluorescence Opacity" in labels
+    # 2026-09-22: the one shared "Fluorescence Opacity" became a per-channel "Opacity" (the Channel picker's).
+    assert "Fluorescence Color" not in labels and "Fluorescence Opacity" not in labels and "Opacity" in labels
     combo = w._bc_target_combo
     assert [combo.itemData(i) for i in range(combo.count())] == ["bf", "fl0", "fl1", "fl2"]
     assert [combo.itemText(i) for i in range(combo.count())] == [
@@ -164,12 +165,18 @@ def test_zoomed_in_each_toggle_shows_and_hides_only_its_own_colors_detail(_app):
     assert not any(w._fl_items[c].isVisible() for c in ("0", "1", "2")), "overviews stay hidden under details"
 
 
-def test_the_opacity_slider_applies_to_every_colors_overview_and_detail(_app):
+def test_the_opacity_slider_applies_to_the_selected_colors_overview_and_detail_only(_app):
+    """Changed 2026-09-22 (Herb): opacity is per channel, set for the channel chosen in the Display group,
+    no longer one value for every color."""
     w = _window()
-    w._sld_fl_opacity.setValue(35)
-    for c in ("0", "1", "2"):
-        assert w._fl_items[c].opacity() == pytest.approx(0.35)
-        assert w._fl_details[c].opacity() == pytest.approx(0.35)
+    w._bc_target_combo.model().item(w._bc_target_combo.findData("fl1")).setEnabled(True)
+    w._bc_target_combo.setCurrentIndex(w._bc_target_combo.findData("fl1"))
+    w._sld_opacity.setValue(35)
+    assert w._fl_items["1"].opacity() == pytest.approx(0.35)
+    assert w._fl_details["1"].opacity() == pytest.approx(0.35)
+    for c in ("0", "2"):
+        assert w._fl_items[c].opacity() == pytest.approx(0.70)
+        assert w._fl_details[c].opacity() == pytest.approx(0.70)
 
 
 def test_brightness_contrast_is_kept_and_applied_per_color(_app):

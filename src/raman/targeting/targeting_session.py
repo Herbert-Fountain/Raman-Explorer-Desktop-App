@@ -6,6 +6,7 @@ Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_c
 from __future__ import annotations
 
 from raman.targeting.targeting_common import (
+    default_opacity,
     _logger,
     _SESSION_SCHEMA_VERSION,
     _exclusions_log_path,
@@ -17,6 +18,14 @@ if _TC:  # runtime base stays object -> MRO/behaviour unchanged; mypy sees the f
     from raman.targeting.targeting_surface import _TargetingSurface as _Base
 else:
     _Base = object
+
+
+def _clamp_pct(value, default) -> int:
+    """A saved opacity as an int percent in 0..100; ``default`` when absent or unreadable."""
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        return int(default)
 
 
 def acquisition_settings(window) -> dict:
@@ -249,9 +258,10 @@ class SessionMixin(_Base):
         _disp_state = _app_state.DisplayState.from_dict(self._state)
         display_manifest = {
             "bf_visible": bool(self._tgl_bf.isChecked()),
-            # Per color {cid: {"visible", "bc"}} + the one shared opacity (schema v4).
+            # Per color {cid: {"visible", "bc", "opacity"}} (schema v4; opacity per color since 2026-09-22).
             **self._fl_display_manifest(),
             "bc": {"bf": list(self._bc_vals["bf"])},
+            "bf_opacity": int(self._opacity_pct("bf")),
             "flatfield": bool(self._chk_flatfield.isChecked()),
             "flatfield_method": self._ff_method_combo.currentData() or "local",
             "view_flip_h": _disp_state.view_flip_h,
@@ -558,15 +568,20 @@ class SessionMixin(_Base):
             lambda: self._write_session_zip(data), _on_done, name="session-save")
 
     def _fl_display_manifest(self):
-        """The per-color display part of a save: ``{"fl_channels": {cid: {"visible", "bc"}},
-        "fl_opacity"}`` for every color the session holds (loaded or metadata-only). Each color's
-        brightness/contrast is its own ``_bc_vals["fl<cid>"]`` pair — never another color's."""
+        """The per-color display part of a save: ``{"fl_channels": {cid: {"visible", "bc", "opacity"}}}``
+        for every color the session holds (loaded or metadata-only). Each color's brightness/contrast and
+        opacity are its own (``_bc_vals`` / ``_opacity_vals["fl<cid>"]``) — never another color's.
+
+        The single ``"fl_opacity"`` of earlier saves is no longer written: no reader of a session saved
+        from here needs it (each color carries its own), and one value beside three differing ones would
+        be a second, contradictory answer. The restore still reads it from OLD sessions, as the opacity
+        of every color."""
         from raman.imaging import fl_slots as _fls
         _fl = self._state.get("fl") or {}
         return {"fl_channels": {_c: {"visible": bool(self._tgl_fl_channels[_c].isChecked()),
-                                     "bc": list(self._bc_vals["fl" + _c])}
-                                for _c in _fls.present_cids(_fl)},
-                "fl_opacity": int(self._sld_fl_opacity.value())}
+                                     "bc": list(self._bc_vals["fl" + _c]),
+                                     "opacity": int(self._opacity_pct("fl" + _c))}
+                                for _c in _fls.present_cids(_fl)}}
 
     def _restore_display_settings(self, disp, fl_display=None):
         """Re-apply a session's saved display settings — and, first and separately, the one saved value
@@ -588,11 +603,15 @@ class SessionMixin(_Base):
         exactly as it was and the failure is logged loudly, rather than being quietly defaulted.
 
         ``fl_display`` is the per-color block ``session_io`` assembled —
-        ``{"fl_channels": {cid: {"visible", "bc"}}, "fl_opacity"}``, already migrated for a schema-v3
-        session — so this method never reads the retired single-image keys (``fl_color``,
+        ``{"fl_channels": {cid: {"visible", "bc", "opacity"}}, "fl_opacity"}``, already migrated for a
+        schema-v3 session — so this method never reads the retired single-image keys (``fl_color``,
         ``fl_visible``, ``bc.fl``). It runs after ``_restore_fl``, so a color's toggle is enabled exactly
         when that color has an image; every color's brightness/contrast is reset, so a color this
         session lacks cannot keep the previous session's (never cross-applied, 2026-06-23).
+
+        Opacity is per image (2026-09-22). A color without its own ``"opacity"`` — every session saved
+        before then — takes the old shared ``"fl_opacity"`` (default 70); the bright field takes
+        ``disp["bf_opacity"]``, else 100. Display only: no readout depends on it.
         """
         from raman.core import app_state as _app_state
         from raman.imaging import fl_slots as _fls
@@ -611,13 +630,18 @@ class SessionMixin(_Base):
             self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
             _fld = fl_display if isinstance(fl_display, dict) else {}
             _per_color = _fld.get("fl_channels") if isinstance(_fld.get("fl_channels"), dict) else {}
+            _shared_op = _fld.get("fl_opacity", default_opacity("fl0"))
             for _slot in _fls.SLOTS:
                 _cd = _per_color.get(_slot.cid) if isinstance(_per_color.get(_slot.cid), dict) else {}
                 self._bc_vals["fl" + _slot.cid] = list(_cd.get("bc") or [0, 0])
+                self._opacity_vals["fl" + _slot.cid] = _clamp_pct(_cd.get("opacity", _shared_op),
+                                                                  default_opacity("fl" + _slot.cid))
+                self._apply_opacity("fl" + _slot.cid)
                 _tg = self._tgl_fl_channels[_slot.cid]
                 if _tg.isEnabled():
                     _tg.setChecked(bool(_cd.get("visible", True)))
-            self._sld_fl_opacity.setValue(int(_fld.get("fl_opacity", 70)))
+            self._opacity_vals["bf"] = _clamp_pct(disp.get("bf_opacity"), default_opacity("bf"))
+            self._apply_opacity("bf")
             self._tgl_bf.setChecked(bool(disp.get("bf_visible", True)))
             # Flat-field setting — block signals so restoring it doesn't
             # kick off a recompute (the readouts already came back from
@@ -631,6 +655,7 @@ class SessionMixin(_Base):
             self._chk_flatfield.blockSignals(True)
             self._chk_flatfield.setChecked(bool(disp.get("flatfield", False)))
             self._chk_flatfield.blockSignals(False)
+            self._sync_fl_advanced_options()      # a restored flat-field ON keeps its options shown
             # View mirroring — genuinely display-only: both end at `vb.invertX` / a canvas rotation.
             _fh = _disp_state.view_flip_h
             _fv = _disp_state.view_flip_v

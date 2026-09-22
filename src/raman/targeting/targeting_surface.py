@@ -33,6 +33,7 @@ if TYPE_CHECKING:  # all annotations are PEP 563 strings, so none of this runs a
         QCheckBox,
         QComboBox,
         QDoubleSpinBox,
+        QFormLayout,
         QGraphicsPathItem,
         QLabel,
         QLineEdit,
@@ -114,9 +115,9 @@ class _TargetingSurface(Protocol):
     _btn_excl_nonuc: "QPushButton"
     _btn_err_circle: "QPushButton"            # checkable
     _export_btn: "QPushButton"
-    _tgl_bf: "QPushButton"                    # checkable
+    _tgl_bf: "QPushButton"                    # checkable; backs the "Show" checkboxes, NOT in any layout
     _chk_show_bf: "QCheckBox"                 # "Show" beside the bright field's file; mirrors _tgl_bf
-    _tgl_fl_channels: "dict[str, QPushButton]"   # cid -> checkable "<Color> Fluorescence" Display toggle
+    _tgl_fl_channels: "dict[str, QPushButton]"   # cid -> checkable layer toggle backing its "Show"; not in a layout
     _btn_flip_h: "QPushButton"               # checkable
     _btn_flip_v: "QPushButton"               # checkable
     _btn_rotate_fl: "QPushButton"
@@ -138,6 +139,7 @@ class _TargetingSurface(Protocol):
     _chk_show_bands: "QCheckBox"
     _chk_band_click: "QCheckBox"
     _chk_flatfield: "QCheckBox"
+    _chk_fl_advanced: "QCheckBox"            # "Show Advanced Options"; ticked + locked while an option is in use
 
     # ── spin / combo / line-edit / slider / list / table / text inputs ──────────
     _laser_power_spin: "QDoubleSpinBox"
@@ -147,6 +149,7 @@ class _TargetingSurface(Protocol):
     _imaging_obj_combo: "QComboBox"
     _imaging_bin_spin: "QSpinBox"
     _imaging_zoom_spin: "QDoubleSpinBox"
+    _imaging_scale_form: "QFormLayout"       # objective / binning / zoom rows (binning + zoom hidden at 1)
     _band_tol_spin: "QDoubleSpinBox"
     _accum_spin: "QSpinBox"
     _sb_thick: "QSpinBox"
@@ -178,7 +181,7 @@ class _TargetingSurface(Protocol):
     _laser_obj_combo: "QComboBox"
     _out_csv_edit: "QLineEdit"
     _na_edit: "QLineEdit"
-    _sld_fl_opacity: "QSlider"
+    _sld_opacity: "QSlider"                  # the Display channel's opacity (shows _opacity_vals[channel])
     _sld_bright: "QSlider"
     _sld_contrast: "QSlider"
     _band_list: "QListWidget"
@@ -189,6 +192,7 @@ class _TargetingSurface(Protocol):
     _fl_row_widgets: "dict[str, dict[str, Any]]"   # cid -> {"add","remove","file","name","mode","gate","details"}
     _fl_load_gen: "dict[str, int]"       # cid -> generation of that row's latest load (a Remove bumps it)
     _fl_align_combo: "QComboBox"         # "Aligning channel": the color rotate / offset / reset act on
+    _fl_advanced_box: "QWidget"          # the alignment + flat-field block behind "Show Advanced Options"
 
     # ── pyqtgraph scene items ───────────────────────────────────────────────────
     _fl_items: "dict[str, pg.ImageItem]"       # cid -> FL overview item (z 2.0 + 0.1*cid)
@@ -235,6 +239,7 @@ class _TargetingSurface(Protocol):
     _lm_row_widgets: list[Any]                 # parallel to _state["landmarks"]; mutated in place
     _ld_resyncers: list[Callable[..., Any]]    # resync callbacks; .append()ed in place
     _bc_vals: dict[str, list[int]]             # {"bf", "fl0", "fl1", "fl2"} -> [b, c]; mutated in place
+    _opacity_vals: dict[str, int]              # same keys -> Display opacity in percent; mutated in place
     _region_inprog: dict[str, Any]             # {"verts": [...]} in-progress draw buffer
     _lod_detail_region: dict[str, Any]         # {"box": ...} level-of-detail state
 
@@ -388,6 +393,10 @@ class _TargetingSurface(Protocol):
     def _nudge_fl(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _reset_fl_alignment(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
     def _sync_fl_offset_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
+    def _sync_fl_advanced_options(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
+    def _opacity_pct(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
+    def _apply_opacity(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
+    def _sync_imaging_scale_rows(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
     def _clear_lod_detail(self, *args: Any, **kwargs: Any) -> Any: ...       # DisplayMixin
     def _fl_overview_visible(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin
     def _resync_layer_panel(self, *args: Any, **kwargs: Any) -> Any: ...

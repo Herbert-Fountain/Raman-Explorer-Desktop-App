@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-428 entries across 4 months, newest first — the same order as the notebook itself.
+429 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 71 entries
+### 2026-09 — 72 entries
 
+- 2026-09-22 — [A simpler Targeting Setup left column, where a hidden setting can never change the data unseen](#2026-09-22--a-simpler-targeting-setup-left-column-where-a-hidden-setting-can-never-change-the-data-unseen)
 - 2026-09-22 — [Moving the Explore stain threshold recolors every dot, not only the ones above the line](#2026-09-22--moving-the-explore-stain-threshold-recolors-every-dot-not-only-the-ones-above-the-line)
 - 2026-09-22 — [Maximum cells per well moves beside Points/cell, and the right-hand column stops cutting off its own right edge](#2026-09-22--maximum-cells-per-well-moves-beside-pointscell-and-the-right-hand-column-stops-cutting-off-its-own-right-edge)
 - 2026-09-21 — [Save Slide Wells keeps the slide's images once per experiment, and every well points at that copy](#2026-09-21--save-slide-wells-keeps-the-slides-images-once-per-experiment-and-every-well-points-at-that-copy)
@@ -462,6 +463,105 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-22 — A simpler Targeting Setup left column, where a hidden setting can never change the data unseen
+
+### Motivation
+
+Herb asked for three simplifications of the Targeting Setup left column. In **Load Bright Field Image**, the
+"Several coverslips on this slide?" hint and the Camera binning / Zoom fields: he was not sure what binning and
+zoom do, and the operator does not need them now. In the **fluorescence** group, everything below the per-color
+file rows except Compute Per-Cell Readouts — the aligning channel, the 90° rotation, the two alignment offsets,
+Reset Fluorescence Alignment, Apply Flatfield Correction with its method, and the readout line ("Readouts: Blue ✓
+· Green not loaded · Red not loaded") — which he called redundant and confusing. In **Display**, the channel
+picker should move to the top, "Fluorescence Opacity" should become just "Opacity", and the operator should pick
+the channel whose opacity, brightness and contrast they want to change, replacing the four Bright Field / Blue /
+Green / Red Fluorescence buttons.
+
+Hiding controls is not free in this app. Several of the hidden fields feed numbers: binning and zoom multiply
+into µm/px, a fluorescence offset or rotation decides which pixels each per-cell readout is sampled from, and
+flat-field correction divides every readout by an illumination model. A hidden field holding a non-default
+value — a session reopened with a 12-pixel offset, a rotated color, flat-field left on — would keep changing
+the data while the operator could no longer see why.
+
+### What was implemented
+
+**The rule: hidden unless in use.** A hidden control stays hidden only while it holds its default. The moment
+it holds anything else it is shown, whatever put it there.
+
+- **Load Bright Field Image.** The multi-coverslip hint is gone. The Camera binning and Zoom rows (label and
+  field) are hidden while they read 1 and 1.00 and both reappear the moment either holds another value. They
+  still feed the µm/px formula exactly as before. No session stores them today, so in practice they only change
+  when the operator changes them; the rule is there so a future metadata reader cannot create a hidden
+  non-default.
+- **Fluorescence.** Compute Per-Cell Readouts sits directly under the color rows. Below it, a new **Show
+  Advanced Options** checkbox, unticked by default, reveals one block holding the alignment controls and the
+  flat-field options. If any color has a non-zero offset or rotation, or flat-field correction is on, the block
+  is shown and the checkbox is ticked and locked, with a tooltip naming what is in use (for example "Green has
+  an alignment offset of (7, -5) pixels") and saying that setting it back lets the options hide again. The
+  check reads each color's rotation and offset from the stored channel records, not from the spin boxes (which
+  show only the aligning color), and it runs on every path that can change them: a load, replace or remove, a
+  session restore, a well swap, a nudge, a rotation, Reset Fluorescence Alignment, the flat-field toggle, and
+  removing the bright field. The readout line keeps its exact text and color rules, but is shown only when it
+  asks something of the operator — a loaded color is out of date, failed, missing readouts for some cells, or in
+  Object mode holding old readouts; a loaded Intensity-mode color has never been computed; or a color's file is
+  missing. It is hidden when nothing is loaded and when every loaded color is current (the green line Herb
+  showed). The "stale" rule is now one function in `fl_slots` (`stale_readout_cids`) that both the line's color
+  and its visibility use.
+- **Display.** Top to bottom: Channel (Bright Field and each color; colors that are not loaded are listed but
+  disabled), Mirror Horizontal / Flip Vertical, Rotate 90°, Opacity, Brightness, Contrast, Reset. The four layer
+  buttons are no longer on the panel. Whether a layer is drawn is set only by the "Show" checkbox beside its
+  file, which was already the same switch; the button objects remain as that switch's backing state (read by
+  session save and restore), created but never placed in a layout, the same way an earlier unused guidance label
+  is kept.
+- **Opacity is now per channel, bright field included.** Each image keeps its own value (bright field 100 %,
+  each color 70 %, the old slider's default), applied to that image's overview and its zoom-in detail, and to
+  nothing else. Choosing a channel shows its value without changing any image, and Reset puts the selected
+  channel's brightness, contrast and opacity back to their defaults, leaving the other channels alone. A new
+  bright field, or removing a color, resets that image's opacity, as it already reset its brightness and
+  contrast.
+- **Sessions.** Each color's opacity is saved inside its own display entry and the bright field's as
+  `bf_opacity`. A session saved before this change has one shared `fl_opacity`; on opening, that value is given
+  to every color and the bright field opens at 100 %. New saves no longer write `fl_opacity`: nothing that reads
+  a new session needs it, and one shared number beside three different per-color numbers would be a second,
+  contradictory answer. Older sessions (including schema-3 sessions, whose value arrives through the existing
+  migration) still open with their value.
+
+### Methodological decisions
+
+- **Hiding changes no number.** Every hidden control keeps its value and keeps feeding the same computation;
+  nothing about how per-cell fluorescence readouts, µm/px or gates are computed changed.
+- **Flat-field correction stays off by default**, so per-cell readouts are raw mean intensities unless the
+  operator turns it on — and once on, it cannot be hidden.
+- **The hidden-unless-in-use rule is what guarantees a hidden setting cannot change readouts unseen.** A
+  non-default rotation, alignment offset, flat-field setting, binning or zoom is always on screen, and the
+  fluorescence block cannot be collapsed while it holds one.
+- **Opacity is display only.** It changes how an image is drawn over the bright field; it enters no readout,
+  gate or export.
+
+### Verification
+
+A new test file, `src/raman/targeting/test_left_panels_simplified.py` (36 tests), builds the real Targeting
+window through `open()` against a real AppState and checks what the operator would see (`isVisibleTo` the
+group) and what is actually drawn (the pyqtgraph items' `opacity()` and `isVisible()`), with a distinct opacity
+per channel (bright field 40, Blue 25, Green 55, Red 85) and a control assertion before each claim. It covers:
+the hint gone; binning/zoom hidden at 1 / 1.00 and shown for binning 2 or zoom 1.5; the advanced block hidden by
+default with Compute visible; the block forced open and locked for a non-zero offset (including on a color that
+is not the aligning one), a rotation, and flat-field on — each also after a session restore, and each unlocking
+again after being reset; the well-swap refresh; the readout line hidden with nothing loaded and when all are
+current, and shown for never computed, out of date, missing for a cell, failed, file missing and Object mode
+with old readouts; the Display order; no layer buttons on the panel while the Show checkboxes still hide and show
+each drawn layer; per-channel opacity on overview and detail items; a channel switch changing no image; Reset
+touching only the selected channel; a save/restore round trip; and an old session's single `fl_opacity`
+reaching every color. Run against the unchanged code, 34 of the 36 fail (the two that pass are controls that
+describe unchanged behaviour). Each of 28 single-statement reversions of the new code — for example removing the
+re-check after a nudge, counting flat-field as not in use, letting the slider edit every color, or restoring
+opacity without drawing it — turns at least one of these tests red. Existing tests were updated only where the
+requested behaviour changed: the shared-opacity test in `test_fl_channels_window.py` now pins per-color opacity,
+and `test_session_fl_restore.py` pins the per-color save (without `fl_opacity`) and restore. The operator flow
+`python -m raman.app.gui_flows --flow fl_channels` now ticks Show Advanced Options before it reaches the
+flat-field and alignment controls, as an operator must, uses the Show checkboxes instead of the removed buttons,
+and checks that the readout line is hidden exactly when every loaded color is current.
 
 ## 2026-09-22 — Moving the Explore stain threshold recolors every dot, not only the ones above the line
 

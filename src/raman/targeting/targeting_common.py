@@ -35,6 +35,17 @@ _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
               "magenta": (230, 0, 230), "cyan": (0, 210, 210),
               "red": (255, 40, 40), "gray": (235, 235, 235)}
 
+# Default Display opacity, in percent, per image key ("bf" or "fl<cid>"): the bright field draws
+# opaque and each fluorescence color at 70 % over it (the old single slider's default). Display only.
+_BF_DEFAULT_OPACITY = 100
+_FL_DEFAULT_OPACITY = 70
+
+
+def default_opacity(which) -> int:
+    """The Display Opacity default, in percent, for image ``which`` ("bf" or "fl<cid>")."""
+    return _BF_DEFAULT_OPACITY if which == "bf" else _FL_DEFAULT_OPACITY
+
+
 # Schema version STAMPED into every session we write (v3 added the FL image + display settings; v4,
 # 2026-09-14, stores fluorescence PER COLOR — "fluorescence_channels", one member per color).
 # Its reader-side counterpart is ``session_io._KNOWN_SCHEMA_VERSION`` (which also decides whether a

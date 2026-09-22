@@ -5,6 +5,10 @@ further down. Each checkbox is the SAME switch as that image's Display toggle (B
 Red Fluorescence), not a second one: ticking either changes both, and a program write to the toggle (a load,
 a Remove, a session restore) moves the checkbox too, so the two can never disagree about what is drawn.
 
+Since 2026-09-22 the Display group's layer buttons are no longer on the panel (Herb): the checkboxes are the
+one visible switch, and the toggle objects remain only as their backing state, which these tests still drive
+directly to stand in for a program write.
+
 Built through the REAL ``open()`` against a real AppState, and checked on the RENDERED pyqtgraph items
 (``isVisible``), not only on the widgets: a checkbox that flips while the layer stays drawn is the bug.
 """

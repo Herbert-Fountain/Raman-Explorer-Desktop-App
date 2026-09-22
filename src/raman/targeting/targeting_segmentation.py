@@ -893,7 +893,8 @@ class SegmentationMixin(_Base):
         failed / not (re)computed (Object mode) / not computed / not loaded / file missing for Blue, Green and
         Red. Orange when any loaded color is out of date, its last compute failed, it holds readouts that
         Compute no longer updates (Object mode), or kept cells added since its compute have none; green when
-        every loaded color is current, gray otherwise. Also re-syncs the two dropdowns that list colors
+        every loaded color is current, gray otherwise. The line is VISIBLE only while it asks something of
+        the operator (fl_slots.readout_line_needed). Also re-syncs the two dropdowns that list colors
         ("Fluorescence channel" for segmentation, "Gate used for targeting") — this refresher already runs
         after every per-color load, remove, restore and well swap (well_swap.OVERLAY_REFRESHERS)."""
         from raman.imaging import fl_slots as _fls
@@ -902,18 +903,16 @@ class SegmentationMixin(_Base):
         text = _fls.readout_status_text(fl, cells)
         self._lbl_readouts.setText(text)
         loaded = _fls.loaded_cids(fl)
-        stale = [cid for cid in loaded
-                 if (_fls.channel(fl, cid) or {}).get("readout_error")
-                 or _fls.readouts_out_of_date(fl, cid)
-                 or _fls.cells_missing_readout(cells, cid)
-                 or (not _fls.measures_intensity(fl, cid)
-                     and any((c.get("fl") or {}).get(cid) is not None for c in cells))]
+        stale = _fls.stale_readout_cids(fl, cells)
         if stale:
             self._lbl_readouts.setStyleSheet("color: #c65d00; font-weight: bold;")
         elif loaded and "✓" in text and "not computed" not in text:
             self._lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
         else:
             self._lbl_readouts.setStyleSheet("color: gray;")
+        # Shown only when it asks the operator for something (stale, never computed, file missing);
+        # hidden when nothing is loaded or every loaded color is current. The text above is set either way.
+        self._lbl_readouts.setVisible(_fls.readout_line_needed(fl, cells))
         self._refresh_seg_fl_channel_combo()
         self._refresh_gate_channel_combo()
 

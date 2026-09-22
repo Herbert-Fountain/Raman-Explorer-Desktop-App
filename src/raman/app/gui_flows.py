@@ -1681,9 +1681,10 @@ def _same_values(a, b):
 
 
 def _flc_show_checkboxes(ctx):
-    """The "Show" checkbox beside each image's file is the same switch as that image's Display toggle. An
-    operator unticks Green's and the bright field's, and ticks them back from the Display group: each time
-    the checkbox, the toggle and the DRAWN layer must agree, and the other colors must not move."""
+    """The "Show" checkbox beside each image's file is the ONE layer switch (the Display group's layer
+    buttons were removed 2026-09-22; the toggle objects behind them remain as the checkboxes' backing
+    state). An operator unticks Green's and the bright field's and ticks them back: each time the
+    checkbox, its backing toggle and the DRAWN layer must agree, and the other colors must not move."""
     from qtpy.QtWidgets import QCheckBox, QPushButton
     from raman.app import gui_probe
     tw = ctx.tw
@@ -1697,18 +1698,22 @@ def _flc_show_checkboxes(ctx):
          and bf.isChecked(), f"green={green.isChecked()} bf={bf.isChecked()}")
     green.click()
     gui_probe.settle(150)
-    step("unticking Green's Show hides Green's layer and unticks its Display toggle, and nothing else",
+    step("the Display group has no layer buttons: the Show checkboxes are the switch",
+         not [b for b in ctx.central.findChildren(QPushButton)
+              if b.text() in ("Bright Field", "Blue Fluorescence", "Green Fluorescence", "Red Fluorescence")],
+         "")
+    step("unticking Green's Show hides Green's layer and unticks its backing toggle, and nothing else",
          not green.isChecked() and not tw._tgl_fl_channels["1"].isChecked()
          and not tw._fl_item_pair("1")[0].isVisible()
          and {cid: tw._fl_item_pair(cid)[0].isVisible() for cid in ("0", "2")} == others,
          f"toggle={tw._tgl_fl_channels['1'].isChecked()} drawn={tw._fl_item_pair('1')[0].isVisible()}")
-    named(ctx.central, QPushButton, "tgl_fl_green").click()
+    green.click()
     gui_probe.settle(150)
-    step("  ...and ticking Green Fluorescence in the Display group ticks the checkbox and draws it again",
+    step("  ...and ticking Green's Show again draws it again",
          green.isChecked() and tw._fl_item_pair("1")[0].isVisible(), f"checkbox={green.isChecked()}")
     bf.click()
     gui_probe.settle(150)
-    step("unticking the bright field's Show hides the bright field and unticks its Display toggle",
+    step("unticking the bright field's Show hides the bright field and unticks its backing toggle",
          not bf.isChecked() and not tw._tgl_bf.isChecked() and not tw._bf_item.isVisible(),
          f"toggle={tw._tgl_bf.isChecked()} drawn={tw._bf_item.isVisible()}")
     bf.click()
@@ -1717,14 +1722,33 @@ def _flc_show_checkboxes(ctx):
     return True
 
 
-def _flc_compute_readouts(ctx):
+def _flc_show_advanced(ctx):
+    """Tick "Show Advanced Options" as an operator must before reaching the alignment or flat-field
+    controls (hidden by default since 2026-09-22). A no-op when it is already ticked — it is locked ticked
+    while any of those options is in use."""
     from qtpy.QtWidgets import QCheckBox
+    grp = group(ctx.central, _FL_GROUP)
+    chk = named(grp, QCheckBox, "chk_fl_advanced")
+    if not chk.isChecked():
+        click_named(grp, "chk_fl_advanced")
+    return chk
+
+
+def _flc_compute_readouts(ctx):
+    from qtpy.QtWidgets import QCheckBox, QWidget
     from raman.imaging import fl_slots
     tw = ctx.tw
     grp = group(ctx.central, _FL_GROUP)
     ff = [c for c in grp.findChildren(QCheckBox) if c.text() == "Apply Flatfield Correction"]
+    box = named(grp, QWidget, "fl_advanced_box")
+    step("the alignment and flat-field options start hidden behind an unticked Show Advanced Options",
+         len(ff) == 1 and not ff[0].isVisibleTo(grp) and not box.isVisibleTo(grp)
+         and not named(grp, QCheckBox, "chk_fl_advanced").isChecked(), f"found={len(ff)}")
+    chk = _flc_show_advanced(ctx)
+    step("  ...ticking Show Advanced Options shows them",
+         chk.isChecked() and box.isVisibleTo(grp) and ff[0].isVisibleTo(grp), "")
     step("flat-field correction is off, so each active readout must equal its raw readout",
-         len(ff) == 1 and not ff[0].isChecked(), f"found={len(ff)}")
+         not ff[0].isChecked(), "")
     tw._apply_segmentation_result(stand_in_cells(ctx.h, ctx.w))
     ok, said = _flc_press_compute(ctx)
     step("Compute Per-Cell Readouts runs", ok, f"messages={said}")
@@ -1746,13 +1770,20 @@ def _flc_compute_readouts(ctx):
 
 
 def _flc_check_status(ctx, want):
+    """The readout line's text, and whether it is on screen: since 2026-09-22 it shows only while it asks
+    something of the operator, and hides when every loaded color is current."""
     from raman.imaging import fl_slots
     tw = ctx.tw
     text = tw._lbl_readouts.text()
-    expected = fl_slots.readout_status_text(tw._state.get("fl") or {}, tw._state.get("mosaic_cells") or [])
+    fl, cells = tw._state.get("fl") or {}, tw._state.get("mosaic_cells") or []
+    expected = fl_slots.readout_status_text(fl, cells)
     step(f"the readout line reports per color: {want}",
          text == expected and all(f"{label} {mark}" in text for label, mark in want.items()),
          f"shown={text!r} expected={expected!r}")
+    visible = tw._lbl_readouts.isVisibleTo(group(ctx.central, _FL_GROUP))
+    current = all(mark in ("✓", "not loaded") for mark in want.values())
+    step(f"  ...and it is {'hidden (every loaded color current)' if current else 'shown (it needs the operator)'}",
+         visible == (not current) == fl_slots.readout_line_needed(fl, cells), f"visible={visible}")
 
 
 def _flc_zoom(ctx, zoom_in):
@@ -1776,11 +1807,12 @@ def _flc_zoom(ctx, zoom_in):
 
 
 def _flc_align_green(ctx):
-    from qtpy.QtWidgets import QComboBox
+    from qtpy.QtWidgets import QCheckBox, QComboBox
     from raman.app import gui_probe
     from raman.imaging import fl_slots
     tw = ctx.tw
     grp = group(ctx.central, _FL_GROUP)
+    _flc_show_advanced(ctx)                    # the alignment controls sit behind Show Advanced Options
     align = named(grp, QComboBox, "cmb_fl_align")
     select_combo(align, "Green")
     gui_probe.settle(150)
@@ -1824,6 +1856,9 @@ def _flc_align_green(ctx):
                for s in fl_slots.SLOTS}
     step("the offset is stored on Green alone", offsets == {"0": [0, 0], "1": [dx, dy], "2": [0, 0]},
          f"{offsets}")
+    adv = named(grp, QCheckBox, "chk_fl_advanced")
+    step("  ...and, being in use, keeps Show Advanced Options ticked and locked, saying why",
+         adv.isChecked() and not adv.isEnabled() and "Green" in adv.toolTip(), f"tooltip={adv.toolTip()!r}")
     step("  ...and marks only Green's readouts out of date",
          [fl_slots.readouts_out_of_date(fl, s.cid) for s in fl_slots.SLOTS] == [False, True, False], "")
     _flc_check_status(ctx, {"Blue": "✓", "Green": "out of date", "Red": "✓"})

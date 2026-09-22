@@ -25,6 +25,7 @@ from raman.targeting.targeting_common import (  # noqa: F401 — re-exported for
     _exclusion_log_user,
     _exclusion_log_now,
     _sample_points_for_cell,
+    default_opacity,
 )
 from raman.targeting.targeting_segmentation import SegmentationMixin
 from raman.targeting.targeting_acquisition import AcquisitionMixin
@@ -350,15 +351,6 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _bf_name_row.addWidget(btn_remove_bf, 0)
         self._build_bf_show_checkbox(_bf_name_row)
         grp1_layout.addLayout(_bf_name_row)
-
-        # The operator loads the slide HERE, in the left column, but the multi-coverslip entry point
-        # is a panel in the RIGHT column — and nothing on this side said so, which is how an operator
-        # with a three-coverslip slide failed to find the feature at all. One always-visible line.
-        _lbl_multi = QLabel("Several coverslips on this slide? Say how many and press “Place Boxes” "
-                            "in the Slide Wells panel, on the right under Fit Accuracy.")
-        _lbl_multi.setWordWrap(True)
-        _lbl_multi.setStyleSheet("color: gray; font-size: 11px;")
-        grp1_layout.addWidget(_lbl_multi)
 
         self._build_imaging_scale_section(grp1_layout)
 
@@ -1226,9 +1218,16 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _obj_form.addRow("Camera binning:", bin_spin)
         _obj_form.addRow("Zoom:", zoom_spin)
         grp1_layout.addLayout(_obj_form)
+        # Binning and Zoom rows are hidden while at 1 / 1.00 (the operator does not need them now); they
+        # still feed the µm/px formula, and _sync_imaging_scale_rows shows them whenever either holds
+        # another value, so a hidden field can never change the pixel size unseen.
+        self._imaging_scale_form = _obj_form
         obj_combo.currentIndexChanged.connect(self._on_imaging_scale_changed)
         bin_spin.valueChanged.connect(self._on_imaging_scale_changed)
         zoom_spin.valueChanged.connect(self._on_imaging_scale_changed)
+        bin_spin.valueChanged.connect(lambda _v: self._sync_imaging_scale_rows())
+        zoom_spin.valueChanged.connect(lambda _v: self._sync_imaging_scale_rows())
+        self._sync_imaging_scale_rows()
 
     def _build_acquisition_rounds_section(self, cov_layout):
         """Build the 'Acquisition rounds' group: the per-round "Show" table + "Append Acquisition".
@@ -1953,7 +1952,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             for _it in (_ov, _det):
                 _it.setVisible(False)
                 _it.setLookupTable(_lut)
-                _it.setOpacity(0.70)          # the Fluorescence Opacity slider's default
+                _it.setOpacity(default_opacity("fl" + _slot.cid) / 100.0)   # the color's Opacity default
                 plot.addItem(_it)
             self._fl_items[_slot.cid] = _ov
             self._fl_details[_slot.cid] = _det
@@ -2259,10 +2258,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         splitter.setSizes([_SIDE_PANEL_W, 1900, _SIDE_PANEL_W])
 
     def _build_display_brightness_contrast(self, _targeting_shared, left_layout, plot):
-        """Build the Display group: layer toggles (bright field + one per fluorescence color), view
-        mirroring/rotation, the shared fluorescence opacity, and per-image brightness/contrast. Extracted
-        from open() (Track B / B1.3); shared open()-locals are threaded as SAME-NAMED params and open()'s
-        main()-capture Qt classes are imported in-method."""
+        """Build the Display group, top to bottom: the Channel picker (Bright Field or a loaded color),
+        view mirroring, view rotation, then that channel's Opacity, Brightness and Contrast and a Reset
+        for it. Layer visibility is the "Show" checkbox beside each image's file; the layer toggles that
+        back it are created here but never added to a layout. Extracted from open() (Track B / B1.3);
+        shared open()-locals are threaded as SAME-NAMED params and open()'s main()-capture Qt classes are
+        imported in-method."""
         from qtpy.QtCore import QTimer
         from qtpy.QtWidgets import QGroupBox, QLabel, QPushButton, QVBoxLayout
         # ---- Display: brightness / contrast (non-destructive view controls) --
@@ -2273,10 +2274,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_bc = QGroupBox("Display")
         grp_bc_layout = QVBoxLayout(grp_bc)
 
-        # Layer visibility toggles: Bright Field + one per fluorescence color (any combination overlays).
-        # A color's toggle stays disabled until that color is loaded; its display color IS the row's color.
+        # Layer visibility switches: Bright Field + one per fluorescence color (any combination overlays).
+        # They are the backing state of the "Show" checkbox beside each file (_on_layer_show_checkbox) and
+        # are read by save/restore, but — like _lbl_next_corner — intentionally NOT added to the panel:
+        # the operator asked for the checkboxes to be the one visible switch. A color's toggle stays
+        # disabled until that color is loaded.
         tgl_bf = QPushButton("Bright Field"); tgl_bf.setCheckable(True)
-        self._tgl_bf = tgl_bf   # Phase-B: read by the _save_session method
+        self._tgl_bf = tgl_bf   # Phase-B: read by the _save_session method; not shown
         tgl_bf.setChecked(True)
         self._tgl_fl_channels = {}
         for _slot in _fls.SLOTS:
@@ -2284,8 +2288,18 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             _tgl.setObjectName(f"tgl_fl_{_slot.key}")
             _tgl.setEnabled(False)
             self._tgl_fl_channels[_slot.cid] = _tgl
-        grp_bc_layout.addWidget(self._hrow(tgl_bf, self._tgl_fl_channels["0"]))
-        grp_bc_layout.addWidget(self._hrow(self._tgl_fl_channels["1"], self._tgl_fl_channels["2"]))
+
+        # The channel the Opacity / Brightness / Contrast sliders and Reset act on. Each image — the
+        # bright field and each color — keeps its own values (_bc_vals, _opacity_vals; persisted per
+        # session). A color that is not loaded is listed but disabled.
+        bc_target_combo = _QCombo()
+        bc_target_combo.setObjectName("cmb_display_channel")
+        self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
+        bc_target_combo.addItem("Bright Field", "bf")
+        for _slot in _fls.SLOTS:
+            bc_target_combo.addItem(f"{_slot.label} Fluorescence", "fl" + _slot.cid)
+            bc_target_combo.model().item(bc_target_combo.count() - 1).setEnabled(False)
+        grp_bc_layout.addWidget(self._hrow(QLabel("Channel:"), bc_target_combo))
 
         # View mirroring — orientation aid ONLY. The Keyence images the slide from
         # below (inverted objective) while the Raman images it from above, so the
@@ -2348,23 +2362,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # un-rotated frame never flashes; _apply_view_orient re-enables paint once oriented.
         _targeting_shared["hold_targeting_paint"] = lambda: plot.setUpdatesEnabled(False)
 
-        # One overlay opacity for every fluorescence color (meaningful once a color is loaded).
-        sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
-        self._sld_fl_opacity = sld_fl_opacity   # Phase-B: read by the _save_session method
-        sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
-        grp_bc_layout.addWidget(QLabel("Fluorescence Opacity"))
-        grp_bc_layout.addWidget(sld_fl_opacity)
-
-        # Brightness / contrast, applied to whichever image is selected here. Each image — the bright
-        # field and each color — keeps its own values (stored in _bc_vals, persisted per session). A color
-        # that is not loaded is listed but disabled.
-        bc_target_combo = _QCombo()
-        self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
-        bc_target_combo.addItem("Bright Field", "bf")
-        for _slot in _fls.SLOTS:
-            bc_target_combo.addItem(f"{_slot.label} Fluorescence", "fl" + _slot.cid)
-            bc_target_combo.model().item(bc_target_combo.count() - 1).setEnabled(False)
-        grp_bc_layout.addWidget(self._hrow(QLabel("Adjusting"), bc_target_combo))
+        # Opacity of the selected channel's image (overview AND zoom detail). Per image, display only.
+        sld_opacity = _QSlider(_QtBC.Orientation.Horizontal)
+        self._sld_opacity = sld_opacity   # Phase-B: shows/edits _opacity_vals[selected channel]
+        sld_opacity.setRange(0, 100); sld_opacity.setValue(default_opacity("bf"))
+        grp_bc_layout.addWidget(QLabel("Opacity"))
+        grp_bc_layout.addWidget(sld_opacity)
         sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
         self._sld_bright = sld_bright   # Phase-B: read by the display-restore methods
         sld_bright.setRange(-100, 100); sld_bright.setValue(0)
@@ -2376,12 +2379,16 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_bc_layout.addWidget(QLabel("Contrast"))
         grp_bc_layout.addWidget(sld_contrast)
         _btn_bc_reset = QPushButton("Reset")
+        _btn_bc_reset.setToolTip("Put the selected channel's opacity, brightness and contrast back to "
+                                 "their defaults. The other channels are not changed.")
         grp_bc_layout.addWidget(_btn_bc_reset)
         left_layout.addWidget(grp_bc)
 
         # Per-image brightness/contrast slider values (persisted per session): "bf" plus "fl<cid>" per color.
         _bc_vals = {"bf": [0, 0], **{"fl" + _slot.cid: [0, 0] for _slot in _fls.SLOTS}}
         self._bc_vals = _bc_vals   # Phase-B: the SAME dict the slider callbacks mutate in place (never rebound), so the seam holds
+        # Per-image opacity in percent, same keys (persisted per session). Mutated in place, never rebound.
+        self._opacity_vals = {_k: default_opacity(_k) for _k in _bc_vals}
 
         sld_bright.valueChanged.connect(self._on_bc_slider)
         sld_contrast.valueChanged.connect(self._on_bc_slider)
@@ -2390,15 +2397,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         tgl_bf.toggled.connect(self._on_toggle_layers)
         for _tgl in self._tgl_fl_channels.values():
             _tgl.toggled.connect(self._on_toggle_layers)
-        sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
+        sld_opacity.valueChanged.connect(self._on_opacity_slider)
 
 
     def _build_fl_channels_panel(self, _state, grp1, left_layout):
         """Build the "Load Fluorescence Channel Images" panel: one row per color (Blue, Green, Red) with
         its own Add / Replace Tiff File, filename + Remove and — once present — stain name, readout mode
-        and Gate; then the Aligning channel with the rotate / offset / reset controls that act on it, the
-        flat-field options, Compute Per-Cell Readouts and the readout indicator. Inserted directly under
-        the bright-field group (grp1), although open() builds it later."""
+        and Gate; then Compute Per-Cell Readouts, the readout indicator (shown only when it needs the
+        operator), and "Show Advanced Options" over ONE hidden-by-default block holding the Aligning
+        channel with its rotate / offset / reset controls and the flat-field options — a block that is
+        forced open while any of them is away from its default (_sync_fl_advanced_options). Inserted
+        directly under the bright-field group (grp1), although open() builds it later."""
         from qtpy.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
                                     QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
         from raman.core import app_state as _app_state
@@ -2459,14 +2468,21 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_reset_fl_align.setEnabled(False)
         self._btn_reset_fl_align = btn_reset_fl_align
         _fl_align_form.addRow(btn_reset_fl_align)
-        grp_fl_layout.addLayout(_fl_align_form)
+        # The alignment block and the flat-field block live in ONE advanced box, hidden behind "Show
+        # Advanced Options" — but never while it holds a non-default value (_sync_fl_advanced_options).
+        fl_advanced_box = QWidget()
+        fl_advanced_box.setObjectName("fl_advanced_box")
+        _adv_l = QVBoxLayout(fl_advanced_box)
+        _adv_l.setContentsMargins(0, 0, 0, 0)
+        _adv_l.addLayout(_fl_align_form)
+        self._fl_advanced_box = fl_advanced_box
         btn_compute_readouts = QPushButton("Compute Per-Cell Readouts")
         self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _reset_fl_controls method
         btn_compute_readouts.setEnabled(False)
         btn_compute_readouts.setToolTip("For each loaded color in Intensity mode, compute each "
                                         "cell's mean intensity inside its outline.")
-        # NB: added to the layout further down — it sits below "Method:" and just above the readout
-        # indicator, so the flat-field method is chosen first and the button reads as "now compute".
+        # NB: added to the layout further down — directly under the color rows, with the readout
+        # indicator below it; the advanced options (alignment, flat-field) follow, hidden by default.
         chk_flatfield = QCheckBox("Apply Flatfield Correction")
         self._chk_flatfield = chk_flatfield   # Phase-B: read by the _save_session method
         chk_flatfield.setToolTip(
@@ -2474,7 +2490,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "staining and not where it happens to sit in the field. The illumination is estimated "
             "from the background (cells excluded) and divided out, separately for each color. Off = raw "
             "values. The raw values are always kept either way.")
-        grp_fl_layout.addWidget(chk_flatfield)
+        _adv_l.addWidget(chk_flatfield)
         ff_method_combo = QComboBox()
         self._ff_method_combo = ff_method_combo   # Phase-B: read by the _save_session method
         ff_method_combo.addItem("Smooth Polynomial", "polynomial")   # default — safer for sorting
@@ -2495,14 +2511,19 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _ffm_l.setContentsMargins(18, 0, 0, 0)
         _ffm_l.addWidget(QLabel("Method:")); _ffm_l.addWidget(ff_method_combo)
         _ffm_l.addStretch(1)
-        grp_fl_layout.addWidget(_ffm_row)
-        # Compute button below "Method:" (flat-field choice first), above the readout indicator.
+        _adv_l.addWidget(_ffm_row)
         grp_fl_layout.addWidget(btn_compute_readouts)
         lbl_readouts = QLabel("Readout Not Computed")
         self._lbl_readouts = lbl_readouts   # Phase-B: read by _refresh_readouts_indicator method
         lbl_readouts.setStyleSheet("color: gray;")
         lbl_readouts.setWordWrap(True)
+        lbl_readouts.setVisible(False)      # shown only when it asks something of the operator
         grp_fl_layout.addWidget(lbl_readouts)
+        chk_fl_advanced = QCheckBox("Show Advanced Options")
+        chk_fl_advanced.setObjectName("chk_fl_advanced")
+        self._chk_fl_advanced = chk_fl_advanced
+        grp_fl_layout.addWidget(chk_fl_advanced)
+        grp_fl_layout.addWidget(fl_advanced_box)
         # Place the FL panel directly under the brightfield group (grp1), even
         # though this code runs later in the build order.
         left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
@@ -2516,7 +2537,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Toggling flat-field re-runs the readouts (units change), but only once cells and at least one
         # color are loaded — otherwise it's a no-op (SegmentationMixin._on_flatfield_toggled).
         chk_flatfield.toggled.connect(self._on_flatfield_toggled)
+        chk_flatfield.toggled.connect(lambda _on: self._sync_fl_advanced_options())
         ff_method_combo.currentIndexChanged.connect(self._on_flatfield_method_changed)
+        chk_fl_advanced.toggled.connect(lambda _on: self._sync_fl_advanced_options())
+        self._sync_fl_advanced_options()
 
     def _build_bf_show_checkbox(self, bf_name_row):
         """The "Show" checkbox at the start of the bright field's file row. It is the same switch as the

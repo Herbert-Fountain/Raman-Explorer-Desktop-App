@@ -12,6 +12,7 @@ from raman.targeting.targeting_common import (
     _EXCL_PURPLE,
     _REGION_GREY,
     _FL_COLORS,
+    default_opacity,
 )
 
 
@@ -114,14 +115,13 @@ class DisplayMixin(_Base):
     def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect, cids=None) -> None:
         """Crop each loaded color's full-res plane for the same region as the bright-field detail onto
         that color's detail item, so fluorescence sharpens on zoom exactly like the bright field — with
-        that color's LUT, the shared opacity, that color's levels and that color's offset — and hide
+        that color's LUT, that color's own opacity, that color's levels and that color's offset — and hide
         that color's overview while its detail covers the viewport. ``cids`` limits the work to some
         colors (the one just drawn); None means every color. A color with no plane gets its detail
         cleared and its overview hidden: it has nothing to show."""
         import numpy as _np
         from raman.imaging import fl_slots as _fls
         fl = self._state.get("fl") or {}
-        _op = self._sld_fl_opacity.value() / 100.0
         for _slot in _fls.SLOTS:
             if cids is not None and _slot.cid not in cids:
                 continue
@@ -140,7 +140,7 @@ class DisplayMixin(_Base):
             _dx, _dy = self._fl_offset(_slot.cid)
             detail.setRect(rect.translated(_dx, _dy) if (_dx or _dy) else rect)
             detail.setLookupTable(self._fl_lut(_slot.key))
-            detail.setOpacity(_op)
+            detail.setOpacity(self._opacity_of("fl" + _slot.cid))
             detail.setVisible(self._tgl_fl_channels[_slot.cid].isChecked())
             item.setVisible(False)      # this color's detail covers the viewport → don't double-draw it
 
@@ -442,10 +442,57 @@ class DisplayMixin(_Base):
             self._apply_levels("fl" + _slot.cid)
 
     def _on_bc_target_changed(self, _=None):
+        """A different Display channel was chosen: the Opacity, Brightness and Contrast sliders show THAT
+        image's stored values, written with signals blocked so choosing a channel changes no image."""
         which = self._bc_target()
         _vals = self._bc_vals.setdefault(which, [0, 0])
-        for _s, _v in ((self._sld_bright, _vals[0]), (self._sld_contrast, _vals[1])):
+        _sliders = [(self._sld_bright, _vals[0]), (self._sld_contrast, _vals[1])]
+        _sld_op = getattr(self, "_sld_opacity", None)
+        if _sld_op is not None:
+            _sliders.append((_sld_op, self._opacity_pct(which)))
+        for _s, _v in _sliders:
             _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
+
+    def _opacity_pct(self, which):
+        """Image ``which``'s ("bf" or "fl<cid>") Display opacity in percent: its stored value, else the
+        default (bright field 100, each color 70)."""
+        vals = getattr(self, "_opacity_vals", None)
+        if vals is None:
+            return default_opacity(which)
+        return int(vals.setdefault(which, default_opacity(which)))
+
+    def _opacity_of(self, which):
+        """Image ``which``'s Display opacity as the 0–1 value pyqtgraph draws with."""
+        return self._opacity_pct(which) / 100.0
+
+    def _apply_opacity(self, which):
+        """Draw image ``which`` at its own opacity: its overview AND its zoom detail, and nothing else
+        (the bright field is _bf_item + _bf_detail; a color its own two items). Display only."""
+        op = self._opacity_of(which)
+        if which == "bf":
+            items = (self._bf_item, self._bf_detail)
+        else:
+            items = self._fl_item_pair(str(which)[2:])
+        for _it in items:
+            _it.setOpacity(op)
+
+    def _reset_opacity(self, which):
+        """Put image ``which``'s opacity back to its default, drawn and — when it is the selected
+        channel — shown on the slider (signals blocked)."""
+        vals = getattr(self, "_opacity_vals", None)
+        if vals is None:
+            return
+        vals[which] = default_opacity(which)
+        self._apply_opacity(which)
+        _sld = getattr(self, "_sld_opacity", None)
+        if _sld is not None and self._bc_target() == which:
+            _sld.blockSignals(True); _sld.setValue(vals[which]); _sld.blockSignals(False)
+
+    def _on_opacity_slider(self, _=None):
+        """The Opacity slider moved: store it for the selected channel only and draw that image with it."""
+        which = self._bc_target()
+        self._opacity_vals[which] = int(self._sld_opacity.value())
+        self._apply_opacity(which)
 
     def _on_layer_show_checkbox(self, which, checked):
         """The operator ticked or unticked a "Show" checkbox beside an image's file (``which`` is ``"bf"`` or
@@ -666,8 +713,8 @@ class DisplayMixin(_Base):
 
     def _reset_fl_controls(self):
         """Put every fluorescence control in the state the channel records call for: a color's Display
-        toggle is enabled only while its image is loaded (and unchecked when it is not), the Adjusting
-        list offers only the bright field and loaded colors (falling back to Bright Field), Compute is
+        toggle is enabled only while its image is loaded (and unchecked when it is not), the Display
+        Channel list offers only the bright field and loaded colors (falling back to Bright Field), Compute is
         available once any color is loaded, and the alignment block follows the Aligning channel. With
         nothing loaded this IS the no-fluorescence state."""
         from raman.imaging import fl_slots as _fls
@@ -727,6 +774,7 @@ class DisplayMixin(_Base):
         _fls.clear_channel(fl, self._state.get("mosaic_cells"), cid)
         self._mark_dirty()                        # a saved change, before any display refresh can raise
         self._bc_vals["fl" + cid] = [0, 0]
+        self._reset_opacity("fl" + cid)
         self._clear_fl_channel_items(cid)
         self._on_toggle_layers()
         self._rebuild_fl_rows()
@@ -774,6 +822,23 @@ class DisplayMixin(_Base):
         self._invalidate_sample_pts_cache()
         self._mark_dirty()
         self._log("Removed the bright field — load a tiff to start this well.")
+
+    def _sync_imaging_scale_rows(self):
+        """Hidden unless in use: the "Camera binning:" and "Zoom:" rows (label AND field) are hidden
+        while both sit at their defaults (1 and 1.00) and both are shown the moment either holds another
+        value — they multiply into µm/px, so a non-default one must be visible. No session stores them
+        today; this keeps a future metadata reader from creating a hidden non-default."""
+        form = getattr(self, "_imaging_scale_form", None)
+        _bin = getattr(self, "_imaging_bin_spin", None)
+        _zoom = getattr(self, "_imaging_zoom_spin", None)
+        if form is None or _bin is None or _zoom is None:
+            return
+        in_use = int(_bin.value()) != 1 or abs(float(_zoom.value()) - 1.0) > 1e-9
+        for _field in (_bin, _zoom):
+            _lbl = form.labelForField(_field)
+            if _lbl is not None:
+                _lbl.setVisible(in_use)
+            _field.setVisible(in_use)
 
     def _on_imaging_scale_changed(self, *_a):
         """Objective (+ binning + zoom) → µm/px via the Keyence S₁₁ table, pushed into the pixel-size
@@ -867,7 +932,7 @@ class DisplayMixin(_Base):
     def _show_fl_channel(self, cid):
         """(Re)draw color ``cid``: build its overview, recompute its 2/98 % base levels into its record,
         map the overview onto the full-res box at its offset, give both of its items its LUT and the
-        shared opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
+        own opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
         loaded — composite its full-res detail for that box right away. Leaving the detail to
         _lod_update_single drew NOTHING while zoomed in, because that method returns early while the
         view stays inside the loaded box. Other colors' items and levels are not touched."""
@@ -893,7 +958,7 @@ class DisplayMixin(_Base):
         dx, dy = self._fl_offset(cid)
         item.setRect(_QRectF(float(dx), float(dy), float(W_full), float(H_full)))
         _lut = self._fl_lut(_fls.SLOT_BY_CID[cid].key)
-        _op = self._sld_fl_opacity.value() / 100.0
+        _op = self._opacity_of("fl" + cid)
         for _it in (item, detail):
             _it.setLookupTable(_lut)
             _it.setOpacity(_op)
@@ -1066,6 +1131,7 @@ class DisplayMixin(_Base):
             self._mark_dirty()                        # the color's orientation is a saved change
             self._show_fl_channel(cid)
             self._rebuild_fl_rows()
+            self._sync_fl_advanced_options()          # a rotation in use keeps the block shown
             self._refresh_readouts_indicator()        # its readouts are now out of date
             try:                                      # ...which the warning beside Export must say at once
                 self._refresh_export_gate_warning()
@@ -1111,6 +1177,47 @@ class DisplayMixin(_Base):
             _b = getattr(self, _bn, None)
             if _b is not None:
                 _b.setEnabled(cid is not None)
+        self._sync_fl_advanced_options()
+
+    def _fl_advanced_in_use(self):
+        """What the hidden-by-default advanced fluorescence options currently hold away from their
+        defaults, in plain words: each color's non-zero rotation or alignment offset (read from the
+        channel records in state, not from the spin boxes, which show only the aligning color) and
+        flat-field correction switched on. Empty when everything is at its default."""
+        from raman.imaging import fl_slots as _fls
+        used = _fls.alignment_in_use(self._state.get("fl") or {})
+        _ff = getattr(self, "_chk_flatfield", None)
+        if _ff is not None and _ff.isChecked():
+            used.append("flat-field correction is on")
+        return used
+
+    def _sync_fl_advanced_options(self):
+        """Hidden unless in use. The alignment and flat-field block shows only while "Show Advanced
+        Options" is ticked — and a block holding a NON-DEFAULT value (a color rotated or offset, or
+        flat-field on) is always shown, with the checkbox ticked and locked and its tooltip naming what
+        is in use: a hidden control must never keep changing the readouts unseen. Resetting what is in
+        use unlocks the checkbox (it stays ticked until the operator unticks it). Re-run on every path
+        that can change those values: load / replace / remove, session restore, well swap (through
+        _reset_fl_controls and _sync_fl_offset_controls), nudge, rotate, reset and the flat-field toggle."""
+        chk = getattr(self, "_chk_fl_advanced", None)
+        box = getattr(self, "_fl_advanced_box", None)
+        if chk is None or box is None:
+            return
+        used = self._fl_advanced_in_use()
+        chk.blockSignals(True)
+        if used:
+            chk.setChecked(True)
+        chk.setEnabled(not used)
+        chk.blockSignals(False)
+        if used:
+            chk.setToolTip("Shown because " + "; ".join(used) + ". These settings change the per-cell "
+                           "readouts, so they stay visible while in use. Set them back to their defaults "
+                           "(Reset Fluorescence Alignment, rotate back to 0°, flat-field off) and these "
+                           "options can be hidden again.")
+        else:
+            chk.setToolTip("Show the fluorescence alignment (rotation and offset per color) and "
+                           "flat-field correction options. They are hidden while at their defaults.")
+        box.setVisible(chk.isChecked())
 
     def _aligning_cid(self):
         """The color the rotate / offset / reset controls act on: the Aligning channel's choice, or None
@@ -1144,6 +1251,7 @@ class DisplayMixin(_Base):
         ch["offset"] = [dx, dy]
         self._mark_dirty()                            # the color's alignment is a saved change
         self._place_fl_channel_items(cid)
+        self._sync_fl_advanced_options()              # an offset in use keeps the block shown
         self._refresh_readouts_indicator()
         try:
             self._refresh_export_gate_warning()
@@ -1449,6 +1557,7 @@ class DisplayMixin(_Base):
         # Remember the percentile base levels + reset B/C sliders to neutral.
         self._state["bf_base_levels"] = (lo, hi)
         self._bc_vals["bf"] = [0, 0]
+        self._reset_opacity("bf")               # a new image starts at the default opacity, like its B/C
         if self._bc_target() == "bf":
             for _s in (self._sld_bright, self._sld_contrast):
                 _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
@@ -1545,6 +1654,7 @@ class DisplayMixin(_Base):
                 _fls.clear_channel(_fl, None, _slot.cid)
             self._clear_fl_channel_items(_slot.cid)
             self._bc_vals["fl" + _slot.cid] = [0, 0]
+            self._reset_opacity("fl" + _slot.cid)
         if _fl is not None:
             _fl["readout_flatfield"] = {}          # provenance describes the now-stale readouts
         # A new BF is a NEW IMAGE, so the previous well's SEGMENTATION is stale in exactly the way its
@@ -1794,11 +1904,14 @@ class DisplayMixin(_Base):
         self._state["view_flip_v"] = bool(on); self._apply_view_flip()
 
     def _reset_bc(self):
+        """Reset: the SELECTED channel's brightness, contrast and opacity back to their defaults. The
+        other channels keep theirs."""
         which = self._bc_target()
         self._bc_vals[which] = [0, 0]
         for _s in (self._sld_bright, self._sld_contrast):
             _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
         self._apply_levels(which)
+        self._reset_opacity(which)
 
     def _on_bc_slider(self, _=None):
         which = self._bc_target()
@@ -1813,10 +1926,3 @@ class DisplayMixin(_Base):
         self._mosaic_outlines_item.setVisible(on)
         self._mosaic_excl_outlines_item.setVisible(on)
         self._mosaic_region_outlines_item.setVisible(on)
-
-    def _on_fl_opacity(self, _=None):
-        """One opacity for every color: set it on each color's overview AND zoom detail together."""
-        _op = self._sld_fl_opacity.value() / 100.0
-        for _cid, _item in self._fl_items.items():
-            _item.setOpacity(_op)
-            self._fl_details[_cid].setOpacity(_op)

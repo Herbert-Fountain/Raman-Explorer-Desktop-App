@@ -49,7 +49,8 @@ def _window(present=("0", "2")):
     ns._bc_vals = {"bf": [1, 2], "fl0": [10, 20], "fl1": [30, 40], "fl2": [-5, 7]}
     ns._tgl_fl_channels = {"0": _Toggle(True, True), "1": _Toggle(False, False),
                            "2": _Toggle(True, False)}
-    ns._sld_fl_opacity.value.return_value = 55
+    ns._opacity_vals = {"bf": 100, "fl0": 25, "fl1": 55, "fl2": 85}
+    ns._opacity_pct = lambda which: ns._opacity_vals[which]
     return ns
 
 
@@ -58,7 +59,7 @@ def test_restore_display_settings_puts_each_colors_toggle_and_contrast_back(_app
     ns._tgl_fl_channels = {"0": _Toggle(True, False), "1": _Toggle(False, False),
                            "2": _Toggle(True, True)}
     ns._bc_vals = {"bf": [0, 0], "fl0": [99, 99], "fl1": [88, 88], "fl2": [77, 77]}   # previous session
-    fl_display = {"fl_channels": {"0": {"visible": True, "bc": [12, -3]},
+    fl_display = {"fl_channels": {"0": {"visible": True, "bc": [12, -3], "opacity": 60},
                                   "2": {"visible": False, "bc": [4, 9]}},
                   "fl_opacity": 35}
     SessionMixin._restore_display_settings(ns, {"bc": {"bf": [5, 6]}}, fl_display)
@@ -66,7 +67,9 @@ def test_restore_display_settings_puts_each_colors_toggle_and_contrast_back(_app
     assert ns._tgl_fl_channels["0"].isChecked() is True
     assert ns._tgl_fl_channels["2"].isChecked() is False
     assert ns._tgl_fl_channels["1"].isChecked() is False            # disabled (not loaded): untouched
-    ns._sld_fl_opacity.setValue.assert_called_with(35)
+    # Opacity is per color since 2026-09-22: a color's own value, else the old shared "fl_opacity"; the
+    # bright field (no "bf_opacity" here) goes back to 100.
+    assert ns._opacity_vals == {"bf": 100, "fl0": 60, "fl1": 35, "fl2": 35}
 
 
 def test_restore_display_passes_the_per_color_block_to_the_display_restore(_app):
@@ -81,9 +84,9 @@ def test_restore_display_passes_the_per_color_block_to_the_display_restore(_app)
 def test_the_saved_display_block_records_each_present_colors_own_visibility_and_contrast(_app):
     ns = _window(present=("0", "2"))
     out = SessionMixin._fl_display_manifest(ns)
-    assert out == {"fl_channels": {"0": {"visible": True, "bc": [10, 20]},
-                                   "2": {"visible": False, "bc": [-5, 7]}},
-                   "fl_opacity": 55}
+    # Changed 2026-09-22: each color saves its own opacity; the single shared "fl_opacity" is no longer written.
+    assert out == {"fl_channels": {"0": {"visible": True, "bc": [10, 20], "opacity": 25},
+                                   "2": {"visible": False, "bc": [-5, 7], "opacity": 85}}}
 
 
 def test_the_save_path_writes_the_v4_fluorescence_keys_and_none_of_the_retired_ones(_app):

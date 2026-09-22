@@ -337,6 +337,58 @@ def cells_missing_readout(cells, cid) -> list:
     return [c for c in cells if not c.get("excluded") and c.get("outline") and not _has(c)]
 
 
+def stale_readout_cids(fl: dict, cells: list | None) -> list[str]:
+    """Loaded cids whose readouts cannot be shown as current, in SLOTS order: the last compute failed
+    (``readout_error``), they are out of date (:func:`readouts_out_of_date`), kept cells added since the
+    compute have none (:func:`cells_missing_readout`), or the color is in Object mode yet holds readouts
+    from an earlier compute (Compute never brings those up to date). The one rule behind the readout
+    line's orange colour and its visibility."""
+    cells = cells or []
+    return [cid for cid in loaded_cids(fl)
+            if (channel(fl, cid) or {}).get("readout_error")
+            or readouts_out_of_date(fl, cid)
+            or cells_missing_readout(cells, cid)
+            or (not measures_intensity(fl, cid)
+                and any((c.get("fl") or {}).get(cid) is not None for c in cells))]
+
+
+def readout_line_needed(fl: dict, cells: list | None) -> bool:
+    """Whether the readout status line has something the operator must act on, so it is shown: a loaded
+    color is stale (:func:`stale_readout_cids`), a loaded Intensity-mode color has never been computed
+    (no cell holds a readout for it), or a color's file is missing. False when nothing is loaded and when
+    every loaded color is current — the line then carries no instruction and is hidden. Display only: it
+    changes no readout."""
+    if stale_readout_cids(fl, cells):
+        return True
+    recs = _records(fl)
+    if any((recs.get(s.cid) or {}).get("plane") is None and (recs.get(s.cid) or {}).get("file_missing")
+           for s in SLOTS):
+        return True
+    with_readouts = {k for c in (cells or []) if isinstance(c.get("fl"), dict)
+                     for k, v in c["fl"].items() if v is not None}
+    return any(measures_intensity(fl, cid) and cid not in with_readouts for cid in loaded_cids(fl))
+
+
+def alignment_in_use(fl: dict) -> list[str]:
+    """Plain-language list of the per-color alignment settings that are away from their defaults, for
+    every color with a record (loaded or file missing: a missing file keeps its rotation and offset for
+    when it is added again). A non-zero rotation or alignment offset changes where that color's
+    readouts are sampled, so a control holding one must never be hidden. ``[]`` when all are at
+    identity."""
+    out = []
+    for s in SLOTS:
+        rec = _records(fl).get(s.cid)
+        if rec is None:
+            continue
+        rot = _as_rot(rec.get("rot", 0)) or 0
+        off = _as_offset(rec.get("offset", [0, 0])) or (0, 0)
+        if rot:
+            out.append(f"{s.label} is rotated {90 * rot}°")
+        if off != (0, 0):
+            out.append(f"{s.label} has an alignment offset of ({off[0]}, {off[1]}) pixels")
+    return out
+
+
 def readout_status_text(fl: dict, cells: list | None) -> str:
     """Per-color readout status line, e.g. ``"Readouts: Blue ✓ · Green out of date · Red not loaded"``.
 
