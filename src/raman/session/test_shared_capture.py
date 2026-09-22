@@ -224,8 +224,12 @@ def test_a_reference_that_leaves_the_experiment_folder_is_refused(tmp_path):
     exp = _experiment(tmp_path)
     ref = dict(shc.store(exp, "cap_x", "bright_field", src, file_sha256(src)))
     bundle = _well_bundle(exp)
+    # Inside the experiment but outside captures/: the same bytes sit there, so the size and
+    # SHA-256 checks would pass and only the captures/ rule refuses these.
+    for inside in ("wells/B5.zip", "experiment.json"):
+        shutil.copyfile(src, os.path.join(exp, *inside.split("/")))
     for bad in ("../E_drive/slide BF.tif", "captures/../../E_drive/slide BF.tif", src,
-                "C:/Windows/win.ini"):
+                "C:/Windows/win.ini", "wells/B5.zip", "experiment.json"):
         with pytest.raises(shc.SharedCaptureError, match="not a place inside"):
             shc.verify(bundle, dict(ref, path=bad), "bright field")
 

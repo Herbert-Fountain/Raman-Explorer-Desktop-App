@@ -186,7 +186,7 @@ def _checked_ref(ref, what: str) -> dict:
 
 def resolve(bundle_path: str, ref, what: str = "image") -> str:
     """The absolute path ``ref`` names for the bundle at ``bundle_path``. Refused when the recorded
-    path is not a place inside the experiment folder (absolute, or climbing out with ``..``)."""
+    path is not a place inside the experiment's captures folder (absolute, ``..``, or elsewhere)."""
     ref = _checked_ref(ref, what)
     root = experiment_root(bundle_path)
     rel = ref["path"].replace("\\", "/")
