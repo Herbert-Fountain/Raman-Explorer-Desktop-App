@@ -1833,7 +1833,10 @@ def test_apply_bf_loaded_sets_pixel_size_and_um_per_px_from_image_metadata(_app)
     assert ns._state["um_per_px"] is None, (
         "a bright-field load wrote the REGISTRATION scale from file metadata; that re-arms the "
         "coordinate export on a re-mounted committed well (see test_targeting_export)")
-    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+    # The green label is painted by the ONE funnel (_show_image_scale) since 2026-09-23, so what this
+    # stand-in can pin is the delegation and the words handed to it; the rendered label is pinned on a
+    # REAL window by test_the_scale_in_force_is_stated_where_it_is_read.
+    ns._show_image_scale.assert_called_once_with(0.6978, "20x, from image metadata", push_widget=False)
 
 
 def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
@@ -1849,7 +1852,8 @@ def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
         "a file with no embedded scale fabricated one, or inherited the previous image's")
     assert ns._state.get("image_um_per_px_source") is None
     assert ns._state.get("um_per_px") is None       # never set by a load, with or without metadata
-    ns._lbl_bf_scale.setVisible.assert_called_with(False)
+    # No scale, so the funnel is handed None and takes the readout down (see the test above).
+    ns._show_image_scale.assert_called_once_with(None, "from image metadata", push_widget=False)
 
 
 def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
@@ -1866,13 +1870,16 @@ def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
     ns._imaging_bin_spin.value.return_value = 1
     ns._imaging_zoom_spin.value.return_value = 1.0
     targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
-    val = ns._pxsz_spin.setValue.call_args.args[0]
+    # The pixel-size widget and the green label are both the funnel's job now (_show_image_scale), so
+    # this pins the number handed to it; the widget really receiving it is pinned on a REAL window by
+    # test_the_scale_in_force_is_stated_where_it_is_read._pick_10x.
+    val = ns._show_image_scale.call_args.args[0]
     assert abs(val - 0.37744) < 1e-4                             # 7.54884 / 20
+    assert ns._show_image_scale.call_args.args[1] == "20× (0.45), Keyence objective"
     assert abs(ns._state["image_um_per_px"] - 0.37744) < 1e-4
     assert ns._state["image_um_per_px_source"] == "objective"
     assert "um_per_px" not in ns._state, (
         "the objective picker wrote the REGISTRATION scale — a registration claimed from a dropdown")
-    ns._lbl_bf_scale.setVisible.assert_called_with(True)
 
 
 def test_imaging_objective_scales_pixel_size_by_binning(_app):
@@ -1884,7 +1891,7 @@ def test_imaging_objective_scales_pixel_size_by_binning(_app):
     ns._imaging_bin_spin.value.return_value = 3                  # 3×3 binning → 3× coarser
     ns._imaging_zoom_spin.value.return_value = 1.0
     targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
-    val = ns._pxsz_spin.setValue.call_args.args[0]
+    val = ns._show_image_scale.call_args.args[0]
     assert abs(val - 0.37744 * 3) < 1e-4                         # 1.132 µm/px
 
 
@@ -1894,6 +1901,7 @@ def test_imaging_objective_no_selection_is_a_noop(_app):
     ns._state = {}
     ns._imaging_obj_combo.currentData.return_value = None
     targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    ns._show_image_scale.assert_not_called()
     ns._pxsz_spin.setValue.assert_not_called()
     assert "um_per_px" not in ns._state
 

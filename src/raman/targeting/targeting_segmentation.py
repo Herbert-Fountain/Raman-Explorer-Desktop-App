@@ -629,8 +629,11 @@ class SegmentationMixin(_Base):
     def _default_cell_diam_px(self):
         # Fallback until cellpose has measured real cells (e.g. Load-CSV
         # path before any Run): assume a ~15 µm cell.
-        px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.5
-        return 15.0 / px
+        # Through the scale IN FORCE, for the reason spelled out at _seg_pixel_size_um: converting a
+        # physical cell size at the hidden widget's placeholder made a 15 µm cell 41 px where the fit
+        # says 10 px.
+        px = self._seg_pixel_size_um()
+        return 15.0 / (px if px > 0 else 0.5)
 
     # --- Cell-diameter: physical (µm) ⇄ pixels ---------------------------------------------------
     # The operator sizes cells in µm (what they know); segmentation needs pixels. µm is the anchor and
@@ -640,7 +643,35 @@ class SegmentationMixin(_Base):
     # A well slide's measured default is a physical size too (_apply_well_slide_seg_defaults), so it
     # follows the same rule.
     def _seg_pixel_size_um(self):
-        """Current µm/px, or 0 if the pixel-size widget is not up yet."""
+        """The µm/px this µm↔px conversion uses: the scale IN FORCE, else the pixel-size widget.
+
+        ``image_scale.measurement_scale`` — the landmark fit, else the image's own scale — exactly as the
+        drawn scale bar and ``_offer_well_slide_diameter`` already do. It read the hidden pixel-size
+        WIDGET until 2026-09-23, and the widget is the one number in this window that no measurement ever
+        writes: it ships at ``PIXEL_SIZE_DEFAULT_UM`` = 0.363 and only the objective/metadata loaders
+        push it. MEASURED in the real window with a 1.3700 µm/px fit standing: typing 20 µm gave 26 px,
+        so Cellpose was asked for 35.6 µm cells while the panel displayed "20 µm" and "26 px" together as
+        though they agreed — a 1.81x error in the size that decides which objects are found at all, on a
+        screen where the areas, the debris cutoff and the scale bar were all using the fit (review
+        finding, 2026-09-23).
+
+        The widget stays as the FALLBACK, for a window with no scale from any source: the conversion has
+        to produce something rather than divide by zero, and 0.363 is at least a number the operator can
+        see and change. Already-recorded segmentations do not move — ``seg_params`` stores
+        ``diameter_px``, which is what Cellpose received and what ``_restore_seg_params`` puts back.
+
+        What this deliberately does NOT do is re-derive the DISPLAYED pair the moment a fit arrives. The
+        widget's own ``valueChanged`` already re-derives it whenever the image's scale changes (every
+        image-scale writer pushes the widget), and re-deriving it on a fit change as well would fire
+        during a session restore — where ``_restore_seg_params`` runs BEFORE the scale is put back — and
+        overwrite the recorded diameter of a segmentation that has already happened. So a bare fit change
+        leaves the pair as it stands and the operator's next edit of either field converts correctly."""
+        from raman.imaging.image_scale import measurement_scale
+        # getattr, because this conversion is also exercised over a bare stand-in that has no state at
+        # all; measurement_scale(None) is (None, None), which falls through to the widget below.
+        upp = measurement_scale(getattr(self, "_state", None))[0]
+        if upp:
+            return float(upp)
         spin = getattr(self, "_pxsz_spin", None)
         return spin.value() if spin is not None else 0.0
 

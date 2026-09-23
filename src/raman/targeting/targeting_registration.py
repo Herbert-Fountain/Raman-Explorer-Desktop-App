@@ -20,6 +20,13 @@ else:
     _Base = object
 
 
+#: The clause appended to the fit-accuracy readout when the image's own scale disagrees with the fit by
+#: more than ``image_scale.SCALE_DISAGREEMENT_TOL``. A CONSTANT because ``_restate_scale_in_force`` both
+#: appends and strips it: it now runs when either side of the comparison changes, so it has to be able to
+#: take its own warning back off a label it did not rebuild.
+_FIT_DISAGREE_SUFFIX = "  —  the image's own scale disagrees, see the log"
+
+
 class RegistrationMixin(_Base):
     # Landmark-table columns: (header label, fixed column width in px). Shared by the header row
     # (built in targeting_window.open) and the per-row cells (_rebuild_landmark_table) so the centered
@@ -192,7 +199,8 @@ class RegistrationMixin(_Base):
             # No fit yet — leave the readout blank (the "need ≥3…" placeholder was removed). A
             # fit-dependent action attempted now explains the ≥3-landmark requirement via a dialog.
             self._lbl_fit_accuracy.setText("")
-            self._lbl_fit_accuracy.setStyleSheet("color: gray;")
+            self._fit_readout_style = "color: gray;"
+            self._lbl_fit_accuracy.setStyleSheet(self._fit_readout_style)
             self._lbl_fit_accuracy.setToolTip("")
             self._lbl_fit_accuracy.setVisible(False)   # empty -> collapse the row (tight title↔button gap)
             try:                              # calibration cleared -> refresh preview
@@ -270,8 +278,10 @@ class RegistrationMixin(_Base):
             f"{len(comp)} landmarks; worst {worst_um:.2f} µm"
             + ("" if ok else " — high, recheck a landmark/coord")
             + (f"; flip '{cal.flip_axis}'" if cal.flip_axis else ""))
-        self._lbl_fit_accuracy.setStyleSheet(
-            "color: #0a8a0a;" if ok else "color: #b00; font-weight: bold;")
+        # Kept so _restate_scale_in_force can take its warning suffix OFF again and put the readout's
+        # OWN colour back -- green for a good RMS, red for a bad one -- instead of guessing at it.
+        self._fit_readout_style = "color: #0a8a0a;" if ok else "color: #b00; font-weight: bold;"
+        self._lbl_fit_accuracy.setStyleSheet(self._fit_readout_style)
         self._lbl_fit_accuracy.setVisible(True)   # a fit exists -> show the RMS readout row
         try:
             _pc = "   ".join(f"{lms[gi]['label']}: {res[k]:.2f} µm"
@@ -309,22 +319,41 @@ class RegistrationMixin(_Base):
 
         Logged only when the sentence CHANGES, because this method runs on every landmark edit and a line
         repeated twenty times is a line nobody reads. The fit-accuracy label carries it as well, in red,
-        so it is visible without scrolling the log; that label is rebuilt from scratch on every refresh,
-        so appending here cannot accumulate.
+        so it is visible without scrolling the log.
+
+        CALLED FROM BOTH SIDES of the comparison since 2026-09-23: from ``_refresh_fit_accuracy`` when the
+        FIT changes, and from ``_show_image_scale`` when the IMAGE's scale does — the objective pick, the
+        file's metadata, the well diameter. It used to run only on a landmark edit, so in the operator's
+        own order (calibrate, then pick the objective) the disagreement came into existence with the log
+        silent and the readout green; and in the reverse order the readout's red suffix was left standing
+        after the two scales had come into agreement. The suffix is therefore STRIPPED and re-applied from
+        the current state on every call rather than appended to, so this is idempotent and reversible.
         """
         from raman.imaging import image_scale as _isc
         said = _isc.scale_disagreement_sentence(self._state)
         if said and said != self._state.get("_scale_disagreement_said"):
             self._log(said, color="red")
         self._state["_scale_disagreement_said"] = said
+        try:            # the green image-scale label says when the fit has superseded it
+            self._paint_image_scale_label()
+        except Exception:
+            _logger.debug("image-scale label repaint after a scale change skipped", exc_info=True)
         # Gated on the readout HAVING a fit line, not on isVisible(): the no-fit branch blanks that text
         # before calling this, and isVisible() is False for a window that has never been shown (every
         # offscreen test, and any run where Targeting Setup is not front) — which would have made this
         # line unverifiable and, worse, absent exactly when a fit was placed in a background window.
-        if said and self._lbl_fit_accuracy.text():
-            self._lbl_fit_accuracy.setText(self._lbl_fit_accuracy.text()
-                                           + "  —  the image's own scale disagrees, see the log")
-            self._lbl_fit_accuracy.setStyleSheet("color: #b00; font-weight: bold;")
+        # getattr-guarded: since this also runs from _show_image_scale, it can be reached while the
+        # window is still being BUILT (the bright-field load sets a scale before the landmark panel
+        # exists) and by a reduced build that has no fit readout at all.
+        _lbl = getattr(self, "_lbl_fit_accuracy", None)
+        base = _lbl.text() if _lbl is not None else ""
+        if _lbl is not None and base.endswith(_FIT_DISAGREE_SUFFIX):   # strip: no accumulation
+            base = base[:-len(_FIT_DISAGREE_SUFFIX)]
+            _lbl.setText(base)
+            _lbl.setStyleSheet(getattr(self, "_fit_readout_style", ""))
+        if said and base and _lbl is not None:
+            _lbl.setText(base + _FIT_DISAGREE_SUFFIX)
+            _lbl.setStyleSheet("color: #b00; font-weight: bold;")
         try:                # the drawn scale bar and the Slide Wells line both state the scale in force
             self._refresh_scale_bar()
         except Exception:

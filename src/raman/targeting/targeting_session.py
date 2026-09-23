@@ -1633,17 +1633,77 @@ class SessionMixin(_Base):
         a second, independent source for exactly this number and are still in the file even for a
         committed well whose live landmarks were just reduced to pixels-only. Junk is read as "no scale
         stated" rather than raised: this sits above the cells, gates, fluorescence and slide-region
-        restores, and an exception here would abort all of them."""
-        from raman.session.manifest_scale import manifest_fit_um_per_px
+        restores, and an exception here would abort all of them.
+
+        A RECOVERED scale is reported WITH the residual of the fit it came from, and a recovery that
+        cannot vouch for itself is refused upstream (``manifest_scale.refit``): "restored the landmark
+        fit's measured pixel size" over a fit whose own landmarks miss by 99 µm would be this build's own
+        rule broken — a number that cannot vouch for itself is not a measurement (review finding,
+        2026-09-23)."""
+        from raman.session.manifest_scale import manifest_fit_detail
         try:
-            stated = manifest_fit_um_per_px(manifest)
+            detail = manifest_fit_detail(manifest)
         except Exception:
             _logger.debug("could not read a saved fitted pixel size", exc_info=True)
-            stated = None
+            detail = None
+        stated = None if detail is None else detail["um_per_px"]
         self._state["fit_um_per_px"] = stated
         if stated is not None:
-            self._log(f"  restored the landmark fit's measured pixel size: {stated:.4f} µm/px. Every "
-                      f"cell area in this session is reported in µm² through it.")
+            rms, n = detail.get("rms_um"), detail.get("n_landmarks")
+            how = ("recorded in this bundle" if detail["origin"] == "recorded" else
+                   "re-derived from this bundle's own paired landmarks")
+            fit_of = ("" if rms is None or n is None else
+                      f" Those {n} landmarks fit at RMS {rms:.2f} µm.")
+            self._log(f"  restored the landmark fit's measured pixel size: {stated:.4f} µm/px ({how})."
+                      f"{fit_of} Every cell area in this session is reported in µm² through it.")
+
+    def _warn_stored_debris_scale(self):
+        """Say so when the debris verdicts STORED in this well were judged at a different µm/px than the
+        one now in force.
+
+        A verdict is judged, stored and re-derived in PIXELS, so the stored ones are internally
+        consistent — but the µm² cutoff they came from was converted at whatever scale stood at the time,
+        and that is recorded per cell (``debris_filter.policy``). Herb's A5 holds 231 exclusions judged at
+        0.754884 µm/px from the objective, i.e. a 790 px² floor, while the well reopens reporting every
+        area at the 1.5182 µm/px its own 20 landmarks measure — where that same floor is 1821 µm², 4.05x
+        the rule as stated. On A5 the operator is saved by coincidence: the verdicts' scale happens to be
+        the image scale, so the fit-vs-image warning covers it. Change the image scale instead — re-pick
+        the objective, enter a well diameter — and the same mismatch is completely silent, while
+        ``targeting_gating`` refuses a second Remove Debris while records exist, so the stale verdicts
+        stand (review finding, 2026-09-23).
+
+        The same 10% rule as the fit-vs-image sentence, for the same reason: below that the µm² cutoff is
+        the same cutoff for practical purposes, and a line on every reopen is a line nobody reads. It
+        BLOCKS nothing and re-labels nothing — which verdicts are right is the operator's decision, so
+        this names the two numbers, what the stored floor costs under the scale now in force, and the two
+        buttons that re-decide it."""
+        from raman.imaging import image_scale as _isc
+        from raman.imaging.debris_filter import MIN_AREA_UM2
+        stored = None
+        for cell in (self._state.get("mosaic_cells") or []):
+            pol = cell.get("debris_policy") if isinstance(cell, dict) else None
+            if isinstance(pol, dict) and _isc._positive(pol.get("um_per_px")) is not None:
+                stored = pol
+                break
+        if stored is None:
+            return                                  # no verdict on record: nothing to compare
+        judged = _isc._positive(stored.get("um_per_px"))
+        now, now_src = _isc.measurement_scale(self._state)
+        if now is None:
+            return                                  # no scale in force: the areas are honest px² already
+        rel = (float(now) - judged) / judged
+        if abs(rel) <= _isc.SCALE_DISAGREEMENT_TOL:
+            return
+        floor = _isc._positive(stored.get("min_area_px"))
+        cost = ("" if floor is None else
+                f" The {floor:g} px² floor they were judged by is {floor * float(now) ** 2:.0f} µm² at "
+                f"the scale now in force, against the {MIN_AREA_UM2:g} µm² the rule states.")
+        self._log(f"WARNING: the debris verdicts stored in this well were judged at {judged:.4f} µm/px, "
+                  f"from {_isc.source_words(stored.get('um_per_px_source'))}, but every area here is now "
+                  f"reported at {float(now):.4f} µm/px, from {_isc.source_words(now_src)} — "
+                  f"{rel * 100:+.1f}% apart.{cost} Nothing is blocked and nothing has been re-labelled. "
+                  f"To re-decide them at the scale in force, press Restore Debris Exclusions and then "
+                  f"Remove Debris.", color="red")
 
     def _warn_placeholder_acquisition(self, manifest):
         """Say so when a well opens with the placeholder acquisition settings an earlier Save Slide Wells
@@ -2037,6 +2097,12 @@ class SessionMixin(_Base):
         self._restore_stitch(bundle, manifest, names, path)
         self._restore_cells(bundle, manifest, names, path)
         self._restore_gates_and_overlays(bundle, manifest, names, path)
+        # AFTER the cells (the verdict records live on them) and after _restore_params, which put the
+        # scale in force back. Guarded like its siblings: a warning must never abort a restore.
+        try:
+            self._warn_stored_debris_scale()
+        except Exception:
+            _logger.debug("stored-debris scale check after restore skipped", exc_info=True)
         self._restore_sensor_placement(bundle, manifest, names, path)
         self._restore_fl(bundle, manifest, names, path)
         self._restore_display(bundle, manifest, names, path)

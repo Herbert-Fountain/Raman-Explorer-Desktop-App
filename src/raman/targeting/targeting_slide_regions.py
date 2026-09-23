@@ -982,19 +982,58 @@ class SlideRegionsMixin(_Base):
 
     def _show_image_scale(self, upp, said, push_widget=True):
         """Put a scale that just went into force where the operator reads it — the green scale label —
-        and into the hidden pixel-size widget, through which the scale bar is drawn and the segmentation
-        diameter is converted. The objective and metadata writers already do both; the wells did
-        neither, so the label kept naming the objective while the wells' scale was in force.
+        and into the hidden pixel-size widget, through which the scale bar is drawn. The objective and
+        metadata writers already did both; the wells did neither, so the label kept naming the objective
+        while the wells' scale was in force.
+
+        THE ONE FUNNEL for the IMAGE's scale, which is why it also re-states the scale in force
+        (:meth:`_restate_scale_in_force`). Until 2026-09-23 that restatement ran only from
+        ``_refresh_fit_accuracy`` — only on a landmark EDIT — so in the operator's own order (calibrate
+        first, pick the objective after) the >10% fit-vs-image disagreement came into existence with the
+        log silent and the fit readout green. Measured three times in the real window: a 1.3700 µm/px fit
+        standing, 10x picked, ``scale_disagreement`` +0.81 with an area factor of 3.29, and nothing said
+        (review finding, 2026-09-23).
 
         ``push_widget`` is False on a reopen: the widget was saved with the session and the recorded
         segmentation diameter was restored against it, which a new value would re-derive."""
         spin = getattr(self, "_pxsz_spin", None)
         if push_widget and spin is not None and upp:
             spin.setValue(float(upp))
+        # Remembered so the label can be REPAINTED later — when a fit arrives and supersedes this scale,
+        # or goes away — without this method having to be called again to supply the words.
+        self._image_scale_said = (upp, said)
+        self._paint_image_scale_label()
+        self._restate_scale_in_force()
+
+    def _paint_image_scale_label(self):
+        """The green "Scale: … µm/px (…)" line under the bright field, SAYING when it has been superseded.
+
+        This is the most prominent pixel-size statement in Targeting Setup and, unqualified, it was the
+        misleading one: with a landmark fit of 1.3700 µm/px in force for every area and for the debris
+        cutoff, it read "Scale: 0.7549 µm/px  (10x (0.3), Keyence objective)" with no marker, while the
+        truthful "Pixel size in force: …" sentence sat 700 px lower, below the fold, at the bottom of the
+        Slide Wells group (review finding, 2026-09-23). The task asked for one short, ALWAYS-VISIBLE
+        statement of the scale in force; this is the label that cannot be missed, so the supersession is
+        stated here rather than only where it was already said.
+
+        It names the image's scale FIRST and still names it, because it is a fact about the file and the
+        optics and the operator may well have set it themselves — the fit does not make it wrong, only
+        not the one in force."""
+        from raman.imaging.image_scale import fit_scale
         lbl = getattr(self, "_lbl_bf_scale", None)
-        if lbl is not None:
-            lbl.setText(f"Scale: {float(upp):.4f} µm/px  ({said})" if upp else "")
-            lbl.setVisible(bool(upp))
+        if lbl is None:
+            return
+        upp, said = getattr(self, "_image_scale_said", (None, ""))
+        if not upp:
+            lbl.setText("")
+            lbl.setVisible(False)
+            return
+        text = f"Scale: {float(upp):.4f} µm/px  ({said})"
+        fit = fit_scale(self._state)
+        if fit is not None and float(fit) != float(upp):
+            text += (f"  —  superseded for measurements by the landmark fit, {float(fit):.4f} µm/px")
+        lbl.setText(text)
+        lbl.setVisible(True)
 
     # --- Find Wells ------------------------------------------------------------------------------
 

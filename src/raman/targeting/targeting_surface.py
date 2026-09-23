@@ -413,6 +413,8 @@ class _TargetingSurface(Protocol):
     def _refresh_fit_accuracy(self, *args: Any, **kwargs: Any) -> Any: ...
     def _restate_scale_in_force(self, *args: Any, **kwargs: Any) -> Any: ...   # RegistrationMixin
     def _restore_fit_scale(self, *args: Any, **kwargs: Any) -> Any: ...        # SessionMixin
+    def _warn_stored_debris_scale(self, *args: Any, **kwargs: Any) -> Any: ... # SessionMixin
+    def _paint_image_scale_label(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _build_slide_regions_section(self, *args: Any, **kwargs: Any) -> Any: ...   # SlideRegionsMixin
     def _on_draw_slide_regions(self, *args: Any, **kwargs: Any) -> Any: ...         # SlideRegionsMixin
     def _on_save_slide_wells(self, *args: Any, **kwargs: Any) -> Any: ...           # SlideRegionsMixin

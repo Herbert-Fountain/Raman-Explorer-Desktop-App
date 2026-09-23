@@ -80,20 +80,34 @@ def candidate_scales(manifest):
     ``pixel_size_um`` cannot be read as one — but a reader comparing a figure or an old number against
     this bundle needs to be able to recognise it, which they cannot do if it is simply omitted."""
     from raman.imaging.image_scale import PIXEL_SIZE_DEFAULT_UM, SCALE_SOURCE_FIT, _positive
-    from raman.session.manifest_scale import manifest_fit_um_per_px, refit_um_per_px
+    from raman.session.manifest_scale import (MAX_REFIT_RMS_UM, manifest_fit_detail, refit,
+                                              refit_um_per_px)
     man = manifest or {}
     out = []
     recorded_fit = _positive(man.get("fit_um_per_px"))
-    refit = refit_um_per_px(man)
-    fit = manifest_fit_um_per_px(man)
+    re_fit = refit_um_per_px(man)
+    detail = manifest_fit_detail(man)
+    fit = None if detail is None else detail["um_per_px"]
     if fit is not None:
-        note = ("recorded in the bundle" if recorded_fit is not None else
+        note = ("recorded in the bundle" if detail["origin"] == "recorded" else
                 "RE-DERIVED from this bundle's own paired landmarks; the bundle records no fit_um_per_px")
-        if recorded_fit is not None and refit is not None and not math.isclose(
-                recorded_fit, refit, rel_tol=1e-6):
-            note += (f"; the bundle's own landmarks re-fit to {refit:.6f} um/px, which DISAGREES with "
+        # HOW WELL those landmarks fit, always, not only when something is wrong. A recovered scale is
+        # adopted over a correct image scale and named "the landmark fit", so a reader has to be able to
+        # tell A5's 2.19 um fit from a 99 um one; printing only the number made both read the same
+        # (review finding, 2026-09-23).
+        note += _fit_residual_words(detail, MAX_REFIT_RMS_UM)
+        if recorded_fit is not None and re_fit is not None and not math.isclose(
+                recorded_fit, re_fit, rel_tol=1e-6):
+            note += (f"; the bundle's own landmarks re-fit to {re_fit:.6f} um/px, which DISAGREES with "
                      f"the recorded number")
         out.append({"name": "landmark fit", "um_per_px": fit, "source": SCALE_SOURCE_FIT, "note": note})
+    else:
+        rejected = refit(man)
+        if rejected is not None and rejected["refusal"]:
+            # A refused fit is REPORTED and not merely omitted: "this bundle has no fitted scale" and
+            # "this bundle has one that nothing vouches for" call for different actions.
+            out.append({"name": "landmark fit", "um_per_px": None, "source": None,
+                        "note": f"REFUSED as a measurement -- {rejected['refusal']}"})
     img = _positive(man.get("image_um_per_px"))
     if img is not None:
         out.append({"name": "image scale", "um_per_px": img,
@@ -111,6 +125,19 @@ def candidate_scales(manifest):
     return out
 
 
+def _fit_residual_words(detail, tol_um):
+    """How well a fitted scale's own landmarks fit, as a clause for the report, or "" when unknown.
+
+    Unknown is a real state and is said as one: a committed well's landmarks are reduced to pixels-only
+    on reopen, so a bundle can record a fit it can no longer re-derive a residual for."""
+    rms, n = detail.get("rms_um"), detail.get("n_landmarks")
+    if rms is None or n is None:
+        return ("; no residual can be checked -- this bundle's landmarks carry no stage coordinates "
+                "(a committed well's are reduced to pixels only)")
+    return (f"; its {n} paired landmarks fit at RMS {rms:.2f} um"
+            + ("" if rms <= tol_um else f", ABOVE the {tol_um:g} um this app holds a live fit to"))
+
+
 def under_scale(cells, um_per_px):
     """What this bundle's objects look like at ``um_per_px``: the debris cutoffs, the area quartiles, and
     how many STORED debris verdicts the rule would change if it were re-derived at this scale.
@@ -120,6 +147,23 @@ def under_scale(cells, um_per_px):
     the SAME policy record with only the two area cutoffs replaced. So it is the rule as it was, at
     another scale, and not a different rule — and a cell the record cannot re-derive (``is_debris``
     returns None) is counted as ``not_rederivable`` rather than guessed at either way.
+
+    **MOST OBJECTS CARRY NO RECORD, and skipping them made one direction structurally zero.** The rule
+    writes ``debris_metrics``/``debris_policy`` only for the objects it EXCLUDED, so on Herb's A5 the
+    re-derivable set is 231 cells of 1059 and every one of them is already ``excl_reason = "debris"``.
+    Over that set "verdict and not was" can never be non-zero, and the report printed "0 more would be
+    debris, 0 cannot be re-derived" at every scale — including the placeholder's 3416 px² floor, under
+    which 1056 of the 1059 objects actually fall, 825 of them with no record. Read before re-deciding
+    231 verdicts, that is a claim that nothing else changes and nothing is unknown, and both halves were
+    false (review finding, 2026-09-23).
+
+    So an object with no record is COUNTED rather than skipped. Its SIZE arm is fully re-derivable —
+    ``area_px`` is in the same cells table — and ``no_record_below_floor`` is how many such objects, not
+    already excluded as debris, sit under this scale's floor and so would be removed by the size arm
+    alone. Its DARKNESS arm is not re-derivable at all (those metrics were never written), so
+    ``no_record`` is reported beside it as the size of the unknown rather than folded into a total that
+    would read as certainty. ``not_rederivable`` keeps its narrow meaning: a stored record that
+    ``is_debris`` cannot answer from.
 
     No cell, no verdict and no file is modified. This function returns numbers."""
     from raman.imaging.debris_filter import is_debris, thresholds_for_scale
@@ -132,12 +176,20 @@ def under_scale(cells, um_per_px):
             return None
         return areas[min(len(areas) - 1, int(frac * (len(areas) - 1) + 0.5))]
     now_debris = to_debris = freed = not_rederivable = 0
+    with_record = no_record = no_record_below = 0
     for c in cells:
         metrics, pol = c.get("debris_metrics"), c.get("debris_policy")
         was = c["excl_reason"] == "debris"
         now_debris += int(was)
         if not (metrics and pol):
+            # No stored verdict to re-judge. The SIZE arm is still re-derivable, from this object's own
+            # area; the darkness arm is not, and `no_record` says how many objects that leaves unknown.
+            no_record += 1
+            area = c["area_px"]
+            if not was and math.isfinite(area) and area < thr["min_area_px"]:
+                no_record_below += 1
             continue
+        with_record += 1
         verdict = is_debris(metrics, dict(pol, min_area_px=thr["min_area_px"],
                                           large_area_px=thr["large_area_px"]))
         if verdict is None:
@@ -152,7 +204,9 @@ def under_scale(cells, um_per_px):
             "q1_area_um2": (None if _q(0.25) is None else _q(0.25) * upp2),
             "q3_area_um2": (None if _q(0.75) is None else _q(0.75) * upp2),
             "stored_debris": now_debris, "would_become_debris": to_debris,
-            "would_be_freed": freed, "not_rederivable": not_rederivable}
+            "would_be_freed": freed, "not_rederivable": not_rederivable,
+            "n_cells": len(cells), "n_with_a_record": with_record, "no_record": no_record,
+            "no_record_below_floor": no_record_below}
 
 
 def report(path):
@@ -166,12 +220,12 @@ def report(path):
     for cand in candidate_scales(manifest):
         try:
             row = under_scale(cells, cand["um_per_px"])
-        except ValueError as exc:                    # a scale the cutoffs cannot be converted at
+        except (TypeError, ValueError) as exc:        # a scale the cutoffs cannot be converted at
             row = {"um_per_px": cand["um_per_px"], "refused": str(exc)}
         row.update({k: cand[k] for k in ("name", "source", "note")})
-        row["in_force"] = (in_force is not None
+        row["in_force"] = (in_force is not None and cand["um_per_px"] is not None
                            and math.isclose(float(in_force), cand["um_per_px"], rel_tol=1e-12))
-        if stored_floor is not None:
+        if stored_floor is not None and cand["um_per_px"] is not None:
             # What the floor the verdicts were ACTUALLY judged by costs in µm² at this scale. This is the
             # number that made A5 wrong: one 790 px² floor, 450 µm² under the scale that converted it and
             # 1821 µm² under the scale the same well's landmarks measure.
@@ -271,7 +325,8 @@ def format_report(rep) -> str:
     out.append(f"  the rule as STATED removes objects below {rep['rule_min_area_um2']:g} um^2. "
                f"Under each scale this bundle can offer:")
     for row in rep["scales"]:
-        head = f"  - {row['name']:<14} {row['um_per_px']:.6f} um/px"
+        head = (f"  - {row['name']:<14} {row['um_per_px']:.6f} um/px" if row["um_per_px"] is not None
+                else f"  - {row['name']:<14} (no usable number)")
         head += "  [IN FORCE]" if row.get("in_force") else ""
         out.append(head)
         out.append(f"      {row['note']}")
@@ -290,6 +345,14 @@ def format_report(rep) -> str:
                    f"{row['would_become_debris']} more would be debris, {row['would_be_freed']} would "
                    f"be freed, {row['not_rederivable']} cannot be re-derived "
                    f"(stored debris: {row['stored_debris']})")
+        # What the line above CANNOT say. Only an EXCLUDED object carries a verdict record, so those
+        # three counts are over a fraction of the well; on their own "0 more would be debris" reads as
+        # "nothing else changes" over a population the rule never wrote anything about.
+        if row["no_record"]:
+            out.append(f"      {row['no_record']} of {row['n_cells']} objects carry no verdict record, "
+                       f"so only their SIZE can be re-derived: {row['no_record_below_floor']} more "
+                       f"would fall below this scale's {row['min_area_px']} px^2 floor; whether the "
+                       f"darkness arm would also remove any of them is NOT known from this bundle")
     out.append("  Nothing was written. To act on this, re-run Remove Debris in the app at the scale you "
                "intend (Restore Debris Exclusions first).")
     # ASCII at the boundary, once, for every line -- including the debris rule's refusal, which is

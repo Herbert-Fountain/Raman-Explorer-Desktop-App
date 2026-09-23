@@ -1406,3 +1406,79 @@ def test_a_readout_the_records_do_not_carry_repaints_the_whole_surface(_app):
         "the table still shows the corrected readout's count under the raw readout")
     assert _cell(p, 0, "Median Area (µm²)") == _NO_VALUE, (
         "a size statistic survived over a population the row says it did not count")
+
+
+# --------------------------------------------------------------------------------------------------
+# a plate whose wells stand at DIFFERENT pixel sizes says so, in the table and in the file
+# --------------------------------------------------------------------------------------------------
+# REVIEW FINDING, 2026-09-23 (real-app lens), measured by driving the real app: once a landmark fit
+# persists per well, two wells of ONE slide can legitimately stand at different µm/px — the operator
+# re-calibrates A1 and saves it. The table then showed, in one column headed "Median Area (µm²)",
+# A1 = 2,101.3 and A2..C5 = 1,081.1 for IDENTICAL 576 px² objects, 1.944x apart = (1.91/1.37)². Export
+# Counts wrote the same two numbers into one column under a single "# area unit: µm²" and a
+# "# comparable: True" line, and neither 1.91 nor 1.37 appeared anywhere in the file. The per-well scale
+# existed only in the CELL TOOLTIP, which is invisible in a screenshot, in the CSV and in the pooled
+# histogram. A tooltip is not a record.
+
+def _rec_scaled(well_id, fl, um_per_px, source, *, area_px=576.0, capture_id=""):
+    """A record with an area column and a per-well µm/px, the shape ``well_gate._area_scale`` reads."""
+    rec = _rec(well_id, fl, capture_id=capture_id)
+    rec["area_px"] = np.full(np.asarray(fl).size, float(area_px))
+    rec["um_per_px"] = float(um_per_px)
+    rec["um_per_px_source"] = source
+    return rec
+
+
+def test_the_table_names_each_wells_pixel_size_and_where_it_came_from(_app):
+    p = _panel(_app, [_rec_scaled("A1", [1.0, 9.0], 1.91, "landmark_fit"),
+                      _rec_scaled("A2", [1.0, 9.0], 1.37, "landmark_fit")])
+    # CONTROL: the two rows really do report the SAME objects at different areas.
+    assert _cell(p, 0, "Median Area (µm²)") != _cell(p, 1, "Median Area (µm²)")
+    assert "Pixel Size (µm/px)" in _COLUMNS, (
+        "the only statement of a well's pixel size is a tooltip, which no screenshot and no CSV carries")
+    assert _cell(p, 0, "Pixel Size (µm/px)") == "1.910"
+    assert _cell(p, 1, "Pixel Size (µm/px)") == "1.370"
+    assert _cell(p, 0, "Pixel Size From") == "landmark_fit"
+
+
+def test_the_exported_counts_carry_each_wells_pixel_size(tmp_path, _app):
+    p = _panel(_app, [_rec_scaled("A1", [1.0, 9.0], 1.91, "landmark_fit"),
+                      _rec_scaled("A2", [1.0, 9.0], 1.37, "landmark_fit")])
+    out = tmp_path / "counts.csv"
+    GatePanel.write_csv(str(out), p._result)
+    text = out.read_text(encoding="utf-8")
+    assert "1.91" in text and "1.37" in text, (
+        f"the file pools two scales into one area column and records neither:\n{text}")
+    # The comment rows are quoted by csv.writer when they contain commas, so a bare startswith("#")
+    # is not enough to drop them.
+    rows = {r["Well"]: r for r in csv.DictReader(
+        [ln for ln in text.splitlines() if not ln.lstrip('"').startswith("#")])}
+    assert rows["A1"]["Pixel Size (µm/px)"] == "1.910"
+    assert rows["A2"]["Pixel Size From"] == "landmark_fit"
+    # ...and a header comment naming every well's scale, so the file says it even to a reader who only
+    # looks at the top of it, exactly as the threshold and the comparability verdict already do.
+    assert "# scales: A1 1.910 landmark_fit; A2 1.370 landmark_fit" in text, text
+
+
+def test_a_plate_whose_wells_stand_at_different_scales_says_so_where_the_totals_are(_app):
+    """The pooled figures are the ones a reader takes away, and they mix the two scales."""
+    p = _panel(_app, [_rec_scaled("A1", [1.0, 9.0], 1.91, "landmark_fit"),
+                      _rec_scaled("A2", [1.0, 9.0], 1.37, "landmark_fit")])
+    note = p._summary.text()
+    assert "different pixel size" in note, (
+        f"nothing on screen says the areas in this table were converted at two different scales:\n{note}")
+    assert "1.910" in note and "1.370" in note, note
+
+
+def test_a_plate_at_ONE_scale_says_nothing_about_mixed_scales(_app):
+    """The control: the common case must stay quiet, or the warning is noise on every plate."""
+    p = _panel(_app, [_rec_scaled("A1", [1.0, 9.0], 1.37, "landmark_fit"),
+                      _rec_scaled("A2", [1.0, 9.0], 1.37, "landmark_fit")])
+    assert "different pixel size" not in p._summary.text(), p._summary.text()
+    assert _cell(p, 0, "Pixel Size (µm/px)") == "1.370"
+
+
+def test_a_well_with_no_pixel_size_shows_the_no_value_marker_in_the_scale_columns(_app):
+    p = _panel(_app, [_rec("A1", [1.0, 9.0])])
+    assert _cell(p, 0, "Pixel Size (µm/px)") == _NO_VALUE
+    assert _cell(p, 0, "Pixel Size From") == _NO_VALUE

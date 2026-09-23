@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-437 entries across 4 months, newest first — the same order as the notebook itself.
+438 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 80 entries
+### 2026-09 — 81 entries
 
+- 2026-09-23 — [The scale in force has to be stated where the operator is looking, and counted over every object](#2026-09-23--the-scale-in-force-has-to-be-stated-where-the-operator-is-looking-and-counted-over-every-object)
 - 2026-09-23 — [A landmark fit's pixel size is a measurement, and it is now recorded](#2026-09-23--a-landmark-fits-pixel-size-is-a-measurement-and-it-is-now-recorded)
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
@@ -471,6 +472,170 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-23 — The scale in force has to be stated where the operator is looking, and counted over every object
+
+### Motivation
+
+The entry below this one made a landmark fit's pixel size persist and made the app shout above a 10%
+fit-vs-image disagreement. An adversarial pass over that build — a data-integrity read of the new reporting
+tool and its recovery path, and a real-app pass driving the actual `TargetingWindow` — found five places
+where the statement or the conversion was still the old one, and two of them are quantitative rather than
+cosmetic.
+
+**The reporting tool's own arithmetic was structurally blind.** `scale_report.under_scale` re-judges a
+stored debris verdict from the cell's `debris_metrics` + `debris_policy`, and the rule writes that pair
+**only for the objects it excluded**. On Herb's real A5 that is 231 cells of 1059, and every one of them is
+already `excl_reason = "debris"`. Over that set the count "would become debris" (`verdict and not was`) can
+never be non-zero, and `not_rederivable` was computed over the same 231 and never over the 828 objects with
+no record at all. So the tool printed, at **every** scale, "0 more would be debris, 0 cannot be
+re-derived". Measured against the file: at the placeholder's 3416 px² floor, **1056 of the 1059 objects are
+below the floor and 825 of those carry no record**, and the tool printed +0. This is the tool the previous
+entry tells the operator to run before re-deciding 231 debris verdicts, and read as written it says
+"nothing else changes and nothing is unknown". Both halves were false.
+
+**A recovered fit was adopted as a measurement with no goodness-of-fit test.** `manifest_scale.refit_um_per_px`
+returned `abs(fit.a)` from any three or more paired landmarks, with no residual check, no plausibility bound
+and nothing logged above debug — and `measurement_scale` then *prefers* it over a correct image scale and
+names it `landmark_fit`, which `MEASURED_SCALE_SOURCES` treats as measured. Measured on synthetic landmarks
+whose truth is 1.37 µm/px, with a correct image scale of 1.37 standing beside them: a 300 µm typo on one
+stage X recovers 1.2792 µm/px (−6.6%) at a fit RMS of 99.4 µm, and because the error is under 10% the
+disagreement sentence is **silent**; a sign flip on one stage Y — this project's documented old-session
+paste hazard — recovers +25% at ~1800 µm RMS, also silent; and landmarks that all carry the *same* stage
+coordinate (a paste that failed) recover **2.1e-15 µm/px**, which the positivity guard accepts, so
+`debris_filter.scale_provenance` reports `measured=True` with no refusal and no warning and
+`thresholds_for_scale` returns a floor of ~1e35 px² — every object in the well is debris while the record
+says its scale was measured. The live window at least prints "Fit RMS: 99.4 µm" beside such a fit and
+`targeting_acquisition` hard-aborts above `landmark_max_rms_residual_um`; the recovery path, which is what
+`view_repair`, the calibration probe and the reporting tool all read, stated no residual at all.
+
+Three more, found by driving the real window. (a) `_restate_scale_in_force` ran **only** from
+`_refresh_fit_accuracy`, i.e. only on a landmark edit — so in the operator's own order, *calibrate first and
+pick the imaging objective after*, the disagreement came into existence with the log empty and the fit
+readout still green, and in the reverse order the readout's red suffix was left standing after the two
+scales had come back into agreement. (b) The **most prominent** pixel-size statement in Targeting Setup, the
+green label directly under the bright field, read "Scale: 0.7549 µm/px  (10x (0.3), Keyence objective)" with
+no qualifier while every area and the debris cutoff were using a 1.3700 µm/px fit — and the truthful "Pixel
+size in force: …" sentence sat 700 px lower, below the fold, at the bottom of the Slide Wells group. The
+task had asked for one short, always-visible statement of the scale in force; the always-visible one was
+the wrong one. (c) The cell diameter the operator **types in µm** was still converted at the hidden
+pixel-size widget: with a 1.3700 µm/px fit standing, typing 20 µm gave 26 px, so Cellpose was asked for
+35.6 µm cells while the panel displayed "20 µm" and "26 px" side by side as though they agreed — a 1.81x
+error in the size that decides which objects are found at all, on a screen where the areas, the debris
+cutoff and the drawn scale bar were all using the fit. And the same feature's other half,
+`_offer_well_slide_diameter`, already converted at `measurement_scale`.
+
+### What was implemented
+
+`scale_report.under_scale` now counts **every** object. An object with no verdict record is no longer
+skipped: its size arm is fully re-derivable from `area_px`, which the reader already loads, so
+`no_record_below_floor` says how many such objects would fall below this scale's floor, `no_record` says how
+many objects that leaves with an un-re-derivable darkness arm, and the printed report states both beside the
+three verdict counts. On the real A5 the placeholder row now prints "828 of 1059 objects carry no verdict
+record … 825 more would fall below this scale's 3416 px^2 floor", which is the number that was printed as +0.
+
+`manifest_scale` gained `refit`, which returns the recovered scale **with** its RMS residual, its landmark
+count and a `refusal` sentence, and `manifest_fit_detail`, which says whether a fit was *recorded* or
+*recovered* and with what residual. A recovery is refused when its landmarks miss their own stage
+coordinates by more than `MAX_REFIT_RMS_UM` = 5.0 µm — the same tolerance the app holds a **live** fit to
+(`targeting.landmark_max_rms_residual_um`) — or when the scale falls outside
+`MIN_PLAUSIBLE_UM_PER_PX`…`MAX_PLAUSIBLE_UM_PER_PX` (1e-3 to 1e3 µm/px), which is the independent refusal
+that catches a degenerate fit that is numerically perfect. A refusal is logged at **WARNING**, naming what
+was rejected, and the bundle then falls back to the image's own scale, whose origin it can still name. A
+*recorded* `fit_um_per_px` outside the plausible range is refused too. The residual is now stated wherever a
+recovered fit is reported: the reporting tool's "landmark fit" row ("its 20 paired landmarks fit at RMS 2.19
+um" on the real A5) and the session restore's log line.
+
+`_show_image_scale` is now the one funnel for the image's scale — the objective pick and the bright-field
+load were writing the green label themselves and now go through it — and it both paints that label and
+re-states the scale in force. The green label says when it has been superseded ("… — superseded for
+measurements by the landmark fit, 1.3700 µm/px"), and the fit readout's warning suffix is stripped and
+re-derived from the current state on every restatement, so it appears when the disagreement appears from
+either side and comes off when it is answered. `_seg_pixel_size_um` converts at `measurement_scale`, with the
+widget kept only as the fallback for a window that has no scale from any source.
+
+The plate's comparison table and its exported CSV now carry **Pixel Size (µm/px)** and **Pixel Size From**
+per well, the CSV carries a `# scales: A1 1.910 landmark_fit; A2 1.370 …` header row, and the pooled footer
+says out loud when the wells stand at more than one scale and names them. And a reopened well whose stored
+debris verdicts were judged at a scale more than 10% from the one now in force says so, with both numbers,
+what the stored floor costs in µm² under the scale now in force, and the two buttons that re-decide it.
+
+### Methodological decisions
+
+**A recovered number that cannot vouch for itself is not a measurement.** This is the same rule the previous
+entry rests on, applied to the recovery path that entry added. The residual test uses the tolerance the app
+already applies to a live fit rather than a new one, so the file's answer and the window's cannot differ in
+strictness, and the residual is *reported* rather than merely used, because a reader has to be able to tell
+A5's 2.19 µm fit from a 99 µm one. The plausibility bounds are deliberately six orders of magnitude either
+side of this project's 0.35–1.9 µm/px: their job is to catch a degenerate fit, not to second-guess an
+optical path.
+
+**"Zero" and "unknown" are different answers, and a report that conflates them is worse than one that says
+nothing.** The re-derivation of a stored debris verdict is honest only over the objects the rule wrote a
+record for. Rather than widen the verdict counts to cover objects whose darkness arm cannot be recomputed —
+which would invent a verdict — the report now states the size of the population it cannot answer for, and
+gives the one arm that *is* re-derivable for it. Nothing in Herb's saved data was re-labelled or edited.
+
+**The debris decision on A5 is unchanged and remains the operator's.** The freed count stays 224 of 231.
+What changed is that the report no longer implies the other direction is empty.
+
+**A statement of the scale in force is only useful where the operator is looking.** The green label under
+the bright field is the one that cannot be missed, so the supersession is stated there and not only at the
+bottom of a scrollable panel. The image's own scale is still named first and is not struck out: it is a fact
+about the file and the optics, and the fit does not make it wrong, only not the one in force.
+
+**The cell diameter's conversion moved; already-recorded segmentations did not.** `seg_params` stores
+`diameter_px`, which is what Cellpose received and what the restore puts back, so no existing segmentation
+changes. What changes is the pixels a newly typed µm size becomes. The displayed µm-to-px pair is
+deliberately **not** re-derived the instant a fit arrives: the widget's own `valueChanged` already re-derives
+it on every image-scale change, and re-deriving it on a fit change as well would fire during a session
+restore — where `_restore_seg_params` runs before the scale is put back — and overwrite the recorded
+diameter of a segmentation that has already happened.
+
+**Mixed-scale plates are now visible rather than silent, and still not refused.** Once a fit persists per
+well, two wells of one slide can legitimately stand at different µm/px, and µm² converted at different
+scales cannot be pooled. Driven through the real app with A1 at 1.91 and A2–C5 at 1.37, the table showed
+2,101.3 and 1,081.1 µm² for identical 576 px² objects in one column with only a tooltip to explain it —
+1.944x apart, which is (1.91/1.37)². Naming the scale per row and in the file, and saying in the footer that
+the pooled figures mix them, is the minimum; whether cross-well pooling should refuse outright when the
+sources differ is a scientific decision left to the operator.
+
+### Verification
+
+Test-first throughout. New `src/raman/session/test_manifest_scale.py` (11 tests) and
+`src/raman/targeting/test_the_scale_in_force_is_stated_where_it_is_read.py` (13 tests, all through the real
+`TargetingWindow` built offscreen), plus 6 new tests in `test_scale_report.py` and 5 in `test_gate_panel.py`.
+Every one was seen RED before the fix, every test states its control first, and the distinct scales used —
+1.37 (fit), 0.754884 (objective), 0.8 (wells), 0.363 (placeholder) — share no ratio that could let a wrong
+binding pass for a right one.
+
+**21 mutations, each proved to turn a named test red**, reverting one statement of the change at a time:
+skipping the record-less objects again, dropping the newly-below-floor count, dropping its printed line,
+dropping the RMS refusal, dropping the plausibility bound, trusting a recorded fit unconditionally,
+whispering the refusal at debug, dropping the residual from the report and from the restore log, never
+saying the stored verdicts were judged elsewhere *and* saying it when they were not, removing the two plate
+columns, dropping the CSV's scales row, dropping the mixed-scale footer *and* showing it on a single-scale
+plate, converting the cell diameter at the widget again, restating the scale only on a landmark edit,
+appending the readout's warning instead of re-deriving it (in both directions), dropping the "superseded"
+clause, and never repainting the green label when the fit changes.
+
+The reporting tool was re-run **read-only on Herb's real A5.zip**, which reproduces the measurement from the
+file: 1059 cells, 20/20 landmarks complete, the fit recovered at 1.518191 µm/px **at RMS 2.19 µm**, cutoffs
+196/868 px² against the stored 790/3510, the stored floor restated as 1821 µm², median cell area 2641 µm²
+(Q1 1943, Q3 3492) at the fit against 653 at the objective, 224 of 231 verdicts freed at the measured scale
+— and now, at the placeholder row, 825 objects newly below the floor where it used to print 0.
+
+Both GUI flows pass: `slide_wells --save-wells` 56/56 and `slide_regions --save-wells` 38/38. The
+`slide_wells` flow caught a real defect no unit test could: a `um_per_px_source` read back out of a saved
+view record arrives as a numpy text scalar, and handing one to `QTableWidgetItem` selects its integer
+overload and raises `OverflowError` ("Value well_geometry exceeds limits of type int"), so the new Pixel
+Size From column crashed the Gate and Counts table on real records while passing on a unit test's plain
+`str`. It is coerced with `str()`, as the Well column already was. Two stand-in (`MagicMock`) tests in
+`test_targeting_window.py` and two in `test_session_carryover.py` were rewritten because they pinned
+`_apply_bf_loaded` / `_on_imaging_scale_changed` writing the green label *themselves*, which is what moved
+into the funnel; they now pin the delegation and the words handed to it, and the rendered label and the
+widget push are pinned on a real window instead. The five named static guards pass, with `MAX_FN_LINES` and
+`MAX_SUBSCRIPTS` untouched. Herb's saved data was opened read-only and nothing under `data/` was written.
 
 ## 2026-09-23 — A landmark fit's pixel size is a measurement, and it is now recorded
 

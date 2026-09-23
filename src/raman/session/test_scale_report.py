@@ -235,7 +235,11 @@ def test_a_bundle_written_today_records_its_fitted_scale(tmp_path):
     assert rep["scale_in_force"] == {"um_per_px": pytest.approx(_A5_FIT),
                                      "source": isc.SCALE_SOURCE_FIT}
     row = next(r for r in rep["scales"] if r["name"] == "landmark fit")
-    assert row["note"] == "recorded in the bundle"
+    # The note now also states the RESIDUAL of the fit (review finding, 2026-09-23). This bundle's
+    # landmarks are pixels-only, so there is none to check, and the note SAYS that rather than
+    # implying the fit was verified here.
+    assert row["note"].startswith("recorded in the bundle")
+    assert "no residual can be checked" in row["note"], row["note"]
 
 
 def test_a_bundle_with_no_scale_at_all_says_the_cutoffs_are_refused(tmp_path):
@@ -330,3 +334,91 @@ def test_a_quoted_refusal_written_for_a_dialog_is_also_spelled_for_the_console(t
     spelled = sr.to_ascii(str(exc.value))
     assert "450 um^2" in spelled, spelled
     assert "\\x" not in spelled and "\\u" not in spelled, spelled
+
+
+# --------------------------------------------------------------------------------------------------
+# the counts are over EVERY object, not only over the ones a verdict was stored for
+# --------------------------------------------------------------------------------------------------
+# REVIEW FINDING, 2026-09-23 (data-integrity lens), measured on Herb's real A5.zip. The re-derivation
+# above reads a cell's stored `debris_metrics` + `debris_policy`, and the rule writes that pair only for
+# the objects it EXCLUDED. So on A5: 1059 cells, 231 with a record, and all 231 already `excl_reason =
+# "debris"`. `would_become_debris` counts "verdict and not was", which over that set is empty BY
+# CONSTRUCTION, and `not_rederivable` was counted over the same 231 and never over the 828 objects with
+# no record at all. The printed report therefore said, at EVERY scale, "0 more would be debris, 0 cannot
+# be re-derived" — and at the placeholder's 3416 px² floor the truth is that 1056 of the 1059 objects are
+# below the floor, 825 of them with no record. A reader comparing two scales before re-deciding 231
+# verdicts reads "+0 / 0 unknown" as "nothing else changes and nothing is unknown". Both halves were
+# false. The size arm IS re-derivable for every object, from `area_px`, which the reader already loads.
+
+def _plain_cell(cid, area_px, *, excluded=False, reason=""):
+    """An object the debris rule never wrote a record for — a KEPT cell, which is most of a well. It has
+    an area and nothing else, which is exactly the population the counts used to skip."""
+    return {"id": cid, "area_px": float(area_px), "excluded": excluded, "excl_reason": reason,
+            "debris_metrics": None, "debris_policy": None}
+
+
+@pytest.fixture
+def a5_like_with_kept_cells(tmp_path):
+    """A5's real SHAPE: a few objects carrying a verdict record, and many that carry none.
+
+    Areas chosen against the three floors this bundle can offer — 196 px² at the fit, 790 at the
+    objective, 3416 at the placeholder — so each scale moves a different, checkable set:
+    1146 px² is A5's median cell and is above only the first two floors; 5000 px² is above all three."""
+    cells = [_verdict_cell(1, 300, excluded=True),      # debris at 790, free at 196
+             _verdict_cell(2, 150, excluded=True),      # debris under both
+             _plain_cell(3, 1146), _plain_cell(4, 1146), _plain_cell(5, 1146),
+             _plain_cell(6, 5000)]
+    manifest = {"schema_version": 4, "landmarks": _landmarks(20, _A5_FIT),
+                "pixel_size_um": _PLACEHOLDER, "image_um_per_px": _OBJECTIVE,
+                "image_um_per_px_source": isc.SCALE_SOURCE_OBJECTIVE}
+    path = tmp_path / "A5_kept.zip"
+    with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("mosaic_cells.csv", _cells_csv(cells))
+    return path
+
+
+def test_objects_with_no_stored_verdict_are_COUNTED_and_not_skipped(a5_like_with_kept_cells):
+    rep = sr.report(str(a5_like_with_kept_cells))
+    by_name = {r["name"]: r for r in rep["scales"]}
+    assert rep["n_cells"] == 6
+    for row in by_name.values():
+        assert row["n_with_a_record"] == 2, row
+        assert row["no_record"] == 4, (
+            "the report counts only the objects the rule stored a verdict for, so the four kept cells "
+            "are invisible to every count it prints")
+
+
+def test_the_report_says_how_many_objects_would_NEWLY_fall_below_the_floor(a5_like_with_kept_cells):
+    """The direction that was structurally zero. At the placeholder's 3416 px² floor, three kept cells of
+    1146 px² fall under it and one of 5000 px² does not."""
+    by_name = {r["name"]: r for r in sr.report(str(a5_like_with_kept_cells))["scales"]}
+    # CONTROL first: at the scale the verdicts were judged at, nothing newly falls.
+    assert by_name["image scale"]["min_area_px"] == _STORED_FLOOR_PX
+    assert by_name["image scale"]["no_record_below_floor"] == 0, by_name["image scale"]
+    assert by_name["landmark fit"]["no_record_below_floor"] == 0
+    place = by_name["pixel_size_um"]
+    assert place["min_area_px"] == 3416
+    assert place["no_record_below_floor"] == 3, (
+        f"three kept cells of 1146 px^2 sit under this scale's 3416 px^2 floor and the report says "
+        f"{place['no_record_below_floor']} would newly fall below it")
+
+
+def test_the_printed_report_does_not_claim_nothing_is_unknown(a5_like_with_kept_cells):
+    """The sentence a reader acts on. It must not read "0 more would be debris, 0 cannot be re-derived"
+    over a well where two thirds of the objects carry no record at all."""
+    printed = sr.format_report(sr.report(str(a5_like_with_kept_cells)))
+    assert "4 of 6" in printed, (
+        f"the report does not say how few objects carry a re-derivable verdict:\n{printed}")
+    assert "3 more" in printed, f"the newly-below-the-floor count is not printed:\n{printed}"
+    printed.encode("cp437")            # still pipeable, per the console rule above
+    assert printed.isascii()
+
+
+def test_a_well_where_every_object_carries_a_record_still_reads_as_before(a5_like):
+    """The control for the three above: the original fixture's counts are unchanged, so the new columns
+    are an addition and not a re-definition of what was already right."""
+    by_name = {r["name"]: r for r in sr.report(str(a5_like))["scales"]}
+    assert by_name["landmark fit"]["would_be_freed"] == 1
+    assert by_name["landmark fit"]["no_record"] == 0
+    assert by_name["landmark fit"]["no_record_below_floor"] == 0

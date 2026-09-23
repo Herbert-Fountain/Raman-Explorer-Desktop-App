@@ -757,7 +757,10 @@ def test_a_new_bright_field_with_no_scale_takes_down_the_from_metadata_readout(_
     from raman.targeting.targeting_display import DisplayMixin
     ns = _bf_scale_ns()
     DisplayMixin._apply_bf_loaded(ns, _bf_res())
-    ns._lbl_bf_scale.setVisible.assert_called_with(False)
+    # Through the ONE funnel since 2026-09-23: _show_image_scale(None, ...) takes the readout down, and
+    # that is what this stand-in can see. The rendered label is pinned on a real window by
+    # test_the_scale_in_force_is_stated_where_it_is_read.
+    ns._show_image_scale.assert_called_once_with(None, "from image metadata", push_widget=False)
 
 
 def test_a_new_bright_field_that_carries_a_scale_still_overrides_the_previous_one(_app):
@@ -771,7 +774,7 @@ def test_a_new_bright_field_that_carries_a_scale_still_overrides_the_previous_on
     assert ns._state["image_um_per_px_source"] == "image_metadata"
     assert ns._state["um_per_px"] is None            # still never a registration
     assert ns._pxsz_spin.value() == pytest.approx(0.698)
-    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+    assert ns._show_image_scale.call_args.args[0] == pytest.approx(0.698)
 
 
 def test_a_session_restore_puts_its_saved_pixel_size_back_after_the_bf_load_clears_it(_app, monkeypatch):
