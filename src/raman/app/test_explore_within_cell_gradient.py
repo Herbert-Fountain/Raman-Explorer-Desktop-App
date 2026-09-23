@@ -116,14 +116,14 @@ def _probe_art(ew):
     return ew
 
 
-def _built(state=None, mode=None, interp=None):
+def _built(state=None, mode=None, interp=None, probe=None):
     ew = explore_window.ExploreWindow(
         cfg={}, viewer=None, cluster_palette=[(10, 20, 30, 255), (40, 50, 60, 255)],
         explore_ops={}, precompute_embeddings=lambda *a, **k: None,
         targeting_bridge=_Bridge(_state() if state is None else state), targeting_shared={})
     ew.open()
     ew._build_from_band_results(sync=True)
-    _probe_art(ew)
+    (probe or _probe_art)(ew)
     ew._sA_c.setValue(_BAND_C)
     ew._sA_w.setValue(_BAND_HW)
     if mode is not None:
@@ -633,10 +633,15 @@ def test_the_notes_position_clause_counts_only_the_cells_on_screen(_app):
 
 def test_the_note_states_how_little_of_the_cell_was_actually_measured(_app):
     """0.6-1.7 % of a real cell's area is measured; the rest of the colour is interpolation. That
-    number is the most load-bearing fact about the picture, so it is on screen."""
+    number is the most load-bearing fact about the picture, so it is on screen.
+
+    This test asserted the words "of the coloured area" until the fraction was found to be counted over
+    the INTERPOLATED cells alone (see
+    ``test_the_coverage_clause_counts_over_the_area_it_names``); the arithmetic below is unchanged and
+    is what proves that, so only the name of the population moved."""
     ew = _built(mode="gradient")
     txt = ew._lbl_field.text()
-    assert "of the coloured area" in txt
+    assert "of the interpolated area" in txt
     assert "extrapolat" in txt, "the note still calls edge pixels interpolation"
     # The stated fraction is the laser spots' own area over the area actually interpolated - two cells
     # of 36 px, four points each - not a guess.
@@ -962,3 +967,132 @@ def test_the_default_readings_scale_is_robust_to_one_outlier_cell(_app):
     assert plain[0] == hot[0] == 0.0, "vmin left the ground"
     assert hot[1] < 1.1 * plain[1], "one outlier cell still sets the colour of every other one"
     assert hot[1] >= 0.9 * plain[1]
+
+
+# --------------------------------------------------------------------------------------------------
+# 13. every fraction in the note is counted over the population the sentence names -- coverage too
+# --------------------------------------------------------------------------------------------------
+
+def test_the_coverage_clause_counts_over_the_area_it_names(_app):
+    """The same defect shape as the overshoot clause in the sentence right after it. `_coverage_clause`
+    divides the spots of the INTERPOLATED cells (``point_counts`` is appended only in
+    `render_labelled_field`'s mapped branch) by the INTERPOLATED area (``mapped_px``) -- and called the
+    result a fraction "of the coloured area", which also holds every cell filled flat at its own mean.
+    On the recheck's 60-cell well (3 interpolated, 57 flat) that sentence printed 2.4 % where the same
+    fraction over the whole coloured area is 0.78 %: three times too measured-looking."""
+    ew = _built(mode="gradient")
+    txt = ew._lbl_field.text()
+    spot = ew._laser_spot_px()
+    counted = 8 * (np.pi / 4.0) * spot ** 2 / (2 * 36) * 100.0    # 2 interpolated cells of 36 px, 4 pts
+    coloured = 10 * (np.pi / 4.0) * spot ** 2 / (3 * 36) * 100.0  # ... every coloured cell, cell 3 too
+    assert f"{counted:.2g}" != f"{coloured:.2g}", \
+        "on this fixture the two populations print the same number; the test would prove nothing"
+    assert f"{counted:.2g}" in txt, txt                           # the arithmetic itself is unchanged
+    assert "of the coloured area" not in txt, \
+        "the fraction is counted over the interpolated cells and named after every coloured pixel"
+    assert "interpolated area" in txt, txt
+    assert "flat" in txt, "the note does not say which cells are left out of that fraction"
+
+
+# --------------------------------------------------------------------------------------------------
+# 14. the default reading clips now too, and says so
+# --------------------------------------------------------------------------------------------------
+
+_MANY = 60          # cells; enough that the 99th percentile of the pool falls BELOW the largest mean
+
+
+def _many_cell_state():
+    """``_MANY`` cells of two points each on one small frame, their values ramping between cells.
+
+    The point of the size: the top of the shared scale is the 99th percentile of a pool of
+    ``_MANY * 3`` values, and only with a pool this big does that percentile fall BELOW the largest
+    per-cell mean -- which is the state the default reading could never reach before this branch (a
+    maximum is never exceeded) and can now. Measured on the recheck's own 60-cell geometry: top of the
+    scale 124.0 against per-cell means running to 124.25."""
+    from raman.core.app_state import AppState
+    from raman.session.pointlist_results import merge_band_results
+    th = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False)
+    lab = np.zeros((60, 100), dtype=np.int32)
+    cells, names, sidecar = {}, {}, {}
+    wn = np.linspace(600.0, 1800.0, 64)
+    for i in range(_MANY):
+        cid = i + 1
+        r0, c0 = 10 * (i // 10) + 1, 10 * (i % 10) + 1
+        lab[r0:r0 + 4, c0:c0 + 4] = cid
+        cells[cid] = {"id": cid, "x": c0 + 1.5, "y": r0 + 1.5, "area_px": 16.0,
+                      "outline": [(c0 + 1.5 + 2.0 * np.cos(t), r0 + 1.5 + 2.0 * np.sin(t)) for t in th]}
+        for k in (0, 1):
+            sidecar[f"c{cid}_p{k}"] = (float(c0 + 1 + k), float(r0 + 1))
+            names[f"c{cid}_p{k}"] = np.full(64, 1.0 + 0.01 * k)
+    st = AppState()
+    st["bf_img"] = np.zeros(lab.shape, dtype=np.float32)
+    st["labels"] = lab
+    st["um_per_px"] = 0.93
+    st["mosaic_cells"] = list(cells.values())
+    st["band_results"] = merge_band_results(["A"], reader=lambda _p: (names, wn),
+                                            sample_points=sidecar)
+    st["band_results_token"] = "tok-grad-many"
+    st["subtract_background"] = False
+    return st
+
+
+def _many_level(cid, k):
+    """A between-cell ramp, two points per cell: the hottest cell's own mean ends up above the 99th
+    percentile of the pool, while no single point is far enough out to be called an outlier."""
+    return 10.0 + 2.0 * float(cid) + 0.5 * float(k)
+
+
+def _many_probe(ew):
+    """The ramp above installed on the built art, the way `_probe_art` installs the fixture's own
+    probe levels and for the same reason: the real preprocessor L2-normalises."""
+    n = int(np.asarray(ew._art["wn"]).size)
+    ew._art["point_spectra"] = {int(c): {k: np.full(n, _many_level(int(c), k)) for k in (0, 1)}
+                                for c in ew._art["ids"]}
+    ew._art["spectra"] = np.array([np.full(n, float(np.mean([_many_level(int(c), k) for k in (0, 1)])))
+                                   for c in ew._art["ids"]])
+    ew._view_memo.clear()
+    return ew
+
+
+def _many(mode="cell"):
+    return _built(state=_many_cell_state(), mode=mode, probe=_many_probe)
+
+
+def test_the_default_reading_says_when_a_cell_is_drawn_at_the_top_of_the_scale(_app):
+    """Routing One Colour per Cell through the shared percentile scale was right, but it introduced
+    CLIPPING into a reading that could not clip before -- a maximum is never exceeded -- and that
+    reading had no standing note at all: `_clear_heat_points` blanks `_lbl_field` on every cell-mode
+    draw. So a cell was painted the top colour, indistinguishable from a cell exactly AT the top, with
+    nothing on screen to say a number had been flattened."""
+    ew = _many(mode="cell")
+    vmax = float(ew._heat["vmax"])
+    means = ew._band_means_by_id()
+    hot = sorted(c for c, v in means.items() if v >= vmax)
+    assert hot, f"the fixture does not clip (vmax {vmax}, max mean {max(means.values())})"
+    txt = ew._lbl_field.text()
+    assert txt, "the default reading says nothing about what it clipped"
+    assert not ew._lbl_field.isHidden(), "the note was written but never shown"
+    assert f"{len(hot)} of the {len(means)}" in txt, txt
+    assert "top of the colour scale" in txt and "top colour" in txt, txt
+    assert f"{vmax:.3g}" in txt, txt
+    # The tooltip of this label is the per-point position-accuracy note; the default reading draws no
+    # points, so it must not be left explaining the accuracy of measurements this picture does not show.
+    ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData("gradient"))
+    assert ew._lbl_field.toolTip(), "control: a per-point reading does carry the accuracy tooltip"
+    ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData("cell"))
+    assert ew._lbl_field.toolTip() == "", "a stale per-point accuracy tooltip survived into cell mode"
+    # ... and the cell really is painted the top colour, not merely counted.
+    top = _want_rgba(ew, vmax, *ew._heat_scale([vmax]), 190)
+    r0, c0 = 10 * ((hot[0] - 1) // 10) + 1, 10 * ((hot[0] - 1) % 10) + 1
+    assert tuple(int(v) for v in ew._ex_cov.image[r0, c0]) == top, "the clipped cell is not at the top"
+
+
+def test_the_default_reading_stays_silent_when_it_clips_nothing(_app):
+    """THE CONTROL. The note is a statement about this picture, so a view with no cell at the top of
+    the scale must not carry it -- and the default reading's label stays blank, as it always was."""
+    ew = _built(mode="cell")
+    means = ew._band_means_by_id()
+    assert max(means.values()) < float(ew._heat["vmax"]), "the control fixture clips after all"
+    assert ew._lbl_field.text() == "" and ew._lbl_field.isHidden()
+    # ... and it is not a dead branch: the same window, switched to a clipping build, does speak.
+    assert _many(mode="cell")._lbl_field.text() != ""

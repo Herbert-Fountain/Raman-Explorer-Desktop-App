@@ -28,6 +28,7 @@ from raman.analysis import round_filter as _rf
 from typing import TYPE_CHECKING, Any, Callable
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.core.rgba_overlay import RGBA_LEVELS as _RGBA_LEVELS
 
 if TYPE_CHECKING:  # PEP 563: every annotation below is a string, so none of this runs at runtime
     import napari
@@ -76,15 +77,13 @@ MAX_RING_SPACING_FRACTION = 0.5
 #: colorbar, against 63 % for the per-cell means. Everything above the percentile is drawn at the top
 #: colour and COUNTED in the standing note — the same robust stretch ``cell_field_map._levels`` uses.
 HEAT_VMAX_PERCENTILE = 99.0
-#: The levels EVERY RGBA overlay is drawn with. An RGBA array is already in display bytes, so its
-#: levels are the byte range — full stop. Left to itself pyqtgraph auto-levels an ImageItem to the
-#: array's own min/max on every setImage, which for an overlay means the picture is stretched by
-#: 255/brightest-byte: in Measured Points mode the array holds only (0, 0, 0, 0) and
-#: (120, 120, 120, 55), so the levels became [0, 120] and the 26-grey footprint was painted 116-grey
-#: at more than twice the opacity asked for; a well-scoped gradient whose cells all sit low on the
-#: slide-wide scale was painted 1.8x too bright and fully opaque. The colorbar beside it does not
-#: move, so the operator reads a colour off a scale it was never drawn on.
-RGBA_LEVELS = (0, 255)
+#: The levels EVERY RGBA overlay is drawn with — the byte range, because an RGBA array is already in
+#: display bytes and pyqtgraph otherwise stretches it by 255/brightest-byte-present. Imported rather
+#: than defined here: the identical defect was live in the Results window's own overlay (auto-levelled
+#: to [0, 190] by whichever group colours happened to be named), so the constant and the static guard
+#: that holds every module to it now live in :mod:`raman.core.rgba_overlay`, which keeps the measured
+#: numbers for both windows.
+RGBA_LEVELS = _RGBA_LEVELS
 
 
 def locator_ring_fits(ring_image_px, spacing_px, fraction=MAX_RING_SPACING_FRACTION):
@@ -1421,6 +1420,11 @@ class ExploreWindow:
         self._heat_point_spacing = None
         self._field_note = ""
         self._lbl_field.setText("")
+        # ... and its TOOLTIP, which is the position-accuracy note of the points that were drawn. The
+        # default reading now writes a note of its own into this label (the clipping line), so a tooltip
+        # left over from a per-point draw would explain the accuracy of measurements this picture does
+        # not show.
+        self._lbl_field.setToolTip("")
         self._lbl_field.setVisible(False)
 
     @staticmethod
@@ -1516,6 +1520,13 @@ class ExploreWindow:
         was painted two different colours depending on which reading was chosen. Switching reading must
         not recolour a number that did not change, so the two rules are now one; the percentile is the
         rule that won because a maximum lets a single outlier cell decide the colour of every other one.
+
+        That was right and it has a cost this reading did not have before: a percentile CAN be exceeded
+        where a maximum never is, so the default reading now clips — and it was clipping silently,
+        because ``_clear_heat_points`` blanks the standing note on every cell-mode draw. A cell painted
+        the top colour because its mean is above the top of the scale is indistinguishable from a cell
+        exactly at the top, which is precisely the plateau the per-point readings have always been made
+        to declare. :meth:`_clipped_cells_clause` declares it here too.
         """
         import numpy as _np
         self._clear_heat_points()
@@ -1535,6 +1546,31 @@ class ExploreWindow:
                     lut[ci] = (int(r * 255), int(g * 255), int(b * 255), 190)
         self._ex_cov.setImage(only_the_well(lut)[lab], levels=RGBA_LEVELS)
         self._ex_cov.setRect(rect)
+        self._field_note = self._clipped_cells_clause(maxL)
+        self._apply_field_note()
+
+    def _clipped_cells_clause(self, maxL):
+        """The default reading's only standing note: how many of the cells it drew are AT OR ABOVE the
+        top of the shared colour scale and so painted the top colour, or "" when none is — a note is a
+        statement about this picture, and on most views there is nothing to state.
+
+        Counted over the cells this view actually fills: in the chosen well's scope
+        (:meth:`_heat_scope_ids`) and inside the drawn label window, which is the same population
+        ``_draw_cell_heat`` colours. Measured on the recheck's 60-cell geometry, where the top of the
+        scale is 124.0 and the per-cell means run to 124.25: one cell, drawn at the top colour, with
+        nothing on screen to say so before this."""
+        vmax = float(self._heat.get("vmax") or 0.0)
+        if vmax <= 0.0:
+            return ""
+        scope = self._heat_scope_ids()
+        drawn = [v for c, v in self._band_means_by_id().items() if c in scope and 0 < c <= int(maxL)]
+        n = sum(1 for v in drawn if float(v) >= vmax)
+        if not n:                       # nothing is clipped, so there is nothing to say
+            return ""
+        return (f"{n} of the {len(drawn)} cell(s) coloured here lie at or above the top of the colour "
+                f"scale and are drawn at the top colour: the scale runs 0 to {vmax:.3g}, the "
+                f"{HEAT_VMAX_PERCENTILE:g}th percentile of every per-point value and per-cell mean "
+                f"behind the three readings, which is not the largest per-cell mean.")
 
     def _draw_point_heat(self, lab, maxL, x0, y0, ds, rect):
         """The measured points, or a within-cell field interpolated between them.
@@ -1672,9 +1708,23 @@ class ExploreWindow:
             if n else ""
 
     def _coverage_clause(self, counts, stats, ds):
-        """How much of the coloured area was MEASURED, in words: the laser spots' own area over the
-        area given a colour. On a real cell this is 0.6–1.7 % at seven points — the single most
-        load-bearing fact about the picture, so it is on screen rather than in the notebook only."""
+        """How much of the area this figure covers was MEASURED, in words: the laser spots' own area
+        over that area. On a real cell this is 0.6–1.7 % at seven points — the single most load-bearing
+        fact about the picture, so it is on screen rather than in the notebook only.
+
+        BOTH HALVES ARE THE SAME POPULATION, AND THE SENTENCE SAYS WHICH. In the interpolated readings
+        the numerator is ``point_counts``, which ``render_labelled_field`` appends only in its MAPPED
+        branch, and the denominator is ``mapped_px``, the pixels of those same interpolated cells — so
+        the fraction is a statement about the interpolated cells and nothing else. It used to be
+        printed as a fraction "of the coloured area", which also holds every cell filled flat at its own
+        mean: on the recheck's 60-cell well (3 interpolated, 57 flat) it read 2.4 % where the same
+        fraction over the whole coloured area is 0.78 %, i.e. three times too measured-looking, and in
+        the direction that flatters the picture. The flat cells are not swept under the rug — the head
+        of the same note counts them, and the clause names them as left out — because the rest of this
+        sentence ("what the interpolation predicts there") is true of the interpolated cells only.
+
+        In Measured Points there is no interpolation and the two halves are the whole shaded footprint:
+        every measurement drawn, over every pixel shaded grey."""
         area = float(stats.get("mapped_px") or 0.0) * float(ds) ** 2
         n = int(sum(counts))
         if not area or not n:
@@ -1684,10 +1734,13 @@ class ExploreWindow:
         frac = n * math.pi * (spot / 2.0) ** 2 / area
         frac = min(frac, 1.0)
         if stats.get("mapped"):
-            return (f"The measurements themselves cover {frac * 100.0:.2g} % of the coloured area; the "
-                    f"rest is what the interpolation predicts there — and beyond the outermost points, "
-                    f"towards the cell edge, extrapolates.")
-        return f"The measurements themselves cover {frac * 100.0:.2g} % of the coloured area."
+            return (f"Inside the interpolated cells the measurements themselves cover "
+                    f"{frac * 100.0:.2g} % of the interpolated area (the cells shown flat at their mean "
+                    f"are in neither half of that fraction); the rest is what the interpolation "
+                    f"predicts there — and beyond the outermost points, towards the cell edge, "
+                    f"extrapolates.")
+        return (f"The measurements themselves cover {frac * 100.0:.2g} % of the shaded cell "
+                f"footprint.")
 
     def _scale_clause(self, stats):
         """What the colour scale is, and what is drawn off the top of it.

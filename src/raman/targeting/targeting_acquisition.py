@@ -2389,7 +2389,8 @@ class AcquisitionMixin(_Base):
             return
         rgba, (W, H) = _fill
         from qtpy.QtCore import QRectF as _QRectF_b
-        self._band_overlay_item.setImage(rgba, levels=(0, 255))
+        from raman.core.rgba_overlay import RGBA_LEVELS
+        self._band_overlay_item.setImage(rgba, levels=RGBA_LEVELS)
         self._band_overlay_item.setRect(_QRectF_b(0.0, 0.0, float(W), float(H)))
         self._band_overlay_item.setVisible(True)
         self._update_band_sel_edge()

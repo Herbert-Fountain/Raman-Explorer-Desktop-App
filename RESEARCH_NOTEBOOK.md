@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-439 entries across 4 months, newest first — the same order as the notebook itself.
+440 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 82 entries
+### 2026-09 — 83 entries
 
+- 2026-09-23 — [Four numbers made to mean what they say, and the levels guard widened past Explore](#2026-09-23--four-numbers-made-to-mean-what-they-say-and-the-levels-guard-widened-past-explore)
 - 2026-09-23 — [The canvas the operator reads, and three sentences that counted the wrong things](#2026-09-23--the-canvas-the-operator-reads-and-three-sentences-that-counted-the-wrong-things)
 - 2026-09-23 — [What the within-cell gradient may claim: closing the review's findings](#2026-09-23--what-the-within-cell-gradient-may-claim-closing-the-reviews-findings)
 - 2026-09-23 — [The heat map reads the points inside a cell, not just their average](#2026-09-23--the-heat-map-reads-the-points-inside-a-cell-not-just-their-average)
@@ -474,6 +475,159 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-23 — Four numbers made to mean what they say, and the levels guard widened past Explore
+
+### Motivation
+
+The independent recheck of the within-cell gradient (entry below) came back a second time with four
+remaining findings, all minor, none of them a wrong picture — three sentences that describe the picture
+slightly differently from how they compute it, and one instance of the *already-fixed* auto-levels
+defect still live in a **different window**. This is the last pass before the branch is merged, so each
+one is fixed here rather than carried into the merge as a known-wrong caption.
+
+Two of the four are the same mistake as the overshoot clause fixed in the entry below, which is the
+useful thing to notice: a fraction is a claim about *two* populations, and this note now makes three such
+claims (measured area / coloured area, clipped area / mapped area, clipped cells / drawn cells). Each one
+had to be checked separately; being right about one taught nothing about the others.
+
+### What was implemented
+
+**The coverage clause counts over the area it names.** `_coverage_clause` divides the laser spots of the
+*interpolated* cells (`point_counts`, appended only in `render_labelled_field`'s mapped branch) by the
+*interpolated* area (`mapped_px`) — and printed the result as a fraction "of the coloured area", which
+also holds every cell filled flat at its own mean. The arithmetic is unchanged and the sentence now says
+which cells it is about: *"Inside the interpolated cells the measurements themselves cover 2.4 % of the
+interpolated area (the cells shown flat at their mean are in neither half of that fraction)."* In
+*Measured Points*, where nothing is interpolated, both halves are the whole shaded footprint and the
+clause says *"of the shaded cell footprint"*.
+
+**The default reading says when it clips.** Routing *One Colour per Cell* through the shared percentile
+scale was right, and it introduced clipping into a reading that could not clip before — a maximum is
+never exceeded, a 99th percentile is — while that reading has no standing note at all, because
+`_clear_heat_points()` blanks `_lbl_field` on every cell-mode draw. `_clipped_cells_clause` now writes
+one line when, and only when, a cell it drew is at or above the top of the scale: *"1 of the 60 cell(s)
+coloured here lie at or above the top of the colour scale and are drawn at the top colour: the scale runs
+0 to 124, the 99th percentile of every per-point value and per-cell mean behind the three readings, which
+is not the largest per-cell mean."*
+
+Giving that label a second author made one thing stale: its TOOLTIP is the per-point position-accuracy
+note, and the default reading draws no points, so `_clear_heat_points` now clears the tooltip along with
+the text rather than leaving it to explain the accuracy of measurements this picture does not show.
+
+**The same auto-levels defect, fixed in the Results window.** `results_window._redraw_bf` drew both of
+its overlays — the per-cell group/selection fills and the red membrane outline — with no `levels`.
+Driving the real `ResultsWindow` fixture, `rw._cov.levels` came back `[0, 150]` with the plain green
+measured fills, `[0, 190]` as soon as a group was named and `[0, 255]` with a selection: the *same* green
+painted three different brightnesses and opacities depending on what else was on screen. This was
+pre-existing and outside the reviewed diff, but the commit below claims "every overlay draw now pins
+RGBA_LEVELS", and that claim is now true of the package rather than of one module.
+
+**One constant, and a guard over the whole package.** `RGBA_LEVELS` moved to
+`raman/core/rgba_overlay.py`; `explore_window`, `results_window` and `targeting_acquisition` import that
+object. The static guard moved with it (`raman/core/test_rgba_overlay.py`) and now walks the **AST of
+every non-test module in the package**, not a regex over `explore_window.py`: any `setImage` whose
+argument is visibly an RGBA overlay must pass `levels=RGBA_LEVELS`, every other draw must pin `levels=`
+or pass `autoLevels=False`, and the only two exceptions are named in the guard with their reason (two
+single-channel brightfield *fallback* draws whose whole purpose is to let pyqtgraph pick a stretch when
+no measured levels exist).
+
+### Methodological decisions
+
+**The coverage fraction stays a statement about the interpolated cells, and says so — rather than being
+widened to the whole picture.** Both repairs were available. Measured on the recheck's 60-cell well (3
+cells interpolated from 7 points each, 57 filled flat from 2), the clause printed **2.4 %** — 21 spots of
+1.535 px² over 1 323 interpolated pixels — where the same fraction over the whole coloured area is
+**0.78 %** (135 spots over 26 460 pixels), i.e. three times too measured-looking, and in the direction
+that flatters the picture. Widening it would have made the number honest and the *rest* of the sentence
+false: "the rest is what the interpolation predicts there" is true of the interpolated cells only, and a
+flat cell's pixels are not a prediction but one mean repeated. So the population was named instead, and
+the cells left out of it are named in the same breath — they are already counted in the head of the note
+("57 shown flat at their cell mean"), so the choice hides nothing.
+
+**The cost of the shared scale is a property of the data, not a constant — and the entry below stated a
+fixture's value as if it were the branch's.** That entry put the cost of routing the default reading
+through the shared pool at "92.5 to 94.7, a 2.4 % restretch". That is a true number *about the repo's
+three-cell fixture*, whose per-point values barely spread around their cell means. The pool also carries
+every per-point value, so the restretch grows with **within-cell spread** — the very phenomenon this
+branch exists to show — and it was therefore measured on real data:
+
+| geometry | old top (max per-cell mean) | new top (pooled 99th pct) | restretch | cells clipped |
+|---|---|---|---|---|
+| repo three-cell fixture | 92.5 | 94.7 | **+2.4 %** | 0 |
+| **Herb's well A5**, C–H stretch 2930 ± 50 | 0.088916 | 0.10173 | **+14.4 %** | 0 |
+| Herb's well A5, CH₂ 2850 ± 25 | 0.031651 | 0.033830 | +6.9 % | 0 |
+| Herb's well A5, amide I 1655 ± 50 | 0.019649 | 0.021590 | +9.9 % | 0 |
+| recheck's 60-cell synthetic well | 124.25 | 124.02 | **−0.19 %** | 1 |
+
+The A5 rows are the honest answer to "what does this cost *our* data": 309 cells, 2 115 usable point
+spectra (median 7 per cell), read **read-only** out of the per-point spectra cached by
+`docs/evidence/within-cell-fields-2026-09-23`, with Explore's own arithmetic applied to them — L2
+normalisation of the arPLS-baselined [370, 3100] crop, then a band-window mean, which is what
+`_band_means` and `cell_field_map.located_points` both compute (a per-cell value is the band mean of the
+cell's mean spectrum, and for a window mean that is exactly the mean of its points' window means). The
+median within-cell spread of that quantity in A5 is **61.5 % CV** (IQR 48.6–76.7 %), and at that spread a
+restretch of ~14 % is what the pool implies: measured on a 300-cell synthetic well with the per-cell means
+held fixed, the restretch runs −0.9 % at zero within-cell spread, +7.4 % at 10 % CV, +17.8 % at 20 % and
++62.9 % at 50 %.
+
+**The last row is the one to remember, because it reverses the sign.** On the 60-cell geometry the
+between-cell ramp dominates the pool and the 99th percentile falls *below* the largest per-cell mean —
+top of the scale 124.02 against per-cell means running to 124.25 — so the scale comes **down** and the
+brightest cell is drawn at the top colour with its value clipped. That is not a corner case invented for
+a test: it is what a well looks like when the cells differ from each other more than the points inside
+them do, and it is exactly why the default reading needed the clipping line it was missing. The two
+findings are one phenomenon seen from two sides.
+
+**A guard is only as general as the module it was written in.** The Explore-only regex guard was written
+in the same pass that fixed the Explore draws, and it passed on a package where the identical defect was
+live in `results_window` — the window the operator reads group membership off. Generalising it turned up
+a third site immediately: `targeting_acquisition` drew its focal-band overlay with a hard-coded
+`levels=(0, 255)`, correct but not the shared object, and now imports `RGBA_LEVELS`. The rule is written
+so that a *scalar* image (brightfield, FL plane) may still auto-level, because for a single-channel image
+the display stretch is a legitimate choice; the two places that rely on that are listed in the guard,
+with the branch and the reason.
+
+### Verification
+
+Test-first, all four: each defect was reproduced first by a probe against the real widgets (the
+recheck's 60-cell geometry for the three note/scale findings, the repo's own `ResultsWindow` fixture for
+the levels one) and then by a failing named test.
+
+- `src/raman/app/test_explore_within_cell_gradient.py` — **47 passed** (up from 44): the coverage-clause
+  population, the default reading's clipping line, and its control (a view that clips nothing keeps a
+  blank label, while the same window switched to a clipping build does speak). The clipping test builds a
+  **60-cell** state, because the top of the scale only falls below the largest per-cell mean once the
+  pool is big enough for a percentile to cut below it — the state this reading could not reach before
+  this branch. One existing test changed rather than merely staying green: it asserted the words "of the
+  coloured area", which is the false claim, and now asserts "of the interpolated area"; its arithmetic,
+  which is what proves the population, is untouched.
+- `src/raman/analysis/test_results_window.py` — **12 passed** (up from 9), including a **canvas** test
+  read the way the Explore fix was read: the widget is grabbed and the pixel at the group-A cell is
+  compared with what the RGBA the code wrote composites to over a black brightfield. `setFixedSize` (not
+  `resize`) and a call to `_reveal_results()` are needed to get a painted canvas out of this window,
+  because the build holds its paints with `setUpdatesEnabled(False)` until the first post-resize orient.
+  The selection outline is documented as the case where this defect *hides* — every border pixel is
+  written fully opaque, so auto-levelling happens to be a no-op there — and its real cover is the static
+  guard.
+- `src/raman/core/test_rgba_overlay.py` — **2 passed**: the package-wide AST guard, and that both
+  windows hold the *same* constant object.
+- Near neighbours and guards: `test_explore_window.py`, `test_cell_field_map.py` and
+  `test_results_snapshot.py` (170 passed together with the three files above), the two suites that cover
+  the `targeting_acquisition` band overlay (`test_focal_band_completion.py`,
+  `test_opening_a_slide_cut_well.py`, 29 passed), and the five static guards (57 passed).
+
+**Eight mutation proofs**, one statement at a time, reverted in an in-memory copy of the file's bytes and
+restored byte-for-byte afterwards (never `git checkout` on an unstaged file), with the control run first
+to show all 60 green as committed: the coverage clause's population name (2 red — the new test and the
+corrected old one), the default reading's note being written at all, that note's threshold being *the top
+of the scale* (`>= vmax` → `>= 1.5 × vmax`), the Results cell overlay's levels (3 red: the canvas test,
+the levels test and the guard), the Results selection outline's levels (the guard alone, as documented),
+the band overlay's use of the shared constant, Explore importing that constant rather than defining its
+own equal tuple, and the tooltip being cleared when the reading changes. Every one went red; nothing was
+assumed to be covered.
+
+---
+
 ## 2026-09-23 — The canvas the operator reads, and three sentences that counted the wrong things
 
 ### Motivation
@@ -575,11 +729,14 @@ backwards-compatibility one: a maximum lets **one** outlier cell decide the colo
 in the well (the same 6.3× compression measured on `docs/reference-data` for the per-point case applies
 in kind to the means), while a high percentile flattens nothing and states on screen what it clips. So
 the default reading was changed, deliberately and at the cost of no longer being bit-identical to what
-it drew before this branch. The trade is stated in one number: on the repo's own three-cell fixture the
-top of the default scale moves from 92.5 to 94.7, a 2.4 % restretch of the colorbar that changes no
-cell's *rank* and no cell's value — against a maximum rule that, on a well with one hot cell, puts every
-other cell in the bottom fifth of the colormap. The correction is written into the two entries below
-rather than left to be discovered.
+it drew before this branch. The trade is **not** one number, which is how this entry first stated it: on
+the repo's own three-cell fixture the top of the default scale moves from 92.5 to 94.7, a 2.4 %
+restretch — but that 2.4 % is a property of that fixture, and on Herb's own well A5 the same change is
+**+14.4 %**. Both figures, how they were measured and why they differ are in the entry above (*the cost
+of the shared scale is a property of the data, not a constant*). What holds in every case is what the
+restretch does **not** change: no cell's *rank* and no cell's value — against a maximum rule that, on a
+well with one hot cell, puts every other cell in the bottom fifth of the colormap. The correction is
+written into the two entries below rather than left to be discovered.
 
 The cost of sharing one pool is small and was measured rather than assumed, at the size a real well has
 (300 cells × 7 points × 668 wavenumbers, best of five): the per-point half of the pool

@@ -39,6 +39,8 @@ from qtpy.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QSizePolicy, QGraphicsView,
 )
 
+from raman.core.rgba_overlay import RGBA_LEVELS
+
 
 class ResultsWindow:
     """Builds the Results central widget from the injected bridges/state. One instance is reused;
@@ -350,7 +352,13 @@ class ResultsWindow:
                                int(c[2] * 255), 200)
                 else:
                     lut[ci] = (0, 200, 255, 200)      # plain selection — cyan
-        self._cov.setImage(lut[lab])
+        # levels PINNED: this array is already in display bytes, and left to itself pyqtgraph
+        # auto-levels the item to the array's own min/max on every redraw. The brightest byte here is
+        # whichever alpha happens to be in the picture -- 150 with the plain green measured fills, 190
+        # as soon as a group is named, 200 with a selection -- so the same green was drawn at three
+        # different brightnesses and opacities depending on what else was on screen, and a group colour
+        # at 1.34x the colour asked for. Measured on the real fixture: ``_cov.levels == [0, 190]``.
+        self._cov.setImage(lut[lab], levels=RGBA_LEVELS)
         self._cov.setRect(QRectF(0.0, 0.0, float(Ww), float(Hh)))
         # Red membrane outline of selected cell(s), also built on the strided mask so it stays cheap;
         # the outward dilation bias keeps a thin membrane visible after downsampling.
@@ -362,7 +370,7 @@ class ResultsWindow:
                           & ~_ndi.binary_erosion(m, iterations=1))
                 rgba = np.zeros(m.shape + (4,), dtype=np.uint8)
                 rgba[border] = (255, 0, 0, 255)
-                self._sel_cov.setImage(rgba)
+                self._sel_cov.setImage(rgba, levels=RGBA_LEVELS)
                 self._sel_cov.setRect(QRectF(0.0, 0.0, float(Ww), float(Hh)))
             else:
                 self._sel_cov.clear()
