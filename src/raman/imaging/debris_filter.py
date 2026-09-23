@@ -118,6 +118,12 @@ MAX_OBJECT_PX = 500_000
 LABELS = ("kept", "small", "dark")
 
 
+def _MEASURED_SOURCES():
+    """``image_scale.MEASURED_SCALE_SOURCES``, imported lazily so this module stays import-light."""
+    from raman.imaging.image_scale import MEASURED_SCALE_SOURCES
+    return MEASURED_SCALE_SOURCES
+
+
 def thresholds_for_scale(um_per_px) -> dict:
     """The rule's two AREA cutoffs in pixels for an image of this scale, or a refusal naming the fix.
 
@@ -154,6 +160,68 @@ def thresholds_for_scale(um_per_px) -> dict:
             f"the calibration landmarks or load an image that carries its own scale.")
     return {"min_area_px": int(math.ceil(MIN_AREA_UM2 / (upp * upp))),
             "large_area_px": int(math.ceil(LARGE_AREA_UM2 / (upp * upp)))}
+
+
+def scale_provenance(um_per_px, um_per_px_source):
+    """What the rule may SAY about the scale it is about to convert its µm² cutoffs at.
+
+    ``{"um_per_px", "source", "recorded", "measured", "refusal", "warning"}``. ``refusal`` is a sentence
+    to show the operator INSTEAD of running, ``warning`` one to show while running; either is ``None``
+    when there is nothing to say. The caller runs iff ``refusal`` is None.
+
+    THE DECISION, and why it is not the strict one. The rule's cutoffs are stated in µm²
+    (:data:`MIN_AREA_UM2`), so what they cost in pixels is whatever scale is in force — and on Herb's
+    well A5 that was the objective's 0.754884 µm/px while the operator's own 20-landmark fit said 1.5182,
+    so the stated 450 µm² floor was applied as 1821 µm² and 231 real objects were called debris
+    (measured 2026-09-23, and none of them was ever measured by Raman). Three answers were possible:
+
+    * **Refuse unless the scale was MEASURED** (``image_scale.MEASURED_SCALE_SOURCES``) — rejected. The
+      objective pick is trusted-but-unmeasured and it is what every PDMS slide carries before its
+      landmarks are placed; refusing there would have blocked the operator's actual workflow on every
+      slide, which is a worse failure than a number that can name its origin.
+    * **Refuse when the scale cannot name where it came from** — ADOPTED. A value with no recorded origin
+      is indistinguishable from the pixel-size widget's shipped placeholder
+      (``image_scale.PIXEL_SIZE_DEFAULT_UM``), and a cutoff converted at a placeholder is a cutoff nobody
+      chose. ``measurement_scale`` deliberately returns such a value with a ``None`` source rather than
+      guessing at one, so this is the case the refusal is FOR.
+    * **Warn, and record it** — for a recorded-but-unmeasured origin. The verdicts stand, the operator is
+      told in the log which scale converted the cutoff, and :func:`policy` stores ``um_per_px_measured``
+      beside the number so a reader of a stored verdict can tell the two apart without re-deriving.
+
+    Nothing here re-labels anything: a verdict is judged, stored and re-derived in PIXELS (see this
+    module's header), so this is about what the operator is told and what the record says.
+    """
+    from raman.imaging.image_scale import (MEASURED_SCALE_SOURCES, SCALE_SOURCE_WORDS,
+                                           _positive, source_words)
+    upp = _positive(um_per_px)
+    source = um_per_px_source or None
+    recorded = source in SCALE_SOURCE_WORDS
+    out = {"um_per_px": upp, "source": source, "recorded": recorded,
+           "measured": bool(source in MEASURED_SCALE_SOURCES), "refusal": None, "warning": None}
+    if upp is None:
+        try:
+            thresholds_for_scale(upp)
+        except ValueError as exc:
+            out["refusal"] = str(exc)
+        return out
+    if not recorded:
+        out["refusal"] = (
+            f"the debris rule removes objects below {MIN_AREA_UM2:g} µm², and the {upp:g} µm/px it "
+            f"would convert that with cannot say where it came from — which is indistinguishable from "
+            f"the pixel-size placeholder this app ships. A cutoff converted at a placeholder is a "
+            f"cutoff nobody chose. Pick the imaging objective, enter the well diameter in millimetres, "
+            f"fit the calibration landmarks, or load an image that carries its own scale, then run it "
+            f"again.")
+        return out
+    if not out["measured"]:
+        out["warning"] = (
+            f"The debris rule's {MIN_AREA_UM2:g} µm² and {LARGE_AREA_UM2:g} µm² cutoffs are being "
+            f"converted at {upp:.4f} µm/px, from {source_words(source)} — a trusted number, but not one "
+            f"measured on this image. On these exports the objective formula has been the least "
+            f"trustworthy link in the chain (0.755 µm/px on the 18-well slide, whose wells measure "
+            f"~0.93). The verdicts are judged and stored in PIXELS at that scale and the record says so, "
+            f"so they can be re-derived if a measured scale turns up.")
+    return out
 
 
 def wall_distance_px(x, y, *, cx, cy, r):
@@ -325,6 +393,47 @@ def is_debris(metrics, policy):
     return bool(label != "kept")
 
 
+def count_reversals(cells, um_per_px):
+    """How many STORED debris verdicts the rule would REVERSE if it were re-derived at ``um_per_px``.
+
+    ``{"freed", "become_debris", "not_rederivable", "n_with_a_record"}`` over the cells that carry both a
+    stored ``debris_metrics`` and a stored ``debris_policy``, re-judged by :func:`is_debris` against the
+    SAME policy record with only the two AREA cutoffs replaced. So it is the rule as it was, at another
+    scale, and not a different rule. Nothing is written and no verdict is changed: this function returns
+    numbers, so a caller can OFFER the operator the re-run with the count in front of them instead of
+    performing it for them.
+
+    It counts only objects with a record because only those carry the darkness metrics a verdict needs,
+    and the rule writes a record only for the objects it EXCLUDED — so the population is the exclusions,
+    which is exactly what "how many of the stored verdicts would change" asks about. What that leaves
+    unknown (the objects with no record, whose SIZE is still re-derivable) is counted by
+    ``scale_report.under_scale``, which reports both halves.
+
+    The one counting rule, asked by the reopen warning in ``targeting_session`` and by the reporting CLI,
+    because two implementations of "how many would change" is how the app and the report come to tell the
+    operator two different numbers before a 1412-verdict decision."""
+    from raman.imaging.debris_exclusion import REASON as _DEBRIS
+    thr = thresholds_for_scale(um_per_px)
+    out = {"freed": 0, "become_debris": 0, "not_rederivable": 0, "n_with_a_record": 0}
+    for cell in (cells or []):
+        if not isinstance(cell, dict):
+            continue
+        metrics, pol = cell.get("debris_metrics"), cell.get("debris_policy")
+        if not (isinstance(metrics, dict) and isinstance(pol, dict)):
+            continue
+        out["n_with_a_record"] += 1
+        was = str(cell.get("excl_reason") or "").strip() == _DEBRIS
+        verdict = is_debris(metrics, dict(pol, min_area_px=thr["min_area_px"],
+                                          large_area_px=thr["large_area_px"]))
+        if verdict is None:
+            out["not_rederivable"] += 1
+        elif verdict and not was:
+            out["become_debris"] += 1
+        elif was and not verdict:
+            out["freed"] += 1
+    return out
+
+
 def _whole_px(name, value) -> int:
     """A pixel count for the record, or a refusal that names the offending value.
 
@@ -394,7 +503,14 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
             "background_sample_seed": int(BACKGROUND_SAMPLE_SEED), "remove_dark": bool(remove_dark),
             "validated_um_per_px": float(VALIDATED_UM_PER_PX),
             "um_per_px": None if um_per_px is None else float(um_per_px),
-            "um_per_px_source": str(um_per_px_source) if um_per_px_source else None}
+            "um_per_px_source": str(um_per_px_source) if um_per_px_source else None,
+            # Whether that scale was MEASURED on this image or merely trusted. DERIVED from the source
+            # beside it rather than passed in, so the record cannot contradict itself. The distinction is
+            # the one that mattered on Herb's well A5: the stored floor of 790 px² is 450 µm² at the
+            # objective's 0.754884 and 1821 µm² at the 1.5182 the same well's landmarks fit, so a reader
+            # of the verdict has to be able to tell a table value from a measurement without re-deriving.
+            # See `scale_provenance` for why an unmeasured-but-recorded scale still runs.
+            "um_per_px_measured": bool(um_per_px_source in _MEASURED_SOURCES())}
 
 
 def _settings_from(record, mapping, callee) -> dict:

@@ -1114,7 +1114,8 @@ def read_full_panel(bundle_path: str, view_path: str | None = None, *,
     the same cost the repair pass pays, and the alternative is a second tiff reader that reads a window.
     """
     from raman.session.view_repair import (_bundle_fl_planes, _bundle_well_frame,
-                                           _existing_provenance, _manifest_um_per_px)
+                                           _capture_fit_um_per_px, _existing_provenance,
+                                           _manifest_um_per_px)
     from raman.session.well_view import read_view_obs
 
     prior = _existing_provenance(view_path) if view_path and os.path.exists(view_path) else {}
@@ -1132,7 +1133,12 @@ def read_full_panel(bundle_path: str, view_path: str | None = None, *,
             fluorescence = None if plane is None else plane[None, ...]
     um_per_px = prior.get("um_per_px")
     if um_per_px is None:
-        um_per_px = _manifest_um_per_px(manifest)
+        # This bundle's own fit, then the one measured in another well of its CAPTURE: a crop does
+        # not change um/px, so a sibling of a well that was calibrated gets a scale bar off the
+        # same measurement rather than none at all. The capture record's long-standing "um_per_px"
+        # (via ResolvedSource, the thumbnail bar above) is deliberately NOT read here: it carries no
+        # provenance and no residual and is null on the real index.
+        um_per_px = _manifest_um_per_px(manifest) or _capture_fit_um_per_px(bundle_path)
     obs = None
     if view_path and os.path.exists(view_path):
         try:

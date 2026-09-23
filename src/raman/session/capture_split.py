@@ -790,7 +790,8 @@ def membership_delta(cells, before, after) -> dict:
 
 def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um_per_px,
                       materialize, compute_readouts, save_well, shapes=None,
-                      image_um_per_px=None, image_um_per_px_source=None, wells=None) -> dict:
+                      image_um_per_px=None, image_um_per_px_source=None, fit_um_per_px=None,
+                      wells=None) -> dict:
     """Distribute ONE parent-frame segmentation to its coverslip wells and write each. Qt-free: every
     app action is INJECTED, so the orchestration is testable without the live window.
 
@@ -815,6 +816,11 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
     ``shapes`` is the optional ``{well_id: circle}`` sibling map, passed to
     :func:`split_cells_by_region`: on a well slide a cell outside a well's disc is not written into
     that well, and is counted in ``unassigned`` instead.
+
+    ``fit_um_per_px`` is the slide's landmark fit as a MEASUREMENT (``image_scale.fit_scale`` on the
+    slide's own state), which is not always the same thing as its registration: a committed slide reopens
+    with ``um_per_px`` stood down and its measured pixel size intact. Defaults to ``um_per_px`` when the
+    caller does not distinguish them.
 
     ``image_um_per_px`` / ``image_um_per_px_source`` are the slide's MEASUREMENT scale and the name of
     where it came from, re-injected alongside ``um_per_px`` for the same reason and carrying more of
@@ -843,6 +849,11 @@ def write_slide_wells(state, *, regions, parent_cells, seg_params, landmarks, um
         # THIS well's record: its own if it was segmented again on its own, else the slide-wide one.
         state["seg_params"] = well_seg_params(seg_params, well_id)
         state["um_per_px"] = um_per_px
+        # The slide's fitted SCALE, separately from its registration: a slide whose fit was stood down
+        # (a committed slide, whose um_per_px is None on reopen) still measured its own pixel, and a well
+        # cut from it inherits that measurement. None when the slide never had a fit, which is the
+        # ordinary PDMS case — and a well then CALIBRATED on its own overwrites it with its own fit.
+        state["fit_um_per_px"] = um_per_px if fit_um_per_px is None else fit_um_per_px
         state["image_um_per_px"] = image_um_per_px
         state["image_um_per_px_source"] = image_um_per_px_source
         compute_readouts()

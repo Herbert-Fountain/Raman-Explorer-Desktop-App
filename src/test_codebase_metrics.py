@@ -207,13 +207,23 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 444       # 441→444 on 2026-09-23: the within-cell gradient needs the export to RECORD
-                           #   where each point went, which is two new session keys and three writes:
-                           #   `exported_point_px` + `exported_point_seg` are set by the band export
+MAX_SUBSCRIPTS = 448       # measured after the merge, not inferred by adding the two claims
+                           # 441→448 on 2026-09-23, two builds merged and MEASURED together rather
+                           #   than by adding their two claims:
+                           #   (a) the within-cell gradient needs the export to RECORD where each point
+                           #   went — `exported_point_px` + `exported_point_seg`, set by the band export
                            #   (targeting_acquisition._export_one_band) and restored by the session load
                            #   (targeting_session). Both are unrouted savable keys, so there is no typed
                            #   accessor to migrate to yet; they join the band-lifecycle group
                            #   (band_npts/bands_exported/...) and will move with it.
+                           #   (b) `fit_um_per_px`, the landmark fit's SCALE kept where no export
+                           #   interlock reads it — four writes, each beside the `_state["um_per_px"]`
+                           #   line it has to stay next to (the fit refresh, the export-time re-fit, the
+                           #   bright-field load that clears both, and the session restore) plus the
+                           #   "already said this" guard on the disagreement warning. The field is routed
+                           #   into ImageState, so these are the typed accessor; splitting them off would
+                           #   separate the registration and the measurement at exactly the sites where
+                           #   their being written together is the invariant.
                            # 438→441 on 2026-09-17: merging the µm/px scale split (below).
                            # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
                            # the mixin reads/writes `_state["slide_regions"]` where it previously

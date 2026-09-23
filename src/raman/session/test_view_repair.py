@@ -991,9 +991,45 @@ def _uncalibrated(px=0.363):
                           for i in range(1, 5)]}
 
 
-def test_a_scale_is_recovered_only_when_a_calibration_measured_it():
+def test_the_pixel_size_widgets_number_is_NEVER_recovered_as_a_measurement():
+    """REWRITTEN 2026-09-23. This used to assert that ``_manifest_um_per_px(_calibrated())`` returns
+    0.363 — the manifest's ``pixel_size_um`` — whenever two landmarks were paired. That is the 2026-07-28
+    mistake in a new costume: ``pixel_size_um`` is the hidden pixel-size WIDGET on an ordinary session
+    save, which the landmark fit never touches and which ships at exactly this 0.363, so the "recovered
+    measurement" was the placeholder. Measured on Herb's well A5, whose 20 paired landmarks fit at
+    1.5182 µm/px while that key held 0.363: a rebuilt record drew its 50 µm bar 137.7 px long where the
+    truth is 32.9 px, and reported its cell areas 17.5x too small.
+
+    The scale now comes from the key that means the fit, or from the landmarks themselves — never from
+    this one. Two pairs are not a fit either (they determine a similarity exactly, with no residual and
+    no way to notice a mistyped stage coordinate), so ``_calibrated()`` yields nothing at all."""
     from raman.session.view_repair import _manifest_um_per_px
-    assert _manifest_um_per_px(_calibrated()) == 0.363
+    assert _manifest_um_per_px(_calibrated()) is None
+    assert _manifest_um_per_px(_calibrated(px=0.9)) is None, "any number in that key, not just 0.363"
+
+
+def test_a_recorded_fitted_scale_IS_recovered():
+    """The key that means the fit is read, and it is what a bundle written today carries."""
+    from raman.session.view_repair import _manifest_um_per_px
+    m = dict(_calibrated(), fit_um_per_px=1.37)
+    assert _manifest_um_per_px(m) == 1.37
+    assert _manifest_um_per_px(dict(_uncalibrated(), fit_um_per_px=1.37)) == 1.37, (
+        "a committed well's landmarks are reduced to pixels-only on reopen; its measured scale is not")
+
+
+def test_a_scale_a_bundle_never_recorded_is_RE_DERIVED_from_its_own_landmarks():
+    """A repair must RECOVER a value, not merely avoid losing it (this module's own rule). Three or more
+    paired landmarks are a second, independent source for the fitted scale, which is how the wells
+    already on the operator's disk get their scale back without a retro-edit."""
+    from raman.session.view_repair import _manifest_um_per_px
+    upp = 1.37
+    m = {"pixel_size_um": 0.363,
+         "landmarks": [{"label": f"L{k}", "pixel": [float(x), float(y)],
+                        "stage": [100.0 + upp * x, -50.0 + upp * y]}
+                       for k, (x, y) in enumerate(((10, 10), (900, 20), (20, 700), (880, 690)))]}
+    got = _manifest_um_per_px(m)
+    assert got == pytest.approx(upp, rel=1e-9), got
+    assert got != 0.363
 
 
 def test_an_uncalibrated_well_yields_no_scale_even_though_the_file_holds_a_number():

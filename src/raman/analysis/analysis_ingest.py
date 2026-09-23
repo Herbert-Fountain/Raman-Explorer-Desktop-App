@@ -235,6 +235,10 @@ def build_art_from_merged(recipe):
     groups = recipe.groups
     labels = recipe.labels
     um_per_px = recipe.um_per_px
+    # WHERE that scale came from, carried into the art beside the areas it converts, so a reader of a
+    # µm² number can say which of the four sources produced it (image_scale.SCALE_SOURCE_*) instead of
+    # having to assume. None when nothing recorded an origin, which is itself the answer.
+    um_per_px_source = getattr(recipe, "um_per_px_source", None)
     preprocessor = recipe.preprocessor
     background = _bg.mean_blank_spectrum(point_spectra) if recipe.background_on else None
     excluded_ids = recipe.excluded_ids
@@ -346,6 +350,8 @@ def build_art_from_merged(recipe):
         return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size), dtype=_STORE_DTYPE),
                 "xs": np.zeros(0), "ys": np.zeros(0), "area": np.zeros(0),
                 "area_label": "Cell Area (µm²)" if um_per_px else "Cell Area (px²)",
+                "area_um_per_px": (float(um_per_px) if um_per_px else None),
+                "area_um_per_px_source": um_per_px_source,
                 "point_spectra": {}, "gate_group": {}, "round_id": round_id,
                 "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
                 "spectra_raw": spectra_raw, "point_spectra_raw": {},
@@ -450,6 +456,11 @@ def build_art_from_merged(recipe):
     result = {
         "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
         "area": area, "area_label": area_label,
+        # The scale every µm² above was converted at, and where it came from. Stated rather than
+        # implied: an area in µm² is a physical claim, and the whole content of the 2026-07-29
+        # withdrawal is that a number whose origin cannot be named is not evidence.
+        "area_um_per_px": (float(um_per_px) if um_per_px else None),
+        "area_um_per_px_source": um_per_px_source,
         "point_spectra": pspec, "point_xy": point_xy,
         "gate_group": gate_group, "round_id": round_id,
         "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,

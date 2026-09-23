@@ -147,8 +147,16 @@ def load_real_well(session_zip, config):
             band = _plr.read_merged_npz(npz)
 
     display = manifest.get("display") or {}
+    # The scale a MEASUREMENT taken from this bundle may use, asked of the one rule that answers it
+    # (manifest_scale): the landmark fit the manifest records or its own paired landmarks re-derive,
+    # then the image's own scale. NOT `manifest["pixel_size_um"]`, which this read until 2026-09-23 —
+    # that key is the hidden pixel-size WIDGET on an ordinary session save, so on a real well it handed
+    # back image_scale.PIXEL_SIZE_DEFAULT_UM = 0.363 and every area in every calibration-tier
+    # measurement came out (0.363/1.5182)^2 = 17.5x too small (measured on Herb's well A5).
+    from raman.session.manifest_scale import manifest_measurement_scale as _mms
+    _probe_upp, _probe_src = _mms(manifest)
     state = {"band_results": band, "mosaic_cells": cells, "labels": labels,
-             "um_per_px": manifest.get("pixel_size_um"),
+             "um_per_px": _probe_upp, "um_per_px_source": _probe_src,
              "subtract_background": bool(display.get("subtract_background")),
              "acquisition_sessions": [], "round_view": None}
     built = _ai.build_art_from_merged(_br.recipe_from_explore_state(state, config))

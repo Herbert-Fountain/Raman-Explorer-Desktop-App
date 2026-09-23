@@ -69,7 +69,7 @@ import zipfile
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
-from raman.imaging.image_scale import SCALE_SOURCE_FIT
+from raman.imaging.image_scale import SCALE_SOURCE_CAPTURE_FIT, SCALE_SOURCE_FIT
 from raman.session.shared_capture import SharedCaptureError
 from raman.session.well_view import fl_state_from_planes, write_view_record
 
@@ -466,7 +466,18 @@ def _existing_provenance(view_path: str) -> dict:
                         out[key] = val
             if "um_per_px_source" in names:
                 source = str(z["um_per_px_source"])
-                if source and source != SCALE_SOURCE_FIT:
+                if source == SCALE_SOURCE_CAPTURE_FIT:
+                    # The fit was measured in ANOTHER WELL of this record's capture. It is kept
+                    # under its own key, so the rebuild puts it back in the capture slot and the
+                    # rebuilt record keeps saying where it came from: dropped into
+                    # image_um_per_px_source it would name the objective pick's slot, and
+                    # treated like SCALE_SOURCE_FIT (below) it would be stripped and the number
+                    # would come back as a fit this well does not have.
+                    out.pop("um_per_px", None)
+                    val = float(z["um_per_px"]) if "um_per_px" in names else float("nan")
+                    if np.isfinite(val):
+                        out["capture_fit_um_per_px"] = val
+                elif source and source != SCALE_SOURCE_FIT:
                     out["image_um_per_px_source"] = source
             for key in ("origin", "full_shape"):
                 if key in names:
@@ -489,6 +500,10 @@ def _calibration_ran(manifest) -> bool:
     ``True`` only when at least two landmarks carry BOTH a pixel and a stage coordinate, which is what
     the fit needs to relate the two frames. Anything less and there is no measured scale, whatever the
     manifest's ``pixel_size_um`` says.
+
+    It is a predicate about the LANDMARKS and nothing else. It no longer gates a scale: the scale comes
+    from :func:`_manifest_um_per_px`, which asks the manifest for the fit itself (recorded, or re-derived
+    from those same pairs) rather than pairing this predicate with a number that means something else.
     """
     marks = (manifest or {}).get("landmarks") or []
     paired = [m for m in marks
@@ -497,31 +512,52 @@ def _calibration_ran(manifest) -> bool:
 
 
 def _manifest_um_per_px(manifest):
-    """A bundle manifest's ``pixel_size_um``, but ONLY when a calibration actually measured it.
+    """The LANDMARK FIT's µm/px a bundle manifest can vouch for, or None — never ``pixel_size_um``.
 
-    **This is not simply "read the stored number", and the difference is the whole point.** The pixel
-    size widget in Targeting Setup is HIDDEN and ships at 0.363 (see
-    ``targeting_window``: "the spatial scale is taken from the WITec landmark fit
-    (abs(cal.transform.a)), which overrides this value when the pipeline runs"). So on a well that was
-    never registered against the stage, ``pixel_size_um`` is the shipped DEFAULT sitting untouched in
-    the file, not a measurement of anything.
+    Delegates to :func:`raman.session.manifest_scale.manifest_fit_um_per_px`: the recorded
+    ``fit_um_per_px``, else the fit RE-DERIVED from the manifest's own paired landmarks. That recovery
+    is what this module's own rule demands — a repair must recover a value, not merely avoid losing one —
+    and the landmarks are a second, independent source for the number, so a bundle written before the
+    key existed is repaired to its true fitted scale rather than to nothing.
 
-    Recorded because this function got it wrong first. It was added on 2026-07-28 to recover a
-    ``um_per_px`` an earlier build had overwritten with NaN, and it read the manifest number as
-    provenance. The operator caught the result: their plate drew a 50 um scale bar on a well whose
+    WHAT THIS NO LONGER DOES, and why. It used to return ``manifest["pixel_size_um"]`` whenever two
+    landmarks were paired. On Herb's well A5 (20 paired landmarks, fit 1.5182 µm/px) that key holds
+    0.363 — ``image_scale.PIXEL_SIZE_DEFAULT_UM``, the hidden widget's shipped placeholder, which the
+    landmark fit never touches — so a rebuilt record was handed 0.363 AS the measured scale: a 50 µm
+    bar drawn 137.7 px long where the truth is 32.9 px, and cell areas 17.5x too small. That is the
+    2026-07-28 mistake in a new costume (see the history below), and a scale bar is a claim a reader
+    measures off the page.
+
+    HISTORY, kept because this function got it wrong once already. It was added on 2026-07-28 to recover
+    a ``um_per_px`` an earlier build had overwritten with NaN, and it read ``pixel_size_um`` as
+    provenance. The operator caught the result: their plate drew a 50 µm scale bar on a well whose
     landmarks are all ``{"pixel": None, "stage": None}``, so no fit had ever run and there was no
     calibration behind the number. Recovering a default and calling it a measurement is worse than
-    recovering nothing, because a scale bar is a claim a reader measures off the page.
+    recovering nothing.
 
-    ``None`` therefore means "no scale this file can vouch for", and a well with no scale gets no bar.
-    """
-    if not _calibration_ran(manifest):
-        return None
+    ``None`` therefore still means "no scale this file can vouch for", and a well with no scale gets no
+    bar."""
+    from raman.session.manifest_scale import manifest_fit_um_per_px
+    return manifest_fit_um_per_px(manifest)
+
+
+def _capture_fit_um_per_px(bundle_path):
+    """The µm/px the CAPTURE this bundle is cut from was measured at, or None.
+
+    The same recovery argument as :func:`_manifest_um_per_px` one scope wider: a fit measures the
+    capture, not the well it was placed in, so a sibling with no landmarks of its own has a second,
+    independent source for its pixel size — the experiment index's capture record, itself derived from
+    a well bundle's own paired landmarks (:mod:`raman.session.capture_scale`). Without this a repaired
+    record would write the objective's number back over the measured one and the plate would go on
+    pooling two scales. A refused number does not come back (``capture_fit`` applies the same residual
+    and plausibility tests as a recovery), and None still means "no scale this file can vouch for"."""
+    from raman.session.capture_scale import capture_fit_for_bundle
     try:
-        val = float((manifest or {}).get("pixel_size_um"))
-    except (TypeError, ValueError):
+        detail = capture_fit_for_bundle(bundle_path)
+    except Exception:
+        _logger.debug("could not read the capture scale for %s", bundle_path, exc_info=True)
         return None
-    return val if np.isfinite(val) and val > 0 else None
+    return None if detail is None else detail.get("um_per_px")
 
 
 def _well_hw(manifest, fallback=None):
@@ -965,8 +1001,24 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
     state = {
         "bf_img": bf,
         "mosaic_cells": bundle_cells(bundle_path),
-        # The record first, the bundle manifest second. Never NaN when either can answer.
+        # The record first, the bundle manifest second. Never NaN when either can answer, and the
+        # manifest answer is now the FIT (recorded, or re-derived from its own landmarks) rather than the
+        # pixel-size widget's placeholder — see _manifest_um_per_px.
         "um_per_px": prior.get("um_per_px") or _manifest_um_per_px(manifest),
+        # The fit measured in ANOTHER WELL of this record's capture, in its own slot so the
+        # rebuilt record reports it under its own provenance tag rather than as a fit this well
+        # does not have. RECOVERED, not merely preserved: a sibling of Herb's A5 whose record was
+        # written before the capture's scale was known gets it here (_capture_fit_um_per_px).
+        # WHAT THIS DOES NOT DO, corrected 2026-09-23 after a review finding read the claim that used
+        # to stand here: it does not put a stale plate back on one scale, because a rebuild only ever
+        # runs on a record `record_needs_repair` calls stale, and that predicate looks at the
+        # fluorescence column and the two thumbnails and never at the scale. Extending it was
+        # measured and rejected — a rebuild re-reads the capture's 770 MB bright field per well —
+        # so the comparison table resolves the capture's scale WHEN IT READS a record instead
+        # (capture_scale.record_with_capture_fit). This line is what keeps a rebuild that runs for
+        # some other reason from writing the objective's number back over the measured one.
+        "capture_fit_um_per_px": (prior.get("capture_fit_um_per_px")
+                                  or _capture_fit_um_per_px(bundle_path)),
         # The measurement scale a well with no landmark fit reports its cell areas at, and the name of
         # where it came from. Carried for the same reason as the fit above, and needed more often: the
         # slide this build exists for has no landmarks at all.

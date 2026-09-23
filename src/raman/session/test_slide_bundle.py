@@ -138,7 +138,19 @@ def test_a_colour_without_its_file_is_recorded_but_not_embedded(tmp_path):
 
 def test_write_well_bundle_without_landmarks_reports_no_calibration(tmp_path):
     """A slide with no WITEC stage coordinates yet must NOT report a usable pixel size — the guard's
-    whole reason for existing (0.363 is a hidden widget's default, not a measurement)."""
+    whole reason for existing (0.363 is a hidden widget's default, not a measurement).
+
+    REWRITTEN 2026-09-23 to the key that now means the fit. ``_manifest_um_per_px`` no longer reads
+    ``pixel_size_um`` at all: on an ordinary session save that key is the hidden pixel-size WIDGET, and
+    reading it handed Herb's well A5 the shipped 0.363 AS its measured scale. It reads ``fit_um_per_px``,
+    which only a fitted scale is ever written to — so what this test now shows is that a bundle which
+    states no fitted scale yields none, whatever ``pixel_size_um`` happens to hold.
+
+    The ``um_per_px=0.42`` passed below is a scale the CALLER states is the fit, and it is reported as
+    such: that number is not derivable from anything else in the bundle and a caller is not second-guessed
+    about it. A committed slide is exactly this case — its landmarks are reduced to pixels-only on reopen
+    while its measured pixel size is intact — so gating the key on the landmarks would throw the
+    measurement away again."""
     bf, fl = _capture(tmp_path)
     out = tmp_path / "A4.zip"
     sb.write_well_bundle(out, bf_path=bf, crop_hw=(100, 120),
@@ -146,7 +158,18 @@ def test_write_well_bundle_without_landmarks_reports_no_calibration(tmp_path):
                          landmarks=[], um_per_px=0.42, fl_channels=sb.slide_fl_channels(fl))
     man, _members = _manifest_and_members(out)
     assert vr._calibration_ran(man) is False
-    assert vr._manifest_um_per_px(man) is None
+    assert man["fit_um_per_px"] == 0.42 and vr._manifest_um_per_px(man) == 0.42
+    # A well cut from a slide that has NO fit — the ordinary PDMS case, and Herb's slide's case — states
+    # none, and the placeholder standing in pixel_size_um is not read in its place.
+    out2 = tmp_path / "A5.zip"
+    sb.write_well_bundle(out2, bf_path=bf, crop_hw=(100, 120),
+                         labels=np.zeros((100, 120), np.int32), cells=_cells(),
+                         landmarks=[], um_per_px=None, fl_channels=sb.slide_fl_channels(fl))
+    man2, _m2 = _manifest_and_members(out2)
+    assert man2["fit_um_per_px"] is None
+    man2["pixel_size_um"] = 0.363
+    assert vr._manifest_um_per_px(man2) is None, (
+        "the pixel-size placeholder was read back as a measured scale")
 
 
 def test_write_well_bundle_carries_per_cell_fluorescence_into_the_table(tmp_path):

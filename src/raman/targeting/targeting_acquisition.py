@@ -2084,6 +2084,9 @@ class AcquisitionMixin(_Base):
         except Exception as exc:
             return f"ERROR: calibration failed — {exc}"
         self._state["um_per_px"] = abs(cal2.transform.a)
+        # The same number in the measurement-only slot, so this fit is the scale the well's areas are
+        # reported at after the session is saved and reopened (image_scale.fit_scale).
+        self._state["fit_um_per_px"] = abs(cal2.transform.a)
         # Hard RMS abort (moved here from the retired Run-pipeline path): a bad
         # calibration would place every target off its cell, so refuse rather
         # than write coordinates the laser can't trust.

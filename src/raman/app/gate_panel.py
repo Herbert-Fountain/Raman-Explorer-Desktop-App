@@ -104,7 +104,13 @@ _TIER_B = ("#FBF3DD", "#6B5A1E", "#C99A2E")
 #: operator's reference software.
 _COLUMNS = ("Well", "Cells", "Omitted", "Debris Removed", "Measured", "No Reading",
             "Positive", "% Positive of Measured", "Negative", "% Negative of Measured", "Median",
-            "Median Area (µm²)", "Mean Area (µm²)", "Area SD (µm²)", "Area Range (µm²)")
+            "Median Area (µm²)", "Mean Area (µm²)", "Area SD (µm²)", "Area Range (µm²)",
+            # The µm/px each row's areas were converted at, and where it came from. Beside the areas
+            # rather than only in a tooltip: since a landmark fit persists per well (2026-09-23), two
+            # wells of one slide can legitimately stand at different scales, and the table then held
+            # 2,101.3 and 1,081.1 µm² for IDENTICAL 576 px² objects in one column with nothing on screen
+            # or in the exported file saying why (review finding, 2026-09-23). A tooltip is not a record.
+            "Pixel Size (µm/px)", "Pixel Size From")
 
 #: Every column except the well name holds a number, and numbers line up on the right so a column of
 #: them can be compared by eye down the plate. Applied to the header cells too, not only the body.
@@ -151,6 +157,16 @@ _COLUMN_HELP = {
                        "areas are right-skewed and the two answer different questions.",
     "Area SD (µm²)": "The standard deviation of those areas, over n-1: these cells are a sample of "
                      "the well's population, not the population.",
+    "Pixel Size (µm/px)": "The microns per pixel this row's areas were converted at, for THIS well. "
+                          "Two wells of one slide can legitimately differ. One may be calibrated with "
+                          "landmarks and another taken from the objective you picked, and areas in µm² "
+                          "converted at different scales are not comparable. So the number travels "
+                          "with the row and into the exported file. The no value marker means this "
+                          "well has no pixel size from any source and its areas are not reported.",
+    "Pixel Size From": "Where that pixel size came from: the landmark fit, the image file's own "
+                       "metadata, the imaging objective you picked, or the well diameter you entered. "
+                       "The objective is a table value for the lens rather than a measurement of this "
+                       "image, which on these exports has been the least reliable link in the chain.",
     "Area Range (µm²)": "The smallest and largest of those areas. The no value marker in any area "
                         "column means this well has no area to report. Either it has no pixel size "
                         "from any source, so its areas cannot be put in microns, or none of its cells "
@@ -169,6 +185,12 @@ _NO_VALUE = "—"
 def _count(value) -> str:
     """A count, with thousands separators. A 24-well plate reaches five figures pooled."""
     return f"{int(value):,}"
+
+
+def _scale(value) -> str:
+    """A µm/px, to three decimals, or the no-value marker. Three because the plate mixes scales that
+    differ in the second (1.910 against 1.370) and a reader has to be able to tell them apart."""
+    return _NO_VALUE if not value else f"{float(value):.3f}"
 
 
 def _percent(value) -> str:
@@ -230,6 +252,13 @@ _CELL_TEXT = {
     # the whole reason this module's house guard forbids one in any authored string.
     "Area Range (µm²)": lambda w: (_NO_VALUE if w["area_min"] is None
                                    else f"{_area(w['area_min'])} to {_area(w['area_max'])}"),
+    "Pixel Size (µm/px)": lambda w: _scale(w["area_um_per_px"]),
+    # str(), like "Well" above: a source read back out of a saved view record arrives as a numpy text
+    # scalar, and handing one of those to QTableWidgetItem picks its INT overload and raises
+    # OverflowError ("Value well_geometry exceeds limits of type int") -- caught by the slide_wells
+    # GUI flow, which reads real view records where a unit test's plain str hid it.
+    "Pixel Size From": lambda w: (str(w["area_scale_source"] or _NO_VALUE) if w["area_um_per_px"]
+                                  else _NO_VALUE),
 }
 
 #: The same rows for the CSV, under the same headers, but WITHOUT the display formatting: "1,965" in
@@ -256,6 +285,11 @@ _CSV_VALUE = {
     "Area SD (µm²)": lambda w: "" if w["area_sd"] is None else round(w["area_sd"], 1),
     "Area Range (µm²)": lambda w: ("" if w["area_min"] is None
                                    else f"{w['area_min']:.1f}-{w['area_max']:.1f}"),
+    # Three decimals in the file as on screen: the difference this column exists to show is a factor,
+    # and 1.910 against 1.370 rounds to the same number at one.
+    "Pixel Size (µm/px)": lambda w: ("" if not w["area_um_per_px"]
+                                     else f"{float(w['area_um_per_px']):.3f}"),
+    "Pixel Size From": lambda w: (str(w["area_scale_source"] or "") if w["area_um_per_px"] else ""),
 }
 
 #: Z order inside the histogram. The threshold line is the control the operator drags, so it is drawn
@@ -886,6 +920,16 @@ class GatePanel(QWidget):
         if missing:
             note += (f" No reading at all in {', '.join(missing)}. Those wells are shown but not "
                      f"counted.")
+        # The pooled numbers are the ones a reader takes away, and they average µm² converted at
+        # different scales when the plate holds more than one. Said here, beside the totals, because
+        # that is where the mixing happens; per row it is now a column (_COLUMNS).
+        scales = sorted({round(float(w["area_um_per_px"]), 6) for w in wells if w["area_um_per_px"]})
+        if len(scales) > 1:
+            note += (f" These wells stand at {len(scales)} different pixel sizes ("
+                     + ", ".join(f"{s:.3f}" for s in scales) +
+                     " µm per pixel), so the areas in µm² above were converted at different scales and "
+                     "the pooled size figures mix them. Each row names its own, and so does the "
+                     "exported file.")
         no_scale = result["wells_without_scale"]
         if no_scale:
             # Names the wells AND what to do about it: a size column full of dashes with no reason
@@ -957,6 +1001,13 @@ class GatePanel(QWidget):
             w.writerow(["# % Negative of Measured = Negative / Measured x 100; the two add to 100"])
             w.writerow([f"# area unit: {AREA_UNIT}; a well with no recorded pixel size exports an "
                         f"empty area field rather than pixels"])
+            # Every well's scale, in the file, because µm² from different scales cannot be pooled and a
+            # CSV outlives the window that made it. Two wells of one slide can legitimately differ.
+            w.writerow(["# scales: " + "; ".join(
+                f"{row['well_id']} "
+                + (f"{float(row['area_um_per_px']):.3f} {str(row['area_scale_source'] or 'unrecorded')}"
+                   if row["area_um_per_px"] else "no pixel size")
+                for row in result["wells"])])
             w.writerow(["# Debris Removed counts exclusions the debris rule made; they are ALREADY "
                         "inside Omitted, and an empty field means the well's record stores no reason"])
             w.writerow(list(_COLUMNS))

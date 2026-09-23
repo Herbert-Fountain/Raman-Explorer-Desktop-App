@@ -83,6 +83,11 @@ def slide_wells_report_lines(report) -> list:
     if report.get("index_error"):
         lines.append((f"ERROR: the experiment index could not be written: {report['index_error']}",
                       "red"))
+    # Two wells of one capture that measured its pixel size differently. Said HERE because this is where
+    # the operator is standing when the fits reach the capture record; until 2026-09-23 the sync's report
+    # was discarded by both of its call sites and the clash reached the python log alone (review finding).
+    for said in (report.get("scale_disagreements") or []):
+        lines.append((said, "red"))
     return lines
 
 
@@ -982,19 +987,66 @@ class SlideRegionsMixin(_Base):
 
     def _show_image_scale(self, upp, said, push_widget=True):
         """Put a scale that just went into force where the operator reads it — the green scale label —
-        and into the hidden pixel-size widget, through which the scale bar is drawn and the segmentation
-        diameter is converted. The objective and metadata writers already do both; the wells did
-        neither, so the label kept naming the objective while the wells' scale was in force.
+        and into the hidden pixel-size widget, through which the scale bar is drawn. The objective and
+        metadata writers already did both; the wells did neither, so the label kept naming the objective
+        while the wells' scale was in force.
+
+        THE ONE FUNNEL for the IMAGE's scale, which is why it also re-states the scale in force
+        (:meth:`_restate_scale_in_force`). Until 2026-09-23 that restatement ran only from
+        ``_refresh_fit_accuracy`` — only on a landmark EDIT — so in the operator's own order (calibrate
+        first, pick the objective after) the >10% fit-vs-image disagreement came into existence with the
+        log silent and the fit readout green. Measured three times in the real window: a 1.3700 µm/px fit
+        standing, 10x picked, ``scale_disagreement`` +0.81 with an area factor of 3.29, and nothing said
+        (review finding, 2026-09-23).
 
         ``push_widget`` is False on a reopen: the widget was saved with the session and the recorded
         segmentation diameter was restored against it, which a new value would re-derive."""
         spin = getattr(self, "_pxsz_spin", None)
         if push_widget and spin is not None and upp:
             spin.setValue(float(upp))
+        # Remembered so the label can be REPAINTED later — when a fit arrives and supersedes this scale,
+        # or goes away — without this method having to be called again to supply the words.
+        self._image_scale_said = (upp, said)
+        self._paint_image_scale_label()
+        self._restate_scale_in_force()
+
+    def _paint_image_scale_label(self):
+        """The green "Scale: … µm/px (…)" line under the bright field, SAYING when it has been superseded.
+
+        This is the most prominent pixel-size statement in Targeting Setup and, unqualified, it was the
+        misleading one: with a landmark fit of 1.3700 µm/px in force for every area and for the debris
+        cutoff, it read "Scale: 0.7549 µm/px  (10x (0.3), Keyence objective)" with no marker, while the
+        truthful "Pixel size in force: …" sentence sat 700 px lower, below the fold, at the bottom of the
+        Slide Wells group (review finding, 2026-09-23). The task asked for one short, ALWAYS-VISIBLE
+        statement of the scale in force; this is the label that cannot be missed, so the supersession is
+        stated here rather than only where it was already said.
+
+        It names the image's scale FIRST and still names it, because it is a fact about the file and the
+        optics and the operator may well have set it themselves — the fit does not make it wrong, only
+        not the one in force.
+
+        THE FIT IT COMPARES IS THE ONE IN FORCE, own or inherited (``measured_fit_scale``), and the clause
+        names it in words (``in_force_words``). Reading the well's OWN fit only put the same finding back in
+        the default case of 14 of Herb's 15 wells: no landmarks of their own, their capture measured at
+        1.5182 µm/px in well A5, and this label showing the objective's 0.7549 with no marker while the
+        scale bar drawn over the same image came from ``measurement_scale``, 2.011x away (review finding,
+        2026-09-23)."""
+        from raman.imaging.image_scale import in_force_words, measured_fit_scale
         lbl = getattr(self, "_lbl_bf_scale", None)
-        if lbl is not None:
-            lbl.setText(f"Scale: {float(upp):.4f} µm/px  ({said})" if upp else "")
-            lbl.setVisible(bool(upp))
+        if lbl is None:
+            return
+        upp, said = getattr(self, "_image_scale_said", (None, ""))
+        if not upp:
+            lbl.setText("")
+            lbl.setVisible(False)
+            return
+        text = f"Scale: {float(upp):.4f} µm/px  ({said})"
+        fit, _fit_source = measured_fit_scale(self._state)
+        if fit is not None and float(fit) != float(upp):
+            text += (f"  —  superseded for measurements by {in_force_words(self._state)}, "
+                     f"{float(fit):.4f} µm/px")
+        lbl.setText(text)
+        lbl.setVisible(True)
 
     # --- Find Wells ------------------------------------------------------------------------------
 
@@ -1956,7 +2008,8 @@ class SlideRegionsMixin(_Base):
         """
         from raman.imaging.image_scale import (
             SCALE_SOURCE_METADATA as _META, SCALE_SOURCE_OBJECTIVE as _OBJ,
-            SCALE_SOURCE_WELL_GEOMETRY as _WG, SCALE_SOURCE_WORDS, measurement_scale)
+            SCALE_SOURCE_WELL_GEOMETRY as _WG, SCALE_SOURCE_WORDS,
+            in_force_words as _in_force_words, measurement_scale)
         from raman.imaging.debris_filter import MIN_AREA_UM2
         spin = getattr(self, "_slide_wells_diameter_mm", None)
         if spin is None:
@@ -1979,8 +2032,10 @@ class SlideRegionsMixin(_Base):
             return (f"{entered[0].upper()}{entered[1:]} implies {wells:.4f} µm/px, but nothing is using "
                     f"it yet: this slide still carries no pixel size. To measure this slide with its "
                     f"wells, {_REENTER_THE_DIAMETER}; or pick the imaging objective.")
-        origin = (entered if source == _WG and entered else
-                  SCALE_SOURCE_WORDS.get(source, "a source that was not recorded"))
+        # `in_force_words` and not the bare table entry: under the 2026-09-23 rule the scale in force in a
+        # cut well may be the fit measured in ANOTHER well of the same capture, and that has to be said
+        # here — "from the landmark fit" in a well whose every landmark row is empty is a false statement.
+        origin = (entered if source == _WG and entered else _in_force_words(self._state))
         said = (f"Pixel size in force: {float(in_force):.4f} µm/px, from {origin}. Every cell area on "
                 f"this slide is reported in µm² through it, and the debris rule's {MIN_AREA_UM2:g} µm² "
                 f"cutoff is converted with it.")
@@ -1996,6 +2051,16 @@ class SlideRegionsMixin(_Base):
                      f"away — check that diameter and {SCALE_SOURCE_WORDS.get(source, 'that scale')}.")
             said += {_META: " The image's own metadata stands over the wells.",
                      _OBJ: f" To measure with the wells instead, {_REENTER_THE_DIAMETER}."}.get(source, "")
+        # THE OTHER cross-check, and the one that was missing: the landmark fit against the image's own
+        # scale. Herb's well A5 held a 20-landmark fit at 1.5182 µm/px and an objective's 0.754884 in the
+        # same bundle, 101% apart, and this line stated one of them and said nothing about the other —
+        # while the debris rule converted its 450 µm² cutoff at the smaller one and discarded 231 real
+        # objects. Appended whichever of the two is in force, because the operator needs to see the
+        # disagreement, not only the winner.
+        from raman.imaging.image_scale import scale_disagreement_sentence as _disagree
+        _said = _disagree(self._state)
+        if _said:
+            said += " " + _said
         return said
 
     def _refresh_slide_regions_summary(self):
@@ -2037,12 +2102,21 @@ class SlideRegionsMixin(_Base):
             _scope_sync = getattr(self, _sync_name, None)
             if callable(_scope_sync):
                 _scope_sync()
-        if not regions and not dupes and not offframe:
-            summary.setVisible(False)
-            coverage.setVisible(False)
-            return
         from raman.session.capture_split import landmark_coverage, region_size_notice
         from raman.imaging.image_scale import measurement_scale
+        if not regions and not dupes and not offframe:
+            # NO OUTLINES, but possibly a scale — which is the state a WELL CUT FROM A SLIDE opens in: its
+            # bundle carries its own circle and no `slide_regions`, so this panel used to hide altogether
+            # and the opened well stated its pixel size NOWHERE. That is the well Herb's areas were wrong
+            # in. The scale in force is a fact about the image on screen, not about the outlines drawn on
+            # it, so it is said here too — and with it the fit-vs-image disagreement, which is the line
+            # that would have caught A5's 4.04x. Still hidden when there is no scale and nothing to warn
+            # about, so an untouched slide shows an untouched panel.
+            _said_alone = self._well_scale_text()
+            summary.setText(_said_alone)
+            summary.setVisible(bool(_said_alone))
+            coverage.setVisible(False)
+            return
         # The size rule is stated ONCE, in capture_split, and it is shape-aware: handed the circle map
         # it judges each well against the median DIAMETER. Handed only the boxes — as this call site
         # used to be — it compares integer crops, which differ by a pixel between any two

@@ -868,13 +868,13 @@ class DisplayMixin(_Base):
             umpp = _iscale.keyence_um_per_px(mag, binning=binning, zoom=zoom)
         except ValueError:
             return
-        self._pxsz_spin.setValue(umpp)           # valueChanged → _refresh_scale_bar (live bar)
         self._state["image_um_per_px"] = umpp
         self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_OBJECTIVE
-        _lbl = getattr(self, "_lbl_bf_scale", None)
-        if _lbl is not None:
-            _lbl.setText(f"Scale: {umpp:.4f} µm/px  ({combo.currentText()}, Keyence objective)")
-            _lbl.setVisible(True)
+        # Through the ONE funnel (_show_image_scale), which pushes the hidden pixel-size widget, paints
+        # the green label — with the "superseded by the landmark fit" clause when one stands — and
+        # re-states the scale in force. Writing the label here instead is how picking an objective after
+        # calibrating left a +81% disagreement unsaid (review finding, 2026-09-23).
+        self._show_image_scale(umpp, f"{combo.currentText()}, Keyence objective")
         self._mark_dirty()
         # The Slide Wells summary states the scale IN FORCE, so it is re-stated now and not at the panel's
         # next refresh: after a re-pick it went on reading "Pixel size in force: 0.9244 µm/px, from the
@@ -1763,20 +1763,35 @@ class DisplayMixin(_Base):
         _sc = res.get("scale") or {}
         _umpp = float(_sc["um_per_px"]) if _sc.get("um_per_px") else None
         self._state["um_per_px"] = None                 # registration: a new image has none, ever
+        # ...and the fitted SCALE with it. This is the ONE writer that clears `fit_um_per_px`: the fit
+        # refresh deliberately leaves it (a cleared landmark table does not change the optics), so a new
+        # image is the only event that really invalidates it. Unconditional for the same reason as the
+        # three lines around it — `_state` is one AppState reused for the whole run, so a skipped
+        # assignment keeps the PREVIOUS image's µm/px and reports every cell area in the new image at it.
+        self._state["fit_um_per_px"] = None             # a different image has no fit of its own
+        # ...and the fit measured in another well of the same CAPTURE with it, through its one writer, so
+        # the scale and the provenance of the well it was measured in cannot come apart. The
+        # same argument one scope wider, and the more dangerous case of it: the file just loaded may be no
+        # part of that capture at all, and an inherited scale arrives with a sentence naming a well, a
+        # landmark count and a residual that are all about ANOTHER image. It also SUPPRESSED the "this
+        # image carries no pixel scale of its own" line below, because a scale was still in force
+        # (review finding, 2026-09-23). The ImageState routing clears it on a well SWAP; a bright-field
+        # load inside the open well is not one.
+        _iscale.remember_capture_fit(self._state, None)
         self._state["image_um_per_px"] = _umpp          # measurement scale (None when the file has none)
         self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_METADATA if _umpp else None
+        # The widget is set HERE and not by the funnel below, because this is the one path that pushes
+        # the shipped PLACEHOLDER: an image with no scale of its own must fall back to the neutral
+        # default and never to the last image's number.
         self._pxsz_spin.setValue(_umpp if _umpp else _iscale.PIXEL_SIZE_DEFAULT_UM)
-        _lbl_sc = getattr(self, "_lbl_bf_scale", None)
+        _obj = _sc.get("objective")
+        _said = f"{_obj}, from image metadata" if _obj else "from image metadata"
         if _umpp:
-            _obj = _sc.get("objective")
-            _txt = f"Scale: {_umpp:.4f} µm/px" + (f"  ({_obj}, from image metadata)" if _obj
-                                                  else "  (from image metadata)")
-            self._log(f"  {_txt}")
-            if _lbl_sc is not None:
-                _lbl_sc.setText(_txt)
-                _lbl_sc.setVisible(True)
-        elif _lbl_sc is not None:
-            _lbl_sc.setVisible(False)
+            self._log(f"  Scale: {_umpp:.4f} µm/px  ({_said})")
+        # One funnel for the green label (_show_image_scale), so a scale that is later superseded by a
+        # landmark fit is marked as such wherever it was stated. push_widget is False: the line above
+        # already set it, including the placeholder case this funnel deliberately will not push.
+        self._show_image_scale(_umpp, _said, push_widget=False)
         self._update_corner_ui()
         self._lbl_next_corner.setText(f"Next: {self._CORNER_LABELS[0]}")
         self._lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
