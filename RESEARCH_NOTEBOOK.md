@@ -19,9 +19,9 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-444 entries across 4 months, newest first — the same order as the notebook itself.
+445 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 87 entries
+### 2026-09 — 88 entries
 
 - 2026-09-23 — [Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard](#2026-09-23--three-red-tests-nobody-ran-and-the-181-cell-size-defect-they-were-supposed-to-guard)
 - 2026-09-23 — [Merging two builds that both grew the same ceiling: measure, never add the claims](#2026-09-23--merging-two-builds-that-both-grew-the-same-ceiling-measure-never-add-the-claims)
@@ -31,6 +31,7 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-09-23 — [The heat map reads the points inside a cell, not just their average](#2026-09-23--the-heat-map-reads-the-points-inside-a-cell-not-just-their-average)
 - 2026-09-23 — [The scale in force has to be stated where the operator is looking, counted over every object, and recorded against the CAPTURE it was measured on — and only for the image it measured](#2026-09-23--the-scale-in-force-has-to-be-stated-where-the-operator-is-looking-counted-over-every-object-and-recorded-against-the-capture-it-was-measured-on--and-only-for-the-image-it-measured)
 - 2026-09-23 — [A landmark fit's pixel size is a measurement, and it is now recorded](#2026-09-23--a-landmark-fits-pixel-size-is-a-measurement-and-it-is-now-recorded)
+- 2026-09-23 — [The within-cell "chemical field" in well A5 is the intensity map, not composition](#2026-09-23--the-within-cell-chemical-field-in-well-a5-is-the-intensity-map-not-composition)
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
 - 2026-09-22 — [How many cells to collect per well, and one point list per well](#2026-09-22--how-many-cells-to-collect-per-well-and-one-point-list-per-well)
@@ -1965,6 +1966,112 @@ the no-matched-cells branch of the art naming its scale, and a dropped ASCII spe
   `isascii()`, which a dropped spelling still satisfies via the escape fallback, so removing an entry
   left it green. Both the `²` and the `µ` entries were then mutated out one at a time and the test went
   red each time. Re-run on the real bundle under `PYTHONIOENCODING=cp437`: the full report prints.
+## 2026-09-23 — The within-cell "chemical field" in well A5 is the intensity map, not composition
+
+### Motivation
+
+The request was to plot the chemical field in each cell, for each peak and region, and see whether
+anything interesting showed up. Preliminary measurements on well A5 of "Doxo Aquisition Test Attempt 2
+9_22_26" had already found something that looked very interesting indeed: within a cell the C–H stretch
+falls steeply with distance from the centroid (median within-cell Spearman ρ ≈ −0.74, in 97 % of cells),
+and the C–H and the 1097 cm⁻¹ bands move together at r ≈ +0.93. Read naively that is a centre-to-edge
+chemical gradient in single cells. The job was to find out whether it is one, and it is not. The analysis
+is written up with its figures in `docs/evidence/within-cell-fields-2026-09-23/` (README for provenance,
+REPORT.md for the argument); this entry records what was decided and why.
+
+### What was implemented
+
+A self-contained analysis that regenerates every figure and every number **from the well zip alone**:
+`docs/evidence/within-cell-fields-2026-09-23/reproduce.py` plus the stages under `_reproduce/`. It reads
+`A5.zip` read-only, uses the repo's own `raman` package for the arPLS baseline, the Whitaker–Hayes spike
+detector, the landmark registration and the kriging, and writes six figures (light and dark, PNG and PDF)
+together with `numbers.json`, from which every number printed on a figure is read back — no number is
+typed into figure code. The committed folder is 6.9 MB; the intermediate arrays are cached and git-ignored.
+
+The finding, in one line: the within-cell pattern is **how much signal came back**, not what the cell is
+made of. The C–H amount falls with distance at median ρ = −0.745 [95 % cluster-bootstrap −0.786, −0.697]
+in 141 of 142 cells; a surrogate carrying the real per-point intensity factor, the real noise, the real
+geometry and the real ragged point counts but **zero within-cell composition variation** reproduces
+−0.733 of that, 98 %, p = 0.18. The substrate residual at glass 1097 — which cannot be cell chemistry —
+falls just as steeply (−0.685) and its per-cell kriged field agrees with the C–H field at ρ = +0.93. Of
+sixteen quantities screened only three are scale-independent enough to be tested at all, and all three
+are flat. The project-mandated lipid/protein contrast log₂(CH₂ 2850 / CH₃ 2960) is null at +0.006
+[−0.064, +0.102] with a **measured** detection ceiling of 0.099 log₂ units at 80 % power.
+
+### Methodological decisions — these affect the quantitative data
+
+**The band amplitude estimator was changed, and this is the most important decision here.** The obvious
+estimator — the window mean of the substrate-removed cell part — *fails its own band-free control*: run
+on the null window 2000–2100, where the truth is zero, it returns ρ = +0.673 against distance. The cause
+is not the arPLS baseline (on the baselined spectrum that window carries ≈ +0.003 counts per count of
+signal, positive and negligible); it is the **free constant in the NNLS design**, which absorbs a term
+proportional to the cell signal. A window mean sees that constant; a zero-sum local-flank functional is
+algebraically blind to it, and returns −0.109 on the same window. Every band amplitude in this analysis
+is therefore a **local-flank height**: window mean minus the straight line through two flanking windows.
+Anyone reusing this pipeline must run the band-free control before trusting a ratio.
+
+**Scale.** Distances use 1.518 190 9 µm/px from the 20-landmark similarity fit (mean residual 1.96 µm),
+never the manifest's stored `pixel_size_um = 0.363`, which is `PIXEL_SIZE_DEFAULT_UM` — a hidden widget's
+shipping default this manifest never overwrote, and 4.18× too small. The fitted value is confirmed
+independently by dividing this zip's own `results.csv` cell areas by the label pixel counts. All headline
+statistics are rank statistics and so are invariant to the factor; only the quoted micrometres depend on it.
+
+**Substrate.** Removed per point by non-negative least squares on [cell reference, mean of the six
+*measured* blanks, constant]. The blanks are the only measured substrate in the file. Total signal was
+deliberately **not** used as the confound covariate, because it is glass-dominated and under-corrects.
+
+**Unit of inference is the cell, never the point.** 2 115 usable spectra are not 2 115 observations. Per
+cell a Spearman ρ; across cells the median with a 95 % cluster-bootstrap interval resampling whole cells;
+a studentized T; and a family-wise |T| threshold of 2.95 measured as the 95th percentile of the family
+maximum over 2 000 within-cell permutations of the geometric coordinate. Point index is never used as a
+distance coordinate, because 60 of the 309 cells have holes in their sub-index run.
+
+**A pre-registered scale gate decides admissibility.** A quantity may be tested against geometry only
+after its within-cell rank correlation with log(intensity factor) is shown to sit inside ±0.15. Amide I ÷
+C–H fails at +0.586 and is recorded as a documented casualty rather than as chemistry — it is the largest
+apparent fingerprint gradient in the data and it survives every robustness gate, which is precisely why
+the gate has to come first.
+
+**Refusals, all deliberate.** No C–H-region composition claim is possible at all, because the C–H region
+*is* the scale axis — a cost accepted rather than worked around. No nucleic-acid or nucleus claim: DNA 785
+sits below the measured blanks. Phe 1004 is labelled "inside the blank range", **not** substrate: the six
+blanks have no local peak at 1004 and the cell-minus-blank excess peaks cleanly at 1003.6 cm⁻¹; what is
+true is only that 20 % of cell points exceed the brightest blank, so no per-point claim is possible. And
+no interpolated field is shown without the points it was built from.
+
+### How it was verified
+
+Every headline was re-derived on an **independent code path** — a separate zip loader, a separately
+written arPLS, a separately written non-negative solver, separate rank and bootstrap code — and then
+attacked. The C–H gradient held under dropping the sampler's anchor point p0, dropping every spike-flagged
+spectrum, interior-only points, cohorts of ≥ 5 and complete-10, mask erosion at 2 and 4 px, 200
+registration jitters at the measured 1.96 µm landmark residual, and all 20 leave-one-landmark-out
+transforms. A stricter surrogate than the original — one whose intensity factor is estimated from the
+400–1800 cm⁻¹ fingerprint only, so the C–H region never enters the estimator — still reproduces 95 % of
+it. Amide I's non-separability was confirmed by a non-circular route: a single global quadratic in
+log(total counts), one curve for all 142 cells using neither band height, removes the whole gradient,
+while the same curve in log(glass 1097) does not, and an injected composition gradient is still detected,
+so the test has teeth. The field result held against four different interpolators, against permuting a
+cell's values among its own points and re-kriging (ρ = +0.04), and against kriging pure noise (ρ = −0.01).
+
+Four earlier statements were **refuted** in the process and are corrected in the report rather than quietly
+dropped: that arPLS manufactures the artefact (it is the fitted constant); that the clean null window is
+exactly null (with no baseline at all the raw window mean reads −0.527, because the pedestal itself tracks
+the returned light); that the substrate *rises* toward the cell edge (its **share** rises, its measured
+band heights fall); and that Phe 1004 is substrate.
+
+The reproducing script asserts what it depends on and fails loudly rather than drawing something else:
+2 122 point spectra, 6 blanks, exactly one all-zero spectrum (`c276_p0`), 309 cells with points, 142 with
+≥ 8 usable located points, 668 crop channels, the landmark scale, and that the pre-registered twelve
+representative cells come back out of the k-means medoid recipe unchanged. A full cold run
+(`--reprepare`) was executed end-to-end from the zip and reproduces the committed figures.
+
+**What is explicitly not done**, so nobody assumes otherwise: no per-wavenumber scan over all 668
+channels, no constrained PCA, no semivariogram, no point-level mixed model, and no cross-session
+replication against Plate A A2 or `Save_Session_2x`. None of the conclusions needed one. The dataset also
+has no grouping variable, so it supports no dose, treatment, live/dead or Raman-versus-stain claim, and
+focus was never recorded per point — which is the one change that would make the amide I question
+answerable, and the first recommendation in the report.
 
 ## 2026-09-22 — A well cut from a slide states what its slide was imaged at
 
