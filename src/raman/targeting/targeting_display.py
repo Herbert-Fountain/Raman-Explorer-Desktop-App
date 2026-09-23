@@ -1769,6 +1769,15 @@ class DisplayMixin(_Base):
         # three lines around it — `_state` is one AppState reused for the whole run, so a skipped
         # assignment keeps the PREVIOUS image's µm/px and reports every cell area in the new image at it.
         self._state["fit_um_per_px"] = None             # a different image has no fit of its own
+        # ...and the fit measured in another well of the same CAPTURE with it, through its one writer, so
+        # the scale and the provenance of the well it was measured in cannot come apart. The
+        # same argument one scope wider, and the more dangerous case of it: the file just loaded may be no
+        # part of that capture at all, and an inherited scale arrives with a sentence naming a well, a
+        # landmark count and a residual that are all about ANOTHER image. It also SUPPRESSED the "this
+        # image carries no pixel scale of its own" line below, because a scale was still in force
+        # (review finding, 2026-09-23). The ImageState routing clears it on a well SWAP; a bright-field
+        # load inside the open well is not one.
+        _iscale.remember_capture_fit(self._state, None)
         self._state["image_um_per_px"] = _umpp          # measurement scale (None when the file has none)
         self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_METADATA if _umpp else None
         # The widget is set HERE and not by the funnel below, because this is the one path that pushes

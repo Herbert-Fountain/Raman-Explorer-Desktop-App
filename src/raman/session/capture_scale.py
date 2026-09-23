@@ -182,17 +182,56 @@ def _stamp_key(path):
     return f"{int(st.st_mtime)}:{int(st.st_size)}"
 
 
-def _bundle_fit(path, well_id, stamp):
-    """The fit ``path``'s own manifest can vouch for, as a capture record, or None.
+def _bundle_fit(path, well_id, stamp, cap_id):
+    """The fit ``path``'s own manifest can vouch for FOR THIS CAPTURE, as a capture record, or None.
 
     ``manifest_scale.manifest_fit_detail`` is the one reader of a saved bundle's scale: the recorded
     ``fit_um_per_px``, else the fit RE-DERIVED from that bundle's own paired landmarks with its residual —
-    and nothing at all when the recovery cannot vouch for itself. Reads one small zip member."""
-    from raman.session.manifest_scale import manifest_fit_detail
+    and nothing at all when the recovery cannot vouch for itself. Reads one small zip member.
+
+    **The join is the bundle's, not the index's.** The wells to probe are chosen from the index
+    (:func:`_wells_of`: ``source.kind == "crop"``), but what makes a fit a measurement OF THIS CAPTURE is
+    that the bundle still holds that capture's image, which is the question :func:`capture_of_manifest`
+    answers and the only question the READER asks. The two can come apart, by an ordinary gesture: load
+    another bright field into an open cut well and save, and the manifest is written with no ``shared``
+    block at all (its image is embedded) while the index's ``source`` stays as the original cut. Measured
+    2026-09-23 — a 3132x3132 image that is no part of ``cap_b476eda955e76a96``, fitted at 0.5 µm/px in
+    well A1 and saved there, replaced A5's true 1.5182 for the whole capture and every genuine sibling
+    then reported its areas 9.2x wrong under the sentence "measured on well A1 of this capture", while A1
+    itself — the one well that could not answer the reader's question — went on reporting at the
+    objective's number. So the write side asks what the read side asks, and a well that no longer holds
+    the capture's image contributes nothing."""
+    from raman.session.manifest_scale import fit_contradiction, manifest_fit_detail
+    man = _bundle_manifest(path)
     try:
-        detail = manifest_fit_detail(_bundle_manifest(path))
+        detail = manifest_fit_detail(man)
     except Exception:
         _logger.debug("could not read a fitted pixel size from %r", path, exc_info=True)
+        return None
+    against = fit_contradiction(detail)
+    if detail is not None and against is not None:
+        # A recorded fit its own landmarks do not produce stays where it was recorded. It is that bundle's
+        # own scale — the operator was shown it — but a capture-level record advertises the number to every
+        # other well of the image with a landmark count and a residual beside it, and those landmarks are
+        # the only evidence there is (review finding, 2026-09-23).
+        _logger.warning("well %s records %.6f um/px as its fitted pixel size, but %s, so it was NOT "
+                        "recorded as capture %s's pixel size: the other wells of a capture are told which "
+                        "well measured the number and how well, and nothing here can tell them that.",
+                        well_id, float(detail["um_per_px"]), against, cap_id)
+        return None
+    named = capture_of_manifest(man)
+    if named != str(cap_id):
+        _said = ("holds no reference to a shared capture at all (its image is its own)" if not named
+                 else f"holds an image of capture {named}")
+        if detail is None:
+            _logger.info("well %s is recorded as a crop of capture %s but its bundle %s, so it was not "
+                         "asked for that capture's pixel size", well_id, cap_id, _said)
+        else:
+            _logger.warning(
+                "well %s is recorded as a crop of capture %s but its bundle %s, so the %.6f um/px its "
+                "own landmarks measure was NOT recorded as that capture's pixel size: a fit measures the "
+                "image it was placed on. Re-cut the well from the slide, or re-register the capture in a "
+                "well that still holds its image.", well_id, cap_id, _said, detail["um_per_px"])
         return None
     if detail is None:
         return None
@@ -246,10 +285,12 @@ def sync_capture_fits(exp):
     for cap_id, rec in (exp.captures or {}).items():
         if not isinstance(rec, dict):
             continue
-        best, found = _sync_one(exp, cap_id, rec)
+        kept = rec.get(FIT_KEY) if isinstance(rec.get(FIT_KEY), dict) else None
+        best, found, probed = _sync_one(exp, cap_id, rec)
         if best is not None:
             report["recorded"][cap_id] = best
-            report["disagreements"].extend(_clashes(cap_id, found, best))
+            report["disagreements"].extend(
+                _clashes(cap_id, found, best, kept, probed, _wells_of(exp, cap_id)))
     return report
 
 
@@ -257,7 +298,7 @@ def _sync_one(exp, cap_id, rec):
     probe = {str(k): str(v) for k, v in (rec.get(PROBE_KEY) or {}).items()}
     kept = rec.get(FIT_KEY) if isinstance(rec.get(FIT_KEY), dict) else None
     wells = _wells_of(exp, cap_id)
-    found = []
+    found, probed = [], set()
     for wid in wells:
         path = getattr(exp.wells[wid], "bundle_path", None)
         stamp = _stamp_key(path) if path else None
@@ -268,7 +309,8 @@ def _sync_one(exp, cap_id, rec):
                 found.append(kept)
             continue
         probe[wid] = stamp
-        got = _bundle_fit(path, wid, stamp)
+        probed.add(wid)
+        got = _bundle_fit(path, wid, stamp, cap_id)
         if got is not None:
             found.append(got)
     if probe:                        # an empty map is not a fact; a capture with no wells stays as it was
@@ -282,35 +324,134 @@ def _sync_one(exp, cap_id, rec):
         best = kept
     if best is None:
         rec.pop(FIT_KEY, None)
-        return None, []
+        return None, [], probed
     rec[FIT_KEY] = best
-    return best, found
+    return best, found, probed
 
 
-def _clashes(cap_id, found, best):
-    """Which of the fits just read disagree with the one recorded, as report rows — and said out loud.
+#: The key a capture's recorded fit keeps the OTHER wells' contradicting fits under. A disagreement between
+#: two measurements of one image is a fact about the record, so it travels on the record and is re-stated
+#: for as long as it is true (see :func:`_clashes`).
+CONTESTED_KEY = "contested"
+
+
+def _clashes(cap_id, found, best, kept=None, probed=(), wells=None):
+    """Which fits of this capture disagree with the one recorded, as report rows — and said out loud.
 
     Two fits of ONE capture are two measurements of one image at one magnification, so beyond
     ``image_scale.CAPTURE_FIT_AGREEMENT_TOL`` at least one of them is wrong and only the operator can tell
-    which. Both are named, the better-supported one is recorded, and nothing is averaged or discarded."""
+    which. Both are named, the better-supported one is recorded, and nothing is averaged or discarded.
+
+    **RECORDED WITH THE FIT, not announced once.** The stamp guard skips a well whose bundle has not moved,
+    so on every sync after the first the losing well was never read and there was nothing left to compare:
+    the clash was logged once, to the python log, and from then on the plate opened quietly at a number two
+    measurements of one image disagree about (review finding, 2026-09-23). So it travels ON the record,
+    under :data:`CONTESTED_KEY`. It is re-derived from the wells that WERE probed and carried forward for
+    the wells that were not, so it also disappears by itself the moment the losing well's fit comes into
+    agreement — which is the one thing a stored warning must still be able to do."""
     from raman.imaging.image_scale import CAPTURE_FIT_AGREEMENT_TOL, _positive
     upp = _positive(best.get("um_per_px"))
-    out = []
-    for got in found:
-        other = _positive(got.get("um_per_px"))
-        if upp is None or other is None or got.get("measured_in") == best.get("measured_in"):
+    rows, contested = [], []
+    others = [(got.get("measured_in"), _positive(got.get("um_per_px")),
+               got.get("n_landmarks"), got.get("rms_um")) for got in found]
+    # A well that was not re-read keeps its verdict; a well the index no longer lists loses it, so a
+    # warning cannot outlive the well it is about.
+    listed = None if wells is None else set(wells)
+    others += [(c.get("measured_in"), _positive(c.get("um_per_px")), c.get("n_landmarks"), c.get("rms_um"))
+               for c in ((kept or {}).get(CONTESTED_KEY) or [])
+               if isinstance(c, dict) and c.get("measured_in") not in set(probed)
+               and (listed is None or c.get("measured_in") in listed)]
+    seen = set()
+    for where, other, n_lm, rms in others:
+        if upp is None or other is None or where == best.get("measured_in") or where in seen:
             continue
+        seen.add(where)
         rel = (other - upp) / upp
         if abs(rel) <= CAPTURE_FIT_AGREEMENT_TOL:
             continue
-        out.append({"capture": cap_id, "kept": best.get("measured_in"), "other": got.get("measured_in"),
-                    "kept_um_per_px": upp, "other_um_per_px": other, "rel": rel})
+        contested.append({"measured_in": where, "um_per_px": other, "n_landmarks": n_lm, "rms_um": rms})
+        rows.append({"capture": cap_id, "kept": best.get("measured_in"), "other": where,
+                     "kept_um_per_px": upp, "other_um_per_px": other, "rel": rel})
         _logger.warning(
             "capture %s: well %s fits at %.6f um/px and well %s at %.6f um/px, %+.1f%% apart, but every "
             "well of one capture is the same image at the same magnification. %s's fit is recorded for "
             "the capture (more landmarks, then the smaller residual); the two were NOT averaged and "
             "neither was discarded, and each well still reports its OWN fit. Check both wells' landmark "
             "stage coordinates.",
-            cap_id, best.get("measured_in"), upp, got.get("measured_in"), other, rel * 100.0,
+            cap_id, best.get("measured_in"), upp, where, other, rel * 100.0,
             best.get("measured_in"))
+    if contested:
+        best[CONTESTED_KEY] = contested
+    else:
+        best.pop(CONTESTED_KEY, None)
+    return rows
+
+
+def disagreement_sentence(row) -> str:
+    """One report row as the line the OPERATOR reads. Both wells, both numbers, what the difference does to
+    an area, and that nothing was averaged — the facts the python log carries, in the app's own voice."""
+    kept, other = float(row["kept_um_per_px"]), float(row["other_um_per_px"])
+    return (f"WARNING: two wells of one capture measured its pixel size differently -- well "
+            f"{row['kept']} fits at {kept:.4f} um/px and well {row['other']} at {other:.4f} um/px, "
+            f"{row['rel'] * 100:+.1f}% apart, so the same cell is {(other / kept) ** 2:.2f}x bigger in "
+            f"um2 under one than under the other. Every well cut from one capture is the same image at the "
+            f"same magnification, so the two cannot both be right. {row['kept']}'s fit is recorded for the "
+            f"capture (more landmarks, then the smaller residual); the two have NOT been averaged and "
+            f"neither has been discarded, and each well still reports its OWN fit. Check both wells' "
+            f"landmark stage coordinates.")
+
+
+def scale_disagreement_report(exp) -> dict:
+    """:func:`sync_capture_fits`, with its disagreements as the lines a status box can print.
+
+    ``{}`` when every capture's wells agree, else ``{"scale_disagreements": [sentence, ...]}``. This exists
+    because the sync's report had no consumer at all: both call sites discarded the return, so a
+    disagreement between two wells of one capture reached the python log and nowhere the operator looks
+    (review finding, 2026-09-23)."""
+    report = sync_capture_fits(exp)
+    rows = report.get("disagreements") or []
+    return {} if not rows else {"scale_disagreements": [disagreement_sentence(r) for r in rows]}
+
+
+def record_with_capture_fit(record, exp, *, well_id=None):
+    """A view record with its capture's measured pixel size filled in, when it states none of its own.
+
+    **Why this is resolved when the record is READ.** The cross-well comparison table, its CSV and its
+    pooled µm² histogram read the view records and nothing else, and a record's ``um_per_px`` is written
+    only when a well is SAVED. All 15 records in Herb's real folder carry ``NaN`` there, and nothing
+    refreshes them: ``view_repair.record_needs_repair`` looks at the fluorescence column and the two
+    thumbnails, so a record whose SCALE is stale is not "stale" to the repair pass, and a rebuild that
+    could refresh it costs a 4.5 MB rewrite plus a re-read of the 770 MB capture per well. So the table
+    reported all 15 wells at the objective's 0.754884 — A5 included, whose own bundle reports 1.5182 and
+    4.04x the median area (review finding, 2026-09-23). Resolving the capture's fact at read time cannot
+    go out of date, writes nothing, and costs one small zip member per well on a tab refresh.
+
+    **The record's own number always wins** (``um_per_px`` finite and positive): it was read off the live
+    AppState when the well was last saved, and a read-time fallback that overwrote it would make this a
+    second authority for a field rather than a recovery for one nobody has filled.
+
+    **The join is the BUNDLE's**, ``bright_field.shared.capture``, exactly as :func:`_bundle_fit` and
+    :func:`capture_fit_for_bundle` ask it: a well whose image was replaced is not measured by that
+    capture's landmarks, whatever the index still calls it. The FIT comes from the live ``exp.captures``
+    rather than from ``experiment.json``, because the caller holds the experiment the sync just refreshed
+    and a re-read of the file would answer for the last write instead of for the plate on screen.
+
+    The well that MEASURED the fit reports it as its own (``landmark_fit``); every other well of the
+    capture reports it under :data:`raman.imaging.image_scale.SCALE_SOURCE_CAPTURE_FIT`, so the table's
+    provenance column can never say "the landmark fit" for a well whose landmark rows are all empty."""
+    from raman.imaging.image_scale import SCALE_SOURCE_CAPTURE_FIT, SCALE_SOURCE_FIT, _positive
+    if not isinstance(record, dict):
+        return record
+    if _positive(record.get("um_per_px")) is not None:
+        return record
+    wid = str(well_id if well_id is not None else record.get("well_id") or "")
+    path = getattr((getattr(exp, "wells", None) or {}).get(wid), "bundle_path", None)
+    cap = capture_of_manifest(_bundle_manifest(path)) if path else None
+    detail = capture_fit(getattr(exp, "captures", None) or {}, cap) if cap else None
+    if detail is None:
+        return record
+    out = dict(record)
+    out["um_per_px"] = float(detail["um_per_px"])
+    out["um_per_px_source"] = (SCALE_SOURCE_FIT if str(detail.get("measured_in")) == wid
+                               else SCALE_SOURCE_CAPTURE_FIT)
     return out

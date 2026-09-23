@@ -83,6 +83,11 @@ def slide_wells_report_lines(report) -> list:
     if report.get("index_error"):
         lines.append((f"ERROR: the experiment index could not be written: {report['index_error']}",
                       "red"))
+    # Two wells of one capture that measured its pixel size differently. Said HERE because this is where
+    # the operator is standing when the fits reach the capture record; until 2026-09-23 the sync's report
+    # was discarded by both of its call sites and the clash reached the python log alone (review finding).
+    for said in (report.get("scale_disagreements") or []):
+        lines.append((said, "red"))
     return lines
 
 
@@ -1018,8 +1023,15 @@ class SlideRegionsMixin(_Base):
 
         It names the image's scale FIRST and still names it, because it is a fact about the file and the
         optics and the operator may well have set it themselves — the fit does not make it wrong, only
-        not the one in force."""
-        from raman.imaging.image_scale import fit_scale
+        not the one in force.
+
+        THE FIT IT COMPARES IS THE ONE IN FORCE, own or inherited (``measured_fit_scale``), and the clause
+        names it in words (``in_force_words``). Reading the well's OWN fit only put the same finding back in
+        the default case of 14 of Herb's 15 wells: no landmarks of their own, their capture measured at
+        1.5182 µm/px in well A5, and this label showing the objective's 0.7549 with no marker while the
+        scale bar drawn over the same image came from ``measurement_scale``, 2.011x away (review finding,
+        2026-09-23)."""
+        from raman.imaging.image_scale import in_force_words, measured_fit_scale
         lbl = getattr(self, "_lbl_bf_scale", None)
         if lbl is None:
             return
@@ -1029,9 +1041,10 @@ class SlideRegionsMixin(_Base):
             lbl.setVisible(False)
             return
         text = f"Scale: {float(upp):.4f} µm/px  ({said})"
-        fit = fit_scale(self._state)
+        fit, _fit_source = measured_fit_scale(self._state)
         if fit is not None and float(fit) != float(upp):
-            text += (f"  —  superseded for measurements by the landmark fit, {float(fit):.4f} µm/px")
+            text += (f"  —  superseded for measurements by {in_force_words(self._state)}, "
+                     f"{float(fit):.4f} µm/px")
         lbl.setText(text)
         lbl.setVisible(True)
 

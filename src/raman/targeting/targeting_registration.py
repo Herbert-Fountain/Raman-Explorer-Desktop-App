@@ -330,10 +330,21 @@ class RegistrationMixin(_Base):
         the current state on every call rather than appended to, so this is idempotent and reversible.
         """
         from raman.imaging import image_scale as _isc
-        said = _isc.scale_disagreement_sentence(self._state)
-        if said and said != self._state.get("_scale_disagreement_said"):
-            self._log(said, color="red")
-        self._state["_scale_disagreement_said"] = said
+        # TWO sentences, memoised as one pair in the one existing memo slot: the
+        # fit against the IMAGE's own scale, and — since 2026-09-23 — the fit against the one recorded for
+        # this well's CAPTURE. The second was logged from the session RESTORE only, so the operator placing
+        # the landmarks, the one moment when the two numbers can still be checked against the slide on the
+        # stage, was told nothing (review finding). Each line is logged only when IT changes, so a landmark
+        # edit that moves neither says nothing twice.
+        lines = (_isc.scale_disagreement_sentence(self._state),
+                 _isc.capture_fit_disagreement_sentence(self._state))
+        before = self._state.get("_scale_disagreement_said")
+        was = before if isinstance(before, tuple) else (before, None)
+        for line, already in zip(lines, was):
+            if line and line != already:
+                self._log(line, color="red")
+        said = lines[0]
+        self._state["_scale_disagreement_said"] = lines
         try:            # the green image-scale label says when the fit has superseded it
             self._paint_image_scale_label()
         except Exception:

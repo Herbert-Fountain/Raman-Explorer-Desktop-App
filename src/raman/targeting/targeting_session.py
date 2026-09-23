@@ -1689,6 +1689,14 @@ class SessionMixin(_Base):
         _isc_cap.remember_capture_fit(self._state, detail)
         if detail is None:
             return
+        # CONTESTED FIRST, and in EVERY well of the capture. Two wells of one capture that measured its
+        # pixel size differently are two measurements of one image, so the well that lost the comparison is
+        # not the only one affected: every well reporting at the recorded number is reporting at a number
+        # another well contradicts. The clash used to reach the python log on the one sync that read the
+        # losing bundle and nowhere else (review finding, 2026-09-23).
+        contested = _isc_cap.capture_fit_contest_sentence(self._state)
+        if contested:
+            self._log(contested, color="red")
         if own is None:
             self._log(f"  this well has no landmark fit of its own, so its areas are reported at the "
                       f"pixel size its CAPTURE was measured at: "

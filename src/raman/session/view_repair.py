@@ -1008,8 +1008,15 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
         # The fit measured in ANOTHER WELL of this record's capture, in its own slot so the
         # rebuilt record reports it under its own provenance tag rather than as a fit this well
         # does not have. RECOVERED, not merely preserved: a sibling of Herb's A5 whose record was
-        # written before the capture's scale was known gets it here, which is what keeps the
-        # comparison table on ONE scale after a repair pass (_capture_fit_um_per_px).
+        # written before the capture's scale was known gets it here (_capture_fit_um_per_px).
+        # WHAT THIS DOES NOT DO, corrected 2026-09-23 after a review finding read the claim that used
+        # to stand here: it does not put a stale plate back on one scale, because a rebuild only ever
+        # runs on a record `record_needs_repair` calls stale, and that predicate looks at the
+        # fluorescence column and the two thumbnails and never at the scale. Extending it was
+        # measured and rejected — a rebuild re-reads the capture's 770 MB bright field per well —
+        # so the comparison table resolves the capture's scale WHEN IT READS a record instead
+        # (capture_scale.record_with_capture_fit). This line is what keeps a rebuild that runs for
+        # some other reason from writing the objective's number back over the measured one.
         "capture_fit_um_per_px": (prior.get("capture_fit_um_per_px")
                                   or _capture_fit_um_per_px(bundle_path)),
         # The measurement scale a well with no landmark fit reports its cell areas at, and the name of

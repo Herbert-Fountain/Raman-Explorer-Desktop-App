@@ -23,7 +23,7 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ### 2026-09 — 81 entries
 
-- 2026-09-23 — [The scale in force has to be stated where the operator is looking, counted over every object, and recorded against the CAPTURE it was measured on](#2026-09-23--the-scale-in-force-has-to-be-stated-where-the-operator-is-looking-counted-over-every-object-and-recorded-against-the-capture-it-was-measured-on)
+- 2026-09-23 — [The scale in force has to be stated where the operator is looking, counted over every object, and recorded against the CAPTURE it was measured on — and only for the image it measured](#2026-09-23--the-scale-in-force-has-to-be-stated-where-the-operator-is-looking-counted-over-every-object-and-recorded-against-the-capture-it-was-measured-on--and-only-for-the-image-it-measured)
 - 2026-09-23 — [A landmark fit's pixel size is a measurement, and it is now recorded](#2026-09-23--a-landmark-fits-pixel-size-is-a-measurement-and-it-is-now-recorded)
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
@@ -473,7 +473,7 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
-## 2026-09-23 — The scale in force has to be stated where the operator is looking, counted over every object, and recorded against the CAPTURE it was measured on
+## 2026-09-23 — The scale in force has to be stated where the operator is looking, counted over every object, and recorded against the CAPTURE it was measured on — and only for the image it measured
 
 ### Motivation
 
@@ -696,10 +696,89 @@ by Remove Debris, because `targeting_gating` refuses a second pass while records
 
 **One consequence to expect, and it is the point.** Under this rule the fit-vs-image warning and the
 stored-verdict warning fire in all 15 wells of this capture rather than in A5 alone, and each per-well line
-names the well the fit was measured in so those 14 do not read as claiming a fit of their own. The view
-records already on disk are not rewritten by this build: they carry `um_per_px = NaN` and are refreshed when
-each well is next left or when `view_repair` rebuilds it, which now recovers the capture's number with its
-tag rather than writing the objective's back over it.
+names the well the fit was measured in so those 14 do not read as claiming a fit of their own.
+
+### What the review of this leg found, and what changed
+
+Nine findings were brought against the capture leg, from a data-integrity lens and from driving the real app.
+Seven were reproduced and fixed; the two that overlapped with others were fixed by the same change. Each fix
+is pinned by a named test in the new file `src/raman/session/test_a_capture_scale_belongs_to_the_image_it_measured.py`
+and each was mutation-proved. The findings share one shape, which is worth stating before the list: **a scale
+that travels one step too far is worse than one that does not travel at all**, because it arrives under a
+sentence naming a well, a landmark count and a residual that are all about another image.
+
+**1. A new bright field loaded into a window that had inherited a capture's scale kept it (blocker).**
+`_apply_bf_loaded` is the new-image path and it clears the registration, the well's own fit and the image's
+own scale UNCONDITIONALLY, for a reason its own comment gives: one `AppState` serves the whole run, so a
+skipped assignment keeps the previous image's µm/px. The capture slot was not among them, and the routing
+into `ImageState` only clears it on a well SWAP — a bright-field load inside an open well is not one. Driven
+in the real window: after loading an unrelated image, `measurement_scale` still returned
+1.5181909217691885 `capture_landmark_fit`, the debris floor was 196 px² and a typed 20 µm cell diameter
+became 13 px, all computed at a pixel size measured on a different photograph — and the orange "this image
+carries no pixel scale of its own" line, which is gated on there being no scale, stayed silent. Fixed with
+one call to `image_scale.remember_capture_fit(self._state, None)` beside the `fit_um_per_px` line, which is
+the one writer of both new slots.
+
+**2 and 7. A well whose bundle no longer holds the capture's image still donated its fit to the capture
+(blocker).** The wells to probe were chosen from the INDEX (`source.kind == "crop"`) while the reader asks
+the BUNDLE (`bright_field.shared.capture`), and the two were never compared. They come apart by an ordinary
+gesture: load another bright field into an open cut well and save, and the manifest is written with no
+`shared` block at all (the image is embedded) while the index's `source` stays as the original cut. Driven
+end to end through the real app on a copy of Herb's folder: a 3132×3132 image that is no part of
+`cap_b476eda955e76a96`, fitted at 0.5 µm/px in well A1 and saved there, replaced A5's true 1.518191 for the
+whole capture — 21 landmarks beat 20 — and genuine sibling C5 then stated on screen "Pixel size in force:
+0.5000 µm/px, from the landmark fit measured on well A1 of this capture", a false sentence, with every area
+in all 15 wells 9.2x wrong. `_bundle_fit` now reads the manifest once and refuses unless
+`capture_of_manifest(manifest) == cap_id`, logging the mismatch — which is itself worth telling the operator,
+since it means the well no longer holds the capture's image.
+
+**3 and 8. The plate's comparison table went on reporting the unmeasured scale, and nothing refreshed it
+(major).** A record's `um_per_px` is written only when a well is SAVED. All 15 of Herb's records carry `NaN`,
+so the table reported every well at the objective's 0.754884 — A5 included, whose own bundle and whose own
+well view report 1.5182 and 4.04x the median area — and the mixed-scale footer stayed silent because all 15
+rows were equally wrong. The remedy offered in the previous leg's notes was false and is corrected above:
+`view_repair.repair_experiment_views` only rebuilds a record `record_needs_repair` calls stale, and that
+predicate reads the fluorescence column and the two thumbnails and never the scale, so it rebuilt 0 of 15.
+Extending it was considered and rejected on cost: a rebuild re-reads the capture's 770 MB bright field per
+well. So the capture's fact is now resolved WHEN A RECORD IS READ, in `capture_scale.record_with_capture_fit`
+called from `experiment_panel._gate_records` — the one record supply the gate tab and the trends tab share.
+A record that states a scale of its own is left exactly as it is; the join is the bundle's; and the well that
+MEASURED the fit reports it as its own `landmark_fit` while its siblings report `capture_landmark_fit`, so
+the Pixel Size From column can never name a fit a well does not have. Measured on a copy of Herb's real
+folder: 15 rows, one scale, 1.5181909217691885, A5 at `landmark_fit` and the other 14 at
+`capture_landmark_fit`, where before the fix all 15 read 0.754884 `objective`.
+
+**4. The always-visible green scale label read the well's OWN fit only (major).** It is the most prominent
+pixel-size statement in Targeting Setup and the reason the "superseded" clause was added to it at all, and in
+the default case of 14 of Herb's 15 wells it was unqualified again: "Scale: 0.7549 µm/px (10x (0.3), Keyence
+objective)" with 1.5182 in force for every area, the debris cutoff and the scale bar drawn over the same
+image — bar and label contradicting each other on screen by a factor of 2.011. It now reads
+`measured_fit_scale` and words the clause with `in_force_words`, so the inherited case says "superseded for
+measurements by the landmark fit measured on well A5 of this capture (20 landmarks, RMS 2.19 µm), 1.5182
+µm/px".
+
+**5 and 9. A disagreement between two wells of one capture was announced once and then never again
+(minor).** The stamp guard skips a well whose bundle has not moved, so on every later sync the losing well
+was not read and `_clashes` had nothing to compare: the warning reached the python log on one pass and the
+plate then opened quietly at a number two measurements of one image disagree about. And it was never said
+where the operator is: `sync_capture_fits`' report was discarded by both of its call sites, and the live path
+— the operator placing the landmarks, which is the one moment the two numbers can still be checked against
+the slide on the stage — said nothing at all. A disagreement is a fact about the record, so it now travels ON
+the record (`capture_scale.CONTESTED_KEY`), is re-derived for the wells that were probed and carried forward
+for the wells that were not (so it also disappears by itself when the contradiction goes away), is stated in
+EVERY well of the capture when it opens rather than only in the losing one, is logged live from
+`_restate_scale_in_force`, is printed by `scale_report`, and is put into the Save Slide Wells report through
+the new `capture_scale.scale_disagreement_report`.
+
+**6. `believable`'s residual gate did not test the number it admitted (minor).** `manifest_fit_detail`
+returned a RECORDED `fit_um_per_px` with the RE-DERIVED fit's residual and landmark count beside it, so a
+bundle recording 1.0 µm/px whose own landmarks measure 1.37 at a numerically perfect residual was advertised
+as "the landmark fit measured on well X of this capture (5 landmarks, RMS 0.00 µm)": the number from one fit
+and its support from another. The recorded number still stands as that bundle's OWN scale — the operator was
+shown it when the fit was made, and c695b70 decided deliberately not to second-guess it — but the residual
+and the count are now attached only when the pairs reproduce the number, what the landmarks actually say
+travels separately under `refit`, and `manifest_scale.fit_contradiction` is what stops such a number being
+propagated to the other wells of its capture, where those landmarks are the only evidence there is.
 
 ### Verification
 
@@ -795,6 +874,59 @@ capture row sits below it, agreeing. `count_reversals` over all 15 real bundles 
 **4021 objects, 1412 stored verdicts, 1156 freed, 0 newly debris, 0 not re-derivable** and the per-well counts
 quoted above — computed here rather than quoted from anywhere. The whole report encodes to cp437, so the
 console regression the previous leg fixed has not returned.
+
+**The review-fix leg, verified the same way.** One further named file,
+`src/raman/session/test_a_capture_scale_belongs_to_the_image_it_measured.py` (17 tests), every one seen RED
+first and every one stating its control first, reusing the previous file's fixtures so both legs are measured
+against the same bundles: a real `TargetingWindow` built offscreen loads one image, inherits a capture fit,
+then loads another and must come back to `(None, None)` with the orange no-scale line restored (the control
+being the same two loads with no capture fit, which already behaved); a well the index calls a crop whose
+bundle names no capture, and one whose bundle names a different capture, donate nothing, with the control the
+other way round — give the bundle an image of the capture back and it donates at once; a recorded fit its own
+landmarks contradict keeps its own scale but quotes no residual and does not propagate, while a committed
+well whose landmarks are pixels-only still does; the green label states the supersession and names well A5;
+a stale record reports at the capture's scale with A5 as `landmark_fit` and its siblings as
+`capture_landmark_fit`, a record that states a scale is untouched, and `gate_wells` over both puts them on
+ONE scale; a contested capture is reported on the second sync with nothing changed on disk, survives the
+index, stops being reported when the contradiction goes, is said in a well that has no fit of its own, is
+printed by the CLI (which still encodes to cp437) and reaches the Save Slide Wells report lines; and a fit
+placed live that disagrees with its capture is logged as it happens, once rather than on every landmark edit.
+Two guards are static: the panel must CALL `record_with_capture_fit` (asked of the AST, because a first
+version searched the function's source text and passed against a mutant that deleted the call while the
+docstring still named it — caught by mutation-proving the guard), and the Save Slide Wells call site must
+consume the sync's report.
+
+**17 mutations, each proved to turn a named test red**, and the one that did not the first time is the reason
+the guard above is written against the AST: skipping the capture-slot clear on a bright-field load (proved
+twice, once for the scale and once for the suppressed warning); accepting the index's join instead of the
+bundle's (twice); copying the re-derived fit's residual onto a recorded number; propagating a contradicted
+fit; reading the well's own fit only in the green label; leaving a stale record alone; calling the measuring
+well a sibling; overwriting a record that states its own scale; reading the records without the resolution;
+forgetting a clash after one sync; not saying it when a well opens; dropping it from the CLI and from the
+Save Slide Wells report; discarding the sync's report at the call site; and dropping the capture sentence from
+the live restatement.
+
+**Driven read-only on a COPY of Herb's real folder again** (`experiment.json`, the 15 well bundles and the 15
+view records copied to scratch; nothing under `data/` was opened for writing). The sync records
+1.5181909217691885 µm/px measured in A5 from 20 landmarks at RMS 2.186 and reports no disagreement; the plate
+table goes from 15 rows at 0.754884 `objective` — one scale, and the wrong one — to 15 rows at
+1.5181909217691885, A5 alone naming it its own fit, with A5's median cell area 2994.1 µm²; the report for A1
+marks the capture row `[IN FORCE]` and for A5 marks its own fit, the capture row agreeing below it; and A1's
+export refusal is byte-identical with and without the capture scale ("Place ≥3 complete landmarks (pixel +
+stage) to calibrate before exporting"), with `state["um_per_px"]` still None.
+
+**The blocker was re-driven through the real app, on the same route that found it.** Open well A1 of a copy
+of Herb's folder, load the foreign 3132x3132 image over it, fit 21 landmarks at 0.5 µm/px, press the menubar
+floppy, return to the plate, open genuine sibling C5. Before the fix the capture's recorded fit became
+`{0.5000000000480292, measured_in A1, 21 landmarks}` and C5 stated "Pixel size in force: 0.5000 µm/px, from
+the landmark fit measured on well A1 of this capture". After it, `capture_of_manifest(A1)` is None — the
+bundle holds its own image now — the sync refuses the number at WARNING naming the mismatch, the capture
+still reads `{1.5181909217691885, measured_in A5, 20 landmarks, RMS 2.186}`, and C5 reports
+`(1.5181909217691885, 'capture_landmark_fit')`. A1 keeps its own 0.5 µm/px for its own image, which is where
+a fit belongs. `MAX_SUBSCRIPTS` and
+`MAX_FN_LINES` are untouched: the new state write goes through `image_scale.remember_capture_fit`, the live
+restatement memoises its two sentences in the one slot it already had, and the Save Slide Wells call site
+consumes the report on the line that used to discard it.
 
 One test was repaired rather than changed in meaning: `test_figure_board`'s minimal bundle carried only TWO
 paired landmarks, which the previous leg deliberately stopped accepting as a fit (two pairs determine a

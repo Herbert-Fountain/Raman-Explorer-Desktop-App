@@ -152,16 +152,34 @@ def _capture_fit_words(rec):
              ", with no residual on record (a committed well's landmarks are reduced to pixels only)")
     if rec.get("measured_at"):
         said += f", recorded {rec['measured_at']}"
+    # CONTESTED: another well of the same capture fits it differently. A number two measurements of one
+    # image disagree about must not read as a settled one, and the report is where a reader checks a figure
+    # against the file (review finding, 2026-09-23).
+    for other in (rec.get("contested") or []):
+        if not isinstance(other, dict) or other.get("um_per_px") is None:
+            continue
+        said += (f"; CONTESTED -- well {other.get('measured_in')} of this capture fits at "
+                 f"{float(other['um_per_px']):.4f} um/px, "
+                 f"{(float(other['um_per_px']) / float(rec['um_per_px']) - 1) * 100:+.1f}% away, and the "
+                 f"two were NOT averaged: check both wells' landmark stage coordinates")
     return said
 
 
 def _fit_residual_words(detail, tol_um):
     """How well a fitted scale's own landmarks fit, as a clause for the report, or "" when unknown.
 
-    Unknown is a real state and is said as one: a committed well's landmarks are reduced to pixels-only
-    on reopen, so a bundle can record a fit it can no longer re-derive a residual for."""
+    Unknown is a real state and is said as one, and there are TWO of them, which must not be confused:
+    a bundle can have no stage coordinates left to check against (a committed well's landmarks are
+    reduced to pixels-only on reopen), or it can have them and have them NOT produce the number it
+    records — in which case no residual belongs to this number and saying "the landmarks carry no stage
+    coordinates" would be false (review finding, 2026-09-23)."""
+    from raman.session.manifest_scale import fit_contradiction
     rms, n = detail.get("rms_um"), detail.get("n_landmarks")
     if rms is None or n is None:
+        against = fit_contradiction(detail)
+        if against:
+            return (f"; NO RESIDUAL BELONGS TO THIS NUMBER -- {against}, so nothing here vouches for the "
+                    f"recorded one and it is not offered to the other wells of this capture")
         return ("; no residual can be checked -- this bundle's landmarks carry no stage coordinates "
                 "(a committed well's are reduced to pixels only)")
     return (f"; its {n} paired landmarks fit at RMS {rms:.2f} um"

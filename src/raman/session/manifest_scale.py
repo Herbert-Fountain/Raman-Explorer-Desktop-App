@@ -78,6 +78,18 @@ MAX_REFIT_RMS_UM = 5.0
 MIN_PLAUSIBLE_UM_PER_PX = 1e-3
 MAX_PLAUSIBLE_UM_PER_PX = 1e3
 
+#: How far a RECORDED ``fit_um_per_px`` may sit from the fit its own landmarks still produce, as a
+#: fraction, before the bundle is treated as contradicting itself. A THIRD refusal, and a different
+#: question from the two above: those ask whether the landmarks are self-consistent, this one asks whether
+#: they produce the number being admitted. Until 2026-09-23 they were conflated —
+#: :func:`manifest_fit_detail` returned the RECORDED scale with the RE-DERIVED fit's residual and landmark
+#: count beside it, so a manifest recording 1.0 µm/px whose own landmarks measure 1.37 at a numerically
+#: perfect residual was advertised to the operator as "the landmark fit measured on well X of this capture
+#: (5 landmarks, RMS 0.00 µm)": the number from one fit and the evidence from another (review finding).
+#: 1% is generous by orders of magnitude — a record written by this app from these landmarks agrees to
+#: ~1e-9 — and it is not the capture tolerance, because this is a bundle-internal question.
+MAX_RECORDED_VS_REFIT_REL = 0.01
+
 
 def _implausible(upp):
     """The sentence refusing ``upp`` as a pixel size, or None when it is within the bounds above."""
@@ -178,8 +190,32 @@ def manifest_fit_detail(manifest):
     stated = _positive((manifest or {}).get(FIT_KEY))
     if stated is not None and _implausible(stated) is None:
         got = refit(manifest) or {}
-        return {"um_per_px": stated, "origin": "recorded", "rms_um": got.get("rms_um"),
-                "n_landmarks": got.get("n_landmarks")}
+        own = None if got.get("refusal") else _positive(got.get("um_per_px"))
+        agrees = own is not None and abs(own - stated) / stated <= MAX_RECORDED_VS_REFIT_REL
+        if got and not agrees:
+            logger.warning(
+                "this bundle records %.6f um/px as its fitted pixel size, but its own %s paired landmarks "
+                "%s. The recorded number is what the operator was shown when the fit was made and it "
+                "stands as this bundle's own scale, but the landmarks do NOT vouch for it, so no residual "
+                "is quoted for it and it is not propagated to the other wells of its capture. Re-register "
+                "the slide, or check the landmark stage coordinates.",
+                stated, got.get("n_landmarks"),
+                (got["refusal"] if got.get("refusal") else
+                 f"fit at {own:.6f} um/px, {(own - stated) / stated * 100.0:+.1f}% away"))
+        # The residual and the landmark count are attached ONLY when they are evidence FOR this number —
+        # when the pairs reproduce it. Until 2026-09-23 they were copied from the re-derived fit whatever it
+        # said, so a manifest recording 1.0 um/px whose own landmarks measure 1.37 was advertised as
+        # "(5 landmarks, RMS 0.00 um)": the number from one fit and its support from another (review
+        # finding). What the landmarks DO say travels under `refit`, where a reader can weigh it — and
+        # where :func:`fit_contradiction` reads it — instead of being mistaken for this number's residual.
+        # A recorded fit is still not second-guessed as this bundle's OWN scale (the 2026-09-23 decision):
+        # a committed well's landmarks are reduced to pixels-only and can no longer produce anything.
+        return {"um_per_px": stated, "origin": "recorded",
+                "rms_um": (got.get("rms_um") if agrees else None),
+                "n_landmarks": (got.get("n_landmarks") if agrees else None),
+                "refit": ({"um_per_px": got.get("um_per_px"), "rms_um": got.get("rms_um"),
+                           "n_landmarks": got.get("n_landmarks"),
+                           "refusal": got.get("refusal")} if got else None)}
     if stated is not None:
         logger.warning("this bundle records %r as its fitted pixel size, which is not one: %s",
                        stated, _implausible(stated))
@@ -191,6 +227,35 @@ def manifest_fit_detail(manifest):
         return None
     return {"um_per_px": got["um_per_px"], "origin": "recovered", "rms_um": got["rms_um"],
             "n_landmarks": got["n_landmarks"]}
+
+
+def fit_contradiction(detail):
+    """Why a bundle's stated fit may not be propagated BEYOND the bundle that states it, or None.
+
+    A fit recorded in a manifest is that bundle's own scale and is not second-guessed there: the operator
+    was shown it, with its residual, when it was made. But a CAPTURE-level record advertises the number to
+    every other well cut from the same image, by name and with a landmark count and a residual beside it
+    (:mod:`raman.session.capture_scale`), so at that scope the question is not "was this number recorded"
+    but "do the landmarks in this file produce it". When they exist and do not, the answer is stated and
+    the number stays where it was recorded.
+
+    Returns None when the detail carries no re-derivable landmarks (nothing contradicts it) or when they
+    reproduce the number, which is the control every caller should run first."""
+    from raman.imaging.image_scale import _positive
+    if not isinstance(detail, dict):
+        return None
+    ref = detail.get("refit")
+    stated = _positive(detail.get("um_per_px"))
+    if not isinstance(ref, dict) or stated is None:
+        return None
+    if ref.get("refusal"):
+        return (f"its own {ref.get('n_landmarks')} paired landmarks cannot vouch for a scale at all "
+                f"({ref['refusal']})")
+    own = _positive(ref.get("um_per_px"))
+    if own is None or abs(own - stated) / stated <= MAX_RECORDED_VS_REFIT_REL:
+        return None
+    return (f"its own {ref.get('n_landmarks')} paired landmarks fit at {own:.6f} um/px, "
+            f"{(own - stated) / stated * 100.0:+.1f}% away from the {stated:.6f} um/px it records")
 
 
 def manifest_fit_um_per_px(manifest):

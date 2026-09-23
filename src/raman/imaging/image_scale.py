@@ -410,6 +410,44 @@ def capture_fit_disagreement_sentence(state, tol=CAPTURE_FIT_AGREEMENT_TOL):
             f"discarded. Check the stage coordinates of both wells' landmarks.")
 
 
+def capture_fit_contest_words(prov):
+    """"...and well B5 of this capture fits at 1.6000 µm/px, 16.8% away", or "" when nothing contradicts it.
+
+    A capture's recorded fit carries the fits of the OTHER wells that disagree with it
+    (``capture_scale.CONTESTED_KEY``), because a disagreement between two measurements of one image is a
+    fact about the record and not an event that happened once. Every well reporting at the contested number
+    is entitled to know, not only the well that lost."""
+    rows = [r for r in ((prov or {}).get("contested") or []) if isinstance(r, dict)]
+    kept = _positive((prov or {}).get("um_per_px"))
+    said = []
+    for row in rows:
+        other = _positive(row.get("um_per_px"))
+        if other is None or kept is None:
+            continue
+        said.append(f"well {row.get('measured_in')} of this capture fits at {other:.4f} µm/px, "
+                    f"{(other - kept) / kept * 100:+.1f}% away")
+    return "" if not said else (" ".join(said))
+
+
+def capture_fit_contest_sentence(state):
+    """The line every well of a CONTESTED capture is told, or None. One image, two measurements of it, and
+    only the operator can tell which is right — so the number in force is named, the well that contradicts
+    it is named, and it is said that nothing was averaged."""
+    if state is None:
+        return None
+    prov = state.get(CAPTURE_FIT_PROVENANCE_KEY) or {}
+    words = capture_fit_contest_words(prov)
+    cap = _positive(prov.get("um_per_px"))
+    if not words or cap is None:
+        return None
+    return (f"WARNING: the pixel size recorded for this capture is contested — it was measured on well "
+            f"{prov.get('measured_in')} at {cap:.4f} µm/px, but {words}, and every well cut from one "
+            f"capture is the same image at the same magnification, so they cannot both be right. The "
+            f"recorded one is the better-supported fit (more landmarks, then the smaller residual); the "
+            f"two have NOT been averaged and neither has been discarded. Check both wells' landmark stage "
+            f"coordinates before trusting an area in µm² from this capture.")
+
+
 #: Keyence objective sheet: the base scaling S₁₁ (µm/px at zoom=1, no binning) is K/magnification for
 #: every objective on the sheet (4×→1.88721, 10×→0.75488, 20×→0.37744, 40×→0.18872 — NA/type do not
 #: change it). K is that shared constant.

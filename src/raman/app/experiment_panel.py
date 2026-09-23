@@ -1630,7 +1630,17 @@ class _ExperimentPanel:
         a method no plate has ever had — the guard around it was therefore always false and the
         narrowed gate silently counted all 24 wells while the tick box claimed otherwise. Measured
         before the fix: A1 selected, ``selected_only=True``, 24 wells asked for.
+
+        THE CAPTURE'S MEASURED PIXEL SIZE IS RESOLVED HERE, when the record is read, because this is the
+        table's one record supply (the gate tab and the trends tab share it). A record's ``um_per_px`` is
+        written only when a well is SAVED: all 15 records in Herb's real folder carry ``NaN``, nothing in
+        the app rewrites them, and the table therefore reported every well of one capture at the
+        objective's 0.754884 — A5 included, whose own bundle reports 1.5182 and 4.04x the median area
+        (review finding, 2026-09-23). ``capture_scale.record_with_capture_fit`` fills it in only where the
+        record states none of its own, joins on the BUNDLE's shared capture, and names the well that
+        measured it, so the Pixel Size From column never says "the landmark fit" for a well that has none.
         """
+        from raman.session.capture_scale import record_with_capture_fit
         from raman.session.well_view import read_view_obs
         exp = self._get_experiment()
         plate = getattr(self, "_plate", None)
@@ -1643,7 +1653,7 @@ class _ExperimentPanel:
             if not path or not os.path.exists(str(path)):
                 continue
             try:
-                out.append(read_view_obs(str(path)))
+                out.append(record_with_capture_fit(read_view_obs(str(path)), exp, well_id=wid))
             except Exception:
                 _logger.debug("could not read the view record for %s", wid, exc_info=True)
         return out
