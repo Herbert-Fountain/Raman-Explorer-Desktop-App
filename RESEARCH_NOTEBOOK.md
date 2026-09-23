@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-445 entries across 4 months, newest first — the same order as the notebook itself.
+446 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 88 entries
+### 2026-09 — 89 entries
 
+- 2026-09-23 — [A day of analysis that lived in `%TEMP%`, and the two places it lives now](#2026-09-23--a-day-of-analysis-that-lived-in-temp-and-the-two-places-it-lives-now)
 - 2026-09-23 — [Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard](#2026-09-23--three-red-tests-nobody-ran-and-the-181-cell-size-defect-they-were-supposed-to-guard)
 - 2026-09-23 — [Merging two builds that both grew the same ceiling: measure, never add the claims](#2026-09-23--merging-two-builds-that-both-grew-the-same-ceiling-measure-never-add-the-claims)
 - 2026-09-23 — [Four numbers made to mean what they say, and the levels guard widened past Explore](#2026-09-23--four-numbers-made-to-mean-what-they-say-and-the-levels-guard-widened-past-explore)
@@ -479,6 +480,160 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-23 — A day of analysis that lived in `%TEMP%`, and the two places it lives now
+
+### Motivation
+
+Herb asked a one-line question — are all the figures and summaries and docs being saved in a folder?
+— and the honest answer was **no**. Every artifact from the overnight A5 work was sitting under
+`C:\Users\herbe\AppData\Local\Temp\claude\...\scratchpad\`, which Windows cleans on its own schedule.
+That covered six analysis areas, four adversarial consensus rulings, a 33-slide deck, an exhaustive
+feature inventory and roughly a thousand scripts.
+
+It was worse than an unsaved-files problem, because the *routes back* were dead too. About sixty
+scripts across five areas hard-coded that scratchpad as their input or output directory, and one of
+them — `a5_analysis/a5_load.py` — called `QC.mkdir(parents=True, exist_ok=True)` on a temp path **at
+import time**, so any future run would have silently recreated the directory Windows deletes and
+written its QC output back into it. A second class of dead path pointed into
+`.claude/worktrees/a5-analysis`, a git worktree carrying `analysis/a5-within-cell-fields`. Those
+inputs were copied into the archive as well, on the grounds that removing the worktree would take
+them off disk — which, checked afterwards, is **not** so: `8a5e088` and `5806b3a` are both ancestors
+of `feat/slide-wells`, and `docs/evidence/within-cell-fields-2026-09-23/` is tracked there (27 files)
+and sits in the ordinary working tree. The copy is still worth keeping, because it pins the exact
+bytes the deck was built from, but the fragility it was meant to cure was misdiagnosed. The real
+outstanding item is that neither commit is on **`main`**, where `docs/evidence/` still holds only
+`substrate-2026-07-21` — so the notebook has no entry for this analysis on `main` until
+`feat/slide-wells` merges.
+
+The scientific content was not in doubt. Where it could be re-run, it re-ran. What was missing was
+somewhere durable to put it and an index that a reader could open in six months and trust.
+
+### What was implemented
+
+**A durable archive, outside git.** `C:\Code\Raman Analysis Archive\2026-09-23 A5 Doxo Acquisition
+Test 2\` — **959 MiB** measured at 15:10 — laid out as one directory per area (`figs2`, `a5_allfeat`,
+`a5_multimodal`, `a5_debate`, `a5_analysis`, `a5_shift`, `a5_between`,
+`stain_bright_vs_dim_matched`), with 32 throwaway drafts parked under `_working_drafts/`. Each area
+got a `README.md` written against its files — deliverables, headline numbers with the file that holds
+each, what is current versus superseded, exact regeneration commands, and a named list of gaps. The
+~60 hard-coded scratchpad paths were repointed at archive-relative locations and the repairs were
+proved by re-running the builds and comparing bytes.
+
+**A front door.** `INDEX.md` opens with what the dataset is and the one headline — *inside a cell
+everything changes amount and nothing changes position, and the fingerprint below ~1 200 cm⁻¹ is
+mostly coverslip* — then tables **99 findings** across all areas, each with a status, its number, and
+the archive file that holds it. Status totals, counted mechanically from the table's own status
+column: **66 established, 4 plausible, 14 refuted or withdrawn, 10 superseded, 5 in flight.** Then a
+six-file "start here" list, then the provenance (which well, which scale, what the spectra are), then
+a plain statement that `a5_between/` was incomplete and still writing when the index was written.
+
+**A small curated slice, in git.** `docs/evidence/a5-what-is-cell-signal-2026-09-23/`, **520 KB**:
+a `README.md` (provenance and limits, in the voice of the two existing evidence folders), a
+`REPORT.md`, the canonical feature-inventory CSV and its sibling resolvable-features CSV with the
+generated `a5_inventory_README.md` that documents both, a self-contained `reproduce.py` with the
+`verified_numbers.json` it wrote, and **four** figures. What it says, in one line: the spectra are raw
+counts on a ~691.8-count electronic pedestal, so 95.77 % of a raw band mean is not band; of the 112
+local extrema the data contain, 11 are resolvable and five of those are coverslip, all below
+1 100 cm⁻¹; within a cell the C–H signal falls at −0.7374 [−0.7729, −0.6953] in 97.9 % of 142 cells
+while nothing moves in position by more than 3.7 cm⁻¹ once amount is held fixed.
+
+### Methodological decisions
+
+**What goes in git, and what emphatically does not.** `CLAUDE.md` says this repository backs up
+source only, with three small deliberate exceptions. The 959 MiB archive is **not** a fourth one. What
+went in is a single evidence folder of 520 KB — the same order as `docs/screenshots/` — and its README
+carries a table naming each large thing left out, its size and where it lives. The four consensus
+rulings (186 539 bytes of markdown) were deliberately left out too; the evidence folder cites them by
+path rather than copying them.
+
+**Figures were down-sampled rather than dropped.** The deck renders at 3 999 × 2 250 / 300 dpi, about
+0.5–0.85 MB per slide. The four that change how the data are read were re-rendered at 1 200 px wide as
+128-colour PNGs — 436 KB for all four, roughly a tenth of the bytes, and still legible at reading
+distance (checked by opening each one, not by trusting the resize). The full-resolution originals,
+light and dark, PNG and vector PDF, stay in the archive, and the README says where.
+
+**The reproducing helper re-derives; it does not copy.** `reproduce.py` reads only `A5.zip` and the
+repo's own `raman.imaging.registration`, and recomputes the cohort, the landmark scale, the pedestal,
+the band table and the within-cell field. The quantitative decision inside it is that **one estimator
+— a two-flank local line with no stiffness parameter — runs identically on the cells, on the six
+blanks, on two band-free control windows and on every derived quantity**. That identity is what makes
+a control a control; the archive's whole pedestal correction is a consequence of a control that had
+not been pushed through the same code.
+
+**Two estimators disagree about the glass, and both are stated.** The plain local-line height gives
+within-cell *r*(glass 1097, distance) = **−0.4409**; the substrate-referenced NNLS estimator used in
+`docs/evidence/within-cell-fields-2026-09-23/` gives **−0.6848**. These are different recipes, not a
+discrepancy, and the conclusion — the coverslip band under the cell falls too, so a band falling
+toward the cell edge is not evidence of composition — is the same either way. Picking one number and
+hiding the other would have made the folder look tidier and been less true.
+
+**Logs and provenance fields were not rewritten.** Only live code paths were repointed. Fourteen run
+transcripts, eight debate transcripts and two machine-written provenance fields still name the old
+scratchpad, and they stay that way: a log is a record of where a program ran, and editing it
+falsifies the record. Each area README says which files those are and that the directory they name is
+now the archive. One generated document, `a5_inventory_README.md`, was an exception in the other
+direction — it was fixed **in its generator** and regenerated, rather than hand-edited, which also
+recovered two caveats that had been appended by hand after the generator ran and would have been
+silently deleted by any re-run.
+
+**Nothing was deleted.** Scratch and superseded material was *moved* to `_working_drafts/`, each
+subfolder carrying a note saying what was parked, why, and how to regenerate it. That includes one
+draft report whose headline claim — that the glass residual falls "just as steeply as amide I" — was
+withdrawn: the cell band's within-cell CV is 60.5 % against the glass band's 4.9 %, about six times
+more movement.
+
+**The status vocabulary is deliberate.** *Established* requires the area's referee to have ruled it so
+**and** the objection against it to have been answered with a measurement. *Plausible* means measured
+once, or read differently by two judges — the index says plainly not to present these. *Superseded*
+marks nine figures and drafts that still sit in the archive saying something the ruling later
+overturned; rather than delete them, each is listed with the panel and the refutation that supersedes
+it. *In flight* marks five findings produced after the referees finished, which **nobody has
+checked**.
+
+### Verification
+
+`reproduce.py` was run twice from inside `docs/evidence/a5-what-is-cell-signal-2026-09-23/`, against
+the live bundle, read-only. It reproduces the archive's independent judge chain exactly where the two
+overlap: pedestal 691.7771 counts with robust SD 0.2118, band-free level 739.0107 (cells) / 737.4333
+(blanks), per-channel σ 2.3000 against a 27.18 shot-noise expectation, 2 116 / 2 116 points inside
+their own mask, 142 cells with ≥ 8 usable points, *r*(C–H, centroid distance) −0.7374
+[−0.7729, −0.6953] with 97.9 % negative, and the two band-free controls flat at +0.0369 and +0.0485.
+The label image and the landmark fit were re-derived from the bundle in a separate one-off check
+first: 1 059 segmented cells, 20 landmarks, 1.518 190 9 µm/px.
+
+The copied inventory CSV is byte-identical to the archive copy (md5
+`c3bd60a1778dbb6c78cfd9a2f8000f11`), and the README says in those words that its generator chain was
+**not** re-run in this folder.
+
+Running `a5_debate/judge-spectroscopy/j02_pedestal_noise_blanks.py` to check the pedestal rewrote
+`bands.npz`; its md5 afterwards is `9c92a2a3c1ed073220578d7599a67b9a`, the value the area audit
+recorded, so the re-run changed the mtime and nothing else. The `__pycache__` that run created inside
+the archive was removed.
+
+Every path named in `INDEX.md` was resolved programmatically — 75 automatically, the remaining 25
+checked by hand — and all resolve; the unresolved strings that came back were JSON keys and
+brace-globs, not paths. The row and status counts in `INDEX.md` are counted from its own table by
+script, not asserted: the first draft claimed 71 rows and was corrected to 99.
+
+Three rows were corrected after grepping the file each cited: the debris floor now reads "99.6 % of
+exclusions below the floor" (what `a5_multimodal/CONSENSUS.md` item 28 says) instead of a stronger
+count; the throughput-factor and L2-sign-flip rows now cite `a5_debate/CONSENSUS.md` items 10 and 25,
+which hold the 0.039–0.046 and +0.666 figures, instead of the defence RUNLOGs, which do not.
+
+Read-only discipline held throughout: nothing was written under
+`data/targeting/sessions/**`, nothing was committed, no test suite was run, and every re-run that
+writes output was done either in the archive or on a scratch copy.
+
+**Left open, and stated as such in both documents.** `a5_between/` has no README and no ruling; its
+stage-1 array cache `attr01_prep.npz` is missing from the archive, so its stage-3 and stage-4 scripts
+cannot re-run there as they stand, and `attr04_limit.py` has produced no output at all.
+`stain_bright_vs_dim_matched/` was written after every audit finished and is unrefereed. And a
+concurrent job re-mirrored the scratchpad into the archive partway through the day, silently
+reverting a set of path fixes; they were re-applied and the idempotent fixer was kept at
+`_working_drafts/a5_allfeat/fix_dead_paths.py`, but anyone editing the archive while another job runs
+should check afterwards that the edit survived.
+
 
 ## 2026-09-23 — Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard
 
