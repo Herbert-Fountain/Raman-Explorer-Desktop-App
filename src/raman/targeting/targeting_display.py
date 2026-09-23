@@ -1763,6 +1763,12 @@ class DisplayMixin(_Base):
         _sc = res.get("scale") or {}
         _umpp = float(_sc["um_per_px"]) if _sc.get("um_per_px") else None
         self._state["um_per_px"] = None                 # registration: a new image has none, ever
+        # ...and the fitted SCALE with it. This is the ONE writer that clears `fit_um_per_px`: the fit
+        # refresh deliberately leaves it (a cleared landmark table does not change the optics), so a new
+        # image is the only event that really invalidates it. Unconditional for the same reason as the
+        # three lines around it — `_state` is one AppState reused for the whole run, so a skipped
+        # assignment keeps the PREVIOUS image's µm/px and reports every cell area in the new image at it.
+        self._state["fit_um_per_px"] = None             # a different image has no fit of its own
         self._state["image_um_per_px"] = _umpp          # measurement scale (None when the file has none)
         self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_METADATA if _umpp else None
         self._pxsz_spin.setValue(_umpp if _umpp else _iscale.PIXEL_SIZE_DEFAULT_UM)

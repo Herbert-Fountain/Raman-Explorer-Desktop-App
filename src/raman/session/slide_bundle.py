@@ -226,6 +226,7 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
                                seg_params=None, fl_channels=(), readout_flatfield=None,
                                acquisition=None, well_id=None, well_circle=None,
                                image_um_per_px=None, image_um_per_px_source=None,
+                               fit_um_per_px=None,
                                shared=None, imaging=None, well_diameter_mm=None) -> dict:
     """The manifest for a slide-cut well's bundle (session schema 4, or 5 with ``shared``). ``crop_hw``
     is the well's own ``(h, w)`` — recorded as ``bright_field.shape`` so the loader cuts the right
@@ -279,6 +280,11 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
     from raman.imaging.image_scale import measurement_scale
     img_upp, img_src = measurement_scale({"image_um_per_px": image_um_per_px,
                                           "image_um_per_px_source": image_um_per_px_source})
+    # The slide's fit as a MEASUREMENT. Defaults to `um_per_px`, which on this path IS the fit; passed
+    # separately only where the two differ — a COMMITTED slide reopens with its registration stood down
+    # (um_per_px None) and its measured pixel size intact, and a well cut from it must inherit the
+    # measurement, not the absence of a registration.
+    _fit_upp = um_per_px if fit_um_per_px is None else fit_um_per_px
     prov = readout_flatfield or {}
     fl_refs = (shared or {}).get("fl") or {}
     entries = []
@@ -316,6 +322,12 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
                        "stage": (list(lm["stage"]) if lm.get("stage") else None),
                        "z": lm.get("z")} for lm in (landmarks or [])],
         "pixel_size_um": (float(um_per_px) if um_per_px is not None else None),
+        # The SAME number under the key that unambiguously means "the landmark fit's µm/px". On this
+        # path `pixel_size_um` already is the fit, but on an ordinary session save it is the hidden
+        # pixel-size widget's placeholder, so one key meant two things and every reader had to guess —
+        # which is how a rebuilt record came to be handed 0.363 as Herb's well A5's measured scale.
+        # `manifest_scale` reads THIS key and nothing else.
+        "fit_um_per_px": (float(_fit_upp) if _fit_upp is not None else None),
         # The origin the landmark PIXELS above are relative to, in the capture's full-resolution frame.
         # Not derivable from anything else in the bundle: bright_field.shape is the crop's SIZE, and the
         # roi origin lives in the experiment index (capture_split.assign_regions) and in the comparison
@@ -357,6 +369,7 @@ def build_well_bundle_manifest(*, bf_filename, crop_hw, landmarks, um_per_px, cr
 
 
 def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, um_per_px,
+                      fit_um_per_px=None,
                       crop_origin=None, seg_params=None, fl_channels=(),
                       readout_flatfield=None, acquisition=None, well_id=None, well_circle=None,
                       image_um_per_px=None, image_um_per_px_source=None, shared=None,
@@ -393,7 +406,8 @@ def write_well_bundle(zip_path, *, bf_path, crop_hw, labels, cells, landmarks, u
     manifest = build_well_bundle_manifest(
         bf_filename=bf_filename or _os.path.basename(str(bf_path)), crop_hw=crop_hw,
         landmarks=landmarks,
-        um_per_px=um_per_px, crop_origin=crop_origin, seg_params=seg_params, fl_channels=channels,
+        um_per_px=um_per_px, fit_um_per_px=fit_um_per_px,
+        crop_origin=crop_origin, seg_params=seg_params, fl_channels=channels,
         readout_flatfield=readout_flatfield, acquisition=acquisition, well_id=well_id,
         well_circle=well_circle, image_um_per_px=image_um_per_px,
         image_um_per_px_source=image_um_per_px_source, shared=shared, imaging=imaging,

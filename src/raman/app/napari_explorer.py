@@ -1803,6 +1803,10 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                         crop_hw=work["bf_img"].shape[:2],
                         labels=work.get("labels"), cells=work.get("mosaic_cells") or [],
                         landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
+                        # The slide's landmark fit as a MEASUREMENT, which survives a committed slide's
+                        # stood-down registration and is what every cell area in this well is reported
+                        # through (raman.imaging.image_scale.fit_scale).
+                        fit_um_per_px=work.get("fit_um_per_px"),
                         crop_origin=origin,
                         seg_params=work.get("seg_params"), fl_channels=fl_channels,
                         readout_flatfield=readout_ff, acquisition=acquisition,
@@ -1823,10 +1827,14 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                     failed[well] = str(exc)
 
         failed = {}
+        from raman.imaging import image_scale as _iscale_wells
         report = _cs.write_slide_wells(work, regions=regions, shapes=shapes, parent_cells=cells,
                                        seg_params=(st.get("seg_params") or {}),
                                        landmarks=(st.get("landmarks") or []),
                                        um_per_px=st.get("um_per_px"),
+                                       # The slide's fitted SCALE: not the same as its registration on a
+                                       # committed slide, and the number every cut well's areas use.
+                                       fit_um_per_px=_iscale_wells.fit_scale(st),
                                        # The MEASUREMENT scale beside the REGISTRATION one: this slide
                                        # has no fiducials, so the objective pick or the file's own
                                        # metadata is the only scale each well's cell areas will have.

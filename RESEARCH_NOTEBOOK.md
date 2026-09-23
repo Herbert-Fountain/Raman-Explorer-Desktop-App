@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-436 entries across 4 months, newest first — the same order as the notebook itself.
+437 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 79 entries
+### 2026-09 — 80 entries
 
+- 2026-09-23 — [A landmark fit's pixel size is a measurement, and it is now recorded](#2026-09-23--a-landmark-fits-pixel-size-is-a-measurement-and-it-is-now-recorded)
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
 - 2026-09-22 — [How many cells to collect per well, and one point list per well](#2026-09-22--how-many-cells-to-collect-per-well-and-one-point-list-per-well)
@@ -470,6 +471,212 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-23 — A landmark fit's pixel size is a measurement, and it is now recorded
+
+### Motivation
+
+Well A5 of the Doxo acquisition slide carries **twenty complete landmarks**. Fitting them with the app's
+own `raman.imaging.registration.fit_similarity` gives **1.518191 µm/px**, and a fit-free control — the
+median stage-distance over pixel-distance across all 190 landmark pairs — agrees at 1.518461, 0.02% away.
+What the saved bundle records is `pixel_size_um` 0.363, which is `image_scale.PIXEL_SIZE_DEFAULT_UM`, the
+hidden pixel-size widget's shipped placeholder; `image_um_per_px` 0.754884 with source `objective`, the
+Keyence 10x sheet's 7.54884/10; and **no fitted scale of any kind**. The fit reached the live session and
+never reached the file.
+
+So every area in that well is computed at 0.754884 µm/px — `(1.5182/0.754884)² = 4.04x too small`. A5's
+median cell, 1146 px², is reported as 653 µm² where the measured scale makes it 2641 µm². The ratio of the
+two scales is 2.011, which is what a 2x save-time downsample of a Keyence export gives, and this project
+has measured that downsample before; that is consistent with the fit being right, not proof of it.
+
+**It was not a display error.** The debris rule's minimum is stated in µm² — `MIN_AREA_UM2 = 450.0`,
+`debris_filter.py` — and converted into pixels at the scale in force. On A5 that conversion produced a
+**790 px² floor**, which is **1821 µm²** at the scale the same well's own landmarks measure: 4.05x the
+rule as written. 231 objects in A5 were excluded as debris under it. 224 of those 231 are at or above the
+196 px² floor the rule's own 450 µm² gives at the fitted scale, an overnight analysis found them to be
+smaller, rounder and brighter in blue with a bigger stain core — i.e. the rounded/condensed population —
+and **none of them was ever measured by Raman**. A wrong pixel size decided which objects were cells.
+
+Worse, one bundle held two answers and said so nowhere. A5's `sensor_placement.config.spacing_px` is
+1.9760360551385854, which is exactly 3.0 µm / 1.5181909: `targeting_sensor_placement` re-fits the
+landmarks itself, so the Raman sampling grid was laid out at 1.5182 µm/px inside the same well whose
+debris verdicts were converted at 0.754884. Nothing on screen or in the log mentioned the discrepancy.
+
+### What was implemented
+
+Three independent gaps produced this, and the premise that "the fit never reached `um_per_px`" turned out
+to be half wrong — it did, in the live session. It never reached the file, the widget, or the slide where
+the debris decision was actually made.
+
+**1. The fitted scale is now persisted, in a slot no export interlock reads.** `um_per_px` answers two
+questions at once — "how big is a pixel" and "is this mount registered" — and the second answer has to be
+withdrawable without the first. A committed well reopened runs `targeting_export.apply_reopen_safe_state`,
+which sets `um_per_px` to None because a re-mounted slide's pixel→stage map is unknown; that is correct
+and unchanged. But it also threw the operator's measurement away. So `ImageState` gains
+**`fit_um_per_px`**: the same `abs(cal.transform.a)`, written by the landmark fit
+(`targeting_registration._refresh_fit_accuracy`) and by the export-time re-fit
+(`targeting_acquisition`), read back through the new `image_scale.fit_scale` and hence through
+`measurement_scale`, and read by **no** interlock. It is routed into `ImageState` (so a well swap clears
+it) and is in `SAVABLE_KEYS`. `targeting_session._save_session` writes it to the manifest under
+`fit_um_per_px` — from the STATE, never from a widget — and `_restore_fit_scale` puts it back.
+
+`capture_split.write_slide_wells` and `slide_bundle.build_well_bundle_manifest` / `write_well_bundle`
+take it as a keyword of its own, so a well cut from a **committed** slide inherits the slide's
+measurement even though the slide's registration has been stood down. A cut well that is then calibrated
+on its own keeps ITS fit through its own save, which matters because a PDMS well slide has no fiducials
+and can never have a fit — the fit belongs to the well.
+
+**2. One reader of a manifest's scale, and it recovers rather than guesses.** The new
+`raman.session.manifest_scale` answers "what µm/px can this bundle vouch for" for every non-GUI reader:
+`fit_um_per_px` when stated, otherwise the fit **re-derived from the manifest's own paired landmarks**
+(three or more; two determine a similarity exactly and cannot notice a mistyped stage coordinate). That
+recovery is what lets every well already on disk report its measured scale without a retro-edit.
+`view_repair._manifest_um_per_px` and `analysis.calibration.session_probe` now go through it instead of
+reading `pixel_size_um`; that key was handing out 0.363 as a measurement, which drew a 50 µm scale bar
+137.7 px long where the truth is 32.9 px and made every calibration-tier area 17.5x too small.
+
+**3. Everything that states an area in µm² goes through `measurement_scale` and can name its source.**
+`analysis_ingest` carries `area_um_per_px` and `area_um_per_px_source` into the art beside the areas it
+converted; `build_recipe` fills them from `measurement_scale`. `well_view.write_view_record` writes the
+comparison record's `um_per_px` from `fit_scale` rather than the raw registration field, so the plate
+table stops reporting a calibrated well at the objective's value while the well's own bundle reports the
+fit. The drawn scale bar (`targeting_registration._refresh_scale_bar`) comes off the hidden widget and
+onto `measurement_scale`. The Slide Wells panel's "Pixel size in force: … µm/px, from …" line is now
+shown for a **well cut from a slide** as well — such a well carries no region outlines, so the panel used
+to hide altogether and the opened well stated its pixel size nowhere.
+
+**4. A loud, non-blocking disagreement warning.** `image_scale.scale_disagreement` /
+`scale_disagreement_sentence` compare the landmark fit against the image's own scale and, above
+`SCALE_DISAGREEMENT_TOL = 0.10`, state both numbers, both origins, the factor the difference puts on
+every area, and which scale the areas and the debris cutoffs are using. It is logged in red by
+`_restate_scale_in_force` on every fit (once per distinct sentence), appended to the fit-accuracy readout
+on screen, appended to the Slide Wells line, and restated by Remove Debris before it writes a verdict.
+
+**5. The debris rule states the scale it converted with, and refuses a placeholder.**
+`debris_filter.policy` now records `um_per_px_measured`, derived from the source beside it so the record
+cannot contradict itself. `debris_filter.scale_provenance` decides whether a pass may run, and
+`targeting_gating._on_remove_debris` obeys it.
+
+**6. A reporting tool, instead of a retro-edit.** `raman.session.scale_report` (and the
+`tools/bundle_scale_report.py` shim) reads a bundle read-only and prints, for every scale the bundle can
+offer, the debris cutoffs at that scale, the cell-area quartiles, what the floor the stored verdicts were
+actually judged by costs in µm² there, and how many of those stored verdicts would change — re-derived
+from each cell's own stored `debris_metrics` through `debris_filter.is_debris`, with only the two area
+cutoffs replaced, so it is the same rule at another scale and not a different rule.
+
+### Methodological decisions
+
+- **`um_per_px` means the landmark fit and nothing else, and `fit_um_per_px` means the same measurement
+  stripped of its registration.** Neither may ever hold the image's metadata scale, the objective's table
+  value, the wells' ruler, or `PIXEL_SIZE_DEFAULT_UM`. A scale that is not a registration belongs in
+  `image_um_per_px` with its source recorded. The placeholder must never be written into any field that
+  means "measured": that is the 2026-07-29 withdrawal's rule, and reading `pixel_size_um` as a
+  measurement was it happening again.
+- **A scale is not a registration.** Clearing the landmark table, or reopening a committed well,
+  withdraws the registration and leaves `fit_um_per_px` standing, because unmounting a slide does not
+  change how big a pixel is. Only loading a **different bright field** clears it. The safety property is
+  pinned by a test: a persisted fit must NOT stand `reopen_export_block_reason` down, or a re-mounted
+  well could export stage coordinates built on the previous mount's fit.
+- **A wrong scale changed which objects were called debris, so this is a data decision, not cosmetics.**
+  The 231 exclusions in A5 (and 1412 on its slide) were judged at a 790 px² floor that is 1821 µm² at the
+  measured scale, against a rule that says 450 µm². Nothing in this build re-labels them. Verdicts are
+  judged, stored and re-derived in PIXELS, so a scale change cannot silently move them; what the build
+  adds is the record saying whether the converting scale was measured, and a tool that prints what would
+  change. Re-running the decision on A5 is Herb's call, and `Restore Debris Exclusions` then `Remove
+  Debris` is the route.
+- **Refuse only a scale that cannot say where it came from; warn about one that is merely unmeasured.**
+  Three options were considered for the debris rule. Refusing unless the scale is in
+  `MEASURED_SCALE_SOURCES` was rejected: the objective pick is trusted-but-unmeasured and it is what
+  every PDMS slide carries before its landmarks are placed, so that rule would have blocked the actual
+  workflow on every slide — a worse failure than a number that can name its origin. Refusing when the
+  scale has **no recorded source** was adopted: such a value is indistinguishable from the shipped
+  placeholder, and a cutoff converted at a placeholder is a cutoff nobody chose. A recorded-but-unmeasured
+  scale warns in the log and is recorded as unmeasured in the policy record.
+- **The 10% disagreement rule warns and never blocks, and never overrides the operator's fit.** On A5 it
+  fires at +101.1%; on the 18-well slide the wells-vs-objective disagreement is a genuine +24%, so it
+  must be tolerable on a correct configuration. It therefore states both numbers and names the one in
+  force rather than choosing between them — the same choice `targeting_registration` already makes when a
+  fresh fit disagrees with the locked one. Which of A5's two numbers is right is **not settled here**: the
+  fit is the operator's in-place measurement over 20 landmarks at RMS 2.19 µm with a fit-free control
+  agreeing to 0.02%, the objective value is the lens table's, and their 2.011 ratio is consistent with a
+  2x save-time downsample. Both numbers and both origins travel into the warning.
+- **What was deliberately NOT moved.** `targeting_segmentation._seg_pixel_size_um` still reads the hidden
+  pixel-size widget for the cell-diameter µm↔px sync. That conversion turns an operator's *request* into
+  pixels for a run not yet made, `seg_params` stores the diameter in pixels so completed segmentations
+  are untouched, and the well-slide default already goes through `measurement_scale` gated on
+  `MEASURED_SCALE_SOURCES`. Moving it would change which cells a re-segment finds, which is a separate
+  decision with its own verification. The legacy `targeting.py` CLI planner keeps its `--pixel-size`
+  argument for the same reason: it is not on the GUI path.
+- **Mixed-scale plates are now possible and are named, not hidden.** Once A5 reports at its fit and its
+  sibling wells at the objective's table value, the comparison surface mixes scales. Every row's scale
+  source travels with it (`well_gate._area_scale` returns it, the view record stores it), and px² areas
+  remain incomparable across scales, so a reader pooling across wells has to look at the source column.
+
+### Verification
+
+Test-first, and every guard mutation-proved by reverting ONE statement at a time in the working copy and
+confirming the named test goes red — 27 mutations, all red, including the five found green on the first
+sweep, which exposed three genuine coverage gaps (a cut well inheriting a committed slide's measurement,
+the no-matched-cells branch of the art naming its scale, and a dropped ASCII spelling degrading silently
+— see the last bullet) that are now covered.
+
+- `src/raman/imaging/test_measured_scale_is_recorded.py` (22 tests) — the pure rules: the preference
+  chain with DISTINCT values (a fit 1.37, the objective 0.754884, the placeholder 0.363, a wells ruler
+  0.93) and a control showing the objective's value in force before the fit is persisted; the export
+  interlock staying armed; the disagreement numbers, including A5's own +101.1% and 4.045x area factor;
+  the debris record's `um_per_px_measured`; the refuse/warn split; and `area == area_px × upp²` through
+  the real ingest and through the real plate-comparison reader.
+- `src/raman/targeting/test_a_landmark_fit_records_its_measured_scale.py` (19 tests) — the live paths
+  through a real `TargetingWindow` built offscreen, the real Save Slide Wells, the real
+  `floppy_save.save` and the real session reader: the ordinary save/reload, an older bundle recovered
+  from its own landmarks, a committed well keeping its measurement while its export stays blocked, a cut
+  well calibrated on its own keeping its fit across a reopen (and not leaking it into its sibling), the
+  warning in the log and on the fit readout, the drawn scale bar following the fit, the Slide Wells line,
+  and Remove Debris warning-but-running, refusing an unnamed scale, and recording what it converted with.
+- `src/raman/session/test_scale_report.py` (17 tests) — the reporting tool on an A5-shaped bundle built
+  under `tmp_path` (20 landmarks, no recorded fit, the placeholder in `pixel_size_um`, verdicts stored at
+  a 790 px² floor): it recovers 1.518191, prints both cutoffs (196 and 790 px²), says the stored floor is
+  1821 µm² at the measured scale, counts the verdicts that would change, names the placeholder as a
+  placeholder, and writes nothing.
+- Regression, all green: `test_image_scale.py`, `test_debris_filter.py`, `test_capture_split.py` (three
+  new tests), `test_slide_bundle.py`, `test_view_repair.py`, `test_save_state.py`,
+  `test_slide_wells_panel.py`, `test_a_cut_well_keeps_its_slides_measured_scale.py`,
+  `test_opening_a_slide_cut_well.py`, `test_floppy_saves_the_experiment.py`. Static guards:
+  `test_no_silent_duplicates`, `test_codebase_metrics` (`MAX_SUBSCRIPTS` 441→445, on purpose and
+  explained at the constant), `test_targeting_surface`, `test_no_bare_prints`,
+  `test_research_notebook_toc`. GUI flows `slide_wells --save-wells` and `slide_regions --save-wells`
+  were run natively.
+- Two existing tests were rewritten rather than made to pass, because they pinned the behaviour this
+  entry removes: `test_view_repair.test_a_scale_is_recovered_only_when_a_calibration_measured_it`
+  asserted that `pixel_size_um` 0.363 IS recovered as a measurement when two landmarks are paired, and
+  `test_slide_bundle.test_write_well_bundle_without_landmarks_reports_no_calibration` read the same key.
+  Both now pin the new contract, with the reason written into the test.
+- **The reporting tool was run on the real A5 bundle, read-only**, and it reproduces the measurement this
+  entry is about from the file itself: 1059 cells, 20 of 20 landmarks complete, `fit_um_per_px` absent,
+  `pixel_size_um` 0.363, `image_um_per_px` 0.754884 from the objective; the fit recovered from the
+  bundle's own landmarks at 1.518191 µm/px and now in force; cutoffs 196/868 px² at the fit against
+  790/3510 at the objective; median cell area 2641 µm² (Q1 1943, Q3 3492) at the fit against 653 µm²
+  (Q1 480, Q3 863) at the objective; the stored 790 px² floor restated as 1821 µm² at the fit and 450 µm²
+  at the objective; and **224 of the 231 stored debris verdicts would be freed** if the rule were
+  re-derived at the measured scale, with 0 additions and 0 that cannot be re-derived. That last number is
+  the decision waiting for Herb, and it is now one command away.
+- Herb's data was never written to. A5 and its slide were read read-only; the reporting tool opens a
+  bundle for reading only, and a test asserts the bundle's bytes are unchanged after a full report.
+  GUI flows: `slide_wells --save-wells` 56/56 steps, `slide_regions --save-wells` 38/38 steps.
+- **The tool crashed on a plain Windows console, and that was found by running it rather than reading
+  it.** `format_report` quoted the debris rule's own refusal, which is composed for a Qt dialog and says
+  `450 µm²`; the report's prose used em dashes. At cp437 — what `cmd.exe` gives, and what a redirected
+  stdout can give — `print` raised `UnicodeEncodeError` on the real A5 bundle (position 1154, `U+2014`),
+  so the operator would have got a traceback instead of the numbers at exactly the moment they were
+  deciding whether 231 objects were really debris. Fixed at the print boundary rather than by stripping
+  unicode out of the messages: `scale_report.to_ascii` spells the handful of characters the app uses
+  (`µ`→`u`, `²`→`^2`, `—`→`--`) so the GUI and the debris rule keep their real units, and anything the
+  table has not met is escaped rather than dropped, because a silently deleted `²` would turn an area
+  into a length. Two tests pin it (the ordinary report and the quoted refusal), and the second asserts
+  the text comes out **spelled, not escaped** — the first version of that guard only asserted
+  `isascii()`, which a dropped spelling still satisfies via the escape fallback, so removing an entry
+  left it green. Both the `²` and the `µ` entries were then mutated out one at a time and the test went
+  red each time. Re-run on the real bundle under `PYTHONIOENCODING=cp437`: the full report prints.
 
 ## 2026-09-22 — A well cut from a slide states what its slide was imaged at
 

@@ -489,6 +489,10 @@ def _calibration_ran(manifest) -> bool:
     ``True`` only when at least two landmarks carry BOTH a pixel and a stage coordinate, which is what
     the fit needs to relate the two frames. Anything less and there is no measured scale, whatever the
     manifest's ``pixel_size_um`` says.
+
+    It is a predicate about the LANDMARKS and nothing else. It no longer gates a scale: the scale comes
+    from :func:`_manifest_um_per_px`, which asks the manifest for the fit itself (recorded, or re-derived
+    from those same pairs) rather than pairing this predicate with a number that means something else.
     """
     marks = (manifest or {}).get("landmarks") or []
     paired = [m for m in marks
@@ -497,31 +501,33 @@ def _calibration_ran(manifest) -> bool:
 
 
 def _manifest_um_per_px(manifest):
-    """A bundle manifest's ``pixel_size_um``, but ONLY when a calibration actually measured it.
+    """The LANDMARK FIT's µm/px a bundle manifest can vouch for, or None — never ``pixel_size_um``.
 
-    **This is not simply "read the stored number", and the difference is the whole point.** The pixel
-    size widget in Targeting Setup is HIDDEN and ships at 0.363 (see
-    ``targeting_window``: "the spatial scale is taken from the WITec landmark fit
-    (abs(cal.transform.a)), which overrides this value when the pipeline runs"). So on a well that was
-    never registered against the stage, ``pixel_size_um`` is the shipped DEFAULT sitting untouched in
-    the file, not a measurement of anything.
+    Delegates to :func:`raman.session.manifest_scale.manifest_fit_um_per_px`: the recorded
+    ``fit_um_per_px``, else the fit RE-DERIVED from the manifest's own paired landmarks. That recovery
+    is what this module's own rule demands — a repair must recover a value, not merely avoid losing one —
+    and the landmarks are a second, independent source for the number, so a bundle written before the
+    key existed is repaired to its true fitted scale rather than to nothing.
 
-    Recorded because this function got it wrong first. It was added on 2026-07-28 to recover a
-    ``um_per_px`` an earlier build had overwritten with NaN, and it read the manifest number as
-    provenance. The operator caught the result: their plate drew a 50 um scale bar on a well whose
+    WHAT THIS NO LONGER DOES, and why. It used to return ``manifest["pixel_size_um"]`` whenever two
+    landmarks were paired. On Herb's well A5 (20 paired landmarks, fit 1.5182 µm/px) that key holds
+    0.363 — ``image_scale.PIXEL_SIZE_DEFAULT_UM``, the hidden widget's shipped placeholder, which the
+    landmark fit never touches — so a rebuilt record was handed 0.363 AS the measured scale: a 50 µm
+    bar drawn 137.7 px long where the truth is 32.9 px, and cell areas 17.5x too small. That is the
+    2026-07-28 mistake in a new costume (see the history below), and a scale bar is a claim a reader
+    measures off the page.
+
+    HISTORY, kept because this function got it wrong once already. It was added on 2026-07-28 to recover
+    a ``um_per_px`` an earlier build had overwritten with NaN, and it read ``pixel_size_um`` as
+    provenance. The operator caught the result: their plate drew a 50 µm scale bar on a well whose
     landmarks are all ``{"pixel": None, "stage": None}``, so no fit had ever run and there was no
     calibration behind the number. Recovering a default and calling it a measurement is worse than
-    recovering nothing, because a scale bar is a claim a reader measures off the page.
+    recovering nothing.
 
-    ``None`` therefore means "no scale this file can vouch for", and a well with no scale gets no bar.
-    """
-    if not _calibration_ran(manifest):
-        return None
-    try:
-        val = float((manifest or {}).get("pixel_size_um"))
-    except (TypeError, ValueError):
-        return None
-    return val if np.isfinite(val) and val > 0 else None
+    ``None`` therefore still means "no scale this file can vouch for", and a well with no scale gets no
+    bar."""
+    from raman.session.manifest_scale import manifest_fit_um_per_px
+    return manifest_fit_um_per_px(manifest)
 
 
 def _well_hw(manifest, fallback=None):
@@ -965,7 +971,9 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
     state = {
         "bf_img": bf,
         "mosaic_cells": bundle_cells(bundle_path),
-        # The record first, the bundle manifest second. Never NaN when either can answer.
+        # The record first, the bundle manifest second. Never NaN when either can answer, and the
+        # manifest answer is now the FIT (recorded, or re-derived from its own landmarks) rather than the
+        # pixel-size widget's placeholder — see _manifest_um_per_px.
         "um_per_px": prior.get("um_per_px") or _manifest_um_per_px(manifest),
         # The measurement scale a well with no landmark fit reports its cell areas at, and the name of
         # where it came from. Carried for the same reason as the fit above, and needed more often: the

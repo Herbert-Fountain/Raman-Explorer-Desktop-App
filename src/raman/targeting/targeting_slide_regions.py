@@ -1996,6 +1996,16 @@ class SlideRegionsMixin(_Base):
                      f"away — check that diameter and {SCALE_SOURCE_WORDS.get(source, 'that scale')}.")
             said += {_META: " The image's own metadata stands over the wells.",
                      _OBJ: f" To measure with the wells instead, {_REENTER_THE_DIAMETER}."}.get(source, "")
+        # THE OTHER cross-check, and the one that was missing: the landmark fit against the image's own
+        # scale. Herb's well A5 held a 20-landmark fit at 1.5182 µm/px and an objective's 0.754884 in the
+        # same bundle, 101% apart, and this line stated one of them and said nothing about the other —
+        # while the debris rule converted its 450 µm² cutoff at the smaller one and discarded 231 real
+        # objects. Appended whichever of the two is in force, because the operator needs to see the
+        # disagreement, not only the winner.
+        from raman.imaging.image_scale import scale_disagreement_sentence as _disagree
+        _said = _disagree(self._state)
+        if _said:
+            said += " " + _said
         return said
 
     def _refresh_slide_regions_summary(self):
@@ -2037,12 +2047,21 @@ class SlideRegionsMixin(_Base):
             _scope_sync = getattr(self, _sync_name, None)
             if callable(_scope_sync):
                 _scope_sync()
-        if not regions and not dupes and not offframe:
-            summary.setVisible(False)
-            coverage.setVisible(False)
-            return
         from raman.session.capture_split import landmark_coverage, region_size_notice
         from raman.imaging.image_scale import measurement_scale
+        if not regions and not dupes and not offframe:
+            # NO OUTLINES, but possibly a scale — which is the state a WELL CUT FROM A SLIDE opens in: its
+            # bundle carries its own circle and no `slide_regions`, so this panel used to hide altogether
+            # and the opened well stated its pixel size NOWHERE. That is the well Herb's areas were wrong
+            # in. The scale in force is a fact about the image on screen, not about the outlines drawn on
+            # it, so it is said here too — and with it the fit-vs-image disagreement, which is the line
+            # that would have caught A5's 4.04x. Still hidden when there is no scale and nothing to warn
+            # about, so an untouched slide shows an untouched panel.
+            _said_alone = self._well_scale_text()
+            summary.setText(_said_alone)
+            summary.setVisible(bool(_said_alone))
+            coverage.setVisible(False)
+            return
         # The size rule is stated ONCE, in capture_split, and it is shape-aware: handed the circle map
         # it judges each well against the median DIAMETER. Handed only the boxes — as this call site
         # used to be — it compares integer crops, which differ by a pixel between any two

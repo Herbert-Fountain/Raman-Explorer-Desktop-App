@@ -207,7 +207,15 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 441       # 438→441 on 2026-09-17: merging the µm/px scale split (below).
+MAX_SUBSCRIPTS = 445       # 438→441 on 2026-09-17: merging the µm/px scale split (below). 441→445 on
+                           # 2026-09-23: `fit_um_per_px`, the landmark fit's SCALE kept where no export
+                           # interlock reads it — four writes, each beside the `_state["um_per_px"]` line
+                           # it has to stay next to (the fit refresh, the export-time re-fit, the
+                           # bright-field load that clears both, and the session restore) plus the
+                           # "already said this" guard on the disagreement warning. The field is routed
+                           # into ImageState, so these are the typed accessor; splitting them off would
+                           # separate the registration and the measurement at exactly the sites where
+                           # their being written together is the invariant.
                            # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
                            # the mixin reads/writes `_state["slide_regions"]` where it previously
                            # handed the whole job to a modal dialog, and `_apply_bf_loaded` clears it

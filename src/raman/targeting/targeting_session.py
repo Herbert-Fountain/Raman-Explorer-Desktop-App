@@ -392,6 +392,7 @@ class SessionMixin(_Base):
         # a derived 0.9322 µm/px: well B2 saved with the diameter it inherited from its slide reopened at
         # no scale at all. Since the diameter travels into every cut well (slide_bundle), the radius is
         # the only part of the test that tells a slide from a well cut out of it.
+        from raman.imaging import image_scale as _iscale_save
         from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC
         _img_src = self._state.get("image_um_per_px_source")
         _img_upp = self._state.get("image_um_per_px")
@@ -421,6 +422,15 @@ class SessionMixin(_Base):
                  "z": lm.get("z")}     # focus Z round-trips (restore coerces it)
                 for lm in self._state["landmarks"]],
             "pixel_size_um": float(self._pxsz_spin.value()),
+            # THE LANDMARK FIT'S SCALE, and the only manifest key that means it. `pixel_size_um` above
+            # is the hidden pixel-size WIDGET, which the fit never touches and which ships at
+            # image_scale.PIXEL_SIZE_DEFAULT_UM = 0.363 — so on Herb's well A5 a bundle holding 20
+            # complete landmarks that fit at 1.5182 µm/px recorded 0.363 as its pixel size and NO fitted
+            # scale at all. Every area in that well was then computed at the objective's 0.754884,
+            # 4.04x too small, and the debris rule's 450 µm² floor was applied as 1821 µm², which
+            # discarded 231 real objects (measured 2026-09-23). Written from the STATE and never from a
+            # widget, so a placeholder can never land in a field that means "measured".
+            "fit_um_per_px": _iscale_save.fit_scale(self._state),
             # Blanks, points per cell, the per-well sample size and the acquisition provenance, named
             # once for this save and for Save Slide Wells (see acquisition_settings).
             **acquisition_settings(self),
@@ -1482,6 +1492,7 @@ class SessionMixin(_Base):
         # 4. Params
         if manifest.get("pixel_size_um") is not None:
             self._pxsz_spin.setValue(float(manifest["pixel_size_um"]))
+        self._restore_fit_scale(manifest)
         if manifest.get("blanks") is not None:
             self._blank_spin.setValue(int(manifest["blanks"]))
         if manifest.get("points_per_cell") is not None:
@@ -1597,6 +1608,42 @@ class SessionMixin(_Base):
         self._show_image_scale(upp, said, push_widget=False)
         self._log(f"  restored the pixel size in force when this was saved: {upp:.4f} µm/px, {said}.")
         return source == _WELL_SRC
+
+    def _restore_fit_scale(self, manifest):
+        """Put the saved LANDMARK-FIT SCALE back into ``state["fit_um_per_px"]``.
+
+        UNCONDITIONAL, and set to None when the bundle states none. ``_state`` is one AppState reused for
+        the whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN well's
+        fitted pixel size" — well B1's cell areas reported at a scale measured in well A1, silently.
+
+        This is a MEASUREMENT and never a registration: it goes to ``fit_um_per_px``, which no export
+        interlock reads, and never to ``um_per_px``, which four of them read as "is this mount
+        registered". A committed well therefore reopens with its areas at the scale its operator
+        measured AND its coordinate export still blocked until they re-register — the two answers
+        `um_per_px` used to give at once (see ``image_scale``, and ``ImageState.fit_um_per_px`` for the
+        4.04x this cost on Herb's well A5).
+
+        An ordinary reopen re-derives the same number anyway, because ``_restore_landmarks`` re-fits the
+        restored landmarks. This is what covers the cases it cannot: a committed well (whose landmarks
+        are reduced to pixels-only on reopen), a well whose landmarks lost their stage coordinates, and
+        every reader that is not the GUI.
+
+        A bundle written before the key existed is RECOVERED rather than read as "no scale":
+        ``manifest_scale.manifest_fit_um_per_px`` re-fits the manifest's own paired landmarks, which are
+        a second, independent source for exactly this number and are still in the file even for a
+        committed well whose live landmarks were just reduced to pixels-only. Junk is read as "no scale
+        stated" rather than raised: this sits above the cells, gates, fluorescence and slide-region
+        restores, and an exception here would abort all of them."""
+        from raman.session.manifest_scale import manifest_fit_um_per_px
+        try:
+            stated = manifest_fit_um_per_px(manifest)
+        except Exception:
+            _logger.debug("could not read a saved fitted pixel size", exc_info=True)
+            stated = None
+        self._state["fit_um_per_px"] = stated
+        if stated is not None:
+            self._log(f"  restored the landmark fit's measured pixel size: {stated:.4f} µm/px. Every "
+                      f"cell area in this session is reported in µm² through it.")
 
     def _warn_placeholder_acquisition(self, manifest):
         """Say so when a well opens with the placeholder acquisition settings an earlier Save Slide Wells

@@ -100,6 +100,11 @@ class BuildRecipe:
     cells: tuple = ()
     # --- shared build inputs ---
     um_per_px: Any = None
+    #: WHERE ``um_per_px`` came from — an ``image_scale.SCALE_SOURCE_*`` tag, or None when nothing
+    #: recorded an origin. Deliberately OUTSIDE the build signature below: it names the provenance of a
+    #: number the signature already carries, so two arts built at the same scale from the same cells are
+    #: the same art and must keep the same signature.
+    um_per_px_source: Any = None
     excluded_ids: tuple = ()
     fl_by_id: Mapping = field(default_factory=dict)
     # --- pre-computed cheap tokens (signature only; expensive hashes done once at assembly) ---
@@ -208,7 +213,7 @@ def _labels_fingerprint(labels) -> str:
 def from_parts(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per_px,
                preprocessor, *, background_on=False, excluded_ids=(), round_of_cell=None,
                committed=False, fl_round=None, sessions=None, experiment_id=None, well_id=None,
-               fl_by_id=None, round_view=None):
+               fl_by_id=None, round_view=None, um_per_px_source=None):
     """Assemble a band-mode BuildRecipe from the historical loose-arg build inputs. The one adapter
     used by tests and by the app's ingest glue, so the signature is computed the same way everywhere.
     ``background_on`` replaces the old precomputed ``background`` vector (the build derives the blank
@@ -222,7 +227,7 @@ def from_parts(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um
         background_on=bool(background_on),
         round_of_cell=dict(round_of_cell or {}), committed=bool(committed),
         fl_round=fl_round, sessions=sessions, experiment_id=experiment_id, well_id=well_id,
-        round_view=round_view, um_per_px=um_per_px,
+        round_view=round_view, um_per_px=um_per_px, um_per_px_source=um_per_px_source,
         excluded_ids=tuple(sorted(int(x) for x in (excluded_ids or ()))),
         fl_by_id=dict(fl_by_id or {}),
         band_content_hash=band_results_content_hash(res),
@@ -281,8 +286,13 @@ def recipe_from_explore_state(st, cfg):
     # real, downsample-proof micron scale of their own; and because px² areas are not comparable
     # across images at different scales (0.349 vs 0.698 µm/px on this project's own data is a 4x area
     # difference), pooling them across a plate was silently wrong. See raman.imaging.image_scale.
+    #
+    # The SOURCE travels with the number, so a reported µm² can say what scale it was converted at. A
+    # number whose origin cannot be named is not evidence (image_scale, and the 2026-07-29 withdrawal),
+    # and until 2026-09-23 the fit's scale was not even persisted: every area in Herb's well A5 was
+    # silently reported at the objective's table value, 4.04x too small.
     from raman.imaging.image_scale import measurement_scale as _measurement_scale
-    _umpp_measured = _measurement_scale(st)[0]
+    _umpp_measured, _umpp_source = _measurement_scale(st)
     res = st.get("band_results")
     mcells = st.get("mosaic_cells") or []
     if res is not None:
@@ -304,6 +314,7 @@ def recipe_from_explore_state(st, cfg):
             cell_ids=res.cell_ids, wavenumbers=res.wavenumbers, spectra=res.spectra,
             point_spectra=res.point_spectra, groups=res.groups,
             labels=st.get("labels"), preprocessor=pre, um_per_px=_umpp_measured,
+            um_per_px_source=_umpp_source,
             background_on=bool(st.get("subtract_background")),
             excluded_ids=excluded, fl_by_id=fl_by_id, round_of_cell=roc, committed=bool(acq),
             fl_round=None, sessions=None, experiment_id=None, well_id=None,
@@ -319,4 +330,5 @@ def recipe_from_explore_state(st, cfg):
                  for c in cells if c.get("id") is not None)
     fl_by_id = {int(c["id"]): dict(c.get("fl") or {}) for c in cells
                 if c.get("id") is not None and c.get("fl")}
-    return BuildRecipe(mode="cells", cells=geom, fl_by_id=fl_by_id, um_per_px=_umpp_measured)
+    return BuildRecipe(mode="cells", cells=geom, fl_by_id=fl_by_id, um_per_px=_umpp_measured,
+                       um_per_px_source=_umpp_source)

@@ -16,7 +16,9 @@ of them it was, and the well-geometry writer in ``targeting_slide_regions`` stat
 against a scale already standing there):
 
 1. **A WITec landmark fit** (``abs(cal.transform.a)``) — the only source that is also a registration.
-   It lives in ``state["um_per_px"]``; the other two never do. It is preferred not because it is
+   It lives in ``state["um_per_px"]``, and its SCALE alone is kept a second time in
+   ``state["fit_um_per_px"]`` (:func:`fit_scale`); the other two never occupy either. It is preferred
+   not because it is
    necessarily the more accurate SCALE (a least-squares fit over 3–6 stage points has its own error,
    and source 2 below may well beat it) but because it is the operator's in-place measurement, and
    silently overriding it would substitute this code's assumption for their measurement — the same
@@ -38,6 +40,18 @@ against a scale already standing there):
    PDMS wells, the well diameter the operator states in millimetres over the diameter the detector
    measured in pixels. Measured on the image in hand, which source 3 is not: on both real well slides
    the 10× formula gives 0.755 µm/px where the fitted wells imply ~0.93.
+
+WHY THE FIT HAS TWO SLOTS. ``um_per_px`` answers TWO questions at once — "how big is a pixel" and
+"is this mount registered" — and the second answer has to be withdrawn without the first. A committed
+well reopened runs ``targeting_export.apply_reopen_safe_state``, which sets ``um_per_px`` to None
+because the re-mounted slide's pixel->stage map is unknown; that is correct and must stay. But it also
+threw away the operator's MEASUREMENT of this image's pixel, so every cell area in that well silently
+reverted to the objective's table value. Measured 2026-09-23 on well A5 of Herb's Doxo slide: 20
+complete landmarks fit at 1.5182 um/px, the recorded scale was the objective's 0.754884, and every area
+came out (1.5182/0.754884)^2 = 4.04x too small — including the debris rule's 450 um^2 floor, which
+became 1821 um^2 and discarded 231 real objects. ``fit_um_per_px`` is that measurement and nothing
+else: :func:`measurement_scale` reads it, NO export interlock does, and only a new bright field (a
+different image) clears it. Unmounting a slide does not change how big a pixel is.
 
 This is pure (regex, a division, and a dict read); the loaders call it and push the result into the
 pixel-size widget and ``image_um_per_px``.
@@ -82,14 +96,50 @@ SCALE_SOURCE_WORDS = {
 #: cell diameter, is converted only at one of these.
 MEASURED_SCALE_SOURCES = frozenset({SCALE_SOURCE_FIT, SCALE_SOURCE_METADATA, SCALE_SOURCE_WELL_GEOMETRY})
 
+#: How far a landmark fit's scale may differ from the image's OWN scale before the app says so out loud,
+#: as a fraction of the image scale (0.10 = 10%). A WARNING and never a block: which of the two is right
+#: is not settled by this code. On A5 the two are 101.1% apart (1.5182 against 0.754884, an area factor
+#: of 4.045, and the ratio 2.011 is consistent with the 2x save-time downsample this project has already
+#: measured on Keyence exports); on the 18-well slide the wells-vs-objective disagreement is a genuine
+#: 24%. So the sentence states BOTH numbers, names which one areas are using, and proceeds — the same
+#: choice ``targeting_registration`` already makes when a fresh fit disagrees with the locked one.
+SCALE_DISAGREEMENT_TOL = 0.10
+
+
+def _positive(v):
+    """``float(v)`` when it is a finite positive number, else None. A non-positive, non-finite or
+    non-numeric scale is treated as ABSENT rather than propagated into an area: an infinite um/px would
+    otherwise multiply every cell area into infinity silently."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+def fit_scale(state):
+    """The LANDMARK FIT's um/px — live registration or persisted measurement — or None.
+
+    ``state["um_per_px"]`` while a fit stands in this session, else ``state["fit_um_per_px"]``, the same
+    number kept as a MEASUREMENT after the registration it came from was stood down (see this module's
+    header). Never the image's own scale and never the pixel-size widget's placeholder.
+
+    This is what a RECORD of the fitted scale is written from (the session manifest, the comparison
+    view record), so that one preference lives here and cannot drift between the writers."""
+    if state is None:
+        return None
+    return _positive(state.get("um_per_px")) or _positive(state.get("fit_um_per_px"))
+
 
 def measurement_scale(state):
     """The µm/px a MEASUREMENT may use and where it came from: ``(um_per_px, source)``.
 
     Returns ``(None, None)`` when no source has supplied a scale, which is what makes a cell area
     report honest ``px²`` instead of µm² at some other image's scale. Prefers the landmark fit
-    (``state["um_per_px"]``) because it measures the actual imaging path in place; falls back to the
-    image's own scale (``state["image_um_per_px"]`` — file metadata or the objective pick).
+    (:func:`fit_scale`: ``state["um_per_px"]``, else the persisted ``state["fit_um_per_px"]``) because it
+    measures the actual imaging path in place; falls back to the image's own scale
+    (``state["image_um_per_px"]`` — file metadata or the objective pick). Both fit slots report
+    :data:`SCALE_SOURCE_FIT`, because they hold the same measurement.
 
     **Do not use this to decide whether to export stage coordinates.** It answers "how big is a pixel",
     not "is this mount registered", and it deliberately returns a value in exactly the case the export
@@ -100,15 +150,10 @@ def measurement_scale(state):
     non-positive, non-finite or non-numeric scale is treated as absent rather than propagated into an
     area: an infinite µm/px would otherwise multiply every cell area into infinity silently, and this
     is the ONE preference rule, so the record side reading it must not need a guard of its own."""
-    def _pos(v):
-        try:
-            v = float(v)
-        except (TypeError, ValueError):
-            return None
-        return v if math.isfinite(v) and v > 0 else None
+    _pos = _positive
     if state is None:
         return None, None
-    fit = _pos(state.get("um_per_px"))
+    fit = fit_scale(state)
     if fit is not None:
         return fit, SCALE_SOURCE_FIT
     img = _pos(state.get("image_um_per_px"))
@@ -120,6 +165,63 @@ def measurement_scale(state):
         # only "no scale" answer.
         return img, (state.get("image_um_per_px_source") or None)
     return None, None
+
+
+def source_words(source):
+    """How a µm/px's origin is NAMED to the operator, including when nothing recorded one.
+
+    One sentence-building rule, so every line that says where a scale came from says it the same way —
+    and so an unrecorded origin is said out loud rather than filled in with the usual one (see
+    :func:`measurement_scale`)."""
+    return SCALE_SOURCE_WORDS.get(source, "a source that was not recorded")
+
+
+def scale_disagreement(state, tol=SCALE_DISAGREEMENT_TOL):
+    """The numbers of a landmark fit that disagrees with the image's OWN scale by more than ``tol``.
+
+    ``None`` when either scale is absent or the two agree within ``tol``; otherwise a dict of both
+    numbers, both origins, the relative difference, the factor it puts on every AREA, and which scale is
+    actually in force. Advisory: nothing here blocks anything, and nothing here overrides the operator's
+    fit — which of the two is right is not settled by this code (see :data:`SCALE_DISAGREEMENT_TOL`).
+
+    The comparison is against the IMAGE's scale, not against the placeholder, because the placeholder is
+    not a measurement of anything and "the fit is 318% away from 0.363" would say nothing about the data.
+    """
+    if state is None:
+        return None
+    fit = fit_scale(state)
+    img = _positive(state.get("image_um_per_px"))
+    if fit is None or img is None:
+        return None
+    rel = (fit - img) / img
+    if abs(rel) <= abs(float(tol)):
+        return None
+    in_force, in_force_source = measurement_scale(state)
+    return {"fit": fit, "image": img,
+            "image_source": state.get("image_um_per_px_source") or None,
+            "rel": rel, "area_factor": (fit / img) ** 2, "tol": abs(float(tol)),
+            "in_force": in_force, "in_force_source": in_force_source}
+
+
+def scale_disagreement_sentence(state, tol=SCALE_DISAGREEMENT_TOL):
+    """:func:`scale_disagreement` as ONE line for the operator, or None when there is nothing to say.
+
+    States BOTH numbers, both origins, what the disagreement does to an AREA, and which scale the areas
+    and the debris cutoffs are using — the line that would have caught A5's 4.04x in a second. It ends
+    by saying that nothing is blocked, so the operator is not left hunting for a refusal that is not
+    there, and it names the two things worth checking: a save-time downsample (the 2.011 ratio measured
+    on A5) and the landmark stage coordinates."""
+    d = scale_disagreement(state, tol)
+    if d is None:
+        return None
+    return (f"WARNING: the landmark fit measures {d['fit']:.4f} µm/px, but this image's own scale is "
+            f"{d['image']:.4f} µm/px, from {source_words(d['image_source'])} — "
+            f"{d['rel'] * 100:+.1f}% apart (said above ±{d['tol'] * 100:.0f}%), so the same cell is "
+            f"{d['area_factor']:.2f}x bigger in µm² under one than under the other. Every area in µm² "
+            f"and the debris rule's µm² cutoffs are using {float(d['in_force']):.4f} µm/px, from "
+            f"{source_words(d['in_force_source'])}. Nothing is blocked. Check whether this image was "
+            f"saved at full resolution (a 2x save-time downsample gives exactly this ratio) and whether "
+            f"the landmark stage coordinates are right.")
 
 
 #: Keyence objective sheet: the base scaling S₁₁ (µm/px at zoom=1, no binning) is K/magnification for

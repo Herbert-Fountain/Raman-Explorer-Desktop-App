@@ -480,7 +480,7 @@ def _slide_lms():
 
 
 def _split_one_slide(parent_cells, landmarks, seg_params=None, *, um_per_px=0.5,
-                     image_um_per_px=None, image_um_per_px_source=None):
+                     image_um_per_px=None, image_um_per_px_source=None, fit_um_per_px=None):
     """Run ``write_slide_wells`` over :func:`_slide_regions` and return ``(saved, report)``: per well,
     what that well was holding at the moment it was written, plus the function's own summary.
 
@@ -510,14 +510,51 @@ def _split_one_slide(parent_cells, landmarks, seg_params=None, *, um_per_px=0.5,
                           "um_per_px": state.get("um_per_px"),
                           "image_um_per_px": state.get("image_um_per_px"),
                           "image_um_per_px_source": state.get("image_um_per_px_source"),
+                          "fit_um_per_px": state.get("fit_um_per_px"),
                           "seg_params": dict(state.get("seg_params") or {})}
 
     report = write_slide_wells(
         state, regions=_slide_regions(), parent_cells=parent_cells, seg_params=dict(seg_params or {}),
         landmarks=landmarks, um_per_px=um_per_px, image_um_per_px=image_um_per_px,
-        image_um_per_px_source=image_um_per_px_source,
+        image_um_per_px_source=image_um_per_px_source, fit_um_per_px=fit_um_per_px,
         materialize=_materialize, compute_readouts=lambda: None, save_well=_save)
     return saved, report
+
+
+def test_a_cut_well_inherits_the_slides_MEASURED_scale_even_with_no_registration():
+    """A slide's fit is TWO facts — how big a pixel is, and where the mount sits — and a committed slide
+    reopens with only the first: ``apply_reopen_safe_state`` nulls ``um_per_px`` because the re-mounted
+    slide's pixel→stage map is unknown, while the operator's measurement of the pixel is untouched. A well
+    cut from it must inherit the MEASUREMENT, or its cell areas revert to the objective's table value —
+    which on Herb's slide is 4.04x wrong (2026-09-23; ``image_scale``).
+
+    DISTINCT values throughout: the registration is absent, the fit measures 1.37, the image's own scale
+    is 0.8, so nothing here can pass for anything else."""
+    saved, _report = _split_one_slide([_seg_cell(1, 15, 27), _seg_cell(2, 550, 40)], _slide_lms(), um_per_px=None,
+                                      fit_um_per_px=1.37, image_um_per_px=0.8,
+                                      image_um_per_px_source="well_geometry")
+    from raman.imaging.image_scale import SCALE_SOURCE_FIT, measurement_scale
+    for well, got in saved.items():
+        assert got["um_per_px"] is None, f"{well}: the absent registration was invented"
+        assert got["fit_um_per_px"] == 1.37, f"{well}: the slide's measured pixel size was dropped"
+        assert measurement_scale(got) == (1.37, SCALE_SOURCE_FIT), (well, measurement_scale(got))
+
+
+def test_a_cut_well_gets_no_fit_from_a_slide_that_has_none():
+    """The control, and the ordinary PDMS case — Herb's slide has four landmarks with every coordinate
+    None, so no fit can ever exist on it and none may appear in its wells."""
+    saved, _report = _split_one_slide([_seg_cell(1, 15, 27), _seg_cell(2, 550, 40)], _slide_lms(), um_per_px=None,
+                                      image_um_per_px=0.8, image_um_per_px_source="well_geometry")
+    for well, got in saved.items():
+        assert got["fit_um_per_px"] is None, f"{well}: a fitted scale appeared out of nowhere"
+
+
+def test_the_slides_registration_is_still_what_a_cut_well_starts_from_by_default():
+    """When the caller does not distinguish the two — every call site before 2026-09-23 — the slide's
+    ``um_per_px`` IS its fit, and the measurement slot follows it rather than being left empty."""
+    saved, _report = _split_one_slide([_seg_cell(1, 15, 27), _seg_cell(2, 550, 40)], _slide_lms(), um_per_px=0.5)
+    for well, got in saved.items():
+        assert (got["um_per_px"], got["fit_um_per_px"]) == (0.5, 0.5), (well, got)
 
 
 def test_write_slide_wells_distributes_translated_cells_and_reinjects_the_calibration():

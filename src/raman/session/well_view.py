@@ -413,6 +413,7 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
     stain may have been displayed in green or red. The ids still bind each picture plane to its readout
     column; they are simply not a colour anyone may be told (:func:`colours_recorded`).
     """
+    from raman.imaging.image_scale import fit_scale as _fit_scale
     bf = state.get("bf_img")
     if bf is None:
         return None
@@ -427,7 +428,14 @@ def write_view_record(state, path: str, *, well_id: str, capture_id: str | None 
         "capture_id": np.array(str(capture_id or "")),
         "origin": np.asarray(origin, dtype=np.int64),
         "full_shape": np.asarray(bf_hw, dtype=np.int64),
-        "um_per_px": np.array(_as_float(state.get("um_per_px"))),
+        # The LANDMARK FIT's scale, asked of `image_scale.fit_scale` — `state["um_per_px"]` while a
+        # registration stands, else the persisted `fit_um_per_px`. Read through that one function and not
+        # off `um_per_px` directly, because `um_per_px` is withdrawn whenever the registration is (a
+        # committed well's reopen) while the operator's measurement of this image's pixel is not: reading
+        # the raw field wrote NaN into the record of every well whose fit had been stood down, and the
+        # plate comparison then reported Herb's well A5 at 653 µm² median while A5's own bundle reported
+        # 2641 (measured 2026-09-23).
+        "um_per_px": np.array(_as_float(_fit_scale(state))),
         # The image's OWN scale, and which source the areas in this record may be converted with.
         # `um_per_px` is the landmark FIT and only that — four export interlocks read it as "is this
         # mount registered" — so a slide with no landmarks has no fit and its cell areas would have no

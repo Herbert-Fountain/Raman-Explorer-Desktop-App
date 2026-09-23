@@ -32,6 +32,11 @@ SAVABLE_KEYS = frozenset({
     "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "group_stats_result", "field_reconstruction_result", "ask_results", "ml_runs", "subtract_background",
+    "fit_um_per_px",   # the landmark fit's SCALE (never its registration) — the one number that made
+                       # every area in Herb's well A5 4.04x too small by not being saved at all
+                       # (2026-09-23). Savable so a fit placed in a well is still the scale its areas
+                       # are reported at after the session is closed and reopened, and so placing a fit
+                       # marks the session dirty.
     "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",
@@ -367,6 +372,19 @@ class ImageState:
     # laser on a re-mounted slide. Put it in `image_um_per_px` below and read it back through
     # image_scale.measurement_scale().
     um_per_px: object = None
+    # THE FITTED SCALE, KEPT AS A MEASUREMENT: the same abs(cal.transform.a) as `um_per_px`, in a slot
+    # NO export interlock reads. `um_per_px` answers two questions ("how big is a pixel", "is this mount
+    # registered") and the second answer has to be withdrawable without the first: a committed well
+    # reopened has its registration stood down (apply_reopen_safe_state), and that also threw away the
+    # operator's measurement of this image's pixel, so every area in the well silently reverted to the
+    # objective's table value. MEASURED 2026-09-23 on well A5 of Herb's Doxo slide: a 20-landmark fit at
+    # 1.5182 µm/px against a recorded 0.754884, every area 4.04x too small, and the debris rule's 450 µm²
+    # floor applied as 1821 µm² — 231 real objects discarded as debris. Written by the landmark fit and
+    # by a session restore; cleared ONLY by a new bright field, because unmounting a slide does not
+    # change how big a pixel is. Read through image_scale.fit_scale / measurement_scale and NEVER by
+    # reopen_export_block_reason or any other interlock: putting it there would re-arm the laser on a
+    # re-mounted slide, which is the whole reason there are two fields.
+    fit_um_per_px: object = None
     # THE IMAGE'S OWN SCALE: microns per pixel that is a property of the OPTICS and the FILE, not of
     # the mount — the tiff's embedded metadata (BioTek ImageWidthMicrons / pixel width) or the
     # operator's objective pick. Survives a re-mount, because nothing about unmounting a slide
@@ -632,6 +650,9 @@ class AppState(MutableMapping):
             "background_spectrum")},
         **{k: "image" for k in (
             "bf_img", "bf_path", "bf_shared", "bf_orig_name", "bf_base_levels", "um_per_px",
+            # The fitted scale kept as a measurement: routed for the same reason as um_per_px, so a
+            # well swap cannot carry well A's fitted pixel size into well B.
+            "fit_um_per_px",
             # Well-scoped for free (well_scoped_keys derives from _ROUTED): carrying image A's
             # microns-per-pixel into image B is exactly the corruption 7769bbf fixed for um_per_px.
             "image_um_per_px", "image_um_per_px_source",

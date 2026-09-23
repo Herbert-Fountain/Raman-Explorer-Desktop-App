@@ -180,6 +180,15 @@ class RegistrationMixin(_Base):
             # untouched by the fit. A pixel size is not a calibration; the two now have two fields.
             self._state["_fit_worst_px"] = None       # error-circle radius: no fit -> no radius
             self._state["um_per_px"] = None           # routed AppState field (default None)
+            # `fit_um_per_px` is DELIBERATELY LEFT STANDING. What is gone here is the REGISTRATION —
+            # this mount's pixel->stage map — and not the knowledge of how big a pixel on this image is;
+            # unmounting a slide, clearing the landmark table or reopening a committed well does not
+            # change the optics. Two paths depend on it surviving: a committed well, whose
+            # apply_reopen_safe_state nulls um_per_px and reduces the landmarks to pixels-only one line
+            # before this method runs, and a session restore that puts the saved fitted scale back. Were
+            # it cleared here, both would fall back to the image's own scale and report every area at it
+            # — the 4.04x measured on Herb's well A5 on 2026-09-23. Only a NEW BRIGHT FIELD clears it
+            # (targeting_display._apply_bf_loaded): a different image has no fit, ever.
             # No fit yet — leave the readout blank (the "need ≥3…" placeholder was removed). A
             # fit-dependent action attempted now explains the ≥3-landmark requirement via a dialog.
             self._lbl_fit_accuracy.setText("")
@@ -190,6 +199,7 @@ class RegistrationMixin(_Base):
                 self._refresh_export_preview()
             except Exception:
                 _logger.debug("export preview refresh skipped", exc_info=True)
+            self._restate_scale_in_force()    # after the label is reset, so nothing is appended to it
             return
         try:
             from raman.imaging.landmark_fit import fit_pixel_to_stage as _fps
@@ -228,6 +238,11 @@ class RegistrationMixin(_Base):
                     color="red")
         if umpp:
             self._state["um_per_px"] = umpp        # calibrate early (Explore axis)
+            # ...and the SAME number in the measurement-only slot, which is what gets SAVED and what
+            # survives a committed well's reopen. The registration above is withdrawn by
+            # apply_reopen_safe_state; this is not, because a scale is not a registration
+            # (raman.imaging.image_scale, and AppState.ImageState.fit_um_per_px for the A5 measurement).
+            self._state["fit_um_per_px"] = umpp
         rms_um = float(cal.rms_residual_um)
         rms_px = rms_um / umpp if umpp else float("nan")
         res = list(cal.residuals_um)
@@ -274,6 +289,52 @@ class RegistrationMixin(_Base):
             self._refresh_export_preview()
         except Exception:
             _logger.debug("export preview refresh skipped", exc_info=True)
+        self._restate_scale_in_force()
+
+    def _restate_scale_in_force(self):
+        """Say, out loud and on screen, which µm/px the areas are using — and SHOUT when the landmark
+        fit and the image's own scale disagree by more than ``image_scale.SCALE_DISAGREEMENT_TOL``.
+
+        This is the line that was missing. Herb's well A5 held a 20-landmark fit at 1.5182 µm/px and a
+        recorded image scale of 0.754884 µm/px, 101% apart, in the same bundle — and the app said nothing
+        anywhere, while one subsystem sized its Raman grid at the fit and another converted the debris
+        rule's 450 µm² cutoff at the objective's value, discarding 231 real objects as debris. A
+        disagreement that large is not a rounding difference; it is either a save-time downsample or a
+        wrong stage coordinate, and only the operator can tell which.
+
+        WARN, never block, and never override the operator's fit: the precedent is the locked-scale
+        warning a few lines above, and the 10% rule fires on genuinely fine configurations too (the
+        18-well slide's wells-vs-objective disagreement is a real 24%). So the sentence states both
+        numbers, names the one in force, and proceeds.
+
+        Logged only when the sentence CHANGES, because this method runs on every landmark edit and a line
+        repeated twenty times is a line nobody reads. The fit-accuracy label carries it as well, in red,
+        so it is visible without scrolling the log; that label is rebuilt from scratch on every refresh,
+        so appending here cannot accumulate.
+        """
+        from raman.imaging import image_scale as _isc
+        said = _isc.scale_disagreement_sentence(self._state)
+        if said and said != self._state.get("_scale_disagreement_said"):
+            self._log(said, color="red")
+        self._state["_scale_disagreement_said"] = said
+        # Gated on the readout HAVING a fit line, not on isVisible(): the no-fit branch blanks that text
+        # before calling this, and isVisible() is False for a window that has never been shown (every
+        # offscreen test, and any run where Targeting Setup is not front) — which would have made this
+        # line unverifiable and, worse, absent exactly when a fit was placed in a background window.
+        if said and self._lbl_fit_accuracy.text():
+            self._lbl_fit_accuracy.setText(self._lbl_fit_accuracy.text()
+                                           + "  —  the image's own scale disagrees, see the log")
+            self._lbl_fit_accuracy.setStyleSheet("color: #b00; font-weight: bold;")
+        try:                # the drawn scale bar and the Slide Wells line both state the scale in force
+            self._refresh_scale_bar()
+        except Exception:
+            _logger.debug("scale bar refresh after a scale change skipped", exc_info=True)
+        _summary = getattr(self, "_refresh_slide_regions_summary", None)
+        if callable(_summary):
+            try:
+                _summary()
+            except Exception:
+                _logger.debug("slide-wells summary refresh after a scale change skipped", exc_info=True)
 
     def _update_corner_ui(self):
         from raman.core import landmarks as _lmk
@@ -446,7 +507,17 @@ class RegistrationMixin(_Base):
         from raman.core import scale_bar as _sb
         sb = self._state.get("scale_bar") or _sb.default_settings()
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        _px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.0
+        # THE SCALE IN FORCE, not the hidden pixel-size widget. The widget ships at
+        # image_scale.PIXEL_SIZE_DEFAULT_UM = 0.363, a placeholder, and the landmark fit never touches
+        # it: on Herb's well A5 a 50 µm bar drew 137.7 px where the fit says 32.9 px, a bar 4.18x too
+        # long on an image whose fit sits in the same file. A drawn bar is a claim a reader measures off
+        # the page — the 2026-07-29 withdrawal was exactly this — so it comes from measurement_scale,
+        # with the widget kept only as the fallback for an image that has no scale at all.
+        # `_restate_scale_in_force` calls this whenever the fit changes, since the widget's valueChanged
+        # no longer covers that.
+        from raman.imaging.image_scale import measurement_scale as _ms_bar
+        _px = _ms_bar(self._state)[0] or (self._pxsz_spin.value()
+                                          if self._pxsz_spin.value() > 0 else 0.0)
         _Lfull = _sb.bar_length_px(sb.get("length_um", 50.0), _px)
         if not (bool(sb.get("visible")) and _Lfull > 0):
             self._scalebar_roi.setVisible(False)

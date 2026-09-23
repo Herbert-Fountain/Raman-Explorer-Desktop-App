@@ -651,10 +651,28 @@ class GatingMixin(_Base):
         # (the landmark fit if there is one, else the image's own), WITH its provenance.
         _umpp, _src = _ms_debris(self._state)
         umpp = float(_umpp) if _umpp else None
+        # What the rule may SAY about this scale before it converts anything at it: a refusal when the
+        # image has no pixel size at all, and also when the number cannot name where it came from (a
+        # value indistinguishable from the shipped placeholder — see debris_filter.scale_provenance for
+        # why a recorded-but-unmeasured origin WARNS and runs instead). Cheap and pure, so it runs here
+        # on the UI thread: a refusal must be a red line the operator reads, not an exception surfacing
+        # from a worker.
+        from raman.imaging.debris_filter import scale_provenance as _scale_prov
+        _prov = _scale_prov(umpp, _src)
+        if _prov["refusal"]:
+            self._log(f"Remove debris: {_prov['refusal']}", color="red")
+            return
+        if _prov["warning"]:
+            self._log(f"Remove debris: {_prov['warning']}", color="orange")
+        # The disagreement the operator most needs to see before a verdict is written: a landmark fit and
+        # an image scale more than 10% apart mean one of the two sets of areas is wrong by that factor
+        # squared, and the debris cutoff moves with it (on well A5, 4.05x). Stated, never blocking.
+        from raman.imaging.image_scale import scale_disagreement_sentence as _disagree
+        _said_scale = _disagree(self._state)
+        if _said_scale:
+            self._log(f"Remove debris: {_said_scale}", color="red")
         try:
-            # One place turns the rule into thresholds for the image at hand, and it refuses an image
-            # whose pixels have no size. Cheap and pure, so it runs here on the UI thread: a refusal must
-            # be a red line the operator reads, not an exception surfacing from a worker.
+            # One place turns the rule into thresholds for the image at hand.
             from raman.imaging.debris_filter import thresholds_for_scale as _thr
             areas = _thr(umpp)
         except ValueError as exc:
@@ -765,9 +783,15 @@ class GatingMixin(_Base):
             # itself had been validated here — on another slide it is a different number entirely.
             from raman.imaging.debris_filter import MIN_AREA_UM2 as _min_um2
             _upp = pol.get("um_per_px")
+            # Says whether that scale was MEASURED on this image or is a trusted table value, because
+            # the pixel cutoff means a different physical area under each and the operator reading this
+            # line is the only one who can tell whether the right one was in force (well A5: the same
+            # 790 px² floor is 450 µm² at the objective's number and 1821 µm² at the well's own fit).
             _at = "" if not _upp else (
                 f" (the rule's {_min_um2:g} µm² at {float(_upp):.4f} µm/px"
-                + (f" from {pol['um_per_px_source']}" if pol.get("um_per_px_source") else "") + ")")
+                + (f" from {pol['um_per_px_source']}" if pol.get("um_per_px_source") else "")
+                + (", measured on this image" if pol.get("um_per_px_measured")
+                   else ", a trusted value not measured on this image") + ")")
             self._log(f"Excluded {len(marked)} of {len(current)} "
                       f"object(s){where if well else ''} as debris (rule {pol.get('rule')}, minimum area "
                       f"{pol.get('min_area_px')} px²{_at}{_dark}; the rule was validated at "
