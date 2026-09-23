@@ -1096,3 +1096,24 @@ def test_the_default_reading_stays_silent_when_it_clips_nothing(_app):
     assert ew._lbl_field.text() == "" and ew._lbl_field.isHidden()
     # ... and it is not a dead branch: the same window, switched to a clipping build, does speak.
     assert _many(mode="cell")._lbl_field.text() != ""
+
+
+def test_the_clipping_line_does_not_claim_the_top_is_below_the_largest_cell(_app):
+    """The tail of the clipping sentence is conditional (review, 2026-09-23).
+
+    On a build whose percentile does NOT cut below the largest per-cell mean, the top of the scale IS
+    that mean: the only cell "at or above" it is the cell that set it, so the words "which is not the
+    largest per-cell mean" would be false in exactly the state this line exists to explain."""
+    ew = _built(mode="cell")
+    means = ew._band_means_by_id()
+    assert means, "control: the build has per-cell means"
+    top = max(float(v) for v in means.values())
+    maxL = max(int(c) for c in means)
+    ew._heat["vmax"] = top                       # the percentile did not cut below the largest mean
+    said = ew._clipped_cells_clause(maxL)
+    assert said, "control: a cell at the top means the line is written at all"
+    assert "which is not the largest per-cell mean" not in said, said
+    assert "equals the largest per-cell mean" in said, said
+    ew._heat["vmax"] = top * 0.5                 # now the top really is below the largest mean
+    below = ew._clipped_cells_clause(maxL)
+    assert "which is not the largest per-cell mean" in below, below

@@ -1567,10 +1567,17 @@ class ExploreWindow:
         n = sum(1 for v in drawn if float(v) >= vmax)
         if not n:                       # nothing is clipped, so there is nothing to say
             return ""
+        # The tail holds only when the percentile really cut below the largest per-cell mean. On a
+        # small or tight build it does not: the top IS that largest mean, and the only cell "at or
+        # above" it is the one that set it. Saying otherwise would print a false sentence in the one
+        # state this line exists to explain (review, 2026-09-23).
+        _top = max((float(v) for v in drawn), default=0.0)
+        _tail = ("which is not the largest per-cell mean" if _top > vmax
+                 else "which here equals the largest per-cell mean, so only that cell touches the top")
         return (f"{n} of the {len(drawn)} cell(s) coloured here lie at or above the top of the colour "
                 f"scale and are drawn at the top colour: the scale runs 0 to {vmax:.3g}, the "
                 f"{HEAT_VMAX_PERCENTILE:g}th percentile of every per-point value and per-cell mean "
-                f"behind the three readings, which is not the largest per-cell mean.")
+                f"behind the three readings, {_tail}.")
 
     def _draw_point_heat(self, lab, maxL, x0, y0, ds, rect):
         """The measured points, or a within-cell field interpolated between them.
