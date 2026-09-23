@@ -98,6 +98,21 @@ def _give_scale(state, upp=0.933, source="well_geometry"):
     state["image_um_per_px_source"] = source
 
 
+def _change_scale(ns, upp, source="well_geometry"):
+    """Change the scale in force the way EVERY production writer does: the state first, then the
+    pixel-size widget, whose ``valueChanged`` re-derives the pixel diameter.
+
+    Both halves are needed and the order is the point. Since 2026-09-23 the µm↔px conversion reads the
+    scale IN FORCE (``image_scale.measurement_scale`` on the state), not the pixel-size widget, so a test
+    that moved only the widget re-derived the diameter at the OLD scale and silently asserted staleness.
+    Every writer in the window does both in this order — ``_on_imaging_scale_changed``
+    (targeting_display, state then the ``_show_image_scale`` funnel), the bright-field metadata load, and
+    the entered well diameter — so a widget push arriving before its state write would be the bug, and
+    :func:`test_the_diameter_re_derives_at_the_scale_in_force_not_the_widget` pins the reader itself."""
+    _give_scale(ns._state, upp, source)
+    ns._pxsz_spin.setValue(upp)
+
+
 _CIRCLE = {"A1": {"kind": "circle", "cx": 100.0, "cy": 100.0, "r": 95.0}}
 
 
@@ -351,7 +366,7 @@ def test_a_new_pixel_size_keeps_the_default_s_microns(_app):
     ns = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.755, source="image_metadata"))
     ns._apply_well_slide_seg_defaults()
     assert ns._seg_mosaic_diam.value() == 111, "control: the default landed at the first scale"
-    ns._pxsz_spin.setValue(0.933)                 # the wells' scale arrives
+    _change_scale(ns, 0.933)                      # the wells' scale arrives
     assert ns._seg_mosaic_diam.value() == 90, "the physical size did not survive the scale change"
     assert ns._seg_mosaic_diam_um.value() == pytest.approx(83.8, abs=0.06)
 
@@ -365,7 +380,7 @@ def test_a_um_size_the_operator_types_takes_the_diameter_back_to_um(_app):
     ns._seg_mosaic_diam_um.setValue(84.1)         # typed by the operator
     assert ns._seg_mosaic_diam.value() == 90, "control: the typed size is still 90 px here"
 
-    ns._pxsz_spin.setValue(0.755)
+    _change_scale(ns, 0.755)
     assert ns._seg_mosaic_diam_um.value() == pytest.approx(84.1), "the operator's µm was overwritten"
     assert ns._seg_mosaic_diam.value() == 111, "round(84.1 / 0.755): the typed µm must hold"
 
@@ -378,9 +393,52 @@ def test_a_pixel_diameter_the_operator_types_follows_the_ordinary_um_rule(_app):
     ns._seg_mosaic_diam.setValue(100)             # typed by the operator: 93.3 µm at 0.933
     assert ns._seg_mosaic_diam_um.value() == pytest.approx(93.3), "control: the µm field followed"
 
-    ns._pxsz_spin.setValue(0.755)
+    _change_scale(ns, 0.755)
     assert ns._seg_mosaic_diam_um.value() == pytest.approx(93.3)
     assert ns._seg_mosaic_diam.value() == 124, "round(93.3 / 0.755): the operator's size must hold"
+
+
+
+
+def test_the_diameter_re_derives_at_the_scale_in_force_not_the_widget(_app):
+    """The µm↔px conversion must use the scale IN FORCE, not the hidden pixel-size widget.
+
+    The widget is the one number in this window that no measurement ever writes: it ships at the 0.363
+    placeholder and only the objective pick and the file's metadata push it. So while a landmark fit
+    stands — the scale the areas, the debris cutoff and the drawn scale bar all already use — a
+    conversion through the widget asks Cellpose for a different cell than the one displayed beside it.
+    Measured in the real window on 2026-09-23 with a 1.3700 µm/px fit standing: typing 20 µm gave 26 px,
+    i.e. Cellpose was asked for 35.6 µm cells while the panel showed "20 µm" and "26 px" as though they
+    agreed — a 1.81x error in the size that decides which objects are found at all.
+
+    Nothing pinned that reader until this test: the three tests that exercise it were left driving the
+    widget alone and went red unnoticed when it changed (2026-09-23).
+    """
+    # CONTROL FIRST, so a pass below cannot be the arithmetic agreeing by accident: with no fit, the
+    # image's own scale IS the scale in force, and 20 µm is the 26 px the defect used to return.
+    no_fit = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.755, source="objective"))
+    no_fit._seg_mosaic_diam_um.setValue(20.0)
+    assert no_fit._seg_pixel_size_um() == pytest.approx(0.755)
+    assert no_fit._seg_mosaic_diam.value() == 26, "control: round(20 / 0.755) with no fit standing"
+
+    # Now the same window with a fit in force. The widget still reads 0.755 — nothing pushes it — so a
+    # conversion that reached for it would return the control's 26 again.
+    fitted = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.755, source="objective"))
+    fitted._state["um_per_px"] = 1.37                  # the landmark fit, which supersedes the image
+    assert fitted._pxsz_spin.value() == pytest.approx(0.755), "the widget is deliberately NOT pushed"
+    assert fitted._seg_pixel_size_um() == pytest.approx(1.37), "the fit is the scale in force"
+    fitted._seg_mosaic_diam_um.setValue(20.0)
+    assert fitted._seg_mosaic_diam.value() == 15, "round(20 / 1.37): the fit must convert, not the widget"
+
+    # And the fit measured in another well of the same CAPTURE counts as a scale in force too, since it
+    # is a measurement of this same imaging path (image_scale.SCALE_SOURCE_CAPTURE_FIT).
+    from raman.imaging import image_scale as _iscale
+    inherited = _wire_scale_and_um(_ns(shapes=_CIRCLE, px_um=0.755, source="objective"))
+    _iscale.remember_capture_fit(inherited._state, {"um_per_px": 1.37, "measured_in": "A5",
+                                                    "n_landmarks": 20, "rms_um": 2.19})
+    assert inherited._seg_pixel_size_um() == pytest.approx(1.37)
+    inherited._seg_mosaic_diam_um.setValue(20.0)
+    assert inherited._seg_mosaic_diam.value() == 15, "a sibling's fit converts the same way"
 
 
 # ---- Never over a recorded segmentation, and once per IMAGE, not once per process ------------------

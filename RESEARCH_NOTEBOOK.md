@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-443 entries across 4 months, newest first — the same order as the notebook itself.
+444 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 86 entries
+### 2026-09 — 87 entries
 
+- 2026-09-23 — [Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard](#2026-09-23--three-red-tests-nobody-ran-and-the-181-cell-size-defect-they-were-supposed-to-guard)
 - 2026-09-23 — [Merging two builds that both grew the same ceiling: measure, never add the claims](#2026-09-23--merging-two-builds-that-both-grew-the-same-ceiling-measure-never-add-the-claims)
 - 2026-09-23 — [Four numbers made to mean what they say, and the levels guard widened past Explore](#2026-09-23--four-numbers-made-to-mean-what-they-say-and-the-levels-guard-widened-past-explore)
 - 2026-09-23 — [The canvas the operator reads, and three sentences that counted the wrong things](#2026-09-23--the-canvas-the-operator-reads-and-three-sentences-that-counted-the-wrong-things)
@@ -477,6 +478,57 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-23 — Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard
+
+### Motivation
+
+The full suite on the merge of the capture-scale work came back **3 failed, 5994 passed**, all three in
+`src/raman/targeting/test_well_slide_segmentation.py`. Running the same file on the unmerged branch showed
+the failures were **already there**: that branch's verification named twenty-five neighbouring test files
+and not this one, so it changed a function while the only three tests exercising it were red.
+
+The function is `SegmentationMixin._seg_pixel_size_um`, and what it decides is not cosmetic. It converts
+the cell diameter between µm and pixels, and the pixel diameter is what Cellpose receives — the number
+that decides which objects are found at all. The branch changed it to read the scale **in force**
+(`image_scale.measurement_scale`, i.e. the landmark fit) instead of the hidden pixel-size widget, which
+was right: measured in the real window with a 1.3700 µm/px fit standing, typing 20 µm produced 26 px, so
+Cellpose was asked for 35.6 µm cells while the panel displayed "20 µm" and "26 px" side by side as though
+they agreed. A **1.81× error**, on a screen where the areas, the debris cutoff and the drawn scale bar
+were all already using the fit.
+
+### What was implemented
+
+**The three tests were stale, not the code.** They changed the scale by calling
+`ns._pxsz_spin.setValue(...)` alone. Once the conversion reads the state, moving only the widget
+re-derives the diameter at the *old* scale, and the tests were asserting staleness. Every production
+writer does both halves in one order — state first, then the widget, whose `valueChanged` re-derives the
+pair. That was verified for all five writers of `image_um_per_px` before changing any test
+(`targeting_display` 871→877 and 1781→1786, `targeting_session` 1620, `targeting_slide_regions` 936 and
+976); none of them pushes the widget before writing the state, so there was no production defect behind
+the failures. A new `_change_scale(ns, upp, source)` helper mirrors that order and the three tests now go
+through it, their assertions unchanged.
+
+**The defect the branch fixed had no test at all.** `test_well_slide_segmentation.py` is the only file
+that touches `_seg_pixel_size_um`, and all three of its tests keep the widget and the state equal, so not
+one of them can tell the two readers apart. Added
+`test_the_diameter_re_derives_at_the_scale_in_force_not_the_widget`, which pins the fit case (a 1.37 µm/px
+fit standing, the widget still at 0.755 because nothing pushes it: 20 µm must give 15 px, not 26), the
+sibling-capture fit case, and the control.
+
+### Methodological decision — the control runs first, and the guard was proved by mutation
+
+The new test asserts the **control before the claim**: with no fit standing, 20 µm gives exactly the 26 px
+the defect returned, so a pass on the fit case cannot be the arithmetic agreeing by coincidence. Then one
+statement of `_seg_pixel_size_um` was reverted to the pre-fix behaviour (`upp = None`, falling through to
+the widget) on a byte copy of the file, and the suite re-run: the new test went **red and the other 28
+stayed green**, which is the proof that the three pre-existing tests never covered this reader — had they
+covered it, the mutant would have reddened them too. The file was restored and verified byte-identical.
+
+### Verification
+
+`src/raman/targeting/test_well_slide_segmentation.py` 29 passed (was 3 failed / 25 passed). The mutation
+above seen red exactly once. The full suite re-run on the result.
 
 ## 2026-09-23 — Merging two builds that both grew the same ceiling: measure, never add the claims
 
