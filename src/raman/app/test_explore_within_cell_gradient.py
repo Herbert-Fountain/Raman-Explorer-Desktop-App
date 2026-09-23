@@ -139,11 +139,13 @@ def _choose_well(ew, well):
 
 
 def _spot_colors(ew):
-    """``{(x, y): (r, g, b, a)}`` read off the RENDERED locator scatter."""
+    """``{(x, y): (r, g, b, a)}`` read off the RENDERED locator scatter — from its PEN, because the
+    ring is hollow: a filled disc would paint one measurement's colour over thousands of times the
+    area that measurement covers (see the locator tests below)."""
     xs, ys = ew._ex_pts.getData()
     out = {}
     for i, (x, y) in enumerate(zip(np.asarray(xs), np.asarray(ys))):
-        out[(float(x), float(y))] = tuple(ew._ex_pts.data["brush"][i].color().getRgb())
+        out[(float(x), float(y))] = tuple(ew._ex_pts.data["pen"][i].color().getRgb())
     return out
 
 
@@ -292,21 +294,26 @@ def test_the_measured_points_stay_drawn_over_the_gradient(_app):
 def test_the_scale_covers_the_values_actually_drawn_and_the_colorbar_says_which(_app):
     all_points = [v for subs in _LEVELS.values() for v in subs.values()]
     means = [float(np.mean(list(_LEVELS[c].values()))) for c in _LEVELS]
+    want = float(np.percentile(sorted(all_points + means), explore_window.HEAT_VMAX_PERCENTILE))
     ew = _built(mode="cell")
     assert (ew._heat["vmin"], ew._heat["vmax"]) == (0.0, max(means))
     for mode in ("points", "gradient"):
         ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData(mode))
-        # vmin stays grounded at 0; vmax covers the per-POINT values, which reach higher than any
-        # per-cell mean — keeping the per-cell vmax would clip the brightest measurements.
-        assert (ew._heat["vmin"], ew._heat["vmax"]) == (0.0, max(all_points + means)), mode
+        # vmin stays grounded at 0; the top of the scale is a robust percentile of the per-POINT values
+        # and the per-cell means of the WHOLE BUILD — per-point values reach higher than any per-cell
+        # mean, so keeping the per-cell vmax would clip the brightest measurements.
+        assert (ew._heat["vmin"], ew._heat["vmax"]) == (0.0, want), mode
         assert ew._heat["vmax"] > max(means), mode
         assert ew._cbar.getAxis("left").labelText != "Mean Intensity in Band A (a.u.)", mode
     ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData("points"))
-    assert "measured point" in ew._cbar.getAxis("left").labelText
+    assert "measured points" in ew._cbar.getAxis("left").labelText
+    assert "at each measured point" in ew._cbar_widget.toolTip()
     ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData("gradient"))
-    assert "interpolated between measured points" in ew._cbar.getAxis("left").labelText
+    assert "interpolated" in ew._cbar.getAxis("left").labelText
+    assert "interpolated between the measured points" in ew._cbar_widget.toolTip()
     ew._interp_combo.setCurrentIndex(ew._interp_combo.findData("nearest"))
-    assert "nearest measured point" in ew._cbar.getAxis("left").labelText
+    assert "nearest point" in ew._cbar.getAxis("left").labelText
+    assert cfm.SPARSE_INTERPOLATORS["nearest"] in ew._cbar_widget.toolTip()
     # The colorbar's own levels are the scale the pixels were coloured with, not a stale pair.
     assert ew._cbar.levels() == (ew._heat["vmin"], ew._heat["vmax"])
 
@@ -466,3 +473,265 @@ def test_a_snapshot_saved_before_this_feature_restores_without_raising(_app):
     ew.restore_transient_state({"heat": {"on": True, "name": "magma", "vmin": 0.0, "vmax": 1.0}})
     assert ew._heat_mode() == "cell" and ew._heat_interp() == "krige"
     assert ew._ex_cov.image is not None
+
+
+# --------------------------------------------------------------------------------------------------
+# 8. the overlay may not claim area it did not measure (review: the scientific lens)
+# --------------------------------------------------------------------------------------------------
+
+def test_only_the_true_size_spot_is_filled_and_the_locator_ring_is_hollow(_app):
+    """A FILLED 7-device-pixel disc carrying a measurement's own colour claims ~2,500x the area the
+    1.3 um laser spot measured (measured in the real window: 70.8 image px = 65.8 um across at a
+    whole-well view). The locator ring therefore carries its colour in its PEN and has no brush at
+    all; the only filled mark is the one sized to the true spot."""
+    from qtpy.QtCore import Qt
+    ew = _built(mode="points")
+    assert ew._ex_pts.opts["brush"].style() == Qt.NoBrush, "the locator ring is a filled disc"
+    assert all(b is None for b in ew._ex_pts.data["brush"]), "a per-point brush filled the ring"
+    vmin, vmax = ew._heat["vmin"], ew._heat["vmax"]
+    xs, ys = ew._ex_pts.getData()
+    pens = {(float(x), float(y)): ew._ex_pts.data["pen"][i].color().getRgb()
+            for i, (x, y) in enumerate(zip(xs, ys))}
+    for cid, subs in _POINTS.items():
+        for sub, xy in subs.items():
+            assert pens[xy] == _want_rgba(ew, _LEVELS[cid][sub], vmin, vmax), (cid, sub)
+    # The true-size spot IS filled - it is the only mark whose area was actually measured.
+    assert ew._ex_pts_true.data["brush"][0] is not None
+    assert ew._ex_pts_true.opts["size"] == pytest.approx(1.3 / 0.93, rel=1e-6)
+
+
+def test_the_user_visible_note_calls_the_rings_locators_rather_than_measured_area(_app):
+    """The words "the ring is a LOCATOR, not an area claim" existed only in source comments, where no
+    operator reads them. They belong in the note ON SCREEN, in both per-point modes."""
+    for mode in ("points", "gradient"):
+        ew = _built(mode=mode)
+        txt = ew._lbl_field.text()
+        assert "only locate" in txt, (mode, txt)
+        assert "wider than the ~1.3 µm laser spot" in txt, (mode, txt)
+
+
+def test_the_locator_ring_is_hidden_where_it_would_swallow_the_cell_it_locates(_app):
+    """At a whole-well view a constant-size ring is wider than the gap between the points it marks, so
+    seven rings cover the cell and the gradient underneath is invisible. Measured in the real app: the
+    gradient and Measured Points rendered to a mean |dRGB| of 0.15/255 over the same canvas."""
+    ew = _built(mode="gradient")
+    vb = ew._bf_plot.getViewBox()
+    vb.setRange(xRange=(0.0, 4000.0), yRange=(0.0, 4000.0), padding=0)
+    assert not ew._ex_pts.isVisible(), "the rings hide the gradient at a whole-well view"
+    assert "zoom in" in ew._lbl_field.text().lower()
+    # ... and zoomed onto one cell they come back: there the ring locates rather than swallows.
+    vb.setRange(xRange=(3.0, 11.0), yRange=(3.0, 11.0), padding=0)
+    assert ew._ex_pts.isVisible(), "the measurements are not marked even at cell zoom"
+    assert "zoom in" not in ew._lbl_field.text().lower()
+    # The true-size spot is never hidden: it is honest at every zoom.
+    assert ew._ex_pts_true.isVisible()
+
+
+def test_the_ring_visibility_rule_is_the_spacing_of_the_points_it_locates(_app):
+    """The pure rule, at the numbers the review measured: a 70.8 image-px ring against a planner
+    spacing of 8.4 px does not locate anything; the same ring at cell zoom (0.18 px) does."""
+    assert not explore_window.locator_ring_fits(70.8, 8.4)
+    assert explore_window.locator_ring_fits(0.18, 8.4)
+    assert not explore_window.locator_ring_fits(8.4, 8.4), "a ring as wide as the gap still fits"
+    assert explore_window.locator_ring_fits(1.0, None) is True, "no spacing known -> no claim to hide"
+
+
+# --------------------------------------------------------------------------------------------------
+# 9. the colour scale: one slide-wide rule, robust, and what it clips is stated
+# --------------------------------------------------------------------------------------------------
+
+def test_the_scale_is_the_same_in_every_well_so_two_wells_can_be_compared(_app):
+    """A well-scoped vmax put two wells of one slide on incommensurate colour scales - exactly the
+    comparison a multi-well dox experiment is for - while One Colour per Cell kept one slide-wide
+    scale. One rule for all three modes."""
+    ew = _built(mode="gradient")
+    allw = (ew._heat["vmin"], ew._heat["vmax"])
+    _choose_well(ew, "A1")
+    a1 = (ew._heat["vmin"], ew._heat["vmax"])
+    _choose_well(ew, "B1")
+    b1 = (ew._heat["vmin"], ew._heat["vmax"])
+    assert a1 == b1 == allw, "the colour scale narrowed to the chosen well"
+    ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData("points"))
+    assert (ew._heat["vmin"], ew._heat["vmax"]) == allw
+
+
+def test_the_top_of_the_scale_is_robust_to_one_hot_measurement(_app):
+    """A per-point vmax is ~6x more outlier-sensitive than a 7-point mean was (measured on the real
+    Band A values of docs/reference-data: one point at 10x the bulk left the bulk of the data in the
+    bottom 10 % of the colorbar, against 63 % for the per-cell means). The top of the scale is a high
+    percentile of the values behind the picture, tested here at the size a real well has — 300 cells x
+    7 points — because a percentile can only exclude what a sample is big enough to call an outlier."""
+    ew = _built(mode="points")
+    bulk = list(np.linspace(100.0, 900.0, 2100))
+    plain = ew._heat_scale(bulk)
+    hot = ew._heat_scale(bulk + [9000.0])
+    assert plain[0] == hot[0] == 0.0, "vmin left the ground"
+    assert hot[1] < 1.1 * plain[1], "one hot point flattened the whole colour scale"
+    assert hot[1] >= 0.9 * plain[1]
+    # ... and nothing above the top of the scale is hidden: the standing note counts it.
+    hotter = dict(_LEVELS[2])
+    hotter[0] = 10_000.0
+    n = int(np.asarray(ew._art["wn"]).size)
+    ew._art["point_spectra"][2] = {s: np.full(n, float(v)) for s, v in hotter.items()}
+    ew._view_memo.clear()
+    ew._redraw_bf_fills()
+    assert "percentile" in ew._lbl_field.text()
+    assert "above it" in ew._lbl_field.text(), "the clipped measurement is not reported"
+
+
+def _one_cell_state():
+    """One cell only, so the slide-wide scale is that cell's own points and the posterior mean's
+    overshoot above the brightest measurement has nowhere to hide."""
+    st = _state()
+    st["labels"] = np.where(_labels() == 1, 1, 0).astype(np.int32)
+    st["mosaic_cells"] = [c for c in _cells() if c["id"] == 1]
+    st["slide_regions"] = {}
+    st["band_results_token"] = "tok-grad-one"
+    return st
+
+
+def test_the_note_reports_the_interpolated_area_drawn_above_the_top_of_the_scale(_app):
+    """The Matern posterior mean is NOT bounded by its data: on the real 7-point planner geometry it
+    left the measured envelope in 2000/2000 draws, by up to 14.6 % of the measured span. The hottest
+    patch of a cell is then a clipped plateau that reads as a chemical domain. It must be stated."""
+    one = _built(state=_one_cell_state(), mode="gradient")
+    vmax = one._heat["vmax"]
+    xy = np.array([_POINTS[1][s] for s in sorted(_POINTS[1])], dtype=float)
+    scal = np.array([_LEVELS[1][s] for s in sorted(_LEVELS[1])], dtype=float)
+    lab = np.where(_labels() == 1, 1, 0)
+    rr, cc = np.nonzero(lab == 1)
+    f = cfm.interpolate_at(xy, scal, np.column_stack([cc, rr]).astype(float), kind="krige")
+    assert (f > vmax).any(), "the fixture does not overshoot; the test would prove nothing"
+    txt = one._lbl_field.text()
+    assert "of the mapped area" in txt and "above it" in txt, txt
+    # THE CONTROL: a view whose field stays inside the scale says nothing of the kind.
+    ew = _built(mode="gradient")
+    assert "of the mapped area" not in ew._lbl_field.text()
+    assert "runs 0 to" in ew._lbl_field.text()
+
+
+# --------------------------------------------------------------------------------------------------
+# 10. every number in the standing note describes the cells on screen
+# --------------------------------------------------------------------------------------------------
+
+def test_the_notes_position_clause_counts_only_the_cells_on_screen(_app):
+    ew = _built(mode="gradient")
+    assert "3 cell(s) at positions the export recorded" in ew._lbl_field.text()
+    _choose_well(ew, "A1")
+    txt = ew._lbl_field.text()
+    assert "1 cell(s) interpolated" in txt
+    assert "1 cell(s) at positions the export recorded" in txt
+    assert "3 cell(s) at positions the export recorded" not in txt
+
+
+def test_the_note_states_how_little_of_the_cell_was_actually_measured(_app):
+    """0.6-1.7 % of a real cell's area is measured; the rest of the colour is interpolation. That
+    number is the most load-bearing fact about the picture, so it is on screen."""
+    ew = _built(mode="gradient")
+    txt = ew._lbl_field.text()
+    assert "of the coloured area" in txt
+    assert "extrapolat" in txt, "the note still calls edge pixels interpolation"
+    # The stated fraction is the laser spots' own area over the area actually interpolated - two cells
+    # of 36 px, four points each - not a guess.
+    spot = ew._laser_spot_px()
+    want = 8 * (np.pi / 4.0) * spot ** 2 / (2 * 36) * 100.0
+    assert f"{want:.2g}" in txt, (txt, want)
+
+
+def test_a_cell_that_could_not_be_coloured_at_all_is_counted_in_the_note(_app):
+    ew = _built(mode="gradient")
+    ew._art["point_spectra"] = {1: ew._art["point_spectra"][1]}     # cells 2 and 3 lose their points
+    ew._art["spectra"] = np.array([np.full(int(np.asarray(ew._art["wn"]).size), np.nan)
+                                   if int(c) != 1 else
+                                   np.full(int(np.asarray(ew._art["wn"]).size),
+                                           float(np.mean(list(_LEVELS[1].values()))))
+                                   for c in ew._art["ids"]])
+    ew._view_memo.clear()
+    ew._redraw_bf_fills()
+    assert "could not be coloured" in ew._lbl_field.text(), ew._lbl_field.text()
+
+
+def test_a_non_finite_value_draws_nothing_rather_than_the_bottom_of_the_scale(_app):
+    """matplotlib returns (0, 0, 0, 0) for NaN and the vectorised colour rule then forced alpha back
+    to 255 - so "no value" was drawn opaque black, pixel-identical to the bottom of magma."""
+    ew = _built(mode="points")
+    rows = ew._heat_rgba_many([10.0, np.nan], 0.0, 100.0, 255)
+    assert tuple(int(v) for v in rows[1]) == (0, 0, 0, 0)
+    assert tuple(int(v) for v in rows[0]) == _want_rgba(ew, 10.0, 0.0, 100.0)
+    assert ew._heat_rgba(np.nan, 0.0, 100.0) == (0, 0, 0, 0)     # the two paths agree
+
+
+# --------------------------------------------------------------------------------------------------
+# 11. the header row, the colorbar label, and the cost of one band step
+# --------------------------------------------------------------------------------------------------
+
+def test_the_interpolation_chooser_does_not_squeeze_the_status_line_off_the_row(_app):
+    """Measured in the real window: the full sentence as the combo's own text took the header row's
+    minimumSizeHint from 442 px to 867 px, and the only elastic widget is the status label - which
+    collapsed to one word per line while the combo itself was clipped mid-word."""
+    ew = _built(mode="points")
+    row = ew._heat_mode_combo.parentWidget()
+    narrow = row.minimumSizeHint().width()
+    assert ew._interp_combo.parentWidget() is not row, "the chooser is still on the status line's row"
+    ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData("gradient"))
+    assert row.minimumSizeHint().width() == narrow, "the status line's row grew in gradient mode"
+    assert ew._interp_row.isVisible() or not ew._interp_row.isHidden()
+    assert ew._interp_combo.currentText() == "Kriging"
+    assert "length scale" in ew._interp_combo.toolTip()
+    assert cfm.SPARSE_INTERPOLATORS["krige"] in ew._lbl_field.text()
+
+
+def test_the_colorbar_label_fits_the_colorbar_and_the_long_form_is_in_the_tooltip(_app):
+    ew = _built(mode="cell")
+    fits = len("Mean Intensity in Band A (a.u.)")
+    for mode, interp in (("points", None), ("gradient", "krige"), ("gradient", "nearest")):
+        if interp:
+            ew._interp_combo.setCurrentIndex(ew._interp_combo.findData(interp))
+        ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData(mode))
+        got = ew._cbar.getAxis("left").labelText
+        assert len(got) <= fits + 2, (mode, interp, got)
+        assert "Band A" in got
+        assert str(int(_BAND_C)) in ew._cbar_widget.toolTip(), (mode, interp)
+
+
+def test_changing_the_band_window_does_not_re_resolve_the_point_positions(_app):
+    """One arrow-key step on the Band A centre re-resolved 2,100 positions AND re-interpolated:
+    525 ms measured in the real app. The positions do not depend on the band window at all."""
+    from raman.analysis import point_positions as pp
+    ew = _built(mode="gradient")
+    calls = []
+    real = pp.resolve_point_positions
+    try:
+        pp.resolve_point_positions = lambda **kw: (calls.append(1), real(**kw))[1]
+        ew._sA_c.setValue(1210.0)           # the real spin wiring -> recolor
+        ew._sA_c.setValue(1190.0)
+        assert calls == [], "the band window re-resolved the positions"
+        ew._art["built_from"] = "another-build"     # a NEW art must of course resolve again
+        ew._view_memo.clear()
+        ew._redraw_bf_fills()
+        assert len(calls) == 1
+    finally:
+        pp.resolve_point_positions = real
+
+
+def test_a_resegmentation_after_a_RECORDED_export_still_draws_but_says_the_outlines_moved(_app):
+    """The real-app failure: every position recorded, the segmentation moved since the export, and the
+    note read "positions the export recorded" with no caveat while 66 of 140 points had ended up outside
+    their own cell's new mask. The pixels are still where the laser was sent — the cell drawn under them
+    is not the cell they were planned in, and the app holds the proof either way."""
+    from raman.core.sample_pts_cache import seg_signature
+    st = _state()
+    st["exported_point_seg"] = seg_signature([dict(c, x=c["x"] + 30.0) for c in _cells()])
+    ew = _built(state=st, mode="gradient")
+    txt = ew._lbl_field.text()
+    assert "positions the export recorded" in txt
+    assert "segmentation has changed" in txt, txt
+    assert "not the ones they were planned in" in txt
+    assert len(_spot_colors(ew)) == sum(len(s) for s in _POINTS.values()), "nothing was drawn"
+    # THE CONTROL: the same session stamped with the segmentation it actually has says nothing of it.
+    st2 = _state()
+    st2["exported_point_seg"] = seg_signature(_cells())
+    st2["band_results_token"] = "tok-grad-stamped"
+    ok = _built(state=st2, mode="gradient")
+    assert "segmentation has changed" not in ok._lbl_field.text()
+    assert "positions the export recorded" in ok._lbl_field.text()

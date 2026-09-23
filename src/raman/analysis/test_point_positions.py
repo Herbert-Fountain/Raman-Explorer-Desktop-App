@@ -106,3 +106,52 @@ def test_the_accuracy_note_names_the_planned_vs_actual_gap_and_the_fit_rms():
     bound = pp.position_accuracy_note()
     assert "accepted up to" in bound and "5.0 µm RMS" in bound
     assert "1.3 µm laser spot" in bound
+
+
+def test_a_resegmentation_is_reported_even_when_every_position_was_recorded():
+    """The guard used to be unreachable on the recorded path: the early return fired first, so a
+    session whose segmentation had moved since the export said "positions the export recorded" with no
+    caveat at all. The recorded pixels ARE where the laser went, so they are still used — but the cell
+    outlines they are drawn over are not the ones they were planned in, and the app holds the proof."""
+    cells = [_cell(1, 100.0, 100.0)]
+    stale = seg_signature([_cell(1, 160.0, 100.0)])           # the segmentation the export stamped
+    rec = {1: {0: (10.0, 20.0), 1: (11.0, 21.0)}}
+    got = pp.resolve_point_positions(point_spectra=_psp([1], 2), recorded=rec, mosaic_cells=cells,
+                                     exported_seg_signature=stale)
+    assert got.positions == {1: {0: (10.0, 20.0), 1: (11.0, 21.0)}}
+    assert got.sources == {1: "recorded"}
+    assert got.seg_changed is True
+    assert "segmentation has changed" in got.refused
+    assert "segmentation has changed" in got.note()
+    # THE CONTROL: the identical call with the MATCHING signature says nothing of the kind.
+    ok = pp.resolve_point_positions(point_spectra=_psp([1], 2), recorded=rec, mosaic_cells=cells,
+                                    exported_seg_signature=seg_signature(cells))
+    assert ok.positions == got.positions
+    assert ok.seg_changed is False and ok.refused == ""
+
+
+def test_the_note_counts_only_the_cells_the_view_actually_draws():
+    """The standing note appends this note() beside counts that a chosen well scopes, so an unscoped
+    count put two different populations in one sentence ("1 cell shown ... Positions: 3 cell(s)")."""
+    cells = [_cell(1, 100.0, 100.0), _cell(2, 300.0, 100.0), _cell(3, 500.0, 100.0)]
+    rec = {c: {0: (10.0 * c, 20.0), 1: (11.0 * c, 21.0)} for c in (1, 2, 3)}
+    got = pp.resolve_point_positions(point_spectra=_psp([1, 2, 3], 2), recorded=rec,
+                                     mosaic_cells=cells)
+    assert "3 cell(s) at positions the export recorded" in got.note()
+    one = got.scoped([2])
+    assert set(one.positions) == {2} and set(one.sources) == {2}
+    assert "1 cell(s) at positions the export recorded" in one.note()
+    assert "3 cell(s)" not in one.note()
+
+
+def test_a_scoped_refusal_counts_only_the_scoped_cells():
+    """The refusal sentence carries a count too, so it has to be re-derived for the drawn scope rather
+    than frozen at resolve time."""
+    cells = [_cell(1, 100.0, 100.0), _cell(2, 300.0, 100.0)]
+    stale = seg_signature([_cell(1, 160.0, 100.0)])
+    got = pp.resolve_point_positions(point_spectra=_psp([1, 2], 7), recorded={},
+                                     mosaic_cells=cells, band_npts={4: 7},
+                                     cell_band={1: 4, 2: 4}, exported_seg_signature=stale)
+    assert "2 cell(s)" in got.refused
+    assert "1 cell(s)" in got.scoped([1]).refused
+    assert got.scoped([]).refused == "", "a refusal was reported for a view with no cells in it"

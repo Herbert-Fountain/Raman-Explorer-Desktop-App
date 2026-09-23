@@ -270,3 +270,49 @@ def test_the_interpolator_labels_name_what_the_operator_is_shown():
     assert "point spacing" in cfm.SPARSE_INTERPOLATORS["krige"]
     assert cfm.SPARSE_INTERPOLATORS["nearest"] == "Nearest Measured Point"
     assert cfm.MIN_FIELD_POINTS == 3
+
+
+def test_a_non_finite_band_value_is_dropped_rather_than_erasing_the_whole_cell():
+    """One NaN among a cell's points made ``scalar.mean()`` NaN, so the posterior mean was NaN
+    everywhere and the cell drew NOTHING — while the status line still counted it as interpolated
+    from all its points. The finite measurements are the measurements; the NaN is not one."""
+    lab = np.zeros((12, 12), dtype=np.int32)
+    lab[2:6, 2:6] = 1
+    xy = np.array([[2.0, 2.0], [5.0, 2.0], [2.0, 5.0], [5.0, 5.0]], dtype=float)
+    val = np.array([10.0, 20.0, 30.0, np.nan])
+    field, stats = cfm.render_labelled_field(lab, {1: (xy, val)}, kind="krige",
+                                            means_by_cell={1: 99.0})
+    assert np.isfinite(field[lab == 1]).all(), "one NaN erased the cell"
+    assert stats["mapped"] == 1 and stats["point_counts"] == [3], "the NaN was counted as a point"
+    # The drawn field is the interpolation of the THREE finite measurements, nothing else.
+    rr, cc = np.nonzero(lab == 1)
+    want = cfm.interpolate_at(xy[:3], val[:3], np.column_stack([cc, rr]).astype(float), kind="krige")
+    assert np.allclose(field[rr, cc], want)
+
+
+def test_a_cell_left_with_too_few_finite_values_falls_back_and_is_not_counted_as_mapped():
+    lab = np.zeros((12, 12), dtype=np.int32)
+    lab[2:6, 2:6] = 1
+    lab[7:11, 7:11] = 2
+    xy = np.array([[2.0, 2.0], [5.0, 2.0], [2.0, 5.0], [5.0, 5.0]], dtype=float)
+    val = np.array([10.0, np.nan, np.nan, np.nan])
+    field, stats = cfm.render_labelled_field(lab, {1: (xy, val)}, kind="krige",
+                                            means_by_cell={1: 99.0})
+    assert np.allclose(field[lab == 1], 99.0), "a cell with one finite point was interpolated"
+    assert stats["mapped"] == 0 and stats["fallback"] == 1 and stats["point_counts"] == []
+    # ... and with no mean to fall back on it is UNMAPPED, which is a count the caller must report.
+    field2, stats2 = cfm.render_labelled_field(lab, {1: (xy, val)}, kind="krige")
+    assert not np.isfinite(field2[lab == 1]).any()
+    assert stats2["unmapped"] == 2 and stats2["mapped"] == 0
+
+
+def test_the_field_reports_the_area_it_mapped_so_a_caller_can_state_the_coverage():
+    """How much of a cell was actually MEASURED is the load-bearing number about the picture: the
+    caller divides the laser spots' area by this to say what fraction of the colour is interpolated."""
+    lab = np.zeros((12, 12), dtype=np.int32)
+    lab[2:6, 2:6] = 1                                     # 16 px
+    lab[7:11, 7:11] = 2                                   # 16 px, falls back to its mean
+    xy = np.array([[2.0, 2.0], [5.0, 2.0], [2.0, 5.0], [5.0, 5.0]], dtype=float)
+    _field, stats = cfm.render_labelled_field(lab, {1: (xy, np.array([10.0, 20.0, 30.0, 40.0]))},
+                                             kind="krige", means_by_cell={2: 99.0})
+    assert stats["mapped_px"] == 16, "the mapped area is not the interpolated cells' own pixels"

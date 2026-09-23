@@ -250,6 +250,13 @@ SPARSE_INTERPOLATORS = {
     "krige": "Kriging (Matérn 3/2, length scale = point spacing)",
     "nearest": "Nearest Measured Point",
 }
+#: The SHORT name of each interpolator, for a chooser that has to share a row with the status line: the
+#: full label above is what the standing note under the plots states, and what the chooser's tooltip
+#: spells out. Same keys, always — a short name that drifted from its label would be a lie by omission.
+SPARSE_INTERPOLATOR_SHORT = {
+    "krige": "Kriging",
+    "nearest": "Nearest Measured Point",
+}
 #: Fewest LOCATED points a cell needs before any interpolation is attempted. Three is the same floor
 #: ``per_cell_length_scale`` uses: below it there is no spatial information to interpolate, only a
 #: mean (two points would draw a straight ramp across the whole cell from one pair of measurements).
@@ -360,6 +367,22 @@ def _label_runs(lab):
     return idx, vals[starts].astype(int), starts, ends
 
 
+def _finite_points(entry):
+    """``(xy, scalar)`` of ``entry`` keeping only the points whose band value is FINITE — ``(0, 2)`` /
+    ``(0,)`` for no entry. A non-finite band value is not a measurement: keeping it would make the
+    centred posterior mean NaN over the whole cell (so nothing would be drawn) while the cell still
+    counted as mapped from all its points."""
+    if entry is None:
+        return np.zeros((0, 2), dtype=float), np.zeros(0, dtype=float)
+    xy = np.asarray(entry[0], dtype=float).reshape(-1, 2)
+    scalar = np.asarray(entry[1], dtype=float).reshape(-1)
+    keep = np.isfinite(scalar)
+    if xy.shape[0] != scalar.shape[0]:
+        n = min(xy.shape[0], scalar.shape[0])
+        xy, scalar, keep = xy[:n], scalar[:n], keep[:n]
+    return xy[keep], scalar[keep]
+
+
 def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="krige",
                           means_by_cell=None, min_points=MIN_FIELD_POINTS,
                           nugget_fraction=DEFAULT_NUGGET_FRACTION):
@@ -373,16 +396,22 @@ def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="kr
       cell out of scope, a cell with neither points nor a mean). NaN is the transparent value: a
       pixel with no measurement behind it must draw NOTHING, never the bottom of the colour scale.
     * ``stats`` — ``mapped`` / ``fallback`` / ``unmapped`` cell counts, the per-cell located-point
-      counts of the mapped cells (``point_counts``, sorted), and ``fallback_ids``. This is what the
-      status line reports: how many cells were interpolated, from how many points, and how many fell
-      back to a single flat colour.
+      counts of the mapped cells (``point_counts``, sorted), ``fallback_ids``, and ``mapped_px``, the
+      number of pixels of ``lab`` the interpolated cells actually cover. This is what the status line
+      reports: how many cells were interpolated, from how many points, how many fell back to a single
+      flat colour, how many could not be coloured at all, and — with the laser spot's own area — what
+      fraction of the coloured area was MEASURED rather than interpolated.
 
     A cell with fewer than ``min_points`` located points is filled with its ``means_by_cell`` value —
-    today's one-colour-per-cell behaviour for exactly the cells that cannot support more.
+    today's one-colour-per-cell behaviour for exactly the cells that cannot support more. A point whose
+    band value is NOT FINITE is not a measurement and is dropped before that test: one NaN among seven
+    would otherwise poison the whole cell's posterior mean (the data are centred on their own mean) and
+    the cell would draw nothing at all while still being counted as mapped.
     """
     lab = np.asarray(lab)
     field = np.full(lab.shape, np.nan, dtype=float)
-    stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "point_counts": [], "fallback_ids": []}
+    stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "point_counts": [], "fallback_ids": [],
+             "mapped_px": 0}
     idx, cids, starts, ends = _label_runs(lab)
     if idx.size == 0:
         return field, stats
@@ -391,15 +420,15 @@ def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="kr
     for cid, s, e in zip(cids, starts, ends):
         sl = idx[s:e]
         rows, cols = sl // width, sl % width
-        entry = (points_by_cell or {}).get(int(cid))
-        if entry is not None and np.asarray(entry[0]).shape[0] >= int(min_points):
-            xy, scalar = entry
+        xy, scalar = _finite_points((points_by_cell or {}).get(int(cid)))
+        if xy.shape[0] >= int(min_points):
             qx = float(x0) + cols.astype(float) * float(stride)
             qy = float(y0) + rows.astype(float) * float(stride)
             field[rows, cols] = interpolate_at(xy, scalar, np.column_stack([qx, qy]),
                                                kind=kind, nugget_fraction=nugget_fraction)
             stats["mapped"] += 1
-            stats["point_counts"].append(int(np.asarray(xy).shape[0]))
+            stats["mapped_px"] += int(rows.size)
+            stats["point_counts"].append(int(xy.shape[0]))
             continue
         mean = means.get(int(cid))
         if mean is not None and np.isfinite(float(mean)):

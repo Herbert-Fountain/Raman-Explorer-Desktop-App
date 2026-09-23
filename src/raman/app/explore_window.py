@@ -59,6 +59,32 @@ HEAT_MODES = (
     ("points", "Measured Points"),
     ("gradient", "Within-Cell Gradient"),
 )
+#: Diameter, in DEVICE pixels, of the constant-size ring that marks a measured point. It is a LOCATOR:
+#: at a whole-well view it covers ~70 image px (~66 µm at 0.93 µm/px), which is 51x the laser spot's
+#: diameter, so it is drawn hollow — no filled area ever carries a measurement's colour — and it is
+#: hidden altogether where it would be wider than the gaps it marks (:func:`locator_ring_fits`).
+POINT_LOCATOR_RING_PX = 7
+#: How wide a locator ring may be, as a fraction of the spacing between the points it locates. At the
+#: planner's own spacing (8.4 px on a 32 x 26 px cell) a whole-well ring is 8x too wide: seven opaque
+#: rings then cover the cell completely and the field underneath is invisible — measured in the real
+#: app, the gradient and Measured Points rendered to a mean |dRGB| of 0.15/255 over the same canvas.
+MAX_RING_SPACING_FRACTION = 0.5
+#: The percentile of the drawn values that becomes the TOP of the colour scale in the per-point modes.
+#: A per-point value is a single acquisition, not a seven-point mean, so its maximum is ~6x more
+#: outlier-sensitive than the per-cell maximum was: measured on the real Band A values of
+#: docs/reference-data, one point at 10x the bulk left the bulk of the data in the bottom 10 % of the
+#: colorbar, against 63 % for the per-cell means. Everything above the percentile is drawn at the top
+#: colour and COUNTED in the standing note — the same robust stretch ``cell_field_map._levels`` uses.
+HEAT_VMAX_PERCENTILE = 99.0
+
+
+def locator_ring_fits(ring_image_px, spacing_px, fraction=MAX_RING_SPACING_FRACTION):
+    """Is a constant-size locator ring of ``ring_image_px`` (its diameter in IMAGE pixels at the
+    current zoom) still locating the measurements spaced ``spacing_px`` apart, rather than swallowing
+    them? ``spacing_px`` of None (nothing drawn, or one point) means there is no claim to hide."""
+    if not spacing_px or not ring_image_px:
+        return True
+    return float(ring_image_px) <= float(fraction) * float(spacing_px)
 
 
 class ExploreWindow:
@@ -107,7 +133,9 @@ class ExploreWindow:
     _heat_mode_combo: "QComboBox"              # HEAT_MODES chooser beside the heat-map toggle
     _interp_combo: "QComboBox"                 # which interpolator the within-cell gradient uses
     _lbl_interp: "QLabel"
+    _interp_row: "QWidget"                     # the interpolation chooser's own row, off the header
     _lbl_field: "QLabel"                       # standing within-cell-map provenance note
+    _cbar_widget: "object"                     # the colorbar's own GraphicsLayoutWidget (tooltip host)
     _fl_combo: "QComboBox"
     _sA_c: "QDoubleSpinBox"
     _sA_w: "QDoubleSpinBox"
@@ -673,6 +701,7 @@ class ExploreWindow:
         # rewrite it or the colorbar would keep claiming "mean per cell".
         try:
             self._cbar.setLabel("left", self._cbar_text())
+            self._cbar_widget.setToolTip(self._cbar_tooltip())
         except Exception:
             _logger.debug("colorbar label update failed", exc_info=True)
 
@@ -1215,9 +1244,11 @@ class ExploreWindow:
         icombo.blockSignals(False)
         on = bool(self._heat.get("on"))
         combo.setEnabled(on)
+        gradient = self._heat_mode() == "gradient"
         for w in (self._lbl_interp, icombo):
             w.setEnabled(on)
-            w.setVisible(self._heat_mode() == "gradient")
+            w.setVisible(gradient)
+        self._interp_row.setVisible(gradient)
 
     def _on_heat_mode_changed(self, _index=None):
         self._heat["mode"] = self._heat_mode_combo.currentData() or "cell"
@@ -1248,6 +1279,12 @@ class ExploreWindow:
         t = _np.clip((v - float(vmin)) / span, 0.0, 1.0)
         out = (_np.asarray(self._get_cmap(self._heat["name"])(t)) * 255).astype(_np.uint8)
         out[:, 3] = int(alpha)
+        # A non-finite value is NOT a measurement and must draw nothing. matplotlib already returns
+        # (0, 0, 0, 0) for NaN, but forcing the alpha back up would turn "no value" into opaque black —
+        # pixel-identical to the bottom of magma (0, 0, 4). Same rule as the single-value _heat_rgba.
+        bad = ~_np.isfinite(v)
+        if bad.any():
+            out[bad] = 0
         return out
 
     def _heat_rgba(self, v, vmin, vmax, alpha=190):
@@ -1283,30 +1320,43 @@ class ExploreWindow:
             return 1.0
         return max(0.5, float(spot_um) / float(umpp))
 
-    def _heat_point_field(self):
-        """``(ResolvedPositions, {cid: (xy, scalar)})`` for the per-point heat modes.
+    def _heat_positions(self):
+        """The :class:`~raman.analysis.point_positions.ResolvedPositions` of this build's points.
 
-        Memoized on VALUES (the built-art fingerprint + the Band A window) — never on an object id —
-        because position resolution walks the segmentation and the band scalar is recomputed per point.
-        The scalar is ``cell_field_map.located_points``, i.e. the same mean-over-the-band-window that
-        ``_band_means`` gives the per-cell mode, so the two modes cannot disagree about the chemistry."""
-        from raman.analysis import cell_field_map as _cfm
+        Memoized on VALUES (the built-art fingerprint) — never on an object id — and DELIBERATELY not
+        on the band window: where a point is has nothing to do with which Raman shift is being shown,
+        and resolving ~2,100 positions walks the whole segmentation. Sharing one memo with the band
+        scalar made a single arrow-key step on the Band A centre cost 525 ms in the real app."""
         from raman.analysis import point_positions as _pp
-        key = (str(self._art.get("built_from")), float(self._sA_c.value()), float(self._sA_w.value()))
 
         def _compute():
             st = self._targeting_bridge.state or {}
-            psp = self._art.get("point_spectra") or {}
-            res = _pp.resolve_point_positions(
-                point_spectra=psp, recorded=self._art.get("point_xy"),
+            return _pp.resolve_point_positions(
+                point_spectra=self._art.get("point_spectra") or {},
+                recorded=self._art.get("point_xy"),
                 mosaic_cells=st.get("mosaic_cells"), band_npts=st.get("band_npts"),
                 cell_band=(st.get("band_plan") or {}).get("cell_band"),
                 exported_seg_signature=st.get("exported_point_seg"))
-            pts = _cfm.located_points(psp, res.positions, self._art["wn"],
-                                      float(self._sA_c.value()), float(self._sA_w.value()))
-            return res, pts
 
-        return self._memo("heat_point_field", key, _compute)
+        return self._memo("heat_positions", (str(self._art.get("built_from")),), _compute)
+
+    def _heat_point_field(self):
+        """``(ResolvedPositions, {cid: (xy, scalar)})`` for the per-point heat modes.
+
+        The positions come from :meth:`_heat_positions`; only the band SCALAR is memoized on the Band A
+        window here. The scalar is ``cell_field_map.located_points``, i.e. the same
+        mean-over-the-band-window that ``_band_means`` gives the per-cell mode, so the two modes cannot
+        disagree about the chemistry."""
+        from raman.analysis import cell_field_map as _cfm
+        res = self._heat_positions()
+        key = (str(self._art.get("built_from")), float(self._sA_c.value()), float(self._sA_w.value()))
+
+        def _compute():
+            return _cfm.located_points(self._art.get("point_spectra") or {}, res.positions,
+                                       self._art["wn"], float(self._sA_c.value()),
+                                       float(self._sA_w.value()))
+
+        return res, self._memo("heat_point_scalar", key, _compute)
 
     def _draw_heat_spots(self, pts, vmin, vmax):
         """The measured points themselves, at their planned pixels, on the same colour scale.
@@ -1314,9 +1364,18 @@ class ExploreWindow:
         TWO items, because one cannot do both jobs: ``_ex_pts_true`` is sized in DATA units to the
         real ~1.3 µm laser spot (1.4 px at this project's scale — the honest footprint, which becomes
         readable as the operator zooms in), and ``_ex_pts`` is a constant-on-screen ring that makes
-        the points findable at a whole-well view. The ring is a LOCATOR, not an area claim, and the
-        tooltip says so. Brushes are built directly rather than through ``_brush``: a continuous
-        colour per point would otherwise grow that cache without bound as the band window is dragged.
+        the points findable at a whole-well view.
+
+        The ring is a LOCATOR and is drawn as one: its measurement's colour goes in its PEN and it has
+        NO brush, so the only filled mark on screen is the one sized to the spot that was actually
+        measured. A filled 7-device-pixel disc at a whole-well view spans ~70 image px (~66 µm), which
+        is 2,565x the area of the 1.3 µm spot whose value it would have been carrying — and the seven
+        discs of one cell would overlap into a single blob whose colour is whichever point was painted
+        last. :meth:`_sync_point_spot_scale` hides the ring entirely where it would be wider than the
+        gaps it marks, and the standing note then says to zoom in.
+
+        Pens are built directly rather than through ``_brush``: a continuous colour per point would
+        otherwise grow that cache without bound as the band window is dragged.
         """
         import numpy as _np
         import pyqtgraph as _pg
@@ -1330,22 +1389,98 @@ class ExploreWindow:
         # point cost ~7 ms per redraw at 2,100 points and grew the shared brush cache without bound as
         # the band window was dragged; the local cache is bounded by the colormap's own 256 levels.
         cols = self._heat_rgba_many(vals, vmin, vmax, 255) if vals else _np.zeros((0, 4), _np.uint8)
-        cache, brushes = {}, []
+        cache, brushes, pens = {}, [], []
         for row in cols:
-            key = (int(row[0]), int(row[1]), int(row[2]))
-            b = cache.get(key)
-            if b is None:
-                b = cache[key] = _pg.mkBrush(key[0], key[1], key[2], 255)
-            brushes.append(b)
-        self._ex_pts.setData(xs, ys, brush=brushes)
+            key = (int(row[0]), int(row[1]), int(row[2]), int(row[3]))
+            hit = cache.get(key)
+            if hit is None:
+                hit = cache[key] = (_pg.mkBrush(*key), _pg.mkPen(*key, width=1))
+            brushes.append(hit[0])
+            pens.append(hit[1])
+        self._ex_pts.setData(xs, ys, pen=pens)                 # hollow: no brush, colour in the pen
         self._ex_pts_true.setData(xs, ys, brush=brushes, size=self._laser_spot_px())
+        # The median nearest-neighbour spacing of the points ON SCREEN is what decides whether the
+        # constant-size ring still locates them; recorded here because it is a property of the data,
+        # while the ring's size in image pixels is a property of the zoom (_sync_point_spot_scale).
+        self._heat_point_spacing = self._median_point_spacing(pts)
+        self._sync_point_spot_scale()
 
     def _clear_heat_points(self):
         """Leave no measured-point spots and no standing note behind when a mode stops drawing them."""
         self._ex_pts.setData([], [])
         self._ex_pts_true.setData([], [])
+        self._heat_point_spacing = None
+        self._field_note = ""
         self._lbl_field.setText("")
         self._lbl_field.setVisible(False)
+
+    @staticmethod
+    def _median_point_spacing(pts):
+        """The median over cells of each cell's own median nearest-neighbour point spacing (px), or
+        None when nothing with two points is drawn. This is the length the locator ring is judged
+        against, and it is the same measure the kriging uses for its length scale."""
+        import numpy as _np
+        from raman.analysis.cell_field_map import point_spacing as _ps
+        sp = [float(_ps(xy)) for (xy, _sc) in (pts or {}).values() if _np.asarray(xy).shape[0] >= 2]
+        sp = [v for v in sp if _np.isfinite(v) and v > 0]
+        return float(_np.median(sp)) if sp else None
+
+    def _ring_image_px(self):
+        """The constant-size locator ring's diameter in IMAGE pixels at the current zoom, or None when
+        the view cannot say (no viewbox yet). ``viewPixelSize()`` is data units per device pixel."""
+        try:
+            sx, _sy = self._bf_plot.getViewBox().viewPixelSize()
+        except Exception:
+            _logger.debug("reading the BF view pixel size for the locator ring failed", exc_info=True)
+            return None
+        return float(POINT_LOCATOR_RING_PX) * float(sx)
+
+    def _sync_point_spot_scale(self, *_a):
+        """Show the locator rings only while they still LOCATE the measurements.
+
+        At a whole-well view a 7-device-pixel ring is several times wider than the gap between the
+        points it marks, so the rings cover the cell and the gradient they are meant to qualify cannot
+        be seen at all. Hiding them there claims nothing that was not measured: the true-size spot item
+        stays drawn at every zoom, and the standing note says to zoom in to see the measurements. Wired
+        to the view's own range changes, because a pyqtgraph zoom never redraws the fills."""
+        try:
+            fits = locator_ring_fits(self._ring_image_px(), self._heat_point_spacing)
+            self._ex_pts.setVisible(bool(fits))
+        except Exception:
+            _logger.debug("syncing the measured-point locator rings failed", exc_info=True)
+            return
+        self._apply_field_note()
+
+    def _band_means_by_id(self):
+        """``{cell_id: mean intensity in Band A}`` over EVERY built cell (not only a chosen well's) —
+        the per-cell numbers the default mode colours with, keyed so a mode can look one up."""
+        import numpy as _np
+        a, _ = self._band_means()
+        out = {}
+        if a is not None and a.size:
+            for cid, v in zip(self._art["ids"], a):
+                if _np.isfinite(v):
+                    out[int(cid)] = float(v)
+        return out
+
+    def _heat_scale(self, values):
+        """``(vmin, vmax)`` for the per-point modes: 0 to the ``HEAT_VMAX_PERCENTILE``-th percentile.
+
+        ``values`` is every per-point value and every per-cell mean of the WHOLE BUILD, not of the
+        chosen well. Two things follow, both deliberate. The scale does not move when a well is chosen,
+        so a picture of well A1 and a picture of well A5 are on the same colour scale and can be
+        compared — which is what a multi-well experiment is for, and what the per-cell mode has always
+        done. And the top of the scale is a high percentile rather than a maximum, so one hot single
+        acquisition cannot push every other cell into the bottom of the colormap; what lies above it is
+        drawn at the top colour and COUNTED in the standing note rather than hidden."""
+        import numpy as _np
+        v = _np.asarray([x for x in values if _np.isfinite(x)], dtype=float)
+        if not v.size:
+            return 0.0, 1.0
+        vmax = float(_np.percentile(v, HEAT_VMAX_PERCENTILE))
+        if not _np.isfinite(vmax) or vmax <= 0.0:
+            vmax = float(v.max())
+        return 0.0, (vmax if vmax > 0.0 else 1.0)
 
     def _draw_cell_heat(self, lab, maxL, rect, only_the_well):
         """ONE colour per cell — the mean intensity in Band A — exactly as it has always been."""
@@ -1375,13 +1510,13 @@ class ExploreWindow:
     def _draw_point_heat(self, lab, maxL, x0, y0, ds, rect):
         """The measured points, or a within-cell field interpolated between them.
 
-        The colour SCALE is mode-aware and that is deliberate: per-point intensities span a wider
-        range than the per-cell means they average to (measured on a synthetic 300-cell well: the
-        per-point maximum is 1.65x the per-cell-mean maximum, so keeping the per-cell ``vmax`` would
-        clip 12 % of the points at the top of the colorbar). Clipping the brightest measurements in
-        the very mode whose purpose is within-cell contrast would be a quantitative error, not a
-        cosmetic one. ``vmin`` stays grounded at 0 for the same reason it always was, and the
-        colorbar label names which quantity is on the scale.
+        The colour scale is :meth:`_heat_scale` — grounded at 0 as it always has been, topped by a
+        robust percentile of every per-point value and per-cell mean in the BUILD (not in the chosen
+        well), so the three modes and the wells of one slide are all on one comparable scale. Per-point
+        intensities span a wider range than the per-cell means they average to (measured on a synthetic
+        300-cell well, the per-point maximum is 1.65x the per-cell-mean maximum), so this mode needs a
+        top of its own; what still lies above it — including an interpolated field, whose posterior
+        mean is NOT bounded by its data — is counted and reported rather than silently plateaued.
         """
         import numpy as _np
         from raman.analysis import cell_field_map as _cfm
@@ -1390,18 +1525,10 @@ class ExploreWindow:
         scope = self._heat_scope_ids()
         res, pts_all = self._heat_point_field()
         pts = {c: v for c, v in pts_all.items() if c in scope}
-        a, _ = self._band_means()
-        means = {}
-        if a is not None and a.size:
-            for cid, v in zip(self._art["ids"], a):
-                if int(cid) in scope and _np.isfinite(v):
-                    means[int(cid)] = float(v)
-        drawn = [float(v) for _c, (_xy, sc) in pts.items() for v in sc if _np.isfinite(v)]
-        drawn += list(means.values())
-        vmin = 0.0
-        vmax = max(drawn) if drawn else 1.0
-        if vmax <= vmin:
-            vmax = vmin + 1.0
+        means_all = self._band_means_by_id()
+        means = {c: v for c, v in means_all.items() if c in scope}
+        vmin, vmax = self._heat_scale(
+            [float(v) for (_xy, sc) in pts_all.values() for v in sc] + list(means_all.values()))
         self._heat["vmin"], self._heat["vmax"] = vmin, vmax
         if mode == "points":
             # No colour is claimed BETWEEN the measurements, so the cells are shaded neutral grey and
@@ -1410,21 +1537,30 @@ class ExploreWindow:
             for ci in scope:
                 if 0 < ci <= maxL:
                     lut[ci] = (120, 120, 120, 55)
-            self._ex_cov.setImage(lut[lab])
-            stats = {"mapped": 0, "fallback": 0, "point_counts": sorted(
-                int(_np.asarray(v[0]).shape[0]) for v in pts.values())}
+            img = lut[lab]
+            self._ex_cov.setImage(img)
+            stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "over_px": 0,
+                     "mapped_px": int(_np.count_nonzero(img[..., 3])),
+                     "point_counts": sorted(int(_np.asarray(v[0]).shape[0]) for v in pts.values())}
         else:
             field, stats = _cfm.render_labelled_field(
                 lab, pts, x0=x0, y0=y0, stride=ds, kind=kind, means_by_cell=means)
+            stats["over_px"] = int(_np.count_nonzero(field > vmax))
             self._ex_cov.setImage(self._rgba_heat_field(field, vmin, vmax))
+        stats["over_points"] = int(sum(1 for (_xy, sc) in pts.values() for v in sc
+                                       if _np.isfinite(v) and float(v) > vmax))
         self._ex_cov.setRect(rect)
         self._draw_heat_spots(pts, vmin, vmax)
-        self._refresh_field_note(mode, kind, res, stats)
+        self._refresh_field_note(mode, kind, res.scoped(scope), stats, ds=ds)
 
-    def _refresh_field_note(self, mode, kind, res, stats):
-        """The standing line under the plots: what was interpolated, from how many measurements, what
-        fell back — and where the positions came from. It lives in its OWN label beside the cell
-        counts rather than in ``_lbl_status``, which any gate or group action overwrites."""
+    def _refresh_field_note(self, mode, kind, res, stats, ds=1):
+        """The standing line under the plots: what was interpolated, from how many measurements, how
+        much of the coloured area was actually MEASURED, what fell back, what is drawn off the top of
+        the colour scale, and where the positions came from. It lives in its OWN label beside the cell
+        counts rather than in ``_lbl_status``, which any gate or group action overwrites.
+
+        ``res`` is already narrowed to the cells this view draws, so every count in the sentence is a
+        count of cells on screen — the halves of one sentence cannot describe two populations."""
         from raman.analysis import cell_field_map as _cfm
         from raman.analysis import point_positions as _pp
         counts = list(stats.get("point_counts") or [])
@@ -1437,22 +1573,92 @@ class ExploreWindow:
         if mode == "points":
             head = (f"{len(counts)} cell(s) show their measured points{span}. "
                     f"The grey shading is only the cell footprint — no colour is claimed between "
-                    f"the points.")
+                    f"the points, and the rings only locate the measurements: a ring is far wider "
+                    f"than the ~1.3 µm laser spot (the small filled dots).")
         else:
             head = (f"{_cfm.SPARSE_INTERPOLATORS[kind]}: {stats.get('mapped', 0)} cell(s) "
                     f"interpolated{span}; {stats.get('fallback', 0)} shown flat at their cell mean "
-                    f"(fewer than {_cfm.MIN_FIELD_POINTS} located points). The measured points are "
-                    f"drawn on top — everything between them is interpolation.")
+                    f"(fewer than {_cfm.MIN_FIELD_POINTS} located points)"
+                    f"{self._unmapped_clause(stats)}. The measured points are drawn on top, and the "
+                    f"rings only locate them: a ring is far wider than the ~1.3 µm laser spot (the "
+                    f"small filled dots).")
+        bits = [head, self._coverage_clause(counts, stats, ds), self._scale_clause(stats),
+                res.note()]
         umpp = None
         try:
             from raman.imaging.image_scale import measurement_scale as _ms
             umpp = _ms(self._targeting_bridge.state or {})[0]
         except Exception:
             _logger.debug("reading the measurement scale for the field note failed", exc_info=True)
-        self._lbl_field.setText(head + " " + res.note())
+        self._field_note = " ".join(b for b in bits if b)
         self._lbl_field.setToolTip(_pp.position_accuracy_note(
             fit_rms_um=self._landmark_fit_rms_um(), um_per_px=umpp))
+        self._apply_field_note()
+
+    def _apply_field_note(self):
+        """Put the standing note on screen, with the one clause that depends on the ZOOM rather than on
+        the data: where the locator rings are hidden, the note says to zoom in to see the individual
+        measurements — otherwise "the measured points are drawn on top" would not be true of what is
+        actually on the screen."""
+        note = getattr(self, "_field_note", "") or ""
+        if not note:
+            self._lbl_field.setText("")
+            self._lbl_field.setVisible(False)
+            return
+        if not locator_ring_fits(self._ring_image_px(), getattr(self, "_heat_point_spacing", None)):
+            note += (" At this zoom a marker would be wider than the gaps between the measurements, "
+                     "so the individual measurements are not marked — zoom in to see where they are.")
+        self._lbl_field.setText(note)
         self._lbl_field.setVisible(True)
+
+    @staticmethod
+    def _unmapped_clause(stats):
+        """The cells in view that got no colour at all — neither enough located points nor a finite
+        per-cell mean. Left uncoloured is right; leaving them uncounted is not."""
+        n = int(stats.get("unmapped") or 0)
+        return f"; {n} could not be coloured at all (no finite value)" if n else ""
+
+    def _coverage_clause(self, counts, stats, ds):
+        """How much of the coloured area was MEASURED, in words: the laser spots' own area over the
+        area given a colour. On a real cell this is 0.6–1.7 % at seven points — the single most
+        load-bearing fact about the picture, so it is on screen rather than in the notebook only."""
+        area = float(stats.get("mapped_px") or 0.0) * float(ds) ** 2
+        n = int(sum(counts))
+        if not area or not n:
+            return ""
+        import math
+        spot = float(self._laser_spot_px())
+        frac = n * math.pi * (spot / 2.0) ** 2 / area
+        frac = min(frac, 1.0)
+        if stats.get("mapped"):
+            return (f"The measurements themselves cover {frac * 100.0:.2g} % of the coloured area; the "
+                    f"rest is what the interpolation predicts there — and beyond the outermost points, "
+                    f"towards the cell edge, extrapolates.")
+        return f"The measurements themselves cover {frac * 100.0:.2g} % of the coloured area."
+
+    def _scale_clause(self, stats):
+        """What the colour scale is, and what is drawn off the top of it.
+
+        Both halves matter. The top is a percentile, so one hot single acquisition cannot flatten every
+        other cell — and a reader is entitled to know that the scale is not the maximum. And the
+        interpolated field is NOT bounded by the measurements it interpolates (measured on the real
+        7-point planner geometry: it left the measured envelope in 2000/2000 random draws, by up to
+        14.6 % of the measured span), so the hottest patch of a cell can be a CLIPPED PLATEAU that
+        would otherwise read as a chemical domain with a boundary."""
+        vmax = float(self._heat.get("vmax") or 0.0)
+        txt = (f"The colour scale runs 0 to {vmax:.3g} (the {HEAT_VMAX_PERCENTILE:g}th percentile of "
+               f"the values behind the picture, so one hot measurement cannot flatten the rest)")
+        over_p = int(stats.get("over_points") or 0)
+        over_px = int(stats.get("over_px") or 0)
+        area = int(stats.get("mapped_px") or 0)
+        bits = []
+        if over_p:
+            bits.append(f"{over_p} measured point(s)")
+        if over_px and area:
+            bits.append(f"{100.0 * over_px / area:.2g} % of the mapped area")
+        if not bits:
+            return txt + "."
+        return txt + "; " + " and ".join(bits) + " lie above it and are drawn at the top colour."
 
     def _landmark_fit_rms_um(self):
         """The session's own measured pixel→stage landmark RMS residual (µm), or None. Read from the
@@ -1469,16 +1675,39 @@ class ExploreWindow:
 
     def _cbar_text(self):
         """What the colorbar is a scale OF, per mode — so the operator is never left guessing whether
-        a colour is one cell's mean, one measurement, or an interpolation between measurements."""
-        band = f"{int(self._sA_c.value())} ± {int(self._sA_w.value())} cm⁻¹"
+        a colour is one cell's mean, one measurement, or an interpolation between measurements.
+
+        Kept SHORT on purpose: the label is drawn along the colorbar's own axis, which is shorter than
+        the widget is tall, and a longer string is clipped — losing the units off the top, which is the
+        one part that must not be lost. The band window and the full sentence go in
+        :meth:`_cbar_tooltip` instead."""
         mode = self._heat_mode()
         if mode == "cell":
             return "Mean Intensity in Band A (a.u.)"      # unchanged: the default mode's own label
         if mode == "points":
-            return f"Band A ({band}) at each measured point (a.u.)"
+            return "Band A at measured points (a.u.)"
         if self._heat_interp() == "nearest":
-            return f"Band A ({band}), nearest measured point (a.u.)"
-        return f"Band A ({band}), interpolated between measured points (a.u.)"
+            return "Band A, nearest point (a.u.)"
+        return "Band A, interpolated (a.u.)"
+
+    def _cbar_tooltip(self):
+        """The colorbar's label in full, with the band window and the scale rule — what does not fit
+        along the axis itself."""
+        band = f"{int(self._sA_c.value())} ± {int(self._sA_w.value())} cm⁻¹"
+        mode = self._heat_mode()
+        if mode == "cell":
+            what = f"the mean intensity in Band A ({band}) over each cell's points"
+            rule = "0 to the largest per-cell mean"
+        else:
+            from raman.analysis.cell_field_map import SPARSE_INTERPOLATORS as _SPI
+            what = (f"Band A ({band}) at each measured point"
+                    if mode == "points" else
+                    f"Band A ({band}) interpolated between the measured points — {_SPI[self._heat_interp()]}")
+            rule = (f"0 to the {HEAT_VMAX_PERCENTILE:g}th percentile of every per-point value and "
+                    f"per-cell mean in this build (the same scale in every well, so two wells can be "
+                    f"compared); values above it are drawn at the top colour and counted in the note "
+                    f"under the plots")
+        return f"Colour scale of {what}, in arbitrary units. The scale runs {rule}."
 
     def _redraw_bf_fills(self):
         """Fill each measured cell's footprint on the BF. Default: green;
@@ -1973,8 +2202,8 @@ class ExploreWindow:
         self._scat_lbl.setText("Cell dot plot  (area × fluorescence)")
         self._chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
         for w in (self._spec_lbl, self._spec_plot, self._bands_box, self._btn_heatmap,
-                  self._heat_mode_combo, self._lbl_interp, self._interp_combo, self._cmap_combo,
-                  self._row_gate, self._row_grp, self._row_grp2):
+                  self._heat_mode_combo, self._lbl_interp, self._interp_combo, self._interp_row,
+                  self._cmap_combo, self._row_gate, self._row_grp, self._row_grp2):
             w.setVisible(False)
         self._fl_box.setVisible(True)
         # No Raman spectra to compare a blank against → hide the Include Blanks control + its plot.
@@ -2981,14 +3210,27 @@ class ExploreWindow:
         self._ex_pts_true = _ex_pts_true
         _ex_pts_true.setZValue(10)
         bf_plot.addItem(_ex_pts_true)
-        _ex_pts = _pg.ScatterPlotItem(pen=_pg.mkPen(0, 0, 0, 200, width=1),
-                                      size=7, symbol="o", pxMode=True)
+        # HOLLOW: brush=None, and each point's own colour goes in its PEN (_draw_heat_spots). A filled
+        # constant-size disc would paint one 1.3 um measurement's colour over ~2,565x the area it
+        # measured at a whole-well view, and the seven of one cell would merge into one blob.
+        _ex_pts = _pg.ScatterPlotItem(brush=None, size=POINT_LOCATOR_RING_PX,
+                                      symbol="o", pxMode=True)
         self._ex_pts = _ex_pts
         _ex_pts.setZValue(11)
         bf_plot.addItem(_ex_pts)
+        self._heat_point_spacing = None
+        self._field_note = ""
+        # A pyqtgraph zoom never redraws the fills, so the one thing that depends on the zoom -- whether
+        # a constant-size locator ring still locates the measurements or swallows the cell -- has to
+        # follow the view's own range changes. The handler only toggles visibility and one label.
+        try:
+            bf_plot.getViewBox().sigRangeChanged.connect(self._sync_point_spot_scale)
+        except Exception:
+            _logger.debug("wiring the locator-ring zoom rule to the BF view failed", exc_info=True)
 
         # ---- COLORBAR (pyqtgraph ColorBarItem), shown only in heatmap mode --
         cbar_widget = _pg.GraphicsLayoutWidget()
+        self._cbar_widget = cbar_widget
         cbar_widget.setBackground('w')
         cbar_widget.setMinimumWidth(150); cbar_widget.setMaximumWidth(180)
         cbar_widget.setMaximumHeight(460)      # don't fill the whole window
@@ -3077,9 +3319,14 @@ class ExploreWindow:
         self._lbl_interp = lbl_interp
         interp_combo = QComboBox()
         self._interp_combo = interp_combo
-        from raman.analysis.cell_field_map import SPARSE_INTERPOLATORS as _SPI
-        for _ik in ("krige", "nearest"):
-            interp_combo.addItem(_SPI[_ik], _ik)
+        # SHORT names in the combo, the full statement in the tooltip and in the standing note: the
+        # full sentence as the combo's own text took this row's minimum width from 442 to 867 px, and
+        # the only elastic widget in it is the status label -- which collapsed to one word per line
+        # while the combo itself was clipped mid-word (so the assumption it exists to state was the
+        # first thing lost). cell_field_map.SPARSE_INTERPOLATORS still names it in full under the plots.
+        from raman.analysis.cell_field_map import SPARSE_INTERPOLATOR_SHORT as _SPI_SHORT
+        for _ik, _il in _SPI_SHORT.items():
+            interp_combo.addItem(_il, _ik)
         interp_combo.setToolTip(
             "How the colour BETWEEN two measured points is decided. Kriging is a Gaussian-process "
             "posterior mean with the length scale fixed to this cell's own point spacing and the "
@@ -3101,10 +3348,22 @@ class ExploreWindow:
         _hdr_row_l.addWidget(lbl_status, 1)
         _hdr_row_l.addWidget(btn_heatmap)
         _hdr_row_l.addWidget(heat_mode_combo)
-        _hdr_row_l.addWidget(lbl_interp)
-        _hdr_row_l.addWidget(interp_combo)
         _hdr_row_l.addWidget(cmap_combo)
         right_l.addWidget(_hdr_row)
+        # The interpolation chooser gets its OWN row, under the cell counts and beside the standing note
+        # that names the interpolator in prose -- NOT the header row. On the header row it pushed the
+        # row's minimum width from 442 to 867 px in the real window, and the only elastic widget there is
+        # the status label: it collapsed to one word per line while the chooser itself was clipped
+        # mid-word, so the control that exists to put the assumption in front of the operator was the
+        # first thing the layout threw away.
+        _interp_row = QWidget()
+        self._interp_row = _interp_row
+        _interp_row_l = QHBoxLayout(_interp_row)
+        _interp_row_l.setContentsMargins(0, 0, 0, 0)
+        _interp_row_l.addWidget(lbl_interp)
+        _interp_row_l.addWidget(interp_combo)
+        _interp_row_l.addStretch(1)
+        _interp_row.setVisible(False)
 
         # Toggle for the spectral viewer. Default ON — it auto-opens whenever there
         # is Raman data (see _set_mode_raman); unticking collapses just the spectrum
@@ -3146,6 +3405,7 @@ class ExploreWindow:
         _sv_l.addWidget(chk_show_spec); _sv_l.addWidget(chk_include_blanks)
         _sv_l.addStretch(1); _sv_l.addWidget(lbl_counts)
         right_l.addWidget(_sv_row)
+        right_l.addWidget(_interp_row)     # the gradient's interpolator, beside the note that names it
         right_l.addWidget(lbl_field)       # directly UNDER the cell counts it qualifies
         self._update_counts()
         spec_lbl = QLabel("Selected-Cell Spectra")

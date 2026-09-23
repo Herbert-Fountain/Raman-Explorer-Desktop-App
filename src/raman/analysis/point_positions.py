@@ -45,15 +45,29 @@ DEFAULT_MAX_FIT_RMS_UM = 5.0
 
 @dataclass
 class ResolvedPositions:
-    """``positions`` = ``{cell_id: {sub_idx: (x, y)}}``, plus where each cell's positions came from."""
+    """``positions`` = ``{cell_id: {sub_idx: (x, y)}}``, plus where each cell's positions came from.
+
+    Every COUNT in here is derived from a set of cell ids rather than frozen into a sentence, because
+    the view that shows the sentence may be showing only one well of the slide: :meth:`scoped` narrows
+    the whole record to the cells actually drawn, and every number the note quotes narrows with it.
+    """
     positions: dict = field(default_factory=dict)
     #: ``{cell_id: "recorded" | "recomputed"}`` — one label per cell that HAS positions.
     sources: dict = field(default_factory=dict)
-    #: Why a replay was refused, "" when none was needed or none was refused.
-    refused: str = ""
     #: Cells whose points were replayed although nothing recorded their points-per-cell, so the count
     #: was inferred from the surviving spectra — the one case that can be wrong without saying so.
-    n_guessed_count: int = 0
+    guessed_ids: list = field(default_factory=list)
+    #: True when the segmentation stamped at export no longer matches the current one. It refuses a
+    #: REPLAY (the plan would be re-run on outlines it was not planned in) and, for cells whose
+    #: positions were RECORDED, it is a caveat rather than a refusal — those pixels are still where
+    #: the laser was sent; it is the outlines drawn under them that have moved.
+    seg_changed: bool = False
+    #: The cells the refusal below applies to, so its count can be re-derived for a narrower view.
+    refused_ids: list = field(default_factory=list)
+    #: The refusal sentence, with ``{n}`` where the count of affected cells goes.
+    refused_template: str = ""
+    #: Count-free caveats, appended after the refusal.
+    caveats: list = field(default_factory=list)
 
     @property
     def n_recorded(self) -> int:
@@ -62,6 +76,40 @@ class ResolvedPositions:
     @property
     def n_recomputed(self) -> int:
         return sum(1 for v in self.sources.values() if v == "recomputed")
+
+    @property
+    def n_guessed_count(self) -> int:
+        return len(self.guessed_ids)
+
+    @property
+    def refused(self) -> str:
+        """Why some cells could not be placed (or what is not known about the ones that were), for the
+        cells this record covers. "" when there is nothing to say."""
+        bits = []
+        if self.refused_template and self.refused_ids:
+            bits.append(self.refused_template.format(n=len(self.refused_ids)))
+        bits += [c for c in self.caveats if c]
+        return " ".join(bits)
+
+    def scoped(self, ids) -> "ResolvedPositions":
+        """This record narrowed to ``ids`` — the cells a view actually draws. Every count the note
+        quotes is then a count of cells on screen, so the two halves of one sentence cannot describe
+        two different populations."""
+        keep = set(int(i) for i in ids)
+        kept_pos = {c: v for c, v in self.positions.items() if int(c) in keep}
+        kept_refused = [c for c in self.refused_ids if int(c) in keep]
+        # A caveat is about the cells in hand, so it goes only where some cell is in hand: a view with
+        # none of its own says nothing.
+        covers_something = bool(kept_pos or kept_refused)
+        return ResolvedPositions(
+            positions=kept_pos,
+            sources={c: v for c, v in self.sources.items() if int(c) in keep},
+            guessed_ids=[c for c in self.guessed_ids if int(c) in keep],
+            seg_changed=self.seg_changed,
+            refused_ids=kept_refused,
+            refused_template=self.refused_template,
+            caveats=(list(self.caveats) if covers_something else []),
+        )
 
     def note(self) -> str:
         """One clause naming where the positions came from, for the standing status line."""
@@ -109,42 +157,60 @@ def resolve_point_positions(*, point_spectra, recorded=None, mosaic_cells=None, 
             out.sources[int(cid)] = "recorded"
         else:
             todo[int(cid)] = subs
-    if not todo:
-        return out
-
     cells_by_id = {}
     for c in (mosaic_cells or []):
         try:
             cells_by_id[int(c.get("id"))] = c
         except (TypeError, ValueError):
             continue
-    if not cells_by_id:
-        out.refused = (f"{len(todo)} cell(s) have no recorded position and no segmentation to replay "
-                       f"the acquisition plan from; they are shown at their cell mean.")
+
+    # The segmentation stamp is checked BEFORE anything returns, and for every cell — not only for the
+    # ones about to be replayed. A recorded position needs no replay, so the old order never reached
+    # this check on a session whose export recorded everything: it said "positions the export
+    # recorded" with no caveat while the outlines under those pixels had moved. Recorded pixels are
+    # still where the laser was sent, so they are still drawn; what has to be said is that the cell
+    # they are drawn IN is not the cell they were planned in.
+    if exported_seg_signature and cells_by_id:
+        out.seg_changed = str(exported_seg_signature) != seg_signature(list(cells_by_id.values()))
+    if out.seg_changed and out.positions:
+        out.caveats.append(
+            "The segmentation has changed since these points were exported: the positions are the "
+            "ones the export recorded, but the cell outlines they are drawn over are not the ones "
+            "they were planned in.")
+        _logger.warning("segmentation signature changed since export: %d cell(s) keep their recorded "
+                        "positions under outlines that have moved", len(out.positions))
+    if not todo:
         return out
-    if exported_seg_signature:
-        current = seg_signature(list(cells_by_id.values()))
-        if str(exported_seg_signature) != current:
-            out.refused = (f"The segmentation has changed since these points were exported, so the "
-                           f"{len(todo)} cell(s) without a recorded position are NOT placed by "
-                           f"replaying the plan (that would move every point silently); they are "
-                           f"shown at their cell mean.")
-            _logger.warning("refusing to replay point positions: segmentation signature changed "
-                            "since export (%d cell(s) affected)", len(todo))
-            return out
+
+    if not cells_by_id:
+        out.refused_ids = sorted(todo)
+        out.refused_template = ("{n} cell(s) have no recorded position and no segmentation to replay "
+                                "the acquisition plan from; they are shown at their cell mean.")
+        return out
+    if out.seg_changed:
+        out.refused_ids = sorted(todo)
+        out.refused_template = ("The segmentation has changed since these points were exported, so "
+                                "{n} cell(s) without a recorded position are NOT placed by replaying "
+                                "the plan (that would move every point silently); they are shown at "
+                                "their cell mean.")
+        _logger.warning("refusing to replay point positions: segmentation signature changed "
+                        "since export (%d cell(s) affected)", len(todo))
+        return out
     rec = reconstruct_point_positions_detailed(
         cells_by_id, todo, band_npts=band_npts, cell_band=cell_band)
-    counts = rec.source_counts() if hasattr(rec, "source_counts") else {}
-    out.n_guessed_count = int(counts.get("observed", 0) + counts.get("default", 0))
+    for cid, (_n, src) in (getattr(rec, "npts_by_cell", None) or {}).items():
+        if str(src) in ("observed", "default"):
+            out.guessed_ids.append(int(cid))
     for (cid, sub), xy in rec.positions.items():
         out.positions.setdefault(int(cid), {})[int(sub)] = (float(xy[0]), float(xy[1]))
         out.sources[int(cid)] = "recomputed"
-    missed = len(todo) - out.n_recomputed
-    if missed > 0:
-        out.refused = (f"{missed} cell(s) could not be placed at all (no outline in the current "
-                       f"segmentation); they are shown at their cell mean.")
+    missed = sorted(c for c in todo if int(c) not in out.positions)
+    if missed:
+        out.refused_ids = missed
+        out.refused_template = ("{n} cell(s) could not be placed at all (no outline in the current "
+                                "segmentation); they are shown at their cell mean.")
     if not exported_seg_signature and out.n_recomputed:
-        out.refused = ((out.refused + " ") if out.refused else "") + (
+        out.caveats.append(
             "These replayed positions were not stamped with the segmentation they were exported "
             "against, so a re-segmentation since the export cannot be ruled out.")
     return out

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-437 entries across 4 months, newest first — the same order as the notebook itself.
+438 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 80 entries
+### 2026-09 — 81 entries
 
+- 2026-09-23 — [What the within-cell gradient may claim: closing the review's findings](#2026-09-23--what-the-within-cell-gradient-may-claim-closing-the-reviews-findings)
 - 2026-09-23 — [The heat map reads the points inside a cell, not just their average](#2026-09-23--the-heat-map-reads-the-points-inside-a-cell-not-just-their-average)
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
@@ -472,6 +473,196 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-23 — What the within-cell gradient may claim: closing the review's findings
+
+### Motivation
+
+The within-cell gradient built earlier today (the entry below this one) was put through the adversarial
+review, with a scientific lens and a real-app lens. Thirteen findings came back and twelve of them were
+about the same thing in different clothes: **the picture claimed more than the measurements support, or
+claimed it in a place the operator could not read.** Herb's request was
+
+> I collected multiple points per cell, I would like the heatmap to be a spatial gradient based on those
+> data rather than one color per cell. This will give us a sense of the chemical gradients in the cell.
+
+and a figure that over-claims is worse than no figure, so these are not cosmetics. Two findings were
+plain defects (a segmentation guard that never ran, a non-finite value that erased a cell while the status
+line counted it as mapped); the rest were about honesty of the rendering, of the colour scale, and of the
+sentence under the plots. All of them are closed here, each with a test that goes red without the fix.
+
+### What was implemented
+
+**The measured-point overlay no longer paints area it did not measure.** The constant-size marker is now
+a HOLLOW ring — its measurement's colour is in its *pen*, and it has no brush at all — so the only filled
+mark on screen is the one sized in data units to the real ~1.3 µm laser spot. And the ring is drawn only
+while it still locates something: `locator_ring_fits` compares the ring's width in image pixels (from the
+view's own `viewPixelSize`) against the median nearest-neighbour spacing of the points it marks, and the
+rings are hidden where they would be wider than half that gap. Because a pyqtgraph zoom never redraws the
+fills, the rule is wired to the view's `sigRangeChanged`; it only toggles visibility and one label.
+
+**The colour scale is one rule for all three modes, robust, and it says what it clips.** `vmin` stays
+grounded at 0. The top of the scale in the per-point modes is the 99th percentile of every per-point value
+and every per-cell mean **of the whole build** — not of the chosen well — and everything above it is drawn
+at the top colour and counted in the standing note. The colorbar's axis label was shortened to what fits
+along the bar (the long form, the band window and the scale rule moved into its tooltip).
+
+**Every number in the standing note now describes the cells on screen.** `ResolvedPositions` keeps the
+cell ids behind each count instead of freezing a sentence, and `scoped()` narrows the whole record — so
+the note cannot say "1 cell shown … Positions: 3 cell(s)" again. The note also states, per view, how much
+of the coloured area was actually measured, counts the cells that could not be coloured at all, and says
+when the individual measurements are not marked at this zoom.
+
+**The segmentation guard runs on every path.** `resolve_point_positions` compared the export's
+`exported_point_seg` stamp against the current segmentation only for cells it was about to *replay*, and
+returned before that for a session whose export recorded everything — which is every round exported from
+this feature on. A recorded pixel is still where the laser was sent, so it is still drawn; what was
+missing was the sentence saying the outlines under it have moved.
+
+**A non-finite band value is no longer a measurement.** `render_labelled_field` drops non-finite scalars
+before it counts a cell's points, so one NaN among seven no longer makes the centred posterior mean NaN
+over the whole cell (which drew *nothing* while the note counted the cell as mapped from seven points),
+and the vectorised colour rule now gives a non-finite value alpha 0 — it had been forcing the alpha back
+to 255 over matplotlib's (0, 0, 0, 0), drawing "no value" as opaque black, pixel-identical to the bottom
+of magma.
+
+**The interpolation chooser moved off the status line's row** into its own row beside the note that names
+the interpolator in prose, and its combo now carries a short name with the full statement in its tooltip.
+
+**One arrow-key step on Band A no longer re-resolves the positions.** The position resolution has its own
+memo, keyed on the built-art fingerprint alone; only the band scalar is keyed on the band window.
+
+### Methodological decisions
+
+**A locator that is bigger than what it locates is not a locator.** This is the finding that mattered most
+and it is worth the arithmetic. A 7-device-pixel marker at a view that fits one 6 mm well (6,452 image px
+across a ~640 px canvas, so ~10 image px per device px) spans ~71 image px — 66 µm, 51× the laser spot's
+*diameter* and **2,565× its area**. The planner's own point spacing on a 32 × 26 px cell is 8.4 px, so all
+seven of a cell's markers overlapped completely and the visible colour was whichever point pyqtgraph
+painted last. Two consequences, both measured in the real app: a filled marker *asserted* a measured value
+over 2,565× the measured area, and the gradient underneath was invisible — the same canvas region rendered
+in *Measured Points* and in *Within-Cell Gradient* differed by a mean |dRGB| of 0.15/255, i.e. the two
+modes were the same picture. Hollow rings fix the first; hiding them where they cannot locate fixes the
+second. Hiding them is not a loss of honesty, because the true-size spot item is still drawn at every zoom
+and the note says the measurements are not individually marked — measured on the synthetic 300-cell well,
+the rings are hidden at the whole-well view (ring 38.1 px vs spacing 14.6 px) and shown from a few cells
+in (1.8 px) down to one cell (0.9 px).
+
+**The top of the colour scale is a percentile, not a maximum, and that choice is visible.** A per-cell mean
+damps a single hot point by ~1/N; a per-point value is a single acquisition and damps nothing. Measured on
+the real Band A (2934 ± 50 cm⁻¹) values of `docs/reference-data`, one point at 10× the bulk left the bulk
+of the data spanning 10 % of the colorbar in the per-point modes against 63 % for the per-cell means — a
+6.3× worse compression, and every other cell in the well flattened towards the bottom of the colormap
+because of one measurement. The scale is therefore stretched to the 99th percentile of the values behind
+the picture, which is the same robust stretch `cell_field_map._levels` already documents for the Results
+heatmap. The honest cost is stated on screen: the note names the percentile and counts the measured points
+and the fraction of the mapped area that lie above the top of the scale. A percentile can only exclude
+what the sample is large enough to call an outlier — on a real well (2,100 points) it excludes the top
+~21 values; on a handful of points it is essentially the maximum, which is the right behaviour, since one
+cannot call a value an outlier out of ten.
+
+**The overshoot of the interpolation is reported rather than hidden by raising the scale.** The Matérn-3/2
+posterior mean is not bounded by the data it interpolates: on the real 7-point planner geometry it left the
+measured envelope in 2000/2000 random draws, by up to 14.6 % of the measured span, and with real spectra
+482 of 500 cells drew pixels outside the measured range. The alternative fix — take `vmax` from the
+rendered field — would make the scale depend on which window is on screen, which is exactly the
+comparability the next decision protects. So the scale stays a property of the *data*, and the standing
+note says what fraction of the mapped area is drawn at the top colour, so a clipped plateau reads as an
+artefact of the interpolation rather than as a chemical domain with a boundary.
+
+**The colour scale is a property of the slide, not of the window.** The first version scoped the per-point
+`vmax` to the chosen well while the per-cell mode kept its slide-wide maximum. Measured on the repo's own
+fixture, the unchanged value 25.0 sat at t = 0.27 of the colorbar in cell mode, t = 0.63 in gradient mode
+on well A1 and t = 0.31 on well B1 — so switching mode recoloured a number that had not changed, and two
+wells of one slide were on incommensurate scales. That is precisely the comparison a multi-well
+dox/senescence experiment exists to make, so the scale is now computed over every built cell in all three
+modes. A chosen well still scopes *which cells are drawn*; it never scopes the scale.
+
+**How little of a cell was measured is now on screen, because it is the load-bearing fact.** With the
+app's own constants (1.3 µm spot at 0.93 µm/px = 1.40 px across, area 1.53 px²), seven points on a
+32 × 26 px cell measure 1.65 % of its area; a 60 × 40 px fibroblast, 0.57 %; on the synthetic 300-cell
+well the standing note reads 0.44 %. A smooth, confident magma field over a cell is 98–99 % prediction,
+and a reader cannot recover that number from the picture. The note now states it per view. The same
+sentence was corrected in kind as well as in degree: "everything between them is interpolation" understated
+it, because beyond the outermost points — towards the cell edge — the field EXTRAPOLATES. Kriging
+extrapolates towards the cell mean (under-claiming, the right direction); *Nearest Measured Point* extends
+a measured value across an unmeasured half of the cell, and its hard Voronoi boundaries are artefacts of
+where the points happened to fall, not domain walls.
+
+**Recorded ≠ replayed ≠ refused ≠ *stamped*.** The three position labels were right; the fourth question —
+"are the outlines this is drawn on the outlines it was planned in?" — was only ever asked on the replay
+path. Refusing to draw would be wrong for recorded positions: they are where the laser was actually sent.
+So a segmentation that has moved since the export is now a *caveat* on recorded cells (the positions
+stand, the cell drawn under them does not) and a *refusal* for cells that would have to be replayed. The
+app held the proof either way; it just was not saying it.
+
+**A NaN is not a dark measurement.** Two paths disagreed about non-finite values: the single-value colour
+rule returned transparent, the vectorised one returned opaque black — which magma's bottom of scale
+(0, 0, 4) is indistinguishable from. Both now draw nothing. And a cell is counted as *mapped* only if it
+was actually mapped: a cell whose surviving finite points fall below `MIN_FIELD_POINTS` is a fallback, and
+one with nothing finite at all is `unmapped` and appears in the note rather than being silently blank.
+
+**Where a control lives is a methodological decision too.** The interpolation chooser exists to put the
+interpolation's assumption in front of the operator. On the header row it pushed the row's minimum width
+from 442 px to 867 px, and the only elastic widget there is the status label — so the status line collapsed
+to one word per line and the chooser itself was clipped mid-word: the assumption was the first thing the
+layout threw away. It now has its own row, under the cell counts and beside the note that names the
+interpolator in full, and the header row's minimum width does not change when gradient mode is chosen.
+The colorbar label was clipped the same way, losing "(a.u.)" — the units — off the top of the bar; it is
+now short enough to fit, with the full sentence in the colorbar's tooltip.
+
+### Verification
+
+Test-first for every finding, and **eighteen mutation proofs**: one statement reverted at a time (from an
+in-memory copy of the file, never `git checkout`), each driving one named test red, with the whole file
+restored and the suite green again afterwards — the seg stamp check's position in the function, `scoped()`,
+the scoped refusal count, the non-finite drop, the mapped-area count, the non-finite alpha, the percentile,
+the slide-wide scale, the hollow ring, the ring visibility rule, the scoped note, the coverage clause, the
+over-scale field count, the unmapped count, the position memo's key, the colorbar label, the chooser's row,
+and the caveat's path into the app's own note.
+
+`src/raman/app/test_explore_within_cell_gradient.py` is now 36 tests, all reading the RENDERED state (the
+`ImageItem`'s array, the `ScatterPlotItem`'s own pens and brushes, the label's own text, the header row's
+own `minimumSizeHint`). `test_point_positions.py` is 11 and `test_cell_field_map.py` 22. The whole existing
+`test_explore_window.py`, `test_explore_threshold_recolors_the_dots.py`,
+`test_explore_cancelled_threshold_drag_keeps_the_targeting_gate.py`, `test_analysis_ingest.py`,
+`test_pointlist_results.py`, `test_field_reconstruction*.py` and `test_nucleus_points.py` are green
+unchanged. Static guards pass: `test_no_silent_duplicates`, `test_codebase_metrics`,
+`test_targeting_surface`, `test_no_bare_prints`, `test_research_notebook_toc`.
+
+Cost, re-measured on the same synthetic well as the entry below (300 cells × 7 points, 5200 × 5200 labels,
+best of five, offscreen) — the hollow ring and the robust scale cost nothing, and the gradient got cheaper
+because the percentile replaced a full scan of the drawn values:
+
+| mode | All wells, ds = 2 | one well, ds = 1 |
+|---|---|---|
+| One Colour per Cell (today) | 48 ms | 46 ms |
+| Measured Points | 62 ms | 60 ms |
+| Within-Cell Gradient, kriging | 113 ms | 199 ms |
+| Within-Cell Gradient, nearest | 98 ms | 172 ms |
+
+One arrow-key step on the Band A centre in gradient mode, at full resolution, on the well whose positions
+must be REPLAYED (Herb's A5): **635 ms before the memo split, 408 ms after** — the ~230 ms the split saves
+is the acquisition plan being re-run for 300 cells for a question (which Raman shift?) that has nothing to
+do with where a point is. The residual 0.4 s is the band scalar over 2,100 points plus 300 interpolations,
+and it is *real*: dragging the Band A spin box in gradient mode is not smooth on a 300-cell well. A
+drag-release guard like `_region_finished`'s would fix that, and it is deliberately NOT done here, because
+every existing test relies on a spin-box change redrawing synchronously; it is a separate change with its
+own test pass.
+
+The honest cost of putting all of this on screen is measured too: in the real window the standing note
+is four to five lines — 788 × 110 px under the cell counts — where before it was two. Every clause in it
+was asked for by a finding, and none of them can be moved to a tooltip without putting the picture's own
+limits behind a hover, so it stays; if it crowds the plots in practice it should shrink by *saying less
+about the same picture*, not by hiding a number.
+
+Two things are still open, both recorded in the entry below and unchanged by this pass: the GUI golden
+`src/gui_golden/explore.tree.txt` needs re-blessing on a real desktop (Explore has gained combo boxes, a
+label and now a row), and none of this has been seen on the real 1.5 GB session — the numbers here are the
+real planner's geometry and real reference spectra, driven through the real widgets, but on a synthetic
+well. One look at "Doxo Aquisition Test Attempt 2 9_22_26" well A5 is still owed before a figure from this
+goes anywhere.
+
+
 ## 2026-09-23 — The heat map reads the points inside a cell, not just their average
 
 ### Motivation
@@ -535,18 +726,24 @@ changes for anyone who does not ask for more), *Measured Points* (each located p
 planned pixel), and *Within-Cell Gradient*. A second chooser, shown only in gradient mode, names the
 interpolator. The measured points are drawn **over** the gradient, in two overlay items: one sized in
 data units to the true ~1.3 µm laser spot (1.4 px at this slide's ~0.93 µm/px, so it is honest at every
-zoom) and one constant-size ring so the points can be found at a whole-well view. A standing label under
+zoom) and one constant-size ring so the points can be found once the view is close enough for a ring to
+mark rather than swallow them (see the entry above: as first written the ring was filled and always
+drawn, which hid the gradient at a whole-well view). A standing label under
 the plots — its own label, not the transient status line that every gate action overwrites — states how
 many cells were mapped, from how many points each, how many fell back, and where the positions came from;
 its tooltip states the planned-versus-actual bound. The colorbar's label is rewritten per mode.
 
 ### Methodological decisions
 
-**What a pixel's colour means, and what it does not.** In *Measured Points* every coloured pixel on screen
-is a place the laser actually visited; the cell footprint is shaded neutral grey and claims nothing. In
-*Within-Cell Gradient* only the drawn spots are measurements — every other pixel is what a smoothness
-assumption predicts there from about seven samples. This is why the spots are not optional: the gradient
-is never shown alone.
+**What a pixel's colour means, and what it does not.** In *Measured Points* the cell footprint is shaded
+neutral grey and claims nothing; the only marks whose *area* was measured are the small filled dots sized
+to the 1.3 µm laser spot, and the rings around them only *locate* the measurements — at a whole-well view
+a ring is tens of µm across, far wider than the spot. In *Within-Cell Gradient* only the measurements
+themselves are measurements — every other pixel is what a smoothness assumption predicts there from about
+seven samples, and on a real cell that is 98–99 % of the coloured area. This is why the spots are not
+optional: the gradient is never shown alone. (The first version of this shipped the locator ring as a
+FILLED disc carrying its measurement's own colour, which painted one measurement over ~2,500× the area it
+measured; see the entry above this one for the correction and the numbers.)
 
 **The shipped kriging had to be replaced, not merely reused, and that is a quantitative finding.** All the
 numbers in this section were measured here, on one reference cell: a 32 × 26 px ellipse sampled by the
@@ -605,13 +802,15 @@ measured fit RMS where the session carries one and the accepted maximum where it
 also why the measured spots stay drawn: the reader can see the sampling that produced the colours.
 
 **The colour scale is mode-aware, deliberately.** `vmin` stays grounded at 0 for the reason it always has
-(a negative baseline-subtracted mean is not a meaningful intensity). `vmax` becomes the maximum of the
-values *actually drawn*. Per-point intensities span a wider range than the per-cell means they average
-to — measured on a synthetic 300-cell well, the per-point maximum is 1.65× the per-cell-mean maximum, so
-keeping the per-cell `vmax` would have clipped 12 % of the measured points at the top of the colorbar.
-Silently clipping the brightest measurements in the very mode whose purpose is within-cell contrast would
-be a quantitative error, not a cosmetic one. The colorbar label names which quantity is on the scale in
-every mode.
+(a negative baseline-subtracted mean is not a meaningful intensity). The per-point modes need a top of
+their own: per-point intensities span a wider range than the per-cell means they average to — measured on
+a synthetic 300-cell well, the per-point maximum is 1.65× the per-cell-mean maximum, so keeping the
+per-cell `vmax` would have clipped 12 % of the measured points at the top of the colorbar. Silently
+clipping the brightest measurements in the very mode whose purpose is within-cell contrast would be a
+quantitative error, not a cosmetic one. (This first shipped as the *maximum* of the drawn values, scoped
+to the chosen well, which was wrong in two ways — outlier-sensitive, and incomparable between wells. The
+entry above this one replaces it with a robust percentile over the whole build and reports what lies
+above it.) The colorbar label names which quantity is on the scale in every mode.
 
 **A cell that cannot support a gradient gets one colour and is counted.** Fewer than three located points
 (`MIN_FIELD_POINTS`, the same floor `per_cell_length_scale` uses) means there is no spatial information to
@@ -621,8 +820,9 @@ points nor a mean is left uncoloured rather than painted the bottom of the scale
 
 **Blanks, groups and the gate are unchanged.** Background points are not cells and never enter a
 within-cell map (the ingest keeps only `kind == "cell"` per-point spectra); heat-map mode has always
-ignored named-group colours and still does; a chosen well scopes the new modes exactly as it scopes the
-per-cell LUT, so a cell in a well's bounding box but outside its circle stays uncoloured.
+ignored named-group colours and still does; a chosen well scopes *which cells are drawn* in the new modes
+exactly as it scopes the per-cell LUT, so a cell in a well's bounding box but outside its circle stays
+uncoloured. (It also scoped the colour SCALE, which it should not — see the entry above.)
 
 ### Verification
 
