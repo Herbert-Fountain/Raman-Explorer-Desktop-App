@@ -76,6 +76,15 @@ MAX_RING_SPACING_FRACTION = 0.5
 #: colorbar, against 63 % for the per-cell means. Everything above the percentile is drawn at the top
 #: colour and COUNTED in the standing note — the same robust stretch ``cell_field_map._levels`` uses.
 HEAT_VMAX_PERCENTILE = 99.0
+#: The levels EVERY RGBA overlay is drawn with. An RGBA array is already in display bytes, so its
+#: levels are the byte range — full stop. Left to itself pyqtgraph auto-levels an ImageItem to the
+#: array's own min/max on every setImage, which for an overlay means the picture is stretched by
+#: 255/brightest-byte: in Measured Points mode the array holds only (0, 0, 0, 0) and
+#: (120, 120, 120, 55), so the levels became [0, 120] and the 26-grey footprint was painted 116-grey
+#: at more than twice the opacity asked for; a well-scoped gradient whose cells all sit low on the
+#: slide-wide scale was painted 1.8x too bright and fully opaque. The colorbar beside it does not
+#: move, so the operator reads a colour off a scale it was never drawn on.
+RGBA_LEVELS = (0, 255)
 
 
 def locator_ring_fits(ring_image_px, spacing_px, fraction=MAX_RING_SPACING_FRACTION):
@@ -1001,7 +1010,7 @@ class ExploreWindow:
                   & ~_ndi.binary_erosion(sel, iterations=1))
         rgba = _np.zeros(sel.shape + (4,), dtype=_np.uint8)
         rgba[border] = (255, 0, 0, 255)        # red selection outline
-        self._ex_sel_cov.setImage(rgba)
+        self._ex_sel_cov.setImage(rgba, levels=RGBA_LEVELS)
         self._ex_sel_cov.setRect(_QRectF(float(x0), float(y0), float(w), float(h)))
 
 
@@ -1482,20 +1491,40 @@ class ExploreWindow:
             vmax = float(v.max())
         return 0.0, (vmax if vmax > 0.0 else 1.0)
 
+    def _heat_scale_pool(self):
+        """The values the top of the colour scale is taken from, for ALL THREE readings: every located
+        per-point value and every per-cell mean of the WHOLE BUILD.
+
+        One pool, so ``vmax`` is bit-identical whichever reading is chosen and a cell filled flat at its
+        own unchanged mean keeps its colour across a mode switch. The per-point half costs 5.8 ms over a
+        real well (300 cells x 7 points x 668 wavenumbers) and is memoized on the band window, so the
+        default reading pays for the comparability in the noise."""
+        pool = list(self._band_means_by_id().values())
+        try:
+            _res, pts = self._heat_point_field()
+        except Exception:
+            _logger.debug("reading the per-point values for the colour scale failed", exc_info=True)
+            return pool
+        return [float(v) for (_xy, sc) in pts.values() for v in sc] + pool
+
     def _draw_cell_heat(self, lab, maxL, rect, only_the_well):
-        """ONE colour per cell — the mean intensity in Band A — exactly as it has always been."""
+        """ONE colour per cell — the mean intensity in Band A — on the same colour scale as the two
+        per-point readings (:meth:`_heat_scale` over :meth:`_heat_scale_pool`).
+
+        It used to take the top of its scale from the MAXIMUM of the per-cell means while the per-point
+        readings took a robust percentile, so the same cell — filled flat at the same unchanged mean —
+        was painted two different colours depending on which reading was chosen. Switching reading must
+        not recolour a number that did not change, so the two rules are now one; the percentile is the
+        rule that won because a maximum lets a single outlier cell decide the colour of every other one.
+        """
         import numpy as _np
         self._clear_heat_points()
         a, _ = self._band_means()
         lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
         if a is not None and a.size:
-            finite = a[_np.isfinite(a)]
             # Ground the scale at 0 — negative means (baseline/L2 noise)
             # aren't meaningful, so they map to the bottom color.
-            vmin = 0.0
-            vmax = float(finite.max()) if finite.size else 1.0
-            if vmax <= vmin:
-                vmax = vmin + 1.0
+            vmin, vmax = self._heat_scale(self._heat_scale_pool())
             self._heat["vmin"], self._heat["vmax"] = vmin, vmax
             cmap = self._get_cmap(self._heat["name"])
             for cid, v in zip(self._art["ids"], a):
@@ -1504,7 +1533,7 @@ class ExploreWindow:
                     t = (v - vmin) / (vmax - vmin)
                     r, g, b, _al = cmap(float(_np.clip(t, 0.0, 1.0)))
                     lut[ci] = (int(r * 255), int(g * 255), int(b * 255), 190)
-        self._ex_cov.setImage(only_the_well(lut)[lab])
+        self._ex_cov.setImage(only_the_well(lut)[lab], levels=RGBA_LEVELS)
         self._ex_cov.setRect(rect)
 
     def _draw_point_heat(self, lab, maxL, x0, y0, ds, rect):
@@ -1525,10 +1554,8 @@ class ExploreWindow:
         scope = self._heat_scope_ids()
         res, pts_all = self._heat_point_field()
         pts = {c: v for c, v in pts_all.items() if c in scope}
-        means_all = self._band_means_by_id()
-        means = {c: v for c, v in means_all.items() if c in scope}
-        vmin, vmax = self._heat_scale(
-            [float(v) for (_xy, sc) in pts_all.values() for v in sc] + list(means_all.values()))
+        means = {c: v for c, v in self._band_means_by_id().items() if c in scope}
+        vmin, vmax = self._heat_scale(self._heat_scale_pool())
         self._heat["vmin"], self._heat["vmax"] = vmin, vmax
         if mode == "points":
             # No colour is claimed BETWEEN the measurements, so the cells are shaded neutral grey and
@@ -1538,15 +1565,20 @@ class ExploreWindow:
                 if 0 < ci <= maxL:
                     lut[ci] = (120, 120, 120, 55)
             img = lut[lab]
-            self._ex_cov.setImage(img)
+            self._ex_cov.setImage(img, levels=RGBA_LEVELS)
             stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "over_px": 0,
                      "mapped_px": int(_np.count_nonzero(img[..., 3])),
                      "point_counts": sorted(int(_np.asarray(v[0]).shape[0]) for v in pts.values())}
         else:
             field, stats = _cfm.render_labelled_field(
-                lab, pts, x0=x0, y0=y0, stride=ds, kind=kind, means_by_cell=means)
-            stats["over_px"] = int(_np.count_nonzero(field > vmax))
-            self._ex_cov.setImage(self._rgba_heat_field(field, vmin, vmax))
+                lab, pts, x0=x0, y0=y0, stride=ds, kind=kind, means_by_cell=means, scope_ids=scope)
+            # Counted over the INTERPOLATED pixels only, which is the area ``mapped_px`` measures and
+            # the area the note states this as a fraction OF. Over the whole field it also counted the
+            # cells filled flat at their per-cell mean — a different population, in a different
+            # denominator: one hot flat cell printed "33 % of the mapped area lie above the top of the
+            # scale" on a view where nothing interpolated was above it at all.
+            stats["over_px"] = int(_np.count_nonzero((field > vmax) & stats["mapped_mask"]))
+            self._ex_cov.setImage(self._rgba_heat_field(field, vmin, vmax), levels=RGBA_LEVELS)
         stats["over_points"] = int(sum(1 for (_xy, sc) in pts.values() for v in sc
                                        if _np.isfinite(v) and float(v) > vmax))
         self._ex_cov.setRect(rect)
@@ -1579,7 +1611,8 @@ class ExploreWindow:
             head = (f"{_cfm.SPARSE_INTERPOLATORS[kind]}: {stats.get('mapped', 0)} cell(s) "
                     f"interpolated{span}; {stats.get('fallback', 0)} shown flat at their cell mean "
                     f"(fewer than {_cfm.MIN_FIELD_POINTS} located points)"
-                    f"{self._unmapped_clause(stats)}. The measured points are drawn on top, and the "
+                    f"{self._unmapped_clause(stats)}{self._unmeasured_clause(stats)}. "
+                    f"The measured points are drawn on top, and the "
                     f"rings only locate them: a ring is far wider than the ~1.3 µm laser spot (the "
                     f"small filled dots).")
         bits = [head, self._coverage_clause(counts, stats, ds), self._scale_clause(stats),
@@ -1613,10 +1646,30 @@ class ExploreWindow:
 
     @staticmethod
     def _unmapped_clause(stats):
-        """The cells in view that got no colour at all — neither enough located points nor a finite
-        per-cell mean. Left uncoloured is right; leaving them uncounted is not."""
+        """The MEASURED cells in view that got no colour at all — neither enough located points nor a
+        finite per-cell mean. Left uncoloured is right; leaving them uncounted is not."""
         n = int(stats.get("unmapped") or 0)
         return f"; {n} could not be coloured at all (no finite value)" if n else ""
+
+    def _unmeasured_clause(self, stats):
+        """The cells whose footprint is in view but which carry NO Raman at all — segmented and never
+        targeted, or targeted and absent from these band results.
+
+        They were counted in ``unmapped`` and so reported as cells that "could not be coloured at all
+        (no finite value)", which is a statement about a MEASUREMENT: that the Raman came back unusable.
+        On a well of Herb's that is ordinarily several cells whose spectra were never acquired, so the
+        note reported a failure that never happened. They are still not coloured — there is nothing to
+        colour them with — and they are still counted, as what they actually are.
+
+        Only the cells that are in NO round are named. A chosen well's crop box can also contain the
+        NEIGHBOURING well's cells, which are out of this view's scope and equally unfilled — but they
+        were measured, and calling them unmeasured would be the same kind of false claim in the other
+        direction. That they are not drawn is what choosing a well means."""
+        built = self._art["ids"]
+        built = set() if built is None else {int(c) for c in built}
+        n = sum(1 for c in (stats.get("out_of_scope_ids") or ()) if int(c) not in built)
+        return f"; {n} cell(s) in view have no Raman measurement at all and are left unfilled" \
+            if n else ""
 
     def _coverage_clause(self, counts, stats, ds):
         """How much of the coloured area was MEASURED, in words: the laser spots' own area over the
@@ -1697,16 +1750,19 @@ class ExploreWindow:
         mode = self._heat_mode()
         if mode == "cell":
             what = f"the mean intensity in Band A ({band}) over each cell's points"
-            rule = "0 to the largest per-cell mean"
         else:
             from raman.analysis.cell_field_map import SPARSE_INTERPOLATORS as _SPI
             what = (f"Band A ({band}) at each measured point"
                     if mode == "points" else
                     f"Band A ({band}) interpolated between the measured points — {_SPI[self._heat_interp()]}")
-            rule = (f"0 to the {HEAT_VMAX_PERCENTILE:g}th percentile of every per-point value and "
-                    f"per-cell mean in this build (the same scale in every well, so two wells can be "
-                    f"compared); values above it are drawn at the top colour and counted in the note "
-                    f"under the plots")
+        # ONE rule, stated the same way in every reading: a cell filled flat at its own unchanged mean
+        # must keep its colour when the reading is switched, so the scale cannot depend on the reading.
+        rule = (f"0 to the {HEAT_VMAX_PERCENTILE:g}th percentile of every per-point value and "
+                f"per-cell mean in this build (the same scale in every well and in every reading, so "
+                f"two wells — and two readings of one well — can be compared); values above it are "
+                f"drawn at the top colour")
+        if mode != "cell":
+            rule += " and counted in the note under the plots"
         return f"Colour scale of {what}, in arbitrary units. The scale runs {rule}."
 
     def _redraw_bf_fills(self):
@@ -1774,7 +1830,7 @@ class ExploreWindow:
                 if 0 < ci <= maxL:
                     lut[ci] = (180, 30, 30, 160)    # positive → red
         lut[0] = (0, 0, 0, 0)                        # background transparent
-        self._ex_cov.setImage(_only_the_well(lut)[lab])
+        self._ex_cov.setImage(_only_the_well(lut)[lab], levels=RGBA_LEVELS)
         self._ex_cov.setRect(_rect)
 
 

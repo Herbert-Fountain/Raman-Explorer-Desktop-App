@@ -385,7 +385,7 @@ def _finite_points(entry):
 
 def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="krige",
                           means_by_cell=None, min_points=MIN_FIELD_POINTS,
-                          nugget_fraction=DEFAULT_NUGGET_FRACTION):
+                          nugget_fraction=DEFAULT_NUGGET_FRACTION, scope_ids=None):
     """Interpolate every cell's own measured points over its own pixels of the drawn window ``lab``.
 
     ``lab`` is the (possibly strided) label mask Explore draws; ``(x0, y0, stride)`` place it back in
@@ -395,12 +395,28 @@ def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="kr
     * ``field`` — a float array the SHAPE OF ``lab``, NaN wherever nothing is claimed (background, a
       cell out of scope, a cell with neither points nor a mean). NaN is the transparent value: a
       pixel with no measurement behind it must draw NOTHING, never the bottom of the colour scale.
-    * ``stats`` — ``mapped`` / ``fallback`` / ``unmapped`` cell counts, the per-cell located-point
-      counts of the mapped cells (``point_counts``, sorted), ``fallback_ids``, and ``mapped_px``, the
-      number of pixels of ``lab`` the interpolated cells actually cover. This is what the status line
-      reports: how many cells were interpolated, from how many points, how many fell back to a single
-      flat colour, how many could not be coloured at all, and — with the laser spot's own area — what
-      fraction of the coloured area was MEASURED rather than interpolated.
+    * ``stats`` — ``mapped`` / ``fallback`` / ``unmapped`` / ``out_of_scope`` cell counts
+      (``out_of_scope_ids`` names the last of those), the per-cell
+      located-point counts of the mapped cells (``point_counts``, sorted), ``fallback_ids``,
+      ``mapped_px``, the number of pixels of ``lab`` the interpolated cells actually cover, and
+      ``mapped_mask``, the boolean of WHICH pixels those are. This is what the status line reports: how
+      many cells were interpolated, from how many points, how many fell back to a single flat colour,
+      how many could not be coloured at all, and — with the laser spot's own area — what fraction of
+      the coloured area was MEASURED rather than interpolated.
+
+    ``mapped_mask`` is returned because ``mapped_px`` is the DENOMINATOR of the note's "x % of the
+    mapped area lies above the top of the colour scale", and a count of clipped pixels taken over the
+    whole field is not a count over that area: the cells filled flat at their per-cell mean are in the
+    field and not in ``mapped_px``, so one hot flat cell printed "33 % of the mapped area" where the
+    figure inside the mapped area was 0 %. Whoever states that fraction counts its numerator here.
+
+    ``scope_ids``, when given, is the set of cell ids the caller means to colour, and a label outside
+    it is SKIPPED: not drawn (as before) and not counted as ``unmapped`` (which it was). Explore hands
+    the full segmentation's label window, so a cell that was segmented and never targeted — the
+    ordinary state of a well — was being reported as a cell that "could not be coloured at all (no
+    finite value)", i.e. as a measurement failure it never was. Those cells are counted as
+    ``out_of_scope`` and LISTED in ``out_of_scope_ids``, so nothing is silently dropped and the caller
+    can tell a cell that carries no measurement from one that is simply another well's.
 
     A cell with fewer than ``min_points`` located points is filled with its ``means_by_cell`` value —
     today's one-colour-per-cell behaviour for exactly the cells that cannot support more. A point whose
@@ -410,14 +426,20 @@ def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="kr
     """
     lab = np.asarray(lab)
     field = np.full(lab.shape, np.nan, dtype=float)
-    stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "point_counts": [], "fallback_ids": [],
-             "mapped_px": 0}
+    stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "out_of_scope": 0, "out_of_scope_ids": [],
+             "point_counts": [], "fallback_ids": [], "mapped_px": 0,
+             "mapped_mask": np.zeros(lab.shape, dtype=bool)}
     idx, cids, starts, ends = _label_runs(lab)
     if idx.size == 0:
         return field, stats
     width = int(lab.shape[1])
     means = means_by_cell or {}
+    scope = None if scope_ids is None else {int(c) for c in scope_ids}
     for cid, s, e in zip(cids, starts, ends):
+        if scope is not None and int(cid) not in scope:
+            stats["out_of_scope"] += 1
+            stats["out_of_scope_ids"].append(int(cid))
+            continue
         sl = idx[s:e]
         rows, cols = sl // width, sl % width
         xy, scalar = _finite_points((points_by_cell or {}).get(int(cid)))
@@ -428,6 +450,7 @@ def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="kr
                                                kind=kind, nugget_fraction=nugget_fraction)
             stats["mapped"] += 1
             stats["mapped_px"] += int(rows.size)
+            stats["mapped_mask"][rows, cols] = True
             stats["point_counts"].append(int(xy.shape[0]))
             continue
         mean = means.get(int(cid))

@@ -316,3 +316,46 @@ def test_the_field_reports_the_area_it_mapped_so_a_caller_can_state_the_coverage
     _field, stats = cfm.render_labelled_field(lab, {1: (xy, np.array([10.0, 20.0, 30.0, 40.0]))},
                                              kind="krige", means_by_cell={2: 99.0})
     assert stats["mapped_px"] == 16, "the mapped area is not the interpolated cells' own pixels"
+
+
+def test_the_mapped_mask_marks_exactly_the_pixels_mapped_px_counts():
+    """``mapped_px`` is the DENOMINATOR of "x % of the mapped area lies above the top of the colour
+    scale", so a caller counting that fraction needs to know WHICH pixels those are. Counted over the
+    whole field instead, a cell filled flat at a hot per-cell mean inflated the numerator without
+    touching the denominator."""
+    lab = np.zeros((12, 12), dtype=np.int32)
+    lab[2:6, 2:6] = 1                                     # interpolated
+    lab[7:11, 7:11] = 2                                   # flat at its mean
+    xy = np.array([[2.0, 2.0], [5.0, 2.0], [2.0, 5.0], [5.0, 5.0]], dtype=float)
+    field, stats = cfm.render_labelled_field(lab, {1: (xy, np.array([10.0, 20.0, 30.0, 40.0]))},
+                                            kind="krige", means_by_cell={2: 1000.0})
+    assert stats["mapped_mask"].shape == lab.shape
+    assert np.array_equal(stats["mapped_mask"], lab == 1)
+    assert int(stats["mapped_mask"].sum()) == stats["mapped_px"]
+    # The flat cell IS above any scale the interpolated cell reaches, and it is NOT in the mask.
+    assert (field[lab == 2] > np.nanmax(field[lab == 1])).all()
+    assert not stats["mapped_mask"][lab == 2].any()
+
+
+def test_a_label_outside_the_scope_is_skipped_rather_than_called_a_measurement_failure():
+    """Explore hands the whole segmentation's label window, so a cell that was segmented and never
+    targeted was counted as ``unmapped`` and reported as a cell that "could not be coloured at all (no
+    finite value)" — a statement about a measurement that was never attempted. Out of scope is its own
+    count, and it is still not drawn."""
+    lab = np.zeros((12, 12), dtype=np.int32)
+    lab[2:6, 2:6] = 1                                     # measured and interpolated
+    lab[7:11, 7:11] = 2                                   # measured, nothing finite to show
+    lab[0:2, 9:12] = 9                                    # segmented, never targeted
+    xy = np.array([[2.0, 2.0], [5.0, 2.0], [2.0, 5.0], [5.0, 5.0]], dtype=float)
+    pts = {1: (xy, np.array([10.0, 20.0, 30.0, 40.0]))}
+    field, stats = cfm.render_labelled_field(lab, pts, kind="krige", scope_ids={1, 2})
+    assert (stats["mapped"], stats["fallback"]) == (1, 0)
+    assert stats["unmapped"] == 1, "the measured cell with nothing finite stopped being counted"
+    assert stats["out_of_scope"] == 1
+    # NAMED, not just counted: only the caller knows whether a skipped label is a cell that carries no
+    # measurement or simply the neighbouring well's, and those are opposite things to say about it.
+    assert stats["out_of_scope_ids"] == [9]
+    assert not np.isfinite(field[lab == 9]).any(), "a cell out of scope was coloured"
+    # THE CONTROL: with no scope given, nothing is skipped and cell 9 is counted as before.
+    _f, wide = cfm.render_labelled_field(lab, pts, kind="krige")
+    assert wide["unmapped"] == 2 and wide["out_of_scope"] == 0

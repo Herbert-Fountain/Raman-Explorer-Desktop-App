@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-438 entries across 4 months, newest first — the same order as the notebook itself.
+439 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 81 entries
+### 2026-09 — 82 entries
 
+- 2026-09-23 — [The canvas the operator reads, and three sentences that counted the wrong things](#2026-09-23--the-canvas-the-operator-reads-and-three-sentences-that-counted-the-wrong-things)
 - 2026-09-23 — [What the within-cell gradient may claim: closing the review's findings](#2026-09-23--what-the-within-cell-gradient-may-claim-closing-the-reviews-findings)
 - 2026-09-23 — [The heat map reads the points inside a cell, not just their average](#2026-09-23--the-heat-map-reads-the-points-inside-a-cell-not-just-their-average)
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
@@ -473,6 +474,164 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-23 — The canvas the operator reads, and three sentences that counted the wrong things
+
+### Motivation
+
+The within-cell gradient and the thirteen review fixes below it were put through an *independent
+recheck* — a second reader with no stake in the first pass, driving the real widgets and reading the
+real canvas. It came back with four defects, all reproduced, and the first of them is the one that
+matters most for anything that becomes a figure:
+
+**the colours on the canvas were not the colours the code wrote.** Everything above this entry is about
+making the picture claim no more than the measurements support, and all of it was being applied to an
+array that pyqtgraph then rescaled on its way to the screen.
+
+The other three are of a kind with it: a percentage whose numerator and denominator counted different
+populations of pixels, a sentence that reported cells as failed measurements when they had never been
+measured, and two different rules for the top of one colour scale — which the notebook, embarrassingly,
+claimed had been unified in the entry below this one. All four are fixed here, test-first, each with a
+test that reads the rendered state and goes red without the fix.
+
+### What was implemented
+
+**Every RGBA overlay is now drawn with explicit `levels=(0, 255)`.** `ImageItem.setImage` with no
+`levels` auto-levels to the array's own min/max on *every* redraw. An RGBA array is already in display
+bytes, so there is exactly one correct answer — the byte range — and `RGBA_LEVELS` says so at all five
+draw sites (the three heat paths, the plain green fills, the selection outline). A static guard asserts
+that no `_ex_cov` / `_ex_sel_cov` draw can be added without it.
+
+**The overshoot clause counts its numerator over the pixels its denominator covers.**
+`render_labelled_field` now returns `mapped_mask` alongside `mapped_px`, and Explore counts
+`field > vmax` over that mask instead of over the whole field.
+
+**A cell that was never measured is no longer reported as a measurement that failed.**
+`render_labelled_field` takes `scope_ids` — the cells the view means to colour — and a label outside it
+is skipped rather than counted as `unmapped`. Those cells are counted separately, as `out_of_scope`, and
+the standing note says what they are: *"N in view have no Raman measurement at all and are left
+unfilled."*
+
+**One rule for the top of the colour scale, in all three readings.** `_heat_scale_pool()` is the single
+pool — every located per-point value and every per-cell mean of the whole build — and *One Colour per
+Cell* now goes through `_heat_scale` over it like the other two. The colorbar tooltip states that one
+rule in every reading; it had been promising "0 to the largest per-cell mean" in the default reading.
+
+### Methodological decisions
+
+**A picture that does not match its own colorbar is not data, and this one did not match it anywhere.**
+This is the finding to keep in mind before trusting any screenshot taken from this app before today.
+`setImage(rgba)` with no `levels` makes the painted colour a function of *what else happens to be in the
+drawn window*: the stretch factor is 255 / brightest-byte-present. Measured, in the real widget, reading
+the canvas back:
+
+| view | the code wrote | should composite to | was painted | levels pyqtgraph chose |
+|---|---|---|---|---|
+| Measured Points, whole frame | (120, 120, 120, 55) | (26, 26, 26) | (116, 116, 116) | [0, 120] |
+| Within-Cell Gradient, well A1 | (57, 15, 110, 190) | (42, 11, 82) | (76, 20, 147) | [0, 190] |
+
+So the neutral grey footprint — whose whole job is to be *obviously* not an intensity — was painted 4.5×
+too bright at more than twice the opacity asked for, and a well-scoped gradient was painted 1.8× too
+bright and **fully opaque**, with the brightfield underneath it erased. The colorbar does not move, so
+the operator reads a colour off a scale the pixel was never drawn on; and because the stretch depends on
+the brightest byte in the window, the same cell changed colour when a *different* well was chosen. Note
+what this defeats: every colour assertion in the 36 tests of the pass below read `ImageItem.image`, the
+array *before* levels are applied, so all of them passed while the screen was wrong. Two of the new
+tests grab the widget and read the pixel; that is the only place this class of bug is visible, and it is
+now where the guard lives.
+
+**A percentage is a claim about two populations, and both of them have to be the same one.** The note
+said "x % of the mapped area lie above the top of the scale". `mapped_px`, the denominator, is the
+pixels of the cells that were *interpolated*. `over_px`, the numerator, counted `field > vmax` over the
+whole field — which also contains the cells filled flat at their per-cell mean, a different population
+that is in no way part of "the mapped area". On the recheck's synthetic well (3 cells interpolated, 57
+filled flat, one flat cell above the 99th percentile) the note printed **33 % of the mapped area above
+the top of the scale where the true figure inside the mapped area was 0 %** — 441 clipped pixels, none
+of them interpolated, divided by 1,323 interpolated pixels. A reader would have concluded that a third
+of the interpolated colour was a clipped plateau, i.e. exactly the artefact the clause exists to warn
+about, on a view that had none. The flat cells are not left unaccounted for: a flat fill is a per-cell
+mean, its points are counted by the *measured points above the scale* half of the same sentence, and the
+new `_unmeasured_clause` covers the cells with no value at all.
+
+**"Could not be coloured" is a statement about a measurement; "was never measured" is not.**
+`_draw_point_heat` hands `render_labelled_field` the whole segmentation's label window, so every cell in
+the picture was assessed — including cells that are in the segmentation and in no round, because they
+were never targeted or their spectra are not in these band results. Those were counted as `unmapped` and
+reported as cells that "could not be coloured at all (no finite value)": a failed measurement. On the
+recheck's realistic well (40 measured cells, 8 segmented and never measured) the note claimed **8 cells
+whose Raman had come back unusable, when no Raman had ever been collected from them.** That is the worse
+direction of error for this project — it invents a data-quality problem — and it would be read as one,
+since the same sentence's other counts really are about measurements. They are now skipped from the
+interpolation and counted as what they are. This is *not* a silent drop: they are still uncoloured (there
+is nothing to colour them with) and still counted on screen, under an honest name.
+
+**When two readings of one number disagree about the colour scale, the robust rule wins — and the
+default reading is not exempt from being improved.** `_draw_cell_heat` topped its scale at the MAXIMUM
+of the per-cell means; the two new readings at the 99th percentile of the points and the means. Same
+cell, same unchanged mean, two colours: the recheck measured (251, 252, 191) against (252, 243, 181) on
+a flat-filled cell, i.e. switching reading recoloured a number that had not moved. Both halves of that
+are defects — the disagreement, and the notebook claiming in the entry below that it had already been
+fixed "in all three modes". The choice of which rule to keep is a scientific one, not a
+backwards-compatibility one: a maximum lets **one** outlier cell decide the colour of every other cell
+in the well (the same 6.3× compression measured on `docs/reference-data` for the per-point case applies
+in kind to the means), while a high percentile flattens nothing and states on screen what it clips. So
+the default reading was changed, deliberately and at the cost of no longer being bit-identical to what
+it drew before this branch. The trade is stated in one number: on the repo's own three-cell fixture the
+top of the default scale moves from 92.5 to 94.7, a 2.4 % restretch of the colorbar that changes no
+cell's *rank* and no cell's value — against a maximum rule that, on a well with one hot cell, puts every
+other cell in the bottom fifth of the colormap. The correction is written into the two entries below
+rather than left to be discovered.
+
+The cost of sharing one pool is small and was measured rather than assumed, at the size a real well has
+(300 cells × 7 points × 668 wavenumbers, best of five): the per-point half of the pool
+(`cell_field_map.located_points`) is **5.5–5.8 ms** across repeated runs, against ~0 ms for the
+per-cell band means the default
+reading already computed. The pool also needs the point POSITIONS, which are memoized on the built-art
+fingerprint and so paid once per build, not per band step: **0.3 ms** when the export recorded them
+(every round exported from this feature on) and **110 ms** when they must be replayed from the
+acquisition plan (Herb's already-collected rounds). That is a one-off on the first heat-map draw in the
+default reading, and it buys the property that a colour means the same thing in every reading and in
+every well of the slide.
+
+### Verification
+
+Test-first for all four: each defect was first reproduced by a new test in
+`src/raman/app/test_explore_within_cell_gradient.py` (44 tests collected, up from 36) or
+`src/raman/analysis/test_cell_field_map.py` (24, up from 22). The two canvas tests assert the *relation* — the
+pixel the widget paints equals what the RGBA the code wrote composites to over the brightfield — rather
+than a hard-coded triple, so they cannot be satisfied by a number that happens to match. Held against
+the recheck's own measurements on this branch's fixture, both agree to the byte, in each direction: with
+the levels pinned the canvas paints **(26, 26, 26)** in Measured Points and **(42, 11, 82)** in well A1's
+gradient, exactly what the code asked for; re-setting the identical array with the levels left to
+pyqtgraph paints **(116, 116, 116)** at levels [0, 120] and **(76, 20, 147)** at levels [0, 190]. Those
+are the four numbers in the table above, and they are why this defect needed the canvas and not the
+array.
+
+**Twelve mutation proofs**, one statement reverted at a time from an in-memory copy of the file (never
+`git checkout` on an unstaged file), each driving one named test red with the whole file restored
+byte-for-byte afterwards, and the control run first to show every one of them green as committed: the
+pinned levels on the points-mode draw, on the gradient field draw and on the selection outline (the
+last through the static guard, which is the only cover that draw has), the overshoot mask, the scoped
+label window, the note's unmeasured clause, the default reading's scale rule, the colorbar's statement
+of that rule, the out-of-scope skip, the mapped mask, and — the two that cover the *other* direction of
+the unmeasured claim — `out_of_scope_ids` being appended at all, and the note's filter that keeps a
+measured cell from another well out of the sentence.
+
+The two colour-scale tests of the pass below had to be *changed*, not just kept green, because the
+default reading's `vmax` really is different now; both now assert the shared rule, and
+`test_one_colour_per_cell_renders_exactly_what_it_rendered_before` was renamed to
+`test_one_colour_per_cell_still_paints_each_cells_own_mean_and_nothing_else`, which is what it can still
+honestly claim. Green and unchanged otherwise: `test_explore_window.py`,
+`test_explore_threshold_recolors_the_dots.py`,
+`test_explore_cancelled_threshold_drag_keeps_the_targeting_gate.py`, `test_point_positions.py` (11).
+Static guards pass: `test_no_silent_duplicates`, `test_codebase_metrics`, `test_targeting_surface`,
+`test_no_bare_prints`, `test_research_notebook_toc`.
+
+Still open, and unchanged by this pass: the GUI golden `src/gui_golden/explore.tree.txt` needs
+re-blessing on a real desktop, and none of this has been seen on the real 1.5 GB session. The canvas
+defect is a reminder of why that last one matters — it was invisible to 36 tests that all read the
+array instead of the screen.
+
+
 ## 2026-09-23 — What the within-cell gradient may claim: closing the review's findings
 
 ### Motivation
@@ -500,17 +659,24 @@ view's own `viewPixelSize`) against the median nearest-neighbour spacing of the 
 rings are hidden where they would be wider than half that gap. Because a pyqtgraph zoom never redraws the
 fills, the rule is wired to the view's `sigRangeChanged`; it only toggles visibility and one label.
 
-**The colour scale is one rule for all three modes, robust, and it says what it clips.** `vmin` stays
+**The colour scale is one rule for both per-point modes, robust, and it says what it clips.** `vmin` stays
 grounded at 0. The top of the scale in the per-point modes is the 99th percentile of every per-point value
 and every per-cell mean **of the whole build** — not of the chosen well — and everything above it is drawn
 at the top colour and counted in the standing note. The colorbar's axis label was shortened to what fits
 along the bar (the long form, the band window and the scale rule moved into its tooltip).
 
+> **Corrected 2026-09-23** (see *The canvas the operator reads, and three sentences that counted the wrong
+> things*, above). This paragraph originally read "one rule for all three modes". It was not: *One Colour
+> per Cell* still took the top of its scale from the MAXIMUM of the per-cell means, so the same cell at the
+> same unchanged mean was painted two different colours depending on which reading was chosen. All three
+> readings now share this rule.
+
 **Every number in the standing note now describes the cells on screen.** `ResolvedPositions` keeps the
 cell ids behind each count instead of freezing a sentence, and `scoped()` narrows the whole record — so
 the note cannot say "1 cell shown … Positions: 3 cell(s)" again. The note also states, per view, how much
 of the coloured area was actually measured, counts the cells that could not be coloured at all, and says
-when the individual measurements are not marked at this zoom.
+when the individual measurements are not marked at this zoom. (Two of those numbers were still counted
+over the wrong population, and one of them was the *measured area* denominator — see the entry above.)
 
 **The segmentation guard runs on every path.** `resolve_point_positions` compared the export's
 `exported_point_seg` stamp against the current segmentation only for cells it was about to *replay*, and
@@ -574,8 +740,14 @@ artefact of the interpolation rather than as a chemical domain with a boundary.
 fixture, the unchanged value 25.0 sat at t = 0.27 of the colorbar in cell mode, t = 0.63 in gradient mode
 on well A1 and t = 0.31 on well B1 — so switching mode recoloured a number that had not changed, and two
 wells of one slide were on incommensurate scales. That is precisely the comparison a multi-well
-dox/senescence experiment exists to make, so the scale is now computed over every built cell in all three
-modes. A chosen well still scopes *which cells are drawn*; it never scopes the scale.
+dox/senescence experiment exists to make, so the scale is now computed over every built cell in both
+per-point modes. A chosen well still scopes *which cells are drawn*; it never scopes the scale.
+
+> **Corrected 2026-09-23.** "in all three modes", as first written, was wrong in the one way this very
+> paragraph is about: the fix made the scale independent of the WINDOW but left it dependent on the
+> READING, because *One Colour per Cell* kept its own maximum-of-the-means top. The independent recheck
+> measured the consequence — the same flat-filled cell rendered (251, 252, 191) in one reading and
+> (252, 243, 181) in the other. One pool now feeds all three (entry above).
 
 **How little of a cell was measured is now on screen, because it is the load-bearing fact.** With the
 app's own constants (1.3 µm spot at 0.93 µm/px = 1.40 px across, area 1.53 px²), seven points on a
@@ -620,7 +792,7 @@ the slide-wide scale, the hollow ring, the ring visibility rule, the scoped note
 over-scale field count, the unmapped count, the position memo's key, the colorbar label, the chooser's row,
 and the caveat's path into the app's own note.
 
-`src/raman/app/test_explore_within_cell_gradient.py` is now 36 tests, all reading the RENDERED state (the
+`src/raman/app/test_explore_within_cell_gradient.py` was 36 tests at this pass (44 after the one above), all reading the RENDERED state (the
 `ImageItem`'s array, the `ScatterPlotItem`'s own pens and brushes, the label's own text, the header row's
 own `minimumSizeHint`). `test_point_positions.py` is 11 and `test_cell_field_map.py` 22. The whole existing
 `test_explore_window.py`, `test_explore_threshold_recolors_the_dots.py`,
@@ -721,8 +893,10 @@ interpolator with no optimiser in it, and a per-label field assembler that inter
 its own pixels of the drawn window in one foreground pass.
 
 **Explore's heat map gained a mode chooser** beside the existing toggle, with three plainly-named
-readings of the same Band A numbers: *One Colour per Cell* (unchanged, and the default, so nothing
-changes for anyone who does not ask for more), *Measured Points* (each located point drawn at its own
+readings of the same Band A numbers: *One Colour per Cell* (the default; it still paints each cell its own
+mean, though the top of its colour scale was later brought onto the shared robust rule so that switching
+reading cannot recolour a cell whose mean has not moved — see the two entries above), *Measured Points*
+(each located point drawn at its own
 planned pixel), and *Within-Cell Gradient*. A second chooser, shown only in gradient mode, names the
 interpolator. The measured points are drawn **over** the gradient, in two overlay items: one sized in
 data units to the true ~1.3 µm laser spot (1.4 px at this slide's ~0.93 µm/px, so it is honest at every

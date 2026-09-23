@@ -14,6 +14,7 @@ gone" has to be read off the item.
 import numpy as np
 import pytest
 
+from qtpy.QtCore import QPointF
 from qtpy.QtWidgets import QApplication
 
 from raman.analysis import cell_field_map as cfm
@@ -180,16 +181,22 @@ def test_the_mode_control_offers_the_three_readings_and_defaults_to_one_colour_p
     assert not ew._interp_combo.isHidden() and ew._heat_interp() == "krige"
 
 
-def test_one_colour_per_cell_renders_exactly_what_it_rendered_before(_app):
-    """THE CONTROL for every mode below: the default mode's rendered LUT, its colour scale and its
-    colorbar label must be bit-for-bit what they were, and no measured-point spot may appear."""
+def test_one_colour_per_cell_still_paints_each_cells_own_mean_and_nothing_else(_app):
+    """THE CONTROL for every mode below: the default reading still paints one colour per cell, that
+    cell's own mean in Band A, with no measured-point spot, its own colorbar label and no standing note.
+
+    One thing about it DID change, in the second review pass (section 12): the top of its colour scale
+    is now the same robust percentile the two per-point readings use, because two rules for the top of
+    the scale meant that switching reading recoloured a cell whose mean had not moved."""
     ew = _built(mode="cell")
     img = ew._ex_cov.image
     assert img.shape == (40, 40, 4)
     means = {c: float(np.mean(list(_LEVELS[c].values()))) for c in _LEVELS}
-    assert (ew._heat["vmin"], ew._heat["vmax"]) == (0.0, max(means.values()))
+    vmin, vmax = ew._heat["vmin"], ew._heat["vmax"]
+    assert (vmin, vmax) == ew._heat_scale(
+        [v for subs in _LEVELS.values() for v in subs.values()] + list(means.values()))
     for cid, (r0, _r1, c0, _c1) in _BLOCKS.items():
-        assert tuple(img[r0, c0]) == _want_rgba(ew, means[cid], 0.0, max(means.values()), 190)
+        assert tuple(img[r0, c0]) == _want_rgba(ew, means[cid], vmin, vmax, 190)
     assert tuple(img[0, 0]) == (0, 0, 0, 0), "a background pixel was coloured"
     assert ew._ex_pts.getData()[0] is None or len(ew._ex_pts.getData()[0]) == 0
     assert ew._cbar.getAxis("left").labelText == "Mean Intensity in Band A (a.u.)"
@@ -296,7 +303,7 @@ def test_the_scale_covers_the_values_actually_drawn_and_the_colorbar_says_which(
     means = [float(np.mean(list(_LEVELS[c].values()))) for c in _LEVELS]
     want = float(np.percentile(sorted(all_points + means), explore_window.HEAT_VMAX_PERCENTILE))
     ew = _built(mode="cell")
-    assert (ew._heat["vmin"], ew._heat["vmax"]) == (0.0, max(means))
+    assert (ew._heat["vmin"], ew._heat["vmax"]) == (0.0, want), "cell"
     for mode in ("points", "gradient"):
         ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData(mode))
         # vmin stays grounded at 0; the top of the scale is a robust percentile of the per-POINT values
@@ -735,3 +742,223 @@ def test_a_resegmentation_after_a_RECORDED_export_still_draws_but_says_the_outli
     ok = _built(state=st2, mode="gradient")
     assert "segmentation has changed" not in ok._lbl_field.text()
     assert "positions the export recorded" in ok._lbl_field.text()
+
+
+# --------------------------------------------------------------------------------------------------
+# 12. the second review pass: the CANVAS, the denominator, what "unmapped" means, and one scale rule
+# --------------------------------------------------------------------------------------------------
+#
+# All four are the same kind of defect as the ones above -- the difference between what the code wrote
+# and what the operator can read off the screen -- so they are tested the same way: against the
+# rendered canvas and against the sentence under the plots, never against the intent.
+
+def _painted(ew, ix, iy, view=None, size=600):
+    """``(r, g, b)`` the CANVAS actually shows at image pixel ``(ix, iy)``.
+
+    Read off the widget's own rendering, not off the array handed to ``setImage``: pyqtgraph's
+    ``ImageItem`` applies its ``levels`` between the two, so the array is exactly the wrong place to
+    look for this family of bugs. ``view`` is the (x0, x1) image-pixel range to show, so the mapping
+    from image pixels to device pixels is fixed by the test rather than by an autorange."""
+    ew._bf_plot.resize(size, size)
+    vb = ew._bf_plot.getViewBox()
+    if view is not None:
+        vb.setRange(xRange=view, yRange=view, padding=0)
+    QApplication.instance().processEvents()
+    img = ew._bf_plot.grab().toImage()
+    dpr = float(img.devicePixelRatio() or 1.0)
+    pt = vb.mapViewToScene(QPointF(float(ix) + 0.5, float(iy) + 0.5))
+    px, py = int(round(pt.x() * dpr)), int(round(pt.y() * dpr))
+    assert 0 <= px < img.width() and 0 <= py < img.height(), (px, py, img.width(), img.height())
+    col = img.pixelColor(px, py)
+    return (col.red(), col.green(), col.blue())
+
+
+def _over_black(rgba):
+    """What an RGBA byte quadruple composites to over the black brightfield underneath it."""
+    a = float(rgba[3]) / 255.0
+    return tuple(int(round(float(rgba[k]) * a)) for k in range(3))
+
+
+def test_the_grey_footprint_is_painted_the_grey_the_code_asked_for(_app):
+    """Measured Points writes only (0, 0, 0, 0) and (120, 120, 120, 55), so an auto-levelled ImageItem
+    takes its levels from the array's own byte range -- [0, 120] -- and paints the footprint 4.5x too
+    bright at 2.1x the opacity asked for. The colorbar beside it is unchanged, so the picture and the
+    scale the operator reads it against disagree."""
+    ew = _built(mode="points")
+    # The far corner of cell 1's footprint: inside the cell, and far enough from every one of its four
+    # measurements that no locator ring or true-size spot is painted over the grey being read.
+    _r0, r1, _c0, c1 = _BLOCKS[1]
+    wrote = tuple(int(v) for v in ew._ex_cov.image[r1 - 1, c1 - 1])
+    assert wrote == (120, 120, 120, 55), wrote
+    assert _painted(ew, c1 - 1, r1 - 1, view=(0.0, 40.0)) == _over_black(wrote), \
+        "the canvas is not painted the colour the code wrote"
+
+
+def test_a_well_scoped_gradient_is_painted_the_colour_its_own_value_maps_to(_app):
+    """The worst case of the same defect, and the one a multi-well experiment walks into: well A1 holds
+    the LOW cell while the slide-wide scale is topped by well B1, so every byte in the drawn window is
+    well below 255 and the whole picture is stretched -- brighter, and fully opaque -- away from the
+    colorbar it is read against."""
+    ew = _built(mode="gradient")
+    _choose_well(ew, "A1")
+    wrote = tuple(int(v) for v in ew._ex_cov.image[6, 6])
+    assert max(wrote) < 255, "the fixture's brightest byte is 255; the test would prove nothing"
+    assert _painted(ew, 6, 6, view=(0.0, 16.0)) == _over_black(wrote), \
+        "a well-scoped gradient is painted brighter than the value it claims"
+
+
+def test_every_overlay_draw_pins_its_levels_so_none_can_be_auto_stretched(_app):
+    """The static half of the same guard, over every draw site (the three heat paths, the plain green
+    fills and the selection outline): an RGBA overlay is ALREADY in display bytes, so its levels are the
+    byte range, never whatever the drawn window happens to contain."""
+    import inspect
+    import re
+    src = inspect.getsource(explore_window)
+    calls = re.findall(r"self\._ex_(?:sel_)?cov\.setImage\(([^\n]*)\)", src)
+    assert len(calls) == 5, f"the overlay draw sites moved: found {len(calls)} -> {calls}"
+    for call in calls:
+        assert "levels=" in call, f"an overlay is drawn with auto-levels: setImage({call})"
+
+
+def _flat_hot_state():
+    """Cells 1 and 2 keep their four located points; cell 3 has a per-cell mean far above the top of
+    the colour scale but NO located point, so it is filled FLAT at that mean -- the fallback case, and
+    the only way a pixel outside the interpolated area can sit above the scale."""
+    from raman.session.pointlist_results import merge_band_results
+    wn = np.linspace(600.0, 1800.0, 64)
+    names = {f"c{c}_p{s}": np.full(64, 1.0 + 0.01 * s) for c, subs in _LEVELS.items() for s in subs}
+    sidecar = {f"c{c}_p{s}": xy for c, subs in _POINTS.items() for s, xy in subs.items() if c != 3}
+    st = _state()
+    st["band_results"] = merge_band_results(["A"], reader=lambda _p: (names, wn),
+                                            sample_points=sidecar)
+    st["band_results_token"] = "tok-grad-flathot"
+    return st
+
+
+def _flat_hot():
+    """The window above, with cell 3's per-cell mean pushed to 1000 -- above the 99th percentile of the
+    located points and the means, which is where the top of the colour scale is."""
+    ew = _built(state=_flat_hot_state(), mode="gradient")
+    n = int(np.asarray(ew._art["wn"]).size)
+    ew._art["spectra"] = np.array(
+        [np.full(n, 1000.0 if int(c) == 3 else float(np.mean(list(_LEVELS[int(c)].values()))))
+         for c in ew._art["ids"]])
+    ew._view_memo.clear()
+    ew._redraw_bf_fills()
+    return ew
+
+
+def test_the_area_above_the_scale_is_counted_over_the_area_the_percentage_is_of(_app):
+    """``over_px`` counted ``field > vmax`` over the WHOLE field -- including a cell filled flat at its
+    per-cell mean -- while the denominator counted only the interpolated pixels. On a well where the
+    flat cells are the hot ones the note read "33 % of the mapped area lie above the top of the scale"
+    where the true figure inside the mapped area was 0 %."""
+    ew = _flat_hot()
+    vmax = float(ew._heat["vmax"])
+    lab = _labels()
+    # The fixture really has the shape the defect needs, proved against the interpolator directly: a
+    # flat fill above the scale, and nothing interpolated above it.
+    pts = {c: (np.array([_POINTS[c][s] for s in sorted(_POINTS[c])], dtype=float),
+               np.array([_LEVELS[c][s] for s in sorted(_LEVELS[c])], dtype=float)) for c in (1, 2)}
+    means = {c: float(np.mean(list(_LEVELS[c].values()))) for c in (1, 2)}
+    means[3] = 1000.0
+    field, stats = cfm.render_labelled_field(lab, pts, means_by_cell=means)
+    assert (stats["mapped"], stats["fallback"]) == (2, 1), stats
+    assert np.nanmax(field[lab == 3]) > vmax, "the flat cell is not above the scale"
+    assert not (field[(lab == 1) | (lab == 2)] > vmax).any(), "an interpolated cell overshoots too"
+    assert "of the mapped area" not in ew._lbl_field.text(), ew._lbl_field.text()
+    # ... and the honest half is still said: the flat fill IS clipped, and it is a cell mean.
+    assert "runs 0 to" in ew._lbl_field.text()
+
+
+def _with_an_unmeasured_cell():
+    """The ordinary state of Herb's A5: the segmentation holds a cell the band results never mention,
+    because it was never targeted. Cell 4 is in ``labels`` and in ``mosaic_cells``, and in no round."""
+    th = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False)
+    st = _state()
+    lab = _labels()
+    lab[20:26, 20:26] = 4
+    st["labels"] = lab
+    st["mosaic_cells"] = _cells() + [
+        {"id": 4, "x": 22.5, "y": 22.5, "area_px": 36.0,
+         "outline": [(22.5 + 3.0 * np.cos(t), 22.5 + 3.0 * np.sin(t)) for t in th]}]
+    st["band_results_token"] = "tok-grad-unmeasured"
+    return st
+
+
+def test_a_cell_that_was_never_measured_is_not_reported_as_a_measurement_failure(_app):
+    """A cell "could not be coloured at all (no finite value)" is a statement about a MEASUREMENT: its
+    Raman came back unusable. A cell that is in the segmentation and in no round was never measured at
+    all, and counting it there reported a failure that never happened."""
+    ew = _built(state=_with_an_unmeasured_cell(), mode="gradient")
+    txt = ew._lbl_field.text()
+    assert 4 not in {int(c) for c in ew._art["ids"]}, "the fixture measured cell 4 after all"
+    assert int(ew._ex_cov.image[22, 22, 3]) == 0, "an unmeasured cell was coloured"
+    assert "could not be coloured at all" not in txt, txt
+    assert "no Raman measurement" in txt, txt
+    # THE CONTROL: a cell that WAS measured and has nothing finite to show is still counted as such.
+    ew2 = _built(state=_with_an_unmeasured_cell(), mode="gradient")
+    ew2._art["point_spectra"] = {1: ew2._art["point_spectra"][1]}
+    n = int(np.asarray(ew2._art["wn"]).size)
+    ew2._art["spectra"] = np.array([np.full(n, float(np.mean(list(_LEVELS[1].values()))))
+                                    if int(c) == 1 else np.full(n, np.nan)
+                                    for c in ew2._art["ids"]])
+    ew2._view_memo.clear()
+    ew2._redraw_bf_fills()
+    assert "could not be coloured at all" in ew2._lbl_field.text(), ew2._lbl_field.text()
+
+
+def test_a_cell_left_out_of_the_chosen_wells_scope_is_not_called_unmeasured_either(_app):
+    """The other direction of the same false claim: a chosen well's crop box can hold the NEIGHBOURING
+    well's cells, which this view does not colour and which were measured perfectly well. Only the cells
+    that are in no round at all may be named as carrying no measurement."""
+    ew = _built(mode="gradient")
+    built = sorted(int(c) for c in ew._art["ids"])
+    assert ew._unmeasured_clause({"out_of_scope_ids": built[:1], "out_of_scope": 1}) == "", \
+        "a measured cell outside the chosen well's scope was reported as never measured"
+    assert "1 cell(s) in view have no Raman measurement" in \
+        ew._unmeasured_clause({"out_of_scope_ids": [max(built) + 99], "out_of_scope": 1})
+
+
+def test_switching_reading_does_not_recolour_a_number_that_did_not_change(_app):
+    """One rule for the top of the scale in all three readings. ``_draw_cell_heat`` used the MAXIMUM of
+    the per-cell means while the two new modes used the 99th percentile of the points and the means, so
+    the same cell, filled flat at the same mean, was painted two different colours depending on which
+    reading was chosen -- and the notebook claimed the opposite."""
+    ew = _built(mode="cell")
+    scales, colours = {}, {}
+    r0, _r1, c0, _c1 = _BLOCKS[3]
+    for mode in ("cell", "points", "gradient"):
+        ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData(mode))
+        scales[mode] = (float(ew._heat["vmin"]), float(ew._heat["vmax"]))
+    assert scales["cell"] == scales["points"] == scales["gradient"], scales
+    # ... and the pixel proves it: cell 3 is a flat fill at its own mean in BOTH readings.
+    for mode in ("cell", "gradient"):
+        ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData(mode))
+        colours[mode] = tuple(int(v) for v in ew._ex_cov.image[r0, c0])
+    assert colours["cell"] == colours["gradient"], colours
+    mean3 = float(np.mean(list(_LEVELS[3].values())))
+    assert colours["cell"] == _want_rgba(ew, mean3, *scales["cell"], 190)
+    # The colorbar must not go on stating the rule the default reading no longer uses.
+    ew._heat_mode_combo.setCurrentIndex(ew._heat_mode_combo.findData("cell"))
+    assert "largest per-cell mean" not in ew._cbar_widget.toolTip()
+    assert f"{explore_window.HEAT_VMAX_PERCENTILE:g}th percentile" in ew._cbar_widget.toolTip()
+
+
+def test_the_default_readings_scale_is_robust_to_one_outlier_cell(_app):
+    """Why the shared rule is the right way round to settle the disagreement: a MAXIMUM lets one cell
+    decide the colour of every other one. Pinned on the per-cell means alone, which is what the default
+    reading draws."""
+    ew = _built(mode="cell")
+    pool = [v for subs in _LEVELS.values() for v in subs.values()] + \
+           [float(np.mean(list(_LEVELS[c].values()))) for c in _LEVELS]
+    assert (ew._heat["vmin"], ew._heat["vmax"]) == ew._heat_scale(pool)
+    assert float(ew._heat["vmax"]) != max(float(np.mean(list(_LEVELS[c].values()))) for c in _LEVELS), \
+        "the default reading still tops its scale at the largest per-cell mean"
+    # ... and that rule really is the robust one, at the size a real well has.
+    means = list(np.linspace(100.0, 900.0, 300))        # a real well's worth of per-cell means
+    plain = ew._heat_scale(means)
+    hot = ew._heat_scale(means + [9000.0])
+    assert plain[0] == hot[0] == 0.0, "vmin left the ground"
+    assert hot[1] < 1.1 * plain[1], "one outlier cell still sets the colour of every other one"
+    assert hot[1] >= 0.9 * plain[1]
