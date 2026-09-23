@@ -207,7 +207,14 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 441       # 438→441 on 2026-09-17: merging the µm/px scale split (below).
+MAX_SUBSCRIPTS = 444       # 441→444 on 2026-09-23: the within-cell gradient needs the export to RECORD
+                           #   where each point went, which is two new session keys and three writes:
+                           #   `exported_point_px` + `exported_point_seg` are set by the band export
+                           #   (targeting_acquisition._export_one_band) and restored by the session load
+                           #   (targeting_session). Both are unrouted savable keys, so there is no typed
+                           #   accessor to migrate to yet; they join the band-lifecycle group
+                           #   (band_npts/bands_exported/...) and will move with it.
+                           # 438→441 on 2026-09-17: merging the µm/px scale split (below).
                            # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
                            # the mixin reads/writes `_state["slide_regions"]` where it previously
                            # handed the whole job to a modal dialog, and `_apply_bf_loaded` clears it

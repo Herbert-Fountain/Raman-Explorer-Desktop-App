@@ -2223,6 +2223,7 @@ class AcquisitionMixin(_Base):
         _well_of = dict(zip((int(c.get("id")) for c in _band_live),
                             _wells_of_points(self._state, [(c.get("x"), c.get("y")) for c in _band_live])))
         rows = []      # (name, x_px, y_px, source_label)
+        _planned_px = {}                       # canonical point name -> planned pixel (see the loop)
         for cid in cids:
             c = by_id.get(cid)
             # Skip cells excluded AFTER Compute Bands (band_cells is a compute-time
@@ -2238,6 +2239,14 @@ class AcquisitionMixin(_Base):
             prefix = (grp + "_") if grp else ""
             for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
                 rows.append((_wtn(_well_of.get(cid), f"{prefix}c{cid}_p{_k}"), _px, _py, cid))
+                # RECORD where in the image this point is going, keyed by the CANONICAL (gate- and
+                # well-untagged) export name -- the key `merge_band_results` joins its sidecar on. The
+                # export has always computed this pixel and then thrown it away at the stage
+                # conversion two lines below, which is why a returned spectrum could be traced to its
+                # cell but never to its place inside the cell. Recording it here makes the position a
+                # measured fact of the export rather than something a later session has to re-derive
+                # from outlines that may since have been re-segmented.
+                _planned_px[f"c{cid}_p{_k}"] = (float(_px), float(_py))
         if not rows:
             return f"band {band_idx}: no cells."
         pix = _np_b.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
@@ -2287,6 +2296,17 @@ class AcquisitionMixin(_Base):
         _wplc(tgts, path)
         self._state["point_list_path"] = path
         self._state.setdefault("bands_exported", set()).add(int(band_idx))
+        # The planned pixels of THIS band, accumulated across bands (each band writes its own file and
+        # the names never collide), plus the identity of the segmentation they were planned against.
+        # The signature is not needed to USE these positions -- they are values -- but it is the only
+        # thing that can tell a later session whether an outline-derived RECOMPUTE for some other
+        # round is still valid, so it is recorded at the one moment it is known to be true.
+        self._state.setdefault("exported_point_px", {}).update(_planned_px)
+        try:
+            from raman.core.sample_pts_cache import seg_signature as _segsig
+            self._state["exported_point_seg"] = _segsig(self._state.get("mosaic_cells") or [])
+        except Exception:
+            _logger.debug("stamping the exported points' segmentation signature failed", exc_info=True)
         # The blank count is ALWAYS stated, including "+ 0 blanks": a summary that omits it
         # when there are none reads exactly like a summary from a band that had some. The
         # SPLIT is stated with it, because one band is not the acquisition: "+ 1 blanks" out
@@ -2634,6 +2654,21 @@ class AcquisitionMixin(_Base):
             _logger.debug("sensor-placement sidecar map unavailable for merge", exc_info=True)
             return None
 
+    def _planned_sample_points(self):
+        """The sidecar ``{export point name: (x, y)}`` the merge joins per-point PLANNED PIXELS on.
+
+        Two sources, and both are records rather than inferences. The ordinary focal-band export writes
+        every point it plans into ``exported_point_px`` (:meth:`_export_one_band`); an Optimal Sensor
+        Placement experiment holds its own frozen exported grid. A session with neither -> ``None``, so
+        the merge behaves exactly as it did and the result's ``sample_points`` stays honestly empty.
+
+        The sensor-placement grid wins a collision: it IS the exported geometry for the cells it covers,
+        and a placement export re-plans those cells' points itself.
+        """
+        out = dict(self._state.get("exported_point_px") or {})
+        out.update(self._sensor_placement_sample_points() or {})
+        return out or None
+
     def _load_band_result(self, path):
         """Load a band's WITec result file: accumulate coverage (its cells ->
         measured), identify + mark the matching band COMPLETE, and refresh the
@@ -2733,7 +2768,7 @@ class AcquisitionMixin(_Base):
             _resm = _plr.merge_band_results(
                 [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
                 seed=self._state.get("band_results"),
-                sample_points=self._sensor_placement_sample_points())
+                sample_points=self._planned_sample_points())
             self._set_band_results(_resm)
             if _resm.n_blank_remapped:
                 self._log(f"[bands] {_resm.n_blank_remapped} blank id(s) already used by an "

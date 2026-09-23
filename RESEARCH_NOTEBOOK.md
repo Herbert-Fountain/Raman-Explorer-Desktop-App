@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-436 entries across 4 months, newest first — the same order as the notebook itself.
+437 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 79 entries
+### 2026-09 — 80 entries
 
+- 2026-09-23 — [The heat map reads the points inside a cell, not just their average](#2026-09-23--the-heat-map-reads-the-points-inside-a-cell-not-just-their-average)
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
 - 2026-09-22 — [How many cells to collect per well, and one point list per well](#2026-09-22--how-many-cells-to-collect-per-well-and-one-point-list-per-well)
@@ -470,6 +471,205 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-23 — The heat map reads the points inside a cell, not just their average
+
+### Motivation
+
+Herb, looking at Explore on well A5 of "Doxo Aquisition Test Attempt 2 9_22_26" — 305 cells, 2116 cell
+spectra, so about seven Raman points in every cell:
+
+> I collected multiple points per cell, I would like the heatmap to be a spatial gradient based on those
+> data rather than one color per cell. This will give us a sense of the chemical gradients in the cell.
+
+He is right that the information is there and being discarded. "Heatmap: Band A" averaged each cell's
+seven points into one number and painted the whole footprint that one colour, so the only thing the map
+could ever show was between-cell variation. Everything the acquisition paid for in *within*-cell
+structure — nucleus against cytoplasm, a lipid-dense region against a protein-dense one — was averaged
+away before it reached the screen.
+
+Two things stood in the way, and the first was not obvious. The maths for a single-cell chemical field
+already existed and was already tested (`cell_field_map`, written for the Optimal Sensor Placement hex
+grid). But for an ordinary focal-band acquisition **the per-point positions never reached Explore at
+all** — only the spectra did. The export computed each point's pixel, converted it to stage µm, and threw
+the pixel away; the only thing that ever fed `MergedResult.sample_points` was the sensor-placement panel's
+own frozen grid. So a returned spectrum could be traced to its cell but never to its place *in* the cell,
+and the existing "Single-Cell Chemical Map" group correctly refused to draw for every session Herb has.
+The second obstacle was that the kriging as shipped does not survive being handed seven points instead of
+thirty-six; see the methodological decisions below, because that part changes what the picture means.
+
+### What was implemented
+
+**The positions now reach the analysis, as a record.** `_export_one_band` writes the planned pixel of
+every point it exports into `state["exported_point_px"]`, keyed by the canonical export point name
+(`c{id}_p{k}`) — the very key `merge_band_results` joins its sidecar on. It also stamps
+`state["exported_point_seg"]`, the `sample_pts_cache.seg_signature` of the segmentation those points were
+planned against. Both keys are savable and both survive a session save/load, because acquisition spans
+sittings: a band exported today is measured overnight and loaded back tomorrow. A new
+`_planned_sample_points()` hands the merge the union of that record and any sensor-placement grid (the
+grid wins a collision, since a placement export re-plans those cells itself). From there the positions
+follow the path that already existed: `MergedResult.sample_points` → `write_merged_npz`'s `point_x`/
+`point_y` → `BuildRecipe.sample_points` → `art["point_xy"]`, a slot `RamanDataset` had already reserved
+and already validates. The ingest filters positions by exactly the rules it filters per-point spectra
+with — an unmatched cell, an excluded cell and a cosmic-excluded *point* all lose their position too —
+and it never invents one: an acquisition that recorded nothing yields `{}`.
+
+**A new pure module, `raman.analysis.point_positions`,** answers "where is this point, and how well do we
+know that" with three labelled answers rather than one number. `recorded` is the export's own write.
+`recomputed` replays the acquisition plan: `targeting_common._sample_points_for_cell` is a deterministic
+pure function of (outline, centroid, N), so re-running it on the same cell with the same recorded
+`band_npts` reproduces the pixels the export used exactly (measured during the mapping pass: 140/140
+points, max error 0.00 px). `refused` is the case where the segmentation has changed since the export —
+then a replay would relocate every point with no error of its own, so it is not attempted and those cells
+fall back to their mean. That is what lets the rounds Herb has *already* collected be mapped without
+pretending the positions were measured.
+
+**`cell_field_map` gained a sparse-acquisition path** (`interpolate_at`, `point_spacing`,
+`located_points`, `render_labelled_field`, `SPARSE_INTERPOLATORS`, `MIN_FIELD_POINTS`) — a closed-form
+interpolator with no optimiser in it, and a per-label field assembler that interpolates every cell over
+its own pixels of the drawn window in one foreground pass.
+
+**Explore's heat map gained a mode chooser** beside the existing toggle, with three plainly-named
+readings of the same Band A numbers: *One Colour per Cell* (unchanged, and the default, so nothing
+changes for anyone who does not ask for more), *Measured Points* (each located point drawn at its own
+planned pixel), and *Within-Cell Gradient*. A second chooser, shown only in gradient mode, names the
+interpolator. The measured points are drawn **over** the gradient, in two overlay items: one sized in
+data units to the true ~1.3 µm laser spot (1.4 px at this slide's ~0.93 µm/px, so it is honest at every
+zoom) and one constant-size ring so the points can be found at a whole-well view. A standing label under
+the plots — its own label, not the transient status line that every gate action overwrites — states how
+many cells were mapped, from how many points each, how many fell back, and where the positions came from;
+its tooltip states the planned-versus-actual bound. The colorbar's label is rewritten per mode.
+
+### Methodological decisions
+
+**What a pixel's colour means, and what it does not.** In *Measured Points* every coloured pixel on screen
+is a place the laser actually visited; the cell footprint is shaded neutral grey and claims nothing. In
+*Within-Cell Gradient* only the drawn spots are measurements — every other pixel is what a smoothness
+assumption predicts there from about seven samples. This is why the spots are not optional: the gradient
+is never shown alone.
+
+**The shipped kriging had to be replaced, not merely reused, and that is a quantitative finding.** All the
+numbers in this section were measured here, on one reference cell: a 32 × 26 px ellipse sampled by the
+*real* acquisition planner (`cell_sampling.points_for_outline`, the function the export calls), carrying a
+smooth radial field of true interior range 827 counts — the shape a nucleus-versus-cytoplasm gradient
+would have. `cell_field_map._krige_over_interior` fits a `ConstantKernel × Matérn(3/2) + WhiteKernel` per
+cell by marginal likelihood. At seven points that fit pins the length scale to its own LOWER BOUND
+(2.52 px — 0.3 × the point spacing, which is exactly how the bound is seeded), drives the kernel amplitude
+to its floor and lets the white-noise term absorb essentially the whole normalised variance. The returned
+field spans **0.5 counts out of 827**, and its RMSE against the truth is **225.3 — bit-for-bit the RMSE of
+the per-cell mean (225.3)**. In other words, wiring the existing module in unchanged would have shipped a
+"gradient" mode mathematically identical to the one-colour-per-cell mode it was meant to replace, which
+would read as a broken feature rather than as a scientific limit. (The mapping pass also saw the fit land
+on the *opposite* bound for one seed in eight on a differently-shaped cell; that instability did not
+reproduce on this cell, where all eight seeds gave 2.52, so it is recorded as an observation rather than a
+measurement of this geometry.) The module is not wrong — it was built for 18–110 points per cell and is
+excellent there. Seven is simply outside its regime.
+
+**The replacement has no free parameters.** The default interpolator is a closed-form Gaussian-process
+posterior mean: Matérn 3/2, the length scale **fixed** to that cell's own median nearest-neighbour point
+spacing, the nugget **pinned** at 1e-3 of the kernel amplitude, the data centred on their own mean. Because
+the nugget is expressed as a fraction of the amplitude, the amplitude cancels out of the posterior mean
+entirely — so there is nothing left to fit, hence no seed, no optimiser, and no bound to pin to. The same
+input always gives the same picture. On the reference cell it gives **RMSE 125.3 against the mean's
+225.3**, with a field range of 572 counts instead of 0.5; at four points, 181.5 against 257.2. The pinned
+value is not knife-edge: over nugget fractions from 1e-4 to 1e-2 — which spans any plausible measurement
+noise — RMSE moves from 125.1 to 127.1.
+
+**Why the length scale is the point spacing and not the cell diameter.** A longer length scale fits this
+smooth radial field better — measured on the same seven points, RMSE 112.4 at half the diameter and 56.3
+at the full diameter, against 125.3 at the point spacing — but it does so by *extrapolating*, imposing
+whole-cell smoothness that seven measurements do not establish. Tying the length scale to the sampling
+makes the assumption legible ("we assume the signal varies on the scale at which we sampled it") and errs
+the other way: between widely spaced points the posterior relaxes towards the cell mean rather than
+inventing structure. It under-claims instead of over-claiming, which is the right failure direction for a
+map that will be read as evidence. One consequence is worth knowing and is a real artefact of the choice:
+a *more* densely sampled cell gets a *shorter* length scale, so at twelve points RMSE is 155.2 where at
+seven it is 125.3 (both still far better than that cell's mean, 213.5). The mode's own label names the
+rule, so a reader can see what was assumed.
+
+**The alternative is offered rather than hidden.** *Nearest Measured Point* (Voronoi) returns only values
+that were actually measured — the honest lower bound on what a map of seven points can claim. On the
+reference cell it gives RMSE 177.2, better than the mean (225.3) and clearly worse than kriging (125.3),
+which is why kriging is the default; on a pure *linear* ramp through the same seven points the two are
+level (9.1 against 9.5). Switching between them is the cheapest way for an operator to see how much of a
+picture is interpolation, which is why the control is in the header rather than in a config file.
+
+**Position accuracy is a registration fact, not a bookkeeping one, and it bounds the whole feature.** The
+drawn positions are the pixels the *planner asked for*. They reach the stage through the landmark
+similarity fit, whose accepted residual (`landmark_max_rms_residual_um`, 5.0 µm) is about **5.4 px at
+~0.93 µm/px — a sixth of a ~30 px cell radius** — before stage repeatability and before focus. A
+within-cell gradient claim therefore sits at the edge of what this registration supports: it is sound for
+"the CH-stretch is stronger on this side of the cell", and it is *not* sound for assigning a point to the
+nucleus rather than the cytoplasm. The standing note says so, the tooltip quotes the session's own
+measured fit RMS where the session carries one and the accepted maximum where it does not, and this is
+also why the measured spots stay drawn: the reader can see the sampling that produced the colours.
+
+**The colour scale is mode-aware, deliberately.** `vmin` stays grounded at 0 for the reason it always has
+(a negative baseline-subtracted mean is not a meaningful intensity). `vmax` becomes the maximum of the
+values *actually drawn*. Per-point intensities span a wider range than the per-cell means they average
+to — measured on a synthetic 300-cell well, the per-point maximum is 1.65× the per-cell-mean maximum, so
+keeping the per-cell `vmax` would have clipped 12 % of the measured points at the top of the colorbar.
+Silently clipping the brightest measurements in the very mode whose purpose is within-cell contrast would
+be a quantitative error, not a cosmetic one. The colorbar label names which quantity is on the scale in
+every mode.
+
+**A cell that cannot support a gradient gets one colour and is counted.** Fewer than three located points
+(`MIN_FIELD_POINTS`, the same floor `per_cell_length_scale` uses) means there is no spatial information to
+interpolate, only a mean, so the cell is filled flat with its per-cell mean — today's behaviour for
+exactly the cells that cannot do better — and the count appears in the standing note. A cell with neither
+points nor a mean is left uncoloured rather than painted the bottom of the scale.
+
+**Blanks, groups and the gate are unchanged.** Background points are not cells and never enter a
+within-cell map (the ingest keeps only `kind == "cell"` per-point spectra); heat-map mode has always
+ignored named-group colours and still does; a chosen well scopes the new modes exactly as it scopes the
+per-cell LUT, so a cell in a well's bounding box but outside its circle stays uncoloured.
+
+### Verification
+
+Test-first throughout, and every new guard mutation-proved: twenty-one statements were reverted one at a
+time (from a saved copy, never `git checkout`) and each drove a named test RED — the art's positions, the
+export's record, its segmentation stamp, the session restore, the field's mask clipping, the field's
+origin/stride, the interpolator identity, the fallback-to-mean, the point↔colour binding, the mode-aware
+`vmax`, the colorbar label, the well scope, the stale-raster clear, the old-snapshot default, and the
+re-segmentation refusal. The flat-field regression has its own guard: forcing the posterior mean to the
+prior mean (the exact failure the shipped kriging exhibits at seven points) turns
+`test_interpolate_at_follows_the_gradient_between_the_measured_points` red.
+
+New test files: `src/raman/app/test_explore_within_cell_gradient.py` (21 tests) and
+`src/raman/analysis/test_point_positions.py` (8). Extended: `test_cell_field_map.py`,
+`test_analysis_ingest.py`, `test_band_roundtrip.py`, `test_floppy_saves_the_slide.py`. Every rendering
+assertion reads the **rendered** state — the `ImageItem`'s own array, the `ScatterPlotItem`'s own data and
+brushes — because pyqtgraph keeps its last `setData`, and every colour assertion recomputes the expected
+RGBA independently from matplotlib rather than from the window. The end-to-end chain (band export →
+recorded pixels → the one importer → merged result → session npz → reopened → `art["point_xy"]`) is one
+test on the real production path in `test_band_roundtrip.py`. Static guards pass:
+`test_no_silent_duplicates`, `test_codebase_metrics` (`MAX_SUBSCRIPTS` ratcheted 441→444 for the two new
+session keys, stated in the guard), `test_targeting_surface`, `test_no_bare_prints`,
+`test_research_notebook_toc`. `test_field_reconstruction*`, `test_nucleus_points`, `test_ask_panel`,
+`test_build_recipe` and the whole existing `test_explore_window` suite are unchanged and green.
+
+Cost, measured on a synthetic well shaped like Herb's A5 — 300 cells × 7 points, 28 px cell radius,
+2,100 per-point spectra, positions carried by the real recorded-sidecar path — driving the real
+`_redraw_bf_fills` (best of five, offscreen):
+
+| mode | All wells, ds = 2 | one well, ds = 1 |
+|---|---|---|
+| One Colour per Cell (today) | 74 ms | 72 ms |
+| Measured Points | 79 ms | 81 ms |
+| Within-Cell Gradient, kriging | 142 ms | 290 ms |
+| Within-Cell Gradient, nearest | 154 ms | 237 ms |
+
+Two structural decisions carry those numbers, and the first draft was ~1 s per gradient redraw without
+them. `render_labelled_field` groups the foreground in **one** pass (`flatnonzero` + one `argsort` +
+run boundaries, the trick `analysis_ingest._foreground_pixels` already uses) instead of one
+`labels == cid` scan per cell, which on this well would cost 1.2–4.9 s; and only the **finite** pixels are
+colour-mapped, because mapping the whole 6.8 M-pixel drawn window through a matplotlib colormap when only
+0.7 M pixels are cell interior materialises a ~216 MB float64 intermediate. The per-point spots are
+coloured with one vectorised colormap call and one `QBrush` per distinct colour.
+
+One known drift is left for the full-suite run: the committed GUI golden `src/gui_golden/explore.tree.txt`
+records Explore's widget tree, and Explore has gained two combo boxes and a label, so that golden needs
+re-blessing on a real desktop (`RAMAN_GUI_GOLDEN=1 RAMAN_GUI_BLESS=1`). It is skipped in a headless run.
 
 ## 2026-09-22 — A well cut from a slide states what its slide was imaged at
 

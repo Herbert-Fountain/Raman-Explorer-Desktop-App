@@ -132,6 +132,11 @@ def _distinct_slide_state(rig):
     st["bands_exported"] = {1, 3}
     st["bands_collected"] = {3}
     st["band_npts"] = {1: 2, 3: 5}
+    # The planned pixel of every exported point, and the segmentation it belongs to: a band exported
+    # today is measured overnight and loaded back tomorrow, so these must survive the save.
+    st["exported_point_px"] = {"c5_p0": (11.0, 12.5), "c5_p1": (13.25, 14.0),
+                               "c11_p0": (300.5, 401.0)}
+    st["exported_point_seg"] = "deadbeef" * 5
     st["band_timestamps"] = {"3": "2026-09-22T10:11:12"}
     st["measured_ids"] = {cells[5]["id"], cells[11]["id"]}
     st["cell_collect_z"] = {cells[5]["id"]: 12.5, cells[11]["id"]: -3.25}
@@ -168,6 +173,9 @@ def _slide_snapshot(rig):
         "bands_exported": set(st.get("bands_exported") or ()),
         "bands_collected": set(st.get("bands_collected") or ()),
         "band_npts": {int(k): int(v) for k, v in (st.get("band_npts") or {}).items()},
+        "exported_point_px": {str(k): (float(v[0]), float(v[1])) for k, v in
+                              (st.get("exported_point_px") or {}).items()},
+        "exported_point_seg": st.get("exported_point_seg"),
         "band_timestamps": {str(k): v for k, v in (st.get("band_timestamps") or {}).items()},
         "measured_ids": set(st.get("measured_ids") or ()),
         "cell_collect_z": {int(k): float(v) for k, v in (st.get("cell_collect_z") or {}).items()},

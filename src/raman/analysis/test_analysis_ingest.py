@@ -9,7 +9,7 @@ from raman.core.acquisition_session import AcquisitionSession
 def _build(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per_px=None,
            preprocessor=None, background_on=False, excluded_ids=None, round_of_cell=None,
            committed=False, fl_round=None, sessions=None, experiment_id=None, well_id=None,
-           fl_by_id=None):
+           fl_by_id=None, sample_points=None):
     """Adapter: the historical loose-arg build call → BuildRecipe → build. The recipe now carries
     ``background_on`` (a bool) and the build derives the blank from ``point_spectra``; the old
     arbitrary-``background``-vector capability was app-unused and is gone (see the two background
@@ -17,7 +17,8 @@ def _build(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per
     r = from_parts(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per_px,
                    preprocessor, background_on=background_on, excluded_ids=excluded_ids,
                    round_of_cell=round_of_cell, committed=committed, fl_round=fl_round,
-                   sessions=sessions, experiment_id=experiment_id, well_id=well_id, fl_by_id=fl_by_id)
+                   sessions=sessions, experiment_id=experiment_id, well_id=well_id, fl_by_id=fl_by_id,
+                   sample_points=sample_points)
     return ai.build_art_from_merged(r)
 
 
@@ -1025,3 +1026,52 @@ def test_the_art_records_how_well_the_substrate_was_identified_in_this_well():
     # ... and the shipped representation records no diagnostics rather than a fake clean one.
     plain = _build(*_merged(), _labels(), preprocessor=_StubPre())
     assert plain["substrate_diagnostics"] is None
+
+
+# --- art["point_xy"]: the planned per-point positions reach the analysis -----------------------
+#
+# The per-point SPECTRA have always reached Explore; their POSITIONS stopped at the merge. Until they
+# cross the same choke-point, nothing downstream can draw a within-cell gradient without guessing
+# where the laser went. The slot was already reserved + validated on RamanDataset; these pin it being
+# filled, and filtered by exactly the same rules the per-point spectra are.
+
+def test_point_xy_reaches_the_art_keyed_like_the_point_spectra():
+    ids, wn, spectra, ps, groups = _merged()
+    sp = {1: {0: (11.0, 12.0), 1: (13.0, 14.0)}, 2: {0: (21.0, 22.0)}}
+    art = _build(ids, wn, spectra, ps, groups, _labels(), preprocessor=_StubPre(),
+                 sample_points=sp)
+    assert art["point_xy"] == {1: {0: (11.0, 12.0), 1: (13.0, 14.0)}, 2: {0: (21.0, 22.0)}}
+    # Same keying as the spectra layer, so a consumer can join the two without a translation table.
+    assert set(art["point_xy"]) <= set(art["point_spectra"])
+
+
+def test_an_acquisition_with_no_recorded_positions_leaves_point_xy_empty_not_guessed():
+    ids, wn, spectra, ps, groups = _merged()
+    art = _build(ids, wn, spectra, ps, groups, _labels(), preprocessor=_StubPre())
+    assert art["point_xy"] == {}, "the ingest invented positions it was never given"
+
+
+def test_point_xy_drops_an_excluded_cell_and_an_unmatched_one():
+    ids = np.array([1, 2, 3])
+    wn = np.linspace(600, 1800, 4)
+    spectra = np.array([[1.] * 4, [2.] * 4, [3.] * 4])
+    ps = {("cell", 1): {0: np.ones(4)}, ("cell", 2): {0: np.ones(4)}, ("cell", 3): {0: np.ones(4)}}
+    sp = {1: {0: (1.0, 1.0)}, 2: {0: (2.0, 2.0)}, 3: {0: (3.0, 3.0)}}
+    art = _build(ids, wn, spectra, ps, {}, _labels(), preprocessor=_StubPre(),
+                 sample_points=sp, excluded_ids=(2,))
+    assert set(art["point_xy"]) == {1}, "an excluded or unmatched cell kept its positions"
+
+
+def test_point_xy_drops_a_cosmic_excluded_point_exactly_as_the_spectra_do():
+    """A point the spike policy removed must lose its POSITION too: otherwise a within-cell field
+    would be drawn at a position whose spectrum the analysis rejected, and a cell whose every point
+    was spiked would carry positions for a cell that is not in the dataset at all."""
+    ids, wn, spectra, ps, groups = _spiky()
+    sp = {int(cid): {int(s): (float(cid) * 10 + s, float(cid)) for s in subs}
+          for (_k, cid), subs in ps.items()}
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre(),
+                 sample_points=sp)
+    assert art["spike_excluded_points"] == {1: (1,), 2: (0,)}         # the control: it really excluded
+    assert set(art["point_xy"][1]) == {0, 2}, "the spiked point kept its position"
+    assert set(art["point_xy"][1]) == set(art["point_spectra"][1])
+    assert 2 not in art["point_xy"], "a cell lost to spikes kept its positions"

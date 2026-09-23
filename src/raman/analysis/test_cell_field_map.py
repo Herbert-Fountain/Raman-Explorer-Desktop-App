@@ -124,3 +124,149 @@ def test_render_cell_field_survives_a_single_located_point():
     assert finite.any() and (~finite).any()
     lo, hi = out["fields"][0]["levels"]
     assert hi > lo
+
+
+# ── Sparse acquisition (~7 points/cell): the deterministic interpolator ────────────────────────────
+#
+# The module above was built for the Optimal Sensor Placement hex grid (18-110 points/cell). Herb's
+# ordinary acquisition puts ~7 points in a cell, and at that count the free-length-scale / free-nugget
+# GP above collapses: the fitted amplitude is driven to its lower bound, the white-noise term absorbs
+# the whole normalised variance, and the returned field is FLAT (measured: range 0.6 counts out of a
+# true 827, RMSE bit-for-bit equal to the per-cell mean, and a length scale that lands on the opposite
+# kernel bound for 1 seed in 8). These tests pin the replacement: a closed-form Matern-3/2 posterior
+# mean with the length scale FIXED to the cell's own point spacing and the nugget PINNED — no
+# likelihood fit, hence no seed, no bound to pin to.
+
+def _planner_cell(n=7, rx=16.0, ry=13.0, cx=40.0, cy=30.0):
+    """One realistic cell and the points the REAL acquisition planner would put in it.
+
+    A 32 x 26 px ellipse — the Huh7 geometry the sparse-path numbers were measured on — sampled by
+    ``cell_sampling.points_for_outline``, the very function the focal-band export calls. Tidy random
+    points would misrepresent the spacing this feature actually gets (the planner spreads its points
+    deliberately, so the median nearest-neighbour distance is a large fraction of the diameter, and
+    the length scale is derived from exactly that)."""
+    from raman.imaging import cell_sampling as _cs
+    t = np.linspace(0.0, 2.0 * np.pi, 64, endpoint=False)
+    outline = [(cx + rx * np.cos(a), cy + ry * np.sin(a)) for a in t]
+    pts = _cs.points_for_outline(outline, (cx, cy), n)
+    return np.asarray(pts, dtype=float), outline, (cx, cy)
+
+
+def _ramp_points(n=7, slope=3.0):
+    """The planner's points in that cell, valued by a pure linear ramp in x."""
+    xy, _outline, _c = _planner_cell(n=n)
+    return xy, 100.0 + slope * xy[:, 0]
+
+
+def test_interpolate_at_reproduces_the_measured_value_at_a_measured_point():
+    xy, val = _ramp_points()
+    got = cfm.interpolate_at(xy, val, xy, kind="krige")
+    # A pinned nugget is deliberately NOT zero, so the posterior mean smooths the data slightly; it
+    # must still land far closer to each measurement than to the cell mean (the mode it replaces).
+    assert np.max(np.abs(got - val)) < 0.05 * float(np.ptp(val))
+    assert np.max(np.abs(got - val)) < np.max(np.abs(val.mean() - val))
+
+
+def test_interpolate_at_follows_the_gradient_between_the_measured_points():
+    xy, val = _ramp_points()
+    # Sampled over the cell's whole interior, as the map draws it. The failure mode being guarded is
+    # the shipped free-nugget fit, whose field spans ~0.1 % of the measured spread (i.e. one flat
+    # colour per cell, which is the mode this one is meant to replace).
+    gy, gx = np.mgrid[17:43:27j, 24:56:33j]        # the cell's own bounding box
+    got = cfm.interpolate_at(xy, val, np.column_stack([gx.ravel(), gy.ravel()]), kind="krige")
+    assert float(np.ptp(got)) > 0.5 * float(np.ptp(val))
+    # ... and it is a better picture of the truth than the one colour it replaces. This is the whole
+    # claim of the mode: against the true ramp, the interpolated field must beat the per-cell mean by
+    # a wide margin (measured on a realistic cell: RMSE 128 vs 237 for the mean).
+    truth = 100.0 + 3.0 * gx.ravel()
+    rmse_field = float(np.sqrt(np.mean((got - truth) ** 2)))
+    rmse_mean = float(np.sqrt(np.mean((val.mean() - truth) ** 2)))
+    assert rmse_field < 0.6 * rmse_mean
+
+
+def test_krige_field_is_deterministic_and_seed_free():
+    xy, val = _ramp_points()
+    q = np.array([[5.0, 5.0], [20.0, 25.0]], dtype=float)
+    a = cfm.interpolate_at(xy, val, q, kind="krige")
+    b = cfm.interpolate_at(xy, val, q, kind="krige")
+    assert np.array_equal(a, b)
+    # The length scale is the cell's own median nearest-neighbour spacing, not a fitted parameter.
+    assert cfm.point_spacing(xy) > 0
+    assert np.allclose(a, cfm.interpolate_at(xy, val, q, kind="krige",
+                                             length_scale=cfm.point_spacing(xy)))
+
+
+def test_nearest_interpolator_is_voronoi_over_the_measured_points():
+    xy = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]], dtype=float)
+    val = np.array([1.0, 2.0, 3.0])
+    got = cfm.interpolate_at(xy, val, np.array([[0.4, 0.4], [9.0, 1.0], [1.0, 9.0]]), kind="nearest")
+    assert got.tolist() == [1.0, 2.0, 3.0]
+    # Every returned value is one of the MEASURED values — nearest never invents a level.
+    assert set(cfm.interpolate_at(xy, val, np.array([[3.0, 3.0], [7.0, 2.0]]),
+                                  kind="nearest").tolist()) <= set(val.tolist())
+
+
+def test_a_constant_measurement_gives_a_constant_field():
+    xy, _ = _ramp_points()
+    got = cfm.interpolate_at(xy, np.full(xy.shape[0], 7.0), np.array([[1.0, 2.0], [20.0, 20.0]]),
+                             kind="krige")
+    assert np.allclose(got, 7.0)
+
+
+def test_labelled_field_is_clipped_to_each_cells_own_mask():
+    lab = np.zeros((12, 12), dtype=np.int32)
+    lab[2:6, 2:6] = 1
+    lab[7:11, 7:11] = 2
+    xy1 = np.array([[2.0, 2.0], [5.0, 2.0], [2.0, 5.0], [5.0, 5.0]], dtype=float)
+    pts = {1: (xy1, np.array([10.0, 20.0, 30.0, 40.0]))}
+    field, stats = cfm.render_labelled_field(lab, pts, kind="krige", means_by_cell={2: 99.0})
+    assert field.shape == lab.shape
+    assert np.isfinite(field[lab == 1]).all()
+    assert np.allclose(field[lab == 2], 99.0)                 # cell 2: too few points -> its mean
+    assert not np.isfinite(field[lab == 0]).any(), "a background pixel was coloured"
+    assert stats["mapped"] == 1 and stats["fallback"] == 1
+    assert stats["point_counts"] == [4]
+    # The field over cell 1 must equal interpolate_at called on that cell's own pixels — the map is
+    # nothing but the interpolator, so this pins the two together.
+    rr, cc = np.nonzero(lab == 1)
+    want = cfm.interpolate_at(xy1, pts[1][1], np.column_stack([cc, rr]).astype(float), kind="krige")
+    assert np.allclose(field[rr, cc], want)
+
+
+def test_labelled_field_maps_the_stride_and_origin_of_the_drawn_window():
+    lab_full = np.zeros((20, 20), dtype=np.int32)
+    lab_full[4:16, 4:16] = 1
+    xy = np.array([[5.0, 5.0], [14.0, 5.0], [5.0, 14.0], [14.0, 14.0]], dtype=float)
+    val = np.array([0.0, 100.0, 0.0, 100.0])                  # a pure x ramp
+    sub = lab_full[2:18:2, 2:18:2]                            # the strided window Explore draws
+    field, _stats = cfm.render_labelled_field(sub, {1: (xy, val)}, x0=2, y0=2, stride=2, kind="krige")
+    rr, cc = np.nonzero(sub == 1)
+    want = cfm.interpolate_at(xy, val, np.column_stack([2 + cc * 2, 2 + rr * 2]).astype(float),
+                              kind="krige")
+    assert np.allclose(field[rr, cc], want), "the strided window was queried in the wrong pixel frame"
+
+
+def test_a_cell_with_no_points_and_no_mean_is_left_uncoloured():
+    lab = np.zeros((6, 6), dtype=np.int32)
+    lab[1:5, 1:5] = 3
+    field, stats = cfm.render_labelled_field(lab, {}, kind="krige")
+    assert not np.isfinite(field).any()
+    assert stats["mapped"] == 0 and stats["fallback"] == 0 and stats["unmapped"] == 1
+
+
+def test_located_points_pairs_each_cells_spectra_with_its_positions():
+    ps, wn, sp, _labels = _fixture()
+    got = cfm.located_points(ps, sp, wn, 2900.0, 40.0)
+    assert set(got) == set(ps)
+    xy, scal = got[1]
+    want_xy, want_sc = cfm.cell_scalar_at_points(ps[1], sp[1], wn, 2900.0, 40.0)
+    assert np.array_equal(xy, want_xy) and np.array_equal(scal, want_sc)
+    # A cell with no located point at all is absent (not an empty entry the caller must guard).
+    assert 1 not in cfm.located_points({1: ps[1]}, {1: {}}, wn, 2900.0, 40.0)
+
+
+def test_the_interpolator_labels_name_what_the_operator_is_shown():
+    assert set(cfm.SPARSE_INTERPOLATORS) == {"krige", "nearest"}
+    assert "point spacing" in cfm.SPARSE_INTERPOLATORS["krige"]
+    assert cfm.SPARSE_INTERPOLATORS["nearest"] == "Nearest Measured Point"
+    assert cfm.MIN_FIELD_POINTS == 3

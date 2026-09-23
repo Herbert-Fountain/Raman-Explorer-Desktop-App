@@ -200,7 +200,10 @@ def build_art_from_merged(recipe):
     Returns
     -------
     dict with keys ``ids, wn, wn_raw, spectra, spectra_raw, xs, ys, area, area_label, point_spectra,
-    point_spectra_raw, gate_group, round_id, batch_id, experiment_id, well_id, n_unmatched``.
+    point_spectra_raw, point_xy, gate_group, round_id, batch_id, experiment_id, well_id,
+    n_unmatched``. ``point_xy`` is ``{cell_id: {sub_idx: (x, y)}}`` — each surviving point's PLANNED
+    pixel in the ``labels`` frame, from ``recipe.sample_points``; ``{}`` when the acquisition recorded
+    none (they are never inferred here).
     ``round_id`` and ``batch_id`` are ``(N,) object`` arrays aligned to ``ids`` (session_id strings,
     and ``acq_date``-derived batch labels). ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
     (cells only), preprocessed identically to the per-cell means. ``spectra_raw`` /
@@ -392,6 +395,15 @@ def build_art_from_merged(recipe):
     kept_ids = set(int(c) for c in ids)
     pspec: dict = {}
     point_spectra_raw: dict = {}
+    # The PLANNED pixel of each acquired point, carried through the choke-point under the same keys
+    # and filtered by the same rules as the spectra: a cell the label mask does not match, an excluded
+    # cell, and a cosmic-excluded POINT all lose their position here too. A position that outlived the
+    # spectrum it belongs to would put a coloured spot (or an interpolated field) at a measurement the
+    # analysis rejected. Empty when the acquisition recorded no positions -- never reconstructed here,
+    # because this function is pure and a recomputed position is a different KIND of fact (see
+    # raman.analysis.point_positions, which is where that inference lives and is labelled).
+    point_xy: dict = {}
+    recorded_xy = getattr(recipe, "sample_points", None) or {}
     for key, subs in (point_spectra or {}).items():
         kind, cid = key
         if kind != "cell" or int(cid) not in kept_ids:
@@ -412,6 +424,10 @@ def build_art_from_merged(recipe):
         # transform computes in float64 (stack stays float64); STORED per-point narrowed.
         proc_pts = np.asarray(preprocessor.transform(stack), dtype=_STORE_DTYPE)
         pspec[int(cid)] = {int(s): proc_pts[j] for j, s in enumerate(order)}
+        _xy = recorded_xy.get(int(cid)) or {}
+        _kept_xy = {int(s): (float(_xy[s][0]), float(_xy[s][1])) for s in order if s in _xy}
+        if _kept_xy:
+            point_xy[int(cid)] = _kept_xy
 
     gate_group = {int(k): v for k, v in (groups or {}).items() if int(k) in kept_ids}
 
@@ -434,7 +450,8 @@ def build_art_from_merged(recipe):
     result = {
         "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
         "area": area, "area_label": area_label,
-        "point_spectra": pspec, "gate_group": gate_group, "round_id": round_id,
+        "point_spectra": pspec, "point_xy": point_xy,
+        "gate_group": gate_group, "round_id": round_id,
         "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
         "spectra_raw": spectra_raw, "point_spectra_raw": point_spectra_raw,
         "wn_raw": np.asarray(wavenumbers, dtype=float),

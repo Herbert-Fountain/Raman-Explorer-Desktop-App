@@ -31,6 +31,8 @@ SAVABLE_KEYS = frozenset({
     "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
     "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
+    "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its
+                                                 # segmentation identity (see targeting_session)
     "group_stats_result", "field_reconstruction_result", "ask_results", "ml_runs", "subtract_background",
     "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",

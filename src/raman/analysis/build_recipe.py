@@ -71,7 +71,7 @@ class BuildRecipe:
     """Every input the built ``art`` depends on. ``mode`` selects which fields apply.
 
     Band-mode build inputs (consumed by ``build_art_from_merged``): ``cell_ids``, ``wavenumbers``,
-    ``spectra``, ``point_spectra``, ``groups``, ``labels``, ``preprocessor``, ``um_per_px``,
+    ``spectra``, ``point_spectra``, ``sample_points``, ``groups``, ``labels``, ``preprocessor``, ``um_per_px``,
     ``background_on``, ``excluded_ids``, ``fl_by_id``, ``round_of_cell``, ``committed``,
     ``fl_round``, ``sessions``, ``experiment_id``, ``well_id``. ``round_view`` is a post-filter
     input consumed downstream (``apply_round_view``). The three pre-computed cheap tokens
@@ -85,6 +85,12 @@ class BuildRecipe:
     wavenumbers: Any = None
     spectra: Any = None
     point_spectra: Any = None
+    #: ``{cell_id: {sub_idx: (x, y)}}`` — the PLANNED pixel of each acquired point, in the same
+    #: full-resolution brightfield mosaic frame as ``labels`` (``MergedResult.sample_points``). It
+    #: needs no term of its own in ``signature()``: ``band_content_hash`` already hashes it (see
+    #: ``pointlist_results.band_results_content_hash``), so a re-merge that changes only the
+    #: positions already moves the fingerprint.
+    sample_points: Any = None
     groups: Any = None
     labels: Any = None
     preprocessor: Any = None
@@ -208,17 +214,19 @@ def _labels_fingerprint(labels) -> str:
 def from_parts(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per_px,
                preprocessor, *, background_on=False, excluded_ids=(), round_of_cell=None,
                committed=False, fl_round=None, sessions=None, experiment_id=None, well_id=None,
-               fl_by_id=None, round_view=None):
+               fl_by_id=None, round_view=None, sample_points=None):
     """Assemble a band-mode BuildRecipe from the historical loose-arg build inputs. The one adapter
     used by tests and by the app's ingest glue, so the signature is computed the same way everywhere.
     ``background_on`` replaces the old precomputed ``background`` vector (the build derives the blank
     from ``point_spectra`` when on)."""
     import types
     res = types.SimpleNamespace(spectra=spectra, wavenumbers=wavenumbers, cell_ids=cell_ids,
-                                groups=groups, point_spectra=point_spectra)
+                                groups=groups, point_spectra=point_spectra,
+                                sample_points=sample_points)
     return BuildRecipe(
         mode="band", cell_ids=cell_ids, wavenumbers=wavenumbers, spectra=spectra,
-        point_spectra=point_spectra, groups=groups, labels=labels, preprocessor=preprocessor,
+        point_spectra=point_spectra, sample_points=dict(sample_points or {}),
+        groups=groups, labels=labels, preprocessor=preprocessor,
         background_on=bool(background_on),
         round_of_cell=dict(round_of_cell or {}), committed=bool(committed),
         fl_round=fl_round, sessions=sessions, experiment_id=experiment_id, well_id=well_id,
@@ -303,6 +311,7 @@ def recipe_from_explore_state(st, cfg):
             mode="band",
             cell_ids=res.cell_ids, wavenumbers=res.wavenumbers, spectra=res.spectra,
             point_spectra=res.point_spectra, groups=res.groups,
+            sample_points=dict(getattr(res, "sample_points", None) or {}),
             labels=st.get("labels"), preprocessor=pre, um_per_px=_umpp_measured,
             background_on=bool(st.get("subtract_background")),
             excluded_ids=excluded, fl_by_id=fl_by_id, round_of_cell=roc, committed=bool(acq),

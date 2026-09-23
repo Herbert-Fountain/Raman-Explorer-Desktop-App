@@ -353,6 +353,14 @@ class SessionMixin(_Base):
             # per-band points/cell (operator may vary it band-to-band)
             "band_npts": {str(k): int(v) for k, v in
                           (self._state.get("band_npts") or {}).items()},
+            # The PLANNED PIXEL of every point the band exports wrote, keyed by the canonical export
+            # point name, plus the segmentation those points were planned against. Persisted because
+            # acquisition spans sittings: a band exported today is measured overnight and loaded back
+            # tomorrow, and without these the returned spectra would arrive with no positions -- which
+            # is the state every round collected before 2026-09-23 is in. JSON-native.
+            "exported_point_px": {str(k): [float(v[0]), float(v[1])] for k, v in
+                                  (self._state.get("exported_point_px") or {}).items()},
+            "exported_point_seg": self._state.get("exported_point_seg"),
             "band_timestamps": {
                 str(k): v for k, v in
                 (self._state.get("band_timestamps") or {}).items()},
@@ -976,6 +984,12 @@ class SessionMixin(_Base):
             self._state["band_npts"] = {
                 int(k): int(v) for k, v in
                 (_disp.get("band_npts") or {}).items()}
+            # Planned per-point pixels + the segmentation they belong to (see the save side). Restored
+            # as tuples, the shape merge_band_results' sidecar expects.
+            self._state["exported_point_px"] = {
+                str(k): (float(v[0]), float(v[1])) for k, v in
+                (_disp.get("exported_point_px") or {}).items()}
+            self._state["exported_point_seg"] = _disp.get("exported_point_seg") or None
             self._state["band_timestamps"] = {
                 int(k): v for k, v in
                 (_disp.get("band_timestamps") or {}).items()}
