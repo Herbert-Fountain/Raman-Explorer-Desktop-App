@@ -15,8 +15,10 @@ essentially every band — is **how much signal came back**, not what the cell i
 Three things establish that, and they are independent of each other:
 
 1. **Every band does it, including one that cannot be cell chemistry.** The substrate residual at
-   glass 1097 cm⁻¹ falls with distance from the cell centroid just as steeply as amide I does, and
-   its kriged per-cell field agrees with the C–H field at ρ = +0.93.
+   glass 1097 cm⁻¹ falls with distance from the cell centroid in the same direction, in 96 % of
+   cells, and its kriged per-cell field agrees with the C–H field at ρ = +0.93. It does **not** fall
+   as far: it moves about six times less than the cell's own band (§3.1a). The direction is the
+   argument here, not the size.
 2. **A construction with zero composition variation reproduces it.** A surrogate that keeps each
    point's real fitted intensity factor, the real per-point noise, the real geometry and the real
    ragged point counts, but has **no within-cell composition variation whatsoever**, gives
@@ -114,7 +116,29 @@ Median within-cell Spearman ρ against distance from the mask centroid, n = 142 
 | Null window 2050 ± 50 (control) | −0.109 [−0.153, −0.055] | 63 % |
 
 The substrate row is the argument. A residual at a band this project has already shown to be
-coverslip glass has no business carrying a cellular gradient, and it carries one of the steepest.
+coverslip glass has no business carrying a cellular gradient, and it carries one in the same
+direction as every cell band.
+
+### 3.1a Correlation is not amplitude — and the substrate's size is not settled
+
+A rank correlation says only which way a quantity moves, not how far. Measured on the same 142 cells
+with a plain two-flank baseline (lead's reconciliation check, 2026-09-23, after the eight-angle
+review read the same data the other way):
+
+| | within-cell ρ vs distance | movement inside a cell (CV) | peak-to-peak |
+|---|---|---|---|
+| C–H 2934 | −0.733 (99 % of cells negative) | **60.5 %** | 79.9 counts |
+| Glass 1097 | −0.42 (86 %) | **4.9 %** | 13.9 counts |
+| Null 2050 (control) | +0.02 (47 %) | — | — |
+
+So the cell's own band moves about **6×** more than the substrate's. Two things follow. First, the
+claim to make out loud is the direction — every band, including one that cannot be cell chemistry,
+points the same way — never that the substrate falls "as steeply". Second, the **size and even the
+sign of the substrate's small residual trend are estimator-dependent**: this check gives −0.42, §3.1's
+zero-sum estimator gives −0.685, and an independent per-cell joint fit run the same night gives a
+small *rise* toward the rim (+0.055 %/µm). The flanks that baseline a fingerprint band sit under cell
+signal, which is exactly the coupling §7 warns about. Treat the substrate's residual trend as
+unsettled; nothing in the conclusion rests on it.
 
 ### 3.2 A zero-composition construction reproduces it
 
