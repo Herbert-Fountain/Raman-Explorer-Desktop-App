@@ -393,6 +393,47 @@ def is_debris(metrics, policy):
     return bool(label != "kept")
 
 
+def count_reversals(cells, um_per_px):
+    """How many STORED debris verdicts the rule would REVERSE if it were re-derived at ``um_per_px``.
+
+    ``{"freed", "become_debris", "not_rederivable", "n_with_a_record"}`` over the cells that carry both a
+    stored ``debris_metrics`` and a stored ``debris_policy``, re-judged by :func:`is_debris` against the
+    SAME policy record with only the two AREA cutoffs replaced. So it is the rule as it was, at another
+    scale, and not a different rule. Nothing is written and no verdict is changed: this function returns
+    numbers, so a caller can OFFER the operator the re-run with the count in front of them instead of
+    performing it for them.
+
+    It counts only objects with a record because only those carry the darkness metrics a verdict needs,
+    and the rule writes a record only for the objects it EXCLUDED — so the population is the exclusions,
+    which is exactly what "how many of the stored verdicts would change" asks about. What that leaves
+    unknown (the objects with no record, whose SIZE is still re-derivable) is counted by
+    ``scale_report.under_scale``, which reports both halves.
+
+    The one counting rule, asked by the reopen warning in ``targeting_session`` and by the reporting CLI,
+    because two implementations of "how many would change" is how the app and the report come to tell the
+    operator two different numbers before a 1412-verdict decision."""
+    from raman.imaging.debris_exclusion import REASON as _DEBRIS
+    thr = thresholds_for_scale(um_per_px)
+    out = {"freed": 0, "become_debris": 0, "not_rederivable": 0, "n_with_a_record": 0}
+    for cell in (cells or []):
+        if not isinstance(cell, dict):
+            continue
+        metrics, pol = cell.get("debris_metrics"), cell.get("debris_policy")
+        if not (isinstance(metrics, dict) and isinstance(pol, dict)):
+            continue
+        out["n_with_a_record"] += 1
+        was = str(cell.get("excl_reason") or "").strip() == _DEBRIS
+        verdict = is_debris(metrics, dict(pol, min_area_px=thr["min_area_px"],
+                                          large_area_px=thr["large_area_px"]))
+        if verdict is None:
+            out["not_rederivable"] += 1
+        elif verdict and not was:
+            out["become_debris"] += 1
+        elif was and not verdict:
+            out["freed"] += 1
+    return out
+
+
 def _whole_px(name, value) -> int:
     """A pixel count for the record, or a refusal that names the offending value.
 

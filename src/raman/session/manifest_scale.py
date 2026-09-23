@@ -207,15 +207,19 @@ def manifest_fit_um_per_px(manifest):
     return None if detail is None else detail["um_per_px"]
 
 
-def manifest_measurement_scale(manifest):
+def manifest_measurement_scale(manifest, capture_fit=None):
     """``(um_per_px, source)`` a MEASUREMENT taken from this bundle may use — the same preference
     ``image_scale.measurement_scale`` applies to the live state, asked of it rather than re-implemented.
 
-    The landmark fit (recorded or recovered) first, then the image's own scale with the origin the
-    manifest recorded for it. ``(None, None)`` when the bundle states neither, which is what makes an
+    The bundle's own landmark fit (recorded or recovered) first, then ``capture_fit`` — the µm/px measured
+    in another well of the same CAPTURE, which a caller that can reach the experiment index passes in
+    (:func:`raman.session.capture_scale.capture_fit_for_bundle`); this module deliberately does not go
+    looking for it, so a manifest alone still answers — then the image's own scale with the origin the
+    manifest recorded for it. ``(None, None)`` when the bundle states none of them, which is what makes an
     area from it honest px² instead of µm² at a number nobody chose."""
-    from raman.imaging.image_scale import measurement_scale
+    from raman.imaging.image_scale import CAPTURE_FIT_KEY, measurement_scale
     man = manifest or {}
     return measurement_scale({"fit_um_per_px": manifest_fit_um_per_px(man),
+                              CAPTURE_FIT_KEY: capture_fit,
                               "image_um_per_px": man.get("image_um_per_px"),
                               "image_um_per_px_source": man.get("image_um_per_px_source")})

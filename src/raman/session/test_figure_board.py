@@ -865,9 +865,13 @@ def _write_bundle(path, *, shape=(40, 40), n_cells=3):
                 "pixel_size_um": 0.25,
                 # Paired landmarks, because a pixel size is only a MEASUREMENT when a fit produced
                 # it. Without these the manifest's number is the hidden widget's shipped default and
-                # view_repair._manifest_um_per_px correctly declines it (2026-07-29).
+                # view_repair._manifest_um_per_px correctly declines it (2026-07-29). THREE of them:
+                # two pairs determine a similarity exactly, with no residual and no way to notice a
+                # mistyped stage coordinate, so manifest_scale refuses a 2-point "fit" as a
+                # measurement (2026-09-23). All three lie on 0.25 um/px, at RMS 0.
                 "landmarks": [{"label": "L1", "pixel": [5, 5], "stage": [0.0, 0.0]},
-                              {"label": "L2", "pixel": [95, 9], "stage": [22.5, 1.0]}]}
+                              {"label": "L2", "pixel": [95, 9], "stage": [22.5, 1.0]},
+                              {"label": "L3", "pixel": [5, 45], "stage": [0.0, 10.0]}]}
     img = np.arange(shape[0] * shape[1], dtype=np.uint16).reshape(shape)
     buf = io.BytesIO()
     tifffile.imwrite(buf, img)

@@ -1995,7 +1995,8 @@ class SlideRegionsMixin(_Base):
         """
         from raman.imaging.image_scale import (
             SCALE_SOURCE_METADATA as _META, SCALE_SOURCE_OBJECTIVE as _OBJ,
-            SCALE_SOURCE_WELL_GEOMETRY as _WG, SCALE_SOURCE_WORDS, measurement_scale)
+            SCALE_SOURCE_WELL_GEOMETRY as _WG, SCALE_SOURCE_WORDS,
+            in_force_words as _in_force_words, measurement_scale)
         from raman.imaging.debris_filter import MIN_AREA_UM2
         spin = getattr(self, "_slide_wells_diameter_mm", None)
         if spin is None:
@@ -2018,8 +2019,10 @@ class SlideRegionsMixin(_Base):
             return (f"{entered[0].upper()}{entered[1:]} implies {wells:.4f} µm/px, but nothing is using "
                     f"it yet: this slide still carries no pixel size. To measure this slide with its "
                     f"wells, {_REENTER_THE_DIAMETER}; or pick the imaging objective.")
-        origin = (entered if source == _WG and entered else
-                  SCALE_SOURCE_WORDS.get(source, "a source that was not recorded"))
+        # `in_force_words` and not the bare table entry: under the 2026-09-23 rule the scale in force in a
+        # cut well may be the fit measured in ANOTHER well of the same capture, and that has to be said
+        # here — "from the landmark fit" in a well whose every landmark row is empty is a false statement.
+        origin = (entered if source == _WG and entered else _in_force_words(self._state))
         said = (f"Pixel size in force: {float(in_force):.4f} µm/px, from {origin}. Every cell area on "
                 f"this slide is reported in µm² through it, and the debris rule's {MIN_AREA_UM2:g} µm² "
                 f"cutoff is converted with it.")

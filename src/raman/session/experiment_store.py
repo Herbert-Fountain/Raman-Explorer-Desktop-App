@@ -420,6 +420,14 @@ def sync_wells(exp: "Experiment") -> "Experiment":
             h.has_spectra = globals()["bundle_has_spectra"](h.bundle_path)
             h.bundle_stamp = now
         h.status = well_status(h)
+    # The PIXEL SIZE each capture was measured at, refreshed from the wells cut from it. This is the path
+    # that matters for it: A5's landmark fit was placed after the slide was cut, INSIDE the well, so
+    # nothing Save Slide Wells wrote could carry it — the fit reaches its capture when the operator comes
+    # back to the plate. Stamp-guarded per well exactly like has_spectra above, and a cached FACT with one
+    # ultimate source (a well bundle's own paired landmarks), never a new authority
+    # (raman.session.capture_scale).
+    from raman.session import capture_scale as _cap_scale
+    _cap_scale.sync_capture_fits(exp)
     return sync_slides(exp)
 
 

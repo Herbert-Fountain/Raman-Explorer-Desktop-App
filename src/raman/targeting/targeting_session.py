@@ -1492,7 +1492,7 @@ class SessionMixin(_Base):
         # 4. Params
         if manifest.get("pixel_size_um") is not None:
             self._pxsz_spin.setValue(float(manifest["pixel_size_um"]))
-        self._restore_fit_scale(manifest)
+        self._restore_fit_scale(manifest, path)
         if manifest.get("blanks") is not None:
             self._blank_spin.setValue(int(manifest["blanks"]))
         if manifest.get("points_per_cell") is not None:
@@ -1609,7 +1609,7 @@ class SessionMixin(_Base):
         self._log(f"  restored the pixel size in force when this was saved: {upp:.4f} µm/px, {said}.")
         return source == _WELL_SRC
 
-    def _restore_fit_scale(self, manifest):
+    def _restore_fit_scale(self, manifest, path=None):
         """Put the saved LANDMARK-FIT SCALE back into ``state["fit_um_per_px"]``.
 
         UNCONDITIONAL, and set to None when the bundle states none. ``_state`` is one AppState reused for
@@ -1656,6 +1656,49 @@ class SessionMixin(_Base):
                       f" Those {n} landmarks fit at RMS {rms:.2f} µm.")
             self._log(f"  restored the landmark fit's measured pixel size: {stated:.4f} µm/px ({how})."
                       f"{fit_of} Every cell area in this session is reported in µm² through it.")
+        self._restore_capture_fit_scale(path, own=stated)
+
+    def _restore_capture_fit_scale(self, path, *, own=None):
+        """Put the CAPTURE's measured pixel size into ``state["capture_fit_um_per_px"]``, or clear it.
+
+        A fit measures the CAPTURE and not the well it was placed in: every well cut from one capture is
+        the same image at the same magnification (the capture id IS that image's SHA-256, and a crop does
+        not change µm/px), so a fit obtained in ANY well of it measures all of them. This is what reaches
+        the 14 siblings of Herb's well A5, which carry four unpaired landmark rows each and reported the
+        objective table's 0.754884 while A5's own 20 landmarks measure 1.5182 — one plate table pooling
+        square micrometres converted at two scales 2.011x apart (Herb's decision, 2026-09-23: use the
+        Raman measured coordinates for the pixel size wherever they exist).
+
+        UNCONDITIONAL, like the fit above and for the same reason: one AppState serves the whole run, so
+        "assign only when the index names one" would read as "keep the previously-open well's capture".
+
+        It goes into a slot NO export interlock reads, via ``image_scale.remember_capture_fit``, and under
+        its OWN provenance tag — a well with no landmarks must never report "the landmark fit". Only the
+        fit's MAGNITUDE travels; its pixel->stage map does not (A5's landmark pixels are well-local), which
+        is why a well that has not been registered itself still refuses to export stage coordinates.
+
+        A well WITH its own fit keeps it, and a disagreement with its capture's beyond
+        ``image_scale.CAPTURE_FIT_AGREEMENT_TOL`` is REPORTED rather than averaged or silently resolved."""
+        from raman.imaging import image_scale as _isc_cap
+        from raman.session import capture_scale as _cap_scale
+        try:
+            detail = _cap_scale.capture_fit_for_bundle(path) if path else None
+        except Exception:
+            _logger.debug("could not read a capture's measured pixel size", exc_info=True)
+            detail = None
+        _isc_cap.remember_capture_fit(self._state, detail)
+        if detail is None:
+            return
+        if own is None:
+            self._log(f"  this well has no landmark fit of its own, so its areas are reported at the "
+                      f"pixel size its CAPTURE was measured at: "
+                      f"{float(detail['um_per_px']):.4f} µm/px, from "
+                      f"{_isc_cap.capture_fit_words(detail)}. Every well cut from one capture is the same "
+                      f"image at the same magnification, so a crop does not change µm/px.")
+            return
+        said = _isc_cap.capture_fit_disagreement_sentence(self._state)
+        if said:
+            self._log(said, color="red")
 
     def _warn_stored_debris_scale(self):
         """Say so when the debris verdicts STORED in this well were judged at a different µm/px than the
@@ -1700,10 +1743,38 @@ class SessionMixin(_Base):
                 f"the scale now in force, against the {MIN_AREA_UM2:g} µm² the rule states.")
         self._log(f"WARNING: the debris verdicts stored in this well were judged at {judged:.4f} µm/px, "
                   f"from {_isc.source_words(stored.get('um_per_px_source'))}, but every area here is now "
-                  f"reported at {float(now):.4f} µm/px, from {_isc.source_words(now_src)} — "
-                  f"{rel * 100:+.1f}% apart.{cost} Nothing is blocked and nothing has been re-labelled. "
-                  f"To re-decide them at the scale in force, press Restore Debris Exclusions and then "
-                  f"Remove Debris.", color="red")
+                  f"reported at {float(now):.4f} µm/px, from {_isc.in_force_words(self._state)} — "
+                  f"{rel * 100:+.1f}% apart.{cost}{self._stored_debris_counts(now)} Nothing is blocked "
+                  f"and nothing has been re-labelled. To re-decide them at the scale in force, press "
+                  f"Restore Debris Exclusions and then Remove Debris.", color="red")
+
+    def _stored_debris_counts(self, now):
+        """How many stored verdicts a re-decision at ``now`` would actually change, as a clause.
+
+        THE COUNT IS THE DECISION. "Your verdicts were judged at another scale" is a fact about the
+        record; "2 of these 3 objects would be freed, and none would newly become debris" is what the
+        operator is being asked to decide, and it is derivable from the records already in the file —
+        every excluded object carries the four metrics and the policy that judged it
+        (``debris_filter.count_reversals``, the one counting rule, shared with the reporting CLI so the
+        app and the report cannot quote two different numbers). On Herb's slide the honest offer is 1156
+        of 1412 verdicts freed across all 15 wells, and not one of the objects freed at the measured
+        scale was ever measured by Raman, so freeing them loses nothing.
+
+        OFFERED, never performed: this returns words. ``targeting_gating`` refuses a second Remove Debris
+        while records exist, which is why the sentence sends the operator to Restore Debris Exclusions
+        first."""
+        from raman.imaging.debris_filter import count_reversals
+        try:
+            got = count_reversals(self._state.get("mosaic_cells") or [], now)
+        except (TypeError, ValueError):
+            return ""
+        if not got["n_with_a_record"]:
+            return ""
+        unknown = ("" if not got["not_rederivable"] else
+                   f", and {got['not_rederivable']} cannot be re-derived from their own records")
+        return (f" Of the {got['n_with_a_record']} stored verdicts, {got['freed']} would be freed and "
+                f"{got['become_debris']} more would become debris if they were re-decided at the scale "
+                f"in force{unknown}.")
 
     def _warn_placeholder_acquisition(self, manifest):
         """Say so when a well opens with the placeholder acquisition settings an earlier Save Slide Wells

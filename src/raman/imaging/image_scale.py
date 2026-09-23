@@ -25,6 +25,15 @@ against a scale already standing there):
    reasoning targeting_registration already applies when it WARNS about, rather than replaces, a
    fitted scale that disagrees with the locked one.
 
+   **A fit measures the CAPTURE, not the well** (2026-09-23, Herb's decision: use the Raman measured
+   coordinates for the pixel size wherever they exist). Every well cut from one capture is the same image
+   at the same magnification, so a fit obtained in ANY well of it measures all of them; that number
+   reaches a well with no fit of its own through ``state["capture_fit_um_per_px"]``
+   (:func:`capture_fit_scale`), is preferred just below the well's own fit, and is reported under its OWN
+   tag :data:`SCALE_SOURCE_CAPTURE_FIT` so a well with no landmarks never claims a fit. Only the
+   MAGNITUDE travels — a capture's registration never does (the landmark pixels are well-local), which is
+   what makes it safe.
+
 2. **The image's OWN embedded metadata** — authoritative and downsample-proof. BioTek Gen5 / Cytation
    TIFFs carry a ``<BTIImageMetaData>`` XML in the TIFF ImageDescription with the physical field size
    (``ImageWidthMicrons``) and the pixel dimensions. µm/px = ``ImageWidthMicrons / (image pixel width)``.
@@ -76,6 +85,12 @@ SCALE_SOURCE_FIT = "landmark_fit"          # paired landmarks: a scale AND a reg
 SCALE_SOURCE_METADATA = "image_metadata"   # the file's own embedded physical field size
 SCALE_SOURCE_OBJECTIVE = "objective"       # the operator's objective pick, via the S₁₁ table
 SCALE_SOURCE_WELL_GEOMETRY = "well_geometry"   # a moulded well diameter over its measured one
+#: A landmark fit measured in ANOTHER WELL OF THE SAME CAPTURE (see :func:`capture_fit_scale`). It is a
+#: distinct tag on purpose: a well with no landmarks of its own that reported ``landmark_fit`` would be
+#: making a false statement in the comparison table's provenance column, and ``view_repair`` deliberately
+#: DISCARDS a stored source equal to ``landmark_fit`` — so a repaired record would lose the provenance and
+#: keep the bare number, which is the 2026-07-28 mistake this whole split exists to prevent.
+SCALE_SOURCE_CAPTURE_FIT = "capture_landmark_fit"
 
 #: How each source is named to the operator ("0.7549 µm/px, from the imaging objective you picked") —
 #: one table, so every sentence that says where a scale came from says it the same way. Its keys are
@@ -83,6 +98,7 @@ SCALE_SOURCE_WELL_GEOMETRY = "well_geometry"   # a moulded well diameter over it
 #: value whose source was never recorded, but nothing may be derived through it as though it could.
 SCALE_SOURCE_WORDS = {
     SCALE_SOURCE_FIT: "the landmark fit",
+    SCALE_SOURCE_CAPTURE_FIT: "the landmark fit measured in another well of this capture",
     SCALE_SOURCE_METADATA: "the image file's own metadata",
     SCALE_SOURCE_OBJECTIVE: "the imaging objective you picked",
     SCALE_SOURCE_WELL_GEOMETRY: "the well diameter you entered",
@@ -94,7 +110,8 @@ SCALE_SOURCE_WORDS = {
 #: been the least trustworthy number in the chain: 0.755 µm/px on the 18-well slide, whose wells measure
 #: ~0.93, 24% off. A size converted into pixels on the operator's behalf, such as the well slide's validated
 #: cell diameter, is converted only at one of these.
-MEASURED_SCALE_SOURCES = frozenset({SCALE_SOURCE_FIT, SCALE_SOURCE_METADATA, SCALE_SOURCE_WELL_GEOMETRY})
+MEASURED_SCALE_SOURCES = frozenset({SCALE_SOURCE_FIT, SCALE_SOURCE_CAPTURE_FIT, SCALE_SOURCE_METADATA,
+                                    SCALE_SOURCE_WELL_GEOMETRY})
 
 #: How far a landmark fit's scale may differ from the image's OWN scale before the app says so out loud,
 #: as a fraction of the image scale (0.10 = 10%). A WARNING and never a block: which of the two is right
@@ -104,6 +121,21 @@ MEASURED_SCALE_SOURCES = frozenset({SCALE_SOURCE_FIT, SCALE_SOURCE_METADATA, SCA
 #: 24%. So the sentence states BOTH numbers, names which one areas are using, and proceeds — the same
 #: choice ``targeting_registration`` already makes when a fresh fit disagrees with the locked one.
 SCALE_DISAGREEMENT_TOL = 0.10
+
+#: How far a well's OWN fit may differ from the fit recorded for its CAPTURE before the two are reported
+#: as disagreeing, as a fraction (0.01 = 1%). Far tighter than :data:`SCALE_DISAGREEMENT_TOL` and measured
+#: rather than picked: every well of a capture is the same image at the same magnification, so two honest
+#: fits on it must agree to a fraction of a percent. On A5 the 20-landmark fit (1.518191) and a fit-free
+#: control over all 190 landmark pairs (1.518461) agree to 0.018%, and the pairwise scale SD is 0.55% of
+#: the scale. Beyond this the two numbers are REPORTED with both wells named and the well's own fit kept —
+#: never averaged, and never silently resolved in favour of the newer or the lower-RMS one.
+CAPTURE_FIT_AGREEMENT_TOL = 0.01
+
+#: The state slots a CAPTURE-level measurement lives in: the scale, and the provenance of the well it was
+#: measured in (:func:`remember_capture_fit`). A sibling of :data:`ImageState.fit_um_per_px` and, like it,
+#: read by :func:`measurement_scale` and by NO export interlock — see :func:`capture_fit_scale`.
+CAPTURE_FIT_KEY = "capture_fit_um_per_px"
+CAPTURE_FIT_PROVENANCE_KEY = "capture_fit_provenance"
 
 
 def _positive(v):
@@ -131,15 +163,119 @@ def fit_scale(state):
     return _positive(state.get("um_per_px")) or _positive(state.get("fit_um_per_px"))
 
 
+def capture_fit_scale(state):
+    """The µm/px a landmark fit measured in ANOTHER WELL OF THIS CAPTURE, or None.
+
+    **A fit measures the CAPTURE, not the well.** Every well cut from one capture is the same image at the
+    same magnification — one exposure, one objective, one file, and the capture id IS that file's SHA-256 —
+    so a crop cannot change µm/px and a fit obtained anywhere in the capture is a measurement of every
+    well in it. Measured 2026-09-23 on Herb's Doxo slide: well A5's 20 paired landmarks fit at 1.518191
+    µm/px while its 14 siblings carry four unpaired landmark rows each and reported the objective table's
+    0.754884, so one plate table pooled square micrometres converted at two scales 2.011x apart.
+
+    **Only the MAGNITUDE travels, never the map.** A5's landmark pixels are well-local ([137.8, 1635.2] in
+    its own 3132x3132 crop, whose origin in the slide is [21132, 252]), so its pixel->stage transform is
+    meaningless in A1's frame; ``abs(cal.transform.a)`` is the one frame-independent part of it, and it is
+    all a capture-level scale carries. That is why this is safe, and why it belongs in a slot NO export
+    interlock reads: an unregistered well's areas become measured while its coordinate export stays
+    refused (:mod:`raman.session.capture_scale`, and ``targeting_export`` for the two refusals).
+
+    Preferred BELOW the well's own fit (:func:`fit_scale`) and above the image's own scale."""
+    if state is None:
+        return None
+    return _positive(state.get(CAPTURE_FIT_KEY))
+
+
+def measured_fit_scale(state):
+    """``(um_per_px, source)`` of the landmark fit that measures THIS image — its own, else its capture's.
+
+    The one place the own-fit-beats-capture-fit preference is written, so the record side (a view record's
+    ``um_per_px`` and its ``um_per_px_source``) and :func:`measurement_scale` cannot drift apart. Returns
+    ``(None, None)`` when no fit anywhere measures this image."""
+    own = fit_scale(state)
+    if own is not None:
+        return own, SCALE_SOURCE_FIT
+    cap = capture_fit_scale(state)
+    if cap is not None:
+        return cap, SCALE_SOURCE_CAPTURE_FIT
+    return None, None
+
+
+def remember_capture_fit(state, detail):
+    """Put the CAPTURE's measured scale (and where it was measured) into ``state`` — the ONE writer.
+
+    ``detail`` is a believable capture-fit record (:func:`raman.session.capture_scale.capture_fit`) or
+    None. Both slots are assigned UNCONDITIONALLY, so "assign only when there is one" cannot read as
+    "keep the previously-open well's capture scale" — one AppState serves the whole run.
+
+    It writes :data:`CAPTURE_FIT_KEY` and never ``um_per_px``: a capture-level number is a measurement,
+    not a registration, and four export interlocks read ``um_per_px`` as "is this mount registered"."""
+    if state is None:
+        return
+    state[CAPTURE_FIT_KEY] = None if detail is None else _positive(detail.get("um_per_px"))
+    state[CAPTURE_FIT_PROVENANCE_KEY] = None if detail is None else dict(detail)
+
+
+def capture_fit_words(prov):
+    """A capture-measured scale's origin, named with the well it was measured in: "the landmark fit
+    measured on well A5 of this capture (20 landmarks, RMS 2.19 µm)".
+
+    Falls back to the plain table entry when the provenance is missing or unreadable, because the tag is
+    still true — what would not be true is naming a well or a residual that is not on record."""
+    if not isinstance(prov, dict):
+        return SCALE_SOURCE_WORDS[SCALE_SOURCE_CAPTURE_FIT]
+    where = prov.get("measured_in")
+    if not where:
+        return SCALE_SOURCE_WORDS[SCALE_SOURCE_CAPTURE_FIT]
+    bits = []
+    n = prov.get("n_landmarks")
+    if n:
+        bits.append(f"{int(n)} landmarks")
+    rms = _positive(prov.get("rms_um"))
+    if rms is not None:
+        bits.append(f"RMS {rms:.2f} µm")
+    said = f"the landmark fit measured on well {where} of this capture"
+    return said + (f" ({', '.join(bits)})" if bits else "")
+
+
+def in_force_words(state):
+    """How the scale IN FORCE is named to the operator, capture provenance included.
+
+    :func:`source_words` for every other origin; :func:`capture_fit_words` when the number was measured in
+    another well of this capture, because "the landmark fit" said in a well that has no landmarks is the
+    false statement the separate tag exists to prevent."""
+    _, source = measurement_scale(state)
+    if source == SCALE_SOURCE_CAPTURE_FIT:
+        return capture_fit_words((state or {}).get(CAPTURE_FIT_PROVENANCE_KEY))
+    return source_words(source)
+
+
+def measurement_scale_of_record(um_per_px, image_um_per_px, source):
+    """``(um_per_px, source)`` for a STORED record (a view record, a manifest) rather than a live state.
+
+    A record keeps the FITTED scale in one field and names its origin in another, so the field alone
+    cannot say whether that number was measured in this well or in a sibling of its capture. This routes
+    it by the recorded origin and then asks :func:`measurement_scale`, so the stored record and the
+    running app resolve the same preference through the same function."""
+    fitted = _positive(um_per_px)
+    is_capture = (source == SCALE_SOURCE_CAPTURE_FIT)
+    return measurement_scale({
+        "um_per_px": None if is_capture else fitted,
+        CAPTURE_FIT_KEY: fitted if is_capture else None,
+        "image_um_per_px": image_um_per_px,
+        "image_um_per_px_source": (None if source == SCALE_SOURCE_FIT or is_capture else source)})
+
+
 def measurement_scale(state):
     """The µm/px a MEASUREMENT may use and where it came from: ``(um_per_px, source)``.
 
     Returns ``(None, None)`` when no source has supplied a scale, which is what makes a cell area
     report honest ``px²`` instead of µm² at some other image's scale. Prefers the landmark fit
     (:func:`fit_scale`: ``state["um_per_px"]``, else the persisted ``state["fit_um_per_px"]``) because it
-    measures the actual imaging path in place; falls back to the image's own scale
-    (``state["image_um_per_px"]`` — file metadata or the objective pick). Both fit slots report
-    :data:`SCALE_SOURCE_FIT`, because they hold the same measurement.
+    measures the actual imaging path in place, then the fit measured in another well of the SAME CAPTURE
+    (:func:`capture_fit_scale`, reported as :data:`SCALE_SOURCE_CAPTURE_FIT`); falls back to the image's
+    own scale (``state["image_um_per_px"]`` — file metadata or the objective pick). Both own-fit slots
+    report :data:`SCALE_SOURCE_FIT`, because they hold the same measurement.
 
     **Do not use this to decide whether to export stage coordinates.** It answers "how big is a pixel",
     not "is this mount registered", and it deliberately returns a value in exactly the case the export
@@ -153,9 +289,9 @@ def measurement_scale(state):
     _pos = _positive
     if state is None:
         return None, None
-    fit = fit_scale(state)
+    fit, fit_source = measured_fit_scale(state)
     if fit is not None:
-        return fit, SCALE_SOURCE_FIT
+        return fit, fit_source
     img = _pos(state.get("image_um_per_px"))
     if img is not None:
         # The source is reported EXACTLY as recorded, and stays None when nothing recorded it. Naming
@@ -186,10 +322,15 @@ def scale_disagreement(state, tol=SCALE_DISAGREEMENT_TOL):
 
     The comparison is against the IMAGE's scale, not against the placeholder, because the placeholder is
     not a measurement of anything and "the fit is 318% away from 0.363" would say nothing about the data.
+
+    The fit compared is the one IN FORCE (:func:`measured_fit_scale`), so under the 2026-09-23 rule this
+    also fires in a well whose fit was measured elsewhere in its capture — all 15 wells of Herb's slide
+    rather than A5 alone — and ``fit_words`` names which well it was measured in so those 14 do not assert
+    a fit of their own.
     """
     if state is None:
         return None
-    fit = fit_scale(state)
+    fit, fit_source = measured_fit_scale(state)
     img = _positive(state.get("image_um_per_px"))
     if fit is None or img is None:
         return None
@@ -200,7 +341,14 @@ def scale_disagreement(state, tol=SCALE_DISAGREEMENT_TOL):
     return {"fit": fit, "image": img,
             "image_source": state.get("image_um_per_px_source") or None,
             "rel": rel, "area_factor": (fit / img) ** 2, "tol": abs(float(tol)),
-            "in_force": in_force, "in_force_source": in_force_source}
+            "fit_source": fit_source,
+            # WHOSE fit, in words. Under the 2026-09-23 rule the fit in force in a well with no landmarks
+            # of its own is its CAPTURE's, and a sentence that said "the landmark fit" there would have 14
+            # wells asserting a fit they do not have.
+            "fit_words": (capture_fit_words(state.get(CAPTURE_FIT_PROVENANCE_KEY))
+                          if fit_source == SCALE_SOURCE_CAPTURE_FIT else SCALE_SOURCE_WORDS[fit_source]),
+            "in_force": in_force, "in_force_source": in_force_source,
+            "in_force_words": in_force_words(state)}
 
 
 def scale_disagreement_sentence(state, tol=SCALE_DISAGREEMENT_TOL):
@@ -214,14 +362,52 @@ def scale_disagreement_sentence(state, tol=SCALE_DISAGREEMENT_TOL):
     d = scale_disagreement(state, tol)
     if d is None:
         return None
-    return (f"WARNING: the landmark fit measures {d['fit']:.4f} µm/px, but this image's own scale is "
+    return (f"WARNING: {d['fit_words']} measures {d['fit']:.4f} µm/px, but this image's own scale is "
             f"{d['image']:.4f} µm/px, from {source_words(d['image_source'])} — "
             f"{d['rel'] * 100:+.1f}% apart (said above ±{d['tol'] * 100:.0f}%), so the same cell is "
             f"{d['area_factor']:.2f}x bigger in µm² under one than under the other. Every area in µm² "
             f"and the debris rule's µm² cutoffs are using {float(d['in_force']):.4f} µm/px, from "
-            f"{source_words(d['in_force_source'])}. Nothing is blocked. Check whether this image was "
+            f"{d['in_force_words']}. Nothing is blocked. Check whether this image was "
             f"saved at full resolution (a 2x save-time downsample gives exactly this ratio) and whether "
             f"the landmark stage coordinates are right.")
+
+
+def capture_fit_disagreement(state, tol=CAPTURE_FIT_AGREEMENT_TOL):
+    """The numbers of a well's OWN fit that disagrees with the fit recorded for its CAPTURE, or None.
+
+    ``{"own", "capture", "measured_in", "rel", "area_factor", "tol"}`` when the two differ by more than
+    ``tol`` (:data:`CAPTURE_FIT_AGREEMENT_TOL`) and both exist. The well's own fit stays IN FORCE either
+    way: the two are reported, never averaged and never silently resolved by recency or residual, because
+    which of two fits of one capture is right is a measurement question and not this code's to settle."""
+    if state is None:
+        return None
+    own, cap = fit_scale(state), capture_fit_scale(state)
+    if own is None or cap is None:
+        return None
+    rel = (own - cap) / cap
+    if abs(rel) <= abs(float(tol)):
+        return None
+    prov = state.get(CAPTURE_FIT_PROVENANCE_KEY) or {}
+    return {"own": own, "capture": cap, "measured_in": prov.get("measured_in"), "rel": rel,
+            "area_factor": (own / cap) ** 2, "tol": abs(float(tol)),
+            "capture_words": capture_fit_words(prov)}
+
+
+def capture_fit_disagreement_sentence(state, tol=CAPTURE_FIT_AGREEMENT_TOL):
+    """:func:`capture_fit_disagreement` as ONE line, or None when there is nothing to say.
+
+    States both numbers, which well the other one was measured in, what the difference does to an area,
+    that this well's own fit is the one in force, and that nothing was averaged — so a reader cannot take
+    the number they see for a blend of two measurements."""
+    d = capture_fit_disagreement(state, tol)
+    if d is None:
+        return None
+    return (f"WARNING: this well's own landmarks fit at {d['own']:.4f} µm/px, but {d['capture_words']} "
+            f"measures {d['capture']:.4f} µm/px — {d['rel'] * 100:+.1f}% apart (said above "
+            f"±{d['tol'] * 100:.0f}%), and every well of one capture is the same image at the same "
+            f"magnification, so the two cannot both be right ({d['area_factor']:.2f}x on every area in "
+            f"µm²). This well's OWN fit is in force; the two have NOT been averaged and neither has been "
+            f"discarded. Check the stage coordinates of both wells' landmarks.")
 
 
 #: Keyence objective sheet: the base scaling S₁₁ (µm/px at zoom=1, no binning) is K/magnification for

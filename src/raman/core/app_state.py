@@ -385,6 +385,21 @@ class ImageState:
     # reopen_export_block_reason or any other interlock: putting it there would re-arm the laser on a
     # re-mounted slide, which is the whole reason there are two fields.
     fit_um_per_px: object = None
+    # THE CAPTURE'S MEASURED SCALE, and the provenance of the well it was measured in: the same
+    # abs(cal.transform.a), obtained in ANOTHER WELL of the same capture. A capture is one image covering N
+    # wells, its id IS that image's SHA-256, and a crop does not change µm/px — so a fit placed in any one
+    # well measures every well cut from it (Herb's decision, 2026-09-23: use the Raman measured coordinates
+    # for the pixel size wherever they exist). MEASURED on the Doxo slide: A5's 20 landmarks fit at
+    # 1.518191 µm/px while its 14 siblings carry unpaired landmark rows and reported the objective table's
+    # 0.754884, so one plate table pooled µm² converted at two scales 2.011x apart. A SIBLING of
+    # fit_um_per_px and never a substitute for it: the well's OWN fit always wins, this reports under its
+    # own provenance tag (image_scale.SCALE_SOURCE_CAPTURE_FIT) so a well with no landmarks never claims a
+    # fit, and NO export interlock reads it — only the fit's MAGNITUDE travels between wells, never its
+    # pixel->stage map, so an unregistered well's areas become measured while its export stays refused.
+    # Derived per open from the experiment index (raman.session.capture_scale), so it is NOT savable;
+    # written only by image_scale.remember_capture_fit; routed so a well swap cannot carry it.
+    capture_fit_um_per_px: object = None
+    capture_fit_provenance: object = None
     # THE IMAGE'S OWN SCALE: microns per pixel that is a property of the OPTICS and the FILE, not of
     # the mount — the tiff's embedded metadata (BioTek ImageWidthMicrons / pixel width) or the
     # operator's objective pick. Survives a re-mount, because nothing about unmounting a slide
@@ -653,6 +668,10 @@ class AppState(MutableMapping):
             # The fitted scale kept as a measurement: routed for the same reason as um_per_px, so a
             # well swap cannot carry well A's fitted pixel size into well B.
             "fit_um_per_px",
+            # The CAPTURE's measured scale and where it was measured, routed for the same reason: it is a
+            # fact about ONE capture's image, and carrying it into a well cut from a different one would
+            # report that well's areas at another image's pixel size.
+            "capture_fit_um_per_px", "capture_fit_provenance",
             # Well-scoped for free (well_scoped_keys derives from _ROUTED): carrying image A's
             # microns-per-pixel into image B is exactly the corruption 7769bbf fixed for um_per_px.
             "image_um_per_px", "image_um_per_px_source",

@@ -1098,6 +1098,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     from types import SimpleNamespace
     from raman.app.experiment_panel import build_experiment_widget
     from raman.app.well_swap import WellSwapDriver
+    from raman.session import capture_scale as _cap_scale
     from raman.session import experiment as _exp_mod
 
     from raman.session import experiment_store as _store
@@ -1849,6 +1850,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         if left:
             report["left_as_they_were"] = left
         try:
+            _cap_scale.sync_capture_fits(exp)     # the pixel size this capture was measured at
             _store.write_index(exp)
         except Exception as exc:
             _logger.exception("could not write the experiment index after saving slide wells")

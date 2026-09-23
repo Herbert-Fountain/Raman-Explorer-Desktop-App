@@ -72,9 +72,15 @@ def read_bundle(path):
     return manifest, cells
 
 
-def candidate_scales(manifest):
+def candidate_scales(manifest, capture_fit=None):
     """Every µm/px this bundle can offer, as ``[{"name", "um_per_px", "source", "note"}]``, in the order
     :func:`raman.imaging.image_scale.measurement_scale` prefers them, with the placeholder LAST.
+
+    ``capture_fit`` is the believable capture-level record (:mod:`raman.session.capture_scale`) when the
+    bundle sits in an experiment folder whose index carries one. It is listed as its own row, with the well
+    it was measured in, how many landmarks and the residual — on a sibling of Herb's A5 it is the scale in
+    force and the bundle itself cannot offer it at all, so omitting it would leave the report stating the
+    objective's number for a well whose areas the app reports at the capture's.
 
     The placeholder is listed on purpose. It is not a measurement of anything — that is the whole reason
     ``pixel_size_um`` cannot be read as one — but a reader comparing a figure or an old number against
@@ -108,6 +114,13 @@ def candidate_scales(manifest):
             # "this bundle has one that nothing vouches for" call for different actions.
             out.append({"name": "landmark fit", "um_per_px": None, "source": None,
                         "note": f"REFUSED as a measurement -- {rejected['refusal']}"})
+    if isinstance(capture_fit, dict):
+        from raman.imaging.image_scale import SCALE_SOURCE_CAPTURE_FIT
+        cap_upp = _positive(capture_fit.get("um_per_px"))
+        if cap_upp is not None:
+            out.append({"name": "capture landmark fit", "um_per_px": cap_upp,
+                        "source": SCALE_SOURCE_CAPTURE_FIT,
+                        "note": _capture_fit_words(capture_fit)})
     img = _positive(man.get("image_um_per_px"))
     if img is not None:
         out.append({"name": "image scale", "um_per_px": img,
@@ -123,6 +136,23 @@ def candidate_scales(manifest):
                              "the hidden pixel-size widget as this bundle was saved; not a measurement "
                              "unless something pushed a measured value into it")})
     return out
+
+
+def _capture_fit_words(rec):
+    """What a capture-level fit is, in the report's own words: which well measured it, from how many
+    landmarks, at what residual, and when — everything a reader needs to decide whether to believe a
+    number that is not in this bundle at all. Every field is stated as ABSENT when it is absent; a
+    capture record with no residual on file must not read as one that fits perfectly."""
+    n, rms = rec.get("n_landmarks"), rec.get("rms_um")
+    said = (f"measured on well {rec.get('measured_in')} of THIS CAPTURE, not in this bundle -- every well "
+            f"cut from one capture is the same image at the same magnification, so a crop does not change "
+            f"um/px")
+    said += f"; from {int(n)} paired landmarks" if n else "; the landmark count is not on record"
+    said += (f" at RMS {float(rms):.2f} um" if rms is not None else
+             ", with no residual on record (a committed well's landmarks are reduced to pixels only)")
+    if rec.get("measured_at"):
+        said += f", recorded {rec['measured_at']}"
+    return said
 
 
 def _fit_residual_words(detail, tol_um):
@@ -166,8 +196,12 @@ def under_scale(cells, um_per_px):
     ``is_debris`` cannot answer from.
 
     No cell, no verdict and no file is modified. This function returns numbers."""
-    from raman.imaging.debris_filter import is_debris, thresholds_for_scale
+    from raman.imaging.debris_filter import count_reversals, thresholds_for_scale
     thr = thresholds_for_scale(um_per_px)
+    # The reversals themselves come from the ONE counting rule, which the app's own reopen warning asks
+    # too: the app and this report must not quote the operator two different numbers before they re-decide
+    # 1412 verdicts. What is added here is the population the rule wrote NOTHING about (below).
+    rev = count_reversals(cells, um_per_px)
     areas = sorted(c["area_px"] for c in cells if math.isfinite(c["area_px"]))
     upp2 = float(um_per_px) ** 2
 
@@ -175,8 +209,7 @@ def under_scale(cells, um_per_px):
         if not areas:
             return None
         return areas[min(len(areas) - 1, int(frac * (len(areas) - 1) + 0.5))]
-    now_debris = to_debris = freed = not_rederivable = 0
-    with_record = no_record = no_record_below = 0
+    now_debris = no_record = no_record_below = 0
     for c in cells:
         metrics, pol = c.get("debris_metrics"), c.get("debris_policy")
         was = c["excl_reason"] == "debris"
@@ -188,16 +221,8 @@ def under_scale(cells, um_per_px):
             area = c["area_px"]
             if not was and math.isfinite(area) and area < thr["min_area_px"]:
                 no_record_below += 1
-            continue
-        with_record += 1
-        verdict = is_debris(metrics, dict(pol, min_area_px=thr["min_area_px"],
-                                          large_area_px=thr["large_area_px"]))
-        if verdict is None:
-            not_rederivable += 1
-        elif verdict and not was:
-            to_debris += 1
-        elif was and not verdict:
-            freed += 1
+    to_debris, freed = rev["become_debris"], rev["freed"]
+    not_rederivable, with_record = rev["not_rederivable"], rev["n_with_a_record"]
     return {"um_per_px": float(um_per_px), "min_area_px": thr["min_area_px"],
             "large_area_px": thr["large_area_px"],
             "median_area_um2": (None if _q(0.5) is None else _q(0.5) * upp2),
@@ -212,19 +237,29 @@ def under_scale(cells, um_per_px):
 def report(path):
     """The whole report for one bundle, as a plain dict (what ``--json`` prints)."""
     from raman.imaging.debris_filter import MIN_AREA_UM2
+    from raman.session.capture_scale import capture_fit_for_bundle
     from raman.session.manifest_scale import manifest_measurement_scale
     manifest, cells = read_bundle(path)
-    in_force, in_force_source = manifest_measurement_scale(manifest)
+    # The CAPTURE's measured pixel size, when this bundle sits in an experiment folder that records one.
+    # Read here and passed down, so the two questions the report answers — what scales exist, and which is
+    # in force — are answered from the same set. A bundle outside an experiment simply has none.
+    capture = capture_fit_for_bundle(path, manifest)
+    in_force, in_force_source = manifest_measurement_scale(
+        manifest, capture_fit=(None if capture is None else capture.get("um_per_px")))
     stored_floor = _stored_floor(cells)
     rows = []
-    for cand in candidate_scales(manifest):
+    for cand in candidate_scales(manifest, capture_fit=capture):
         try:
             row = under_scale(cells, cand["um_per_px"])
         except (TypeError, ValueError) as exc:        # a scale the cutoffs cannot be converted at
             row = {"um_per_px": cand["um_per_px"], "refused": str(exc)}
         row.update({k: cand[k] for k in ("name", "source", "note")})
+        # The SOURCE as well as the number: a bundle whose own fit agrees with its capture's offers two
+        # rows with the same value, and marking both "[IN FORCE]" would say the report cannot tell which
+        # measurement the app is using — which is exactly the question it is run to answer.
         row["in_force"] = (in_force is not None and cand["um_per_px"] is not None
-                           and math.isclose(float(in_force), cand["um_per_px"], rel_tol=1e-12))
+                           and math.isclose(float(in_force), cand["um_per_px"], rel_tol=1e-12)
+                           and cand["source"] == in_force_source)
         if stored_floor is not None and cand["um_per_px"] is not None:
             # What the floor the verdicts were ACTUALLY judged by costs in µm² at this scale. This is the
             # number that made A5 wrong: one 790 px² floor, 450 µm² under the scale that converted it and
@@ -232,7 +267,7 @@ def report(path):
             row["stored_floor_px"] = stored_floor
             row["stored_floor_as_um2"] = stored_floor * cand["um_per_px"] ** 2
         rows.append(row)
-    return {"bundle": str(path), "landmarks": _landmark_counts(manifest),
+    return {"bundle": str(path), "landmarks": _landmark_counts(manifest), "capture_fit": capture,
             "recorded": {k: manifest.get(k) for k in
                          ("fit_um_per_px", "pixel_size_um", "image_um_per_px",
                           "image_um_per_px_source")},
@@ -301,17 +336,23 @@ def format_report(rep) -> str:
     """The report as the lines a human reads, in ASCII (:func:`to_ascii`). Every µm/px to four decimals or
     more and every area to the nearest µm², because the differences this exists to show are factors, not
     rounding."""
-    from raman.imaging.image_scale import source_words
+    from raman.imaging.image_scale import (SCALE_SOURCE_CAPTURE_FIT, capture_fit_words, source_words)
     lm, rec, force = rep["landmarks"], rep["recorded"], rep["scale_in_force"]
+    cap = rep.get("capture_fit")
     out = [f"{rep['bundle']}",
            f"  {rep['n_cells']} cells; {lm['complete']} of {lm['total']} landmarks complete "
            f"(a fit needs 3)",
            f"  recorded:  fit_um_per_px={rec['fit_um_per_px']!r}  pixel_size_um={rec['pixel_size_um']!r}"
            f"  image_um_per_px={rec['image_um_per_px']!r} ({rec['image_um_per_px_source']!r})"]
+    if cap:
+        out.append(f"  this capture was measured at {float(cap['um_per_px']):.6f} um/px, "
+                   f"{_capture_fit_words(cap)}")
     if force["um_per_px"] is None:
         out.append("  in force:  NO SCALE — areas from this bundle are px^2 and the debris rule refuses")
     else:
-        out.append(f"  in force:  {force['um_per_px']:.4f} um/px, from {source_words(force['source'])}")
+        said = (capture_fit_words(cap) if force["source"] == SCALE_SOURCE_CAPTURE_FIT
+                else source_words(force["source"]))
+        out.append(f"  in force:  {force['um_per_px']:.4f} um/px, from {said}")
     pol = rep["stored_debris_policy"]
     if pol:
         out.append(f"  stored debris verdicts: floor {pol['min_area_px']} px^2, large "

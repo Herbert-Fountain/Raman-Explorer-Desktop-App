@@ -41,6 +41,7 @@ import numpy as np
 
 from raman.imaging.debris_exclusion import REASON as DEBRIS_REASON
 from raman.imaging.image_scale import measurement_scale
+from raman.imaging.image_scale import measurement_scale_of_record as _record_scale
 from raman.session.well_compare import fl_comparability
 
 #: Which stored readout the threshold applies to. Both exist on every record and they are different
@@ -74,12 +75,15 @@ def _area_scale(record):
     the image scale's provenance under ``um_per_px_source``; the live state uses
     ``image_um_per_px_source``, so that one key is renamed on the way in and nothing else is decided
     here. ``test_well_gate`` pins the two against each other over the cases they could split on.
+
+    A record's ``um_per_px`` is the fit that measured its image, which since 2026-09-23 may be the fit
+    measured in another well of the SAME CAPTURE — so the recorded SOURCE decides which slot the number
+    goes back into, and ``measurement_scale_of_record`` is where that routing lives. Without it a sibling
+    of Herb's A5 would report at the capture's 1.5182 µm/px under the name "landmark_fit", in a well whose
+    every landmark row is empty.
     """
-    upp, source = measurement_scale({
-        "um_per_px": record.get("um_per_px"),
-        "image_um_per_px": record.get("image_um_per_px"),
-        "image_um_per_px_source": record.get("um_per_px_source"),
-    })
+    upp, source = _record_scale(record.get("um_per_px"), record.get("image_um_per_px"),
+                                record.get("um_per_px_source"))
     return upp, (source or "")
 
 
