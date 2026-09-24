@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-460 entries across 4 months, newest first — the same order as the notebook itself.
+461 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 103 entries
+### 2026-09 — 104 entries
 
+- 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
 - 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
 - 2026-09-24 — [Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on](#2026-09-24--two-entries-this-branch-owed-the-figures-renderer-and-the-pixel-a-bright-field-click-lands-on)
 - 2026-09-24 — [Naming a noise-level trace, and three tooltips that were measured wrong](#2026-09-24--naming-a-noise-level-trace-and-three-tooltips-that-were-measured-wrong)
@@ -494,6 +495,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — Two worker groups the swap did not know about, and why cancelling them would be worse
+
+### Motivation
+
+The full suite on `feat/cell-spectra-figure` came back **1 failed, 6122 passed**, and the one failure was
+`test_every_worker_group_is_quiesced_by_the_swap_driver`. Its message is the whole point of the guard:
+*worker group(s) neither quiesced by WellSwapDriver nor documented-safe: ['cell-figure-export',
+'cell-figure-preview'] — a swap could let one apply well-A's result onto well-B.* The new tab had added two
+`run_task` groups and said nothing to the driver about either.
+
+### Methodological decision — these two are documented-safe, and the reason is measured
+
+The obvious repair is to add both to `CANCEL_GROUPS`. That would have been wrong, and `qt_worker` says why:
+the busy convention's `busy.finish()` sits behind an `if not cancelled:` guard, so a cancelled task never
+restores its widget. The preview runs under `busy=(Draw Figure, status, "Drawing the cell's figure…")`, so a
+bare `cancel_group` on a swap would leave that button disabled and that sentence on screen with nothing short
+of repopulating the cell list to clear it — exactly the strand that already forces the band build, Find Wells
+and Remove Debris through their own cancel methods instead.
+
+For the export, cancelling is worse still: it is writing a PNG/PDF/SVG and a CSV sidecar to a path the
+operator chose, so a cancel mid-write risks a truncated figure file, while letting it finish writes well A's
+figure under well A's own deterministic name — content and filename agree whichever well is open when the
+bytes land. Both were therefore classified in `_SAFE_GROUPS` with that rationale written out, in the voice of
+the three record-reading groups already there.
+
+### What that classification owed, and now pays
+
+Not quiescing means a render launched on well A really can deliver while well B is open, and the panel's
+generation token cannot see it — the token counts supersession *within* the panel, not a swap underneath it.
+So the preview job is now STAMPED with the well it was launched for, and `_on_drawn` drops a payload whose
+stamp is not the well now open. Without that, the classification would have been an assertion rather than an
+argument.
+
+### Verification
+
+`test_a_render_that_lands_after_a_well_swap_is_dropped_not_drawn` runs its control first — the same payload
+stamped with the open well must still be drawn — and was seen red before the stamp existed. Mutation: the
+`drawn_for` comparison replaced by `if False:` on a byte copy turned that test red and **left the other 61
+green**, which is what establishes no existing test covered this path; the file was restored and verified
+byte-identical. `test_well_swap.py` 45 passed, the two panel files 107 passed together.
 
 ## 2026-09-24 — One render at a time, and a failed export that keeps saying so
 

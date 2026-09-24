@@ -1622,3 +1622,38 @@ def test_a_failed_export_keeps_saying_so(_app, tmp_path, monkeypatch):
     assert panel._export_note.text().startswith("Wrote doomed.png")
     box.setChecked(not box.isChecked())
     assert "was not written" not in panel._export_note.text()
+
+
+def test_a_render_that_lands_after_a_well_swap_is_dropped_not_drawn(_app):
+    """A preview delivered after the operator moved to another well must be discarded.
+
+    The swap deliberately does NOT cancel this group — cancelling strands the busy button, because
+    qt_worker skips ``busy.finish()`` for a cancelled task — so a render launched on well A really can
+    deliver while well B is open, and the generation token cannot see it: the token only counts
+    supersession WITHIN this panel. The job is therefore stamped with the well it was launched for.
+    """
+    panel, _ctx, _bridge = _panel(_app)
+    _button(panel, "Draw Figure").click()          # the panel draws on demand, not on open
+    assert panel._last is not None, "control: the fixture must draw before the stamp can be tested"
+    here = csp.well_name(panel._bag(), panel._state())
+    assert here, "control: this fixture's session must name a well, or the test proves nothing"
+
+    cid = panel._current_cell()
+    got, box0, box1 = panel._last                 # the figure the panel really drew for this cell
+    rgba = csf.to_rgba(csf.render(got, panel=box0, second=box1,
+                                  fit_residual_um=None, residual_words=""))
+    token = panel._preview_generation
+    payload = (got, rgba)
+
+    # CONTROL FIRST: the same payload, stamped with the well that is actually open, IS drawn.
+    panel._drawn = None
+    panel._on_drawn(token, cid, (box0, box1), payload, here)
+    assert panel._drawn == cid, "control: a render stamped with the open well must be drawn"
+
+    # Now the same payload stamped with a DIFFERENT well: dropped, previous figure left alone.
+    panel._drawn = None
+    other = ("a different well",) + tuple(here[1:]) if isinstance(here, tuple) else str(here) + "_other"
+    assert other != here, "control: the foreign stamp must differ from the open well"
+    panel._on_drawn(token, cid, (box0, box1), payload, other)
+    assert panel._drawn is None, (
+        "a figure rendered for another well was drawn under this well's name")

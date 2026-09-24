@@ -1999,7 +1999,13 @@ class CellSpectraFigurePanel(QWidget):
                     return None
                 return got, _csf.to_rgba(fig)
 
-        _qw.run_task(_work, on_done=lambda payload: self._on_drawn(token, cid, boxes, payload),
+        # Stamp the WELL the job was launched for. The generation token alone cannot see a well swap:
+        # the swap deliberately does NOT cancel this group (cancelling strands the busy button, because
+        # qt_worker skips busy.finish for a cancelled task — see well_swap._SAFE_GROUPS), so a job
+        # launched on well A can still deliver while well B is open. The token would match and the tab
+        # would show well A's cell under well B's name.
+        drawn_for = well_name(self._bag(), self._state())
+        _qw.run_task(_work, on_done=lambda payload: self._on_drawn(token, cid, boxes, payload, drawn_for),
                      on_error=lambda exc: self._on_draw_failed(token, exc),
                      group=PREVIEW_GROUP, name=PREVIEW_GROUP,
                      busy=(self._draw_btn, self._status, "Drawing the cell's figure…"))
@@ -2045,11 +2051,13 @@ class CellSpectraFigurePanel(QWidget):
         self._status.setStyleSheet(_WARN)
         self._export_btn.setEnabled(False)
 
-    def _on_drawn(self, token, cell_id, boxes, payload):
+    def _on_drawn(self, token, cell_id, boxes, payload, drawn_for=None):
         if token != self._preview_generation:
             return
         if payload is None:            # the job bailed out because it was superseded
             return
+        if drawn_for is not None and drawn_for != well_name(self._bag(), self._state()):
+            return                     # a well swap landed under it; this figure is another well's
         try:
             self._preview.width()
         except RuntimeError:
