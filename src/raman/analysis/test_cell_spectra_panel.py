@@ -1450,3 +1450,56 @@ def test_a_superseded_draw_stops_instead_of_finishing_its_work(_app, _threads, m
         f"{len(finished)} of {len(starts)} superseded draws ran to completion; a cancelled job must stop, "
         "not merely have its result ignored")
     assert [task for task in csp._qw._LIVE if task.cancelled and task.is_alive()] == []
+
+
+def test_an_injected_save_path_is_written_exactly_where_it_was_asked_for(_app, tmp_path):
+    """The harness seam's contract: the file it named is the file that appears.
+
+    ``gui_capture`` sets ``pick_save_path`` and then asserts that path exists; ``gui_flows`` answers the
+    real dialog instead. Walking the injected path past an existing file — which was tried, to stop a
+    scripted export clobbering anything — breaks that contract: measured on the real well, the export
+    wrote ``operator_export_2.png`` while the harness read the previous run's ``operator_export_figure.csv``
+    and reported a table with no well in it. The overwrite protection an OPERATOR needs is elsewhere and is
+    tested separately: the dialog's DEFAULT name is walked (``unique_figure_path``), and Qt asks before
+    replacing a name they type.
+    """
+    explore, bridge = _sources()
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    target = tmp_path / "asked_for.png"
+    target.write_bytes(b"a file that is already there")
+    asked = []
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda s: (asked.append(s), str(target))[1])
+    panel.show()
+    _button(panel, "Draw Figure").click()
+    _button(panel, "Export Figure").click()
+
+    assert asked and asked[0].endswith(".png"), "the seam was not offered a suggested name"
+    assert target.exists() and target.stat().st_size > 1000, (
+        "the export did not write the path it was handed")
+    assert list(sorted(q.name for q in tmp_path.glob("*.png"))) == ["asked_for.png"], (
+        "the export wrote somewhere other than the path it was handed")
+    assert csp.sidecar_path(str(target)) == str(tmp_path / "asked_for_figure.csv")
+    assert (tmp_path / "asked_for_figure.csv").exists()
+    assert panel._export_note.text().startswith("Wrote asked_for.png")
+
+    # ...and the OPERATOR's route, where the protection actually belongs: the name offered to the dialog
+    # is walked past whatever is already in that folder, so the default never points at a figure somebody
+    # has already put in a manuscript. (A name they type themselves is theirs — Qt has already asked them
+    # about replacing it, and moving their file for them would be worse than honouring it.)
+    seen = {}
+    panel._pick_save_path = None
+    bridge.state["bf_path"] = str(tmp_path / "A5_BF.tif")
+    taken = csp.suggested_figure_name(panel._last[0], "png")
+    (tmp_path / taken).write_bytes(b"already in a manuscript")
+    from raman.app import dialogs as _dialogs
+    real = _dialogs.get_save_file
+    try:
+        _dialogs.get_save_file = lambda *a, **kw: (seen.update(kw), "")[1]
+        panel._ask_save_path(panel._last[0])
+    finally:
+        _dialogs.get_save_file = real
+    assert seen.get("name", "").endswith("_2.png"), (
+        f"the dialog was offered {seen.get('name')!r}, which is the name of a file already in that folder")
+    assert seen.get("start_dir") == str(tmp_path)

@@ -2074,14 +2074,14 @@ class CellSpectraFigurePanel(QWidget):
         """
         suggested = suggested_figure_name(inputs, "png")
         if self._pick_save_path is not None:
-            # Walked past whatever is already there, exactly as the dialog default is: a scripted or
-            # captured export is the route with NO operator to be asked about an overwrite, so it is the
-            # one that must not be aimed at a file that already exists.
-            chosen = self._pick_save_path(suggested)
-            if not chosen:
-                return chosen
-            return unique_figure_path(os.path.dirname(str(chosen)) or ".",
-                                      os.path.basename(str(chosen)))
+            # Returned EXACTLY as given, and deliberately not walked past an existing file. This seam has
+            # one kind of consumer — the capture and flow harnesses — and its whole contract is that the
+            # file it named is the file that appears: a walk here makes `gui_capture` assert against a path
+            # the export did not write, and on a re-run into a non-fresh directory it reads a stale sidecar
+            # from the previous run while the new one sits beside it under `_2` (measured on the real well).
+            # The overwrite protection an OPERATOR needs is elsewhere and is unaffected: the dialog's
+            # default name below is walked, and Qt asks them before replacing anything they type.
+            return self._pick_save_path(suggested)
         from raman.app import dialogs
         start = self._start_dir()
         default = os.path.basename(unique_figure_path(start, suggested)) if start else suggested
