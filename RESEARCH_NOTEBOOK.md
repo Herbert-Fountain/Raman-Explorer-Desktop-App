@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-449 entries across 4 months, newest first — the same order as the notebook itself.
+450 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 92 entries
+### 2026-09 — 93 entries
 
+- 2026-09-24 — [The Cell Spectra Figure is a tab in the application](#2026-09-24--the-cell-spectra-figure-is-a-tab-in-the-application)
 - 2026-09-24 — [Every exported cell figure now carries the parameters that made it](#2026-09-24--every-exported-cell-figure-now-carries-the-parameters-that-made-it)
 - 2026-09-24 — [The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar](#2026-09-24--the-levels-guard-could-not-see-a-constructor-and-one-cell-map-field-was-being-painted-off-its-own-colorbar)
 - 2026-09-24 — [The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it](#2026-09-24--the-incline-in-the-cell-spectra-figure-was-the-baseline-and-flatness-alone-is-the-wrong-test-for-fixing-it)
@@ -483,6 +484,69 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — The Cell Spectra Figure is a tab in the application
+
+### Motivation
+
+The model, the renderer, the panel and the export have all been built and unit-tested, but an operator
+could not reach any of it: nothing constructed the panel. This is the wiring commit — the tab exists in
+Results, in the application the operator launches, and the feature Herb asked for is finished rather than
+assembled.
+
+### What was implemented
+
+`AnalysisPanel` takes one more optional builder, `build_cell_spectra_figure`, and appends its widget as
+the tab **"Cell Spectra Figure"**. `napari_explorer._make_analysis_panel_controller` gains
+`_build_cell_spectra_figure_widget`, a thin delegator in the same shape as its six siblings, and passes
+it in. That is the whole of it: seven lines in the panel, seven in the explorer, and no change anywhere
+else in either module.
+
+The tab set the Analysis/Results panel now assembles, in order: Ask, Clustering, Heatmap, Group Stats,
+Band Assignments, Field Reconstruction, Shape Clusters, Cell Spectra Figure.
+
+### Methodological decisions
+
+**Appended LAST, and the test says LAST rather than "present".** `_results_tab_state["top"]` is a raw
+integer index with no index-to-label map anywhere in the codebase — it is how Results reopens on the tab
+the operator left. Inserting a tab anywhere but the end therefore silently re-points "reopen where you
+left off" at a different tab for every existing session. `test_cell_spectra_figure_tab_is_appended_last`
+asserts the exact eight-label list with every optional builder injected, and it was mutation-proved in
+both directions: deleting the `addTab` reddens it, and moving the tab one place earlier (before Shape
+Clusters, where every label is still present and only the order changed) reddens it too. A test that had
+only asserted membership would have passed the second mutation.
+
+**Added unconditionally, and NOT gated on the panel's no-Raman guard.** `build()` skips the four spectral
+tab builders when the ctx carries no per-cell block or no wavenumber axis, because those builders crash on
+a missing axis. This tab reads something else — ONE cell's per-point spectra — which the guard does not
+describe, so it decides for itself and carries its own "No per-point Raman spectra" placeholder. This is
+the same reasoning that took Shape Clusters out of the guard, and it matters for the same reason: a
+segmented well whose band results have not been ingested yet is a state the operator is in, and a tab
+that greys out with the wrong explanation is worse than one that states what it needs.
+`test_cell_spectra_figure_tab_is_not_gated_on_the_no_raman_guard` builds the panel on a spectra-free ctx
+and asserts the builder ran and the real widget arrived; a companion test in
+`test_cell_spectra_panel.py` runs the same assertion through the REAL builder and checks the widget's
+class is `CellSpectraFigurePanel`, which is the name `src/gui_golden/results.tree.txt` keys on.
+
+**Nothing was added to `main()` or to `_make_experiment_controller`.** The function-length ceiling
+(`test_codebase_metrics.MAX_FN_LINES`) is 803 and the longest function in the repository is
+`_make_experiment_controller` at 800 lines — three lines of headroom, and an AST span counts comments, so
+a comment is as expensive as a statement. The delegator went into
+`_make_analysis_panel_controller` (68 lines), which exists precisely to hold new analysis tabs. Measured
+after this commit: longest function still 800, stringly-keyed state subscripts still 448 of a 448 ceiling
+(the delegator reads nothing out of state by string).
+
+### Verification
+
+`src/raman/analysis/test_analysis_panel.py` (14 tests) and
+`src/raman/analysis/test_cell_spectra_panel.py` (44) pass; the three new label-list tests were seen RED
+before the kwarg existed. `src/test_codebase_metrics.py`, `src/test_no_dangling_globals.py`,
+`src/test_self_attrs_exist.py`, `src/test_ui_titlecase.py`, `src/test_no_silent_duplicates.py`,
+`src/test_body_identity.py` and `src/raman/app/test_napari_explorer_helpers.py` all pass over the two
+modified modules. `src/raman/analysis/test_shape_clusters_panel.py`'s own "Shape Clusters is last"
+assertion still passes, because it injects no cell-figure builder — the two contracts do not collide.
+
+---
 
 ## 2026-09-24 — Every exported cell figure now carries the parameters that made it
 

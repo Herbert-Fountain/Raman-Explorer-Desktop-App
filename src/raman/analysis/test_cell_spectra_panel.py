@@ -851,3 +851,39 @@ def test_the_panel_builds_without_per_point_spectra_and_says_so(_app):
     assert not _button(panel, "Draw Figure").isEnabled()
     panel._draw()                     # must not raise
     assert panel._drawn is None
+
+
+# --------------------------------------------------------------------------------------------------
+# The tab, as the application assembles it
+# --------------------------------------------------------------------------------------------------
+def test_the_real_builder_is_the_last_tab_of_the_analysis_panel(_app):
+    """The wiring commit's own contract, with the REAL builder rather than a stand-in: injected into
+    ``AnalysisPanel`` it lands LAST, it is built even on a ctx with no spectra (it carries its own
+    placeholder), and the widget that arrives is ``CellSpectraFigurePanel`` — the class name
+    ``src/gui_golden/results.tree.txt`` keys on, so a rename here is a silent golden invalidation."""
+    from raman.analysis import analysis_panel as _ap
+
+    explore, bridge = _sources(with_spectra=False)
+    ctx = SimpleNamespace(cell_listeners=[], app_state={}, wavenumbers=None,
+                          get_data=lambda: (None, None))
+
+    def _mk(name):
+        def _b(_ctx):
+            w = QLabel(name)
+            w.setObjectName(name)
+            return w
+        return _b
+
+    panel = _ap.AnalysisPanel(
+        build_ask=_mk("ask"), build_clustering=_mk("clustering"), build_heatmap=_mk("heatmap"),
+        build_group_stats=_mk("gs"), build_field_reconstruction=_mk("fr"),
+        build_shape_clusters=_mk("shape"),
+        build_cell_spectra_figure=lambda _c: csp.build_cell_spectra_figure_widget(
+            ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={}),
+        results_tab_state={"top": 0})
+    tabs = panel.build(ctx=ctx, parent=None)
+    last = tabs.count() - 1
+    assert tabs.tabText(last) == "Cell Spectra Figure"
+    assert type(tabs.widget(last)).__name__ == "CellSpectraFigurePanel"
+    assert any("No per-point Raman spectra" in t for t in _labels(tabs.widget(last))), \
+        "with no spectra the REAL tab must show its own placeholder, not the no-Raman one"

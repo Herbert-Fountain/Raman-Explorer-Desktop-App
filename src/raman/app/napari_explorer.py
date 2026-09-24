@@ -782,6 +782,14 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
             _cluster_palette=_cluster_palette, _color_for_cid=_color_for_cid,
             _apply_selection_to_scatter=_apply_selection_to_scatter, _tick_font=_tick_font)
 
+    def _build_cell_spectra_figure_widget(ctx=None):
+        # Cell Spectra Figure tab: one cell's bright field beside its measured spectra, stacked and
+        # exported as a paper figure. Thin delegator, mirroring the siblings above.
+        from raman.analysis import cell_spectra_panel as _panel
+        return _panel.build_cell_spectra_figure_widget(
+            ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg,
+            _label_css=_label_css)
+
     # Remembers the last-open Results tab (top-level index) and Clustering sub-tab index across panel
     # rebuilds (every Explore->Results switch rebuilds the panel), so the user returns to where they
     # left off. Session-run scope only. Owned by this controller (nothing in main() reads it).
@@ -792,6 +800,7 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
         build_band_assignments=_build_band_assignments_widget,
         build_field_reconstruction=_build_field_reconstruction_widget,
         build_shape_clusters=_build_shape_clusters_widget,
+        build_cell_spectra_figure=_build_cell_spectra_figure_widget,
         results_tab_state=_results_tab_state)
 
 

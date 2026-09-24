@@ -2,7 +2,7 @@
 
 `AnalysisPanel` is the extracted shell of napari_explorer.main()'s `_make_analysis_panel`: it
 assembles the [Ask, Clustering, Heatmap, Group Stats, Band Assignments, Field Reconstruction,
-Shape Clusters] tab widget shared by the Analysis tab and the Results tab — the first four are
+Shape Clusters, Cell Spectra Figure] tab widget shared by the Analysis tab and the Results tab — the first four are
 mandatory, the rest are added only when their builder is injected. The per-tab builders live in
 `napari_explorer._make_analysis_panel_controller` and are **injected as callables**
 — their deep `main()`-capture surface (bridges, cfg, embed registries, draw helpers) never touches
@@ -24,7 +24,7 @@ class AnalysisPanel:
 
     def __init__(self, *, build_ask, build_clustering, build_heatmap, build_group_stats,
                  results_tab_state, build_field_reconstruction=None, build_band_assignments=None,
-                 build_shape_clusters=None):
+                 build_shape_clusters=None, build_cell_spectra_figure=None):
         self._build_ask = build_ask
         self._build_clustering = build_clustering
         self._build_heatmap = build_heatmap
@@ -42,6 +42,12 @@ class AnalysisPanel:
         # It is also the one tab that needs no Raman data, which is why `build()` constructs the tab
         # widget even when the ctx carries no spectra.
         self._build_shape_clusters = build_shape_clusters
+        # Optional: the "Cell Spectra Figure" tab. Appended after Shape Clusters for the same reason
+        # Shape Clusters is appended after Field Reconstruction, and left out of the `_no_raman` gate
+        # for the same reason too: it draws ONE cell's per-point spectra, which the panel's own guard
+        # (which asks for the cell-mean block and the wavenumber axis) does not describe, so the tab
+        # decides for itself and shows its own "no per-point spectra" placeholder.
+        self._build_cell_spectra_figure = build_cell_spectra_figure
         # Shared BY REFERENCE with main() — persists the last-open tab across rebuilds. A copy would
         # silently break "reopen where you left off".
         self._results_tab_state = results_tab_state
@@ -89,6 +95,11 @@ class AnalysisPanel:
         # segmented well with no band results yet is exactly when this tab is wanted.
         if self._build_shape_clusters is not None:
             tabs.addTab(self._build_shape_clusters(ctx), "Shape Clusters")
+        # LAST, and also NOT gated on _no_raman: this tab reads ONE cell's PER-POINT spectra, not the
+        # per-cell block `_no_raman` asks about, and it carries its own placeholder for the case where
+        # there are none.
+        if self._build_cell_spectra_figure is not None:
+            tabs.addTab(self._build_cell_spectra_figure(ctx), "Cell Spectra Figure")
         # Refresh the Ask tab's pickers when switched to, AND remember the last-open tab so returning
         # to Results (which rebuilds the panel) reopens it.
         def _on_analysis_tab_changed(_i):
